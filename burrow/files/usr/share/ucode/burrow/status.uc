@@ -82,6 +82,9 @@ function registration_info(instance, now) {
 		id: reg.id || null,
 		expires_at: exp,
 		renew_at: _registration.renew_at(rec) || 0,
+		// An earlier key operation stopped between the store and the
+		// interface; the daemon's next tick repairs it.
+		repair_pending: rec.pending != null,
 		expired: exp > 0 && left <= 0,
 		days_left: (left == null) ? null : (left > 0 ? int(left / 86400) : 0)
 	};

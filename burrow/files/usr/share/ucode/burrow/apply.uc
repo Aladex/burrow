@@ -211,6 +211,10 @@ function instance_of(uci, iface) {
 let last_park = null;
 const RELOAD_FAILED = 'netifd has not loaded the endpoint guard (network reload failed); ' +
 	'not bringing the tunnel up until it has';
+// The park reason of an activation the gate let through but ifup did not
+// complete: the reconcile tries it again on every tick until it does.
+const ACTIVATION_FAILED = 'ifup did not bring the tunnel up on its new configuration; ' +
+	'tried again on every tick';
 function parked() {
 	return last_park;
 }
@@ -1044,6 +1048,12 @@ function apply_inner(uci, instance) {
 // the DNS override), and a new key or new addresses bring the interface up
 // again on its new configuration — a tunnel left running on the old key
 // would stop working the moment the provider dropped it.
+//
+// Both reload netifd, so both run between a WAN snapshot and its heal, as in
+// apply and rotation. An activation the gate let through but ifup did not
+// complete is reported as a failure and parked: the reconcile retries it on
+// every tick (rotate.uplink_reconcile) whether or not the registration is
+// due again, and the park is gone once the tunnel comes up.
 function renew_registration(uci, instance) {
 	let res = _instance.resolve(uci, instance);
 	if (!res.ok)
@@ -1053,8 +1063,10 @@ function renew_registration(uci, instance) {
 		return r;
 	let s = res.s;
 	let iface = validate_interface(s.interface);
-	if (!iface || !s.enabled)
+	if (!iface || !s.enabled || !(r.dns_changed || r.key_changed))
 		return r;
+	// Before anything below reloads netifd: what the heal puts back.
+	let snap = wan_default_snapshot();
 	if (r.dns_changed) {
 		s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, r.registration);
 		let routing = enforce_routing(uci, s);
@@ -1063,11 +1075,19 @@ function renew_registration(uci, instance) {
 	}
 	if (r.key_changed && uci.get('network', iface, 'auto') != '0') {
 		r.restarted = bring_up(iface, uci);
-		// Parked by the underlay gate: the interface comes up on the new
-		// configuration as soon as an uplink covers it, and the caller says so.
-		if (!r.restarted && last_park)
+		if (!r.restarted && last_park) {
+			// Parked by the underlay gate: the interface comes up on the new
+			// configuration as soon as an uplink covers it, and the caller
+			// says so.
 			r.waiting_for_uplink = last_park;
+		} else if (!r.restarted) {
+			_underlay.park(s.name, ACTIVATION_FAILED);
+			r.ok = false;
+			r.activation_pending = true;
+			r.error = { code: 'provider', message: 'the renewed registration is stored, but ' + ACTIVATION_FAILED };
+		}
 	}
+	restore_wan_default(snap);
 	return r;
 }
 
@@ -1437,7 +1457,7 @@ function delete_instance(uci, name) {
 
 return {
 	ensure_registration, renew_registration, current_peer, restore_peer, write_relay,
-	build_peer, endpoint_text, bring_up, parked, WAITING,
+	build_peer, endpoint_text, bring_up, parked, WAITING, ACTIVATION_FAILED,
 	instance_of,
 	verify_handshake, connect_one, apply, disconnect, clear_credentials,
 	tear_down_peer, saved_ipv6_capable, drop_noncompliant_peer, teardown_note,

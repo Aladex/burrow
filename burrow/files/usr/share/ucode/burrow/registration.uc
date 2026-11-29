@@ -13,13 +13,26 @@
 // Order and recovery, for every provider:
 //   1. the provider registers (or renews) — nothing local has changed yet;
 //   2. the store records it — on failure the new registration is given up
-//      again with the provider (best effort) and nothing local changes;
-//   3. the interface gets the key and addresses — on failure the store is
-//      put back as it was and the registration is given up again.
-// So the store and the interface never disagree after a call returns, and a
-// failed call reports the failure instead of stale data. A renewal that
-// cannot be stored leaves the previous registration in place; it stays due,
-// and the next tick tries again.
+//      again with the provider (best effort) and nothing local changes.
+//      When the interface is about to change, the record is marked
+//      `pending`: a random tag, the record it replaces, and whether it is a
+//      first registration or a renewal;
+//   3. the interface gets the key and addresses, and the same tag in
+//      burrow_registration, in one commit — on failure the store is put
+//      back as it was and a first registration is given up again;
+//   4. the mark is cleared.
+// A renewal that cannot be stored leaves the previous registration in place;
+// it stays due, and the next tick tries again.
+//
+// When step 3 fails and the store cannot be put back either, or step 4
+// fails, or the process dies between two steps, the record keeps its mark.
+// The caller is told so. A marked record is due at once, and the next
+// renewal or ensure (the daemon's tick, an apply) repairs it before anything
+// else, under the instance lock: the interface's tag says which side it
+// reached. Its tag → the interface holds the new registration, and only the
+// mark is cleared. Anything else → it never got there: the record it replaced
+// is put back, and a first registration is given up with the provider. A
+// repair that cannot write the store keeps the mark for the next tick.
 //
 // One instance's register / renew / unregister run under a lock of that
 // instance, with the stored state re-read under it: the daemon's renewal and
@@ -51,6 +64,10 @@ const INSTANCE_LOCK_WAIT_MS = 90000;
 // that comes later (a short registration must not be renewed the moment it
 // is made).
 const RENEW_MARGIN = 7 * 86400;
+
+// The interface option that carries the tag of the registration written to
+// it (see the order above). Not a secret: a random token.
+const IFACE_TAG = 'burrow_registration';
 
 // The two writes that can fail, in one object so a test can make each of
 // them fail on purpose (and shorten the lock wait).
@@ -145,15 +162,30 @@ function strip(registration) {
 }
 
 // Store one instance's registration. The private key is stripped: the core
-// keeps it on the interface only. Bool.
-function record(instance, provider_id, registration, public_key) {
+// keeps it on the interface only. `pending` marks a record whose interface
+// write has not been confirmed yet (see the order above). Bool.
+function record(instance, provider_id, registration, public_key, pending) {
 	let n = _common.validate_instance(instance);
 	if (!n || type(registration) != 'object')
 		return false;
 	let rec = { provider: provider_id, registration: strip(registration), registered_at: time() };
 	if (public_key)
 		rec.public_key = public_key;
+	if (pending)
+		rec.pending = pending;
 	return update(function(all) { all[n] = rec; });
+}
+
+// Drop the mark from one instance's record: its interface write is confirmed.
+// Only the record carrying `tag` is touched — a newer one stays as it is.
+function settle(instance, tag) {
+	let n = _common.validate_instance(instance);
+	if (!n)
+		return false;
+	return update(function(all) {
+		if (type(all[n]) == 'object' && type(all[n].pending) == 'object' && all[n].pending.tag == tag)
+			delete all[n].pending;
+	});
 }
 
 // Put one instance's record back as it was (null = no record).
@@ -245,7 +277,63 @@ function give_up(uci, res, registration, why) {
 // commit can put them back. Real uci would discard the staged changes on
 // revert alone; restoring them explicitly also covers a cursor that applied
 // them already.
-const IFACE_OPTS = [ 'proto', 'vpn_type', 'private_key', 'addresses' ];
+const IFACE_OPTS = [ 'proto', 'vpn_type', 'private_key', 'addresses', IFACE_TAG ];
+
+function new_tag() {
+	let raw = readfile('/dev/urandom', 8);
+	return (raw != null && length(raw) == 8) ? hexenc(raw) : sprintf('%x-%x', time(), clock()[1]);
+}
+
+// The mark a record carries until its interface write is confirmed.
+function pending_mark(stage, previous) {
+	return { tag: new_tag(), stage: stage, previous: previous, since: time() };
+}
+
+// A failure that left the instance marked for repair: said as it is, and
+// flagged so a caller can tell it from one that changed nothing.
+function needs_repair(message) {
+	let r = fail('provider', message + '; the instance is marked for repair, which the next tick or apply ' +
+		'completes');
+	r.needs_repair = true;
+	return r;
+}
+
+// Resolve a record that still carries its mark (see the order at the top).
+// Runs under the instance lock. Returns { ok, outcome: 'kept'|'reverted' }
+// or a failure that leaves the mark for the next tick.
+function repair(uci, res, iface, rec) {
+	let p = rec.pending;
+	let name = res.s.name;
+	if (type(p) != 'object' || type(p.tag) != 'string')
+		return fail('provider', 'the repair mark of ' + name + ' is unreadable; clear the credentials and apply again');
+	if (uci.get('network', iface, IFACE_TAG) == p.tag) {
+		if (!settle(name, p.tag))
+			return fail('provider', 'the registration of ' + name + ' is on the interface, but the store ' +
+				'cannot be written to say so; tried again on the next tick');
+		_common.log(sprintf('%s: the interface holds the registration an earlier call stored; repaired', name));
+		return { ok: true, outcome: 'kept' };
+	}
+	let previous = (type(p.previous) == 'object') ? p.previous : null;
+	if (!restore(name, previous))
+		return fail('provider', 'the registration of ' + name + ' never reached the interface, and the store ' +
+			'cannot be put back yet; tried again on the next tick');
+	if (p.stage == 'register' && rec.provider == res.provider.id)
+		give_up(uci, res, rec.registration, 'the registration never reached the interface');
+	_common.log(sprintf('%s: a registration that never reached the interface was taken back; repaired', name));
+	return { ok: true, outcome: 'reverted' };
+}
+
+// The record of an instance, with an unfinished mark repaired first.
+// { ok, rec, repaired? } or a failure.
+function read_repaired(uci, res, iface) {
+	let rec = read(res.s.name);
+	if (!rec || rec.pending == null)
+		return { ok: true, rec: rec };
+	let rp = repair(uci, res, iface, rec);
+	if (!rp.ok)
+		return rp;
+	return { ok: true, rec: read(res.s.name), repaired: rp.outcome };
+}
 
 function snapshot_iface(uci, iface) {
 	let snap = { exists: uci.get('network', iface) != null, values: {} };
@@ -295,7 +383,9 @@ function register_new(uci, res, iface) {
 		return fail('provider', 'the registration carries no usable private key');
 
 	let before = read(res.s.name);
-	if (!record(res.s.name, res.provider.id, r.registration, made ? made.public_key : r.registration.public_key)) {
+	let mark = pending_mark('register', before);
+	if (!record(res.s.name, res.provider.id, r.registration, made ? made.public_key : r.registration.public_key,
+	    mark)) {
 		give_up(uci, res, r.registration, 'the registration could not be stored');
 		return fail('provider', 'the registration could not be stored; nothing was changed');
 	}
@@ -306,14 +396,20 @@ function register_new(uci, res, iface) {
 	uci.set('network', iface, 'vpn_type', 'burrow');
 	uci.set('network', iface, 'private_key', private_key);
 	uci.set('network', iface, 'addresses', r.registration.addresses);
+	uci.set('network', iface, IFACE_TAG, mark.tag);
 	if (!io.commit_network(uci)) {
 		restore_iface(uci, iface, snap);
-		restore(res.s.name, before);
+		if (!restore(res.s.name, before))
+			return needs_repair('the key could not be written to the interface, and the registration store ' +
+				'could not be put back');
 		give_up(uci, res, r.registration, 'the key could not be written to the interface');
 		return fail('provider', 'the key could not be written to the interface; nothing was changed');
 	}
 	_common.log(sprintf('registered a key for %s with %s', res.s.name, res.provider.name));
-	return { ok: true, registration: strip(r.registration) };
+	let out = { ok: true, registration: strip(r.registration) };
+	if (!settle(res.s.name, mark.tag))
+		out.repair_pending = true;
+	return out;
 }
 
 // The instance's registration: the stored one when the interface still has
@@ -327,7 +423,10 @@ function ensure(uci, res) {
 	if (bad)
 		return bad;
 	return with_instance(res.s.name, function() {
-		let rec = read(res.s.name);
+		let rd = read_repaired(uci, res, iface);
+		if (!rd.ok)
+			return rd;
+		let rec = rd.rec;
 		if (rec && rec.provider == res.provider.id &&
 		    _common.validate_wg_key(uci.get('network', iface, 'private_key')))
 			return { ok: true, registration: rec.registration };
@@ -349,9 +448,23 @@ function renew(uci, res) {
 	if (bad)
 		return bad;
 	return with_instance(res.s.name, function() {
-		let rec = read(res.s.name);
-		if (!rec || rec.provider != res.provider.id)
-			return fail('invalid_input', 'this instance has no registration to renew yet; apply first');
+		let rd = read_repaired(uci, res, iface);
+		if (!rd.ok)
+			return rd;
+		let rec = rd.rec;
+		// The repair found the renewal it was marked for on the interface: it
+		// is done, and the next one is not due yet.
+		if (rd.repaired == 'kept' && rec)
+			return { ok: true, registration: rec.registration, repaired: 'kept', key_changed: false,
+				addresses_changed: false, dns_changed: false };
+		if (!rec || rec.provider != res.provider.id) {
+			let r = fail('invalid_input', (rd.repaired == 'reverted')
+				? 'a registration that never reached the interface was given up; apply again to register one'
+				: 'this instance has no registration to renew yet; apply first');
+			if (rd.repaired)
+				r.repaired = rd.repaired;
+			return r;
+		}
 		let key = (res.caps.key_source == 'core') ? { public_key: rec.public_key } : null;
 		if (key && !_common.validate_wg_key(key.public_key))
 			return fail('invalid_input', 'the stored public key is missing; clear the credentials and apply again');
@@ -368,25 +481,34 @@ function renew(uci, res) {
 		let new_addrs = sprintf('%J', uci.get('network', iface, 'addresses')) != sprintf('%J', r.registration.addresses);
 		let new_dns = sprintf('%J', rec.registration.dns) != sprintf('%J', r.registration.dns);
 
-		if (!record(res.s.name, res.provider.id, r.registration, rec.public_key))
+		let mark = (new_key || new_addrs) ? pending_mark('renew', rec) : null;
+		if (!record(res.s.name, res.provider.id, r.registration, rec.public_key, mark))
 			return fail('provider', 'the renewal could not be stored; the previous registration stays and ' +
 				'the renewal is tried again');
-		if (new_key || new_addrs) {
+		let out = { ok: true, registration: strip(r.registration), key_changed: new_key || new_addrs,
+			addresses_changed: new_addrs, dns_changed: new_dns };
+		if (mark) {
 			let snap = snapshot_iface(uci, iface);
 			if (new_key)
 				uci.set('network', iface, 'private_key', pk);
 			if (new_addrs)
 				uci.set('network', iface, 'addresses', r.registration.addresses);
+			uci.set('network', iface, IFACE_TAG, mark.tag);
 			if (!io.commit_network(uci)) {
 				restore_iface(uci, iface, snap);
-				restore(res.s.name, rec);
+				if (!restore(res.s.name, rec))
+					return needs_repair('the renewed key could not be written to the interface, and the ' +
+						'registration store could not be put back');
 				return fail('provider', 'the renewed key could not be written to the interface; ' +
 					'the previous registration stays and the renewal is tried again');
 			}
+			if (!settle(res.s.name, mark.tag))
+				out.repair_pending = true;
 		}
+		if (rd.repaired)
+			out.repaired = rd.repaired;
 		_common.log(sprintf('renewed the key registration of %s', res.s.name));
-		return { ok: true, registration: strip(r.registration), key_changed: new_key || new_addrs,
-			addresses_changed: new_addrs, dns_changed: new_dns };
+		return out;
 	});
 }
 
@@ -434,7 +556,11 @@ function renew_at(rec) {
 	return (half > at) ? half : at;
 }
 
+// Due at its renewal time — and at once while the record carries a repair
+// mark, so the daemon's next tick resolves it.
 function due(rec, now) {
+	if (type(rec) == 'object' && rec.pending != null)
+		return true;
 	let at = renew_at(rec);
 	return at != null && now >= at;
 }
@@ -446,6 +572,6 @@ function expired(rec, now) {
 }
 
 return {
-	STORE, RENEW_MARGIN, io, load_all, read, record, restore, forget, all, core_keypair,
+	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, read, record, settle, restore, forget, all, core_keypair,
 	with_instance, ensure, renew, unregister, renew_at, due, expired
 };

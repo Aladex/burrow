@@ -458,6 +458,11 @@ function reconcile_one(uci, s, by, data) {
 	release_lock(lock);
 	if (up)
 		_common.log(name + ': bringing the tunnel up' + (via ? ' through uplink ' + via : ''));
+	// The gate let it through (and so cleared its park) but ifup failed: what
+	// was owed stays owed, or the next tick would find nothing waiting and
+	// never try again.
+	else if (!_apply.parked())
+		_underlay.park(name, _apply.ACTIVATION_FAILED);
 	return up ? 'brought up' : 'waiting';
 }
 

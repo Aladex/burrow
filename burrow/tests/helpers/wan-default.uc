@@ -14,6 +14,12 @@
 //   PVT_MODE=underlay
 //       Prints the endpoint underlay pick for PVT_ENDPOINT and the
 //       leak verdict on the kernel's route to it, as { iface, refused, leak }.
+//   PVT_MODE=renew
+//       Stores a registration for instance `main` (offline 'local' provider,
+//       public key PVT_PUBLIC_KEY) whose addresses differ from the
+//       interface's, then runs the key renewal, which brings the interface
+//       up again on them. The reload is whatever the `ifup` first on PATH
+//       does. Prints { ok, key_changed, restarted }.
 //
 // Why a separate process: the code under test shells out to `ip` and `ubus`,
 // and the test has to decide what those answer. ucode cannot change its own
@@ -42,6 +48,16 @@ if (getenv('PVT_MODE') == 'underlay') {
 	exit(0);
 }
 
+if (getenv('PVT_MODE') == 'renew') {
+	push(REQUIRE_SEARCH_PATH, getenv('PVT_TESTS') + '/fixtures/loader/*.uc');
+	const _registration = require('burrow.registration');
+	_registration.record('main', 'local', { addresses: [ '10.64.1.2/32', 'fd64::1:2/128' ],
+		dns: { v4: [ '10.64.1.1' ] }, id: 'dev-main-1', name: 'router main', expires_at: time() + 86400 },
+		getenv('PVT_PUBLIC_KEY'));
+	let r = _apply.renew_registration(cursor(), 'main');
+	printf('%J\n', { ok: r.ok, key_changed: r.key_changed, restarted: r.restarted });
+	exit(0);
+}
 if (getenv('PVT_MODE') == 'uplinks') {
 	let data = _routing.netifd_dump();
 	let out = [];

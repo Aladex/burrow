@@ -301,6 +301,115 @@ function config(sections) {
 		sprintf('%J', f.uci.get('network', 'burrow', 'addresses')) == sprintf('%J', r.registration.addresses));
 }
 
+// ── a rollback that cannot complete is repaired on the next tick ────────
+// The interface write fails and so does putting the store back: the record
+// keeps its repair mark, the caller is told, the record is due at once, and
+// the next tick (or apply) brings store and interface into agreement. And
+// the other way round: the interface write went through but the mark could
+// not be cleared.
+{
+	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let fresh = function() {
+		unlink(R.STORE);
+		unlink(STATE + '/local.json');
+		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1' } }, network: {}, firewall: {}, dhcp: {} };
+		let uci = cursor();
+		return { uci: uci, res: I.resolve(uci, 'main') };
+	};
+	let SVC = require('burrow.service');
+	let real_write = R.io.write_store, real_commit = R.io.commit_network;
+	let writes = 0;
+	// The first store write goes through, every later one fails.
+	let first_write_only = function(all) { return (writes++ == 0) ? real_write(all) : false; };
+	let agree = function(uci) {
+		let rec = R.read('main');
+		return rec != null && rec.pending == null &&
+			sprintf('%J', rec.registration.addresses) == sprintf('%J', uci.get('network', 'burrow', 'addresses'));
+	};
+
+	// First registration.
+	let f = fresh();
+	writes = 0;
+	R.io.write_store = first_write_only;
+	R.io.commit_network = function(uci) { return false; };
+	let r = R.ensure(f.uci, f.res);
+	R.io.write_store = real_write;
+	R.io.commit_network = real_commit;
+	check('a first registration whose key and rollback both fail says so', r.ok === false &&
+		r.needs_repair === true && index(r.error.message, 'nothing was changed') < 0 &&
+		index(r.error.message, 'marked for repair') >= 0, sprintf('%J', r));
+	let rec = R.read('main');
+	check('and the record stays, marked as an unfinished first registration', rec != null &&
+		rec.pending.stage == 'register' && rec.pending.previous == null, sprintf('%J', rec));
+	check('and the interface has no key', f.uci.get('network', 'burrow', 'private_key') == null);
+	check('and the registration is not given up yet (the mark still needs it)', calls().unregister == null);
+	check('and the daemon finds it due at once', SVC.should_renew_registration(rec, time()) === true);
+	check('and the status says a repair is pending',
+		require('burrow.status').status(f.uci, 'main').registration.repair_pending === true);
+	r = A.renew_registration(f.uci, 'main');
+	check('the next tick takes the registration back', R.read('main') == null && r.repaired == 'reverted',
+		sprintf('%J', r));
+	check('and gives it up with the provider', calls().unregister == 1, sprintf('%J', calls()));
+	check('and asks for an apply, which registers afresh', r.ok === false && index(r.error.message, 'apply') >= 0);
+	r = R.ensure(f.uci, f.res);
+	check('after which store and interface agree', r.ok === true && agree(f.uci) && calls().register == 2,
+		sprintf('%J', R.read('main')));
+
+	// The same failure, resolved by an apply instead of the tick.
+	f = fresh();
+	writes = 0;
+	R.io.write_store = first_write_only;
+	R.io.commit_network = function(uci) { return false; };
+	R.ensure(f.uci, f.res);
+	R.io.write_store = real_write;
+	R.io.commit_network = real_commit;
+	r = R.ensure(f.uci, f.res);
+	check('an apply repairs it first and then registers', r.ok === true && agree(f.uci) &&
+		calls().register == 2 && calls().unregister == 1, sprintf('%J', calls()));
+
+	// Renewal.
+	f = fresh();
+	R.ensure(f.uci, f.res);
+	let first = R.read('main');
+	f.uci.set('network', 'burrow', 'addresses', [ '10.99.9.9/32' ]);
+	writes = 0;
+	R.io.write_store = first_write_only;
+	R.io.commit_network = function(uci) { return false; };
+	r = R.renew(f.uci, f.res);
+	R.io.write_store = real_write;
+	R.io.commit_network = real_commit;
+	check('a renewal whose key and rollback both fail says so', r.ok === false && r.needs_repair === true &&
+		index(r.error.message, 'previous registration stays') < 0, sprintf('%J', r));
+	rec = R.read('main');
+	check('and the renewed record stays, marked with the one it replaced', rec.pending.stage == 'renew' &&
+		sprintf('%J', rec.pending.previous.registration) == sprintf('%J', first.registration), sprintf('%J', rec));
+	check('and the interface keeps what it had', sprintf('%J', f.uci.get('network', 'burrow', 'addresses')) ==
+		'[ "10.99.9.9/32" ]');
+	check('and although the renewed registration is not due, the record is', R.due(rec, time()) === true &&
+		R.renew_at(rec) > time());
+	r = A.renew_registration(f.uci, 'main');
+	check('the next tick puts the previous record back and renews again', r.repaired == 'reverted' &&
+		r.key_changed === true && agree(f.uci), sprintf('%J', r));
+	check('and keeps the device slot', calls().unregister == null && calls().register == 1, sprintf('%J', calls()));
+
+	// The interface write went through; clearing the mark did not.
+	f = fresh();
+	writes = 0;
+	R.io.write_store = first_write_only;
+	r = R.ensure(f.uci, f.res);
+	R.io.write_store = real_write;
+	rec = R.read('main');
+	check('a registration whose mark cannot be cleared works and says a repair is pending', r.ok === true &&
+		r.repair_pending === true && rec.pending != null &&
+		f.uci.get('network', 'burrow', R.IFACE_TAG) == rec.pending.tag, sprintf('%J', [ r, rec ]));
+	r = A.renew_registration(f.uci, 'main');
+	check('the next tick finds it on the interface and only clears the mark', r.ok === true &&
+		r.repaired == 'kept' && R.read('main').pending == null && calls().renew == null && agree(f.uci),
+		sprintf('%J', [ r, calls() ]));
+	unlink(R.STORE);
+}
+
 // ── the store survives what it cannot read or write ──────────────────────
 {
 	unlink(R.STORE);
@@ -408,6 +517,54 @@ function config(sections) {
 		sprintf('%J', uci.get('network', 'burrow', 'dns')));
 	unlink(R.STORE);
 	unlink(STATE + '/ifup.log');
+}
+
+// ── an activation that fails stays owed until it succeeds ───────────────
+// The gate lets the renewal's activation through (nohostroute), ifup fails:
+// the caller is told, and the reconcile on every following tick brings it up
+// although the registration is no longer due, until it comes up once.
+{
+	unlink(R.STORE);
+	unlink(STATE + '/local.json');
+	unlink(STATE + '/ifup.log');
+	unlink(STATE + '/ifup-ok');
+	const UL = require('burrow.underlay');
+	const ROT = require('burrow.rotate');
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1' } },
+		network: { peer_burrow: { '.type': 'wireguard_burrow', interface: 'burrow', endpoint_host: '198.51.100.7',
+			endpoint_port: '51820', public_key: KEY } }, firewall: {}, dhcp: {} };
+	let uci = cursor();
+	R.ensure(uci, I.resolve(uci, 'main'));
+	uci.set('network', 'burrow', 'auto', '1');
+	uci.set('network', 'burrow', 'nohostroute', '1');
+	uci.set('network', 'burrow', 'addresses', [ '10.99.9.9/32' ]);
+	uci.commit('network');
+	let ifups = function() { return length(match(readfile(STATE + '/ifup.log') || '', /ifup burrow/g)); };
+	let real_dump = RT.netifd_dump;
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: false, proto: 'wireguard' } ] }; };
+	// netifd accepts the reloads (stubs/ubus); only ifup is in question here.
+	writefile(STATE + '/ubus-reload-ok', '');
+
+	let r = A.renew_registration(uci, 'main');
+	check('a renewal whose activation fails is not reported as done', r.ok === false && r.restarted === false &&
+		r.activation_pending === true && index(r.error.message, 'ifup') >= 0 && ifups() == 1, sprintf('%J', r));
+	check('and the activation stays owed', UL.waiting('main') == A.ACTIVATION_FAILED, UL.waiting('main'));
+	check('while the registration itself is no longer due', R.due(R.read('main'), time()) === false);
+	let out = ROT.uplink_reconcile(uci);
+	check('the next tick tries it again and, failing, keeps it owed', out.main == 'waiting' && ifups() == 2 &&
+		UL.waiting('main') == A.ACTIVATION_FAILED, sprintf('%J', [ out, UL.waiting('main') ]));
+	writefile(STATE + '/ifup-ok', '1');
+	out = ROT.uplink_reconcile(uci);
+	check('once ifup works, the tick brings it up', out.main == 'brought up' && ifups() == 3, sprintf('%J', out));
+	check('and nothing is owed any more', UL.waiting('main') == null, UL.waiting('main'));
+	out = ROT.uplink_reconcile(uci);
+	check('so the tick after leaves it alone', out.main == 'down' && ifups() == 3, sprintf('%J', out));
+
+	RT.netifd_dump = real_dump;
+	unlink(STATE + '/ubus-reload-ok');
+	unlink(STATE + '/ifup-ok');
+	unlink(STATE + '/ifup.log');
+	unlink(R.STORE);
 }
 
 // ── a first apply uses the resolvers its registration brought ────────────

@@ -190,7 +190,7 @@ function write_config(sc, dir) {
 		writefile(dir + '/dump.json', sprintf('%J', { interface: sc.dump }));
 	let cfg = dir + '/uci.json';
 	writefile(cfg, sprintf('%J', { network: sc.network, firewall: sc.firewall,
-		burrow: {}, dhcp: {} }));
+		burrow: sc.burrow || {}, dhcp: {} }));
 	return cfg;
 }
 function helper_cmd(dir, cfg, bindir, env) {
@@ -500,6 +500,38 @@ function owner(extra) {
 	eq('heal owner: exactly the lost DS-Lite default is put back', r.adds, RESTORE_DSLITE);
 	eq('heal owner: reported as success', r.ret, true);
 	eq('heal owner: logged as restored, once', said(r.log, /restored missing WAN default route on ds-dslite/), 1);
+}
+
+// A key renewal that changes the interface brings it up again, and that
+// ifup is the same netifd reload: it runs between the same snapshot and heal
+// as apply and rotation. The fake ifup takes the main default the way the
+// reload was seen to.
+{
+	let sc = owner({
+		burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1' } },
+		network: network({ burrow: { auto: '1', nohostroute: '1', private_key: KEY,
+			addresses: [ '10.99.9.9/32' ] } })
+	});
+	let cfg = stage(sc);
+	writefile(FAKE + '/ifup', '#!/bin/sh\necho "ifup $1" >> "$PVT_FAKE/ifup.log"\n' +
+		'cp "$PVT_FAKE/default.after" "$PVT_FAKE/default"\nexit 0\n');
+	chmod(FAKE + '/ifup', 0o755);
+	system([ 'rm', '-rf', FAKE + '/state', FAKE + '/run' ]);
+	mkdir(FAKE + '/state');
+	mkdir(FAKE + '/run');
+	let out = trim(sh_out(helper_cmd(FAKE, cfg, FAKE, 'PVT_MODE=renew PVT_PUBLIC_KEY=' + KEY +
+		' BURROW_STATE_DIR=' + FAKE + '/state BURROW_RUN_DIR=' + FAKE + '/run')));
+	let ret;
+	try { ret = json(out); } catch (e) { ret = { unparsable: out + ' ' + (readfile(FAKE + '/stderr') || '') }; }
+	ok('heal renewal: the renewal changed the interface and brought it up again',
+		ret.ok === true && ret.key_changed === true && ret.restarted === true &&
+		index(readfile(FAKE + '/ifup.log') || '', 'ifup burrow') >= 0, sprintf('%J', ret));
+	eq('heal renewal: the DS-Lite default its reload took is put back',
+		filter(split(trim(readfile(FAKE + '/ip.log') || ''), '\n'), function(l) { return l != ''; }), RESTORE_DSLITE);
+	ok('heal renewal: and the main table holds it again',
+		index(readfile(FAKE + '/default') || '', 'default dev ds-dslite') == 0, readfile(FAKE + '/default'));
+	system([ 'rm', '-rf', FAKE + '/state', FAKE + '/run' ]);
+	unlink(FAKE + '/ifup');
 }
 // PPPoE over a TAP, as the classification saw it: an interface that
 // claims a default, on a device every per-device rule admits, named to sort
@@ -819,7 +851,7 @@ for (let name in [ 'via', 'metric', 'proto', 'dev', 'src', 'onlink' ]) {
 {
 	let SRC = getenv('PVT_TESTS') + '/../files/usr/share/ucode/burrow/';
 	let RELOADS = [ 'commit_routing(', 'settle_ipv6(', 'apply_inner(', 'rotate_inner(',
-		"'network', 'reload'", "'ifdown'", "'ifup'", 'tear_down_peer(' ];
+		"'network', 'reload'", "'ifdown'", "'ifup'", 'tear_down_peer(', 'bring_up(' ];
 	let sites = 0;
 	for (let f in [ 'apply.uc', 'rotate.uc' ]) {
 		let src = readfile(SRC + f) || '';
@@ -846,7 +878,7 @@ for (let name in [ 'via', 'metric', 'proto', 'dev', 'src', 'onlink' ]) {
 				length(match(body, /restore_wan_default\(/g)), name);
 		}
 	}
-	eq('callers: every heal site was checked (apply, disconnect, delete twice, rotate)', sites, 5);
+	eq('callers: every heal site was checked (apply, disconnect, delete twice, rotate, key renewal)', sites, 6);
 }
 
 // ── Against the real kernel ──────────────────────────────────────────────
