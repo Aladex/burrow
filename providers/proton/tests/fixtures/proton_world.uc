@@ -49,6 +49,7 @@ function make(env, opts) {
 		sessions: {},       // access token -> { uid, refresh, twofa }
 		refresh: {},        // refresh token -> access token
 		certs: {},          // serial -> { serial, key, expires, device, superseded }
+		pages: [],          // the query of every certificate-listing request
 		log: [],
 		access_ttl: (opts && opts.access_ttl) ? opts.access_ttl : 30 * 86400,
 		logicals: (opts && opts.logicals) ? opts.logicals : null
@@ -213,11 +214,31 @@ function make(env, opts) {
 		}
 		if (m == 'DELETE' && path == '/vpn/v1/certificate')
 			return proton_error(403, 9100, 'The access token has no access to this resource');
+		// Paged like the API: newest first, at most Limit per page, and a
+		// page that starts after BeginID, the last serial of the one before.
 		if (m == 'GET' && index(path, '/vpn/v1/certificate/all?') == 0) {
-			let out = [];
+			let q = {};
+			for (let kv in split(substr(path, length('/vpn/v1/certificate/all?')), '&')) {
+				let p = split(kv, '=');
+				q[p[0]] = p[1];
+			}
+			push(world.pages, q);
+			let all = [];
 			for (let s, c in world.certs)
 				if (!c.superseded)
-					push(out, cert_record(c));
+					push(all, c);
+			sort(all, function(a, b) { return int(b.serial) - int(a.serial); });
+			let start = 0;
+			if (q.BeginID != null) {
+				start = length(all);
+				for (let i, c in all)
+					if (c.serial == q.BeginID)
+						start = i + 1;
+			}
+			let limit = int(q.Limit || 50);
+			let out = [];
+			for (let i = start; i < length(all) && length(out) < limit; i++)
+				push(out, cert_record(all[i]));
 			return reply(200, { Code: 1000, Certificates: out });
 		}
 		return proton_error(404, 404, 'no such endpoint');

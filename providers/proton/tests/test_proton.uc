@@ -298,6 +298,20 @@ function proton_reply(status, code, error, headers) {
 	check('under the session lock', index(e2.j.locks, 'session') >= 0);
 	check('which matches the old daemon rule', OLD.ACCESS_REFRESH_MARGIN == API.ACCESS_REFRESH_MARGIN);
 
+	// A refresh on request, whatever the margin says.
+	let ef = env();
+	signin(ef);
+	let fs0 = ef.j.secrets.session || {};
+	n = length(ef.j.requests);
+	check('maintain() with nothing due and no force stays quiet', P.maintain(ef.A(), { force: false }).ok === true &&
+		length(ef.j.requests) == n);
+	r = P.maintain(ef.A(), { force: true });
+	check('maintain({ force: true }) refreshes although nothing is due', r.ok === true &&
+		length(ef.j.requests) == n + 1 && last(ef).url == W.BASE + '/auth/refresh', sprintf('%J', ef.paths()));
+	check('and stores the rotated pair', (ef.j.secrets.session || {}).access_token != fs0.access_token);
+	r = P.maintain(env().A(), { force: true });
+	check('a forced refresh without a session is not_logged_in', r.error && r.error.code == 'not_logged_in');
+
 	let e3 = env();
 	signin(e3);
 	e3.b.advance(25 * 86400 + 60);
@@ -534,6 +548,31 @@ function proton_reply(status, code, error, headers) {
 	check('without a session it is not_logged_in', P.account_info(env().A()).error.code == 'not_logged_in');
 }
 
+// ── the certificate listing, over more than one page ─────────────────────
+{
+	let e = env();
+	signin(e);
+	const KEYHEAD = '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA';
+	for (let i = 100; i < 170; i++)
+		e.w.certs['' + i] = { serial: '' + i, key: sprintf('%sold-device-%03d\n-----END PUBLIC KEY-----', KEYHEAD, i),
+			expires: (i < 105) ? e.j.now - 60 : e.j.now + 86400, device: 'phone', superseded: false };
+	let a = P.account_info(e.A());
+	check('the account card counts devices over two pages', a.ok === true && a.account.devices_used == 65,
+		sprintf('%J', a.account));
+	check('the second page starts after the first page\'s last serial', length(e.w.pages) == 2 &&
+		e.w.pages[0].BeginID == null && e.w.pages[1].BeginID == '120', sprintf('%J', e.w.pages));
+	check('both pages ask for 50 entries', length(e.w.pages) == 2 &&
+		e.w.pages[0].Limit == '50' && e.w.pages[1].Limit == '50');
+
+	// A registration with no seed whose certificate is on the second page.
+	e.w.pages = [];
+	let u = P.unregister_key(e.I('old'), { id: '107' });
+	let tb = last(e);
+	check('retirement finds a certificate beyond the first page', length(e.w.pages) == 2 && tb.method == 'POST' &&
+		tb.body.ClientPublicKey == e.w.certs['107'].key && tb.body.Duration == '10 minutes', sprintf('%J', tb.body));
+	check('and shortens it', u.ok === true && u.retained === true && index(u.message, 'within minutes') > 0);
+}
+
 // ── logout ───────────────────────────────────────────────────────────────
 {
 	let e = env();
@@ -593,11 +632,22 @@ function proton_reply(status, code, error, headers) {
 	let e = env();
 	let server = { id: 'NL#85', hop_modes: [ 'standard' ], ipv6: true, endpoints: [
 		{ host: '185.107.56.1', port: 51820, public_key: 'Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=' },
-		{ host: '185.107.56.2', port: 51820, public_key: 'yt3ntUCNj3gJ/12RQ7HZZKh4YGZzTiTHp3IBqdpBlHk=' } ] };
+		{ host: '185.107.56.2', port: 51821, public_key: 'yt3ntUCNj3gJ/12RQ7HZZKh4YGZzTiTHp3IBqdpBlHk=' },
+		{ host: '185.107.56.3', port: 51822, public_key: 'S3hDFMXJSpd9B7E67elrGoOGMJpW0ZUp8VTebZtayBQ=' } ] };
 	let r = P.peer(e.I(), server, 'standard', null);
-	check('peer() is the first endpoint with its own key and port', r.ok === true &&
-		r.peer.endpoint_host == '185.107.56.1' && r.peer.endpoint_port == 51820 &&
-		r.peer.public_key == server.endpoints[0].public_key, sprintf('%J', r));
+	let seen = {}, torn = [];
+	for (let i = 0; i < 60; i++) {
+		let x = P.peer(e.I(), server, 'standard', null);
+		let match_ep = filter(server.endpoints, function(ep) { return x.ok && ep.host == x.peer.endpoint_host &&
+			ep.port == x.peer.endpoint_port && ep.public_key == x.peer.public_key; });
+		if (length(match_ep) != 1)
+			push(torn, x);
+		else
+			seen[x.peer.endpoint_host] = true;
+	}
+	check('peer() is always one endpoint, host, port and key together', r.ok === true && length(torn) == 0,
+		sprintf('%J', torn[0]));
+	check('and the endpoint varies between calls', length(keys(seen)) >= 2, sprintf('%J', keys(seen)));
 	check('both families are routed into the tunnel', sprintf('%J', r.peer.allowed_ips) == '[ "0.0.0.0/0", "::/0" ]');
 	check('with the keepalive of the old peer', r.peer.persistent_keepalive == 25);
 	check('and no request', length(e.j.requests) == 0);

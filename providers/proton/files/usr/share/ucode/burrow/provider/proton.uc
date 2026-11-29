@@ -19,6 +19,7 @@
 
 'use strict';
 
+import { rand } from 'math';
 const API = require('burrow.provider.proton.api');
 const KEYS = require('burrow.provider.proton.keys');
 const LOGICALS = require('burrow.provider.proton.logicals');
@@ -211,10 +212,16 @@ function logout(ctx) {
 	return { ok: true };
 }
 
-// Cheap when nothing is due: no request at all.
-function maintain(ctx) {
+// Cheap when nothing is due: no request at all. `{ force: true }` refreshes
+// whatever the clock says (the "refresh now" a user can ask for); without a
+// session that is not_logged_in rather than a silent ok, because something
+// was asked for that cannot be done.
+function maintain(ctx, opts) {
+	let force = type(opts) == 'object' && opts.force === true;
 	let s = API.session_load(ctx);
-	if (!s || !API.refresh_due(s, ctx.now()))
+	if (!s)
+		return force ? fail('not_logged_in', 'there is no session to refresh') : { ok: true };
+	if (!force && !API.refresh_due(s, ctx.now()))
 		return { ok: true };
 	return API.refresh(ctx);
 }
@@ -475,7 +482,10 @@ function unregister_key(ctx, registration) {
 
 // Offline: one endpoint of the server, its own port and key. Every Proton
 // mode is a single hop to the server record (Secure Core's entry is part of
-// the logical), so an entry server is never accepted.
+// the logical), so an entry server is never accepted. A logical with several
+// physical servers spreads its users over them: the endpoint is picked at
+// random, as the relays of one logical always were, and its host, port and
+// key always come from that one endpoint.
 function peer(ctx, server, hop_mode, entry) {
 	let mode = null;
 	for (let m in HOP_MODES)
@@ -487,7 +497,8 @@ function peer(ctx, server, hop_mode, entry) {
 		return fail('invalid_input', 'Proton hop modes take no entry server');
 	if (type(server) != 'object' || type(server.hop_modes) != 'array' || index(server.hop_modes, hop_mode) < 0)
 		return fail('invalid_input', sprintf('this server does not carry hop mode "%s"', hop_mode));
-	let e = (type(server.endpoints) == 'array') ? server.endpoints[0] : null;
+	let eps = (type(server.endpoints) == 'array') ? server.endpoints : [];
+	let e = length(eps) ? eps[rand() % length(eps)] : null;
 	if (type(e) != 'object' || e.host == null || e.public_key == null)
 		return fail('invalid_input', 'the server record has no endpoint');
 	return { ok: true, peer: {

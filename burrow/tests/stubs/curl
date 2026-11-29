@@ -35,6 +35,14 @@
 # With `-D <file>` (dump the response headers, as burrow.ctx asks for) the
 # stub writes the headers a test put next to the response, in
 # <response file>.headers, or a bare status line when there are none.
+#
+# burrow.ctx passes the URL as `url = "…"` in the config rather than in argv,
+# and the body as `data-binary = "@<file>"`; the stub takes the URL from
+# there when the config has one, and copies that body to
+# $BURROW_RUN_DIR/curl-body. A test that needs curl to fail AFTER a status
+# arrived (a timeout mid-body, a size cap) puts the exit status in
+# <response file>.exit: the response is written as usual and the stub then
+# exits with it, as curl does.
 resp="${BURROW_RUN_DIR:-/tmp}/curl-response"
 
 : > "${BURROW_RUN_DIR:-/tmp}/curl-argv" 2>/dev/null
@@ -52,9 +60,17 @@ done
 # real curl would.
 [ -n "$cfg" ] && cat "$cfg" > "${BURROW_RUN_DIR:-/tmp}/curl-config" 2>/dev/null
 
-# The URL is the last argument api_call() pushes onto the curl command line.
+# The URL is the last argument api_call() pushes onto the curl command line,
+# or the config's url line.
 url=''
 for a in "$@"; do url="$a"; done
+conf="${BURROW_RUN_DIR:-/tmp}/curl-config"
+if [ -n "$cfg" ] && grep -q '^url = "' "$conf" 2>/dev/null; then
+	url=$(sed -n 's/^url = "\(.*\)"$/\1/p' "$conf" | head -1)
+fi
+body=$(sed -n 's/^data-binary = "@\(.*\)"$/\1/p' "$conf" 2>/dev/null | head -1)
+rm -f "${BURROW_RUN_DIR:-/tmp}/curl-body"
+[ -n "$cfg" ] && [ -n "$body" ] && cat "$body" > "${BURROW_RUN_DIR:-/tmp}/curl-body" 2>/dev/null
 
 dir="${BURROW_RUN_DIR:-/tmp}/curl-responses"
 if [ -d "$dir" ]; then
@@ -71,6 +87,8 @@ fi
 [ -n "$resp" ] && [ -f "$resp" ] || exit 7
 
 code=$(sed -n '1p' "$resp")
+rc=0
+[ -f "$resp.exit" ] && rc=$(cat "$resp.exit")
 out=''
 wflag=''
 prev=''
@@ -109,4 +127,4 @@ else
 	tail -n +2 "$resp"
 	printf '%s' "$code"
 fi
-exit 0
+exit "$rc"

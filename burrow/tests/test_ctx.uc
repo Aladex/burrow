@@ -102,17 +102,30 @@ function make(extra) {
 	check('a POST goes through', r.status == 200);
 	check('the bearer token is not in curl\'s argv', index(argv, TOKEN) < 0);
 	check('the request body is not in curl\'s argv', index(argv, PROOF) < 0);
-	check('the token reaches curl through its config pipe',
+	check('the token reaches curl through its config file',
 		index(conf, 'header = "Authorization: Bearer ' + TOKEN + '"') >= 0);
-	check('the body is read from a second pipe', match(conf, /data-binary = "@\/proc\/self\/fd\/[0-9]+"/) != null);
+	check('the body is read from a second file', match(conf, /data-binary = "@[^"]*burrow_http_request[^"]*\.tmp"/) != null,
+		conf);
+	check('and arrives intact', (readfile(RUN + '/curl-body') || '') == sprintf('%J', { Proof: PROOF }));
 	check('and the body is sent as JSON', index(conf, 'Content-Type: application/json') >= 0);
-	check('curl reads its options from a pipe', match(argv, /--config\n\/proc\/self\/fd\/[0-9]+\n/) != null);
+	check('curl reads its options from a file on the run directory',
+		match(argv, /--config\n[^\n]*burrow_http_config[^\n]*\.tmp\n/) != null, argv);
+	check('the config, body and header files are gone afterwards', length(leftovers()) == 0, sprintf('%J', leftovers()));
 	check('the method is set explicitly', index(conf, 'request = "POST"') >= 0);
 	check('curl stays on https and follows no redirect',
 		index(argv, '--proto\n=https\n') >= 0 && index(argv, '--location') < 0 &&
 		match(argv, /(^|\n)-L\n/) == null);
 	check('TLS is never switched off', index(argv, '--insecure') < 0 && match(argv, /(^|\n)-k\n/) == null);
 	check('a neutral User-Agent is added', index(conf, 'header = "User-Agent: burrow/') >= 0);
+
+	// The URL is a request value like any other: a token in its query must
+	// not reach argv either.
+	respond(200, {});
+	r = ctx.http({ url: 'https://api.example.invalid/list?access=query-token-Wq81Ze40Rt27' });
+	argv = sent_argv();
+	check('a URL goes through the config, not argv', r.status == 200 &&
+		index(sent_config(), 'url = "https://api.example.invalid/list?access=query-token-Wq81Ze40Rt27"') >= 0 &&
+		index(argv, 'api.example.invalid') < 0 && index(argv, 'query-token-Wq81Ze40Rt27') < 0, argv);
 
 	respond(200, {});
 	ctx.http({ url: 'https://api.example.invalid/ua', headers: { 'User-Agent': 'custom/1' } });
@@ -143,11 +156,19 @@ function make(extra) {
 		{ url: 'https://api.example.invalid/', headers: { 'X-A': 'a\\nb' } });
 	refused('a malformed header name is refused',
 		{ url: 'https://api.example.invalid/', headers: { 'X A': 'b' } });
+	// Under REG_NEWLINE an anchored test passes when ANY line matches; the
+	// second line would be read by curl as an option of its own.
+	refused('a header name with a newline and another curl option is refused',
+		{ url: 'https://api.example.invalid/', headers: { 'X-A\ninsecure\nX-B': 'v' } });
+	refused('a URL carrying user:password@ is refused',
+		{ url: 'https://owner:secret-Pw11@api.example.invalid/' });
+	refused('a URL carrying a bare user@ is refused', { url: 'https://token-Qz55@api.example.invalid/' });
+	refused('a URL with a newline is refused', { url: 'https://api.example.invalid/\nurl = "https://other"' });
 	refused('an unknown method is refused', { method: 'TRACE', url: 'https://api.example.invalid/' });
 	let big = '';
-	for (let i = 0; i < 4000; i++)
+	for (let i = 0; i < 16000; i++)
 		big += 'abcdefghijklmnopq';
-	refused('an oversized request body is refused', { method: 'POST',
+	refused('a request body over 256 KiB is refused', { method: 'POST',
 		url: 'https://api.example.invalid/', body: { blob: big } });
 
 	// Over 1 MiB in normal mode: status 0 and the hint to ask for large.
@@ -159,6 +180,19 @@ function make(extra) {
 	check('a normal response over 1 MiB is status 0', r.status == 0 && r.body == '' && r.json == null);
 	check('and says to ask for it in large mode', index('' + r.error, 'large') >= 0, r.error);
 	mb = null;
+
+	// curl failing after the status line arrived: the partial body is not an
+	// answer.
+	respond(200, { partial: 'part-of-a-body' });
+	writefile(RESP + '.exit', '28');
+	r = ctx.http({ url: 'https://api.example.invalid/slow-body' });
+	check('a timeout after a 200 is a failure, not a 200', r.status == 0 && r.body == '' && r.json == null,
+		sprintf('%J', r));
+	check('and says it timed out', index('' + r.error, 'timed out') >= 0, r.error);
+	writefile(RESP + '.exit', '18');
+	r = ctx.http({ url: 'https://api.example.invalid/cut-body' });
+	check('a body cut short after a 200 is a failure', r.status == 0 && r.body == '', sprintf('%J', r));
+	unlink(RESP + '.exit');
 
 	no_response();
 	r = ctx.http({ url: 'https://api.example.invalid/down' });
@@ -192,6 +226,19 @@ function make(extra) {
 	check('a body larger than max_size is status 0', r.status == 0 && r.body == '',
 		sprintf('%J', r));
 	check('and the file is removed', length(leftovers()) == 0);
+
+	// curl stopping at max_size after the headers: the partial download is
+	// dropped, the file with it.
+	respond(200, text, null, true);
+	writefile(RESP + '.exit', '63');
+	r = ctx.http({ url: 'https://api.example.invalid/list', large: true, max_size: 4096 });
+	check('a size cap hit after a 200 is a failure', r.status == 0 && r.body == '' &&
+		index('' + r.error, 'max_size') >= 0, sprintf('%J', r));
+	check('and the partial download is removed', length(leftovers()) == 0, sprintf('%J', leftovers()));
+	writefile(RESP + '.exit', '28');
+	r = ctx.http({ url: 'https://api.example.invalid/list', large: true });
+	check('a timeout after a 200 in large mode is a failure', r.status == 0 && r.body == '', sprintf('%J', r));
+	unlink(RESP + '.exit');
 
 	respond(503, '<html>down</html>', null, true);
 	r = ctx.http({ url: 'https://api.example.invalid/list', large: true });
@@ -382,10 +429,136 @@ function make(extra) {
 	r = ctx.exec([ 'wg', 'pubkey', SECRET ], null);
 	check('also after a form that takes none', r.code == 126);
 	let huge = '';
-	for (let i = 0; i < 3000; i++)
+	for (let i = 0; i < 17000; i++)
 		huge += 'abcdefghijklmnop';
 	r = ctx.exec([ 'openssl', 'pkey', '-pubout' ], huge);
-	check('stdin over the cap is refused', r.code == 126, sprintf('%J', r.error));
+	check('stdin over 256 KiB is refused', r.code == 126, sprintf('%J', r.error));
+	check('no stdin file is left behind', length(filter(lsdir(RUN) || [], function(n) {
+		return match(n, /^burrow_exec_stdin/); })) == 0);
+}
+
+// ── inputs larger than a pipe buffer ─────────────────────────────────────
+// 128 KiB is twice Linux's default pipe capacity: written into a pipe before
+// its reader starts, it blocks the writer for good. In a child under
+// `timeout`, so such a regression fails here instead of hanging the suite.
+{
+	let ucode = getenv('UCODE') || 'ucode';
+	let lflags = getenv('PVT_UCODE_L') || '';
+	let helper = getenv('PVT_HELPERS') + '/ctx-big-input.uc';
+	let have = function(tool) {
+		let p = popen('command -v ' + tool + ' >/dev/null 2>&1 && echo yes', 'r');
+		let y = p ? trim(p.read('all') || '') == 'yes' : false;
+		if (p)
+			p.close();
+		return y;
+	};
+	if (have('timeout') && have('openssl')) {
+		let child = function(mode) {
+			let p = popen(sprintf('timeout 30 %s %s -D mode=%s -D bytes=131072 -S %s 2>&1; echo "rc $?"',
+				ucode, lflags, mode, helper), 'r');
+			let out = p ? p.read('all') : '';
+			if (p)
+				p.close();
+			return out;
+		};
+		let input = '';
+		for (let i = 0; length(input) < 131072; i++)
+			input += sprintf('%08d', i);
+		writefile(RUN + '/big-input', substr(input, 0, 131072));
+		let p = popen('openssl dgst -sha512 -binary < ' + RUN + '/big-input', 'r');
+		let want = b64enc(p.read('all') || '');
+		p.close();
+		unlink(RUN + '/big-input');
+
+		let out = child('exec');
+		check('a 128 KiB exec input does not block the caller', index(out, 'rc 0') >= 0, out);
+		check('and reaches the tool whole', index(out, 'exec_code 0') >= 0 &&
+			index(out, 'exec_digest ' + want) >= 0, out);
+		respond(200, { ok: true });
+		out = child('http');
+		check('a 128 KiB request body does not block the caller', index(out, 'rc 0') >= 0, out);
+		check('and reaches curl whole', index(out, 'http_status 200') >= 0 &&
+			match(out, /body_bytes 1310[0-9][0-9]/) != null, out);
+		no_response();
+	} else {
+		printf('skip large-input checks (no timeout or openssl)\n');
+	}
+}
+
+// ── a store that cannot be read is never overwritten ─────────────────────
+{
+	let dir = RUN + '/corrupt-state';
+	mkdir(dir, 0o700);
+	let path = dir + '/testprov.json';
+	let garbage = '{"provider": {"session": {"token": "tok-Ab12Cd34Ef56"}}, "instances": {"main": {"key_se';
+	writefile(path, garbage);
+	logged = [];
+	let ctx = make({ state_dir: dir, instance: 'second' });
+	check('a corrupt store refuses a write', ctx.instance_secrets.set('key_seed', 'new-seed-Gh78Ij90') === false);
+	check('and is left exactly as it was', readfile(path) == garbage);
+	check('a read answers null rather than an empty store', ctx.secrets.get('session') == null);
+	check('delete() refuses as well', ctx.secrets.delete('session') === false && readfile(path) == garbage);
+	check('and the log says why', length(filter(logged, function(l) {
+		return index(l, 'is not valid JSON') >= 0 && index(l, 'left as it is') >= 0; })) > 0, sprintf('%J', logged));
+	writefile(path, '[ 1, 2 ]');
+	check('valid JSON that is not a store is refused too', ctx.secrets.set('x', 'y') === false &&
+		readfile(path) == '[ 1, 2 ]');
+
+	let dir2 = RUN + '/odd-state';
+	mkdir(dir2, 0o700);
+	mkdir(dir2 + '/testprov.json', 0o700);
+	let odd = make({ state_dir: dir2 });
+	check('a store path that is not a file is refused', odd.secrets.set('x', 'y') === false &&
+		stat(dir2 + '/testprov.json').type == 'directory');
+	check('a missing store is simply empty', make({ state_dir: RUN + '/no-such-state' }).secrets.get('x') == null &&
+		make({ state_dir: RUN + '/no-such-state' }).secrets.set('x', 'y') === true);
+
+	// A write that cannot complete: a file-size limit in a child, with
+	// SIGXFSZ ignored so the write fails instead of killing it.
+	let dir3 = RUN + '/limited-state';
+	mkdir(dir3, 0o700);
+	let before = '{ "provider": { "kept": "previous-value-Kl12Mn34" }, "instances": { } }';
+	writefile(dir3 + '/limited.json', before);
+	let ucode = getenv('UCODE') || 'ucode';
+	// PVT_UCODE_L carries single-quoted patterns, so the inner script is in
+	// double quotes.
+	let p = popen(sprintf("sh -c \"trap '' XFSZ; ulimit -f 2; exec %s %s -D dir=%s -S %s\" 2>&1",
+		ucode, getenv('PVT_UCODE_L') || '', dir3, getenv('PVT_HELPERS') + '/ctx-store-limit.uc'), 'r');
+	let out = p ? p.read('all') : '';
+	p.close();
+	check('a write that cannot complete reports failure', index(out, 'set_result false') >= 0, out);
+	check('and the previous store survives it', readfile(dir3 + '/limited.json') == before);
+	check('without a partial file beside it', length(lsdir(dir3)) == 1, sprintf('%J', lsdir(dir3)));
+}
+
+// ── redaction remembers ──────────────────────────────────────────────────
+{
+	let dir = RUN + '/memory-state';
+	let ctx = make({ state_dir: dir });
+	ctx.secrets.set('session', { access: 'rotating-token-Op56Qr78', short: 'k9x2', tiny: 'abc' });
+	logged = [];
+	ctx.log('before: rotating-token-Op56Qr78');
+	check('a stored token is redacted', index(logged[0], 'rotating-token-Op56Qr78') < 0, logged[0]);
+	ctx.secrets.delete('session');
+	ctx.log('after: rotating-token-Op56Qr78');
+	check('and stays redacted after it was deleted', index(logged[1], 'rotating-token-Op56Qr78') < 0, logged[1]);
+	let fresh = make({ state_dir: dir });
+	fresh.log('later: rotating-token-Op56Qr78');
+	check('also in a later context of the same process', index(logged[2], 'rotating-token-Op56Qr78') < 0, logged[2]);
+	fresh.log('short k9x2 tiny abc');
+	check('a short stored value is redacted too', index(logged[3], 'k9x2') < 0, logged[3]);
+	check('below four characters nothing is cut', index(logged[3], 'abc') >= 0, logged[3]);
+
+	let replaced = make({ state_dir: dir });
+	replaced.secrets.set('refresh', 'first-refresh-St90Uv12');
+	replaced.secrets.set('refresh', 'second-refresh-Wx34Yz56');
+	replaced.log('old first-refresh-St90Uv12 new second-refresh-Wx34Yz56');
+	check('a value that was replaced stays redacted with its successor',
+		index(logged[4], 'first-refresh-St90Uv12') < 0 && index(logged[4], 'second-refresh-Wx34Yz56') < 0, logged[4]);
+
+	make({ state_dir: dir, payload: { step: 'totp', code: '602214' } });
+	make({ state_dir: dir }).log('code 602214');
+	check('a login payload value stays redacted in later calls', index(logged[5], '602214') < 0, logged[5]);
 }
 
 // ── options ──────────────────────────────────────────────────────────────

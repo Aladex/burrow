@@ -7,25 +7,28 @@
 // outlive a call lives in the secret store files, never on the object.
 //
 // What is enforced here, not merely documented:
-//   * http: https only, TLS verified, no redirects, curl reads its options and
-//     the request body from pipes (never from argv, which every user of the
-//     router can read in `ps`), header values that would steer curl's config
-//     parser are refused, a normal response is capped at 1 MiB and parsed, a
-//     large one is streamed to tmpfs, capped by curl itself, read back once
-//     and handed over raw — never parsed here.
+//   * http: https only, TLS verified, no redirects; curl reads its options,
+//     the URL included, and the request body from 0600 files on tmpfs, never
+//     from argv (which every user of the router can read in `ps`); names and
+//     values that would steer curl's config parser are refused; a transfer
+//     curl reports as failed is a failure whatever status arrived; a normal
+//     response is capped at 1 MiB and parsed, a large one is streamed to
+//     tmpfs, capped by curl itself, read back once and handed over raw —
+//     never parsed here.
 //   * secrets: one root-only file per provider, written atomically and
-//     created 0600 so no reader ever sees it with wider permissions.
-//   * log: every value in the provider's secret store and every value of the
-//     login payload of this call is redacted before the line is written.
+//     created 0600 so no reader ever sees it with wider permissions; a store
+//     that cannot be read is never overwritten.
+//   * log: every string that was ever in the provider's secret store, and
+//     every login payload value, is redacted before a line is written.
 //   * exec: only the exact argument lists of burrow.contract EXEC_ALLOW run,
-//     checked by validate_exec() on every call; stdin goes in through a pipe.
+//     checked by validate_exec() on every call; stdin comes from a 0600 file.
 //
 // CommonJS return, like the other modules: the CI compile check compiles
 // each file as a program.
 
 'use strict';
 
-import { open, stat, unlink, rename, mkdir, readfile, pipe, popen } from 'fs';
+import { open, stat, unlink, rename, mkdir, readfile, popen } from 'fs';
 const C = require('burrow.contract');
 const _common = require('burrow.common');
 
@@ -33,20 +36,28 @@ const _common = require('burrow.common');
 
 const MAX_RESPONSE = 1024 * 1024;           // normal mode, read through a pipe
 const MAX_LARGE = 32 * 1024 * 1024;         // large mode ceiling, on tmpfs
-const MAX_REQUEST_BODY = 60 * 1024;         // written into a pipe before curl starts
-const MAX_EXEC_STDIN = 32 * 1024;           // likewise, before the tool starts
+// Request bodies and tool input go through files on tmpfs (see below), so
+// these bound what may be put there, not what a pipe can hold.
+const MAX_REQUEST_BODY = 256 * 1024;
+const MAX_EXEC_STDIN = 256 * 1024;
 const MAX_HEADERS = 64 * 1024;              // response headers read back
+const MAX_URL = 2048;
 const CONNECT_TIMEOUT = 15;
 const DEFAULT_TIMEOUT = 60;
 const MAX_TIMEOUT = 180;
 const LOCK_WAIT_MS = 30000;
 const LOG_MAX = 1024;
+// The shortest string that is redacted: one to three characters cannot
+// carry a credential, and cutting every "on" or "a" out of a line would make
+// the log unreadable without protecting anything.
+const MIN_REDACT = 4;
 const METHODS = [ 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' ];
 
-// What curl's exit status means, for the `error` of a status-0 response.
+// What curl's exit status means, for the `error` of a failed transfer.
 const CURL_ERRORS = {
 	'6': 'could not resolve the host',
 	'7': 'could not connect',
+	'18': 'the transfer ended before the whole body arrived',
 	'28': 'the request timed out',
 	'35': 'the TLS handshake failed',
 	'47': 'the server tried to redirect',
@@ -70,35 +81,51 @@ function clone(v) {
 	return (v == null) ? v : json(sprintf('%J', v));
 }
 
-// A file created with 0600 from the first byte. Writing it with the default
-// umask and tightening it afterwards would leave a window in which another
-// local user can open it.
-function write_private(path, data) {
-	let fh = null, tmp = null;
-	for (let n = 0; n < 1000 && !fh; n++) {
-		tmp = sprintf('%s.tmp.%d.%d', path, time(), n);
-		fh = open(tmp, 'wx', 0o600);
-	}
+// Write `data` into a freshly created file, 0600 from the first byte:
+// writing it with the default umask and tightening it afterwards would leave
+// a window in which another local user can open it. The write is buffered,
+// so it is only known to have landed once the flush succeeded; a short write
+// (a full tmpfs, a file-size limit) is a failure, never a truncated file.
+function write_new(path, data) {
+	let fh = open(path, 'wx', 0o600);
 	if (!fh)
 		return false;
-	let ok = fh.write(data);
+	let n = fh.write(data);
+	let flushed = fh.flush();
 	fh.close();
-	if (ok == null || !rename(tmp, path)) {
-		unlink(tmp);
+	if (n !== length(data) || !flushed) {
+		unlink(path);
 		return false;
 	}
 	return true;
 }
 
-// A fresh empty 0600 file for curl to write into.
-function private_tmp(dir, stem) {
+// Atomic replacement: a complete new file, then a rename over the old one.
+// The old file stays untouched unless the new one was written in full.
+function write_private(path, data) {
+	for (let n = 0; n < 1000; n++) {
+		let tmp = sprintf('%s.tmp.%d.%d', path, time(), n);
+		if (stat(tmp))
+			continue;
+		if (!write_new(tmp, data))
+			return false;
+		if (!rename(tmp, path)) {
+			unlink(tmp);
+			return false;
+		}
+		return true;
+	}
+	return false;
+}
+
+// A fresh 0600 file in `dir` holding `data` ('' for one curl writes into).
+// Returns its path, or null.
+function private_file(dir, stem, data) {
 	for (let n = 0; n < 1000; n++) {
 		let p = sprintf('%s/%s.%d.%d.tmp', dir, stem, time(), n);
-		let fh = open(p, 'wx', 0o600);
-		if (fh) {
-			fh.close();
-			return p;
-		}
+		if (stat(p))
+			continue;
+		return write_new(p, data) ? p : null;
 	}
 	return null;
 }
@@ -115,94 +142,6 @@ function wait_lock(path, max_age, wait_ms) {
 	}
 }
 
-// ── Secret stores ────────────────────────────────────────────────────────
-//
-// One file per provider, /etc/burrow/<id>.json:
-//   { "provider": { key: value }, "instances": { "<instance>": { key: value } } }
-// The provider scope holds the account, the instance scopes what belongs to
-// one instance's key. Each set/delete re-reads the file under the store lock
-// and writes it back atomically, so two processes never lose each other's
-// writes.
-
-function store_path(id, opts) {
-	return state_dir(opts) + '/' + id + '.json';
-}
-
-function store_read(id, opts) {
-	let raw = readfile(store_path(id, opts));
-	let doc = null;
-	if (raw) {
-		try {
-			doc = json(raw);
-		} catch (e) {
-			doc = null;
-		}
-	}
-	if (type(doc) != 'object')
-		doc = {};
-	if (type(doc.provider) != 'object')
-		doc.provider = {};
-	if (type(doc.instances) != 'object')
-		doc.instances = {};
-	return doc;
-}
-
-function store_update(id, opts, fn) {
-	let dir = state_dir(opts);
-	if (!stat(dir))
-		mkdir(dir, 0o700);
-	let lock = wait_lock(run_dir(opts) + '/burrow_secrets_' + id + '.lock', 30, 5000);
-	if (!lock)
-		return false;
-	let doc = store_read(id, opts);
-	fn(doc);
-	let ok = write_private(store_path(id, opts), sprintf('%J', doc));
-	_common.release_lock(lock);
-	return ok;
-}
-
-// The store interface over one scope: `instance` null is the provider scope.
-function make_store(id, instance, opts) {
-	let scope = function(doc) {
-		if (instance == null)
-			return doc.provider;
-		if (type(doc.instances[instance]) != 'object')
-			doc.instances[instance] = {};
-		return doc.instances[instance];
-	};
-	let key_ok = function(key) {
-		return type(key) == 'string' && length(key) > 0 && length(key) <= 64;
-	};
-	return {
-		get: function(key) {
-			if (!key_ok(key))
-				return null;
-			return clone(scope(store_read(id, opts))[key]);
-		},
-		set: function(key, value) {
-			if (!key_ok(key))
-				return false;
-			let v = clone(value);
-			return store_update(id, opts, function(doc) { scope(doc)[key] = v; });
-		},
-		delete: function(key) {
-			if (!key_ok(key))
-				return false;
-			return store_update(id, opts, function(doc) {
-				delete scope(doc)[key];
-				if (instance != null && !length(keys(doc.instances[instance])))
-					delete doc.instances[instance];
-			});
-		}
-	};
-}
-
-// Forget one instance's scope, after unregister_key when the core discards
-// that instance's key.
-function drop_instance_secrets(id, instance, opts) {
-	return store_update(id, opts, function(doc) { delete doc.instances[instance]; });
-}
-
 // Every string in a JSON-shaped value.
 function strings_of(v, out) {
 	let t = type(v);
@@ -217,30 +156,160 @@ function strings_of(v, out) {
 	return out;
 }
 
-// ── Log ──────────────────────────────────────────────────────────────────
+// ── What must never be logged ────────────────────────────────────────────
+//
+// Redaction is decided by where a string came from, not by what it looks
+// like: every string that was ever in a provider's secret store as seen by
+// this process, and every value of a login payload, is a secret from then
+// on. The list only grows, for the lifetime of the process, so a token that
+// is deleted or rotated during a call — a logout, a refresh — is still cut
+// out of whatever is logged after it.
 
-// Strings that must not reach syslog: everything in the provider's store
-// (all scopes) and every value of this call's login payload. Short values
-// are left alone: a store also holds words like a scope name, and redacting
-// those would only make the log unreadable.
-function redaction_list(id, opts) {
-	let out = [];
-	for (let s in strings_of(store_read(id, opts), []))
-		if (length(s) >= 8)
-			push(out, s);
-	if (type(opts.payload) == 'object')
-		for (let k, v in opts.payload)
-			if (k != 'step')
-				for (let s in strings_of(v, []))
-					if (length(s) >= 4)
-						push(out, s);
-	// Longest first, so a secret that contains another is cut out whole.
-	return sort(out, function(a, b) { return length(b) - length(a); });
+let remembered = {};
+
+function remember(id, v) {
+	if (!remembered[id])
+		remembered[id] = {};
+	for (let s in strings_of(v, []))
+		if (length(s) >= MIN_REDACT)
+			remembered[id][s] = true;
 }
 
+// ── Secret stores ────────────────────────────────────────────────────────
+//
+// One file per provider, /etc/burrow/<id>.json:
+//   { "provider": { key: value }, "instances": { "<instance>": { key: value } } }
+// The provider scope holds the account, the instance scopes what belongs to
+// one instance's key. Each set/delete re-reads the file under the store lock
+// and writes it back atomically, so two processes never lose each other's
+// writes.
+//
+// A missing file is an empty store. A file that exists but cannot be read
+// or parsed is NOT: reading it as empty and writing back would replace every
+// other scope's secrets with the one value being set. Such a store is left
+// exactly as it is, reads answer null and writes fail, and the log says why,
+// so the owner can repair or remove it.
+
+function store_path(id, opts) {
+	return state_dir(opts) + '/' + id + '.json';
+}
+
+// { doc } or { error }.
+function store_load(id, opts) {
+	let path = store_path(id, opts);
+	let st = stat(path);
+	if (!st)
+		return { doc: { provider: {}, instances: {} } };
+	if (st.type != 'file')
+		return { error: path + ' is not a regular file' };
+	let raw = readfile(path);
+	if (raw == null)
+		return { error: path + ' cannot be read' };
+	let doc = null;
+	try {
+		doc = json(raw);
+	} catch (e) {
+		return { error: path + ' is not valid JSON' };
+	}
+	if (type(doc) != 'object' ||
+	    (doc.provider != null && type(doc.provider) != 'object') ||
+	    (doc.instances != null && type(doc.instances) != 'object'))
+		return { error: path + ' does not hold a secret store' };
+	if (doc.provider == null)
+		doc.provider = {};
+	if (doc.instances == null)
+		doc.instances = {};
+	return { doc: doc };
+}
+
+function store_update(id, opts, say, fn) {
+	let dir = state_dir(opts);
+	if (!stat(dir))
+		mkdir(dir, 0o700);
+	let lock = wait_lock(run_dir(opts) + '/burrow_secrets_' + id + '.lock', 30, 5000);
+	if (!lock) {
+		say('the secret store is locked by another process; nothing was written');
+		return false;
+	}
+	let l = store_load(id, opts);
+	if (l.error) {
+		_common.release_lock(lock);
+		say('secret store refused: ' + l.error + '; it was left as it is and nothing was written');
+		return false;
+	}
+	fn(l.doc);
+	let ok = write_private(store_path(id, opts), sprintf('%J', l.doc));
+	_common.release_lock(lock);
+	if (!ok)
+		say('the secret store could not be written; the previous one is unchanged');
+	return ok;
+}
+
+// The store interface over one scope: `instance` null is the provider scope.
+function make_store(id, instance, opts, say) {
+	let scope = function(doc) {
+		if (instance == null)
+			return doc.provider;
+		if (type(doc.instances[instance]) != 'object')
+			doc.instances[instance] = {};
+		return doc.instances[instance];
+	};
+	let key_ok = function(key) {
+		return type(key) == 'string' && length(key) > 0 && length(key) <= 64;
+	};
+	return {
+		get: function(key) {
+			if (!key_ok(key))
+				return null;
+			let l = store_load(id, opts);
+			if (l.error) {
+				say('secret store refused: ' + l.error);
+				return null;
+			}
+			let v = scope(l.doc)[key];
+			remember(id, v);
+			return clone(v);
+		},
+		set: function(key, value) {
+			if (!key_ok(key))
+				return false;
+			let v = clone(value);
+			remember(id, v);
+			return store_update(id, opts, say, function(doc) { scope(doc)[key] = v; });
+		},
+		delete: function(key) {
+			if (!key_ok(key))
+				return false;
+			return store_update(id, opts, say, function(doc) {
+				remember(id, scope(doc)[key]);
+				delete scope(doc)[key];
+				if (instance != null && !length(keys(doc.instances[instance])))
+					delete doc.instances[instance];
+			});
+		}
+	};
+}
+
+// Forget one instance's scope, after unregister_key when the core discards
+// that instance's key.
+function drop_instance_secrets(id, instance, opts) {
+	return store_update(id, opts, function() {}, function(doc) {
+		remember(id, doc.instances[instance]);
+		delete doc.instances[instance];
+	});
+}
+
+// ── Log ──────────────────────────────────────────────────────────────────
+
 function clean_line(id, opts, msg) {
+	// What another process stored since this one last looked is a secret too.
+	let l = store_load(id, opts);
+	if (l.doc)
+		remember(id, l.doc);
+	let list = sort(keys(remembered[id] || {}), function(a, b) { return length(b) - length(a); });
 	let s = '' + msg;
-	for (let secret in redaction_list(id, opts))
+	// Longest first, so a secret that contains another is cut out whole.
+	for (let secret in list)
 		s = join('<redacted>', split(s, secret));
 	s = _common.redact(s);
 	s = replace(s, /[[:cntrl:]]/g, ' ');
@@ -251,40 +320,44 @@ function clean_line(id, opts, msg) {
 
 // ── exec ─────────────────────────────────────────────────────────────────
 
-// Runs one allowed command. `stdin` is written into a pipe that is closed
-// before the tool starts, so the tool sees EOF after the input and the
-// parent never blocks on it; the tool reads the pipe through a redirection.
+// Runs one allowed command; stdout comes back byte for byte.
+//
+// stdin is a file, not a pipe. popen() gives one direction only, so a pipe
+// would have to be filled before the tool starts, and a pipe holds as little
+// as one page: input beyond that blocks the writer forever, with nothing
+// running to drain it and no timeout that applies yet. A file has no such
+// capacity. It is created 0600 on the run directory (tmpfs on a router, so
+// never flash), holds what the provider's own 0600 secret file holds anyway,
+// and is deleted as soon as the tool has exited.
+//
 // popen() goes through /bin/sh, but the shell only ever sees the fixed,
-// quoted argument list validate_exec() allowed: nothing a provider passes
-// is interpreted by it. stdout comes back byte for byte.
-function run_tool(argv, stdin) {
+// quoted argument list validate_exec() allowed plus the quoted path of that
+// file: nothing a provider passes is interpreted by it.
+function run_tool(argv, stdin, dir) {
 	let input = (stdin == null) ? '' : '' + stdin;
 	if (length(input) > MAX_EXEC_STDIN)
 		return { code: 126, stdout: '', error: 'exec: stdin is larger than ' + MAX_EXEC_STDIN + ' bytes' };
-	let p = pipe();
-	if (!p)
-		return { code: 126, stdout: '', error: 'exec: could not create the stdin pipe' };
-	let r = p[0], w = p[1];
-	w.write(input);
-	w.close();
+	let inpath = private_file(dir || _common.RUN_DIR, 'burrow_exec_stdin', input);
+	if (!inpath)
+		return { code: 126, stdout: '', error: 'exec: could not stage stdin' };
 	let cmd = join(' ', map(argv, _common.sh_quote)) +
-		' </proc/self/fd/' + r.fileno() + ' 2>/dev/null';
+		' <' + _common.sh_quote(inpath) + ' 2>/dev/null';
 	let proc = popen(cmd, 'r');
 	if (!proc) {
-		r.close();
+		unlink(inpath);
 		return { code: 126, stdout: '', error: 'exec: could not start ' + argv[0] };
 	}
 	let out = proc.read('all') || '';
 	let code = proc.close();
-	r.close();
+	unlink(inpath);
 	return { code: code, stdout: out };
 }
 
-function exec_checked(argv, stdin) {
+function exec_checked(opts, argv, stdin) {
 	let problems = C.validate_exec(argv);
 	if (length(problems))
 		return { code: 126, stdout: '', error: problems[0] };
-	return run_tool(argv, stdin);
+	return run_tool(argv, stdin, run_dir(opts));
 }
 
 // ── http ─────────────────────────────────────────────────────────────────
@@ -294,24 +367,35 @@ function fail(error) {
 }
 
 // The request's problems, or null. Refused requests never start curl.
+//
+// Everything a request carries ends up in a quoted field of curl's
+// line-oriented config: the URL, each header name and value. A newline
+// there ends the field and starts another curl option (one that switches
+// off certificate checks, say), a quote closes the field, and a backslash
+// is unescaped by curl's parser. Such values are refused, not escaped: an
+// encoder would be a second implementation of curl's rules.
 function check_request(req) {
 	if (type(req) != 'object')
 		return 'http: the request must be an object';
 	let url = req.url;
-	if (type(url) != 'string' || !_common.one_line(url) || length(url) > 2048 ||
-	    !match(url, /^https:\/\/[^ \t"\\]+$/))
+	if (type(url) != 'string' || !_common.one_line(url) || length(url) > MAX_URL ||
+	    index(url, chr(0)) >= 0 || !match(url, /^https:\/\/[^ \t"\\]+$/))
 		return 'http: the url must be a single https:// URL';
+	// user:password@host would put a credential into the URL; credentials
+	// travel in headers.
+	let authority = match(url, /^https:\/\/([^\/?#]*)/);
+	if (!authority || !length(authority[1]) || index(authority[1], '@') >= 0)
+		return 'http: the url must name a host and carry no credentials';
 	if (req.method != null && index(METHODS, uc('' + req.method)) < 0)
 		return 'http: the method must be one of ' + join(', ', METHODS);
 	if (req.headers != null) {
 		if (type(req.headers) != 'object')
 			return 'http: headers must be an object';
 		for (let k, v in req.headers) {
-			if (!match(k, /^[A-Za-z0-9-]{1,64}$/))
+			// one_line() first: under REG_NEWLINE the anchored test alone
+			// only says that SOME line of the name is a token.
+			if (!_common.one_line(k) || !match(k, /^[A-Za-z0-9-]{1,64}$/))
 				return 'http: a header name must be letters, digits and dashes';
-			// The value lands in a quoted field of curl's line-oriented
-			// config: a newline, a quote or a backslash there is not part
-			// of a header, it is another curl option.
 			if (!_common.safe_header_value('' + v))
 				return 'http: the value of header "' + k + '" holds a character curl\'s config would interpret';
 		}
@@ -338,6 +422,12 @@ function parse_headers(text) {
 	return out;
 }
 
+// One request. curl gets its options, the URL included, from a config file
+// and the body from a second file, so nothing of the request but fixed flags
+// and file names is in argv (which every user of the router can read in
+// `ps`). Both are files for the reason given at run_tool(): a pipe would
+// have to be filled before curl starts, and a full one blocks forever. They
+// are 0600 on tmpfs and deleted once curl has exited, on every path.
 function http_request(opts, req) {
 	let problem = check_request(req);
 	if (problem)
@@ -356,35 +446,28 @@ function http_request(opts, req) {
 		return fail('http: the request body is larger than ' + MAX_REQUEST_BODY + ' bytes');
 
 	let rd = run_dir(opts);
-	let hfile = private_tmp(rd, 'burrow_http_headers');
-	if (!hfile)
-		return fail('http: could not create the header file');
-	let ofile = null;
-	if (large) {
-		ofile = private_tmp(rd, 'burrow_http_body');
-		if (!ofile) {
-			unlink(hfile);
-			return fail('http: could not create the download file');
-		}
-	}
+	let temps = [];
 	let cleanup = function() {
-		unlink(hfile);
-		if (ofile)
-			unlink(ofile);
+		for (let t in temps)
+			unlink(t);
+	};
+	let staged = function(stem, data) {
+		let p = private_file(rd, stem, data);
+		if (p)
+			push(temps, p);
+		return p;
 	};
 
-	// Options go through a pipe that curl reads as its config file, so a
-	// bearer token never lands in argv. The body goes through a second pipe
-	// referenced as a file: curl unescapes backslash sequences inside quoted
-	// config values, so an inline body would have its JSON escapes mangled.
-	let cp = pipe();
-	if (!cp) {
+	let hfile = staged('burrow_http_headers', '');
+	let ofile = large ? staged('burrow_http_body', '') : null;
+	let bfile = (body != null) ? staged('burrow_http_request', body) : null;
+	body = null;
+	if (!hfile || (large && !ofile) || (req.body != null && !bfile)) {
 		cleanup();
-		return fail('http: could not create the config pipe');
+		return fail('http: could not stage the request on the run directory');
 	}
-	let cr = cp[0], cw = cp[1];
-	let br = null;
-	let conf = '';
+
+	let conf = 'url = "' + req.url + '"\n';
 	let has_ua = false;
 	for (let k, v in (req.headers || {})) {
 		if (lc(k) == 'user-agent')
@@ -393,24 +476,17 @@ function http_request(opts, req) {
 	}
 	if (!has_ua)
 		conf += 'header = "User-Agent: burrow/' + _common.VERSION + '"\n';
-	if (body != null) {
-		let bp = pipe();
-		if (!bp) {
-			cr.close();
-			cw.close();
-			cleanup();
-			return fail('http: could not create the body pipe');
-		}
-		br = bp[0];
-		let bw = bp[1];
-		bw.write(body);
-		bw.close();
+	if (bfile) {
 		conf += 'header = "Content-Type: application/json"\n';
-		conf += 'data-binary = "@/proc/self/fd/' + br.fileno() + '"\n';
+		conf += 'data-binary = "@' + bfile + '"\n';
 	}
 	conf += 'request = "' + method + '"\n';
-	cw.write(conf);
-	cw.close();
+	let cfile = staged('burrow_http_config', conf);
+	conf = null;
+	if (!cfile) {
+		cleanup();
+		return fail('http: could not stage the request on the run directory');
+	}
 
 	// No --location: redirects are not followed. No --insecure: TLS is
 	// verified. --proto keeps curl on https even if something upstream tried
@@ -422,17 +498,13 @@ function http_request(opts, req) {
 		'--max-time', '' + timeout,
 		'-D', hfile,
 		'-w', large ? '%{http_code}' : '\n%{http_code}',
-		'--config', '/proc/self/fd/' + cr.fileno()
+		'--config', cfile
 	];
 	if (large)
 		push(argv, '--max-filesize', '' + cap, '-o', ofile);
-	push(argv, req.url);
 
 	let proc = _common.open_cmd(argv, 'r');
 	if (!proc) {
-		cr.close();
-		if (br)
-			br.close();
 		cleanup();
 		return fail('http: could not start curl');
 	}
@@ -450,17 +522,20 @@ function http_request(opts, req) {
 	let out = (total > limit) ? null : join('', chunks);
 	chunks = null;
 	let code = proc.close();
-	cr.close();
-	if (br)
-		br.close();
 
-	let hraw = readfile(hfile, MAX_HEADERS) || '';
-	unlink(hfile);
-	let headers = parse_headers(hraw);
+	let headers = parse_headers(readfile(hfile, MAX_HEADERS) || '');
 
 	if (out == null) {
 		cleanup();
 		return fail('the response exceeds 1 MiB; ask for it with large: true');
+	}
+	// A transfer curl reports as failed is a failure even when a status line
+	// had already arrived: a timeout or a broken connection mid-body, or a
+	// size cap hit after the headers, leaves a partial body that must never
+	// be handed over as if it were the answer.
+	if (code != 0) {
+		cleanup();
+		return fail(CURL_ERRORS['' + code] || sprintf('the transfer failed (curl exit %d)', code));
 	}
 
 	let status = 0, text = '';
@@ -477,11 +552,9 @@ function http_request(opts, req) {
 		status = +trim((nl >= 0) ? substr(out, nl + 1) : out) || 0;
 	}
 	out = null;
-
 	if (!status) {
 		cleanup();
-		let why = CURL_ERRORS['' + code] || sprintf('no response (curl exit %d)', code);
-		return fail(why);
+		return fail('no response');
 	}
 
 	if (large) {
@@ -495,9 +568,10 @@ function http_request(opts, req) {
 		// One read, one allocation, and the file is gone before the
 		// provider sees the text. Never parsed here: the provider walks it.
 		text = readfile(ofile) || '';
-		unlink(ofile);
+		cleanup();
 		return { status: status, headers: headers, body: text, json: null };
 	}
+	cleanup();
 
 	if (length(text) > MAX_RESPONSE)
 		return fail('the response exceeds 1 MiB; ask for it with large: true');
@@ -638,6 +712,16 @@ function make(opts) {
 	if (instance != null && !_common.validate_instance(instance))
 		die('ctx: invalid instance name');
 
+	// What the store holds when the call starts and what the login payload
+	// carries are secrets for the rest of this process, whatever the call
+	// does to them (see remember()).
+	let start = store_load(id, opts);
+	remember(id, start.doc || {});
+	if (type(opts.payload) == 'object')
+		for (let k, v in opts.payload)
+			if (k != 'step')
+				remember(id, v);
+
 	let sink = opts.sink || function(line) { warn(line + '\n'); };
 	let log = function(msg) {
 		sink('burrow: ' + id + ': ' + clean_line(id, opts, msg));
@@ -657,8 +741,8 @@ function make(opts) {
 		http: function(req) {
 			return http_request(opts, req);
 		},
-		secrets: make_store(id, null, opts),
-		instance_secrets: (instance != null) ? make_store(id, instance, opts) : null,
+		secrets: make_store(id, null, opts, log),
+		instance_secrets: (instance != null) ? make_store(id, instance, opts, log) : null,
 		lock: function(name, max_age, fn) {
 			if (type(name) != 'string' || !match(name, /^[a-z0-9_]{1,32}$/) || type(fn) != 'function')
 				return { ok: false, error: { code: 'invalid_input', message: 'lock: a name and a function are required' } };
@@ -699,7 +783,7 @@ function make(opts) {
 			return opts.now ? opts.now() : time();
 		},
 		exec: function(argv, stdin) {
-			return exec_checked(argv, stdin);
+			return exec_checked(opts, argv, stdin);
 		}
 	};
 }
