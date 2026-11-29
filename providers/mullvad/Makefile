@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: MIT
+# Copyright 2026 Andrey Aleksandrov <aladex@gmail.com>
+
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=burrow-mullvad
+PKG_VERSION:=0.0.0
+PKG_RELEASE:=1
+PKG_MAINTAINER:=Andrey Aleksandrov <aladex@gmail.com>
+PKG_LICENSE:=MIT
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/burrow-mullvad
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=VPN
+  TITLE:=Mullvad VPN provider for burrow (unofficial)
+  URL:=https://github.com/Aladex/burrow
+  PKGARCH:=all
+# The core only. This provider runs no command at all: it talks to the
+# Mullvad API through the core's ctx.http, and its WireGuard keys are the
+# core's, made with the openssl the core already brings
+# (tests/test_target_commands.uc checks both).
+  DEPENDS:=+burrow
+endef
+
+define Package/burrow-mullvad/description
+The Mullvad VPN provider for burrow, the multi-provider WireGuard client for
+OpenWrt: sign-in with the account number, one device of the account per
+instance (five per account), the public relay list with standard and
+multihop connections, Mullvad's in-tunnel and content-blocking resolvers.
+DAITA, quantum-resistant tunnels and the obfuscation modes (Shadowsocks,
+QUIC, LWO) need Mullvad's own client and are not supported. Ships the LuCI
+plugin for luci-app-burrow (sign-in, devices, labels); it is unused without
+LuCI.
+Unofficial; not affiliated with Mullvad VPN AB.
+endef
+
+# Script-only package: nothing to compile.
+define Build/Configure
+endef
+
+define Build/Compile
+endef
+
+define Package/burrow-mullvad/install
+	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/provider
+	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/provider/mullvad.uc $(1)/usr/share/ucode/burrow/provider/
+
+	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/provider/mullvad
+	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/provider/mullvad/*.uc $(1)/usr/share/ucode/burrow/provider/mullvad/
+
+	# The LuCI plugin: the account-number sign-in, the devices, the
+	# provider's labels and its port setting. A plain file under the web
+	# root, inert without LuCI: luci-app-burrow loads it when it is
+	# installed, and nothing here depends on it.
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/burrow/provider
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/burrow/provider/mullvad.js \
+		$(1)/www/luci-static/resources/burrow/provider/
+endef
+
+$(eval $(call BuildPackage,burrow-mullvad))

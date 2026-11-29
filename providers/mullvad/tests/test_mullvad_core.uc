@@ -1,0 +1,200 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// The Mullvad provider driven by the core, as it runs on a router: the
+// production context (burrow.ctx, curl through the suite's stub answering as
+// the Mullvad API from the real relay samples), sign-in, the core's cache
+// refresh, apply in both hop modes with a key the core makes, a renewal that
+// keeps the device, a full account, deleting an instance (its device goes)
+// and sign-out. Nothing here is Mullvad code in the core: the device, the
+// multihop peer and the blocking resolver are reached through the provider
+// alone.
+// Run via tests/run.sh.
+
+'use strict';
+
+import { readfile, writefile, unlink, mkdir, stat } from 'fs';
+import { cursor } from 'uci';
+
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+const W = loadfile(HERE + '/fixtures/mullvad_world.uc')();
+const I = require('burrow.instance');
+const A = require('burrow.apply');
+const R = require('burrow.registration');
+const CACHE = require('burrow.cache');
+const RT = require('burrow.routing');
+
+const RUN = getenv('BURROW_RUN_DIR');
+const STATE = getenv('BURROW_STATE_DIR');
+const RESPONSES = RUN + '/curl-responses';
+const DEVICE_ID = 'b5c4d3e2-1f0a-4b9c-8d7e-6f5a4b3c2d1e';
+const ADDR4 = '10.67.89.12/32';
+const ADDR6 = 'fc00:bbbb:bbbb:bb01::4:590b/128';
+
+let fails = 0;
+function ok(label, cond, detail) {
+	if (cond) {
+		printf('ok   %s\n', label);
+	} else {
+		fails++;
+		printf('FAIL %s\n', label);
+		if (detail != null)
+			printf('       - %s\n', '' + detail);
+	}
+}
+function eq(label, got, want) {
+	ok(label, sprintf('%J', got) == sprintf('%J', want), sprintf('got %J, want %J', got, want));
+}
+
+// The Mullvad API as the curl stub answers it: one file per distinctive URL
+// fragment, the status on the first line and the body after it. The stub
+// cannot tell methods apart, so a test sets the devices answer it needs
+// before each step.
+function answer(key, status, body) {
+	mkdir(RESPONSES);
+	writefile(RESPONSES + '/' + key, status + '\n' + ((type(body) == 'string') ? body : sprintf('%J', body)) + '\n');
+}
+function device(status, with_addresses, pubkey) {
+	let d = { id: DEVICE_ID, name: 'quiet lynx', pubkey: pubkey || 'unset', hijack_dns: false,
+		created: W.rfc3339(time()) };
+	if (with_addresses) {
+		d.ipv4_address = ADDR4;
+		d.ipv6_address = ADDR6;
+	}
+	answer('devices', status, d);
+}
+function api() {
+	answer('app', 200, W.relays());
+	answer('www', 200, W.www());
+	answer('auth', 200, { access_token: 'mva_core_51b0e3d7a9c2f468', expiry: W.rfc3339(time() + 3600) });
+	answer('me', 200, { id: 'b8e1f8a6-4c1d-4a8e-9f0e-3d2c1b0a9f8e', expiry: W.rfc3339(time() + 30 * 86400) });
+}
+
+function config(extra) {
+	let main = { '.type': 'instance', provider: 'mullvad', interface: 'burrow', enabled: '1', hop_mode: 'standard',
+		locations: [ 'se-got' ], cache_dir: RUN, auto_routing: '1', vpn_dns: 'block_ads' };
+	for (let k, v in (extra || {}))
+		main[k] = v;
+	global.MOCK_UCI = { burrow: { main: main }, network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } },
+		firewall: {}, dhcp: {} };
+	return cursor();
+}
+function set(uci, extra) {
+	for (let k, v in extra)
+		uci.set('burrow', 'main', k, v);
+	uci.commit('burrow');
+}
+function peer_of(uci) {
+	let p = null;
+	uci.foreach('network', 'wireguard_burrow', function(s) { p = s; });
+	return p;
+}
+
+// run.sh shares one state directory between its tests: start from an empty
+// registration store and no Mullvad session.
+unlink(R.STORE);
+unlink(STATE + '/mullvad.json');
+writefile(STATE + '/ifup-ok', '');
+writefile(STATE + '/ubus-reload-ok', '');
+let real_dump = RT.netifd_dump;
+RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+
+// ── sign-in through the core: the account number stays root-only ────────
+api();
+let uci = config();
+let res = I.resolve(uci, 'main');
+ok('an instance with option provider mullvad resolves to the Mullvad provider', res.ok === true &&
+	res.provider.id == 'mullvad', sprintf('%J', res.error));
+let lr = I.call(res.provider, 'login', { uci: uci }, [ { account_number: W.ACCOUNT } ]);
+ok('signing in with the account number works through the production context', lr.ok === true, sprintf('%J', lr));
+let sfile = STATE + '/mullvad.json';
+ok('the number is in the provider\'s root-only secret file', index(readfile(sfile) || '', W.ACCOUNT) >= 0 &&
+	(stat(sfile).mode & 0o777) == 0o600);
+ok('it never reached curl\'s command line', index(readfile(RUN + '/curl-argv') || '', W.ACCOUNT) < 0);
+ok('nor any UCI configuration', index(sprintf('%J', global.MOCK_UCI), W.ACCOUNT) < 0);
+ok('the session shows as signed in', I.call(res.provider, 'session_status', { uci: uci }, []).logged_in === true);
+
+// ── the relay list, refreshed by the core ────────────────────────────────
+let rf = CACHE.refresh(uci, 'mullvad');
+ok('the core refreshes the Mullvad list into its own cache', rf.ok === true &&
+	rf.path == RUN + '/burrow_servers_mullvad.json', sprintf('%J', rf));
+eq('five active relays in four countries and five cities', [ rf.stats.gateways, rf.stats.countries, rf.stats.cities ],
+	[ 5, 4, 5 ]);
+let tree = CACHE.locations_tree(CACHE.read_cache(rf.path), res.caps);
+eq('every relay serves both modes, and every relay has IPv6',
+	map(tree, (c) => [ c.code, c.modes.standard.count, c.modes.multihop.count, c.ipv6_count ]),
+	[ [ 'al', 1, 1, 1 ], [ 'de', 1, 1, 1 ], [ 'fr', 1, 1, 1 ], [ 'se', 2, 2, 2 ] ]);
+
+// ── apply: a key the core makes, registered as a device ──────────────────
+device(201, true);
+let ap = A.apply(uci, 'main');
+ok('apply connects a standard instance', ap.state == 'success' && ap.gateway == 'se-got-wg-001', sprintf('%J', ap));
+uci = cursor();
+let body = json(readfile(RUN + '/curl-body') || 'null');
+let rec = R.read('main');
+ok('the device was registered with the core\'s public key, and no DNS hijacking',
+	type(body) == 'object' && body.hijack_dns === false && rec != null && body.pubkey == rec.public_key,
+	sprintf('%J / %J', body, rec));
+ok('the interface holds a private key the provider never saw', length(uci.get('network', 'burrow', 'private_key') || '') == 44 &&
+	index(sprintf('%J', rec), uci.get('network', 'burrow', 'private_key')) < 0);
+eq('and the device\'s own tunnel addresses', uci.get('network', 'burrow', 'addresses'), [ ADDR4, ADDR6 ]);
+let p = peer_of(uci);
+let sample = {};
+for (let r in W.relays().wireguard.relays)
+	sample[r.hostname] = r;
+eq('the peer is the relay\'s IPv4 address, port 51820 and key', [ p.endpoint_host, p.endpoint_port, p.public_key ],
+	[ '185.213.154.66', '51820', sample['se-got-wg-001'].public_key ]);
+eq('the ad-blocking resolver is pushed', uci.get('network', 'burrow', 'dns'), [ '100.64.0.1' ]);
+eq('the server forwards IPv6 in this mode', uci.get('network', 'burrow', 'burrow_ipv6'), '1');
+eq('the core keeps the device id', rec.registration.id, DEVICE_ID);
+
+// ── multihop: entered at one relay, out through another ──────────────────
+set(uci, { hop_mode: 'multihop', locations: [ 'se-got' ], entry_locations: [ 'se-mma' ] });
+ap = A.apply(cursor(), 'main');
+p = peer_of(cursor());
+ok('multihop connects through the exit chosen', ap.state == 'success' && ap.gateway == 'se-got-wg-001', sprintf('%J', ap));
+eq('to the entry relay\'s address, on the exit\'s multihop port, with the exit\'s key',
+	[ p.endpoint_host, p.endpoint_port, p.public_key ],
+	[ sample['se-mma-wg-001'].ipv4_addr_in, '3020', sample['se-got-wg-001'].public_key ]);
+eq('the key and the device stayed the same', R.read('main').registration.id, DEVICE_ID);
+
+// ── renewal: the same key, the same device ───────────────────────────────
+device(200, false, rec.public_key);
+let rn = A.renew_registration(cursor(), 'main');
+ok('a renewal checks the device and changes nothing', rn.ok === true && rn.key_changed === false &&
+	rn.registration.id == DEVICE_ID, sprintf('%J', rn));
+
+// ── a full account ───────────────────────────────────────────────────────
+answer('devices', 400, { code: 'MAX_DEVICES_REACHED', error: 'Maximum number of devices reached.' });
+let ci = A.create_instance(cursor(), 'media', 'mullvad');
+ok('a second instance can be created', ci.ok === true, sprintf('%J', ci));
+let rm = R.ensure(cursor(), I.resolve(cursor(), 'media'));
+ok('registering it on a full account is device_limit, with Mullvad\'s words',
+	rm.ok === false && rm.error.code == 'device_limit' && index(rm.error.message, 'Maximum number of devices') >= 0,
+	sprintf('%J', rm));
+ok('and leaves no registration behind', R.read('media') == null);
+
+// ── deleting the instance removes its device ─────────────────────────────
+answer('devices', 204, '');
+let del = A.delete_instance(cursor(), 'media');
+ok('deleting the instance without a device works', del.ok === true || del.reset === true, sprintf('%J', del));
+del = A.delete_instance(cursor(), 'main');
+ok('deleting the main instance works', del.ok === true || del.reset === true, sprintf('%J', del));
+ok('its device was deleted at Mullvad', index(readfile(RUN + '/curl-config') || '', 'DELETE') >= 0 &&
+	index(readfile(RUN + '/curl-config') || '', '/accounts/v1/devices/' + DEVICE_ID) >= 0,
+	readfile(RUN + '/curl-config'));
+ok('and the core keeps no registration', R.read('main') == null);
+
+// ── sign-out forgets the number ──────────────────────────────────────────
+let rpc = loadfile(RPCD)().burrow;
+let lo = rpc.logout.call({ args: { provider: 'mullvad' } });
+ok('signing out works', lo.ok === true, sprintf('%J', lo));
+ok('and leaves no account number behind', index(readfile(sfile) || '', W.ACCOUNT) < 0);
+
+RT.netifd_dump = real_dump;
+system([ 'rm', '-rf', RESPONSES ]);
+unlink(STATE + '/ifup-ok');
+unlink(STATE + '/ubus-reload-ok');
+unlink(R.STORE);
+
+printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL MULLVAD CORE TESTS PASSED');
+exit(fails ? 1 : 0);
