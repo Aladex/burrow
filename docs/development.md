@@ -29,6 +29,7 @@ providers/<id>/                 # one provider package per service, built as bur
   tests/luci/                   # node tests of the plugin, run inside the real page
 scripts/check-packages.sh       # the built packages, by name and Depends, from their own metadata
 docs/provider-contract.md       # the provider contract
+docs/installation.md            # installing burrow, and coming from the single-provider packages
 .github/workflows/              # build.yml (checks + packages), feed.yml (signed feed),
                                 # appversion-check.yml (weekly drift check of the stamped version)
 ```

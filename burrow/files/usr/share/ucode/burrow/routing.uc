@@ -2206,9 +2206,9 @@ function auto_wants(s, role) {
 // Whether instance `s`, enforced now, owns the rule of `role`: it is on, its
 // routing is effectively automatic — not merely `auto_routing` set, since a
 // user route of its own makes it manual (see detect) — and it wants the
-// rule. The one test the enforcement, the takeover of rules nobody owns, and
-// the migration from the old packages all decide by. `det` is the instance's
-// detect() result when the caller has it.
+// rule. The one test both the enforcement and the takeover of rules nobody
+// owns decide by. `det` is the instance's detect() result when the caller has
+// it.
 function owns_auto_rule(uci, s, role, det) {
 	if (!is_active(s) || !auto_wants(s, role))
 		return false;
@@ -2672,12 +2672,6 @@ function dns_in_force(uci, s) {
 }
 
 function enforce(uci, s) {
-	// An instance still being moved from an old package owns its objects
-	// already (so no other instance's enforcement takes them for orphans),
-	// but its own enforcement waits until the move completes.
-	if (s.migrating)
-		return { changed_network: false, changed_firewall: false, changed_dhcp: false, v6_ra: [],
-			notes: [ 'still being moved from the package it came from; its routing is left as it is' ] };
 	let notes = [];
 	let cn = false, cf = false, cd = false;
 	let iface = s.interface;
@@ -2951,7 +2945,7 @@ function enforce(uci, s) {
 		v6_ra: v6ra, notes: notes };
 }
 
-return { detect, enforce, dns_in_force, owns_auto_rule, unowned_rules, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
+return { detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
 	ra_budget_ms,
 	is_lan_side, v6_decline_reason, net_is_way_out, way_out_reason,
 	device_is_lan_side, device_way_out_reason, networks_on_device,

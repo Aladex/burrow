@@ -820,6 +820,6 @@ function make(opts) {
 
 return {
 	MAX_RESPONSE, MAX_LARGE, MAX_REQUEST_BODY, MAX_EXEC_STDIN, NAME_TRIES, files,
-	make, store_path, store_load, store_update, drop_instance_secrets, resolve_options, read_options,
+	make, store_path, drop_instance_secrets, resolve_options, read_options,
 	typed_option, run_tool, http_request, parse_headers
 };

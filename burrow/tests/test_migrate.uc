@@ -98,15 +98,6 @@ const owners_real = '#!/bin/sh\nexec ' + (getenv('UCODE') || 'ucode') + ' ' +
 writefile(owners_bin, owners_real);
 chmod(owners_bin, 0o755);
 
-// The program that moves the old single-provider packages over, run the same
-// way: the real one, which finds no old package in this router's config
-// directory and has nothing to do (test_migrate_legacy.uc tests it).
-const legacy_bin = bindir + '/burrow-migrate-legacy';
-const legacy_src = replace(script, /etc\/uci-defaults\/[^\/]+$/, 'usr/bin/burrow-migrate-legacy');
-writefile(legacy_bin, '#!/bin/sh\nexec ' + (getenv('UCODE') || 'ucode') + ' ' + (getenv('PVT_UCODE_L') || '') +
-	' -S ' + legacy_src + ' "$@"\n');
-chmod(legacy_bin, 0o755);
-
 // The ucode cursor's view of the `burrow` config, derived from the SAME
 // flat database the `uci` CLI stand-in reads — one fixture, both sides, so a
 // test cannot accidentally describe two different routers.
@@ -685,53 +676,8 @@ function sweep_run() {
 }
 
 unlink(db);
-// The old single-provider packages are moved over first. One still installed
-// (the program answers 3), or a step that failed (1), must not lose the
-// script: uci-defaults keeps a script only when it exits non-zero, and the
-// next boot runs it again. burrow's own steps run meanwhile all the same.
-{
-	let real = readfile(legacy_bin);
-	for (let code in [ 0, 3, 1 ]) {
-		writefile(legacy_bin, '#!/bin/sh\nexit ' + code + '\n');
-		let r = migrate('burrow.main=instance\n');
-		ok(sprintf('the legacy import answering %d leaves the script %s', code, code ? 'for the next boot' : 'done'),
-			code ? (r['.code'] != 0) : (r['.code'] == 0));
-		ok(sprintf('and burrow\'s own migrations still ran (import answered %d)', code),
-			r['burrow.main.config_version'] == ((code == 1) ? '2' : '3'));
-	}
-	// The orphan sweep runs only after the move answered one of its two
-	// documented results, 0 or 3. Anything else may have left it half done:
-	// its own failure (1), and statuses it never gives — killed outright
-	// (a real SIGKILL and SIGSEGV of the program), not found, 2.
-	let stubs = [
-		[ '0', 'exit 0', true ], [ '3', 'exit 3', true ], [ '1', 'exit 1', false ], [ '2', 'exit 2', false ],
-		[ '127', 'exit 127', false ], [ 'SIGKILL', 'kill -KILL $$', false ], [ 'SIGSEGV', 'kill -SEGV $$', false ],
-		[ 'missing', null, false ]
-	];
-	for (let st in stubs) {
-		if (st[1] == null)
-			unlink(legacy_bin);
-		else
-			writefile(legacy_bin, '#!/bin/sh\n' + st[1] + '\n');
-		let s = migrate(
-			'burrow.main=instance\nburrow.main.interface=pv_home\n' +
-			rule('rule6', 0, { 'in': 'lan', action: 'prohibit', priority: '21000',
-				burrow_managed: '1', burrow_role: 'steer_v6', burrow_iface: 'pv_moving' }));
-		if (st[2])
-			ok(sprintf('the move answering %s lets the sweep run and the stamp advance', st[0]),
-				length(sect(s, 'rule6', 0)) == 0 && s['burrow.main.config_version'] == '3');
-		else
-			ok(sprintf('the move ending with %s keeps the rules, the stamp below 3 and the script for the next boot',
-				st[0]), length(sect(s, 'rule6', 0)) > 0 && s['burrow.main.config_version'] == '2' &&
-				s['.code'] != 0, sprintf('code %J, version %J', s['.code'], s['burrow.main.config_version']));
-	}
-	writefile(legacy_bin, real);
-	chmod(legacy_bin, 0o755);
-}
-
 unlink(mockdb);
 unlink(bindir + '/uci');
 unlink(owners_bin);
-unlink(legacy_bin);
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL MIGRATION TESTS PASSED');
 exit(fails ? 1 : 0);
