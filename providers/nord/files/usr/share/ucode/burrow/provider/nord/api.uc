@@ -44,21 +44,36 @@ function rate_limit_page(body) {
 		index(l, 'banned you temporarily') >= 0;
 }
 
-// What an answer that is not a 200 means. `refused` is the code a 401/403
-// of the API itself maps to in this call.
-function failure(res, refused, what) {
+// What an answer that is not a 200 means. `refusal` is the failure a 401 or
+// 403 of the API itself maps to in this call: what was refused differs per
+// request, so the caller names it.
+function failure(res, what, refusal) {
 	if (res.status == 0)
 		return fail('network', what + ': ' + (res.error || 'no response'));
 	if (res.status == 429 || rate_limit_page(res.body))
 		return fail('rate_limited', 'NordVPN is rate limiting requests; wait a few minutes and try again',
 			retry_after(res));
 	if (res.status == 401 || res.status == 403)
-		return fail(refused, (refused == 'bad_credentials')
-			? 'NordVPN refused the access token'
-			: 'NordVPN no longer accepts the stored access token; sign in again');
+		return refusal;
 	if (res.status >= 500)
 		return fail('network', what + ': NordVPN answered HTTP ' + res.status);
 	return fail('provider', what + ': NordVPN answered HTTP ' + res.status);
+}
+
+// The credentials call refused the token: `refused` says whether that is a
+// payload the user just typed or the stored session.
+function refused_token(refused) {
+	return fail(refused, (refused == 'bad_credentials')
+		? 'NordVPN refused the access token'
+		: 'NordVPN no longer accepts the stored access token; sign in again');
+}
+
+// The public server list was refused. It is fetched without a token, so this
+// says nothing about the session, and sending the user to sign in again
+// would be the wrong advice.
+function refused_list(status) {
+	return fail('provider', 'NordVPN refused the public server list (HTTP ' + status +
+		'); the list is fetched without an access token, so signing in again will not help');
 }
 
 // The NordLynx private key the token gives access to: { ok, private_key } or
@@ -69,7 +84,7 @@ function credentials(ctx, token, refused) {
 		headers: { Authorization: 'Basic ' + b64enc('token:' + token), Accept: 'application/json' }
 	});
 	if (res.status != 200)
-		return failure(res, refused, 'the credentials request failed');
+		return failure(res, 'the credentials request failed', refused_token(refused));
 	let key = (type(res.json) == 'object') ? res.json.nordlynx_private_key : null;
 	if (type(key) != 'string' || !match(key, KEY_RE))
 		return fail('provider', 'NordVPN sent no usable WireGuard key with the credentials');
@@ -85,7 +100,7 @@ function servers_page(ctx, offset) {
 		headers: { Accept: 'application/json' }
 	});
 	if (res.status != 200)
-		return failure(res, 'provider', 'the server list request failed');
+		return failure(res, 'the server list request failed', refused_list(res.status));
 	let list = null;
 	try {
 		list = json(res.body);

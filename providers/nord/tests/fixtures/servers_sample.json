@@ -90,6 +90,36 @@
     ]
   },
   {
+    "hostname": "uk-fr11.nordvpn.com",
+    "station": "192.0.2.60",
+    "name": "United Kingdom - France #11",
+    "load": 32,
+    "locations": [
+      {
+        "latitude": 48.866667,
+        "longitude": 2.333333,
+        "country": {
+          "name": "France",
+          "code": "FR",
+          "city": {
+            "name": "Paris"
+          }
+        }
+      }
+    ],
+    "technologies": [
+      {
+        "identifier": "wireguard_udp",
+        "metadata": [
+          {
+            "name": "public_key",
+            "value": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDU="
+          }
+        ]
+      }
+    ]
+  },
+  {
     "hostname": "nl-onion1.nordvpn.com",
     "station": "192.0.2.50",
     "name": "Netherlands Onion #1",
