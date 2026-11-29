@@ -676,6 +676,7 @@ per page, so a plugin may keep state on itself (form fields, a fetched list).
 | `describeServer(server, api)` | no | Extra text or nodes for a server row (Proton: the entry country of a Secure Core server). `api.countryLabel(code)` gives the localized country name. |
 | `renderAccount(info, api)` | no | The account line of the status card from `account_info` (a string or a node). Without it the page shows the plan and `devices_max`. |
 | `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. |
+| `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown on the signed-in account card and after a sign-out. |
 
 Labels a plugin leaves out fall back to the id, so a forgotten one leaves a
 usable page. Server features a provider did not declare are never shown or

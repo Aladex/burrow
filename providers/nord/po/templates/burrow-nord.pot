@@ -1,0 +1,82 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8"
+
+# The strings of the Nord plugin of luci-app-burrow, as LuCI's scanner
+# finds them when it is run from the root of this repository:
+#   /path/to/luci/build/i18n-scan.pl providers/nord/htdocs \
+#       > providers/nord/po/templates/burrow-nord.pot
+# Do not hand-edit it.
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:52
+msgid "64 hexadecimal characters"
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:56
+msgid "Access token"
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:58
+msgid ""
+"Create an access token in your Nord Account dashboard and paste it here. The "
+"router keeps it in a file only root can read, to fetch the key for each "
+"instance."
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:23
+msgid "Double VPN"
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:66
+msgid "Enter the 64-character hexadecimal access token."
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:18
+msgid "NordVPN"
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:37
+msgid "NordVPN Threat Protection, which blocks ads and malware"
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:36
+msgid "NordVPN resolvers inside the tunnel"
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:27
+msgid "Onion over VPN"
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:42
+msgid ""
+"Signing out removes the access token from this router only. It stays valid "
+"at NordVPN until you revoke it in your Nord Account dashboard."
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:21
+msgid "Standard"
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:29
+msgid "This tunnel sends its traffic on through the Tor network."
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:24
+msgid ""
+"Traffic enters through a server in one country and leaves through a server "
+"in another. The country you pick is the exit, where your visible address is; "
+"each server row shows where it enters."
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:28
+msgid ""
+"Traffic leaves the VPN server through the Tor network. This is noticeably "
+"slower, and some sites block Tor exits."
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:72
+msgid "no response"
+msgstr ""
+
+#: providers/nord/htdocs/luci-static/resources/burrow/provider/nord.js:83
+msgid "via %s"
+msgstr ""
