@@ -24,6 +24,7 @@ const R = require('burrow.registration');
 const CACHE = require('burrow.cache');
 const RT = require('burrow.routing');
 const ROT = require('burrow.rotate');
+const CTXP = require('burrow.ctx');
 
 const RUN = getenv('BURROW_RUN_DIR');
 const STATE = getenv('BURROW_STATE_DIR');
@@ -101,6 +102,9 @@ ok('the read relay refuses the import', r.ok === false && r.code == 'invalid_inp
 r = rpc_write('import', { name: 'bad', country: 'de', text: replace(W.HOME, '198.51.100.20', 'vpn.example.com') });
 ok('a refused file comes back with the reason, for the plugin to show', r.ok === false && r.code == 'invalid_input' &&
 	index(r.error, 'host name') >= 0, sprintf('%J', r));
+r = rpc_write('import', { name: 'bad', country: 'de', text: replace(W.HOME, 'Address = 10.66.66.2/32', 'Address = ' + K.PSK) });
+ok('a key in the wrong field is refused through rpcd without a piece of it', r.ok === false &&
+	index(r.error, substr(K.PSK, 0, 8)) < 0 && index(r.error, substr(K.PSK, 20, 8)) < 0, sprintf('%J', r));
 let l = rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list', args: {} } });
 eq('the read relay lists what is imported', map(l.configs, (c) => c.name), [ 'home', 'service' ]);
 let sfile = STATE + '/wireguard.json';
@@ -160,6 +164,34 @@ let del = A.delete_instance(cursor(), 'main');
 ok('deleting the instance works with nothing to unregister', del.ok === true, sprintf('%J', del));
 ok('and leaves no registration', R.read('main') == null);
 ok('the imported file stays for the next instance', index(readfile(sfile) || '', K.PRIVATE) >= 0);
+
+// ── a sign-out and a removal at the same time ────────────────────────────
+// Two production contexts over the real secret file, the sign-out slipped in
+// just before the removal writes its remainder back. Both take the imports
+// lock, so the sign-out cannot report success and then see the removal put
+// a file — and its private key — back.
+{
+	let P = I.provider('wireguard').provider;
+	rpc_write('import', { name: 'service', country: 'nl', text: W.SERVICE });
+	let A = CTXP.make({ provider: P, options: {} });
+	let B = CTXP.make({ provider: P, options: {}, lock_wait_ms: 300 });
+	let real_set = A.secrets.set;
+	let lo = null;
+	A.secrets = { get: A.secrets.get, delete: A.secrets.delete, set: function(k, v) {
+		lo = P.logout(B);
+		return real_set(k, v);
+	} };
+	let rm = P.rpc.remove.call(A, { name: 'service' });
+	ok('the removal completes', rm.ok === true, sprintf('%J', rm));
+	let left = index(readfile(sfile) || '', K.PRIVATE) >= 0;
+	ok('a sign-out during it does not report success while a key stays behind', lo != null && !(lo.ok === true && left),
+		sprintf('%J', [ lo, left ]));
+	ok('it waits for the lock and says so', lo != null && lo.ok === false && lo.error.code == 'busy', sprintf('%J', lo));
+	let again = P.logout(CTXP.make({ provider: P, options: {} }));
+	ok('the next sign-out forgets everything', again.ok === true && index(readfile(sfile) || '', K.PRIVATE) < 0,
+		sprintf('%J', again));
+	rpc_write('import', { name: 'home', country: 'de', city: 'Berlin', text: W.HOME });
+}
 
 // ── sign-out forgets the imports ──────────────────────────────────────────
 let lo = rpc.logout.call({ args: { provider: 'wireguard' } });

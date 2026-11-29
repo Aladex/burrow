@@ -22,11 +22,23 @@
 // One identity per router. The core keeps one server list per provider and
 // selects from it by hop mode, location, pins and IPv6 only, so a server
 // imported with another key would be chosen for an instance and fail. Every
-// imported file must therefore carry the same [Interface] PrivateKey and
-// Address: that identity is the registration of every instance of this
-// provider (key_source 'provider'; a renewal returns it again), and rotation
-// spans the peers of all the imported files. A file with another identity is
-// refused until the others are removed.
+// imported file must therefore carry the same [Interface] PrivateKey,
+// Address and DNS: that identity is the registration of every instance of
+// this provider (key_source 'provider'), and rotation spans the peers of all
+// the imported files.
+//
+// Changing the identity. The core keeps an instance's registration as long
+// as the interface holds its key; it asks the provider again only for a
+// renewal. So a new identity is refused while any file of the current one is
+// imported, and also while any instance still holds a registration of it:
+// the provider records which instances it gave the identity to
+// (register_key) and forgets one when the core gives its registration back
+// (unregister_key, on deleting or resetting the instance). The identity stays
+// in the store after its last file is removed, until no instance uses it. A
+// sign-out has to empty the provider scope, that record included; for that
+// case every registration asks to be renewed after a day, and a renewal
+// returns the identity that is imported then — a changed key, addresses and
+// resolvers the core puts on the interface.
 //
 // Servers: one per [Peer], `<name>.<n>`. The exit country comes from the
 // import form, since a file does not say it; without a city the
@@ -41,8 +53,12 @@
 'use strict';
 
 const CONF = require('burrow.provider.wireguard.conf');
+const math = require('math');
 
 const KEY = 'imports';
+// How long a registration runs before the daemon renews it: the backstop
+// that carries an identity change to instances the record lost track of.
+const RECHECK = 86400;
 const MAX_CONFIGS = 32;
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 const COUNTRY_RE = /^[a-z]{2}$/;
@@ -70,13 +86,26 @@ function one_line(v, max) {
 	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && length(v) <= max;
 }
 
-// What is imported: { identity, configs }. A store that holds nothing (or
-// nothing of this shape) is no import at all.
+// What is imported: { identity, configs, issued }. `issued` maps each
+// instance the identity was handed to onto that identity's id. A store that
+// holds nothing (or nothing of this shape) is no import at all.
 function load(ctx) {
 	let st = ctx.secrets.get(KEY);
-	if (type(st) != 'object' || type(st.configs) != 'array' || type(st.identity) != 'object')
-		return { identity: null, configs: [] };
+	if (type(st) != 'object' || type(st.identity) != 'object')
+		return { identity: null, configs: [], issued: {} };
+	if (type(st.configs) != 'array')
+		st.configs = [];
+	if (type(st.issued) != 'object')
+		st.issued = {};
 	return st;
+}
+
+// Writes the store back, or deletes it once it holds nothing worth keeping:
+// no file imported and no instance holding the identity.
+function save(ctx, st) {
+	if (!length(st.configs) && !length(keys(st.issued)))
+		return (ctx.secrets.get(KEY) == null) || ctx.secrets.delete(KEY);
+	return ctx.secrets.set(KEY, st);
 }
 
 function slug(v) {
@@ -133,6 +162,13 @@ function same_addresses(a, b) {
 	return sprintf('%J', sort([ ...a ])) == sprintf('%J', sort([ ...b ]));
 }
 
+// Whether a file's [Interface] is the stored identity: key, addresses and
+// resolvers.
+function same_identity(identity, iface) {
+	return iface.private_key == identity.private_key && same_addresses(iface.addresses, identity.addresses) &&
+		sprintf('%J', iface.dns) == sprintf('%J', identity.dns);
+}
+
 // ── session: there is none ───────────────────────────────────────────────
 
 function session_status(ctx) {
@@ -146,9 +182,13 @@ function login(ctx, payload) {
 // Sign-out forgets every imported configuration: the contract leaves the
 // provider scope empty after a logout.
 function logout(ctx) {
-	if (ctx.secrets.get(KEY) != null && !ctx.secrets.delete(KEY))
-		return fail('provider', 'the imported configurations could not be removed from the secret store');
-	return { ok: true };
+	// Under the imports lock, like every other change to them: a removal
+	// running meanwhile would otherwise write its remainder back after this.
+	return ctx.lock(KEY, 30, function() {
+		if (ctx.secrets.get(KEY) != null && !ctx.secrets.delete(KEY))
+			return fail('provider', 'the imported configurations could not be removed from the secret store');
+		return { ok: true };
+	});
 }
 
 // ── servers ──────────────────────────────────────────────────────────────
@@ -166,18 +206,41 @@ function register_key(ctx, key, prev) {
 		return fail('invalid_input', 'register_key() needs an instance context');
 	if (key != null)
 		return fail('invalid_input', 'the key comes from the imported configuration; none is taken from the core');
-	let st = load(ctx);
-	if (!st.identity)
-		return fail('provider', 'no WireGuard configuration is imported yet; import one first');
-	let reg = { private_key: st.identity.private_key, addresses: st.identity.addresses };
-	if (st.identity.dns)
-		reg.dns = st.identity.dns;
-	return { ok: true, registration: reg };
+	return ctx.lock(KEY, 30, function() {
+		let st = load(ctx);
+		if (!st.identity)
+			return fail('provider', 'no WireGuard configuration is imported yet; import one first');
+		// Recorded so the identity cannot be swapped under this instance; a
+		// record that cannot be written only loses that protection (the
+		// renewal below still carries a change), so it does not fail the key.
+		if (st.issued[ctx.instance] != st.identity.id) {
+			st.issued[ctx.instance] = st.identity.id;
+			if (!save(ctx, st))
+				ctx.log('could not record that ' + ctx.instance + ' uses the imported identity');
+		}
+		let reg = { private_key: st.identity.private_key, addresses: st.identity.addresses,
+			refresh_at: ctx.now() + RECHECK };
+		if (st.identity.dns)
+			reg.dns = st.identity.dns;
+		return { ok: true, registration: reg };
+	});
 }
 
-// The key belongs to the imported file: nothing to give back.
+// The key belongs to the imported file: nothing to give back at a service.
+// The instance no longer holds the identity, which may let another one be
+// imported.
 function unregister_key(ctx, registration) {
-	return { ok: true };
+	if (ctx.instance == null)
+		return fail('invalid_input', 'unregister_key() needs an instance context');
+	return ctx.lock(KEY, 30, function() {
+		let st = load(ctx);
+		if (!st.identity || !exists(st.issued, ctx.instance))
+			return { ok: true };
+		delete st.issued[ctx.instance];
+		if (!save(ctx, st))
+			return fail('provider', 'the secret store could not be written; the identity is still recorded as in use');
+		return { ok: true };
+	});
 }
 
 // ── peer ─────────────────────────────────────────────────────────────────
@@ -238,16 +301,18 @@ function import_config(ctx, args) {
 		if (!replacing && length(st.configs) >= MAX_CONFIGS)
 			return fail('invalid_input', sprintf('at most %d configurations can be imported; remove one first', MAX_CONFIGS));
 		let identity = st.identity;
-		if (length(others) && identity) {
-			if (p.iface.private_key != identity.private_key)
-				return fail('invalid_input', 'this file uses another PrivateKey than the configurations already imported. ' +
-					'burrow holds one WireGuard identity at a time: remove the others first, or import files that share it');
-			if (!same_addresses(p.iface.addresses, identity.addresses))
-				return fail('invalid_input', 'this file gives the interface other Address values than the configurations ' +
-					'already imported. burrow holds one WireGuard identity at a time: remove the others first');
-		} else {
-			identity = { private_key: p.iface.private_key, addresses: p.iface.addresses, dns: p.iface.dns };
+		if (identity && !same_identity(identity, p.iface)) {
+			let users = sort(keys(st.issued));
+			if (length(others) || length(users))
+				return fail('invalid_input', 'this file has another [Interface] (PrivateKey, Address or DNS) than the ' +
+					'configurations already imported, and burrow holds one WireGuard identity at a time. Remove the ' +
+					'existing imported configurations first; instances using them must be reset or deleted' +
+					(length(users) ? sprintf(' (in use by: %s)', join(', ', users)) : ''));
+			identity = null;
 		}
+		if (!identity)
+			identity = { id: sprintf('%x%04x', ctx.now(), math.rand() % 65536), private_key: p.iface.private_key,
+				addresses: p.iface.addresses, dns: p.iface.dns };
 		let cfg = { name: name, country: country, city: city, peers: p.peers };
 		let configs = [];
 		let placed = false;
@@ -261,7 +326,8 @@ function import_config(ctx, args) {
 		}
 		if (!placed)
 			push(configs, cfg);
-		if (!ctx.secrets.set(KEY, { identity: identity, configs: configs }))
+		let issued = (identity === st.identity) ? st.issued : {};
+		if (!ctx.secrets.set(KEY, { identity: identity, configs: configs, issued: issued }))
 			return fail('provider', 'the configuration could not be stored in the secret store');
 		ctx.log(sprintf('%s configuration %s: %d peer(s)', replacing ? 'replaced' : 'imported', name, length(p.peers)));
 		return { ok: true, name: name, peers: length(p.peers), replaced: replacing, ignored: p.ignored };
@@ -277,9 +343,8 @@ function remove_config(ctx, args) {
 		let left = filter(st.configs, (c) => c.name != name);
 		if (length(left) == length(st.configs))
 			return fail('invalid_input', sprintf('no configuration named "%s" is imported', name));
-		let done = length(left) ? ctx.secrets.set(KEY, { identity: st.identity, configs: left })
-			: ctx.secrets.delete(KEY);
-		if (!done)
+		st.configs = left;
+		if (!save(ctx, st))
 			return fail('provider', 'the secret store could not be written; the configuration is still imported');
 		ctx.log('removed configuration ' + name);
 		return { ok: true, name: name, left: length(left) };
@@ -298,6 +363,7 @@ function list_configs(ctx, args) {
 		};
 	});
 	return { ok: true, configs: configs, max: MAX_CONFIGS,
+		instances: sort(keys(st.issued)),
 		addresses: st.identity ? st.identity.addresses : [],
 		dns: (st.identity && st.identity.dns) ? st.identity.dns : null };
 }

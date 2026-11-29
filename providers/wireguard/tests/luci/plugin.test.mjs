@@ -176,6 +176,64 @@ test('a picked file fills the text, and its name the name field', async () => {
 	assert.equal(plugin.nameEl.value, 'mine', 'a name the user typed is kept');
 });
 
+// A file read that can be finished by the test, in any order.
+function slowFile(name, text) {
+	let done;
+	const p = new Promise((r) => { done = r; });
+	return { file: { name, size: text.length, text: () => p }, finish: () => done(text) };
+}
+const FIRST = CONF.replace('10.66.66.2/32', '10.66.66.3/32');
+
+test('an older read that finishes last does not replace the newer selection', async () => {
+	const { plugin } = await wgPage();
+	const first = slowFile('first.conf', FIRST);
+	const second = slowFile('second.conf', CONF);
+	const p1 = plugin.fileEl.attrs.change({ target: { files: [ first.file ] } });
+	const p2 = plugin.fileEl.attrs.change({ target: { files: [ second.file ] } });
+	second.finish();
+	await p2;
+	assert.equal(plugin.textEl.value, CONF);
+	assert.equal(plugin.nameEl.value, 'second');
+	first.finish();
+	await p1;
+	assert.equal(plugin.textEl.value, CONF, 'the older file replaced the newer one');
+	assert.equal(plugin.nameEl.value, 'second');
+});
+
+test('a read that finishes after an import does not put key text back into the emptied form', async () => {
+	const { plugin, be } = await wgPage();
+	const first = slowFile('first.conf', FIRST);
+	const second = slowFile('second.conf', CONF);
+	const p1 = plugin.fileEl.attrs.change({ target: { files: [ first.file ] } });
+	const p2 = plugin.fileEl.attrs.change({ target: { files: [ second.file ] } });
+	second.finish();
+	await p2;
+	plugin.countryEl.value = 'de';
+	await plugin.importBtn.attrs.click(EV);
+	await settle();
+	assert.deepEqual(writes(be, 'import').map((w) => w.args.text), [ CONF ]);
+	assert.equal(plugin.textEl.value, '');
+	first.finish();
+	await p1;
+	assert.equal(plugin.textEl.value, '', 'a finished read put a file back into the emptied form');
+	assert.equal(plugin.nameEl.value, '');
+});
+
+test('a read still running when an import starts is dropped too', async () => {
+	const { plugin, be } = await wgPage();
+	const late = slowFile('late.conf', FIRST);
+	plugin.textEl.value = CONF;
+	plugin.nameEl.value = 'home';
+	plugin.countryEl.value = 'de';
+	const p = plugin.fileEl.attrs.change({ target: { files: [ late.file ] } });
+	await plugin.importBtn.attrs.click(EV);
+	await settle();
+	late.finish();
+	await p;
+	assert.deepEqual(writes(be, 'import').map((w) => w.args.text), [ CONF ]);
+	assert.equal(plugin.textEl.value, '');
+});
+
 test('a picked file that is too large is not read', async () => {
 	const { plugin } = await wgPage();
 	let read = false;

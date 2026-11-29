@@ -67,6 +67,11 @@ return baseclass.extend({
 		var nodes = api.nodes;
 		this.api = api;
 		this.busy = false;
+		// Which file read is still wanted: each selection and each import
+		// takes a new number, and a read that finishes under an older one is
+		// dropped, so a slow read can neither replace a newer selection nor
+		// put key text back into a form an import has just emptied.
+		this.readGen = 0;
 
 		this.listEl = E('div', { class: 'bw-wg-list' });
 		this.fileEl = E('input', { type: 'file', accept: '.conf,text/plain',
@@ -163,6 +168,7 @@ return baseclass.extend({
 
 	pickFile: function (ev) {
 		var self = this;
+		var gen = ++this.readGen;
 		var file = ev && ev.target && ev.target.files ? ev.target.files[0] : null;
 		if (!file)
 			return Promise.resolve();
@@ -171,12 +177,15 @@ return baseclass.extend({
 			return Promise.resolve();
 		}
 		return readFile(file).then(function (text) {
+			if (gen !== self.readGen)
+				return;
 			self.textEl.value = text;
 			if (!self.nameEl.value)
 				self.nameEl.value = nameOfFile(file.name);
 			self.say('');
 		}).catch(function () {
-			self.say(_('The file could not be read.'), true);
+			if (gen === self.readGen)
+				self.say(_('The file could not be read.'), true);
 		});
 	},
 
@@ -197,6 +206,9 @@ return baseclass.extend({
 		if (!COUNTRY_RE.test(country))
 			return Promise.resolve(this.say(_('Enter the two-letter code of the server\'s country.'), true));
 		this.busy = true;
+		// A read still running belongs to an earlier choice: it must not
+		// change the form under this import, nor after it.
+		this.readGen++;
 		this.importBtn.disabled = true;
 		this.say(_('Importing…'));
 		var api = this.api;

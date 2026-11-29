@@ -94,7 +94,7 @@ function leaks(v) {
 	let s = CONF.parse(W.SERVICE);
 	ok('a service\'s file with CRLF line ends and lower-case keys reads', s.error == null, s.error);
 	eq('repeated Address lines add up', s.iface.addresses, [ '10.66.66.2/32', 'fd42:42:42::2/128' ]);
-	eq('an IPv4 resolver only', s.iface.dns, { v4: [ '10.66.66.1' ] });
+	eq('the same resolvers', s.iface.dns, { v4: [ '10.66.66.1' ], v6: [ 'fd42:42:42::1' ] });
 	eq('two peers, repeated AllowedIPs adding up, an IPv6 endpoint', map(s.peers, (p) => [ p.host, p.port, p.allowed_ips ]),
 		[ [ '2001:db8:7::1', 51820, [ '0.0.0.0/1', '128.0.0.0/1', '::/1', '8000::/1' ] ],
 		  [ '203.0.113.9', 443, [ '0.0.0.0/0' ] ] ]);
@@ -123,7 +123,7 @@ function leaks(v) {
 		[ 'more than 64 KiB', conf() + '#' + join('', map([ 1, 2, 3, 4, 5, 6, 7, 8, 9 ], () => sprintf('%8000s', 'x'))),
 			/larger than 65536 bytes/ ],
 		[ 'a setting before any section', 'PrivateKey = ' + K.PRIVATE + '\n' + conf(), /line 1: a setting before/ ],
-		[ 'an unknown section', conf() + '[Peers]\n', /unknown section/ ],
+		[ 'an unknown section', conf() + '[Peers]\n', /an unknown section; only \[Interface\] and \[Peer\] are read/ ],
 		[ 'a second [Interface]', conf() + '[Interface]\n', /a second \[Interface\]/ ],
 		[ 'no [Interface]', '[Peer]\nPublicKey = ' + K.HOME_PUB + '\nEndpoint = 198.51.100.20:51820\n', /no \[Interface\]/ ],
 		[ 'no PrivateKey', '[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = ' + K.HOME_PUB +
@@ -131,19 +131,19 @@ function leaks(v) {
 		[ 'a PrivateKey that is no key', conf(null, null, { key: 'not-a-key' }), /PrivateKey is not a WireGuard key/ ],
 		[ 'PrivateKey twice', conf('PrivateKey = ' + K.OTHER_PRIVATE), /PrivateKey is given twice/ ],
 		[ 'no IPv4 address', conf(null, null, { address: 'fd42::2/128' }), /no IPv4 Address/ ],
-		[ 'an address that is none', conf(null, null, { address: '10.66.66/24' }), /Address 10\.66\.66\/24 is not an address/ ],
-		[ 'an unknown [Interface] key', conf('Port = 1'), /Port is not an \[Interface\] setting/ ],
-		[ 'an unknown [Peer] key', conf(null, 'Keepalive = 25\n'), /Keepalive is not a \[Peer\] setting/ ],
+		[ 'an address that is none', conf(null, null, { address: '10.66.66/24' }), /line 3: an Address value is not an address/ ],
+		[ 'an unknown [Interface] key', conf('Port = 1'), /line 4: not a setting of the \[Interface\] section/ ],
+		[ 'an unknown [Peer] key', conf(null, 'Keepalive = 25\n'), /line 9: not a setting of the \[Peer\] section/ ],
 		[ 'a line that is no setting', conf('just words'), /expected Key = Value/ ],
 		[ 'no [Peer]', '[Interface]\nPrivateKey = ' + K.PRIVATE + '\nAddress = 10.0.0.2/32\n', /no \[Peer\]/ ],
 		[ 'a peer without a key', replace(conf(), /PublicKey = [^\n]*\n/, ''), /has no PublicKey/ ],
 		[ 'a peer without an endpoint', conf(null, null, { no_endpoint: true }), /has no Endpoint/ ],
 		[ 'a host name as endpoint', conf(null, null, { endpoint: 'vpn.example.com:51820' }),
-			/Endpoint vpn\.example\.com is a host name; burrow needs the server's IP address/ ],
+			/Endpoint is a host name, not an address; burrow needs the server's IP address/ ],
 		[ 'an IPv6 endpoint without brackets', conf(null, null, { endpoint: '2001:db8::1:51820' }), /must be an address and a port/ ],
 		[ 'port 0', conf(null, null, { endpoint: '198.51.100.20:0' }), /port must be 1\.\.65535/ ],
 		[ 'port 70000', conf(null, null, { endpoint: '198.51.100.20:70000' }), /port must be 1\.\.65535/ ],
-		[ 'AllowedIPs that are none', conf(null, 'AllowedIPs = everything\n'), /AllowedIPs everything is not/ ],
+		[ 'AllowedIPs that are none', conf(null, 'AllowedIPs = everything\n'), /line 9: an AllowedIPs value is not an address\/prefix/ ],
 		[ 'a PresharedKey that is no key', conf(null, 'PresharedKey = short\n'), /PresharedKey is not a WireGuard key/ ],
 		[ 'a keepalive that is no number', conf(null, 'PersistentKeepalive = soon\n'), /PersistentKeepalive must be/ ],
 		[ 'two peers with one key', conf() + '[Peer]\nPublicKey = ' + K.HOME_PUB + '\nEndpoint = 198.51.100.21:51820\n',
@@ -159,6 +159,48 @@ function leaks(v) {
 	eq('no refusal repeats a key', leaked, []);
 	ok('a PSK on the wrong line is not echoed either',
 		length(leaks(CONF.parse(conf('PresharedKey = ' + K.PSK)).error)) == 0);
+}
+
+// ── refusals never carry a piece of a key ────────────────────────────────
+// A key pasted on the wrong line is the likeliest mistake there is: whatever
+// the reader refuses, no 8 characters of the value, the section header or
+// the key name come back.
+function shares8(text, secret) {
+	for (let i = 0; i + 8 <= length(secret); i++)
+		if (index(text, substr(secret, i, 8)) >= 0)
+			return true;
+	return false;
+}
+{
+	let bad = [];
+	for (let secret in [ K.PRIVATE, K.PSK ]) {
+		let cases = [
+			[ 'Address', conf(null, null, { address: secret }) ],
+			[ 'Address in a list', conf(null, null, { address: '10.66.66.2/32, ' + secret }) ],
+			[ 'AllowedIPs', conf(null, 'AllowedIPs = ' + secret + '\n') ],
+			[ 'Endpoint', conf(null, null, { endpoint: secret + ':51820' }) ],
+			[ 'Endpoint in brackets', conf(null, null, { endpoint: '[' + secret + ']:51820' }) ],
+			[ 'Endpoint without a port', conf(null, null, { endpoint: secret }) ],
+			[ 'an [Interface] key name', conf(secret + ' = 1') ],
+			[ 'a [Peer] key name', conf(null, secret + ' = 1\n') ],
+			[ 'a key name before any section', secret + ' = 1\n' + conf() ],
+			[ 'a section header', conf() + '[' + secret + ']\n' ],
+			[ 'PrivateKey', conf(null, null, { key: secret + 'x' }) ],
+			[ 'PersistentKeepalive', conf(null, 'PersistentKeepalive = ' + secret + '\n') ]
+		];
+		for (let c in cases) {
+			let r = CONF.parse(c[1]);
+			let i = WG.rpc['import'].call(env().account(), { name: 'x', country: 'de', text: c[1] });
+			if (r.error == null || i.ok !== false)
+				push(bad, c[0] + ': not refused');
+			else if (shares8(r.error, secret) || shares8(sprintf('%J', i), secret))
+				push(bad, c[0] + ': ' + r.error);
+		}
+		let ign = CONF.parse(conf('DNS = 10.0.0.1, ' + secret + '\nPostUp = ' + secret));
+		if (ign.error != null || shares8(sprintf('%J', ign.ignored), secret))
+			push(bad, 'the ignored list: ' + sprintf('%J', ign.ignored));
+	}
+	eq('a key in Address, AllowedIPs, Endpoint, a key name or a section header is refused without a piece of it', bad, []);
 }
 
 // ── import: what the form must give ───────────────────────────────────────
@@ -202,18 +244,25 @@ function leaks(v) {
 		[ length(b.journal.logs), length(filter(b.journal.logs, (x) => length(leaks(x)))) ], [ 2, 0 ]);
 	ok('every write held the import lock', length(filter(b.journal.locks, (x) => x == 'imports')) == 2);
 
-	// The identity's own addresses, another key: only the key differs.
+	// One identity: a file that differs in its key only, its addresses only,
+	// or its resolvers only, is another one.
 	const SAME_ADDR = '10.66.66.2/32, fd42:42:42::2/128';
-	r = imp(b, 'other', 'fr', conf(null, null, { key: K.OTHER_PRIVATE, address: SAME_ADDR }));
-	ok('a file with another key is refused while others are imported', r.ok === false && r.error.code == 'invalid_input' &&
-		index(r.error.message, 'another PrivateKey') >= 0, sprintf('%J', r));
-	eq('without naming the key', leaks(r), []);
-	r = imp(b, 'other', 'fr', conf(null, null, { address: '10.99.0.2/32' }));
-	ok('so is one that gives the interface other addresses', r.ok === false &&
-		index(r.error.message, 'other Address values') >= 0, sprintf('%J', r));
-	r = imp(b, 'home', 'de', conf(null, null, { key: K.OTHER_PRIVATE, address: SAME_ADDR }));
-	ok('replacing one of two files with another key is refused too', r.ok === false &&
-		index(r.error.message, 'another PrivateKey') >= 0, sprintf('%J', r));
+	const SAME_DNS = 'DNS = 10.66.66.1, fd42:42:42::1';
+	const REFUSAL = /Remove the existing imported configurations first; instances using them must be reset or deleted/;
+	for (let c in [ [ 'another key', conf(SAME_DNS, null, { key: K.OTHER_PRIVATE, address: SAME_ADDR }) ],
+	                [ 'other addresses', conf(SAME_DNS, null, { address: '10.99.0.2/32' }) ],
+	                [ 'other resolvers', conf('DNS = 10.66.66.53', null, { address: SAME_ADDR }) ] ]) {
+		r = imp(b, 'other', 'fr', c[1]);
+		ok(sprintf('a file with %s is refused while others are imported', c[0]), r.ok === false &&
+			r.error.code == 'invalid_input' && match(r.error.message, REFUSAL) != null, sprintf('%J', r));
+		eq(sprintf('%s: the refusal names no key', c[0]), leaks(r), []);
+	}
+	ok('a file of the same identity is accepted: key, addresses and resolvers alike',
+		imp(b, 'same', 'fr', conf(SAME_DNS, null, { address: SAME_ADDR })).ok === true);
+	WG.rpc.remove.call(b.account(), { name: 'same' });
+	r = imp(b, 'home', 'de', conf(SAME_DNS, null, { key: K.OTHER_PRIVATE, address: SAME_ADDR }));
+	ok('replacing one of two files with another identity is refused too', r.ok === false &&
+		match(r.error.message, REFUSAL) != null, sprintf('%J', r));
 	r = imp(b, 'home', 'at', W.HOME, 'Wien');
 	eq('the same name replaces its file, in place', [ r.ok, r.replaced,
 		map(WG.rpc.list.call(b.account(), {}).configs, (c) => c.name + ':' + c.country) ],
@@ -227,12 +276,70 @@ function leaks(v) {
 	eq('removing one file keeps the other', [ r.ok, r.left, map(WG.rpc.list.call(b.account(), {}).configs, (c) => c.name) ],
 		[ true, 1, [ 'home' ] ]);
 	r = imp(b, 'home', 'de', conf(null, null, { key: K.OTHER_PRIVATE }));
-	ok('with one file left, replacing it may change the identity', r.ok === true &&
+	ok('with one file left and no instance using it, replacing it may change the identity', r.ok === true &&
 		b.journal.secrets.imports.identity.private_key == K.OTHER_PRIVATE, sprintf('%J', r));
 	r = WG.rpc.remove.call(b.account(), { name: 'home' });
-	eq('removing the last file forgets the identity with it', [ r.ok, b.journal.secrets ], [ true, {} ]);
+	eq('removing the last file, with no instance using it, forgets the identity', [ r.ok, b.journal.secrets ], [ true, {} ]);
 	r = imp(b, 'other', 'fr', conf(null, null, { address: '10.99.0.2/32' }));
 	ok('after which any identity can be imported', r.ok === true, sprintf('%J', r));
+}
+
+// ── an identity in use by an instance stays until the instance lets go ────
+// The sequence that left an instance on a stale key: import and connect,
+// remove the other file, replace the last one with another identity.
+// The store as it is now, null-safe: a missing part is a failed check here,
+// never a crash.
+function stored(b) {
+	let st = b.journal.secrets.imports;
+	return (type(st) == 'object') ? st : { configs: null, identity: {}, issued: null };
+}
+{
+	let b = both(env());
+	let reg = WG.register_key(b.instance('main'), null, null);
+	ok('an instance registers the identity', reg.ok === true);
+	eq('and the provider records that it holds it', stored(b).issued,
+		{ main: stored(b).identity.id });
+	eq('the list says which instances use it', WG.rpc.list.call(b.account(), {}).instances, [ 'main' ]);
+	WG.rpc.remove.call(b.account(), { name: 'service' });
+	let other = conf(null, null, { key: K.OTHER_PRIVATE, address: '10.99.0.2/32' });
+	let r = imp(b, 'home', 'de', other);
+	ok('replacing the last file with another identity is refused while an instance holds the current one',
+		r.ok === false && match(r.error.message, /instances using them must be reset or deleted \(in use by: main\)/) != null,
+		sprintf('%J', r));
+	r = WG.rpc.remove.call(b.account(), { name: 'home' });
+	ok('removing the last file is allowed', r.ok === true && length(stored(b).configs || [ 1 ]) == 0);
+	ok('but the identity stays while main holds it', stored(b).identity.private_key == K.PRIVATE);
+	eq('so main\'s renewal still has its key', (WG.register_key(b.instance('main'), null, reg.registration).registration
+		|| {}).private_key, K.PRIVATE);
+	r = imp(b, 'new', 'de', other);
+	ok('and another identity is still refused, with nothing imported', r.ok === false &&
+		match(r.error.message, /in use by: main/) != null, sprintf('%J', r));
+	ok('the same identity can come back meanwhile', imp(b, 'home', 'de', W.HOME, 'Berlin').ok === true);
+	WG.rpc.remove.call(b.account(), { name: 'home' });
+
+	// The instance is deleted (or reset): the core gives the registration back.
+	eq('once the core gives the registration back', WG.unregister_key(b.instance('main'), reg.registration), { ok: true });
+	eq('nothing holds the identity, and with no file left it is gone', b.journal.secrets, {});
+	r = imp(b, 'new', 'de', other);
+	ok('then another identity is imported', r.ok === true, sprintf('%J', r));
+	let reg2 = WG.register_key(b.instance('main'), null, null);
+	eq('and a new registration carries it', [ (reg2.registration || {}).private_key, (reg2.registration || {}).addresses ],
+		[ K.OTHER_PRIVATE, [ '10.99.0.2/32' ] ]);
+	eq('giving back a registration twice is fine', WG.unregister_key(b.instance('main'), reg.registration), { ok: true });
+}
+{
+	// The record is lost with a sign-out, which must empty the provider
+	// scope: a renewal still carries the new identity to the instance.
+	let b = both(env());
+	let reg = WG.register_key(b.instance('main'), null, null);
+	ok('every registration asks to be renewed after a day', (reg.registration || {}).refresh_at == b.journal.now + 86400,
+		sprintf('%J', reg.registration));
+	WG.logout(b.account());
+	let other = conf(null, null, { key: K.OTHER_PRIVATE, address: '10.99.0.2/32' });
+	ok('after a sign-out another identity can be imported', imp(b, 'new', 'de', other).ok === true);
+	let rn = WG.register_key(b.instance('main'), null, reg.registration);
+	eq('and the renewal hands the instance the new key and addresses', [ (rn.registration || {}).private_key,
+		(rn.registration || {}).addresses ], [ K.OTHER_PRIVATE, [ '10.99.0.2/32' ] ]);
 }
 {
 	let b = env();
@@ -254,7 +361,7 @@ function refusing(ctx) {
 	let b = both(env());
 	let before = sprintf('%J', b.journal.secrets);
 	let r = WG.rpc['import'].call(refusing(b.account()), { name: 'third', country: 'de',
-		text: conf(null, null, { address: '10.66.66.2/32, fd42:42:42::2/128' }) });
+		text: conf('DNS = 10.66.66.1, fd42:42:42::1', null, { address: '10.66.66.2/32, fd42:42:42::2/128' }) });
 	ok('an import the store refuses fails, and says so', r.ok === false && r.error.code == 'provider' &&
 		index(r.error.message, 'could not be stored') >= 0, sprintf('%J', r));
 	r = WG.rpc.remove.call(refusing(b.account()), { name: 'home' });
@@ -336,8 +443,9 @@ function refusing(ctx) {
 		r.error.code == 'provider' && index(r.error.message, 'import one first') >= 0, sprintf('%J', r));
 	both(b);
 	r = WG.register_key(b.instance('main'), null, null);
-	eq('the identity is the registration: key, addresses, resolvers', r.registration, { private_key: K.PRIVATE,
-		addresses: [ '10.66.66.2/32', 'fd42:42:42::2/128' ], dns: { v4: [ '10.66.66.1' ], v6: [ 'fd42:42:42::1' ] } });
+	eq('the identity is the registration: key, addresses, resolvers, a renewal a day later', r.registration, {
+		private_key: K.PRIVATE, addresses: [ '10.66.66.2/32', 'fd42:42:42::2/128' ], refresh_at: b.journal.now + 86400,
+		dns: { v4: [ '10.66.66.1' ], v6: [ 'fd42:42:42::1' ] } });
 	eq('a valid registration', C.validate_registration(r.registration, WG.capabilities), []);
 	let r2 = WG.register_key(b.instance('main'), null, r.registration);
 	eq('a renewal returns it again', r2.registration, r.registration);
