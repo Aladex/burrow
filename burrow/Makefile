@@ -74,9 +74,11 @@ endef
 # not accept the reload, or a configuration file cannot be saved, the removal
 # fails (opkg: "prerm script failed") and can be retried: the modules are
 # still there, what was saved is still owed, the service stays stopped and
-# the hotplug hook inert meanwhile. What the cleanup then has to say — which
-# file it could not save, which daemon did not accept the reload — is passed
-# on; nothing is printed when it succeeds.
+# the hotplug hook inert meanwhile. What the cleanup then has to say — why it
+# could not even start (the hold unwritable, a change through the page still
+# running), which file it could not save, which daemon did not accept the
+# reload — is logged on stderr, which is all this script keeps and passes on;
+# nothing is printed when it succeeds.
 define Package/burrow/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0

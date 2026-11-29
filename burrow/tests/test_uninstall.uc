@@ -18,8 +18,10 @@
 // objects may remain; a second run changes nothing; a reload either daemon
 // refuses, or a commit that fails, fails the removal — nothing after that
 // commit is committed and nothing is reloaded — and a retry pays it. The
-// maintainer script's own guards (never on upgrade, never into a staging root)
-// are test_underlay.uc's.
+// maintainer script runs here too, with the real program behind it: whatever
+// stops a removal has to reach the user through it, and a success says
+// nothing. The script's own guards (never on upgrade, never into a staging
+// root) are test_underlay.uc's.
 //
 // Run: part of tests/run.sh.
 
@@ -1041,6 +1043,93 @@ $action "$@"
 		sprintf('%J', q));
 	ok('after its bound, not the bound plus the step', mono - 1000 <= 2.5 && polls <= 12,
 		sprintf('waited %.1f s in %d polls', mono - 1000, polls));
+}
+
+// ── 13. the maintainer script says why ────────────────────────────────────
+// The prerm keeps the program's stderr and prints it, and nothing else, when
+// the removal fails — so every reason has to be on stderr, whichever stream
+// the program chose: the two it answers with itself (a change through the
+// page still running, a hold that could not be written), and the ones
+// apply.uninstall logs (a commit refused). Each runs here through the
+// Makefile's real script text with the real program behind it, in its own
+// process; only the service stop is replaced, by a recorder. A success says
+// nothing.
+{
+	let mk = readfile(getenv('PVT_TESTS') + '/../Makefile') || '';
+	let head = 'define Package/burrow/prerm\n';
+	let at = index(mk, head);
+	ok('the package has a prerm', at >= 0);
+	let body = (at >= 0) ? substr(mk, at + length(head)) : '';
+	body = substr(body, 0, index(body, '\nendef'));
+	body = replace(body, '$$', '$$');
+	let rec = STATE + '/prerm.log';
+	let script = STATE + '/prerm.sh';
+	let cfgfile = RUN + '/prerm-uci.json';
+	let uplink = (getenv('UCODE') || 'ucode') + ' ' + (getenv('PVT_UCODE_L') || '') + ' ' +
+		getenv('PVT_TESTS') + '/../files/usr/bin/burrow-uplink';
+	writefile(script, replace(replace(body, '/usr/bin/burrow-uplink', uplink),
+		'/etc/init.d/burrow', 'echo init >> ' + rec + ' #'));
+	// As opkg runs it, with the configuration on disk as `populate` left it:
+	// what the script said (stderr is its only output) and its exit status.
+	let prerm = function(env) {
+		unlink(rec);
+		writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+		let p = popen('BURROW_MOCK_UCI=' + cfgfile + ' ' + env + ' sh ' + script + ' remove 2>&1; echo "rc=$?"', 'r');
+		let out = p ? trim(p.read('all') || '') : '';
+		if (p)
+			p.close();
+		return out;
+	};
+
+	// A removal that goes through: the script says nothing at all, though the
+	// program itself logs what it took back.
+	populate();
+	writefile(UBUS_OK, '');
+	let out = prerm('');
+	eq('a removal that succeeds says nothing', out, 'rc=0');
+	eq('having stopped the service first', lines(rec), [ 'init' ]);
+	eq('and taken everything back, in its own process', readfile(RT_TABLES), '100\tmytable\n');
+	ok('the hold stays for the package manager to go on with', C.uninstall_held());
+
+	// A change through the page still running when the wait runs out: the
+	// program's reason is in its JSON; the script says it anyway.
+	populate();
+	unlink(FW_LOG);
+	let l = C.acquire_owned_lock(C.RPC_WRITE_LOCK);
+	out = prerm('BURROW_UNINSTALL_WAIT_S=1');
+	C.release_owned_lock(l);
+	ok('a change through the page still running fails the removal, and the script says so',
+		match(out, /rc=1$/) && index(out, 'a change made through the web interface is still running after 1 s') >= 0, out);
+	eq('with nothing taken back or reloaded', lines(FW_LOG), []);
+	ok('and the hold stays for the retry', C.uninstall_held());
+
+	// A hold that cannot be written: its state directory is a file.
+	populate();
+	unlink(FW_LOG);
+	let blocked = STATE + '/prerm-state';
+	writefile(blocked, '');
+	out = prerm('BURROW_STATE_DIR=' + blocked);
+	unlink(blocked);
+	ok('a hold that cannot be written fails the removal, and the script names the path',
+		match(out, /rc=1$/) && index(out, 'the removal could not be marked in ' + blocked + '/uninstalling') >= 0, out);
+	eq('with nothing taken back or reloaded', lines(FW_LOG), []);
+	ok('and no hold in the real state directory', !C.uninstall_held());
+
+	// A commit refused: always on stderr, through the real script text.
+	populate();
+	unlink(FW_LOG);
+	out = prerm('BURROW_MOCK_UCI_REFUSE_COMMIT=firewall');
+	ok('a refused commit fails the removal, and the script says which config',
+		match(out, /rc=1$/) && index(out, 'could not commit firewall for the uninstall') >= 0, out);
+	eq('with nothing reloaded', lines(FW_LOG), []);
+	ok('nothing left owed', nothing_owed());
+	ok('and the hold stays for the retry', C.uninstall_held());
+
+	unlink(rec);
+	unlink(script);
+	unlink(cfgfile);
+	unlink(UBUS_OK);
+	unlink(ROT.UNINSTALL_MARK);
 }
 
 unlink(FW_LOG);

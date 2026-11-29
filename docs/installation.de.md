@@ -127,19 +127,36 @@ Firewall und Netzwerk einmal neu geladen. Selbst erzeugte Objekte werden nie
 berührt, und ein selbst gesetzter `tunlink` bleibt. `/etc/config/burrow` bleibt
 ebenfalls (eine Conffile; von Hand löschen, wenn du mit einem leeren Blatt
 anfangen willst), während `/etc/burrow` mit dem Paket geht, sodass eine
-Neuinstallation eine neue Anmeldung bedeutet. Bricht das Entfernen auf halbem
-Weg ab — eine Konfigurationsdatei ließ sich nicht speichern, oder ein Daemon
-hat das Reload nicht angenommen; es sagt, welche —, arbeitet der Router weiter
-wie zuvor, und das Entfernen lässt sich einfach wiederholen, solange das
-Paket noch da ist. Eine Konfigurationsdatei, die sich nicht speichern ließ,
-hält das Entfernen dort an: Nach ihr wird nichts gespeichert und nichts neu
-geladen, die Tunnel bleiben also mit ihrem Kill Switch bestehen. Startet der
-Router vor dem Wiederholen neu, und wurde die Firewall gespeichert, das
-Netzwerk aber nicht, hat das LAN vielleicht kein Internet, bis das Entfernen
-erneut ausgeführt wird — oder, bei einer Instanz, die den ganzen LAN-Verkehr
-leitet, geht das Internet vielleicht über den WAN statt durch den Tunnel,
-denn der Kill Switch ist mit der Firewall entfernt worden. Der Router selbst
-bleibt aus dem LAN erreichbar.
+Neuinstallation eine neue Anmeldung bedeutet.
+
+Schlägt das Entfernen fehl, sagt es warum — welche Datei sich nicht speichern
+ließ, welcher Daemon das Reload nicht angenommen hat —, und es lässt sich
+wiederholen, solange das Paket noch da ist. Ein Fehlschlag macht nicht
+rückgängig, was das Entfernen bereits gespeichert oder geladen hat; das
+Wiederholen erledigt den Rest. Was ein Fehlschlag bedeutet, hängt davon ab,
+wo er passiert ist.
+
+Eine Konfigurationsdatei, die sich nicht speichern ließ
+(`/etc/config/firewall`, `network` oder `dhcp`), hält das Entfernen dort an:
+Nach ihr wird nichts gespeichert und nichts neu geladen, der laufende Router
+ist also genau wie zuvor — die Tunnel bleiben mit ihrem Kill Switch bestehen.
+Startet der Router vor dem Wiederholen neu, und wurde die Firewall
+gespeichert, das Netzwerk aber nicht, hat das LAN vielleicht kein Internet,
+bis das Entfernen erneut ausgeführt wird — oder, bei einer Instanz, die den
+ganzen LAN-Verkehr leitet, geht das Internet vielleicht über den WAN statt
+durch den Tunnel, denn der Kill Switch ist mit der Firewall entfernt worden.
+Der Router selbst bleibt aus dem LAN erreichbar.
+
+Ein Daemon, der das Reload nicht angenommen hat (Firewall, netifd oder
+odhcpd), ist der andere Fall. Zu dem Zeitpunkt waren bereits alle Dateien
+gespeichert, das Aufräumen liegt also auf dem Datenträger, und die anderen
+Daemons haben ihren Teil davon vielleicht schon geladen: Der laufende Router
+ist dann bereits teilweise aufgeräumt und nicht mehr wie zuvor, und das LAN
+kann den Internetzugriff verlieren, bis das Entfernen erneut ausgeführt wird
+und das verweigerte Reload durchgeht. Ein Eintrag in `rt_tables`, der sich
+nicht entfernen ließ, lässt das Entfernen genauso fehlschlagen: Alles andere
+wurde gespeichert und neu geladen, und das Wiederholen nimmt auch ihn
+heraus.
 
 ## Umstieg von protonvpn-wireguard oder nordvpn-wireguard
 
