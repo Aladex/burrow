@@ -496,7 +496,10 @@ When `capabilities.device_limit` is set:
 
 **Offline and cheap.** Rotation and apply call it for every candidate. It
 makes no network request (the suite checks this), uses only the arguments,
-`ctx.options` and constants, and never registers anything.
+`ctx.options`, constants and the provider's own secret stores, and never
+registers anything. A secret a peer needs, such as an imported
+configuration's preshared key, is read from `ctx.secrets` here: it never
+goes into a `Server` record, because the server list is not secret.
 
 - `server`: a `Server` from the cache.
 - `hop_mode`: a declared id that `server.hop_modes` lists. Otherwise the
@@ -1010,16 +1013,46 @@ What did not fit, and the decision:
 - **Relay-list signatures (Sigsum)** are not verified by burrow. The list
   comes over TLS from `api.mullvad.net`, as for the other providers.
 
-### 16.4 Generic WireGuard (optional)
+### 16.4 Generic WireGuard
 
-`login: 'none'`, `key_source: 'provider'` (the key comes from the imported
-`.conf`), `servers_need_login: false`, one server per imported peer. The
-server list is "fetched" from the provider's own instance secrets, where the
-import put the configurations. `dns: [{ id: 'config', from_registration: true }]`.
-Addresses and DNS come back in the registration. It fits without a contract
-change, as long as the import itself is a provider rpc method (`write`
-access) and a `.conf` endpoint given as a host name is resolved at import
-time.
+Implemented as `burrow-wireguard` (`providers/wireguard`), with no core
+change. Its contract suite needed the two optional fixture fields of §18,
+`prepare` and `local_servers`: its server list is made of what the user
+imported, not fetched from a service.
+
+| function | what it does |
+|---|---|
+| identity | `id: 'wireguard'`, `name: 'WireGuard'` |
+| capabilities | `login: 'none'`; `hop_modes: [standard (none, ipv6 true)]`; `ipv6: 'per_server'`; `dns: [{ id: 'config', from_registration: true }]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `options: []`. |
+| rpc | `import` (write): `{ name, country, city?, text }`, the text of a standard WireGuard configuration file, at most 64 KiB, at most 16 peers. The file is read in full and refused with a message naming the line and key (never a value) when burrow cannot use it. Hooks (`PostUp` and the like), `MTU`, `ListenPort`, `FwMark`, `Table`, `SaveConfig` and DNS search domains are ignored and reported; a hook is never run. At most 32 files; a name that exists is replaced. `remove` (write): `{ name }`. `list` (read): names, places, peer counts and the interface addresses, never a key. |
+| where imports live | The provider scope of the secret store (`/etc/burrow/wireguard.json`, 0600), never UCI: a file carries a private key and possibly preshared keys. The import and `fetch_servers` run in account-wide contexts, which have no instance scope. |
+| session_status, login, logout | Always logged in; `login` does nothing. `logout` forgets every import, since the provider scope must be empty afterwards. The page offers no sign-out for a `login: 'none'` provider. |
+| fetch_servers | One `Server` per imported `[Peer]`, `id` `<name>.<n>`, read from the secret store with no network. The exit `country` comes from the import form (a file does not say it); without a city, the file's name stands in, so each file is a location of its own. `load: null`. `ipv6` when the peer's AllowedIPs take all of IPv6 (`::/0`, or its two halves) and the identity has an IPv6 address. |
+| register_key | `key = null`. The imported `[Interface]`: `{ private_key, addresses, dns? }`, the same for every instance and every renewal. Nothing imported is a `provider` error asking for an import. |
+| unregister_key | No-op `{ ok: true }`. |
+| peer | The record's endpoint and key; the preshared key and keepalive of the imported peer, read from the secret store; `allowed_ips` both families, whatever the file says. A server no longer imported (a list not yet refreshed) is `invalid_input`, with the advice to refresh. |
+| plugin | No sign-in. A settings section with the list of imported files (remove asks first) and an import form (pick a file or paste it, name, country, city). After an import or a removal it asks the user to refresh the server list. |
+
+What did not fit, and the decision:
+
+- **A file's endpoint as a host name.** The contract needs an IP literal,
+  and the provider has no resolver (`resolv` is not allowed, `ctx.http` is
+  HTTPS only); a lookup through a public resolver over HTTPS would hand the
+  user's VPN endpoint to a third party. Decision: refused at import, with
+  the advice to put the address in the file.
+- **Several identities.** The core keeps one server list per provider and
+  selects only by hop mode, location, pins and IPv6 (§15), so a server
+  imported with another key would be selected for an instance and fail.
+  Decision: one `[Interface]` identity (private key and addresses) per
+  router; a file with another one is refused until the others are removed.
+  Rotation spans every imported peer, and every instance shares the key,
+  as with Nord. Several identities would need a contract change, such as a
+  server filter bound to the registration.
+- **`MTU`** has the core's own `mtu` option; the file's value is reported as
+  ignored.
+- **A list that changes on import.** There is no call for a plugin to
+  refresh the server list; the plugin asks the user to use the page's
+  refresh. An optional `api.refreshServers()` would be an additive change.
 
 ## 17. Feature mapping
 
