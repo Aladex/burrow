@@ -3,22 +3,32 @@
 // Offline tests for the rotation worker, the transactional apply and the
 // routing enforcement. Uses the mock 'uci'/'ubus' modules (forced ahead on
 // the module search path). Globals `fixture` and `KEY` are supplied by
-// run.sh.
+// run.sh. Instances use the offline 'local' test provider
+// (tests/fixtures/loader): it registers keys and builds peers without a
+// network, so these tests drive the real provider path.
 
 'use strict';
 
-import { unlink, mkdir, rmdir, writefile } from 'fs';
+import { unlink, mkdir, rmdir, writefile, readfile } from 'fs';
 import { cursor } from 'uci';
+
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
+const SV = loadfile(HERE + '/fixtures/servers.uc')();
+
 const _cmn = require('burrow.common');
 const load_settings = _cmn.load_settings;
-const _api = require('burrow.api');
+const _instance = require('burrow.instance');
+const _registration = require('burrow.registration');
+const CTX = require('burrow.ctx');
 const _apply = require('burrow.apply');
-const read_cert_state = _apply.read_cert_state;
 const write_relay = _apply.write_relay,
+      build_peer = _apply.build_peer,
       current_peer = _apply.current_peer,
       restore_peer = _apply.restore_peer,
       verify_handshake = _apply.verify_handshake,
-      ensure_keypair = _apply.ensure_keypair,
+      ensure_registration = _apply.ensure_registration,
       apply = _apply.apply;
 const _rotate = require('burrow.rotate');
 const shuffle = _rotate.shuffle,
@@ -41,7 +51,8 @@ _routing.netifd_dump = function() {
 _routing.stack_refusal = function(dev) { return null; };
 // And a netifd that accepts `network reload` (stubs/ubus opt-in): the gate
 // will not bring a tunnel up while a reload it owes has failed.
-writefile((getenv('BURROW_STATE_DIR') || '/tmp/burrow-test-state') + '/ubus-reload-ok', '');
+const STATE = getenv('BURROW_STATE_DIR') || '/tmp/burrow-test-state';
+writefile(STATE + '/ubus-reload-ok', '');
 const detect_routing = _routing.detect,
       enforce_routing = _routing.enforce,
       recommend_mtu = _routing.recommend_mtu;
@@ -53,59 +64,43 @@ let fails = 0;
 function ok(l, c) { if (c) printf('ok   %s\n', l); else { fails++; printf('FAIL %s\n', l); } }
 function eq(l, g, w) { ok(l, sprintf('%J', g) == sprintf('%J', w)); }
 
-// ── Inline normalized cache (the shape burrow.cache produces) ──────────
-
-function mkrelay(name, hostname, ip, over) {
-	let r = { name: name, hostname: hostname, ip_address: ip, public_key: KEY,
-		location: 'nl-amsterdam', country_code: 'nl', city_code: 'nl-amsterdam',
-		port: 51820, load: 42, score: 2.9, features: 12, tier: 2,
-		secure_core: false, tor: false, active: true };
-	for (let k in over)
-		r[k] = over[k];
-	return r;
+// How often the 'local' provider has been asked for `what` (it counts its
+// calls in its provider-scope store).
+function local_calls(what) {
+	let doc = null;
+	try {
+		doc = json(readfile(STATE + '/local.json') || 'null');
+	} catch (e) {
+		doc = null;
+	}
+	let calls = (type(doc) == 'object' && type(doc.provider) == 'object') ? doc.provider.calls : null;
+	return (type(calls) == 'object' && calls[what]) ? calls[what] : 0;
 }
 
-let cache = {
-	countries: [
-		{ code: 'nl', name: 'NL', gateway_count: 3, cities: [
-			{ code: 'nl-amsterdam', name: 'Amsterdam', country: 'NL', country_code: 'nl',
-				gateway_count: 3, relays: [
-					mkrelay('NL#1', 'node-nl-01.protonvpn.net', '1.2.3.4'),
-					mkrelay('NL#2', 'node-nl-02.protonvpn.net', '5.6.7.8'),
-					mkrelay('NL#3', 'node-nl-03.protonvpn.net', '9.10.11.12')
-				] }
-		] },
-		{ code: 'ch', name: 'CH', gateway_count: 1, cities: [
-			{ code: 'ch-zurich', name: 'Zurich', country: 'CH', country_code: 'ch',
-				gateway_count: 1, relays: [
-					mkrelay('CH#1', 'ch-zurich-01.protonvpn.net', '2.3.4.5',
-						{ location: 'ch-zurich', country_code: 'ch',
-							city_code: 'ch-zurich', features: 1, secure_core: true })
-				] }
-		] },
-		{ code: 'fr', name: 'FR', gateway_count: 1, cities: [
-			{ code: 'fr-paris', name: 'Paris', country: 'FR', country_code: 'fr',
-				gateway_count: 1, relays: [
-					mkrelay('FR#1-TOR', 'fr-13-tor.protonvpn.net', '3.4.5.6',
-						{ location: 'fr-paris', country_code: 'fr',
-							city_code: 'fr-paris', features: 2, tor: true })
-				] }
-		] }
-	],
-	stats: { countries: 3, cities: 3, gateways: 5, servers_seen: 5 }
-};
+// ── A server-list cache document (the shape burrow.cache builds) ─────────
+// Three one-hop servers in Amsterdam, a double-hop server in Zurich and a
+// multi-hop server in Paris. NL#1 also answers to an older name (an alias),
+// the way a pin or a peer stamp from before the current naming does.
 
-// A cache file on disk for the rotate() flow, in the envelope
-// burrow.cache writes (schema_version + cached_at + cache_info).
+const NL = { country: 'nl', city: 'Amsterdam', city_code: 'nl-amsterdam', key: KEY };
+const SERVERS = [
+	SV.server('NL#1', { ...NL, host: '1.2.3.4', aliases: [ 'node-nl-01.example.net' ] }),
+	SV.server('NL#2', { ...NL, host: '5.6.7.8' }),
+	SV.server('NL#3', { ...NL, host: '9.10.11.12' }),
+	SV.server('CH#1', { country: 'ch', city: 'Zurich', city_code: 'ch-zurich', host: '2.3.4.5',
+		key: KEY, hop_modes: [ 'double' ] }),
+	SV.server('FR#1', { country: 'fr', city: 'Paris', city_code: 'fr-paris', host: '3.4.5.6',
+		key: KEY, hop_modes: [ 'multi' ], hop_port: 3001 })
+];
+let cache = SV.doc(SERVERS);
+
+// The same document on disk for the rotate() flow, where the instance's
+// provider and cache_dir put it (burrow_servers_<provider>.json), in the
+// envelope burrow.cache writes (schema_version + cached_at + cache_info).
 let cdir = RUN + '/pvtest_' + time();
 mkdir(cdir);
-let cpath = cdir + '/burrow_servers_cache.json';
-_cmn.atomic_write(cpath, sprintf('%J', {
-	...cache,
-	cached_at: time(),
-	schema_version: _cmn.CACHE_SCHEMA_VERSION,
-	cache_info: { created: _cmn.iso_ts(), expires_at: _cmn.iso_ts(time() + 86400) }
-}));
+let cpath = cdir + '/burrow_servers_local.json';
+SV.write(SV.doc(SERVERS), cpath);
 
 // ── 1. shuffle (pure) ─────────────────────────────────────────────────────
 {
@@ -132,34 +127,37 @@ _cmn.atomic_write(cpath, sprintf('%J', {
 {
 	let s_nl = { country_code: 'nl', city_code: '', hop_mode: 'standard', locations: [], max_retries: 10 };
 	eq('plan includes all matches without exclusion', length(plan_candidates(cache, s_nl, null, 10)), 3);
-	let plan = plan_candidates(cache, s_nl, 'node-nl-01.protonvpn.net', 10);
+	let plan = plan_candidates(cache, s_nl, 'NL#1', 10);
 	eq('plan excludes current gateway', length(plan), 2);
 	let has_current = false;
 	for (let r in plan)
-		if (r.hostname == 'node-nl-01.protonvpn.net')
+		if (r.id == 'NL#1')
 			has_current = true;
 	eq('plan never contains the current gateway', has_current, false);
+	// An unstamped peer falls back to its endpoint host; a server that is
+	// known under that name (an alias) is still excluded.
 	eq('plan excludes via endpoint_host key',
-		length(plan_candidates(cache, s_nl, current_key({ endpoint_host: 'node-nl-01.protonvpn.net' }), 10)), 2);
+		length(plan_candidates(cache, s_nl, current_key({ endpoint_host: 'node-nl-01.example.net' }), 10)), 2);
 	eq('plan respects max_retries cap', length(plan_candidates(cache, s_nl, null, 2)), 2);
 	eq('plan excluding the only match is empty',
-		length(plan_candidates(cache, { ...s_nl, country_code: 'ch', hop_mode: 'secure_core' }, 'ch-zurich-01.protonvpn.net', 10)), 0);
+		length(plan_candidates(cache, { ...s_nl, country_code: 'ch', hop_mode: 'double' }, 'CH#1', 10)), 0);
 
-	// Hop modes select exactly their kind through the Features-decoded flags.
-	let s_sc = { country_code: 'ch', city_code: '', hop_mode: 'secure_core', locations: [], max_retries: 10 };
-	let sc = plan_candidates(cache, s_sc, null, 10);
-	eq('secure_core plan selects the secure-core relay', length(sc) == 1 && sc[0].hostname == 'ch-zurich-01.protonvpn.net', true);
-	let s_tor = { country_code: 'fr', city_code: '', hop_mode: 'tor', locations: [], max_retries: 10 };
-	let tor = plan_candidates(cache, s_tor, null, 10);
-	eq('tor plan selects the tor relay', length(tor) == 1 && tor[0].hostname == 'fr-13-tor.protonvpn.net', true);
-	eq('standard mode never picks secure-core/tor relays',
+	// Hop modes select exactly the servers that list them: every mode is a
+	// fleet of its own.
+	let s_dh = { country_code: 'ch', city_code: '', hop_mode: 'double', locations: [], max_retries: 10 };
+	let dh = plan_candidates(cache, s_dh, null, 10);
+	eq('double plan selects the double-hop server', length(dh) == 1 && dh[0].id == 'CH#1', true);
+	let s_mh = { country_code: 'fr', city_code: '', hop_mode: 'multi', locations: [], max_retries: 10 };
+	let mh = plan_candidates(cache, s_mh, null, 10);
+	eq('multi plan selects the multi-hop server', length(mh) == 1 && mh[0].id == 'FR#1', true);
+	eq('standard mode never picks double/multi-hop servers',
 		length(plan_candidates(cache, { ...s_nl, country_code: 'ch' }, null, 10)), 0);
 
 	// Location sets: the union wins over the legacy country/city selection.
 	let s_set = { country_code: 'fr', city_code: '', hop_mode: 'standard', locations: [ 'nl' ], max_retries: 10 };
 	eq('plan draws from the location set', length(plan_candidates(cache, s_set, null, 10)), 3);
 	eq('plan over the set excludes the gateway',
-		length(plan_candidates(cache, s_set, 'node-nl-02.protonvpn.net', 1)), 1);
+		length(plan_candidates(cache, s_set, 'NL#2', 1)), 1);
 }
 
 // ── 4. rotation state persistence: the daemon's attempt clock survives a
@@ -185,17 +183,24 @@ _cmn.atomic_write(cpath, sprintf('%J', {
 	unlink(RUN + '/burrow_rotate_state_media.json');
 }
 
-// ── 5. write_relay: Proton peer/address/stamp values ─────────────────────
+// ── 5. write_relay: the provider's peer, the registration's addresses and
+//       the core's stamps ─────────────────────────────────────────────────
 {
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow',
+		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local',
 			country_code: 'nl', city_code: '', cache_dir: cdir } },
 		network: { burrow: { '.type': 'interface', proto: 'wireguard',
 			private_key: KEY, vpn_type: 'burrow' } }
 	};
 	let uci = cursor();
-	let relay = mkrelay('NL#85', 'node-nl-47.protonvpn.net', '138.199.7.129', { location: 'nl-amsterdam' });
-	write_relay(uci, 'burrow', relay, load_settings(uci));
+	let res = _instance.resolve(uci, 'main');
+	let reg = { addresses: [ '10.64.7.2/32', 'fd64::7:2/128' ] };
+	let env = { res: res, cache: cache, reg: reg, uci: uci };
+	let relay = SV.server('NL#85', { ...NL, host: '138.199.7.129', ipv6: true,
+		aliases: [ 'node-nl-47.example.net' ] });
+	let b = build_peer(env, relay);
+	ok('the provider built a peer', b.peer != null && b.error == null);
+	write_relay(uci, 'burrow', relay, b.peer, res.s, reg, b.entry);
 
 	let net = global.MOCK_UCI.network;
 	let peerkey = null;
@@ -204,137 +209,178 @@ _cmn.atomic_write(cpath, sprintf('%J', {
 			peerkey = k;
 	ok('write_relay created a peer section', peerkey != null);
 	let peer = net[peerkey];
-	eq('peer public_key is the server X25519PublicKey', peer.public_key, KEY);
-	eq('peer endpoint_host is the EntryIP', peer.endpoint_host, '138.199.7.129');
+	eq('peer public_key is the endpoint key', peer.public_key, KEY);
+	eq('peer endpoint_host is the endpoint host', peer.endpoint_host, '138.199.7.129');
 	eq('peer endpoint_port is 51820', peer.endpoint_port, '51820');
 	eq('peer keepalive', peer.persistent_keepalive, '25');
 	eq('peer allowed_ips is full-tunnel v4+v6', peer.allowed_ips, [ '0.0.0.0/0', '::/0' ]);
-	// The stamp is the logical name the user sees and pins, not the per-server
-	// domain, so status and the picker speak the same identity.
-	eq('peer stamped with the logical server name', peer.burrow_gateway, 'NL#85');
-	eq('iface addresses are the fixed Proton pair',
-		net.burrow.addresses, [ '10.2.0.2/32', 'fd54:20a4:d33b:b10c:0:2:0:2/128' ]);
+	// The stamp is the server id the user sees and pins, not one of its
+	// aliases, so status and the picker speak the same identity.
+	eq('peer stamped with the server id', peer.burrow_gateway, 'NL#85');
+	eq('a one-hop peer carries no entry stamp', peer.burrow_entry, null);
+	eq('iface addresses come from the registration',
+		net.burrow.addresses, [ '10.64.7.2/32', 'fd64::7:2/128' ]);
 	eq('iface vpn_type', net.burrow.vpn_type, 'burrow');
 	eq('iface city stamp', net.burrow.burrow_city_code, 'nl-amsterdam');
 	eq('iface country stamp', net.burrow.burrow_country_code, 'nl');
 	ok('iface last-applied stamp', net.burrow.burrow_last_applied != null);
+	eq('iface ipv6 stamp follows a server that forwards IPv6', net.burrow.burrow_ipv6, '1');
 
 	// current_peer/restore_peer round-trip.
 	let saved = current_peer(uci, 'burrow');
 	eq('current_peer snapshots the gateway', saved.gateway, 'NL#85');
 	eq('current_peer snapshots the endpoint', saved.endpoint_host, '138.199.7.129');
-	write_relay(uci, 'burrow', mkrelay('NL#86', 'node-nl-48.protonvpn.net', '138.199.7.130'), load_settings(uci));
+	let other = SV.server('NL#86', { ...NL, host: '138.199.7.130' });
+	write_relay(uci, 'burrow', other, build_peer(env, other).peer, res.s, reg, null);
+	eq('iface ipv6 stamp follows a server without IPv6', net.burrow.burrow_ipv6, '0');
 	restore_peer(uci, 'burrow', saved);
 	let back = current_peer(uci, 'burrow');
 	eq('restore_peer brings the gateway back', back.gateway, 'NL#85');
 	eq('restore_peer brings the endpoint back', back.endpoint_host, '138.199.7.129');
+	eq('restore_peer brings the ipv6 stamp back', net.burrow.burrow_ipv6, '1');
+
+	// A mode whose entry the core selects: the peer enters through another
+	// server of the same mode and reaches the exit on its hop port.
+	let mres = _instance.resolve(uci, 'main');
+	mres.s.hop_mode = 'multi';
+	mres.s.mode_entry = 'select';
+	let exit = SV.server('SE#1', { country: 'se', hop_modes: [ 'multi' ], hop_port: 3002, key: KEY });
+	let mcache = SV.doc([ exit, SV.server('DE#1', { country: 'de', host: '192.0.2.200', hop_modes: [ 'multi' ],
+		hop_port: 3003, key: KEY }) ]);
+	let mb = build_peer({ res: mres, cache: mcache, reg: reg, uci: uci }, exit);
+	ok('a multi-hop peer picks an entry server', mb.entry != null && mb.entry.id == 'DE#1');
+	write_relay(uci, 'burrow', exit, mb.peer, mres.s, reg, mb.entry);
+	let mp = current_peer(uci, 'burrow');
+	ok('and enters there on the exit\'s hop port',
+		mp.endpoint_host == '192.0.2.200' && mp.endpoint_port == '3002' && mp.gateway == 'SE#1');
+	eq('the entry server is stamped on the peer', mp.entry, 'DE#1');
+	let alone = build_peer({ res: mres, cache: SV.doc([ exit ]), reg: reg, uci: uci }, exit);
+	ok('without another server there is no multi-hop peer', alone.peer == null && alone.error != null);
 }
 
-// ── 6. ensure_keypair/apply without a session fail as 'not logged in' ─────
+// ── 6. a refused registration persists nothing and fails the apply ───────
 {
+	unlink(_registration.STORE);
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow', cache_dir: cdir } },
+		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'rotdeny', cache_dir: cdir } },
 		network: { burrow: { '.type': 'interface', proto: 'wireguard' } }
 	};
 	let uci = cursor();
-	// No session in the (relocated) state dir, so keypair generation must
-	// stop before touching openssl or the API.
-	unlink((getenv('BURROW_STATE_DIR') || '/etc/burrow') + '/session.json');
-	eq('ensure_keypair needs a session', ensure_keypair(uci).error, 'not logged in');
-	eq('apply needs a session', apply(uci).error, 'not logged in');
+	// The provider refuses (signed out), so the key the core made must not
+	// reach the interface: register first, persist second.
+	let r = ensure_registration(uci, _instance.resolve(uci, 'main'));
+	ok('ensure_registration reports the provider\'s refusal',
+		r.ok === false && r.error.code == 'not_logged_in');
+	let a = apply(uci);
+	ok('apply reports the provider\'s refusal', a.state == 'failure' && a.code == 'not_logged_in' &&
+		a.error == 'not logged in');
 	ok('no key was persisted', global.MOCK_UCI.network.burrow.private_key == null);
+	ok('no registration was recorded', _registration.read('main') == null);
 }
 
-// ── 6b. ensure_keypair on the SUCCESS path ───────────────────────────────
-// The failure-only test above stops at 'not logged in', so nothing ever ran
-// the branch that persists the key and records the certificate. That branch
-// is exactly where a missing import would blow up, so drive it end to end
-// with a stubbed registration call.
+// ── 6b. ensure_registration on the SUCCESS path ──────────────────────────
+// The refusal above stops before anything is persisted, so nothing there runs
+// the branch that writes the key and records the registration. Drive it end
+// to end through the offline provider.
 {
-	let statedir = getenv('BURROW_STATE_DIR') || '/etc/burrow';
+	unlink(_registration.STORE);
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow', cache_dir: cdir } },
+		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local', cache_dir: cdir } },
 		network: {}
 	};
 	let uci = cursor();
+	let n_reg = local_calls('register');
 
-	_api.session_store({ uid: 'u', access_token: 'a', refresh_token: 'r',
-		access_expires_at: time() + 1800, session_expires_at: time() + 86400,
-		scope: 'vpn', twofa: false });
+	let r = ensure_registration(uci, _instance.resolve(uci, 'main'));
 
-	// Stub the registration so the test needs no network and no real account.
-	let seen_pem = null;
-	let real_create = _api.certificate_create;
-	_api.certificate_create = function(pubkey, mode, days) {
-		seen_pem = pubkey;
-		return { ok: true, serial: '123', mode: mode,
-			expires_at: time() + 365 * 86400, refresh_at: time() + 300 * 86400 };
-	};
+	eq('ensure_registration succeeds', r.error, null);
+	ok('ensure_registration reports ok', r.ok == true);
+	let priv = uci.get('network', 'burrow', 'private_key');
+	ok('a WireGuard private key was persisted', _cmn.validate_wg_key(priv) != null);
+	eq('the provider was asked once', local_calls('register'), n_reg + 1);
 
-	let r = ensure_keypair(uci, 'main');
-	_api.certificate_create = real_create;
+	// key_source 'core': the provider gets the public half only, and it is the
+	// public half of the key on the interface.
+	let rec = _registration.read('main');
+	let pub = rec ? rec.public_key : null;
+	ok('the provider received a public key, not the private one',
+		_cmn.validate_wg_key(pub) != null && pub != priv && r.registration.public_key == pub);
+	let der = CTX.run_tool([ 'openssl', 'pkey', '-inform', 'DER', '-pubout', '-outform', 'DER' ],
+		'\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20' + b64dec(priv));
+	ok('the registered key is the public half of the interface key',
+		der.code === 0 && b64enc(substr(der.stdout, 12, 32)) == pub);
+	ok('the private key is not in the registration store',
+		index(readfile(_registration.STORE) || '', priv) < 0);
 
-	eq('ensure_keypair succeeds with a session', r.error, null);
-	ok('ensure_keypair reports ok', r.ok == true);
-	ok('a WireGuard private key was persisted',
-		_cmn.validate_wg_key(uci.get('network', 'burrow', 'private_key')) != null);
-	ok('the API received a PEM public key, not a raw wg key',
-		seen_pem != null && index(seen_pem, '-----BEGIN PUBLIC KEY-----') == 0);
-	ok('the registered key is Ed25519 (SPKI OID 1.3.101.112)',
-		index(seen_pem, 'MCowBQYDK2Vw') >= 0);
-
-	let cs = read_cert_state('main');
-	ok('certificate metadata was recorded', cs != null);
-	eq('serial stored', cs ? cs.serial : null, '123');
-	ok('refresh_at stored (Proton tells us when to renew)', cs && cs.refresh_at > 0);
+	ok('the registration was recorded', rec != null && rec.provider == 'local');
+	ok('its id stored', rec && index(rec.registration.id || '', 'dev-main-') == 0);
+	ok('its addresses are on the interface', rec &&
+		sprintf('%J', uci.get('network', 'burrow', 'addresses')) == sprintf('%J', rec.registration.addresses));
+	ok('expires_at stored, so a renewal can be scheduled', rec && rec.registration.expires_at > time() &&
+		_registration.renew_at(rec) != null);
 
 	// A second call must take the fast path and not re-register.
-	let calls = 0;
-	_api.certificate_create = function() { calls++; return { ok: true, serial: 'x' }; };
-	ensure_keypair(uci, 'main');
-	_api.certificate_create = real_create;
-	eq('an existing keypair is not re-registered', calls, 0);
+	ensure_registration(uci, _instance.resolve(uci, 'main'));
+	eq('an existing keypair is not re-registered', local_calls('register'), n_reg + 1);
 
-	unlink(statedir + '/session.json');
-	unlink(statedir + '/certificate.json');
+	// A renewal keeps the key: the same public key is registered again, and
+	// the private key on the interface stays as it is.
+	let n_renew = local_calls('renew');
+	let rn = _apply.renew_registration(uci, 'main');
+	ok('a renewal succeeds', rn.ok == true);
+	eq('it asks the provider to renew, not to register',
+		[ local_calls('renew'), local_calls('register') ], [ n_renew + 1, n_reg + 1 ]);
+	ok('and keeps the key on the interface', uci.get('network', 'burrow', 'private_key') == priv);
+	let rec2 = _registration.read('main');
+	ok('and the registered key and id', rec2 != null && rec2.public_key == pub &&
+		rec2.registration.id == rec.registration.id);
+
+	unlink(_registration.STORE);
 }
 
 // ── 6c. rotation refuses to run on an instance that cannot possibly connect ─
 // Without these guards a rotation would try max_retries servers at
 // verify_timeout seconds each and only then give up with a vague error.
 {
-	let statedir = getenv('BURROW_STATE_DIR') || '/etc/burrow';
-	unlink(statedir + '/certificate.json');
+	unlink(_registration.STORE);
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow', cache_dir: cdir } },
+		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local', cache_dir: cdir } },
 		network: { burrow: { '.type': 'interface', proto: 'wireguard' } }
 	};
 	let r = rotate(cursor());
 	ok('rotation skips an instance with no keypair', r.skipped == true);
 	ok('and says why', index(r.reason || '', 'keypair') >= 0);
 
-	// With a key but an expired certificate, every candidate would reject us.
+	// With a key but an expired registration, every candidate would reject us.
 	global.MOCK_UCI.network.burrow.private_key = KEY;
-	_apply.record_cert_state('main', { serial: '1', expires_at: time() - 10,
-		refresh_at: 0, created_at: time() - 100 });
+	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
+		expires_at: time() - 10 }, KEY);
 	let r2 = rotate(cursor());
-	ok('rotation reports an expired certificate', r2.certificate_expired == true);
+	ok('rotation reports an expired registration', r2.registration_expired == true);
 	ok('and does not pretend it merely failed', index(r2.error || '', 'expired') >= 0);
 
-	// A valid certificate lets it get as far as needing the server list.
-	_apply.record_cert_state('main', { serial: '1', expires_at: time() + 86400,
-		refresh_at: 0, created_at: time() });
+	// A valid registration lets it get as far as needing the server list.
+	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
+		expires_at: time() + 86400 }, KEY);
 	let r3 = rotate(cursor());
-	ok('a valid certificate passes the guard', r3.certificate_expired == null);
-	unlink(statedir + '/certificate.json');
+	ok('a valid registration passes the guard', r3.registration_expired == null);
+	unlink(_registration.STORE);
 
-	// Deleting an instance must not leave its certificate metadata behind.
-	_apply.record_cert_state('other', { serial: '9', expires_at: time() + 100 });
-	_apply.record_cert_state('main', { serial: '8', expires_at: time() + 100 });
-	_apply.forget_cert_state('main');
-	ok('forget_cert_state drops just that instance', _apply.read_cert_state('main') == null);
-	ok('and keeps the others', _apply.read_cert_state('other') != null);
-	unlink(statedir + '/certificate.json');
+	// Without a provider there is nothing to rotate with.
+	delete global.MOCK_UCI.burrow.main.provider;
+	let r4 = rotate(cursor());
+	ok('rotation skips an instance without a provider', r4.skipped == true && r4.runnable === false);
+	global.MOCK_UCI.burrow.main.provider = 'local';
+
+	// Deleting an instance must not leave its registration behind.
+	_registration.record('other', 'local', { id: 'dev-other-9', addresses: [ '10.64.9.2/32' ],
+		expires_at: time() + 100 }, KEY);
+	_registration.record('main', 'local', { id: 'dev-main-8', addresses: [ '10.64.8.2/32' ],
+		expires_at: time() + 100 }, KEY);
+	_registration.forget('main');
+	ok('forgetting a registration drops just that instance', _registration.read('main') == null);
+	ok('and keeps the others', _registration.read('other') != null);
+	unlink(_registration.STORE);
 }
 
 // ── 7. verify_handshake off-device: wg cannot run, so the check passes
@@ -348,14 +394,14 @@ _cmn.atomic_write(cpath, sprintf('%J', {
 {
 	unlink(RUN + '/burrow_rotate.lock');
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow',
+		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local',
 			country_code: 'nl', city_code: '', cache_dir: cdir, enabled: '1' } },
 		network: {
 			burrow: { '.type': 'interface', proto: 'wireguard',
 				private_key: KEY, vpn_type: 'burrow' },
 			peer0: { '.type': 'wireguard_burrow', interface: 'burrow',
 				public_key: KEY, endpoint_host: '1.2.3.4', endpoint_port: '51820',
-				burrow_gateway: 'node-nl-01.protonvpn.net' }
+				burrow_gateway: 'NL#1' }
 		}
 	};
 	let uci = cursor();
@@ -363,7 +409,7 @@ _cmn.atomic_write(cpath, sprintf('%J', {
 	ok('rotate reports total failure', res.error != null);
 	eq('rotate restored the previous peer', res.restored, true);
 	let peer = global.MOCK_UCI.network.peer0;
-	eq('peer gateway rolled back', peer.burrow_gateway, 'node-nl-01.protonvpn.net');
+	eq('peer gateway rolled back', peer.burrow_gateway, 'NL#1');
 	eq('peer endpoint rolled back', peer.endpoint_host, '1.2.3.4');
 	eq('peer port rolled back', peer.endpoint_port, '51820');
 	eq('peer pubkey rolled back', peer.public_key, KEY);
@@ -454,13 +500,16 @@ _cmn.atomic_write(cpath, sprintf('%J', {
 	res = enforce_routing(uci, mks({ auto_routing: false }));
 	eq('routing: off restores pristine config', sprintf('%J', global.MOCK_UCI), pristine);
 
-	// DNS override: 'standard' pushes the Proton in-tunnel resolvers, the
-	// stamp records the mode, 'off' removes the override.
+	// DNS override: a variant pushes the resolvers its provider declares
+	// (resolved by burrow.instance into s.dns_servers), the stamp records
+	// those addresses, 'off' removes the override.
 	global.MOCK_UCI = { network: mknet(), firewall: mkfw() };
 	uci = cursor();
-	enforce_routing(uci, mks({ auto_routing: true, vpn_dns: 'standard' }));
-	eq('dns: standard pair applied', global.MOCK_UCI.network.burrow.dns, [ '10.2.0.1', 'fd54:20a4:d33b:b10c:0:2:0:1' ]);
-	eq('dns: stamp records the mode', global.MOCK_UCI.network.burrow.burrow_managed_dns, 'standard');
+	let local_caps = require('burrow.provider').load('local').provider.capabilities;
+	let std_dns = _instance.dns_addresses(local_caps, 'standard', null);
+	enforce_routing(uci, mks({ auto_routing: true, vpn_dns: 'standard', dns_servers: std_dns }));
+	eq('dns: standard pair applied', global.MOCK_UCI.network.burrow.dns, [ '10.64.0.1', 'fd64::1' ]);
+	eq('dns: stamp records the addresses', global.MOCK_UCI.network.burrow.burrow_managed_dns, '10.64.0.1 fd64::1');
 	enforce_routing(uci, mks({ auto_routing: true, vpn_dns: 'off' }));
 	eq('dns: off removes the override', global.MOCK_UCI.network.burrow.dns, null);
 	eq('dns: off clears the stamp', global.MOCK_UCI.network.burrow.burrow_managed_dns, null);
@@ -603,5 +652,6 @@ _cmn.atomic_write(cpath, sprintf('%J', {
 
 unlink(cpath);
 rmdir(cdir);
+unlink(_registration.STORE);
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL ROTATE/APPLY/ROUTING TESTS PASSED');
 exit(fails ? 1 : 0);

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Keypair/certificate storage and transactional WireGuard apply. Shared by
-// the rpcd `apply`/`certificate_renew` methods and the procd reload path.
+// Transactional WireGuard apply. Shared by the rpcd `apply` method, the
+// detached apply worker and the procd reload path.
 //
-// Proton difference vs nordvpn: the WireGuard keypair is generated LOCALLY
-// and the public key is registered with the API as a "certificate" (see
-// burrow.api). The certificate is account-wide — one key talks to ANY
-// server, so apply/rotation only swap the peer's X25519PublicKey and
-// endpoint.
+// The key belongs to the instance, not to a server (burrow.registration):
+// it is registered once with the instance's provider and renewed in place,
+// so apply and rotation only ever change the peer — which the provider's
+// peer() builds offline for each candidate server.
 
 'use strict';
 
@@ -25,11 +24,7 @@ const _common = require('burrow.common');
 // apply, the rpcd request behind it and the page in front of that, with no
 // bound anywhere on the path.
 const UBUS_TIMEOUT_S = '5';
-const FIXED_ADDRESS = _common.FIXED_ADDRESS,
-      FIXED_ADDRESS6 = _common.FIXED_ADDRESS6,
-      DEFAULT_PORT = _common.DEFAULT_PORT,
-      DEFAULT_KEEPALIVE = _common.DEFAULT_KEEPALIVE,
-      CERT_MAX_DAYS = _common.CERT_MAX_DAYS,
+const DEFAULT_KEEPALIVE = _common.DEFAULT_KEEPALIVE,
       APPLY_STATUS_FILE = _common.APPLY_STATUS_FILE,
       APPLY_LOCK_FILE = _common.APPLY_LOCK_FILE,
       APPLY_MAX_RUNTIME = _common.APPLY_MAX_RUNTIME,
@@ -43,46 +38,16 @@ const FIXED_ADDRESS = _common.FIXED_ADDRESS,
       run = _common.run,
       run_ip = _common.run_ip;
 const read_cache = require('burrow.cache').read_cache;
+const C = require('burrow.contract');
 const _select = require('burrow.select');
 const selection_report = _select.selection_report,
-      by_hostname = _select.by_hostname;
-const _api = require('burrow.api');
+      by_id = _select.by_id;
+const _instance = require('burrow.instance');
+const _registration = require('burrow.registration');
 const _routing = require('burrow.routing');
 const enforce_routing = _routing.enforce,
       reconcile_ipv6 = _routing.reconcile_ipv6;
 const _underlay = require('burrow.underlay');
-
-// Certificate metadata lives next to the session state (same root-only
-// directory), NOT in UCI — it must survive a session loss, because the
-// certificate outlives the session and its expiry is the real deadline.
-// Keyed by instance name: every instance carries its own
-// keypair and therefore its own registration.
-// BURROW_STATE_DIR relocates it for the offline test suite, which cannot
-// write to /etc (same convention as burrow.api's session file).
-const CERT_STATE_DIR = getenv('BURROW_STATE_DIR') || '/etc/burrow';
-const CERT_STATE_FILE = CERT_STATE_DIR + '/certificate.json';
-
-// One file holds EVERY instance's entry while the daemon forks one task per
-// instance, so the read-modify-write below is a genuine race. Losing it does
-// not just lose a serial number: key_seed is the only copy of an instance's
-// Ed25519 identity, the certificate is registered against it, and it cannot be
-// regenerated — so a lost update costs the tunnel permanently. On tmpfs, since
-// it is taken on every renewal and flash should not wear out for a lock.
-const CERT_STATE_LOCK = _common.RUN_DIR + '/burrow_cert_state.lock';
-
-// Take the certificate-state lock. The critical section is a read, a merge and
-// an atomic write — milliseconds — so a holder that outlives the reclamation
-// window is a crashed one; wait that window out rather than drop an update.
-// Returns the token or null.
-function lock_cert_state() {
-	let lock = null;
-	for (let i = 0; i < 1550 && !lock; i++) {
-		lock = _common.acquire_lock(CERT_STATE_LOCK, 30);
-		if (!lock)
-			sleep(20);
-	}
-	return lock;
-}
 
 // Locate the managed peer section (type wireguard_<iface>, interface=<iface>).
 function find_peer(uci, iface) {
@@ -96,316 +61,24 @@ function find_peer(uci, iface) {
 	return found;
 }
 
-// Stored certificate metadata of one instance ({ serial, expires_at,
-// created_at }) or null. Exported so status/service can show/schedule the
-// certificate lifetime without knowing the storage layout.
-function read_cert_state(instance) {
-	let raw = readfile(CERT_STATE_FILE);
-	if (!raw)
-		return null;
-	let all;
-	try {
-		all = json(raw);
-	} catch (e) {
-		return null;
-	}
-	if (type(all) != 'object')
-		return null;
-	let n = validate_instance(instance) || 'main';
-	return all[n] || null;
+// The instance's registration, registering a key first when it has none
+// (burrow.registration: register before persisting). `res` is the resolved
+// instance (burrow.instance.resolve).
+function ensure_registration(uci, res) {
+	return _registration.ensure(uci, res);
 }
 
-// The merge itself, with the state lock already held.
-function record_cert_state_locked(instance, fields) {
-	let all = {};
-	let raw = readfile(CERT_STATE_FILE);
-	if (raw) {
-		try {
-			all = json(raw) || {};
-		} catch (e) {
-			all = {};
-		}
-	}
-	if (type(all) != 'object')
-		all = {};
-	let n = validate_instance(instance) || 'main';
-	// Merge rather than replace: the key seed is written once, at generation,
-	// and every later certificate renewal must leave it standing.
-	let entry = (type(all[n]) == 'object') ? all[n] : {};
-	for (let k in fields)
-		entry[k] = fields[k];
-	all[n] = entry;
-	if (!stat(CERT_STATE_DIR))
-		mkdir(CERT_STATE_DIR, 0o700);
-	if (!_common.atomic_write(CERT_STATE_FILE, sprintf('%J', all)))
-		return false;
-	chmod(CERT_STATE_FILE, 0o600);
-	return true;
-}
-
-// Merge the certificate metadata of one instance into the state file
-// (atomic write, 0600 — the file sits next to bearer tokens), serialized
-// against the other instances' workers.
-function record_cert_state(instance, fields) {
-	let lock = lock_cert_state();
-	if (!lock) {
-		log('could not lock the certificate state for ' +
-			(validate_instance(instance) || 'main'));
-		return false;
-	}
-	let ok = record_cert_state_locked(instance, fields);
-	_common.release_lock(lock);
-	return ok;
-}
-
-// The removal itself, with the state lock already held.
-function forget_cert_state_locked(instance) {
-	let raw = readfile(CERT_STATE_FILE);
-	if (!raw)
-		return true;
-	let all;
-	try {
-		all = json(raw);
-	} catch (e) {
-		return false;
-	}
-	if (type(all) != 'object')
-		return false;
-	let n = validate_instance(instance) || 'main';
-	if (all[n] == null)
-		return true;
-	delete all[n];
-	if (!_common.atomic_write(CERT_STATE_FILE, sprintf('%J', all)))
-		return false;
-	chmod(CERT_STATE_FILE, 0o600);
-	return true;
-}
-
-// Drop one instance's certificate metadata, leaving the other instances'
-// entries intact — the same shared file, so the same lock.
-function forget_cert_state(instance) {
-	let lock = lock_cert_state();
-	if (!lock) {
-		log('could not lock the certificate state for ' +
-			(validate_instance(instance) || 'main'));
-		return false;
-	}
-	let ok = forget_cert_state_locked(instance);
-	_common.release_lock(lock);
-	return ok;
-}
-
-// Release an instance's Proton-side registration. Certificates live up to a
-// year and the per-account limit is unknown, so leaving one behind for an
-// instance nobody uses any more slowly consumes a budget we cannot see. Best
-// effort throughout — a certificate cannot be revoked with the VPN scope, and
-// a dead session must not block the caller.
-function retire_certificate(name) {
-	let cs = read_cert_state(name);
-	if (!cs || !cs.serial)
-		return false;
-
-	// Our token cannot revoke (403/9100 — only a web session can), so instead
-	// of leaving a year-long registration squatting a device slot, renew it
-	// down to the shortest life the API grants: a renewal supersedes the
-	// previous registration for the same key, and what is left expires within
-	// minutes.
-	let done = false;
-	if (cs.key_seed) {
-		let pem = _api.pem_from_seed(cs.key_seed);
-		if (!pem.error) {
-			let t = _api.certificate_tombstone(pem.pem_public);
-			if (t.ok) {
-				done = true;
-				log('certificate for ' + name + ' set to expire within minutes');
-			} else {
-				log('could not shorten the certificate for ' + name + ': ' +
-					(t.error || 'unknown error'));
-			}
-		}
-	}
-	// No seed (an instance from before the seed was kept): the listing hands
-	// back the public key of every certificate, which is all a tombstone needs,
-	// so look ours up by serial.
-	if (!done) {
-		let listed = _api.certificate_list('persistent');
-		if (listed.ok) {
-			for (let c in listed.certificates) {
-				if (c.serial != cs.serial || !length(c.client_key || ''))
-					continue;
-				let t = _api.certificate_tombstone(c.client_key);
-				if (t.ok) {
-					done = true;
-					log('certificate for ' + name + ' set to expire within minutes');
-				}
-				break;
-			}
-		}
-	}
-	if (!done) {
-		// Everything above failed: our token cannot revoke (403/9100 — the
-		// dashboard gets there by re-authenticating with the password to obtain
-		// the 'locked' scope, which a VPN session does not reach).
-		_api.certificate_delete(cs.serial);
-		log('certificate ' + cs.serial + ' for ' + name +
-			' stays on the account until it expires; remove it under ' +
-			'Downloads -> WireGuard configuration at account.protonvpn.com');
-	}
-	return done;
-}
-
-// Repair an instance created before the WireGuard key derivation was fixed.
-// Such installs stored the Ed25519 seed itself in network.<iface>.private_key,
-// which Proton never authorises (see api.wg_key_from_seed). The registered
-// certificate stays valid — only our local derivation was wrong — so the repair
-// is purely local: keep the seed in the state file and leave the derived key in
-// UCI. Returns { migrated: true } when it changed something.
-function migrate_legacy_key(uci, instance) {
-	let s = load_settings(uci, instance);
-	let iface = validate_interface(s.interface);
-	if (!iface)
-		return { error: 'invalid interface name' };
-
-	let stored = read_cert_state(s.name) || {};
-	if (stored.key_seed)
-		return { migrated: false };
-
-	let legacy = validate_wg_key(uci.get('network', iface, 'private_key'));
-	if (!legacy)
-		return { migrated: false };
-
-	let derived = _api.wg_key_from_seed(legacy);
-	if (derived.error)
-		return derived;
-
-	uci.set('network', iface, 'private_key', derived.wg_private);
-	uci.commit('network');
-	record_cert_state(s.name, { key_seed: legacy });
-	log('migrated ' + s.name + ' to the correct WireGuard key derivation');
-	return { migrated: true };
-}
-
-// Ensure the instance has a local WireGuard keypair and a registered
-// certificate: generate the key on first use, store the private key on
-// the managed interface (proto wireguard, vpn_type burrow, FIXED_ADDRESS
-// + FIXED_ADDRESS6), and register the public key via
-// _api.certificate_create(). Returns { ok: true } or { error }.
-function ensure_keypair(uci, instance) {
-	let s = load_settings(uci, instance);
-	let iface = validate_interface(s.interface);
-	if (!iface)
-		return { error: 'invalid interface name' };
-
-	// Fast path: the instance already has a keypair. Repair the derivation on
-	// the way through — an install predating the fix carries a key Proton never
-	// authorises, and every apply is a chance to put that right.
-	if (validate_wg_key(uci.get('network', iface, 'private_key'))) {
-		let mig = migrate_legacy_key(uci, instance);
-		if (mig.error)
-			return mig;
-		return { ok: true };
-	}
-
-	// Registration is an authenticated call; without a session there is
-	// nothing to apply yet.
-	if (!_api.session_load())
-		return { error: 'not logged in' };
-
-	// Key generation lives in burrow.api next to the call that consumes it:
-	// the API rejects a raw wg key (400/Code 2001) and wants a PEM Ed25519 one,
-	// from whose seed the WireGuard key is derived (api.wg_key_from_seed).
-	// That helper creates the temp file under umask 077 with an unpredictable
-	// name, which a fixed /tmp path could not do safely.
-	let kp = _api.generate_keypair();
-	if (kp.error)
-		return kp;
-	let private_key = validate_wg_key(kp.wg_private);
-	if (!private_key)
-		return { error: 'could not derive the WireGuard key from the Ed25519 seed' };
-
-	// Register before persisting: a failed registration must not leave an
-	// orphaned private key the fast path would mistake for a working setup.
-	let cert = _api.certificate_create(kp.pem_public, 'persistent', CERT_MAX_DAYS);
-	if (cert.error)
-		return cert;
-
-	if (!uci.get('network', iface))
-		uci.set('network', iface, 'interface');
-	uci.set('network', iface, 'proto', 'wireguard');
-	uci.set('network', iface, 'vpn_type', 'burrow');
-	uci.set('network', iface, 'private_key', private_key);
-	uci.set('network', iface, 'addresses', [ FIXED_ADDRESS, FIXED_ADDRESS6 ]);
-	uci.commit('network');
-
-	record_cert_state(s.name, {
-		serial: cert.serial || null,
-		expires_at: cert.expires_at || 0,
-		// RefreshTime is Proton telling us when to renew — keep it so the
-		// daemon can prefer it over a guessed threshold.
-		refresh_at: cert.refresh_at || 0,
-		// The seed is the Ed25519 identity Proton knows us by; renewal has to
-		// re-register the very same one. It lives here, in our 0600 state file,
-		// rather than in the world-readable /etc/config/network.
-		key_seed: kp.key_seed,
-		created_at: time()
-	});
-	log('generated a local keypair and registered a certificate for ' + s.name);
-	return { ok: true };
-}
-
-// Re-register the instance's EXISTING key before the certificate lapses.
-// Deliberately keeps the same key: a new one would mean rewriting the
-// interface and bouncing the tunnel, while Proton's own RefreshTime simply
-// asks for a fresh registration of what we already have.
-function renew_certificate(uci, instance) {
-	let s = load_settings(uci, instance);
-	let iface = validate_interface(s.interface);
-	if (!iface)
-		return { error: 'invalid interface name' };
-
-	// Renewal re-registers the Ed25519 identity, so it needs the seed, not the
-	// WireGuard key derived from it. Older instances kept the seed in UCI;
-	// migrate them first so the lookup below always finds it in the state file.
-	migrate_legacy_key(uci, instance);
-	let seed = validate_wg_key((read_cert_state(s.name) || {}).key_seed);
-	if (!seed)
-		return { error: 'this instance has no keypair yet; apply first' };
-	if (!_api.session_load())
-		return { error: 'not logged in' };
-
-	let pem = _api.pem_from_seed(seed);
-	if (pem.error)
-		return pem;
-
-	let cert = _api.certificate_create(pem.pem_public, 'persistent', CERT_MAX_DAYS, true);
-	if (cert.error)
-		return cert;
-
-	// Drop the superseded registration so a long-lived instance does not
-	// accumulate certificates on the account; failure here is not fatal.
-	let old = read_cert_state(s.name);
-	if (old && old.serial && old.serial != cert.serial) {
-		// A renewal with Renew:true supersedes the old registration server-side,
-		// so this is belt and braces; it is expected to report `skipped`.
-		let rev = _api.certificate_delete(old.serial);
-		if (rev.error)
-			log('could not drop the superseded certificate ' + old.serial +
-				': ' + rev.error);
-	}
-
-	record_cert_state(s.name, {
-		serial: cert.serial || null,
-		expires_at: cert.expires_at || 0,
-		refresh_at: cert.refresh_at || 0,
-		created_at: time()
-	});
-	log('renewed the certificate for ' + s.name);
-	return { ok: true, serial: cert.serial, expires_at: cert.expires_at,
-		refresh_at: cert.refresh_at };
+// Renew one instance's registration in place (the daemon schedules it from
+// refresh_at/expires_at; rpcd offers it on demand).
+function renew_registration(uci, instance) {
+	let res = _instance.resolve(uci, instance);
+	if (!res.ok)
+		return { ok: false, error: { code: 'invalid_input', message: res.error } };
+	return _registration.renew(uci, res);
 }
 
 // Snapshot the current peer { public_key, endpoint_host, endpoint_port,
-// gateway } for rollback, or null.
+// preshared_key, gateway, entry, ipv6 } for rollback, or null.
 function current_peer(uci, iface) {
 	let peer = find_peer(uci, iface);
 	if (!peer)
@@ -414,14 +87,15 @@ function current_peer(uci, iface) {
 		public_key: uci.get('network', peer, 'public_key'),
 		endpoint_host: uci.get('network', peer, 'endpoint_host'),
 		endpoint_port: uci.get('network', peer, 'endpoint_port'),
+		preshared_key: uci.get('network', peer, 'preshared_key'),
+		allowed_ips: uci.get('network', peer, 'allowed_ips'),
 		gateway: uci.get('network', peer, 'burrow_gateway'),
-		// Lives on the interface, but describes the peer's gateway — see
-		// restore_peer.
-		features: uci.get('network', iface, 'burrow_features')
+		entry: uci.get('network', peer, 'burrow_entry'),
+		ipv6: uci.get('network', iface, 'burrow_ipv6')
 	};
 }
 
-// Restore a snapshot taken by current_peer() (no commit).
+// Put a current_peer() snapshot back.
 function restore_peer(uci, iface, saved) {
 	if (!saved)
 		return;
@@ -429,70 +103,36 @@ function restore_peer(uci, iface, saved) {
 	if (!peer)
 		peer = uci.add('network', 'wireguard_' + iface);
 	uci.set('network', peer, 'interface', iface);
-	if (saved.public_key)
-		uci.set('network', peer, 'public_key', saved.public_key);
-	if (saved.endpoint_host)
-		uci.set('network', peer, 'endpoint_host', saved.endpoint_host);
-	if (saved.endpoint_port)
-		uci.set('network', peer, 'endpoint_port', saved.endpoint_port);
+	for (let k in [ 'public_key', 'endpoint_host', 'endpoint_port', 'preshared_key', 'allowed_ips' ])
+		if (saved[k] != null)
+			uci.set('network', peer, k, saved[k]);
+		else if (k == 'preshared_key')
+			uci.delete('network', peer, k);
 	if (saved.gateway)
 		uci.set('network', peer, 'burrow_gateway', saved.gateway);
-	// The Features stamp has to travel back with the peer: it is what decides
-	// whether IPv6 may be routed into the tunnel, and leaving a failed
-	// candidate's bitmask behind would key that decision to a gateway this
-	// router is not connected to. No stamp means no IPv6, so clear it rather
-	// than keep a stale one.
-	if (saved.features != null)
-		uci.set('network', iface, 'burrow_features', saved.features);
+	if (saved.entry)
+		uci.set('network', peer, 'burrow_entry', saved.entry);
 	else
-		uci.delete('network', iface, 'burrow_features');
+		uci.delete('network', peer, 'burrow_entry');
+	if (saved.ipv6 != null)
+		uci.set('network', iface, 'burrow_ipv6', saved.ipv6);
+	else
+		uci.delete('network', iface, 'burrow_ipv6');
 }
 
-// Write interface + peer UCI for the chosen relay (no commit): peer
-// public_key = relay.public_key (the server's X25519PublicKey), endpoint =
-// relay entry IP + DEFAULT_PORT, allowed_ips 0.0.0.0/0 + ::/0, stamps for
-// location/last-applied. The peer pubkey differs per server while OUR
-// keypair/certificate stays the same (account-wide).
-function write_relay(uci, iface, relay, s) {
+// Write one server's peer onto the managed interface: the registration's
+// addresses, the provider's Peer, and the core's normalized stamps —
+// burrow_gateway (Server.id), burrow_entry (the entry server of a 'select'
+// mode), country and city codes, and burrow_ipv6 ('1' when the server
+// forwards IPv6 in the instance's hop mode). Never a provider's raw data.
+function write_relay(uci, iface, server, peer, s, reg, entry) {
 	uci.set('network', iface, 'proto', 'wireguard');
 	uci.set('network', iface, 'vpn_type', 'burrow');
 	uci.set('network', iface, 'auto', '1');
-	// Writing a peer at all means we are no longer refusing, so whatever
-	// reason was recorded for a previous refusal is now stale. Cleared here
-	// rather than on success because every write is an attempt to connect,
-	// and a stale cause outliving one would make the status band explain a
-	// refusal that is no longer happening.
 	uci.delete('network', iface, 'burrow_ipv6_unmet');
-	// ProtonVPN assigns the same tunnel addresses to every client (like
-	// Nord's 10.5.0.2, unlike Mullvad's per-device addresses).
-	uci.set('network', iface, 'addresses', [ FIXED_ADDRESS, FIXED_ADDRESS6 ]);
+	if (type(reg) == 'object' && type(reg.addresses) == 'array' && length(reg.addresses))
+		uci.set('network', iface, 'addresses', reg.addresses);
 
-	// Both families go into the instance's own table, which is what makes the
-	// tunnel's ::/0 route steerable instead of swallowing the whole router.
-	//
-	// KNOWN, and deliberately left as it is: netifd also installs a source
-	// rule per table — `from <the interface's address> lookup <table>` at
-	// priority 10000 — and the IPv6 address above is the SAME fixed /128 on
-	// every instance, because that is what Proton assigns. With several
-	// instances those rules are identical in their selector and differ only in
-	// the table, so only the first one installed can ever match.
-	//
-	// What that costs, precisely: forwarded client traffic is unaffected,
-	// because it is matched by the `in <network>` rules at priority 20000
-	// (reconcile_ipv6_rules), which name the incoming network and are distinct
-	// per instance. The casualty is IPv6 the ROUTER itself originates from the
-	// tunnel address — in practice its queries to the in-tunnel resolver — for
-	// every instance after the first: they take the first instance's table and
-	// therefore leave through its exit rather than their own. Wrong country,
-	// right answer, and nothing user-visible says so.
-	//
-	// Not fixable here. There is nothing in the selector to tell the instances
-	// apart: same source address, and a rule cannot match on an output device
-	// the kernel has not chosen yet at the time rules are evaluated. Dropping
-	// ip6table would be worse — the ::/0 route would land in the main table and
-	// send all of the router's IPv6 into one arbitrary tunnel. It is fixed the
-	// day Proton hands out per-client addresses, and test_v6_switch.uc pins the
-	// shape so that day is noticed.
 	if (s.routing_table && s.routing_table != '') {
 		uci.set('network', iface, 'ip4table', s.routing_table);
 		uci.set('network', iface, 'ip6table', s.routing_table);
@@ -501,46 +141,69 @@ function write_relay(uci, iface, relay, s) {
 		uci.delete('network', iface, 'ip6table');
 	}
 
-	// Optional MTU override; empty falls back to netifd's WireGuard default.
 	if (s.mtu)
 		uci.set('network', iface, 'mtu', '' + s.mtu);
 	else
 		uci.delete('network', iface, 'mtu');
 
-	// Stamp the ACTUAL server's country/city: with a location set the
-	// connected relay may sit in any of the set's countries, and the status
-	// must reflect where the tunnel really exits. cache.uc already groups by
-	// the exit country, so country_code IS the exit one (Secure Core included).
-	uci.set('network', iface, 'burrow_country_code', relay.country_code || s.country_code);
-	uci.set('network', iface, 'burrow_city_code', relay.city_code || relay.location || s.city_code);
-	// Raw Features bitmask of the gateway. IPv6 forwarding is a per-gateway
-	// property (bit 16), so the routing layer has to be able to read it back
-	// from the interface long after the cache entry is gone; a relay without
-	// the field stamps 0, which reads as "no IPv6".
-	uci.set('network', iface, 'burrow_features', '' + (+relay.features || 0));
+	uci.set('network', iface, 'burrow_country_code', server.country || s.country_code);
+	uci.set('network', iface, 'burrow_city_code', server.city_code || s.city_code);
+	uci.set('network', iface, 'burrow_ipv6', (server.ipv6 === true && s.mode_ipv6 !== false) ? '1' : '0');
 	uci.set('network', iface, 'burrow_last_applied', iso_ts());
 
-	let peer = find_peer(uci, iface);
-	if (!peer)
-		peer = uci.add('network', 'wireguard_' + iface);
-	uci.set('network', peer, 'interface', iface);
-	// Managed routing stamps the interface; the peer's allowed-IPs routes
-	// (netifd-installed, into ip4table when set) follow it.
+	let sec = find_peer(uci, iface);
+	if (!sec)
+		sec = uci.add('network', 'wireguard_' + iface);
+	uci.set('network', sec, 'interface', iface);
 	if (uci.get('network', iface, 'burrow_managed_routing') == '1')
-		uci.set('network', peer, 'route_allowed_ips', '1');
-	uci.set('network', peer, 'public_key', relay.public_key);
-	// Proton endpoints are connected by EntryIP, not by DNS name.
-	uci.set('network', peer, 'endpoint_host', relay.ip_address || relay.hostname);
-	uci.set('network', peer, 'endpoint_port', '' + (relay.port || DEFAULT_PORT));
-	uci.set('network', peer, 'persistent_keepalive', '' + DEFAULT_KEEPALIVE);
-	uci.set('network', peer, 'allowed_ips', [ '0.0.0.0/0', '::/0' ]);
-	// The logical name ('NL#85') is the identity the user sees and pins, so
-	// stamp that rather than the per-server domain; rotation's exclusion and
-	// select.by_hostname both accept either form.
-	uci.set('network', peer, 'burrow_gateway', relay.name || relay.hostname);
+		uci.set('network', sec, 'route_allowed_ips', '1');
+	uci.set('network', sec, 'public_key', peer.public_key);
+	uci.set('network', sec, 'endpoint_host', peer.endpoint_host);
+	uci.set('network', sec, 'endpoint_port', '' + peer.endpoint_port);
+	uci.set('network', sec, 'persistent_keepalive', '' + (peer.persistent_keepalive || DEFAULT_KEEPALIVE));
+	uci.set('network', sec, 'allowed_ips', peer.allowed_ips);
+	if (peer.preshared_key)
+		uci.set('network', sec, 'preshared_key', peer.preshared_key);
+	else
+		uci.delete('network', sec, 'preshared_key');
+	uci.set('network', sec, 'burrow_gateway', server.id);
+	if (entry)
+		uci.set('network', sec, 'burrow_entry', entry.id);
+	else
+		uci.delete('network', sec, 'burrow_entry');
 }
 
-// The instance that owns netifd interface `iface`, or null.
+// The peer for one candidate server, from the instance's provider. For a hop
+// mode whose entry the core selects, an entry server is chosen first
+// (burrow.select pick_entry); without one there is no way into this exit in
+// that mode, and the candidate is skipped rather than connected single-hop.
+// `env` is { res, cache, reg, uci }. Returns { peer, entry } or { error }.
+function build_peer(env, server) {
+	let s = env.res.s;
+	let entry = null;
+	if (s.mode_entry == 'select') {
+		entry = _select.pick_entry(env.cache, s, server);
+		if (!entry)
+			return { error: sprintf('no entry server for hop mode "%s"', s.hop_mode) };
+	}
+	let r = _instance.call(env.res.provider, 'peer',
+		{ instance: s.name, settings: s, uci: env.uci }, [ server, s.hop_mode, entry ]);
+	if (!r.ok)
+		return { error: r.error.message };
+	let problems = C.validate_peer(r.peer);
+	if (length(problems))
+		return { error: 'the provider\'s peer is not usable: ' + problems[0] };
+	return { peer: r.peer, entry: entry };
+}
+
+// How an endpoint is shown: host:port, with an IPv6 literal in brackets.
+function endpoint_text(peer) {
+	if (!peer)
+		return null;
+	let h = '' + peer.endpoint_host;
+	return ((index(h, ':') >= 0) ? '[' + h + ']' : h) + ':' + peer.endpoint_port;
+}
+
 function instance_of(uci, iface) {
 	for (let n in _common.list_instances(uci))
 		if (load_settings(uci, n).interface == iface)
@@ -650,9 +313,18 @@ function shuffle(list) {
 	return a;
 }
 
-// write_relay + commit + bring_up for one candidate. Bool.
-function connect_one(uci, iface, relay, s) {
-	write_relay(uci, iface, relay, s);
+// Peer + write_relay + commit + bring_up for one candidate. Bool. The peer
+// written is left in env.peer for the caller's report; a candidate the
+// provider cannot build a peer for is skipped (logged), never written.
+function connect_one(uci, iface, server, env) {
+	env.uci = uci;
+	let b = build_peer(env, server);
+	env.peer = b.peer || null;
+	if (b.error) {
+		log(sprintf('%s: %s: %s', env.res.s.name, server.id, b.error));
+		return false;
+	}
+	write_relay(uci, iface, server, b.peer, env.res.s, env.reg, b.entry);
 	uci.commit('network');
 	return bring_up(iface, uci);
 }
@@ -792,7 +464,7 @@ function tear_down_peer(uci, iface) {
 	let peer = find_peer(uci, iface);
 	if (peer)
 		uci.delete('network', peer);
-	uci.delete('network', iface, 'burrow_features');
+	uci.delete('network', iface, 'burrow_ipv6');
 	// No peer, no endpoint to guard.
 	let guard = _routing.reconcile_endpoint_guard(uci, { interface: iface, enabled: false });
 	uci.commit('network');
@@ -803,13 +475,13 @@ function tear_down_peer(uci, iface) {
 	return peer != null;
 }
 
-// Whether a current_peer() snapshot describes a gateway that forwards IPv6.
+// Whether a current_peer() snapshot describes a server that forwards IPv6.
 // Read off the snapshot rather than the live interface because a rollback
 // decides about the peer it is about to restore, not the one that failed —
 // and fail-closed the same way, so a snapshot taken before the stamp existed
 // counts as "no IPv6".
 function saved_ipv6_capable(saved) {
-	return _common.relay_ipv6_capable({ features: saved ? saved.features : null });
+	return type(saved) == 'object' && saved.ipv6 == '1';
 }
 
 // The requirement's postcondition: an instance that requires IPv6 is never
@@ -1174,29 +846,35 @@ function restore_wan_default(snap) {
 	return true;
 }
 
-// Main transactional apply: settings -> ensure_keypair -> enforce routing ->
+// Main transactional apply: settings + provider -> registration -> enforce routing ->
 // fixed server or shuffled candidates with handshake verify -> rollback on
 // total failure. A fixed server is applied once; an automatic selection
 // tries several candidates until one completes a handshake, rolling back to
 // the previous working peer if none do. Bounded so the rpc call stays
 // within timeout. Returns { state, interface, gateway, endpoint, ... }.
 function apply_inner(uci, instance) {
-	let s = load_settings(uci, instance);
+	// The instance's provider first: without one (no option provider, or a
+	// provider that is missing or broken) the instance is not runnable, and
+	// nothing below may touch the network on its behalf.
+	let res = _instance.resolve(uci, instance);
+	let s = res.s;
+	if (!res.ok)
+		return { state: 'failure', runnable: false, error: res.error };
 	let iface = validate_interface(s.interface);
 	if (!iface)
 		return { state: 'failure', error: 'invalid interface name' };
 
-	// Generate the keypair and register its certificate on first use — that
-	// needs a live session, so the error surfaces as 'not logged in'. Called
-	// unconditionally: ensure_keypair has its own fast path, and that path is
-	// also where an install predating the key-derivation fix gets repaired.
-	let kr = ensure_keypair(uci, s.name);
-	if (kr.error)
-		return { state: 'failure', error: kr.error };
+	// The key and its registration on first use — usually an authenticated
+	// call, so the error surfaces as the provider's not_logged_in. Called
+	// unconditionally: it has its own fast path.
+	let kr = ensure_registration(uci, res);
+	if (!kr.ok)
+		return { state: 'failure', error: kr.error.message, code: kr.error.code };
 
 	let cache = read_cache(cache_file_path(s));
 	if (!cache)
 		return { state: 'failure', error: 'server list not available; refresh the cache first' };
+	let env = { res: res, cache: cache, reg: kr.registration, uci: uci, peer: null };
 
 
 	// Applying implies the user wants the instance on — undo a disable, both
@@ -1216,21 +894,26 @@ function apply_inner(uci, instance) {
 
 	srand(time());
 	let saved = current_peer(uci, iface);
-	let endpoint_of = function(relay) {
-		return (relay.ip_address || relay.hostname) + ':' + (relay.port || DEFAULT_PORT);
+	let endpoint_of = function() {
+		return endpoint_text(env.peer);
 	};
 
 	if (s.fixed_server && s.fixed_server != '') {
-		let relay = by_hostname(cache, s.fixed_server);
+		let relay = by_id(cache, s.fixed_server);
 		if (!relay)
 			return { state: 'failure', error: 'configured server not found in cache' };
+		// A pin never moves an instance into another fleet: the pinned server
+		// has to serve the instance's hop mode.
+		if (index(relay.hop_modes || [], s.hop_mode) < 0)
+			return { state: 'failure', error: sprintf('the pinned server %s does not serve hop mode "%s"',
+				relay.id, s.hop_mode) };
 		// Refused, not warned about: an instance that requires IPv6 asked for
 		// it explicitly, and a pin is still a connect. Connecting anyway is
 		// precisely the silent downgrade the requirement exists to prevent,
 		// and a warning that scrolls past is not a choice. The UI never lets
 		// this pair be assembled — the picker only offers eligible gateways —
 		// so this is the backstop for a hand-edited config or the CLI.
-		if (_common.require_ipv6_active(s) && !_common.relay_ipv6_capable(relay)) {
+		if (_common.require_ipv6_active(s) && !_select.forwards_ipv6(relay)) {
 			// Including a tunnel that is already up on such a gateway: the pin
 			// is refused and the instance is not left running the violation.
 			let down = drop_noncompliant_peer(uci, s);
@@ -1240,13 +923,13 @@ function apply_inner(uci, instance) {
 				error: 'the pinned server does not forward IPv6; unpin it or turn off the IPv6 requirement' +
 					(down ? teardown_note(s) : '') };
 		}
-		let up = connect_one(uci, iface, relay, s);
+		let up = connect_one(uci, iface, relay, env);
 		if (!up && parked()) {
 			// The pin is written and stays: when an uplink covers it, the
 			// reconcile brings this very server up (rotate.uplink_reconcile).
 			settle_ipv6(uci, s);
 			return { state: 'failure', waiting_for_uplink: true, interface: iface,
-				gateway: relay.hostname, endpoint: endpoint_of(relay), restarted: false,
+				gateway: relay.id, endpoint: endpoint_of(), restarted: false,
 				error: wait_error(parked()) };
 		}
 		let ok = up && verify_handshake(iface, s.verify_timeout);
@@ -1257,8 +940,8 @@ function apply_inner(uci, instance) {
 		settle_ipv6(uci, s);
 		return {
 			state: ok ? 'success' : (up ? 'partial_failure' : 'failure'),
-			interface: iface, gateway: relay.hostname,
-			endpoint: endpoint_of(relay),
+			interface: iface, gateway: relay.id,
+			endpoint: endpoint_of(),
 			restarted: up,
 			error: ok ? null : 'the selected server did not respond'
 		};
@@ -1295,7 +978,7 @@ function apply_inner(uci, instance) {
 		tries = budget;
 	for (let i = 0; i < tries; i++) {
 		let relay = list[i];
-		if (!connect_one(uci, iface, relay, s)) {
+		if (!connect_one(uci, iface, relay, env)) {
 			// Parked: no uplink covers this endpoint, and trying the next
 			// server would only rewrite the peer once per candidate for the
 			// same answer. The candidate stays on the interface — it is what
@@ -1305,7 +988,7 @@ function apply_inner(uci, instance) {
 			if (parked()) {
 				settle_ipv6(uci, s);
 				return { state: 'failure', waiting_for_uplink: true, interface: iface,
-					gateway: relay.hostname, endpoint: endpoint_of(relay), restarted: false,
+					gateway: relay.id, endpoint: endpoint_of(), restarted: false,
 					error: wait_error(parked()) };
 			}
 			continue;
@@ -1313,8 +996,8 @@ function apply_inner(uci, instance) {
 		if (verify_handshake(iface, s.verify_timeout)) {
 			settle_ipv6(uci, s);
 			return {
-				state: 'success', interface: iface, gateway: relay.hostname,
-				endpoint: endpoint_of(relay),
+				state: 'success', interface: iface, gateway: relay.id,
+				endpoint: endpoint_of(),
 				restarted: true
 			};
 		}
@@ -1349,7 +1032,7 @@ function apply_inner(uci, instance) {
 		// last candidate it could not reach. Acting on that stamp later would
 		// install a lookup for a gateway this router never connected to, so
 		// drop it: no stamp means no IPv6, which is the safe side.
-		uci.delete('network', iface, 'burrow_features');
+		uci.delete('network', iface, 'burrow_ipv6');
 		uci.commit('network');
 	}
 	// Either branch changed the stamp out from under the rules that were
@@ -1568,14 +1251,13 @@ function disconnect(uci, instance) {
 
 // Forget the instance's WireGuard identity so it goes back to "not
 // configured", without deleting it: the location set, rotation schedule and
-// routing options stay, so the next apply generates a fresh keypair,
-// registers a new certificate and reconnects exactly as before.
+// routing options stay, so the next apply makes and registers a fresh key
+// and reconnects exactly as before.
 //
-// Proton-specific: the private key is only half of the identity. The Ed25519
-// seed it was derived from lives in the certificate state file and the
-// registration lives on the account, so both have to go too — otherwise the
-// dropped key keeps occupying a device slot for up to a year (retire it the
-// same way delete_instance does).
+// The private key is only half of the identity: the registration lives on
+// the account, and whatever the provider keeps for the instance lives in its
+// secret store. Both go too (burrow.registration unregister), or the dropped
+// key keeps occupying a device slot.
 function clear_credentials(uci, instance) {
 	let s = load_settings(uci, instance);
 	let iface = validate_interface(s.interface);
@@ -1584,8 +1266,8 @@ function clear_credentials(uci, instance) {
 
 	run([ 'ifdown', iface ]);
 
-	retire_certificate(s.name);
-	forget_cert_state(s.name);
+	let res = _instance.resolve(uci, s.name);
+	let unreg = _registration.unregister(uci, res.ok ? res : null, s.name);
 
 	let peer = find_peer(uci, iface);
 	if (peer)
@@ -1603,13 +1285,22 @@ function clear_credentials(uci, instance) {
 		_routing.settle_network();
 	}
 	log('cleared the WireGuard identity of ' + s.name);
-	return { ok: true, interface: iface };
+	let out = { ok: true, interface: iface };
+	if (unreg.retained)
+		out.retained = unreg.message || true;
+	return out;
 }
 
-// Create an additional VPN instance (interface pv_<name>). Committed
-// atomically here (not via the UI's staged-apply machinery, whose rollback
-// window makes programmatic section creation fragile).
-function create_instance(uci, name) {
+// Create an additional VPN instance (interface pv_<name>) of `provider`.
+// Committed atomically here (not via the UI's staged-apply machinery, whose
+// rollback window makes programmatic section creation fragile).
+//
+// Every instance takes one of the account's device slots, so a provider that
+// declares a device_limit gets no more instances than it has slots: the
+// refusal carries code 'device_limit', which leads the UI to the device
+// list. Without a provider the instance is created but not runnable until
+// one is set.
+function create_instance(uci, name, provider) {
 	let valid = validate_instance(name);
 	if (!valid || valid != name)
 		return { error: 'invalid instance name' };
@@ -1617,6 +1308,24 @@ function create_instance(uci, name) {
 		return { error: 'this name is reserved' };
 	if (uci.get('burrow', name) != null)
 		return { error: 'an instance with this name already exists' };
+	let prov = null;
+	if (provider != null && provider != '') {
+		let r = _instance.provider(provider);
+		if (!r.ok)
+			return { error: join('; ', r.problems) };
+		prov = r.provider;
+		let limit = prov.capabilities.device_limit;
+		if (type(limit) == 'int' && limit > 0) {
+			let used = 0;
+			for (let other in _common.list_instances(uci))
+				if (load_settings(uci, other).provider == prov.id)
+					used++;
+			if (used >= limit)
+				return { error: sprintf('%s allows %d device(s) and %d instance(s) already use them; ' +
+					'remove a device or an instance first', prov.name, limit, used),
+					code: 'device_limit' };
+		}
+	}
 
 	let iface = validate_interface('pv_' + name);
 	if (!iface)
@@ -1630,9 +1339,10 @@ function create_instance(uci, name) {
 
 	uci.set('burrow', name, 'instance');
 	uci.set('burrow', name, 'interface', iface);
-	uci.set('burrow', name, 'enabled', '1');
+	uci.set('burrow', name, 'provider', prov ? prov.id : '');
+	uci.set('burrow', name, 'enabled', prov ? '1' : '0');
 	uci.commit('burrow');
-	return { ok: true, instance: name, interface: iface };
+	return { ok: true, instance: name, interface: iface, provider: prov ? prov.id : null };
 }
 
 // Delete an instance: stamped routing/firewall objects, the netifd
@@ -1660,8 +1370,8 @@ function delete_instance(uci, name) {
 	let routing = enforce_routing(uci, s);
 	uci = commit_routing(uci, routing, iface);
 
-	retire_certificate(name);
-	forget_cert_state(name);
+	let res = _instance.resolve(uci, name);
+	_registration.unregister(uci, res.ok ? res : null, name);
 
 	run([ 'ifdown', iface ]);
 	let peer = find_peer(uci, iface);
@@ -1697,7 +1407,8 @@ function delete_instance(uci, name) {
 }
 
 return {
-	ensure_keypair, current_peer, restore_peer, write_relay, bring_up, parked, WAITING,
+	ensure_registration, renew_registration, current_peer, restore_peer, write_relay,
+	build_peer, endpoint_text, bring_up, parked, WAITING,
 	instance_of,
 	verify_handshake, connect_one, apply, disconnect, clear_credentials,
 	tear_down_peer, saved_ipv6_capable, drop_noncompliant_peer, teardown_note,
@@ -1705,6 +1416,4 @@ return {
 	write_apply_status, read_apply_status, apply_running, apply_status_report,
 	run_apply, start_apply,
 	create_instance, delete_instance, restore_wan_default, wan_default_snapshot,
-	renew_certificate, retire_certificate,
-	read_cert_state, record_cert_state, forget_cert_state, migrate_legacy_key
 };

@@ -1,9 +1,10 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: MIT
 # Consolidated burrow service: one procd-supervised ucode daemon that
-# refreshes the server-list cache, renews the session/certificate and runs
-# scheduled rotation. The daemon reads /etc/config/burrow and re-reads it
-# on every tick; the reload trigger restarts it when the config changes.
+# refreshes the server-list caches, keeps provider sessions and key
+# registrations alive, and runs scheduled rotation. The daemon reads
+# /etc/config/burrow and re-reads it on every tick; the reload trigger
+# restarts it when the config changes.
 
 START=99
 USE_PROCD=1

@@ -14,42 +14,10 @@ import { open, stat, unlink, rename, popen } from 'fs';
 // ── Constants ────────────────────────────────────────────────────────────
 
 const VERSION = 'dev';                    // stamped with PKG_VERSION-rPKG_RELEASE at install time by the Makefile
-const API_BASE = 'https://api.protonvpn.ch';
-const LOGICALS_URL = API_BASE + '/vpn/logicals';
-const CERT_URL = API_BASE + '/vpn/v1/certificate';
 
 const DEFAULT_INTERFACE = 'burrow';
-const DEFAULT_PORT = 51820;               // ProtonVPN WireGuard UDP port
+// WireGuard's keepalive when a provider's peer does not set one.
 const DEFAULT_KEEPALIVE = 25;
-// ProtonVPN assigns the same tunnel addresses to every WireGuard client
-// (like Nord's 10.5.0.2, unlike Mullvad's per-device addresses).
-const FIXED_ADDRESS = '10.2.0.2/32';
-
-// The IPv6 address below is deliberately NOT the one ProtonVPN publishes, and
-// this looks wrong until you measure it. Their web client still writes
-// 2a07:b944::2:2/128 into every generated config (live bundle
-// VpnSettingsRouter.b1edbc00.chunk.js), and every third-party guide repeats
-// it — but that address is one-way. Measured on a live tunnel with no NAT of
-// any kind in the path: a request sourced from 2a07:b944::2:2 is forwarded and
-// answered — Cloudflare replies in ~25 ms — but the reply comes back addressed
-// to fd54:20a4:d33b:b10c:0:2:0:2, which the router does not hold, so nothing
-// ever arrives. Sourcing from the fd54 address instead gives a complete
-// round trip (0% loss, ~18 ms, TCP sessions reaching ESTABLISHED).
-//
-// The fd54 prefix is a Proton-side constant, not per-session and not
-// per-account: identical across three gateways in two countries here, and
-// independently reported by an unrelated user on a different account
-// (gist.github.com/mikaeldui/12127c91ccece42ea375c9f42d94aa8a, comments).
-//
-// So: do not "fix" this back to the documented address. Doing so silently
-// breaks IPv6 for every client behind the tunnel, in a way that looks fine in
-// the configuration and only shows up as replies that never arrive.
-const FIXED_ADDRESS6 = 'fd54:20a4:d33b:b10c:0:2:0:2/128';
-// In-tunnel DNS resolvers (pushed by the 'standard' vpn_dns mode). The v6 one
-// is the counterpart of the address above, and answers: verified live, it
-// resolves A and AAAA records through the tunnel.
-const VPN_DNS4 = '10.2.0.1';
-const VPN_DNS6 = 'fd54:20a4:d33b:b10c:0:2:0:1';
 
 // Runtime scratch: the status files, the locks and the server-list cache all
 // live on tmpfs, under fixed names because separate processes (rpcd, the
@@ -61,16 +29,16 @@ const VPN_DNS6 = 'fd54:20a4:d33b:b10c:0:2:0:1';
 // Production never sets it.
 const RUN_DIR = getenv('BURROW_RUN_DIR') || '/tmp';
 
-const CACHE_FILENAME = 'burrow_servers_cache.json';
+// Server-list caches live here unless cache_dir says otherwise, one per
+// provider (cache_file_path); the fetch status and the refresh lock are per
+// provider too (fetch_status_path, cache_lock_path).
 const DEFAULT_CACHE_DIR = RUN_DIR;
-const FETCH_STATUS_FILE = RUN_DIR + '/burrow_fetch_status.json';
-const CACHE_LOCK_FILE = RUN_DIR + '/burrow_cache.lock';
 // Progress/outcome of the detached apply worker, polled by the UI — same
-// runtime-file convention as the cache fetch status above.
+// runtime-file convention as the cache fetch status.
 const APPLY_STATUS_FILE = RUN_DIR + '/burrow_apply_status.json';
 const APPLY_LOCK_FILE = RUN_DIR + '/burrow_apply.lock';
 const CACHE_MAX_AGE = 86400;          // 24h staleness threshold
-const CACHE_SCHEMA_VERSION = 1;
+const CACHE_SCHEMA_VERSION = 2;
 
 const MIN_ROTATION_INTERVAL = 5;      // minutes
 const MAX_ROTATION_INTERVAL = 44640;  // 31 days
@@ -78,7 +46,7 @@ const MIN_CACHE_REFRESH = 60;         // seconds
 const MAX_CACHE_REFRESH = 604800;     // 7 days
 const MIN_VERIFY_TIMEOUT = 2;         // seconds to wait for a handshake
 const MAX_VERIFY_TIMEOUT = 30;
-// Longest one apply may plausibly take: certificate registration over HTTPS,
+// Longest one apply may plausibly take: key registration over HTTPS,
 // a full cache read and up to four candidates at MAX_VERIFY_TIMEOUT each,
 // with slack. Past it a 'running' apply record is an abandoned one.
 const APPLY_MAX_RUNTIME = 300;
@@ -86,27 +54,6 @@ const APPLY_MAX_RUNTIME = 300;
 const WATCHDOG_GRACE = 60;
 const WATCHDOG_COOLDOWN_BASE = 120;
 const WATCHDOG_COOLDOWN_MAX = 900;
-
-// Credential lifetimes: the session lives 30 days and is
-// auto-refreshed by the daemon well before that; a persistent certificate
-// lives up to 365 days and is renewed ahead of expiry over the live session.
-const SESSION_MAX_AGE = 30 * 86400;       // session hard expiry (30 days)
-const SESSION_REFRESH_AGE = 25 * 86400;   // refresh at the latest after 25 days
-const CERT_MAX_DAYS = 365;                // persistent certificate max lifetime
-const CERT_RENEW_DAYS = 300;              // renew persistent certs after this
-const CERT_SESSION_DAYS = 7;              // session-only certificate max lifetime
-
-// Features bitmask of a logical server, decoded from a live /vpn/logicals
-// capture (2026-07-30): the paid parc showed 123 Secure Core and 7 Tor
-// logicals, and the bits combine freely (28 = IPv6|Streaming|P2P is the most
-// common value). They live here rather than in burrow.cache because the
-// routing and status layers read bit 16 back off the interface stamp, long
-// after the cache is out of the picture.
-const FEATURE_SECURE_CORE = 1;
-const FEATURE_TOR = 2;
-const FEATURE_P2P = 4;
-const FEATURE_STREAMING = 8;
-const FEATURE_IPV6 = 16;
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const DIR_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-';
@@ -147,8 +94,8 @@ function one_line(v) {
 }
 
 // A value safe to interpolate into a QUOTED field of curl's --config, which
-// is where every Proton header this package sends ends up (api_call builds
-// that file by concatenation, one option per line, values in double quotes).
+// is where every header burrow.ctx sends ends up (http_request builds that
+// file by concatenation, one option per line, values in double quotes).
 //
 // On the SINK's terms, and the sink is a parser with rules of its own —
 // measured against curl 8.x rather than assumed, because assuming is how the
@@ -175,8 +122,8 @@ function one_line(v) {
 // implementation of the rules above, and they have corners (an unknown escape
 // swallows its backslash; a trailing backslash eats the closing quote) that a
 // second implementation gets to be wrong about — the same second-definition
-// hazard this module has been bitten by before. Proton's uid and access token
-// have never carried a backslash or a NUL, a credential that did could not
+// hazard this module has been bitten by before. No provider credential seen
+// so far has carried a backslash or a NUL, a credential that did could not
 // travel through this format without an encoder anyway, and a refused session
 // is recoverable: the user is asked to sign in again.
 function safe_header_value(v) {
@@ -253,14 +200,23 @@ function validate_port(p) {
 	return bounded_int(p, 1, 65535);
 }
 
-// Hop mode: 'standard', 'secure_core' or 'tor'.
+// Hop mode: the shape of a hop-mode id. Which ids exist is the instance's
+// provider's to say (capabilities.hop_modes); burrow.instance checks that.
 function validate_hop_mode(m) {
-	return (m == 'standard' || m == 'secure_core' || m == 'tor') ? m : null;
+	return (one_line(m) && match(m, /^[a-z][a-z0-9_]{0,31}$/)) ? m : null;
 }
 
-// DNS mode: 'off' or 'standard' (ProtonVPN in-tunnel resolver).
+// DNS variant: 'off' (keep the system resolver) or a variant id the
+// provider declares (capabilities.dns), checked by burrow.instance.
 function validate_dns_mode(m) {
-	return (m == 'off' || m == 'standard') ? m : null;
+	if (m == 'off')
+		return m;
+	return (one_line(m) && match(m, /^[a-z][a-z0-9_]{0,31}$/)) ? m : null;
+}
+
+// Provider id: the shape of `option provider` (contract §2).
+function validate_provider_id(p) {
+	return (one_line(p) && match(p, /^[a-z][a-z0-9]{1,15}$/)) ? p : null;
 }
 
 // IPv6 handling for an instance: 'block' (prohibit IPv6 on the steered
@@ -407,69 +363,33 @@ function ip_in_prefix(addr, net, mask) {
 	return true;
 }
 
-// ── Relay classification ─────────────────────────────────────────────────
+// ── IPv6 stamp ───────────────────────────────────────────────────────────
 
-// Classify a normalized relay: 'secure_core', 'tor' or 'standard'. The flags
-// are decoded from the API Features bitmask by burrow.cache (bit 1 =
-// Secure Core, bit 2 = Tor, captured live 2026-07-30).
-function relay_kind(r) {
-	if (r == null)
-		return 'standard';
-	if (r.tor)
-		return 'tor';
-	if (r.secure_core)
-		return 'secure_core';
-	return 'standard';
-}
-
-// True when the gateway currently written on `iface` advertises ProtonVPN's
-// IPv6 feature bit. apply.write_relay stamps the raw bitmask on the interface
-// so the routing layer can read it back without the cache.
+// True when the server currently written on `iface` forwards IPv6 in the
+// instance's hop mode. apply stamps that answer on the interface as
+// burrow_ipv6 ('1' or '0', from Server.ipv6 and the hop mode's ipv6 flag) so
+// the routing layer can read it back without the server list.
 //
-// A missing or unparsable stamp deliberately reads as "no IPv6": an interface
-// written by an older version carries none, and guessing the other way would
-// point a v6 default route at a gateway that silently drops it — a black hole,
-// which is worse than no IPv6 at all.
+// Anything but exactly '1' reads as "no IPv6": an interface written by an
+// older version carries no stamp, and guessing the other way would point a
+// v6 default route at a gateway that silently drops it — a black hole, which
+// is worse than no IPv6 at all.
 function iface_ipv6_capable(uci, iface) {
-	let raw = uci.get('network', iface, 'burrow_features');
-	if (raw == null)
-		return false;
-	let v = '' + raw;
-	// one_line() first: `^[0-9]+$` matches a LINE under REG_NEWLINE, so a
-	// malformed multiline stamp whose first line happens to be a number with
-	// the bit set would read as capable — and enable the v6 lookup into a
-	// gateway that may drop it, which is exactly the black hole the paragraph
-	// above says this reads closed to avoid.
-	if (!one_line(v) || !match(v, /^[0-9]+$/))
-		return false;
-	return (int(v) & FEATURE_IPV6) ? true : false;
-}
-
-// True when a normalized relay carries ProtonVPN's IPv6 feature bit. The
-// counterpart of iface_ipv6_capable() on the cache side, and it errs the same
-// way: a relay from a cache written before `features` was kept has none, and
-// reading that as "IPv6 capable" would hand the user a gateway that drops it.
-function relay_ipv6_capable(r) {
-	if (type(r) != 'object')
-		return false;
-	let f = r.features;
-	// Same anchored-test trap as iface_ipv6_capable, on the cache side.
-	if (type(f) == 'string' && one_line(f) && match(f, /^[0-9]+$/))
-		f = int(f);
-	if (type(f) != 'int')
-		return false;
-	return (f & FEATURE_IPV6) ? true : false;
+	let raw = uci.get('network', iface, 'burrow_ipv6');
+	return (type(raw) == 'string' && raw == '1');
 }
 
 // Whether the "only gateways that forward IPv6" requirement actually applies
 // to this instance's server selection.
 //
 // The option is only meaningful under ipv6_mode 'auto': that is the one mode
-// where the bit changes what happens to a client's traffic, so narrowing the
+// where the flag changes what happens to a client's traffic, so narrowing the
 // fleet in 'block'/'off' would cost servers and buy nothing. And it is only
-// satisfiable under hop_mode 'standard': measured on the full fleet cache,
-// bit 16 appears on 0 of 122 Secure Core and 0 of 7 Tor logicals, so those
-// combinations can only ever yield an empty candidate list.
+// satisfiable in a hop mode that can carry IPv6 at all: the provider says so
+// per mode (capabilities.hop_modes[].ipv6), and burrow.instance copies that
+// into s.mode_ipv6. In a mode that cannot, the requirement could only ever
+// yield an empty candidate list. Settings that were not fitted to a provider
+// carry no answer (null) and are not narrowed by it.
 //
 // It also has to be routing IPv6 at all. 'auto' hands clients IPv6 only
 // through the per-network policy rules that steered routing creates, so with
@@ -486,7 +406,7 @@ function relay_ipv6_capable(r) {
 function require_ipv6_active(s) {
 	if (!s || !s.require_ipv6)
 		return false;
-	if (s.ipv6_mode != 'auto' || s.hop_mode != 'standard')
+	if (s.ipv6_mode != 'auto' || s.mode_ipv6 === false)
 		return false;
 	if (s.auto_routing)
 		return false;
@@ -580,29 +500,42 @@ function load_settings(uci, instance) {
 	// pick from. Empty = the legacy country_code/city_code selection. A city
 	// code always carries its country prefix, so entries without a '-' are
 	// only valid as country codes.
-	let rp = uci.get('burrow', name, 'locations');
-	let locations = [];
-	let rp_add = function(x) {
-		let cc = validate_country_code(x);
-		if (cc) {
-			push(locations, cc);
-			return;
+	let location_list = function(opt) {
+		let raw = uci.get('burrow', name, opt);
+		let out = [];
+		let add = function(x) {
+			let cc = validate_country_code(x);
+			if (cc) {
+				push(out, cc);
+				return;
+			}
+			let loc = validate_location_code(x);
+			if (loc && index(loc, '-') > 0)
+				push(out, loc);
+		};
+		if (type(raw) == 'array') {
+			for (let x in raw)
+				add(x);
+		} else if (type(raw) == 'string') {
+			add(raw);
 		}
-		let loc = validate_location_code(x);
-		if (loc && index(loc, '-') > 0)
-			push(locations, loc);
+		return out;
 	};
-	if (type(rp) == 'array') {
-		for (let x in rp)
-			rp_add(x);
-	} else if (type(rp) == 'string') {
-		rp_add(rp);
-	}
+	let locations = location_list('locations');
+
+	// `list entry_locations` — where a hop mode whose entry the core selects
+	// (capabilities.hop_modes[].entry 'select') may enter: the same location
+	// codes as `locations`. Empty = any server that carries the mode.
+	let entry_locations = location_list('entry_locations');
 
 	return {
 		name: name,
+		// The provider of this instance (`option provider`); null when unset
+		// or malformed, and then the instance is not runnable.
+		provider: validate_provider_id(g('provider', '')),
 		source_networks: source_networks,
 		locations: locations,
+		entry_locations: entry_locations,
 		enabled: g('enabled', '0') == '1',
 		interface: instance_interface(g('interface', null)),
 		// Through the validator, not raw. This value is written into
@@ -619,7 +552,11 @@ function load_settings(uci, instance) {
 			let v = int(g('mtu', '0'));
 			return (v >= 1280 && v <= 1500) ? v : null;
 		})(),
-		hop_mode: validate_hop_mode(g('hop_mode', 'standard')) || 'standard',
+		// Null when unset: the provider's first hop mode applies
+		// (burrow.instance), as do mode_entry and mode_ipv6.
+		hop_mode: validate_hop_mode(g('hop_mode', '')),
+		mode_entry: null,
+		mode_ipv6: null,
 		country_code: g('country_code', ''),
 		city_code: g('city_code', ''),
 		fixed_server: g('fixed_server', ''),
@@ -641,11 +578,12 @@ function load_settings(uci, instance) {
 		// block_ipv6 this replaced is converted once by the uci-defaults
 		// migration and then gone, so there is a single source of truth.
 		ipv6_mode: validate_ipv6_mode(g('ipv6_mode', 'block')) || 'block',
-		// Narrow server selection to gateways that forward IPv6 (bit 16).
+		// Narrow server selection to servers that forward IPv6 (Server.ipv6).
 		// Stored raw; require_ipv6_active() decides whether it applies.
 		require_ipv6: g('require_ipv6', '0') == '1',
-		// DNS override mode: 'off' keeps the system/WAN resolver, 'standard'
-		// pushes the ProtonVPN in-tunnel resolver while the tunnel is up.
+		// DNS override: 'off' keeps the system/WAN resolver; a variant id the
+		// provider declares pushes that variant's resolvers while the tunnel
+		// is up.
 		vpn_dns: validate_dns_mode(g('vpn_dns', '')) || 'off',
 		cache_dir: gs('cache_dir', ''),
 		cache_refresh_interval: (function() {
@@ -655,15 +593,32 @@ function load_settings(uci, instance) {
 	};
 }
 
-// Absolute path of the shared server-list cache file. Callers reach for this
-// on paths where the settings may not have been loaded yet (an unknown
-// instance, a failed load), so a missing object must yield the default path
-// instead of throwing.
-function cache_file_path(settings) {
+// Absolute path of one provider's server-list cache file. Every provider
+// has its own (contract §15): instances of different providers run side by
+// side, and one provider's refresh must never replace another's list. The
+// provider is `provider` when given, else the settings' own; with neither
+// there is no list to name, and the answer is null. Callers reach for this
+// on paths where the settings may not have been loaded (an unknown instance,
+// a failed load), so a missing object must not throw.
+function cache_file_path(settings, provider) {
+	let id = validate_provider_id(provider || (settings ? settings.provider : null));
+	if (!id)
+		return null;
 	let dir = validate_dir(settings ? settings.cache_dir : '');
 	if (!dir)
 		dir = DEFAULT_CACHE_DIR;
-	return dir + '/' + CACHE_FILENAME;
+	return dir + '/burrow_servers_' + id + '.json';
+}
+
+// The refresh progress the UI polls, per provider. burrow.ctx writes the
+// provider's ctx.progress() into the same file.
+function fetch_status_path(id) {
+	return RUN_DIR + '/burrow_' + id + '_fetch_status.json';
+}
+
+// The single-writer lock of one provider's cache refresh.
+function cache_lock_path(id) {
+	return RUN_DIR + '/burrow_' + id + '_cache.lock';
 }
 
 // ── Logging ──────────────────────────────────────────────────────────────
@@ -799,22 +754,19 @@ function run_ip(argv) {
 
 // CommonJS export (ucode on OpenWrt 24.10 does not support ES `export`).
 return {
-	VERSION, API_BASE, LOGICALS_URL, CERT_URL,
+	VERSION,
 	RUN_DIR,
-	DEFAULT_INTERFACE, DEFAULT_PORT, DEFAULT_KEEPALIVE, FIXED_ADDRESS, FIXED_ADDRESS6,
-	VPN_DNS4, VPN_DNS6,
-	CACHE_FILENAME, DEFAULT_CACHE_DIR, FETCH_STATUS_FILE, CACHE_LOCK_FILE,
+	DEFAULT_INTERFACE, DEFAULT_KEEPALIVE,
+	DEFAULT_CACHE_DIR, fetch_status_path, cache_lock_path,
 	APPLY_STATUS_FILE, APPLY_LOCK_FILE, APPLY_MAX_RUNTIME,
 	CACHE_MAX_AGE, CACHE_SCHEMA_VERSION,
 	MIN_ROTATION_INTERVAL, MAX_ROTATION_INTERVAL, MIN_CACHE_REFRESH, MAX_CACHE_REFRESH,
 	MIN_VERIFY_TIMEOUT, MAX_VERIFY_TIMEOUT,
 	WATCHDOG_GRACE, WATCHDOG_COOLDOWN_BASE, WATCHDOG_COOLDOWN_MAX,
-	SESSION_MAX_AGE, SESSION_REFRESH_AGE, CERT_MAX_DAYS, CERT_RENEW_DAYS, CERT_SESSION_DAYS,
 	bounded_int, one_line, safe_header_value,
 	validate_interface, instance_interface, validate_wg_key, validate_hostname,
-	FEATURE_SECURE_CORE, FEATURE_TOR, FEATURE_P2P, FEATURE_STREAMING, FEATURE_IPV6,
-	validate_port, validate_hop_mode, validate_dns_mode, validate_ipv6_mode, relay_kind,
-	iface_ipv6_capable, relay_ipv6_capable, require_ipv6_active,
+	validate_port, validate_hop_mode, validate_dns_mode, validate_ipv6_mode, validate_provider_id,
+	iface_ipv6_capable, require_ipv6_active,
 	iface_ipv6_unmet, IPV6_UNMET_CAUSES,
 	validate_rotation_mode, validate_interval, validate_time,
 	validate_country_code, validate_location_code, validate_instance, validate_routing_table, validate_dir,

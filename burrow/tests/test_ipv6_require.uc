@@ -11,27 +11,37 @@
 // calls) rather than the shared helper alone: a filter honoured in one place
 // and forgotten in another is exactly the bug worth catching.
 //
-// Uses the mock 'uci'/'ubus' modules; globals `KEY` and `fixture` come from
+// The instance runs on the offline 'local' test provider (tests/fixtures/
+// loader): its 'standard' hop mode carries IPv6 and its 'double' mode does
+// not, which is what the requirement is decided by together with each
+// server's own `ipv6` flag.
+//
+// Uses the mock 'uci'/'ubus' modules; globals `KEY` and `RPCD` come from
 // run.sh.
 
 'use strict';
 
 const RUN = getenv('BURROW_RUN_DIR') || '/tmp';
 const STATE = getenv('BURROW_STATE_DIR') || '/tmp/burrow-test-state';
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
 
 import { unlink, mkdir, writefile, readfile } from 'fs';
 import { cursor } from 'uci';
 
 const _cmn = require('burrow.common');
 const load_settings = _cmn.load_settings,
-      relay_ipv6_capable = _cmn.relay_ipv6_capable,
       require_ipv6_active = _cmn.require_ipv6_active;
 const _cache = require('burrow.cache');
 const _select = require('burrow.select');
 const selection_candidates = _select.selection_candidates,
-      selection_report = _select.selection_report;
-const _api = require('burrow.api');
+      selection_report = _select.selection_report,
+      forwards_ipv6 = _select.forwards_ipv6;
+const _instance = require('burrow.instance');
+const _registration = require('burrow.registration');
 const _apply = require('burrow.apply');
+const SV = loadfile(HERE + '/fixtures/servers.uc')();
+const CAPS = _instance.provider('local').provider.capabilities;
 
 // Off-device `ifup` always fails, so a connect could never report success and
 // the branches after it would never run — which would make every "it refused
@@ -48,8 +58,13 @@ const IFUP_OK = STATE + '/ifup-ok';
 writefile(IFUP_OK, '');
 
 const real_connect_one = _apply.connect_one;
-_apply.connect_one = function(uci, iface, relay, s) {
-	_apply.write_relay(uci, iface, relay, s);
+_apply.connect_one = function(uci, iface, server, env) {
+	env.uci = uci;
+	let b = _apply.build_peer(env, server);
+	env.peer = b.peer || null;
+	if (b.error)
+		return false;
+	_apply.write_relay(uci, iface, server, b.peer, env.res.s, env.reg, b.entry);
 	uci.commit('network');
 	return true;
 };
@@ -81,18 +96,13 @@ let fails = 0;
 function ok(l, c) { if (c) printf('ok   %s\n', l); else { fails++; printf('FAIL %s\n', l); } }
 function eq(l, g, w) { ok(l, sprintf('%J', g) == sprintf('%J', w)); }
 
-// Features as Proton really sends them: 28 = IPv6|Streaming|P2P, 12 = the
-// same server without the bit, 1 = Secure Core, 2 = Tor.
-const F_V6 = 28;
-const F_NO_V6 = 12;
-
-// The sorted logical names of a candidate list. Selection is a SET question,
-// so the tests assert the whole membership rather than a count: a length
-// check passes just as happily when the filter keeps the wrong two servers.
+// The sorted ids of a candidate list. Selection is a SET question, so the
+// tests assert the whole membership rather than a count: a length check
+// passes just as happily when the filter keeps the wrong two servers.
 function names(list) {
 	let out = [];
 	for (let r in list)
-		push(out, r.name);
+		push(out, r.id);
 	sort(out);
 	return out;
 }
@@ -100,82 +110,49 @@ function names(list) {
 // ── Fixture cache ────────────────────────────────────────────────────────
 // nl: a mixed city — the interesting case, since the requirement has to
 //     narrow rather than empty it.
-// de: standard gateways, none with the bit — the "you picked somewhere real
-//     that cannot serve you" case the refusal exists for.
-// ch/fr: Secure Core and Tor, neither of which ever carries bit 16.
+// de: standard servers, none forwarding IPv6 — the "you picked somewhere
+//     real that cannot serve you" case the refusal exists for.
+// ch/fr: the 'double' hop mode, whose capabilities say it carries no IPv6.
+//     CH-D#1 claims IPv6 for itself and FR-D#1 does not: neither may ever
+//     count, because the mode decides before the server does.
 
-function mkrelay(name, host, ip, over) {
-	let r = { name: name, hostname: host, ip_address: ip, public_key: KEY,
-		location: 'nl-amsterdam', country_code: 'nl', city_code: 'nl-amsterdam',
-		city: 'Amsterdam', port: 51820, load: 42, score: 2.9, features: F_V6,
-		tier: 2, secure_core: false, tor: false, active: true };
+function mkrelay(id, ip, over) {
+	let o = { country: 'nl', city: 'Amsterdam', host: ip, key: KEY, load: 42,
+		score: 2.9, ipv6: true };
 	for (let k in over)
-		r[k] = over[k];
-	return r;
+		o[k] = over[k];
+	return SV.server(id, o);
 }
 
-// Overrides placing a relay in Warsaw; `f` defaults to a gateway with the bit.
-function mkpl(f) {
-	return { features: (f == null) ? F_V6 : f, location: 'pl-warsaw',
-		country_code: 'pl', city_code: 'pl-warsaw', city: 'Warsaw' };
+// Overrides placing a server in Warsaw; `v6` defaults to forwarding IPv6.
+function mkpl(v6) {
+	return { country: 'pl', city: 'Warsaw', ipv6: (v6 == null) ? true : v6 };
 }
 
 function mkcache() {
-	return { countries: [
-		{ code: 'nl', name: 'NL', gateway_count: 3, cities: [
-			{ code: 'nl-amsterdam', name: 'Amsterdam', country: 'NL',
-				country_code: 'nl', gateway_count: 3, relays: [
-					mkrelay('NL#1', 'node-nl-01.protonvpn.net', '1.2.3.4'),
-					mkrelay('NL#2', 'node-nl-02.protonvpn.net', '5.6.7.8',
-						{ features: F_NO_V6 }),
-					mkrelay('NL#3', 'node-nl-03.protonvpn.net', '9.10.11.12')
-				] }
-		] },
-		{ code: 'de', name: 'DE', gateway_count: 2, cities: [
-			{ code: 'de-berlin', name: 'Berlin', country: 'DE',
-				country_code: 'de', gateway_count: 2, relays: [
-					mkrelay('DE#1', 'node-de-01.protonvpn.net', '20.0.0.1',
-						{ features: F_NO_V6, location: 'de-berlin',
-							country_code: 'de', city_code: 'de-berlin', city: 'Berlin' }),
-					mkrelay('DE#2', 'node-de-02.protonvpn.net', '20.0.0.2',
-						{ features: F_NO_V6, location: 'de-berlin',
-							country_code: 'de', city_code: 'de-berlin', city: 'Berlin' })
-				] }
-		] },
-		// pl: two eligible gateways among seven. Used by the loop tests: with
+	return SV.doc([
+		mkrelay('NL#1', '1.2.3.4'),
+		mkrelay('NL#2', '5.6.7.8', { ipv6: false }),
+		mkrelay('NL#3', '9.10.11.12'),
+		mkrelay('DE#1', '20.0.0.1', { ipv6: false, country: 'de', city: 'Berlin' }),
+		mkrelay('DE#2', '20.0.0.2', { ipv6: false, country: 'de', city: 'Berlin' }),
+		// pl: two eligible servers among seven. Used by the loop tests: with
 		// the filter working only PL#1/PL#7 can ever come up, so GREEN is
 		// deterministic; without it the chance of five straight draws missing
 		// all five ineligible ones is (2/7)^5, about one in 1500 — so RED is
 		// a real failure rather than a coin toss.
-		{ code: 'pl', name: 'PL', gateway_count: 7, cities: [
-			{ code: 'pl-warsaw', name: 'Warsaw', country: 'PL',
-				country_code: 'pl', gateway_count: 7, relays: [
-					mkrelay('PL#1', 'node-pl-01.protonvpn.net', '50.0.0.1', mkpl()),
-					mkrelay('PL#2', 'node-pl-02.protonvpn.net', '50.0.0.2', mkpl(F_NO_V6)),
-					mkrelay('PL#3', 'node-pl-03.protonvpn.net', '50.0.0.3', mkpl(F_NO_V6)),
-					mkrelay('PL#4', 'node-pl-04.protonvpn.net', '50.0.0.4', mkpl(F_NO_V6)),
-					mkrelay('PL#5', 'node-pl-05.protonvpn.net', '50.0.0.5', mkpl(F_NO_V6)),
-					mkrelay('PL#6', 'node-pl-06.protonvpn.net', '50.0.0.6', mkpl(F_NO_V6)),
-					mkrelay('PL#7', 'node-pl-07.protonvpn.net', '50.0.0.7', mkpl())
-				] }
-		] },
-		{ code: 'ch', name: 'CH', gateway_count: 1, cities: [
-			{ code: 'ch-zurich', name: 'Zurich', country: 'CH',
-				country_code: 'ch', gateway_count: 1, relays: [
-					mkrelay('CH-SC#1', 'ch-sc-01.protonvpn.net', '30.0.0.1',
-						{ features: 1, secure_core: true, location: 'ch-zurich',
-							country_code: 'ch', city_code: 'ch-zurich', city: 'Zurich' })
-				] }
-		] },
-		{ code: 'fr', name: 'FR', gateway_count: 1, cities: [
-			{ code: 'fr-paris', name: 'Paris', country: 'FR',
-				country_code: 'fr', gateway_count: 1, relays: [
-					mkrelay('FR#1-TOR', 'fr-13-tor.protonvpn.net', '40.0.0.1',
-						{ features: 2, tor: true, location: 'fr-paris',
-							country_code: 'fr', city_code: 'fr-paris', city: 'Paris' })
-				] }
-		] }
-	], stats: { countries: 5, cities: 5, gateways: 14, servers_seen: 14 } };
+		mkrelay('PL#1', '50.0.0.1', mkpl()),
+		mkrelay('PL#2', '50.0.0.2', mkpl(false)),
+		mkrelay('PL#3', '50.0.0.3', mkpl(false)),
+		mkrelay('PL#4', '50.0.0.4', mkpl(false)),
+		mkrelay('PL#5', '50.0.0.5', mkpl(false)),
+		mkrelay('PL#6', '50.0.0.6', mkpl(false)),
+		mkrelay('PL#7', '50.0.0.7', mkpl()),
+		mkrelay('CH-D#1', '30.0.0.1', { country: 'ch', city: 'Zurich', ipv6: true,
+			hop_modes: [ 'double' ] }),
+		mkrelay('FR-D#1', '40.0.0.1', { country: 'fr', city: 'Paris', ipv6: false,
+			hop_modes: [ 'double' ] })
+	]);
 }
 
 const cache = mkcache();
@@ -184,15 +161,13 @@ const cache = mkcache();
 // apply()/rotate() flows that read it themselves.
 let cdir = RUN + '/pv6req_' + time();
 mkdir(cdir);
-_cmn.atomic_write(cdir + '/burrow_servers_cache.json', sprintf('%J', {
-	...cache, cached_at: time(), schema_version: _cmn.CACHE_SCHEMA_VERSION,
-	cache_info: { created: _cmn.iso_ts(), expires_at: _cmn.iso_ts(time() + 86400) }
-}));
+SV.write(cache, _cmn.cache_file_path({ cache_dir: cdir }, 'local'));
 
 // Settings as load_settings produces them, for the pure selection helpers.
 function sel(over) {
 	let base = { name: 'main', interface: 'burrow', locations: [ 'nl' ],
-		hop_mode: 'standard', ipv6_mode: 'auto', require_ipv6: true,
+		provider: 'local', hop_mode: 'standard', mode_ipv6: true,
+		ipv6_mode: 'auto', require_ipv6: true,
 		country_code: '', city_code: '', max_retries: 10,
 		// Steered routing with a table of its own: the one shape in which
 		// ipv6_mode 'auto' actually hands IPv6 to clients, and therefore the
@@ -203,10 +178,10 @@ function sel(over) {
 	return base;
 }
 
-// A configured, logged-in instance whose apply()/rotate() can run to the
+// A configured, registered instance whose apply()/rotate() can run to the
 // selection step. `opts` go straight into the burrow instance section.
 function device(opts) {
-	let inst = { '.type': 'instance', interface: 'burrow', cache_dir: cdir,
+	let inst = { '.type': 'instance', provider: 'local', interface: 'burrow', cache_dir: cdir,
 		enabled: '1', hop_mode: 'standard', ipv6_mode: 'auto',
 		// Same reason as sel(): steered, with a routing table, so 'auto' can
 		// deliver IPv6 and the requirement is live.
@@ -219,11 +194,10 @@ function device(opts) {
 			private_key: KEY, vpn_type: 'burrow' } },
 		firewall: {}
 	};
-	_api.session_store({ uid: 'u', access_token: 'a', refresh_token: 'r',
-		access_expires_at: time() + 1800, session_expires_at: time() + 86400,
-		scope: 'vpn', twofa: false });
-	_apply.record_cert_state('main', { serial: '1', expires_at: time() + 86400,
-		refresh_at: time() + 43200, created_at: time() });
+	// A live key registration: the interface already holds the private key,
+	// so apply takes the registration fast path and registers nothing.
+	_registration.record('main', 'local', { public_key: KEY, addresses: [ '10.64.1.2/32' ],
+		id: 'dev-main-1', expires_at: time() + 86400 }, KEY);
 	unlink(RUN + '/burrow_rotate.lock');
 	return cursor();
 }
@@ -244,15 +218,14 @@ function ifdowns() {
 }
 
 function cleanup() {
-	unlink(STATE + '/session.json');
-	unlink(STATE + '/certificate.json');
+	_registration.forget('main');
 	unlink(RUN + '/burrow_rotate.lock');
 	unlink(STATE + '/ifdown.log');
 }
 
 // ── 1. the option and when it applies ────────────────────────────────────
 {
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance',
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local',
 		interface: 'burrow' } } };
 	let uci = cursor();
 	eq('require_ipv6 is off by default', load_settings(uci).require_ipv6, false);
@@ -264,17 +237,20 @@ function cleanup() {
 	eq('a non-1 value is off', load_settings(uci).require_ipv6, false);
 
 	// The raw option survives a hop mode that cannot honour it, so flipping
-	// out and back does not silently forget what the user asked for.
+	// out and back does not silently forget what the user asked for — also
+	// once the settings are fitted to the provider's hop mode.
 	global.MOCK_UCI.burrow.main.require_ipv6 = '1';
-	global.MOCK_UCI.burrow.main.hop_mode = 'secure_core';
+	global.MOCK_UCI.burrow.main.hop_mode = 'double';
 	global.MOCK_UCI.burrow.main.ipv6_mode = 'auto';
-	eq('the stored option survives secure_core', load_settings(uci).require_ipv6, true);
+	eq('the stored option survives a hop mode without IPv6',
+		_instance.resolve(uci, 'main').s.require_ipv6, true);
 }
 
 // ── 2. require_ipv6_active: the availability rule, in one place ──────────
-// Only under ipv6_mode 'auto' (the one mode where the bit changes what
-// happens to a client) and hop_mode 'standard' (bit 16 is set on 0 of 122
-// Secure Core and 0 of 7 Tor logicals, so the others can only ever be empty).
+// Only under ipv6_mode 'auto' (the one mode where a server's IPv6 changes
+// what happens to a client) and in a hop mode whose capabilities say it
+// carries IPv6 at all (s.mode_ipv6): in any other mode the eligible set
+// could only ever be empty.
 {
 	ok('auto + standard: the requirement applies',
 		require_ipv6_active(sel()) == true);
@@ -282,10 +258,17 @@ function cleanup() {
 		require_ipv6_active(sel({ ipv6_mode: 'block' })) == false);
 	ok('off: the app does not touch IPv6, so it does not apply',
 		require_ipv6_active(sel({ ipv6_mode: 'off' })) == false);
-	ok('secure_core has no IPv6 gateways, so it does not apply',
-		require_ipv6_active(sel({ hop_mode: 'secure_core' })) == false);
-	ok('tor has no IPv6 gateways, so it does not apply',
-		require_ipv6_active(sel({ hop_mode: 'tor' })) == false);
+	ok('a hop mode without IPv6 has no IPv6 gateways, so it does not apply',
+		require_ipv6_active(sel({ hop_mode: 'double', mode_ipv6: false })) == false);
+	// The same answer from the provider's declaration rather than a
+	// hand-written flag: resolving an instance in 'double' marks the mode as
+	// carrying no IPv6, and that alone switches the requirement off.
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local',
+		interface: 'burrow', hop_mode: 'double', ipv6_mode: 'auto', require_ipv6: '1',
+		auto_routing: '0', source_network: [ 'guest' ], routing_table: '101' } } };
+	let rs = _instance.resolve(cursor(), 'main').s;
+	ok('a hop mode the provider declares without IPv6 does not apply',
+		rs.mode_ipv6 === false && require_ipv6_active(rs) == false);
 	ok('the option off means it never applies',
 		require_ipv6_active(sel({ require_ipv6: false })) == false);
 	ok('no settings at all is not a crash', require_ipv6_active(null) == false);
@@ -317,20 +300,22 @@ function cleanup() {
 	eq('with nothing blamed on IPv6', rep.ipv6_filtered, false);
 }
 
-// ── 3. relay_ipv6_capable: unknown resolves to "no" ──────────────────────
+// ── 3. forwards_ipv6: unknown resolves to "no" ───────────────────────────
 {
-	ok('bit 16 set is capable', relay_ipv6_capable({ features: F_V6 }) == true);
-	ok('bit 16 clear is not', relay_ipv6_capable({ features: F_NO_V6 }) == false);
-	// A relay out of a cache written before `features` was kept must not be
-	// read as capable: guessing the other way hands the user a black hole.
-	ok('a relay without features is not capable', relay_ipv6_capable({}) == false);
-	ok('a non-relay is not capable', relay_ipv6_capable(null) == false);
-	ok('a numeric string still decodes',
-		relay_ipv6_capable({ features: '' + F_V6 }) == true);
-	ok('garbage is not capable', relay_ipv6_capable({ features: 'lots' }) == false);
+	ok('ipv6 true is capable', forwards_ipv6({ ipv6: true }) == true);
+	ok('ipv6 false is not', forwards_ipv6({ ipv6: false }) == false);
+	// A server record without the flag must not be read as capable: guessing
+	// the other way hands the user a black hole.
+	ok('a server without the ipv6 flag is not capable', forwards_ipv6({}) == false);
+	ok('a non-server is not capable', forwards_ipv6(null) == false);
+	// Only the boolean the contract defines counts; a truthy look-alike is
+	// not decoded into a yes.
+	ok('a truthy non-boolean is not capable',
+		forwards_ipv6({ ipv6: 'true' }) == false && forwards_ipv6({ ipv6: 1 }) == false);
+	ok('garbage is not capable', forwards_ipv6({ ipv6: 'lots' }) == false);
 }
 
-// ── 4. selection narrows to the bit-16 gateways ──────────────────────────
+// ── 4. selection narrows to the servers that forward IPv6 ───────────────
 {
 	eq('off: every standard gateway in the set',
 		names(selection_candidates(cache, sel({ require_ipv6: false }))),
@@ -371,14 +356,17 @@ function cleanup() {
 
 // ── 6. the modes where the requirement must NOT narrow anything ──────────
 // Leaving the filter on here would hand the user an empty list in a mode
-// where the bit simply does not occur.
+// that carries no IPv6 at all.
 {
-	eq('secure_core is selected unfiltered',
-		names(selection_candidates(cache, sel({ locations: [ 'ch' ],
-			hop_mode: 'secure_core' }))), [ 'CH-SC#1' ]);
-	eq('tor is selected unfiltered',
+	// CH-D#1 claims IPv6 itself, so only the report can tell "unfiltered"
+	// from "filtered and kept".
+	let rch = selection_report(cache, sel({ locations: [ 'ch' ],
+		hop_mode: 'double', mode_ipv6: false }));
+	eq('a hop mode without IPv6 is selected unfiltered',
+		[ names(rch.list), rch.ipv6_filtered ], [ [ 'CH-D#1' ], false ]);
+	eq('so is a server in it that does not claim IPv6 either',
 		names(selection_candidates(cache, sel({ locations: [ 'fr' ],
-			hop_mode: 'tor' }))), [ 'FR#1-TOR' ]);
+			hop_mode: 'double', mode_ipv6: false }))), [ 'FR-D#1' ]);
 	eq('ipv6_mode block leaves selection alone',
 		names(selection_candidates(cache, sel({ ipv6_mode: 'block' }))),
 		[ 'NL#1', 'NL#2', 'NL#3' ]);
@@ -410,7 +398,7 @@ function cleanup() {
 	let r3 = _apply.apply(uci);
 	eq('with the option off the same set is usable', r3.state, 'success');
 	ok('and it landed on a gateway without IPv6',
-		r3.gateway == 'node-de-01.protonvpn.net' || r3.gateway == 'node-de-02.protonvpn.net');
+		r3.gateway == 'DE#1' || r3.gateway == 'DE#2');
 	cleanup();
 }
 
@@ -428,12 +416,10 @@ function cleanup() {
 	}
 	eq('every apply connected', connected, 5);
 	// Named individually so a failure says which gateway leaked through.
-	for (let bad in [ 'node-pl-02', 'node-pl-03', 'node-pl-04', 'node-pl-05',
-			'node-pl-06' ])
-		eq('apply never chose ' + bad + ' (no IPv6)',
-			landed[bad + '.protonvpn.net'], null);
+	for (let bad in [ 'PL#2', 'PL#3', 'PL#4', 'PL#5', 'PL#6' ])
+		eq('apply never chose ' + bad + ' (no IPv6)', landed[bad], null);
 	ok('and it did connect to an eligible gateway',
-		landed['node-pl-01.protonvpn.net'] || landed['node-pl-07.protonvpn.net']);
+		landed['PL#1'] || landed['PL#7']);
 	cleanup();
 }
 
@@ -456,13 +442,13 @@ function cleanup() {
 	uci = device({ require_ipv6: '1', locations: [ 'nl' ], fixed_server: 'NL#1' });
 	let r2 = _apply.apply(uci);
 	eq('a pin with IPv6 still connects', r2.state, 'success');
-	eq('to the pinned gateway', r2.gateway, 'node-nl-01.protonvpn.net');
+	eq('to the pinned gateway', r2.gateway, 'NL#1');
 
 	// And with the requirement off, the same pin the first case refused works.
 	uci = device({ require_ipv6: '0', locations: [ 'nl' ], fixed_server: 'NL#2' });
 	let r3 = _apply.apply(uci);
 	eq('without the requirement the same pin is fine', r3.state, 'success');
-	eq('and connects to it', r3.gateway, 'node-nl-02.protonvpn.net');
+	eq('and connects to it', r3.gateway, 'NL#2');
 	cleanup();
 }
 
@@ -584,13 +570,13 @@ function cleanup() {
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
 		endpoint_port: '51820', burrow_gateway: 'DE#1' };
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_NO_V6;
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
 	let r = _apply.apply(uci);
 	eq('apply still refuses', r.state, 'failure');
 	eq('and still flags IPv6 as the reason', r.ipv6_required, true);
 	eq('the non-compliant peer is gone', global.MOCK_UCI.network.peer0, null);
-	eq('the feature stamp is gone',
-		global.MOCK_UCI.network.burrow.burrow_features, null);
+	eq('the IPv6 stamp is gone',
+		global.MOCK_UCI.network.burrow.burrow_ipv6, null);
 	eq('and the result says the tunnel went down', r.tunnel_down, true);
 	eq('and the interface was actually brought down', ifdowns(), [ 'burrow' ]);
 	ok('and the reason is the IPv6 one, not a generic failure',
@@ -603,7 +589,7 @@ function cleanup() {
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '5.6.7.8',
 		endpoint_port: '51820', burrow_gateway: 'NL#2' };
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_NO_V6;
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
 	let rp = _apply.apply(uci);
 	eq('a pin without IPv6 is still refused', rp.state, 'failure');
 	eq('the peer it was running on is gone', global.MOCK_UCI.network.peer0, null);
@@ -618,7 +604,7 @@ function cleanup() {
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
 		endpoint_port: '51820', burrow_gateway: 'NL#1' };
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_V6;
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '1';
 	let rc = _apply.apply(uci);
 	eq('the refusal still stands', rc.state, 'failure');
 	ok('but a compliant tunnel is kept', global.MOCK_UCI.network.peer0 != null);
@@ -632,7 +618,7 @@ function cleanup() {
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
 		endpoint_port: '51820', burrow_gateway: 'DE#1' };
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_NO_V6;
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
 	let ro = _apply.apply(uci);
 	eq('the apply fails for its own reason', ro.state, 'failure');
 	ok('and the tunnel is left exactly as it was',
@@ -652,9 +638,8 @@ function cleanup() {
 	let uci = device({ require_ipv6: '1', locations: [ 'nl' ] });
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
-		endpoint_port: '51820', burrow_gateway: 'DE#1',
-		burrow_features: '' + F_NO_V6 };
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_NO_V6;
+		endpoint_port: '51820', burrow_gateway: 'DE#1' };
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
 	let r = _apply.apply(uci);
 	eq('the apply failed', r.state, 'failure');
 	eq('the non-compliant peer was not restored',
@@ -670,9 +655,8 @@ function cleanup() {
 	uci = device({ require_ipv6: '1', locations: [ 'nl' ] });
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
-		endpoint_port: '51820', burrow_gateway: 'NL#1',
-		burrow_features: '' + F_V6 };
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_V6;
+		endpoint_port: '51820', burrow_gateway: 'NL#1' };
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '1';
 	let rc = _apply.apply(uci);
 	eq('the apply still failed', rc.state, 'failure');
 	eq('but the compliant peer was restored', rc.restored, true);
@@ -700,7 +684,7 @@ function cleanup() {
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
 		endpoint_port: '51820', burrow_gateway: 'DE#1' };
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_NO_V6;
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
 
 	_apply.run_apply('main');
 
@@ -736,7 +720,7 @@ function cleanup() {
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
 		endpoint_port: '51820', burrow_gateway: 'DE#1' };
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_NO_V6;
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
 
 	_apply.run_apply('main');
 	let rpcd = loadfile(RPCD)();
@@ -775,7 +759,7 @@ function cleanup() {
 		ipv6_state(uci, s, 'steered', false).reason, 'gateway_no_ipv6');
 
 	// And a capable gateway is unaffected either way.
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_V6;
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '1';
 	s.require_ipv6 = true;
 	eq('a capable gateway is not blamed on the requirement',
 		ipv6_state(uci, s, 'steered', true).reason, null);
@@ -845,9 +829,8 @@ function cleanup() {
 	uci = device({ require_ipv6: '1', locations: [ 'nl' ] });
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
-		endpoint_port: '51820', burrow_gateway: 'DE#1',
-		burrow_features: '' + F_NO_V6 };
-	global.MOCK_UCI.network.burrow.burrow_features = '' + F_NO_V6;
+		endpoint_port: '51820', burrow_gateway: 'DE#1' };
+	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
 	_apply.apply(uci);
 	eq('unreachable eligible gateways record unreachable',
 		global.MOCK_UCI.network.burrow.burrow_ipv6_unmet, 'unreachable');
@@ -866,26 +849,28 @@ function cleanup() {
 }
 
 // ── 14. the status object reports the requirement ────────────────────────
-// Two fields, because they genuinely differ: under secure_core the option is
-// set and does nothing, and a status that showed only one of them would
-// either hide the setting or overstate it.
+// Two fields, because they genuinely differ: in a hop mode without IPv6 the
+// option is set and does nothing, and a status that showed only one of them
+// would either hide the setting or overstate it.
 {
 	global.MOCK_UCI = { network: { burrow: { '.type': 'interface',
-		burrow_features: '' + F_V6 } } };
+		burrow_ipv6: '1' } } };
 	let uci = cursor();
 	let base = { name: 'main', interface: 'burrow', ipv6_mode: 'auto',
-		hop_mode: 'standard', require_ipv6: true, enabled: true,
+		hop_mode: 'standard', mode_ipv6: true, require_ipv6: true, enabled: true,
 		source_networks: [ 'media' ], auto_routing: false, routing_table: '101' };
 	let st = ipv6_state(uci, base, 'steered', true);
 	eq('status reports the requirement', st.require_ipv6, true);
 	eq('and that it is binding', st.require_ipv6_active, true);
 
-	base.hop_mode = 'secure_core';
+	base.hop_mode = 'double';
+	base.mode_ipv6 = false;
 	let sc = ipv6_state(uci, base, 'steered', true);
-	eq('under secure_core the option is still reported', sc.require_ipv6, true);
+	eq('in a hop mode without IPv6 the option is still reported', sc.require_ipv6, true);
 	eq('but reported as not binding', sc.require_ipv6_active, false);
 
 	base.hop_mode = 'standard';
+	base.mode_ipv6 = true;
 	base.auto_routing = true;
 	let ar = ipv6_state(uci, base, 'auto', true);
 	eq('under auto_routing the option is still reported', ar.require_ipv6, true);
@@ -902,29 +887,32 @@ function cleanup() {
 // ── 15. the cache hands the UI what it needs to render the choice ────────
 {
 	// The page decides the per-server IPv6 badge and, with the requirement on,
-	// which gateways it may offer at all. Both read bit 16 off the trimmed
-	// relay, so the bitmask has to survive the trim.
-	let t = _cache.trim_relay(cache.countries[0].cities[0].relays[0]);
-	eq('trim_relay carries the Features bitmask', t.features, F_V6);
-	ok('so the UI can decide from it', relay_ipv6_capable(t) == true);
-	eq('and the public key never leaves the cache', t.public_key, null);
+	// which gateways it may offer at all. Both read the ipv6 flag off the
+	// trimmed server, so the flag has to survive the trim.
+	let nl1 = _select.by_id(cache, 'NL#1');
+	let t = _cache.trim_relay(nl1);
+	eq('trim_relay carries the ipv6 flag', t.ipv6, true);
+	ok('so the UI can decide from it', forwards_ipv6(t) == true);
+	ok('and the public key never leaves the cache',
+		t.endpoints == null && t.public_key == null && index(sprintf('%J', t), KEY) < 0);
 
-	// "N of M", not a yes/no: a city where 1 of 3 gateways carries the bit is
+	// "N of M", not a yes/no: a city where 1 of 3 gateways forwards IPv6 is
 	// a different offer from one where all 3 do, and a boolean calls both yes.
-	let tree = _cache.locations_tree(cache);
+	let tree = _cache.locations_tree(cache, CAPS);
 	let by = {};
 	for (let c in tree)
 		by[c.code] = c;
 	eq('a mixed country counts its eligible gateways', by.nl.ipv6_count, 2);
-	eq('against the standard total', by.nl.standard_count, 3);
+	eq('against the standard total', by.nl.modes.standard.count, 3);
 	eq('the city carries the same pair', by.nl.cities[0].ipv6_count, 2);
 	eq('a country with none says zero', by.de.ipv6_count, 0);
 	ok('but is still listed, so the refusal is explicable',
 		by.de.gateway_count == 2);
-	// Secure Core and Tor logicals never carry the bit; counting them as
-	// eligible would promise IPv6 in modes that cannot deliver it.
-	eq('secure core counts no IPv6 gateways', by.ch.ipv6_count, 0);
-	eq('tor counts no IPv6 gateways', by.fr.ipv6_count, 0);
+	// A hop mode declared without IPv6 never counts, even for a server that
+	// claims IPv6 for itself: counting it as eligible would promise IPv6 in a
+	// mode that cannot deliver it.
+	eq('a hop mode without IPv6 counts no IPv6 gateways', by.ch.ipv6_count, 0);
+	eq('nor does a server in it without the flag', by.fr.ipv6_count, 0);
 }
 
 _apply.connect_one = real_connect_one;

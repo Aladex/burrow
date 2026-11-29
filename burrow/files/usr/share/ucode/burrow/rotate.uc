@@ -2,9 +2,9 @@
 // One-shot rotation worker. Builds the candidate set once, tries servers
 // without replacement, verifies each with a WireGuard handshake, and
 // restores the previously working peer if every candidate fails. Overlapping
-// runs are prevented with a lock. Rotation is cheap for Proton: the local
-// keypair/certificate is account-wide, so only the peer pubkey and endpoint
-// change per server.
+// runs are prevented with a lock. Rotation is cheap: the key belongs to the
+// instance, not to a server, so only the peer — built offline by the
+// provider's peer() — changes per server.
 
 'use strict';
 
@@ -39,6 +39,8 @@ const _routing = require('burrow.routing');
 const reconcile_ipv6 = _routing.reconcile_ipv6;
 const _underlay = require('burrow.underlay');
 const _select = require('burrow.select');
+const _instance = require('burrow.instance');
+const _registration = require('burrow.registration');
 const selection_candidates = _select.selection_candidates,
       selection_report = _select.selection_report;
 const _apply = require('burrow.apply');
@@ -105,13 +107,11 @@ function current_key(saved) {
 // Pure/testable.
 function plan_candidates(cache, settings, current_gateway, limit) {
 	let list = selection_candidates(cache, settings);
-	// The stamp holds the logical name ('NL#85'), but an older stamp or a
-	// hand-made peer may carry the per-server domain — exclude on either, or
-	// rotation could pick the server it is already on and report a change.
+	// The stamp holds the server id, but an older stamp or a hand-made peer
+	// may carry one of its aliases — exclude on either, or rotation could pick
+	// the server it is already on and report a change.
 	if (current_gateway)
-		list = filter(list, function(r) {
-			return r.name != current_gateway && r.hostname != current_gateway;
-		});
+		list = filter(list, function(r) { return !_select.names(r, current_gateway); });
 	list = shuffle(list);
 	if (limit && length(list) > limit)
 		list = slice(list, 0, limit);
@@ -180,22 +180,25 @@ function mark_attempt(ts, instance) {
 }
 
 function rotate_inner(uci, instance) {
-	let s = load_settings(uci, instance);
+	let res = _instance.resolve(uci, instance);
+	let s = res.s;
 	if (s.fixed_server && s.fixed_server != '')
 		return { skipped: true, reason: 'fixed server configured' };
+	if (!res.ok)
+		return { skipped: true, reason: res.error, runnable: false };
 
 	let iface = s.interface;
 
 	// Fail fast instead of burning max_retries × verify_timeout on servers that
 	// cannot possibly hand shake: without a key there is no tunnel to move, and
-	// an expired certificate makes every candidate reject us. The UI turns
-	// these into 're_login' / 'renew_certificate' instead of a vague failure.
+	// an expired registration makes every candidate reject us. The UI turns
+	// these into 'login' / 'renew_key' instead of a vague failure.
 	if (!validate_wg_key(uci.get('network', iface, 'private_key')))
 		return { skipped: true, reason: 'instance has no keypair yet; apply first' };
-	let cert = _apply.read_cert_state(s.name);
-	if (cert && cert.expires_at && cert.expires_at <= time())
-		return { error: 'the WireGuard certificate expired; renew it before rotating',
-			certificate_expired: true };
+	let rec = _registration.read(s.name);
+	if (_registration.expired(rec, time()))
+		return { error: 'the key registration expired; renew it before rotating',
+			registration_expired: true };
 
 	let cache = read_cache(cache_file_path(s));
 	if (!cache)
@@ -249,14 +252,15 @@ function rotate_inner(uci, instance) {
 		// Keep the working tunnel; this is a no-op, not a failure.
 		return { skipped: true, reason: 'no other server for the current selection' };
 
+	let env = { res: res, cache: cache, reg: rec ? rec.registration : null, uci: uci, peer: null };
 	let parked = null;
 	for (let relay in plan) {
 		// Never rotate onto the current server: a successful rotation must change
 		// the gateway. plan_candidates already drops it; this guards the case
 		// where the exclusion key was unknown (unstamped peer).
-		if (current_gw && (relay.name == current_gw || relay.hostname == current_gw))
+		if (current_gw && _select.names(relay, current_gw))
 			continue;
-		if (!connect_one(uci, iface, relay, s)) {
+		if (!connect_one(uci, iface, relay, env)) {
 			// Parked on this candidate's endpoint (the check above passed for
 			// the current one, so only an endpoint-specific route can do
 			// this). Stop: the rollback below puts the working peer back, and
@@ -270,9 +274,9 @@ function rotate_inner(uci, instance) {
 		// through it: a routed ping can fail on a perfectly good server, which
 		// made rotation cycle servers.
 		if (verify_handshake(iface, s.verify_timeout)) {
-			let id = relay.name || relay.hostname;
+			let id = relay.id;
 			// Whether IPv6 may go through the tunnel is a property of the
-			// gateway, and rotation has just changed it. Nothing else re-runs
+			// server, and rotation has just changed it. Nothing else re-runs
 			// the routing enforcement on this path, so the v6 rules would keep
 			// describing the gateway we left: a lookup rule pointing at a
 			// server that drops IPv6 black-holes every steered client, and the

@@ -1,13 +1,13 @@
 #!/usr/bin/ucode -S
 // SPDX-License-Identifier: MIT
-// Adaptive IPv6: ProtonVPN forwards IPv6 only on the gateways that carry bit
-// 16 of the logical Features bitmask, so every decision here hangs off the
-// `burrow_features` stamp write_relay leaves on the interface. These tests
-// pin down that the lookup rule appears ONLY with the bit, that the prohibit
-// rule never disappears while the mode is not 'off', and that the ULA
-// addressing written onto networks the module does not own is given back.
-// Uses the mock 'uci'/'ubus' modules; globals `KEY` and `fixture` come from
-// run.sh.
+// Adaptive IPv6: a provider forwards IPv6 only on the servers its records
+// mark `ipv6: true`, so every decision here hangs off the `burrow_ipv6`
+// stamp ('1'/'0') write_relay leaves on the interface. These tests pin down
+// that the lookup rule appears ONLY with the stamp, that the prohibit rule
+// never disappears while the mode is not 'off', and that the ULA addressing
+// written onto networks the module does not own is given back.
+// Uses the mock 'uci'/'ubus' modules and the offline 'local' test provider;
+// globals `KEY` and `fixture` come from run.sh.
 
 'use strict';
 
@@ -18,9 +18,15 @@ const RUN = getenv('BURROW_RUN_DIR') || '/tmp';
 import { unlink, mkdir, rmdir, writefile } from 'fs';
 import { cursor } from 'uci';
 
+// The offline 'local' provider and the Server record builder.
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
+const SV = loadfile(HERE + '/fixtures/servers.uc')();
+
 const _cmn = require('burrow.common');
-const _api = require('burrow.api');
 const _apply = require('burrow.apply');
+const _instance = require('burrow.instance');
 
 // Marker that lets tests/stubs/ifup report success, so a connect can be driven
 // to completion off-device. Created and removed by the tests that need it.
@@ -29,11 +35,17 @@ const IFUP_OK = (getenv('BURROW_STATE_DIR') || '/tmp/burrow-test-state') + '/ifu
 // Rotation has to be able to redo the IPv6 decision after it moves the peer,
 // but off-device `ifup` always fails, so connect_one never reports success and
 // the reconciliation branch would never run. Replace it through the module
-// namespace BEFORE burrow.rotate captures it — the same seam test_instances
-// uses to stub the API out of rpcd.
+// namespace BEFORE burrow.rotate captures it. The peer still comes from the
+// instance's provider, so the stamps written are the ones a real connect
+// would leave.
 const real_connect_one = _apply.connect_one;
-_apply.connect_one = function(uci, iface, relay, s) {
-	_apply.write_relay(uci, iface, relay, s);
+_apply.connect_one = function(uci, iface, server, env) {
+	let s = env.res.s;
+	let r = _instance.call(env.res.provider, 'peer', { instance: s.name, settings: s, uci: uci },
+		[ server, s.hop_mode, null ]);
+	if (!r.ok)
+		return false;
+	_apply.write_relay(uci, iface, server, r.peer, s, env.reg, null);
 	uci.commit('network');
 	return true;
 };
@@ -65,11 +77,10 @@ let fails = 0;
 function ok(l, c) { if (c) printf('ok   %s\n', l); else { fails++; printf('FAIL %s\n', l); } }
 function eq(l, g, w) { ok(l, sprintf('%J', g) == sprintf('%J', w)); }
 
-// Features values as Proton really sends them: 28 = IPv6|Streaming|P2P is the
-// most common combination on a v6-capable gateway, 12 = Streaming|P2P is the
-// same server without the bit.
-const F_V6 = 28;
-const F_NO_V6 = 12;
+// The two values write_relay stamps: '1' for a server that forwards IPv6 in
+// the instance's hop mode, '0' for one that does not.
+const V6 = '1';
+const NO_V6 = '0';
 
 // ── Fixtures ─────────────────────────────────────────────────────────────
 
@@ -84,11 +95,11 @@ function ssteer(over) {
 }
 
 // A router with one steered network ('media'), one spare ('guest') and the
-// usual lan/wan zones. `features` is the stamp write_relay would have left.
-function mkall(features) {
+// usual lan/wan zones. `stamp` is the burrow_ipv6 write_relay would have left.
+function mkall(stamp) {
 	let iface = { '.type': 'interface', proto: 'wireguard', private_key: KEY };
-	if (features != null)
-		iface.burrow_features = '' + features;
+	if (stamp != null)
+		iface.burrow_ipv6 = stamp;
 	return { network: {
 		globals: { '.type': 'globals', ula_prefix: 'fd7a:1b2c:3d4e::/48' },
 		pv_media: iface,
@@ -206,53 +217,75 @@ function shape() {
 	eq('and is not carried in the settings', _cmn.load_settings(uci).block_ipv6, null);
 }
 
-// ── 2. the feature stamp ─────────────────────────────────────────────────
+// ── 2. the gateway stamp ─────────────────────────────────────────────────
 {
 	global.MOCK_UCI = { network: { pv_media: { '.type': 'interface' } } };
 	let uci = cursor();
 	ok('no stamp means no IPv6', _cmn.iface_ipv6_capable(uci, 'pv_media') == false);
-	global.MOCK_UCI.network.pv_media.burrow_features = '' + F_NO_V6;
-	ok('a gateway without bit 16 has no IPv6', _cmn.iface_ipv6_capable(uci, 'pv_media') == false);
-	global.MOCK_UCI.network.pv_media.burrow_features = '' + F_V6;
-	ok('a gateway with bit 16 has IPv6', _cmn.iface_ipv6_capable(uci, 'pv_media') == true);
-	// Garbage is not a number, and "unknown" must resolve to the safe side.
-	global.MOCK_UCI.network.pv_media.burrow_features = 'lots';
+	global.MOCK_UCI.network.pv_media.burrow_ipv6 = NO_V6;
+	ok('a gateway stamped 0 has no IPv6', _cmn.iface_ipv6_capable(uci, 'pv_media') == false);
+	global.MOCK_UCI.network.pv_media.burrow_ipv6 = V6;
+	ok('a gateway stamped 1 has IPv6', _cmn.iface_ipv6_capable(uci, 'pv_media') == true);
+	// Garbage is not '1', and "unknown" must resolve to the safe side.
+	global.MOCK_UCI.network.pv_media.burrow_ipv6 = 'lots';
 	ok('an unparsable stamp means no IPv6', _cmn.iface_ipv6_capable(uci, 'pv_media') == false);
+	// The stamp this one replaced is not read any more: an interface carrying
+	// only the old bitmask has no known gateway capability.
+	delete global.MOCK_UCI.network.pv_media.burrow_ipv6;
+	global.MOCK_UCI.network.pv_media.burrow_features = '28';
+	ok('the retired bitmask stamp is not read as IPv6',
+		_cmn.iface_ipv6_capable(uci, 'pv_media') == false);
 }
 
-// ── 3. write_relay stamps the bitmask ────────────────────────────────────
+// ── 3. write_relay stamps whether the server forwards IPv6 ───────────────
 {
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'pv_media' } },
+		burrow: { main: { '.type': 'instance', interface: 'pv_media', provider: 'local' } },
 		network: { pv_media: { '.type': 'interface', proto: 'wireguard', private_key: KEY } }
 	};
 	let uci = cursor();
 	let s = _cmn.load_settings(uci);
-	_apply.write_relay(uci, 'pv_media', { name: 'NL#1', hostname: 'n1', ip_address: '1.2.3.4',
-		public_key: KEY, features: F_V6, country_code: 'nl', city_code: 'nl-amsterdam' }, s);
-	eq('write_relay stamps the raw Features bitmask',
-		global.MOCK_UCI.network.pv_media.burrow_features, '' + F_V6);
+	let peer = function(server) {
+		let ep = server.endpoints[0];
+		return { endpoint_host: ep.host, endpoint_port: ep.port, public_key: ep.public_key,
+			allowed_ips: [ '0.0.0.0/0', '::/0' ] };
+	};
+	let write = function(server, settings) {
+		_apply.write_relay(uci, 'pv_media', server, peer(server), settings || s, null, null);
+	};
+	write(SV.server('NL#1', { country: 'nl', city: 'Amsterdam', ipv6: true }));
+	eq('write_relay stamps 1 for a server that forwards IPv6',
+		global.MOCK_UCI.network.pv_media.burrow_ipv6, V6);
 
-	// A relay from a cache written before features were kept must not be read
-	// as "IPv6 capable" — the stamp has to say 0, not vanish.
-	_apply.write_relay(uci, 'pv_media', { name: 'NL#2', hostname: 'n2', ip_address: '1.2.3.5',
-		public_key: KEY, country_code: 'nl', city_code: 'nl-amsterdam' }, s);
-	eq('a relay without features stamps zero',
-		global.MOCK_UCI.network.pv_media.burrow_features, '0');
+	// A server record that does not say it forwards IPv6 must not be read as
+	// "IPv6 capable" — the stamp has to say 0, not vanish.
+	let bare = SV.server('NL#2', { country: 'nl', city: 'Amsterdam' });
+	delete bare.ipv6;
+	write(bare);
+	eq('a server without the ipv6 flag stamps zero',
+		global.MOCK_UCI.network.pv_media.burrow_ipv6, NO_V6);
 	ok('and zero is not IPv6 capable', _cmn.iface_ipv6_capable(uci, 'pv_media') == false);
+
+	// A hop mode the provider declares without IPv6 narrows the stamp too: the
+	// server forwards IPv6, the way this instance reaches it does not.
+	let narrowed = {};
+	for (let k in s)
+		narrowed[k] = s[k];
+	narrowed.mode_ipv6 = false;
+	write(SV.server('NL#5', { country: 'nl', city: 'Amsterdam', ipv6: true }), narrowed);
+	eq('a hop mode without IPv6 stamps zero even on an IPv6 server',
+		global.MOCK_UCI.network.pv_media.burrow_ipv6, NO_V6);
 
 	// The stamp describes the peer's gateway, so a rollback has to take it
 	// back with the peer — otherwise the IPv6 decision keeps pointing at a
 	// gateway that is no longer connected.
-	_apply.write_relay(uci, 'pv_media', { name: 'NL#3', hostname: 'n3', ip_address: '1.2.3.6',
-		public_key: KEY, features: F_V6, country_code: 'nl', city_code: 'nl-amsterdam' }, s);
+	write(SV.server('NL#3', { country: 'nl', city: 'Amsterdam', ipv6: true }));
 	let saved = _apply.current_peer(uci, 'pv_media');
-	eq('current_peer snapshots the features stamp', saved.features, '' + F_V6);
-	_apply.write_relay(uci, 'pv_media', { name: 'NL#4', hostname: 'n4', ip_address: '1.2.3.7',
-		public_key: KEY, features: F_NO_V6, country_code: 'nl', city_code: 'nl-amsterdam' }, s);
+	eq('current_peer snapshots the ipv6 stamp', saved.ipv6, V6);
+	write(SV.server('NL#4', { country: 'nl', city: 'Amsterdam' }));
 	_apply.restore_peer(uci, 'pv_media', saved);
-	eq('restore_peer puts the features stamp back',
-		global.MOCK_UCI.network.pv_media.burrow_features, '' + F_V6);
+	eq('restore_peer puts the ipv6 stamp back',
+		global.MOCK_UCI.network.pv_media.burrow_ipv6, V6);
 }
 
 // ── 4. auto + the bit: lookup AND prohibit ───────────────────────────────
@@ -260,7 +293,7 @@ function shape() {
 // above `main`, so a down tunnel stops there instead of leaking to the ISP
 // default route. It must never be traded away for the lookup.
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 
@@ -281,13 +314,13 @@ function shape() {
 
 // ── 5. auto without the bit, and auto without a stamp ────────────────────
 {
-	global.MOCK_UCI = mkall(F_NO_V6);
+	global.MOCK_UCI = mkall(NO_V6);
 	let uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	eq('auto+no bit: no lookup rule', length(rules6('steer_v6_lookup', 'pv_media')), 0);
 	eq('auto+no bit: the prohibit rule is there', length(rules6('steer_v6', 'pv_media')), 1);
 
-	// An interface written by a version that did not stamp the bitmask: the
+	// An interface written by a version that did not stamp burrow_ipv6: the
 	// unknown must resolve to "no IPv6", never to a black hole.
 	global.MOCK_UCI = mkall(null);
 	uci = cursor();
@@ -298,14 +331,14 @@ function shape() {
 
 // ── 6. block and off keep the behaviour they always had ──────────────────
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'block' }));
 	eq('block: never a lookup rule, bit or no bit', length(rules6('steer_v6_lookup', 'pv_media')), 0);
 	eq('block: the prohibit rule is there', length(rules6('steer_v6', 'pv_media')), 1);
 	ok('block: detection reports the v6 block', detect_routing(uci, ssteer({ ipv6_mode: 'block' }), false).ipv6_block);
 
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	let pristine = sprintf('%J', global.MOCK_UCI);
 	enforce_routing(uci, ssteer({ ipv6_mode: 'off' }));
@@ -314,7 +347,7 @@ function shape() {
 	ok('off: detection reports no v6 block', !detect_routing(uci, ssteer({ ipv6_mode: 'off' }), false).ipv6_block);
 
 	// Switching from auto back to off has to take the rules away again.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	pristine = sprintf('%J', global.MOCK_UCI);
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -325,7 +358,7 @@ function shape() {
 
 // ── 7. auto_routing wins: the adaptive scheme is steered-only ────────────
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let s = ssteer({ ipv6_mode: 'auto', auto_routing: true, source_networks: [] });
 	enforce_routing(uci, s);
@@ -339,7 +372,7 @@ function shape() {
 	// Even with source networks still listed in the config, auto_routing wins
 	// and there is no steering to hang either rule on — the firewall's IPv6
 	// block does that job in this mode.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto', auto_routing: true }));
 	eq('auto_routing: no steered lookup even with networks listed',
@@ -350,7 +383,7 @@ function shape() {
 	// Steering without the routing table it needs is not steering: nothing is
 	// created, and a prohibit here would block IPv6 on a network that is not
 	// going through the tunnel at all.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	let res = enforce_routing(uci, ssteer({ ipv6_mode: 'auto', routing_table: '' }));
 	eq('no table: no lookup rule', length(rules6('steer_v6_lookup', 'pv_media')), 0);
@@ -364,7 +397,7 @@ function shape() {
 // prefer it and IPv6 would leave through the WAN. These are sections the
 // module does not own, so the previous values are recorded and given back.
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.ip6assign = '60';   // a value the user set
 	let uci = cursor();
 	let pristine = sprintf('%J', global.MOCK_UCI);
@@ -379,7 +412,7 @@ function shape() {
 	ok('ula: an option that had no value records none', media.burrow_saved_ip6class == null);
 	eq('ula: an untouched network stays untouched', global.MOCK_UCI.network.guest.ip6assign, null);
 
-	// The zone the module owns NATs it, because Proton hands out one fixed
+	// The zone the module owns NATs it, because a provider hands out one fixed
 	// /128 and there is no prefix to delegate.
 	let masq6 = null;
 	for (let k in global.MOCK_UCI.firewall) {
@@ -416,7 +449,7 @@ function shape() {
 	// Disabling the instance gives the addressing back — those sections are
 	// the user's. The v6 prohibit goes with it, for the same reason: see
 	// section 12.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto', enabled: false }));
@@ -428,7 +461,7 @@ function shape() {
 		global.MOCK_UCI.network.media.burrow_managed_v6 == null);
 
 	// A value the user changed AFTER us is theirs, not ours to put back.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	global.MOCK_UCI.network.media.ip6assign = '60';
@@ -439,32 +472,21 @@ function shape() {
 
 // ── 9. rotation reconciles the rules against the new gateway ─────────────
 // rotate() writes the peer itself and never ran the routing enforcement, so
-// rotating from a bit-16 gateway onto one without the bit used to leave the
+// rotating from an IPv6 gateway onto one without IPv6 used to leave the
 // lookup rule in place — a black hole for every steered client.
 {
 	let cdir = RUN + '/pvtest6_' + time();
 	mkdir(cdir);
-	let cpath = cdir + '/burrow_servers_cache.json';
-	let mkrelay = function(name, ip, features) {
-		return { name: name, hostname: name + '.protonvpn.net', ip_address: ip,
-			public_key: KEY, location: 'nl-amsterdam', country_code: 'nl',
-			city_code: 'nl-amsterdam', port: 51820, load: 10, score: 1,
-			features: features, tier: 2, secure_core: false, tor: false, active: true };
-	};
-	let write_cache = function(features) {
-		_cmn.atomic_write(cpath, sprintf('%J', {
-			countries: [ { code: 'nl', name: 'NL', gateway_count: 1, cities: [
-				{ code: 'nl-amsterdam', name: 'Amsterdam', country: 'NL', country_code: 'nl',
-					gateway_count: 1, relays: [ mkrelay('NL#9', '9.9.9.9', features) ] } ] } ],
-			stats: { countries: 1, cities: 1, gateways: 1, servers_seen: 1 },
-			cached_at: time(), schema_version: _cmn.CACHE_SCHEMA_VERSION,
-			cache_info: { created: _cmn.iso_ts(), expires_at: _cmn.iso_ts(time() + 86400) }
-		}));
+	let cpath = cdir + '/burrow_servers_local.json';
+	let write_cache = function(ipv6) {
+		SV.write(SV.doc([ SV.server('NL#9', { country: 'nl', city: 'Amsterdam',
+			host: '9.9.9.9', load: 10, score: 1, ipv6: ipv6 }) ]), cpath);
 	};
 
-	let setup = function(features) {
-		global.MOCK_UCI = mkall(features);
+	let setup = function(stamp) {
+		global.MOCK_UCI = mkall(stamp);
 		global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
+			provider: 'local',
 			country_code: 'nl', city_code: '', cache_dir: cdir, enabled: '1',
 			routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] } };
 		global.MOCK_UCI.network.peer_m.burrow_gateway = 'NL#1';
@@ -473,14 +495,14 @@ function shape() {
 
 	// Start on a gateway WITH IPv6 and rotate onto one WITHOUT.
 	unlink(RUN + '/burrow_rotate.lock');
-	let uci = setup(F_V6);
+	let uci = setup(V6);
 	enforce_routing(uci, _cmn.load_settings(uci));
 	eq('rotation: the lookup rule exists before rotating',
 		length(rules6('steer_v6_lookup', 'pv_media')), 1);
-	write_cache(F_NO_V6);
+	write_cache(false);
 	let r = _rotate.rotate(cursor());
 	eq('rotation: moved to the other gateway', r.server, 'NL#9');
-	eq('rotation: the new gateway has no IPv6', global.MOCK_UCI.network.pv_media.burrow_features, '' + F_NO_V6);
+	eq('rotation: the new gateway has no IPv6', global.MOCK_UCI.network.pv_media.burrow_ipv6, NO_V6);
 	eq('rotation: the lookup rule is withdrawn',
 		length(rules6('steer_v6_lookup', 'pv_media')), 0);
 	eq('rotation: the prohibit rule stays, so nothing leaks',
@@ -488,11 +510,11 @@ function shape() {
 
 	// And the other way round: onto a gateway that does forward IPv6.
 	unlink(RUN + '/burrow_rotate.lock');
-	uci = setup(F_NO_V6);
+	uci = setup(NO_V6);
 	enforce_routing(uci, _cmn.load_settings(uci));
 	eq('rotation: no lookup rule on a no-bit gateway',
 		length(rules6('steer_v6_lookup', 'pv_media')), 0);
-	write_cache(F_V6);
+	write_cache(true);
 	r = _rotate.rotate(cursor());
 	eq('rotation: moved to the v6 gateway', r.server, 'NL#9');
 	eq('rotation: the lookup rule appears', length(rules6('steer_v6_lookup', 'pv_media')), 1);
@@ -500,9 +522,9 @@ function shape() {
 		length(rules6('steer_v6', 'pv_media')), 1);
 
 	// The narrow piece rotation uses, driven directly: only the stamp moves.
-	uci = setup(F_V6);
+	uci = setup(V6);
 	enforce_routing(uci, _cmn.load_settings(uci));
-	global.MOCK_UCI.network.pv_media.burrow_features = '' + F_NO_V6;
+	global.MOCK_UCI.network.pv_media.burrow_ipv6 = NO_V6;
 	ok('reconcile_ipv6 reports the change', reconcile_ipv6(uci, _cmn.load_settings(uci)) == true);
 	eq('reconcile_ipv6 withdrew the lookup', length(rules6('steer_v6_lookup', 'pv_media')), 0);
 	ok('reconcile_ipv6 is idempotent', reconcile_ipv6(uci, _cmn.load_settings(uci)) == false);
@@ -517,7 +539,7 @@ function shape() {
 
 // ── 10. what the status card says, and why ───────────────────────────────
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let s = ssteer({ ipv6_mode: 'auto' });
 	enforce_routing(uci, s);
@@ -527,7 +549,7 @@ function shape() {
 	eq('status: and the mode is reported', st.mode, 'auto');
 	ok('status: the gateway capability is reported', st.gateway_ipv6 == true);
 
-	global.MOCK_UCI.network.pv_media.burrow_features = '' + F_NO_V6;
+	global.MOCK_UCI.network.pv_media.burrow_ipv6 = NO_V6;
 	st = ipv6_state(uci, ssteer({ ipv6_mode: 'auto' }), null);
 	ok('status: no bit, not active', st.active == false);
 	eq('status: because the gateway has no IPv6', st.reason, 'gateway_no_ipv6');
@@ -540,7 +562,7 @@ function shape() {
 		ipv6_state(uci, ssteer({ ipv6_mode: 'auto', source_networks: [] }), null).reason, 'not_steered');
 
 	// The runtime status object carries it, so the UI has one place to read.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
 		enabled: '1', routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] } };
 	uci = cursor();
@@ -554,50 +576,31 @@ function shape() {
 // enforce_routing runs at the TOP of apply, before a peer is written, so it
 // can only judge the gateway being left behind. connect_one then stamps the
 // new one and every success path returns. Without a reconciliation after the
-// connect, applying from a bit-16 gateway onto one without the bit leaves the
+// connect, applying from an IPv6 gateway onto one without IPv6 leaves the
 // priority-20000 lookup installed and black-holes IPv6 for every steered
 // client — precisely what the adaptive mode exists to prevent.
 {
 	let cdir = RUN + '/pvtest6a_' + time();
 	mkdir(cdir);
-	let cpath = cdir + '/burrow_servers_cache.json';
+	let cpath = cdir + '/burrow_servers_local.json';
 
 	// bring_up() shells out to `ifup`, which cannot work off-device; the stub
 	// on PATH succeeds only while this marker exists (see tests/stubs/ifup).
 	// Without it apply can never reach a success return at all.
 	writefile(IFUP_OK, '');
 
-	// ensure_keypair registers a certificate on first use — stub the call so
-	// the test needs no account, exactly as test_rotate does.
-	_api.session_store({ uid: 'u', access_token: 'a', refresh_token: 'r',
-		access_expires_at: time() + 1800, session_expires_at: time() + 86400,
-		scope: 'vpn', twofa: false });
-	let real_create = _api.certificate_create;
-	_api.certificate_create = function(pubkey, mode, days) {
-		return { ok: true, serial: '1', mode: mode,
-			expires_at: time() + 365 * 86400, refresh_at: time() + 300 * 86400 };
-	};
-
-	let write_cache = function(name, features) {
-		_cmn.atomic_write(cpath, sprintf('%J', {
-			countries: [ { code: 'nl', name: 'NL', gateway_count: 1, cities: [
-				{ code: 'nl-amsterdam', name: 'Amsterdam', country: 'NL', country_code: 'nl',
-					gateway_count: 1, relays: [ {
-						name: name, hostname: name + '.protonvpn.net', ip_address: '9.9.9.9',
-						public_key: KEY, location: 'nl-amsterdam', country_code: 'nl',
-						city_code: 'nl-amsterdam', port: 51820, load: 10, score: 1,
-						features: features, tier: 2, secure_core: false, tor: false,
-						active: true } ] } ] } ],
-			stats: { countries: 1, cities: 1, gateways: 1, servers_seen: 1 },
-			cached_at: time(), schema_version: _cmn.CACHE_SCHEMA_VERSION,
-			cache_info: { created: _cmn.iso_ts(), expires_at: _cmn.iso_ts(time() + 86400) }
-		}));
+	// The key registration comes from the offline 'local' provider, so the
+	// apply needs no account.
+	let write_cache = function(name, ipv6) {
+		SV.write(SV.doc([ SV.server(name, { country: 'nl', city: 'Amsterdam',
+			host: '9.9.9.9', load: 10, score: 1, ipv6: ipv6 }) ]), cpath);
 	};
 
 	let setup = function(stamp, fixed) {
 		global.MOCK_UCI = mkall(stamp);
 		global.MOCK_UCI.network.pv_media.private_key = KEY;
 		global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
+			provider: 'local',
 			country_code: 'nl', city_code: '', cache_dir: cdir, enabled: '1',
 			routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ],
 			verify_timeout: '2' } };
@@ -610,30 +613,30 @@ function shape() {
 		return uci;
 	};
 
-	// bit-16 gateway -> no-bit gateway, over the pinned-server success path.
-	write_cache('NL#41', F_NO_V6);
-	let uci = setup(F_V6, 'NL#41');
+	// IPv6 gateway -> gateway without IPv6, over the pinned-server success path.
+	write_cache('NL#41', false);
+	let uci = setup(V6, 'NL#41');
 	eq('apply: the lookup rule is installed before the apply',
 		length(rules6('steer_v6_lookup', 'pv_media')), 1);
 	let r = _apply.apply(uci, 'main');
 	eq('apply: the pinned server connected', r.state, 'success');
 	eq('apply: the new gateway stamp is on the interface',
-		global.MOCK_UCI.network.pv_media.burrow_features, '' + F_NO_V6);
+		global.MOCK_UCI.network.pv_media.burrow_ipv6, NO_V6);
 	eq('apply: the lookup rule is withdrawn for a gateway without IPv6',
 		length(rules6('steer_v6_lookup', 'pv_media')), 0);
 	eq('apply: and the prohibit still guards the steered network',
 		length(rules6('steer_v6', 'pv_media')), 1);
 
-	// no-bit gateway -> bit-16 gateway, over the candidate-loop success path
+	// gateway without IPv6 -> IPv6 gateway, over the candidate-loop success path
 	// (a second return statement, and it used to skip the reconcile too).
-	write_cache('NL#42', F_V6);
-	uci = setup(F_NO_V6, null);
+	write_cache('NL#42', true);
+	uci = setup(NO_V6, null);
 	eq('apply: no lookup rule before the apply',
 		length(rules6('steer_v6_lookup', 'pv_media')), 0);
 	r = _apply.apply(uci, 'main');
 	eq('apply: a candidate connected', r.state, 'success');
 	eq('apply: the new gateway stamp is on the interface',
-		global.MOCK_UCI.network.pv_media.burrow_features, '' + F_V6);
+		global.MOCK_UCI.network.pv_media.burrow_ipv6, V6);
 	eq('apply: the lookup rule appears for a gateway that forwards IPv6',
 		length(rules6('steer_v6_lookup', 'pv_media')), 1);
 	eq('apply: with the prohibit below it',
@@ -645,8 +648,8 @@ function shape() {
 	// Acting on that stamp would install a lookup for a server that is not
 	// connected, so the stamp has to go — no stamp means no IPv6.
 	unlink(IFUP_OK);
-	write_cache('NL#43', F_V6);
-	uci = setup(F_V6, null);
+	write_cache('NL#43', true);
+	uci = setup(V6, null);
 	delete global.MOCK_UCI.network.peer_m;          // nothing to roll back to
 	uci = cursor();
 	eq('apply: a lookup is up before the failing apply',
@@ -654,7 +657,7 @@ function shape() {
 	r = _apply.apply(uci, 'main');
 	eq('apply: a total failure is reported as one', r.state, 'failure');
 	ok('apply: the unreachable gateway leaves no stamp behind',
-		global.MOCK_UCI.network.pv_media.burrow_features == null);
+		global.MOCK_UCI.network.pv_media.burrow_ipv6 == null);
 	eq('apply: and no lookup rule survives for a server that never came up',
 		length(rules6('steer_v6_lookup', 'pv_media')), 0);
 	eq('apply: the prohibit is still there after a failed apply',
@@ -665,14 +668,14 @@ function shape() {
 	// pinned gateway even when it fails to come up, and the rules have to
 	// describe it. Pinning a gateway without IPv6 must withdraw the lookup
 	// whether or not the interface managed to come up.
-	write_cache('NL#45', F_NO_V6);
-	uci = setup(F_V6, 'NL#45');
+	write_cache('NL#45', false);
+	uci = setup(V6, 'NL#45');
 	eq('apply: the old gateway lookup is up before pinning',
 		length(rules6('steer_v6_lookup', 'pv_media')), 1);
 	r = _apply.apply(uci, 'main');
 	ok('apply: the pinned server did not come up', r.state != 'success');
 	eq('apply: the pinned gateway is on the interface anyway',
-		global.MOCK_UCI.network.pv_media.burrow_features, '' + F_NO_V6);
+		global.MOCK_UCI.network.pv_media.burrow_ipv6, NO_V6);
 	eq('apply: and its lack of IPv6 withdrew the lookup',
 		length(rules6('steer_v6_lookup', 'pv_media')), 0);
 	eq('apply: with the prohibit untouched',
@@ -680,19 +683,17 @@ function shape() {
 
 	// With a working peer to roll back to, the rules must describe THAT
 	// gateway again — not the candidate that just failed.
-	write_cache('NL#44', F_NO_V6);
-	uci = setup(F_V6, null);
+	write_cache('NL#44', false);
+	uci = setup(V6, null);
 	eq('apply: the lookup is up for the gateway in use', length(rules6('steer_v6_lookup', 'pv_media')), 1);
 	r = _apply.apply(uci, 'main');
 	eq('apply: the failed candidate is rolled back', r.restored, true);
 	eq('apply: the working gateway stamp is back',
-		global.MOCK_UCI.network.pv_media.burrow_features, '' + F_V6);
+		global.MOCK_UCI.network.pv_media.burrow_ipv6, V6);
 	eq('apply: and its lookup rule with it', length(rules6('steer_v6_lookup', 'pv_media')), 1);
 
-	_api.certificate_create = real_create;
 	unlink(IFUP_OK);
-	unlink(_api.SESSION_FILE);
-	unlink((getenv('BURROW_STATE_DIR') || '/etc/burrow') + '/certificate.json');
+	unlink((getenv('BURROW_STATE_DIR') || '/etc/burrow') + '/registrations.json');
 	unlink(cpath);
 	rmdir(cdir);
 }
@@ -713,7 +714,7 @@ function shape() {
 // NOT: see section 13, where the instance is still enabled and the guard has
 // to stay.
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let pristine = sprintf('%J', global.MOCK_UCI);
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -736,7 +737,7 @@ function shape() {
 	// Same for a disabled instance in plain 'block' mode: 'block' is a
 	// statement about an instance that is running, and a switched-off instance
 	// is not running.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	pristine = sprintf('%J', global.MOCK_UCI);
 	enforce_routing(uci, ssteer({ ipv6_mode: 'block' }));
@@ -748,7 +749,7 @@ function shape() {
 
 	// 'off' still removes it, disabled or not — nothing about this changes
 	// what 'off' means.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'block' }));
 	enforce_routing(uci, ssteer({ ipv6_mode: 'off', enabled: false }));
@@ -757,7 +758,7 @@ function shape() {
 
 	// Dropping the steering removes it as well: the rule names a network this
 	// instance no longer has anything to do with.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	pristine = sprintf('%J', global.MOCK_UCI);
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -766,7 +767,7 @@ function shape() {
 
 	// Re-enabling has to put all of it back, or "Disable" would be a one-way
 	// door: the guard, the lookup and the addressing the clients need.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	let running = shape();
@@ -783,7 +784,7 @@ function shape() {
 
 	// The real user action behind "disabled" is Disable in LuCI, which is a
 	// separate entry point into the same enforcement.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
 		enabled: '1', routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] } };
 	uci = cursor();
@@ -811,10 +812,10 @@ function shape() {
 	// The gateway stamp is gone (an interface rewritten by an older version,
 	// or never applied): unknown capability resolves to no lookup, and the
 	// guard stays.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
-	delete global.MOCK_UCI.network.pv_media.burrow_features;
+	delete global.MOCK_UCI.network.pv_media.burrow_ipv6;
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	eq('tunnel gone: no lookup without a known gateway',
 		length(rules6('steer_v6_lookup', 'pv_media')), 0);
@@ -838,9 +839,9 @@ function shape() {
 		base.routing_table = '102';
 		return base;
 	};
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-		private_key: KEY, burrow_features: '' + F_V6 };
+		private_key: KEY, burrow_ipv6: V6 };
 	// Both instances exist in the config, so the backend can see the overlap.
 	global.MOCK_UCI.burrow = {
 		main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
@@ -876,7 +877,7 @@ function shape() {
 
 // ── 15. status does not claim IPv6 is working on a dead tunnel ───────────
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
 		enabled: '1', routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] } };
 	let uci = cursor();
@@ -906,7 +907,7 @@ function shape() {
 // up with no IPv6 address at all and the whole adaptive mode does nothing
 // visible. Not dangerous (clients stay on IPv4), but not working either.
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let pristine = sprintf('%J', global.MOCK_UCI);
 
@@ -947,7 +948,7 @@ function shape() {
 	ok('ra: and the stamp with it', global.MOCK_UCI.dhcp.media.burrow_managed_v6 == null);
 
 	// A full release has to leave the whole config byte for byte as found.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	pristine = sprintf('%J', global.MOCK_UCI);
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -956,7 +957,7 @@ function shape() {
 		sprintf('%J', global.MOCK_UCI), pristine);
 
 	// Disabling the instance is the same release.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto', enabled: false }));
@@ -964,7 +965,7 @@ function shape() {
 
 	// A value the user changed after us is theirs, exactly as on the network
 	// section: we only undo what is still ours.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	global.MOCK_UCI.dhcp.media.ra = 'relay';
@@ -975,7 +976,7 @@ function shape() {
 
 	// A steered network with no dhcp section at all cannot be announced to.
 	// Saying so is the whole point: silently doing nothing is the bug.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	delete global.MOCK_UCI.dhcp.media;
 	uci = cursor();
 	res = enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -988,7 +989,7 @@ function shape() {
 
 	// Without a ULA prefix on the router there is nothing for ip6class 'local'
 	// to draw from, so the client gets no address however the RA is set up.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	delete global.MOCK_UCI.network.globals;
 	uci = cursor();
 	res = enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -1007,9 +1008,9 @@ function shape() {
 // strands the addressing on a section nobody maintains any more.
 {
 	let mk2 = function(over_guest) {
-		global.MOCK_UCI = mkall(F_V6);
+		global.MOCK_UCI = mkall(V6);
 		global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-			private_key: KEY, burrow_features: '' + F_V6 };
+			private_key: KEY, burrow_ipv6: V6 };
 		global.MOCK_UCI.burrow = {
 			main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 				routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },
@@ -1073,7 +1074,7 @@ function shape() {
 	// is gone, so announcing one is a promise nothing can keep — and the stamp
 	// left on the dhcp section means nobody will ever give the user's settings
 	// back either.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	eq('orphan: the dhcp section starts out claimed',
@@ -1103,10 +1104,10 @@ function shape() {
 		b.routing_table = '102';
 		return b;
 	};
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	delete global.MOCK_UCI.dhcp.media;            // none at claim time
 	global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-		private_key: KEY, burrow_features: '' + F_V6 };
+		private_key: KEY, burrow_ipv6: V6 };
 	global.MOCK_UCI.burrow = {
 		main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 			routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },
@@ -1154,7 +1155,7 @@ function shape() {
 // has no IPv6. It is the device-level twin of `ra 'disabled'`, and a network
 // where IPv6 was never used has both.
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let pristine = sprintf('%J', global.MOCK_UCI);
 
@@ -1180,7 +1181,7 @@ function shape() {
 		global.MOCK_UCI.network.dev_media.burrow_saved_ipv6 == null);
 
 	// A full release is byte-for-byte.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	pristine = sprintf('%J', global.MOCK_UCI);
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -1189,7 +1190,7 @@ function shape() {
 		sprintf('%J', global.MOCK_UCI), pristine);
 
 	// A value the user changed after us is theirs.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	global.MOCK_UCI.network.dev_media.ipv6 = '0';   // user turned it off again
@@ -1200,7 +1201,7 @@ function shape() {
 	// A network with no device section at all needs nothing: netifd leaves
 	// IPv6 enabled by default, so there is nothing to switch on and nothing
 	// to say about it.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	delete global.MOCK_UCI.network.dev_media;
 	uci = cursor();
 	res = enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -1220,9 +1221,9 @@ function shape() {
 		b.routing_table = '102';
 		return b;
 	};
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-		private_key: KEY, burrow_features: '' + F_V6 };
+		private_key: KEY, burrow_ipv6: V6 };
 	global.MOCK_UCI.burrow = {
 		main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 			routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },
@@ -1247,7 +1248,7 @@ function shape() {
 // symmetric and complete, and the last hop went to the wrong bridge. Pinning a
 // sub-prefix per steered network is what keeps the reply on the right one.
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let pristine = sprintf('%J', global.MOCK_UCI);
 
@@ -1270,7 +1271,7 @@ function shape() {
 	eq('hint: and differs per name', _routing.v6_hint('guest'), 'b048');
 
 	// Two steered networks must not be given the same one.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.guest.device = 'br-guest';
 	global.MOCK_UCI.network.dev_guest = { '.type': 'device', name: 'br-guest', ipv6: '0' };
 	global.MOCK_UCI.dhcp.guest.interface = 'guest';
@@ -1280,7 +1281,7 @@ function shape() {
 		global.MOCK_UCI.network.media.ip6hint != global.MOCK_UCI.network.guest.ip6hint);
 
 	// It is the user's section, so the previous value comes back.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.ip6hint = '5';
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -1289,7 +1290,7 @@ function shape() {
 	eq('hint: and restored on teardown', global.MOCK_UCI.network.media.ip6hint, '5');
 
 	// Full release is byte-for-byte.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	pristine = sprintf('%J', global.MOCK_UCI);
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -1298,30 +1299,33 @@ function shape() {
 		sprintf('%J', global.MOCK_UCI), pristine);
 }
 
-// ── 21. the in-tunnel address, and migrating off the published one ───────
-// Proton publishes 2a07:b944::2:2 and answers to fd54:20a4:d33b:b10c:0:2:0:2.
-// An instance applied before this was known carries the published one, so a
-// re-apply has to move it across rather than leave a tunnel that can send and
-// never receive.
+// ── 21. the in-tunnel address comes from the registration ────────────────
+// The addresses a tunnel answers on are the ones the provider registered for
+// this key. An interface still carrying an address from an older
+// registration (or written by an older version) can send and never receive,
+// so a re-apply has to move it across rather than leave it behind.
 {
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'pv_media' } },
+		burrow: { main: { '.type': 'instance', interface: 'pv_media', provider: 'local' } },
 		network: { pv_media: { '.type': 'interface', proto: 'wireguard', private_key: KEY,
-			// what an older version left behind
-			addresses: [ '10.2.0.2/32', '2a07:b944::2:2/128' ] } }
+			// what an older registration left behind
+			addresses: [ '10.2.0.2/32', '2001:db8:2::2/128' ] } }
 	};
 	let uci = cursor();
 	let s = _cmn.load_settings(uci);
-	_apply.write_relay(uci, 'pv_media', { name: 'NL#1', hostname: 'n1', ip_address: '1.2.3.4',
-		public_key: KEY, features: F_V6, country_code: 'nl', city_code: 'nl-amsterdam' }, s);
-	eq('address: a re-apply migrates the interface to the working address',
-		global.MOCK_UCI.network.pv_media.addresses,
-		[ '10.2.0.2/32', 'fd54:20a4:d33b:b10c:0:2:0:2/128' ]);
+	let server = SV.server('NL#1', { country: 'nl', city: 'Amsterdam', ipv6: true });
+	let ep = server.endpoints[0];
+	let reg = { addresses: [ '10.64.1.2/32', 'fd64::1:2/128' ] };
+	_apply.write_relay(uci, 'pv_media', server, { endpoint_host: ep.host,
+		endpoint_port: ep.port, public_key: ep.public_key,
+		allowed_ips: [ '0.0.0.0/0', '::/0' ] }, s, reg, null);
+	eq('address: a re-apply writes the registration\'s addresses onto the interface',
+		global.MOCK_UCI.network.pv_media.addresses, reg.addresses);
 	let carried = false;
 	for (let a in global.MOCK_UCI.network.pv_media.addresses)
-		if (index(a, '2a07:b944') >= 0)
+		if (index(a, '2001:db8:2::') >= 0)
 			carried = true;
-	ok('address: and does not leave the published one behind', carried == false);
+	ok('address: and does not leave the old one behind', carried == false);
 }
 
 // ── 22. neighbour discovery on the steered zone ──────────────────────────
@@ -1344,7 +1348,7 @@ function shape() {
 		return out;
 	};
 
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let pristine = sprintf('%J', global.MOCK_UCI);
 
@@ -1366,7 +1370,7 @@ function shape() {
 
 	// Only under auto: in block or off nothing on that network may use IPv6,
 	// so opening neighbour discovery would be opening it for nothing.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	let before = v6_state('media');
 	enforce_routing(uci, ssteer({ ipv6_mode: 'block' }));
@@ -1375,7 +1379,7 @@ function shape() {
 	eq('nd: and so does off', v6_state('media'), before);
 
 	// Leaving auto closes it again.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	pristine = sprintf('%J', global.MOCK_UCI);
 	before = v6_state('media');
@@ -1390,7 +1394,7 @@ function shape() {
 		sprintf('%J', global.MOCK_UCI), pristine);
 
 	// A steered network in a different zone gets its own rule.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.firewall.zguest = { '.type': 'zone', name: 'guest', network: [ 'guest' ] };
 	global.MOCK_UCI.network.guest.device = 'br-guest';
 	uci = cursor();
@@ -1419,7 +1423,7 @@ function shape() {
 	// the steered network was fed straight to the rule — which would publish
 	// an IPv6 ICMP ACCEPT facing the internet. Neighbour discovery belongs on
 	// the networks the tunnel serves and nowhere else.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.wan = { '.type': 'interface', proto: 'dhcp', device: 'eth1' };
 	let uci = cursor();
 	let before = v6_state('wan');
@@ -1429,7 +1433,7 @@ function shape() {
 
 	// The same for an uplink that is not in a zone called wan: it is the
 	// protocol that gives it away, and a dialer is never LAN-side.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.dsl = { '.type': 'interface', proto: 'pppoe', device: 'dsl0' };
 	global.MOCK_UCI.firewall.zdsl = { '.type': 'zone', name: 'dsl', network: [ 'dsl' ] };
 	uci = cursor();
@@ -1440,7 +1444,7 @@ function shape() {
 	// A static network someone has put in the WAN zone is still the uplink
 	// side. The protocol test alone would wave it through, which is why the
 	// zone is checked independently.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.dmz = { '.type': 'interface', proto: 'static', ipaddr: '10.9.3.1/24' };
 	global.MOCK_UCI.firewall.zwan.network = [ 'wan', 'dmz' ];
 	uci = cursor();
@@ -1450,7 +1454,7 @@ function shape() {
 		v6_state('dmz'), before);
 
 	// A mixed set still serves the LAN-side half, and only that half.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.wan = { '.type': 'interface', proto: 'dhcp', device: 'eth1' };
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto', source_networks: [ 'media', 'wan' ] }));
@@ -1460,7 +1464,7 @@ function shape() {
 
 	// The predicate on its own, so the rule that decides this is inspectable
 	// against a real router's config and not only through enforce().
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.wan = { '.type': 'interface', proto: 'dhcp', device: 'eth1' };
 	global.MOCK_UCI.network.dsl = { '.type': 'interface', proto: 'pppoe', device: 'dsl0' };
 	uci = cursor();
@@ -1493,7 +1497,7 @@ function shape() {
 	// they cannot see is still installed. Releasing it must not depend on
 	// managed routing still being in one piece, exactly as the prohibit's
 	// invariants do not.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	before = v6_state('media');
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -1511,7 +1515,7 @@ function shape() {
 		v6_state('media'), before);
 
 	// Same for 'off', and for an instance switched off entirely.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	for (let k in global.MOCK_UCI.firewall) {
@@ -1523,7 +1527,7 @@ function shape() {
 	enforce_routing(uci, ssteer({ ipv6_mode: 'off' }));
 	eq('outlive: off leaves nothing either', v6_state('media'), before);
 
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	for (let k in global.MOCK_UCI.firewall) {
@@ -1557,7 +1561,7 @@ function shape() {
 	// with no gateway of its own: the protocol test passes it, and only the
 	// zone being an uplink disqualifies it.
 	let with_second_uplink = function() {
-		let m = mkall(F_V6);
+		let m = mkall(V6);
 		m.network.lte = { '.type': 'interface', proto: 'static', ipaddr: '10.64.0.2/24' };
 		m.firewall.zlte = { '.type': 'zone', name: 'lte', masq: '1', network: [ 'lte' ] };
 		return m;
@@ -1572,7 +1576,7 @@ function shape() {
 
 	// And a routed uplink that does not masquerade at all, given away by the
 	// default gateway on the network itself.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.wan2 = { '.type': 'interface', proto: 'static',
 		ipaddr: '192.0.2.2/30', gateway: '192.0.2.1' };
 	global.MOCK_UCI.firewall.zwan2 = { '.type': 'zone', name: 'uplink2', network: [ 'wan2' ] };
@@ -1587,7 +1591,7 @@ function shape() {
 	// the opening covered the whole zone. Now it is served and the uplink
 	// cannot reach it, which is the point of the change — so the assertion is
 	// that the rule names the sibling's device and not the dialer's.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.dsl = { '.type': 'interface', proto: 'pppoe', device: 'dsl0' };
 	global.MOCK_UCI.network.dmz = { '.type': 'interface', proto: 'static',
 		ipaddr: '10.9.4.1/24', device: 'br-dmz' };
@@ -1605,7 +1609,7 @@ function shape() {
 	// 'lan' and 'wg0': a tunnel is not a way out to the internet, and
 	// treating "anything not static" as an uplink quietly stopped serving
 	// the main LAN.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.wg0 = { '.type': 'interface', proto: 'wireguard' };
 	global.MOCK_UCI.network.lan = { '.type': 'interface', proto: 'static',
 		ipaddr: '192.168.1.1/24', device: 'br-lan' };
@@ -1636,7 +1640,7 @@ function shape() {
 	// steering left the ACCEPT installed. Smaller blast radius than the uplink
 	// case — a normal apply recreates the interface — but an opening should
 	// exist only while the thing it serves does.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	before = v6_state('media');
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -1649,8 +1653,8 @@ function shape() {
 }
 
 // ── 25. a default route declared in its own section ──────────────────────
-// Third round on the same question, so the shape changed rather than the
-// symptom: a network is now admitted on POSITIVE evidence and refused
+// The same question has come up repeatedly, so the shape changed rather than
+// the symptom: a network is now admitted on POSITIVE evidence and refused
 // otherwise, instead of being admitted because no known sign of being an
 // uplink was spotted. These cases are the ones that shape has to get right.
 {
@@ -1669,7 +1673,7 @@ function shape() {
 	// way out. Nothing about the network or the zone says "uplink"; only the
 	// route section does.
 	let routed = function(rt) {
-		let m = mkall(F_V6);
+		let m = mkall(V6);
 		// It has a device of its own, so the default route below is what
 		// disqualifies it and not the absence of something to bind to.
 		m.network.routed = { '.type': 'interface', proto: 'static',
@@ -1720,7 +1724,7 @@ function shape() {
 	// The other direction matters just as much: an ordinary subnet route must
 	// NOT disqualify anything, or the feature stops working on real routers
 	// that simply have static routes.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.subnetroute = { '.type': 'route', interface: 'media',
 		target: '10.50.0.0/16', gateway: '10.9.1.254' };
 	uci = cursor();
@@ -1731,7 +1735,7 @@ function shape() {
 	// close the whole zone, because it might obtain a default route by itself
 	// and the opening was zone-wide. It no longer has to: the opening names
 	// the steered network's device, and the stranger cannot reach it.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.mystery = { '.type': 'interface', proto: 'somethingnew' };
 	global.MOCK_UCI.firewall.zmedia.network = [ 'media', 'mystery' ];
 	uci = cursor();
@@ -1745,7 +1749,7 @@ function shape() {
 	// But a WireGuard link sharing the zone is still fine — a tunnel that
 	// terminates on this router is not a way out, and a real router's lan zone
 	// carries one.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.wg0 = { '.type': 'interface', proto: 'wireguard' };
 	global.MOCK_UCI.firewall.zmedia.network = [ 'media', 'wg0' ];
 	uci = cursor();
@@ -1768,7 +1772,7 @@ function shape() {
 	// Two steered networks in the SAME zone get one opening each, keyed by
 	// device: the zone alone can no longer identify a rule, so reconciling on
 	// the zone would collapse them into one and leave a network unserved.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.guest.device = 'br-guest';
 	global.MOCK_UCI.firewall.zmedia.network = [ 'media', 'guest' ];
 	uci = cursor();
@@ -1800,7 +1804,7 @@ function shape() {
 	// is asked about a zone's other members any more. A tunnel is still not
 	// eligible itself: the opening exists so clients on a bridge can do
 	// neighbour discovery, and a point-to-point tunnel has no such clients.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.wgnet = { '.type': 'interface', proto: 'wireguard' };
 	global.MOCK_UCI.firewall.zwg = { '.type': 'zone', name: 'wgzone', network: [ 'wgnet' ] };
 	uci = cursor();
@@ -1812,7 +1816,7 @@ function shape() {
 }
 
 // ── 26. the rule is bound to a device, not to a zone ─────────────────────
-// Four rounds of this defect shared one root: the ACCEPT was written on a
+// Repeated fixes of this defect shared one root: the ACCEPT was written on a
 // ZONE, and a zone holds arbitrary networks, so each fix had to prove that no
 // member of it was an uplink — correct every time, complete never. fw4 lets a
 // rule carry a `device`, which scopes the match to one interface
@@ -1833,7 +1837,7 @@ function shape() {
 
 	// The rule names the steered network's own device, so what else shares the
 	// zone stops mattering.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	let nd = nd_rules();
@@ -1846,7 +1850,7 @@ function shape() {
 	// route_allowed_ips and a default allowed_ips. Its static sibling is still
 	// served, because the opening is scoped to the sibling's own device and
 	// the tunnel cannot use it.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.wgup = { '.type': 'interface', proto: 'wireguard' };
 	global.MOCK_UCI.network.wgpeer = { '.type': 'wireguard_wgup', interface: 'wgup',
 		route_allowed_ips: '1', allowed_ips: [ '0.0.0.0/0', '::/0' ] };
@@ -1862,7 +1866,7 @@ function shape() {
 	// used to be inspected, so being in wan as well went unnoticed.
 	// Listed in the LAN zone FIRST, so a scan that stops at the first match
 	// sees only that one and never reaches the WAN membership.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	// A real LAN network, so the LAN zone is genuinely router-side and the
 	// only thing under test is the second membership.
 	global.MOCK_UCI.network.lan = { '.type': 'interface', proto: 'static',
@@ -1881,7 +1885,7 @@ function shape() {
 	// of information, not evidence of being router-side — the exact mistake
 	// the inversion was meant to remove. An unmanaged uplink whose default
 	// route is installed at runtime looks exactly like this.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.proto = 'none';
 	uci = cursor();
 	before = v6_state('media');
@@ -1891,7 +1895,7 @@ function shape() {
 
 	// And with no way to tell which device the network sits on, there is
 	// nothing to bind the rule to, so nothing is opened.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	delete global.MOCK_UCI.network.media.device;
 	uci = cursor();
 	before = v6_state('media');
@@ -1922,7 +1926,7 @@ function shape() {
 	// second logical network can sit on the same bridge. An alias interface
 	// with a gateway of its own makes br-media a way out, and the opening
 	// matches the device, so it would cover the alias too.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.edge_alias = { '.type': 'interface', proto: 'static',
 		device: 'br-media', ipaddr: '198.51.100.2/24', gateway: '198.51.100.1' };
 	let uci = cursor();
@@ -1934,7 +1938,7 @@ function shape() {
 	// The same alias without the gateway is harmless and must not cost the
 	// steered network its IPv6 — the test is about being a way out, not about
 	// sharing a device.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.plain_alias = { '.type': 'interface', proto: 'static',
 		device: 'br-media', ipaddr: '10.9.7.1/24' };
 	uci = cursor();
@@ -1947,7 +1951,7 @@ function shape() {
 	// afterwards left clients with an address and an advertised default route
 	// they could not use — worse than not configuring at all, because it looks
 	// like it works.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	delete global.MOCK_UCI.network.media.device;
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -1956,14 +1960,14 @@ function shape() {
 		{ nd: 0, ip6assign: null, ip6class: null, delegate: null, ra: 'disabled' });
 
 	// Same for every other reason a network can be declined.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.proto = 'none';
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	eq('ordering: nor is one declined for its protocol', v6_state('media'),
 		{ nd: 0, ip6assign: null, ip6class: null, delegate: null, ra: 'disabled' });
 
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.gateway = '10.9.1.254';
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -1973,7 +1977,7 @@ function shape() {
 	// Legacy bridge: `option type bridge` with member ifnames. netifd names the
 	// L3 device after the interface, and the members carry no address, so
 	// binding to them would match nothing.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	delete global.MOCK_UCI.network.media.device;
 	global.MOCK_UCI.network.media.type = 'bridge';
 	global.MOCK_UCI.network.media.ifname = 'eth0.1 eth0.2';
@@ -1988,7 +1992,7 @@ function shape() {
 
 	// Several member ifnames without `type bridge` name no single L3 device,
 	// so there is nothing to bind to and nothing is configured.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	delete global.MOCK_UCI.network.media.device;
 	global.MOCK_UCI.network.media.ifname = 'eth0.1 eth0.2';
 	uci = cursor();
@@ -2033,7 +2037,7 @@ function shape() {
 
 	// A reference straight at an uplink. The parent dials out, so the device
 	// the steered network actually sits on is the way out itself.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@edge';
 	global.MOCK_UCI.network.edge = { '.type': 'interface', proto: 'dhcp',
 		device: 'eth1' };
@@ -2045,7 +2049,7 @@ function shape() {
 
 	// A reference at a plain LAN bridge resolves to that bridge, and the
 	// opening has to name the bridge — `iifname "@base"` matches no packet.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@base';
 	global.MOCK_UCI.network.base = { '.type': 'interface', proto: 'static',
 		ipaddr: '10.9.8.1/24', device: 'br-base' };
@@ -2080,13 +2084,13 @@ function shape() {
 		b.routing_table = '102';
 		return b;
 	};
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@base';
 	global.MOCK_UCI.network.base = { '.type': 'interface', proto: 'static',
 		ipaddr: '10.9.8.1/24', device: 'br-base' };
 	global.MOCK_UCI.network.dev_media.name = 'br-base';
 	global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-		private_key: KEY, burrow_features: '' + F_V6 };
+		private_key: KEY, burrow_ipv6: V6 };
 	global.MOCK_UCI.burrow = {
 		main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 			routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },
@@ -2113,7 +2117,7 @@ function shape() {
 
 	// A chain: the reference may point at an interface that is itself a
 	// reference. Every hop resolves to the same device at the end.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@mid';
 	global.MOCK_UCI.network.mid = { '.type': 'interface', proto: 'static',
 		ipaddr: '10.9.8.1/24', device: '@base' };
@@ -2129,7 +2133,7 @@ function shape() {
 	// A way out ANYWHERE on the chain disqualifies the network: the hops all
 	// sit on the same device, so an alias cannot launder the uplink it passes
 	// through.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@mid';
 	global.MOCK_UCI.network.mid = { '.type': 'interface', proto: 'static',
 		ipaddr: '10.9.8.1/24', device: '@base', gateway: '10.9.8.254' };
@@ -2144,7 +2148,7 @@ function shape() {
 	// A hop that is a way out is still named when the chain breaks AFTER it:
 	// there is no device left to report co-tenants of, and "it is bound to
 	// @ghost" would hide the uplink the reference actually went through.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@mid';
 	global.MOCK_UCI.network.mid = { '.type': 'interface', proto: 'dhcp',
 		device: '@ghost' };
@@ -2156,7 +2160,7 @@ function shape() {
 
 	// Self-reference. netifd would leave the alias pointing at nothing; the
 	// walk has to notice and stop rather than follow it round for ever.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@media';
 	uci = cursor();
 	res = enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -2166,7 +2170,7 @@ function shape() {
 
 	// A cycle of two, which a plain "have I seen the name I started from"
 	// check would miss if it only compared against the steered network.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@a';
 	global.MOCK_UCI.network.a = { '.type': 'interface', proto: 'static',
 		ipaddr: '10.9.8.1/24', device: '@b' };
@@ -2180,7 +2184,7 @@ function shape() {
 
 	// A reference at an interface that does not exist resolves to nothing, so
 	// there is no device to bind to and nothing may be configured.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@ghost';
 	uci = cursor();
 	res = enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -2188,7 +2192,7 @@ function shape() {
 	ok('alias: and the reason is reported', noted(res, 'media', '@ghost'));
 
 	// A bare `@` names no interface either.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@';
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -2196,7 +2200,7 @@ function shape() {
 
 	// A reference at a `config device` section rather than an interface is not
 	// a netifd alias: the alias table is keyed by INTERFACE name.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@dev_media';
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -2205,7 +2209,7 @@ function shape() {
 
 	// A dot is not a reference: `eth0.1` is a VLAN device netifd creates, and
 	// a real device name.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = 'eth0.1';
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -2215,7 +2219,7 @@ function shape() {
 
 	// A sibling that reaches the shared device through a reference is still a
 	// sibling: reading it literally hid it from the device it really sits on.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.side = { '.type': 'interface', proto: 'static',
 		device: '@media', ipaddr: '198.51.100.2/24', gateway: '198.51.100.1' };
 	uci = cursor();
@@ -2255,13 +2259,13 @@ function shape() {
 	// the bridge. `which` puts one of the two co-tenants first, so the same
 	// case can be run in both orderings.
 	let shared_net = function(which) {
-		global.MOCK_UCI = mkall(F_V6);
+		global.MOCK_UCI = mkall(V6);
 		global.MOCK_UCI.network.media.device = '@base';
 		global.MOCK_UCI.network.base = { '.type': 'interface', proto: 'static',
 			ipaddr: '10.9.8.1/24', device: 'br-base' };
 		global.MOCK_UCI.network.dev_media.name = 'br-base';
 		global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-			private_key: KEY, burrow_features: '' + F_V6 };
+			private_key: KEY, burrow_ipv6: V6 };
 		global.MOCK_UCI.burrow = {
 			main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 				routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },
@@ -2302,13 +2306,13 @@ function shape() {
 	// co-tenant can only ever find the instance steering THAT one, and here
 	// the two instances steer different networks.
 	let shared_dev = function(which) {
-		global.MOCK_UCI = mkall(F_V6);
+		global.MOCK_UCI = mkall(V6);
 		global.MOCK_UCI.network.media.device = 'br-base';
 		global.MOCK_UCI.network.sibling = { '.type': 'interface', proto: 'static',
 			ipaddr: '10.9.8.1/24', device: 'br-base' };
 		global.MOCK_UCI.network.dev_media.name = 'br-base';
 		global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-			private_key: KEY, burrow_features: '' + F_V6 };
+			private_key: KEY, burrow_ipv6: V6 };
 		global.MOCK_UCI.firewall.zsib = { '.type': 'zone', name: 'sib',
 			network: [ 'sibling' ] };
 		global.MOCK_UCI.dhcp.sibling = { '.type': 'dhcp', interface: 'sibling',
@@ -2347,13 +2351,13 @@ function shape() {
 	// this wrong in the same ordering — `base` is not steered, so the section
 	// looks unwanted and is handed to the other instance while its real holder
 	// is still running.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = '@base';
 	global.MOCK_UCI.network.base = { '.type': 'interface', proto: 'static',
 		ipaddr: '10.9.8.1/24', device: 'br-base' };
 	global.MOCK_UCI.network.dev_media.name = 'br-base';
 	global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-		private_key: KEY, burrow_features: '' + F_V6 };
+		private_key: KEY, burrow_ipv6: V6 };
 	global.MOCK_UCI.burrow = {
 		main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 			routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },
@@ -2375,7 +2379,7 @@ function shape() {
 	// The hand-over must still be a hand-over and not a refusal to let go:
 	// with nobody left steering anything on the bridge, it goes back exactly
 	// as it was.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.media.device = 'br-base';
 	global.MOCK_UCI.network.sibling = { '.type': 'interface', proto: 'static',
 		ipaddr: '10.9.8.1/24', device: 'br-base' };
@@ -2428,9 +2432,9 @@ function shape() {
 	// makes the whole device a way out and `media` ineligible for everyone.
 	// `which` decides whether the alias is listed before or after `media`.
 	let went_ineligible = function(which) {
-		global.MOCK_UCI = mkall(F_V6);
+		global.MOCK_UCI = mkall(V6);
 		global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-			private_key: KEY, burrow_features: '' + F_V6 };
+			private_key: KEY, burrow_ipv6: V6 };
 		global.MOCK_UCI.burrow = {
 			main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 				routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },
@@ -2496,9 +2500,9 @@ function shape() {
 	// leave the addressing stamped to an interface that does not exist and
 	// nothing would ever give it back.
 	for (let first in [ 'media', 'pv_guest' ]) {
-		global.MOCK_UCI = mkall(F_V6);
+		global.MOCK_UCI = mkall(V6);
 		global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-			private_key: KEY, burrow_features: '' + F_V6 };
+			private_key: KEY, burrow_ipv6: V6 };
 		global.MOCK_UCI.burrow = {
 			main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 				routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },
@@ -2557,7 +2561,7 @@ function shape() {
 	// no longer there. The SECOND reconcile used to read that back as proof of
 	// an interface and configure the lot again: a ULA, a router advertisement
 	// and a neighbour-discovery opening for a tunnel that does not exist.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	eq('twopass: configured while the interface is there', v6_state('media'), OPEN);
@@ -2581,7 +2585,7 @@ function shape() {
 
 	// The same two passes on an instance whose interface was never created —
 	// the state a configured-but-never-applied instance is in.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	delete global.MOCK_UCI.network.pv_media;
 	uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
@@ -2594,7 +2598,7 @@ function shape() {
 	// name which is not a WireGuard interface. This is the condition being
 	// judged on what it means rather than on what it leaves behind, so it
 	// holds whatever any previous run did or did not write.
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.pv_media = { '.type': 'interface', proto: 'static',
 		ipaddr: '10.9.9.1/24' };
 	uci = cursor();
@@ -2602,7 +2606,7 @@ function shape() {
 	eq('not-wireguard: a static interface of that name is not the tunnel',
 		v6_state('media'), CLOSED);
 
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.pv_media = { '.type': 'device', name: 'pv_media',
 		type: 'bridge' };
 	uci = cursor();
@@ -2620,9 +2624,9 @@ function shape() {
 		return b;
 	};
 	for (let shape in [ 'static', 'stamp' ]) {
-		global.MOCK_UCI = mkall(F_V6);
+		global.MOCK_UCI = mkall(V6);
 		global.MOCK_UCI.network.pv_guest = { '.type': 'interface', proto: 'wireguard',
-			private_key: KEY, burrow_features: '' + F_V6 };
+			private_key: KEY, burrow_ipv6: V6 };
 		global.MOCK_UCI.burrow = {
 			main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 				routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },

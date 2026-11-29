@@ -7,12 +7,8 @@
 const _common = require('burrow.common');
 const WATCHDOG_GRACE = _common.WATCHDOG_GRACE,
       WATCHDOG_COOLDOWN_BASE = _common.WATCHDOG_COOLDOWN_BASE,
-      WATCHDOG_COOLDOWN_MAX = _common.WATCHDOG_COOLDOWN_MAX,
-      SESSION_REFRESH_AGE = _common.SESSION_REFRESH_AGE,
-      SESSION_MAX_AGE = _common.SESSION_MAX_AGE,
-      CERT_RENEW_DAYS = _common.CERT_RENEW_DAYS,
-      CERT_MAX_DAYS = _common.CERT_MAX_DAYS;
-const ACCESS_REFRESH_MARGIN = require('burrow.api').ACCESS_REFRESH_MARGIN;
+      WATCHDOG_COOLDOWN_MAX = _common.WATCHDOG_COOLDOWN_MAX;
+const _registration = require('burrow.registration');
 
 // Refresh when the interval elapsed, or on first tick if the cache is stale.
 function should_refresh(settings, last_cache, now, cache_stale) {
@@ -58,46 +54,15 @@ function next_rotation(settings, last_rotate, now) {
 	return t < now ? now : t;
 }
 
-// PROTON-SPECIFIC: true when the stored session should be refreshed via
-// POST /auth/refresh. The session lives 30 days; refresh once it is older
-// than SESSION_REFRESH_AGE (or earlier when expires_at says so), so the
-// router never falls into the "must re-login via SRP" state while online.
-// `session` is burrow.api session_load() output; null session -> false
-// (nothing to refresh — the user must log in).
-function should_refresh_session(session, now) {
-	if (!session)
-		return false;                 // nothing to refresh; the user must log in
-	// The ACCESS token can lapse well before the session does, and letting it
-	// would make every API call fail even though the 30-day session is
-	// perfectly alive. Refresh ahead of its expiry. How much this branch does
-	// depends on what the API reports: /auth/refresh was measured returning an
-	// ExpiresIn of 30 days, which leaves this check dormant and the horizon
-	// check below as the one that fires. It stays because a short ExpiresIn —
-	// including the ACCESS_TOKEN_TTL fallback — is exactly what it is for.
-	if (session.access_expires_at &&
-	    now >= session.access_expires_at - ACCESS_REFRESH_MARGIN)
-		return true;
-	// Belt and braces: refresh well before the session horizon itself, so a
-	// router that is up but idle never drifts into "log in again".
-	if (session.session_expires_at &&
-	    now >= session.session_expires_at - (SESSION_MAX_AGE - SESSION_REFRESH_AGE))
-		return true;
-	return false;
-}
-
-// PROTON-SPECIFIC: true when the WireGuard certificate should be renewed.
-// Persistent certificates live up to 365 days; renew after CERT_RENEW_DAYS
-// (over the live session, no SRP needed — like the cache refresh pattern).
-// `cert` is the stored certificate metadata { created_at, expires_at };
-// null cert -> false (the initial registration happens on apply/login).
-function should_renew_certificate(cert, now) {
-	if (!cert || !cert.expires_at)
-		return false;                 // the first registration happens on apply
-	// Proton tells us when it wants a fresh registration (RefreshTime, ~75% of
-	// the lifetime); prefer that over any threshold we invent.
-	if (cert.refresh_at && now >= cert.refresh_at)
-		return true;
-	return now >= cert.expires_at - (CERT_MAX_DAYS - CERT_RENEW_DAYS) * 86400;
+// True when an instance's key registration should be renewed now: when the
+// provider said (refresh_at), else a margin before it expires
+// (burrow.registration renew_at). A registration that never expires, or an
+// instance that has none yet, is not renewed — the first registration
+// happens on apply. Session upkeep is not decided here at all: the daemon
+// calls the provider's maintain() on every tick, and the provider decides
+// cheaply whether anything is due.
+function should_renew_registration(rec, now) {
+	return _registration.due(rec, now);
 }
 
 // Watchdog decision: recover a persistently unhealthy instance by rotating
@@ -168,5 +133,5 @@ function watchdog_result_update(result, fails) {
 return {
 	should_refresh, should_rotate, next_rotation, should_recover,
 	watchdog_update, watchdog_result_update,
-	should_refresh_session, should_renew_certificate
+	should_renew_registration
 };

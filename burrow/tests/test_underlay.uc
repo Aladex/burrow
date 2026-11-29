@@ -28,8 +28,14 @@
 
 import { readfile, writefile, unlink, mkdir, rmdir, lsdir, open, popen } from 'fs';
 import { cursor } from 'uci';
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+// The offline 'local' provider the instances below run on.
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
 const _cmn = require('burrow.common');
-const _api = require('burrow.api');
+const _cache = require('burrow.cache');
+const _instance = require('burrow.instance');
+const _registration = require('burrow.registration');
+const SV = loadfile(HERE + '/fixtures/servers.uc')();
 const _routing = require('burrow.routing');
 const _underlay = require('burrow.underlay');
 const _apply = require('burrow.apply');
@@ -205,10 +211,10 @@ function config(over) {
 	}
 	return {
 		burrow: {
-			main: { '.type': 'instance', interface: 'burrow', enabled: '1', cache_dir: CDIR,
-				country_code: 'de', routing_table: 'guest' },
-			media: { '.type': 'instance', interface: 'pv_media', enabled: '1', cache_dir: CDIR,
-				country_code: 'nl', routing_table: 'pv_media', max_retries: '3',
+			main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1',
+				cache_dir: CDIR, country_code: 'de', routing_table: 'guest' },
+			media: { '.type': 'instance', provider: 'local', interface: 'pv_media', enabled: '1',
+				cache_dir: CDIR, country_code: 'nl', routing_table: 'pv_media', max_retries: '3',
 				verify_timeout: '2' }
 		},
 		network: net, firewall: {}, dhcp: {}
@@ -259,26 +265,28 @@ function media() { return global.MOCK_UCI.network.pv_media; }
 
 // A server list with three NL servers, for apply and rotation.
 mkdir(CDIR);
+const CACHE_PATH = _cmn.cache_file_path({ cache_dir: CDIR }, 'local');
 function relay(name, ip) {
-	return { name: name, hostname: lc(name) + '.protonvpn.net', ip_address: ip,
-		public_key: KEY, location: 'nl-amsterdam', country_code: 'nl',
-		city_code: 'nl-amsterdam', port: 51820, load: 10, score: 1, features: 12,
-		tier: 2, secure_core: false, tor: false, active: true };
+	return SV.server(name, { country: 'nl', city: 'Amsterdam', host: ip, key: KEY, load: 10, score: 1 });
 }
-_cmn.atomic_write(CDIR + '/burrow_servers_cache.json', sprintf('%J', {
-	countries: [ { code: 'nl', name: 'NL', gateway_count: 3, cities: [
-		{ code: 'nl-amsterdam', name: 'Amsterdam', country: 'NL', country_code: 'nl',
-			gateway_count: 3, relays: [ relay('NL#1', EP), relay('NL#2', '79.127.154.2'),
-				relay('NL#3', '79.127.154.3') ] } ] } ],
-	stats: { countries: 1, cities: 1, gateways: 3, servers_seen: 3 },
-	cached_at: time(), schema_version: _cmn.CACHE_SCHEMA_VERSION,
-	cache_info: { created: _cmn.iso_ts(), expires_at: _cmn.iso_ts(time() + 86400) }
-}));
-// A registered certificate with its seed, so apply takes the keypair fast
-// path and nothing here needs an account.
+SV.write(SV.doc([ relay('NL#1', EP), relay('NL#2', '79.127.154.2'), relay('NL#3', '79.127.154.3') ]),
+	CACHE_PATH);
+// A stored key registration, so apply takes the registration fast path (the
+// interface already holds the private key) and nothing here registers a key.
+function register(n) {
+	_registration.record(n, 'local', { public_key: KEY, addresses: [ '10.64.1.2/32' ],
+		id: 'dev-' + n + '-1', expires_at: time() + 86400 }, KEY);
+}
 for (let n in [ 'main', 'media' ])
-	_apply.record_cert_state(n, { key_seed: KEY, serial: '1',
-		expires_at: time() + 86400, refresh_at: 0, created_at: time() });
+	register(n);
+
+// What connect_one needs to build a peer for instance `name`: the resolved
+// instance, the server list and its registration.
+function env_of(uci, name) {
+	let rec = _registration.read(name);
+	return { res: _instance.resolve(uci, name), cache: _cache.read_cache(CACHE_PATH),
+		reg: rec ? rec.registration : null, uci: uci };
+}
 
 // ════════════════════════════════════════════════════════════════════════
 // P1 — no tunnel underlay
@@ -303,9 +311,9 @@ for (let n in [ 'main', 'media' ])
 	r = _underlay.pick(router({ aaa: ifc('aaa', 'static', 'tun0', [ dflt() ]) }), EP);
 	eq('P1 pick: a static tun that sorts first is not an uplink', r.iface, 'dslite');
 	// Another VPN package's tunnel, which is not proto wireguard to netifd.
-	KINDS = kinds({ nordlynx: 'device kind wireguard is not a provider attachment' });
+	KINDS = kinds({ othervpn0: 'device kind wireguard is not a provider attachment' });
 	r = _underlay.pick(router({ dslite: null,
-		nordvpn: ifc('nordvpn', 'none', 'nordlynx', [ dflt() ]) }), EP);
+		othervpn: ifc('othervpn', 'none', 'othervpn0', [ dflt() ]) }), EP);
 	eq('P1 pick: nor is a WireGuard device under another protocol', r.iface, null);
 	// A device nobody can classify is refused too.
 	KINDS = kinds();
@@ -350,7 +358,7 @@ for (let n in [ 'main', 'media' ])
 	KINDS = kinds();
 	r = _underlay.pick(router(), '2a07:b944::2:1');
 	eq('P1 pick: an IPv6 endpoint goes over the IPv6 uplink', r.iface, 'wan6');
-	eq('P1 pick: a name is never looked up', _underlay.pick(router(), 'nl-1.protonvpn.net').iface, null);
+	eq('P1 pick: a name is never looked up', _underlay.pick(router(), 'nl-1.example.net').iface, null);
 }
 
 // Every package ifup goes through the gate, and the gate pins the winner.
@@ -590,7 +598,7 @@ for (let n in [ 'main', 'media' ])
 	ok('P5: after main and default, before netifd\'s iif-lo rules', p > 32767 && p < 90000);
 
 	// It follows the endpoint.
-	_apply.connect_one(uci, 'pv_media', relay('NL#2', '79.127.154.2'), _cmn.load_settings(uci, 'media'));
+	_apply.connect_one(uci, 'pv_media', relay('NL#2', '79.127.154.2'), env_of(uci, 'media'));
 	eq('P5: the guard follows a new endpoint, and only one is kept',
 		map(guards('pv_media'), (g) => g.dest), [ '79.127.154.2/32' ]);
 
@@ -666,7 +674,7 @@ for (let n in [ 'main', 'media' ])
 
 	// auto='1' writing stays.
 	uci = reset(config({ pv_media: { auto: '0' } }), router());
-	_apply.connect_one(uci, 'pv_media', relay('NL#2', '79.127.154.2'), _cmn.load_settings(uci, 'media'));
+	_apply.connect_one(uci, 'pv_media', relay('NL#2', '79.127.154.2'), env_of(uci, 'media'));
 	eq('P6: connect still writes auto=1', media().auto, '1');
 
 	// A single-WAN router: pinned to its WAN, brought up as before.
@@ -928,7 +936,7 @@ for (let n in [ 'main', 'media' ])
 	// The endpoint changes while the instance is parked.
 	uci = reset(config({ g_main: main_guard }), outage());
 	_apply.bring_up('pv_media', uci);
-	_apply.connect_one(uci, 'pv_media', relay('NL#2', '79.127.154.2'), _cmn.load_settings(uci, 'media'));
+	_apply.connect_one(uci, 'pv_media', relay('NL#2', '79.127.154.2'), env_of(uci, 'media'));
 	eq('B1: a new endpoint during an outage replaces the loaded guard', LOADED, [ MAIN_G, '79.127.154.2/32' ]);
 
 	// Instances no package ifup has touched: the reconcile loads their guards.
@@ -964,8 +972,7 @@ for (let n in [ 'main', 'media' ])
 	_apply.bring_up('pv_media', uci);
 	_apply.delete_instance(cursor(), 'media');
 	eq('S1: a delete unloads the guard', LOADED, [ MAIN_G ]);
-	_apply.record_cert_state('media', { key_seed: KEY, serial: '1',
-		expires_at: time() + 86400, refresh_at: 0, created_at: time() });
+	register('media');
 	unlink(IFUP_OK);
 }
 
@@ -1096,7 +1103,7 @@ for (let n in [ 'main', 'media' ])
 		fh.close();
 		return real_commit(conf);
 	};
-	_apply.connect_one(uci, 'pv_media', relay('NL#2', '79.127.154.2'), _cmn.load_settings(uci, 'media'));
+	_apply.connect_one(uci, 'pv_media', relay('NL#2', '79.127.154.2'), env_of(uci, 'media'));
 	let lines = filter(split(readfile(IFUP_LOG) || '', '\n'), (l) => l != '');
 	let at = index(lines, 'ifup pv_media');
 	ok('P7: the tunnel was brought up', at > 0);

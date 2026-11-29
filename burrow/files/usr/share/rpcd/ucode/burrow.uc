@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: MIT
 // rpcd ubus object 'burrow'. Thin glue over the backend modules with a
 // fixed request schema per method. Read methods never mutate; write methods
-// delegate to the shared apply/rotation workers. No secret is ever returned
-// — session tokens stay server-side; the browser only ever sees the SRP
-// parameters and its own computed proof.
+// delegate to the shared apply/rotation workers. No secret is ever returned:
+// sessions and tokens stay in the providers' secret stores, and a login
+// payload is relayed to the provider unchanged.
+//
+// Everything provider-specific goes through the instance's provider
+// (burrow.instance): sign-in is one generic `login` method that carries the
+// provider's own steps (`next`), and a provider's extra calls go through
+// `provider_rpc` (read) and `provider_rpc_write` (write), so the two halves
+// of the LuCI ACL decide who may call which (contract §12).
 
 'use strict';
 
@@ -22,10 +28,9 @@ const _rotate = require('burrow.rotate');
 const next_rotation = require('burrow.service').next_rotation;
 const detect_routing = require('burrow.routing').detect;
 const _cache = require('burrow.cache');
-const _api = require('burrow.api');
+const _instance = require('burrow.instance');
+const _loader = require('burrow.provider');
 
-// Resolve and validate args.instance (default 'main'); null when the section
-// does not exist.
 function req_instance(uci, request) {
 	let a = (request && request.args) ? request.args : {};
 	let name = (a.instance == null || a.instance == '') ? 'main' : validate_instance(a.instance);
@@ -75,32 +80,107 @@ methods.instances = {
 // SRP step 1 relay: fetch the SRP parameters for `username` from the API and
 // hand them to the browser (salt, PGP-signed modulus, server ephemeral,
 // SRP session id). No state is persisted; no secret crosses this boundary.
-methods.auth_info = {
-	args: { username: '' },
+// The provider a request is about: `provider` when given, else the
+// provider of `instance` (default 'main'). { provider } or { error }.
+function req_provider(uci, request) {
+	let a = (request && request.args) ? request.args : {};
+	let id = (a.provider != null && a.provider != '') ? _common.validate_provider_id('' + a.provider) : null;
+	if (id == null) {
+		if (a.provider != null && a.provider != '')
+			return { error: 'invalid provider id' };
+		let name = req_instance(uci, request);
+		id = name ? load_settings(uci, name).provider : null;
+		if (!id)
+			return { error: 'no provider: pass "provider" or an instance that has one' };
+	}
+	let r = _instance.provider(id);
+	return r.ok ? { provider: r.provider } : { error: join('; ', r.problems) };
+}
+
+// A provider's answer to the UI: the result as it is, or the error message
+// with the contract code kept alongside, so the page can react to
+// not_logged_in, device_limit and the like.
+function answer_of(res) {
+	if (type(res) == 'object' && res.ok === false && type(res.error) == 'object')
+		return { ok: false, error: res.error.message, code: res.error.code,
+			retry_after: res.error.retry_after };
+	return res;
+}
+
+// The capabilities as the UI may see them: JSON only, so an option's
+// pattern travels as its source text.
+function public_caps(caps) {
+	let out = {};
+	for (let k, v in caps)
+		out[k] = v;
+	let opts = [];
+	for (let o in (caps.options || [])) {
+		let c = {};
+		for (let k, v in o)
+			c[k] = (k == 'pattern' && type(v) == 'regexp') ? ('' + v) : v;
+		push(opts, c);
+	}
+	out.options = opts;
+	return out;
+}
+
+// The installed providers, for the instance form and the sign-in card.
+methods.providers = {
 	call: function(request) {
-		let username = trim('' + (request.args.username || ''));
-		if (!length(username) || length(username) > 128)
-			return { error: 'invalid username' };
-		return _api.auth_info(username);
+		let out = [];
+		for (let id in _loader.installed()) {
+			let r = _instance.provider(id);
+			if (r.ok)
+				push(out, { id: id, name: r.provider.name, contract_version: r.provider.contract_version,
+					capabilities: public_caps(r.provider.capabilities),
+					rpc: map(keys(r.provider.rpc || {}), function(n) {
+						return { name: n, access: r.provider.rpc[n].access }; }) });
+			else
+				push(out, { id: id, unavailable: true, problems: r.problems });
+		}
+		return { providers: out };
+	}
+};
+
+// The provider's session, for the sign-in card. Local by contract: the page
+// polls it.
+methods.session_state = {
+	args: { provider: '', instance: '' },
+	call: function(request) {
+		let uci = cursor();
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
+		let st = _instance.call(p.provider, 'session_status', { uci: uci }, []);
+		if (type(st) != 'object')
+			return { error: 'the provider reported no session state' };
+		st.provider = p.provider.id;
+		return st;
 	}
 };
 
 methods.locations = {
+	args: { provider: '', instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let path = cache_file_path(load_settings(uci));
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
+		let id = p.provider.id;
+		let path = cache_file_path(load_settings(uci), id);
 		let cache = _cache.read_cache(path);
 		if (!cache)
-			return { available: false, state: 'missing',
-				fetch: _cache.read_fetch_status() };
+			return { available: false, state: 'missing', provider: id,
+				fetch: _cache.read_fetch_status(id) };
 		return {
 			available: true,
+			provider: id,
 			state: _cache.cache_is_stale(path) ? 'stale' : 'ready',
-			countries: _cache.locations_tree(cache),
+			countries: _cache.locations_tree(cache, p.provider.capabilities),
 			stats: cache.stats,
 			cache_info: cache.cache_info,
 			cached_at: cache.cached_at,
-			fetch: _cache.read_fetch_status()
+			fetch: _cache.read_fetch_status(id)
 		};
 	}
 };
@@ -120,11 +200,14 @@ const SERVERS_TOO_LARGE = 'too many servers for one reply: reload the page to lo
 	'them in pages (scripts: pass "offset", then follow "next")';
 
 methods.servers = {
-	args: { country: '', city: '', hop_mode: '', locations: [], offset: 0 },
+	args: { provider: '', instance: '', country: '', city: '', hop_mode: '', locations: [], offset: 0 },
 	call: function(request) {
 		let a = request.args;
 		let uci = cursor();
-		let path = cache_file_path(load_settings(uci));
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error, relays: [], available: false };
+		let path = cache_file_path(load_settings(uci), p.provider.id);
 		let cache = _cache.read_cache(path);
 		if (!cache)
 			return { relays: [], available: false };
@@ -212,166 +295,154 @@ methods.external_ip = {
 	}
 };
 
+// The account card: the provider's account_info (online, on demand).
+methods.account = {
+	args: { provider: '', instance: '' },
+	call: function(request) {
+		let uci = cursor();
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
+		if (!p.provider.account_info)
+			return { error: 'this provider has no account card', code: 'unsupported' };
+		return answer_of(_instance.call(p.provider, 'account_info', { uci: uci }, []));
+	}
+};
+
+// The account's devices, where the provider limits them (device_limit). The
+// UI marks which belong to which instance by matching ids against the
+// registrations; the provider only lists them.
+methods.devices = {
+	args: { provider: '', instance: '' },
+	call: function(request) {
+		let uci = cursor();
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
+		if (!p.provider.list_devices)
+			return { error: 'this provider does not limit devices', code: 'unsupported' };
+		return answer_of(_instance.call(p.provider, 'list_devices', { uci: uci }, []));
+	}
+};
+
+// A provider's own call. The access the provider declared for the method
+// must match the rpcd method used, so the read half of the ACL can never
+// reach a write method.
+function relay_rpc(request, access) {
+	let uci = cursor();
+	let p = req_provider(uci, request);
+	if (p.error)
+		return { ok: false, error: p.error, code: 'invalid_input' };
+	let a = request.args;
+	let name = '' + (a.method || '');
+	let r = (type(p.provider.rpc) == 'object') ? p.provider.rpc[name] : null;
+	if (type(r) != 'object')
+		return { ok: false, error: sprintf('%s has no method "%s"', p.provider.name, name), code: 'unsupported' };
+	if (r.access != access)
+		return { ok: false, error: sprintf('method "%s" needs %s access', name, r.access), code: 'invalid_input' };
+	let args = (type(a.args) == 'object') ? a.args : {};
+	let ctx = _instance.context(p.provider, { uci: uci });
+	let res = _loader.invoke(r, 'call', [ ctx, args ]);
+	return answer_of(res);
+}
+
+methods.provider_rpc = {
+	args: { provider: '', instance: '', method: '', args: {} },
+	call: function(request) {
+		return relay_rpc(request, 'read');
+	}
+};
+
 // ── Write methods ────────────────────────────────────────────────────────
 
-// SRP step 3 relay: submit the browser-computed ClientEphemeral/ClientProof.
-// On success the session is stored server-side (0600, outside UCI).
-methods.auth_finish = {
-	args: { username: '', srp_session: '', client_ephemeral: '', client_proof: '' },
+// Sign in: the payload goes to the provider unchanged and its answer comes
+// back unchanged — { ok }, { ok: false, next: { step, data } } for another
+// step, or an error. The payload's values are redacted from anything the
+// provider logs during the call. A successful sign-in starts a refresh of a
+// list that needs a session, since the list may depend on the account.
+methods.login = {
+	args: { provider: '', instance: '', payload: {} },
 	call: function(request) {
-		let a = request.args;
-		let proof = {
-			username: trim('' + (a.username || '')),
-			srp_session: '' + (a.srp_session || ''),
-			client_ephemeral: '' + (a.client_ephemeral || ''),
-			client_proof: '' + (a.client_proof || '')
-		};
-		if (!length(proof.username) || !length(proof.srp_session) ||
-		    !length(proof.client_ephemeral) || !length(proof.client_proof))
-			return { error: 'incomplete SRP proof' };
-		// Base64 fields only — reject anything that could not be a proof.
-		if (!match(proof.client_ephemeral, /^[A-Za-z0-9+\/=]+$/) ||
-		    !match(proof.client_proof, /^[A-Za-z0-9+\/=]+$/))
-			return { error: 'malformed SRP proof encoding' };
-		return _api.auth_finish(proof);
-	}
-};
-
-methods.set_totp = {
-	args: { code: '' },
-	call: function(request) {
-		let code = trim('' + (request.args.code || ''));
-		if (!match(code, /^[0-9]{6,8}$/))
-			return { error: 'invalid TOTP code' };
-		return _api.totp_submit(code);
-	}
-};
-
-methods.refresh_session = {
-	call: function(request) {
-		let res = _api.auth_refresh();
-		if (res.ok) {
-			let s = _api.session_load();
-			return { ok: true,
-				access_expires_at: s ? s.access_expires_at : null,
-				session_expires_at: s ? s.session_expires_at : null };
-		}
-		return res;
-	}
-};
-
-methods.logout = {
-	call: function(request) {
-		// Signing out invalidates every credential the tunnels depend on, so
-		// take them down rather than leave interfaces up on a session that no
-		// longer exists.
 		let uci = cursor();
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
+		let payload = request.args.payload;
+		if (type(payload) != 'object')
+			return { error: 'the login payload must be an object', code: 'invalid_input' };
+		let res = _instance.call(p.provider, 'login', { uci: uci, payload: payload }, [ payload ]);
+		if (res.ok && p.provider.capabilities.servers_need_login)
+			_common.run([ 'sh', '-c', '/usr/bin/burrow-cache-update ' + p.provider.id + ' >/dev/null 2>&1 &' ]);
+		return answer_of(res);
+	}
+};
+
+// Refresh the session now (maintain with force), whatever the clock says.
+methods.refresh_session = {
+	args: { provider: '', instance: '' },
+	call: function(request) {
+		let uci = cursor();
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
+		if (!p.provider.maintain)
+			return { error: 'this provider has no session to refresh', code: 'unsupported' };
+		return answer_of(_instance.call(p.provider, 'maintain', { uci: uci }, [ { force: true } ]));
+	}
+};
+
+// Signing out invalidates every credential the provider's tunnels depend
+// on, so they are taken down first rather than left up on a session that no
+// longer exists. Instances of other providers are not touched. Their keys
+// stay registered: registrations outlive sessions.
+methods.logout = {
+	args: { provider: '', instance: '' },
+	call: function(request) {
+		let uci = cursor();
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
 		for (let name in list_instances(uci))
-			_apply.disconnect(uci, name);
-		return _api.logout();
+			if (load_settings(uci, name).provider == p.provider.id)
+				_apply.disconnect(uci, name);
+		return answer_of(_instance.call(p.provider, 'logout', { uci: uci }, []));
 	}
 };
 
-// Account limits and live connection usage. MaxConnect is shared with every
-// other device on the account (phone, laptop), so showing "N of M" is what
-// explains a tunnel that silently refuses to come up.
-methods.account = {
+// Free one of the account's device slots (after a device_limit refusal).
+methods.remove_device = {
+	args: { provider: '', instance: '', id: '' },
 	call: function(request) {
-		let s = _api.session_load();
-		if (!s)
-			return { error: 'not logged in' };
-		let res = _api.api_call({ url: _common.API_BASE + '/vpn',
-			uid: s.uid, token: s.access_token });
-		if (res.code == 401) {
-			let rf = _api.auth_refresh();
-			if (!rf.ok)
-				return { error: rf.error || 'session expired' };
-			s = _api.session_load();
-			res = _api.api_call({ url: _common.API_BASE + '/vpn',
-				uid: s.uid, token: s.access_token });
-		}
-		if (res.code != 200)
-			return { error: _api.api_error(res) };
-		let v = res.data ? res.data.VPN : null;
-		if (!v)
-			return { error: 'unexpected /vpn response' };
-
-		// How much of the device allowance is taken. NOT /vpn/v1/sessions: that
-		// endpoint tracks the legacy OpenVPN/IKEv2 sessions and stays empty
-		// however many WireGuard tunnels are up (verified live). What a
-		// WireGuard client actually occupies is a registered certificate, so
-		// count those. A failure here must not hide the plan limits we already
-		// have — the field simply stays null.
-		let used = null;
-		let certs = _api.certificate_list('persistent');
-		if (certs.ok && type(certs.certificates) == 'array') {
-			// The listing keeps returning certificates well past their expiry,
-			// so count only the ones still valid — an expired registration is
-			// not occupying anything, and counting it made the card climb every
-			// time an instance was created and removed.
-			let now = time();
-			used = 0;
-			for (let c in certs.certificates)
-				if ((c.expires_at || 0) > now)
-					used++;
-		}
-
-		// Never echo VPN.Name / VPN.Password: those are the legacy
-		// OpenVPN/IKEv2 credentials and have no business in a status response.
-		return {
-			plan: v.PlanTitle || v.PlanName || '',
-			tier: v.MaxTier,
-			max_connect: v.MaxConnect,
-			devices_used: used
-		};
+		let uci = cursor();
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
+		if (!p.provider.remove_device)
+			return { error: 'this provider does not limit devices', code: 'unsupported' };
+		let id = '' + (request.args.id || '');
+		if (!length(id) || !_common.one_line(id) || length(id) > 128)
+			return { error: 'invalid device id', code: 'invalid_input' };
+		return answer_of(_instance.call(p.provider, 'remove_device', { uci: uci }, [ id ]));
 	}
 };
 
-// Session state for the login UI: never returns the tokens themselves, only
-// whether a session exists, when it expires and what the user must do next.
-methods.session_state = {
+methods.provider_rpc_write = {
+	args: { provider: '', instance: '', method: '', args: {} },
 	call: function(request) {
-		// The client version this package stamps, on a call the page already
-		// makes when it loads. It is the label on the "built into the package"
-		// option, so without it here the page can only offer that option
-		// unnamed until somebody presses Fetch — a network round trip to read
-		// a label. Cheap: a constant, no I/O.
-		let builtin = _api.builtin_app_version();
-		let s = _api.session_load();
-		if (!s)
-			return { state: 'no_session', action_required: 're_login',
-				app_version_builtin: builtin };
-		let now = time();
-		if (s.twofa)
-			return { state: 'needs_2fa', action_required: 'totp',
-				session_expires_at: s.session_expires_at,
-				app_version_builtin: builtin };
-		// Only the SESSION horizon (the ~30-day refresh token) can force a
-		// re-login. The access token lives 30 minutes and the daemon rotates it
-		// silently, so its expiry must never surface as "please log in again".
-		if (s.session_expires_at && s.session_expires_at <= now)
-			return { state: 'expired', action_required: 're_login',
-				session_expires_at: s.session_expires_at,
-				app_version_builtin: builtin };
-		return {
-			state: 'active', action_required: null,
-			session_expires_at: s.session_expires_at,
-			access_expires_at: s.access_expires_at,
-			access_stale: _api.access_token_stale(s, now),
-			scope: s.scope || '',
-			app_version_builtin: builtin
-		};
+		return relay_rpc(request, 'write');
 	}
 };
 
-methods.certificate_renew = {
+// Renew the instance's key registration now (normally the daemon does this
+// ahead of expiry).
+methods.key_renew = {
 	args: { instance: '' },
 	call: function(request) {
 		let uci = cursor();
 		let name = req_instance(uci, request);
 		if (!name)
 			return { error: 'no such instance' };
-		return _apply.renew_certificate(uci, name);
+		return answer_of(_apply.renew_registration(uci, name));
 	}
 };
 
@@ -458,12 +529,13 @@ function named_instance(request) {
 }
 
 methods.create_instance = {
-	args: { instance: '' },
+	args: { instance: '', provider: '' },
 	call: function(request) {
 		let name = named_instance(request);
 		if (!name)
 			return { error: 'invalid instance name' };
-		return _apply.create_instance(cursor(), name);
+		let p = request.args.provider;
+		return _apply.create_instance(cursor(), name, (p != null && p != '') ? '' + p : null);
 	}
 };
 
@@ -480,35 +552,39 @@ methods.delete_instance = {
 	}
 };
 
+// Start a refresh of one provider's server list. Detached: the fetch takes
+// seconds and must not block the ubus call. A list that needs a session is
+// refused without one, before anything starts.
 methods.refresh_locations = {
+	args: { provider: '', instance: '' },
 	call: function(request) {
-		if (!_api.session_load())
-			return { error: 'not logged in' };
-		let st = _cache.read_fetch_status();
+		let uci = cursor();
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
+		let id = p.provider.id;
+		if (p.provider.capabilities.servers_need_login) {
+			let st = _instance.call(p.provider, 'session_status', { uci: uci }, []);
+			if (type(st) != 'object' || st.logged_in !== true)
+				return { error: 'not logged in', code: 'not_logged_in' };
+		}
+		let st = _cache.read_fetch_status(id);
 		if (st && st.state == 'running')
 			return { already_running: true, fetch: st };
-		// Detached: the fetch takes seconds and must not block the ubus call.
-		_common.run([ 'sh', '-c',
-			'/usr/bin/burrow-cache-update >/dev/null 2>&1 &' ]);
+		_common.run([ 'sh', '-c', '/usr/bin/burrow-cache-update ' + id + ' >/dev/null 2>&1 &' ]);
 		return { started: true };
-	}
-};
-
-// The client versions the official Linux app has released, for the
-// app_version override in Advanced settings. Reaches out to the upstream
-// repository, so it runs ONLY when the user presses the button — never on
-// page load and never as part of a sign-in. It reports; the user picks a
-// value and saves it like any other setting.
-methods.client_versions = {
-	call: function(request) {
-		return _api.client_versions();
 	}
 };
 
 // Cache-refresh progress for the UI.
 methods.refresh_status = {
+	args: { provider: '', instance: '' },
 	call: function(request) {
-		return _cache.read_fetch_status() || { state: 'idle' };
+		let uci = cursor();
+		let p = req_provider(uci, request);
+		if (p.error)
+			return { error: p.error };
+		return _cache.read_fetch_status(p.provider.id) || { state: 'idle' };
 	}
 };
 

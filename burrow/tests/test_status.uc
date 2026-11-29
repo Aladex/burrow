@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Tests for the status contract: the state machine, the two credential
-// horizons and — most importantly — that status() closes every ubus
-// connection it opens. That last one is a regression guard: the same leak
-// shipped in nordvpn 1.4.0 and took the whole router's ubus down within hours.
+// Tests for the status contract: the state machine, the session the
+// provider reports, the key registration's horizon and — most importantly —
+// that status() closes every ubus connection it opens. That last one is a
+// regression guard: the same leak once shipped in an earlier package and
+// took the whole router's ubus down within hours.
 
 'use strict';
 
@@ -10,9 +11,17 @@ import { cursor } from 'uci';
 import { unlink } from 'fs';
 const _status = require('burrow.status');
 const status = _status.status, session_info = _status.session_info,
-      certificate_info = _status.certificate_info,
+      registration_info = _status.registration_info,
       required_action = _status.required_action;
-const _api = require('burrow.api');
+const _registration = require('burrow.registration');
+const _instance = require('burrow.instance');
+const CTX = require('burrow.ctx');
+
+// The offline test providers: 'local' (no sign-in) and 'rpcauth' (a
+// session that can be missing, pending or signed in).
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
 
 let failures = 0;
 
@@ -35,7 +44,7 @@ function eq(name, got, want) {
 const KEYV = '0000000000000000000000000000000000000000000=';
 
 function base_uci(over) {
-	let inst = { '.type': 'instance', interface: 'burrow' };
+	let inst = { '.type': 'instance', interface: 'burrow', provider: 'local' };
 	for (let k in (over || {}))
 		inst[k] = over[k];
 	return {
@@ -44,10 +53,15 @@ function base_uci(over) {
 	};
 }
 
+// The suite shares one state directory: start without a registration or a
+// stored session of the sign-in provider.
+_registration.forget('main');
+unlink(CTX.store_path('rpcauth'));
+
 // 1. state machine
 {
 	global.MOCK_UBUS = {};
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow' } },
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local' } },
 		network: {} };
 	eq('no key means not_configured', status(cursor()).state, 'not_configured');
 
@@ -58,11 +72,22 @@ function base_uci(over) {
 	eq('up without a handshake means connecting', status(cursor()).state, 'connecting');
 
 	let st = status(cursor());
+	// No hop_mode option: the provider's first declared mode applies.
 	eq('hop mode is reported', st.hop_mode, 'standard');
+	eq('the provider is reported', [ st.provider, st.runnable ], [ 'local', true ]);
 	eq('rotation block present', type(st.rotation), 'object');
 	eq('next_run is left to the caller', st.rotation.next_run, null);
 	ok('no secret in the status object', sprintf('%J', st) != null &&
 		index(sprintf('%J', st), KEYV) < 0);
+
+	// An instance without a provider still reports its state machine, but
+	// says it cannot run and what to do about it.
+	global.MOCK_UCI = base_uci({ provider: null });
+	let np = status(cursor());
+	eq('an instance without a provider is not runnable',
+		[ np.provider, np.runnable, np.state ], [ null, false, 'connecting' ]);
+	eq('and asks for a provider', [ np.session.action, np.action_required ],
+		[ 'set_provider', 'set_provider' ]);
 }
 
 // 2. the ubus connection is always closed (regression guard)
@@ -81,93 +106,112 @@ function base_uci(over) {
 	eq('status closes ubus even when the call fails', global.MOCK_UBUS_OPEN, 0);
 }
 
-// 3. session horizons: an expired ACCESS token must never look like a dead
-//    session, because the daemon refreshes it silently.
+// 3. the session as the provider reports it. The core passes on the
+//    contract fields only; a token never leaves the provider's store.
 {
-	unlink(_api.SESSION_FILE);
-	eq('no session file', session_info(time()).state, 'no_session');
+	let c = null, res = null;
+	let use = function(prov) {
+		global.MOCK_UCI = base_uci({ provider: prov });
+		c = cursor();
+		res = _instance.resolve(c, 'main');
+	};
+	use('rpcauth');
+	let si = session_info(c, res);
+	eq('no session means logged out', [ si.logged_in, si.action ], [ false, 'login' ]);
 
-	let now = time();
-	_api.session_store({ uid: 'u', access_token: 'a', refresh_token: 'r',
-		access_expires_at: now - 10, session_expires_at: now + 86400,
-		scope: 'vpn', twofa: false });
-	let si = session_info(now);
-	eq('stale access token still means an active session', si.state, 'active');
-	ok('access horizon is exposed separately', si.access_expires_at == now - 10);
+	let call = (fname, args) => _instance.call(res.provider, fname, { uci: c }, args);
+	let r = call('login', [ { token: 'twofa' } ]);
+	eq('a sign-in waiting for its code', r.next.step, 'totp');
+	si = session_info(c, res);
+	eq('a pending second factor is passed on as second_factor',
+		[ si.logged_in, si.action ], [ false, 'second_factor' ]);
 
-	_api.session_store({ uid: 'u', access_token: 'a', refresh_token: 'r',
-		access_expires_at: now + 100, session_expires_at: now - 1,
-		scope: 'vpn', twofa: false });
-	eq('an expired session horizon means expired', session_info(now).state, 'expired');
-
-	_api.session_store({ uid: 'u', access_token: 'a', refresh_token: 'r',
-		access_expires_at: now + 100, session_expires_at: now + 86400,
-		scope: '', twofa: true });
-	eq('a half-authenticated session needs 2fa', session_info(now).state, 'needs_2fa');
-
+	call('login', [ { step: 'totp', code: '123456' } ]);
+	si = session_info(c, res);
+	eq('a signed-in session is active', [ si.logged_in, si.action ], [ true, null ]);
+	ok('the session expiry the provider reports is passed on',
+		type(si.expires_at) == 'int' && si.expires_at > time());
+	eq('and the account', si.account, 'tester');
+	eq('a field outside the contract is not passed on', si.extra, null);
+	let token = CTX.make({ provider: res.provider }).secrets.get('session').token;
 	ok('session_info never returns the tokens',
-		index(sprintf('%J', session_info(now)), '"a"') < 0);
-	unlink(_api.SESSION_FILE);
+		length(token) > 0 && index(sprintf('%J', status(c)), token) < 0);
+	call('logout', []);
+	eq('signed out again', session_info(c, res).logged_in, false);
+	unlink(CTX.store_path('rpcauth'));
+
+	// A provider without sign-in is always logged in.
+	use('local');
+	eq('a provider without sign-in is always logged in',
+		[ session_info(c, res).logged_in, status(c).action_required ], [ true, null ]);
 }
 
-// 4. certificate info and the resulting action
+// 4. registration info and the resulting action
 {
 	let now = time();
-	// Start from a clean slate: the suite shares one state directory.
-	unlink((getenv('BURROW_STATE_DIR') || '/etc/burrow') + '/certificate.json');
-	let none = certificate_info('main', now);
-	eq('no certificate recorded', none.present, false);
+	_registration.forget('main');
+	let none = registration_info('main', now);
+	eq('no registration recorded', none.present, false);
 
-	eq('needs 2fa wins over everything',
-		required_action({ state: 'needs_2fa' }, none), 'totp');
+	let pending = { logged_in: false, action: 'second_factor' };
+	eq('a pending second factor wins over everything',
+		required_action(pending, { present: true, expired: true }), 'second_factor');
 	eq('no session asks for a login',
-		required_action({ state: 'no_session' }, none), 're_login');
-	eq('expired session asks for a login',
-		required_action({ state: 'expired' }, none), 're_login');
-	eq('active session with no certificate needs nothing',
-		required_action({ state: 'active' }, none), null);
-	eq('an expired certificate must be renewed',
-		required_action({ state: 'active' },
-			{ present: true, expired: true }), 'renew_certificate');
-	eq('a valid certificate needs nothing',
-		required_action({ state: 'active' },
+		required_action({ logged_in: false, action: 'login' }, none), 'login');
+	eq('a session without an action asks for a login',
+		required_action({ logged_in: false }, none), 'login');
+	eq('a provider\'s own action is passed on',
+		required_action({ logged_in: false, action: 'account_expired' }, none), 'account_expired');
+	eq('a missing provider wins over a login',
+		required_action({ logged_in: false, action: 'set_provider' }, none), 'set_provider');
+	eq('active session with no registration needs nothing',
+		required_action({ logged_in: true }, none), null);
+	eq('an expired registration must be renewed',
+		required_action({ logged_in: true },
+			{ present: true, expired: true }), 'renew_key');
+	eq('a valid registration needs nothing',
+		required_action({ logged_in: true },
 			{ present: true, expired: false }), null);
+
+	// What the store holds, as the card shows it.
+	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
+		expires_at: now + 30 * 86400 + 60 }, null);
+	let ri = registration_info('main', now);
+	eq('a recorded registration is reported',
+		[ ri.present, ri.provider, ri.id, ri.expired, ri.days_left ],
+		[ true, 'local', 'dev-main-1', false, 30 ]);
+	// Without refresh_at: the renew margin before expiry (halfway through
+	// its life comes earlier here).
+	eq('with when it is renewed', ri.renew_at, now + 23 * 86400 + 60);
+	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
+		expires_at: now - 1 }, null);
+	ri = registration_info('main', now);
+	eq('an expired registration is reported as such', [ ri.expired, ri.days_left ], [ true, 0 ]);
+	global.MOCK_UCI = base_uci();
+	eq('and the status asks to renew the key', status(cursor()).action_required, 'renew_key');
+	_registration.forget('main');
 }
 
 
-// 5. daemon scheduling for the two Proton-specific jobs
+// 5. daemon scheduling of the key registration (the session is the
+//    provider's maintain())
 {
 	const _svc = require('burrow.service');
 	let now = 100000;
+	let rec = (reg) => ({ provider: 'local', registration: reg, registered_at: now - 365 * 86400 });
 
-	// Session: the ACCESS token is the short-lived half. Letting it lapse would
-	// break every API call while the 30-day session is still perfectly valid.
-	eq('no session, nothing to refresh', _svc.should_refresh_session(null, now), false);
-	eq('fresh access token needs no refresh',
-		_svc.should_refresh_session({ access_expires_at: now + 1800,
-			session_expires_at: now + 30 * 86400 }, now), false);
-	eq('access token about to expire triggers a refresh',
-		_svc.should_refresh_session({ access_expires_at: now + 60,
-			session_expires_at: now + 30 * 86400 }, now), true);
-	eq('an already expired access token triggers a refresh',
-		_svc.should_refresh_session({ access_expires_at: now - 1,
-			session_expires_at: now + 30 * 86400 }, now), true);
-	eq('an ageing session horizon also triggers a refresh',
-		_svc.should_refresh_session({ access_expires_at: now + 1800,
-			session_expires_at: now + 3 * 86400 }, now), true);
-
-	// Certificate: prefer Proton's own RefreshTime over any threshold we invent.
-	eq('no certificate, nothing to renew', _svc.should_renew_certificate(null, now), false);
-	eq('a young certificate is left alone',
-		_svc.should_renew_certificate({ expires_at: now + 365 * 86400,
-			refresh_at: now + 300 * 86400 }, now), false);
-	eq('past RefreshTime the certificate is renewed',
-		_svc.should_renew_certificate({ expires_at: now + 90 * 86400,
-			refresh_at: now - 1 }, now), true);
-	eq('without RefreshTime the expiry threshold still fires',
-		_svc.should_renew_certificate({ expires_at: now + 10 * 86400, refresh_at: 0 }, now), true);
-	eq('an expired certificate is renewable',
-		_svc.should_renew_certificate({ expires_at: now - 1, refresh_at: 0 }, now), true);
+	// The provider's own refresh_at wins over any threshold the core invents.
+	eq('no registration, nothing to renew', _svc.should_renew_registration(null, now), false);
+	eq('a young registration is left alone',
+		_svc.should_renew_registration(rec({ expires_at: now + 365 * 86400,
+			refresh_at: now + 300 * 86400 }), now), false);
+	eq('past refresh_at the registration is renewed',
+		_svc.should_renew_registration(rec({ expires_at: now + 90 * 86400,
+			refresh_at: now - 1 }), now), true);
+	eq('without refresh_at the expiry margin still fires',
+		_svc.should_renew_registration(rec({ expires_at: now + 6 * 86400 }), now), true);
+	eq('an expired registration is renewable',
+		_svc.should_renew_registration(rec({ expires_at: now - 1 }), now), true);
 }
 
 print(failures ? sprintf('\nFAILURES: %d\n', failures) : '\nALL STATUS TESTS PASSED\n');

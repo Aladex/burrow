@@ -9,10 +9,10 @@
 // newline in it is accepted whole, and what comes back is the whole value,
 // not the line that matched.
 //
-// api.uc's app_version() has guarded against exactly this on its own since a
-// multiline override could inject options into the curl config it is
-// concatenated into. The same trap is in the validators the rest of the
-// backend is built on, and two of them end up somewhere just as unforgiving:
+// A value concatenated into a line-oriented file (a curl config, say) has to
+// guard against exactly this, since a multiline value injects options into
+// it. The same trap is in the validators the rest of the backend is built
+// on, and two of them end up somewhere just as unforgiving:
 //
 //   * validate_interface names the interface every stamped routing and
 //     firewall object is tagged with. A name that is two lines is two
@@ -42,7 +42,7 @@ const ANCHORED = [
 	{ name: 'validate_interface',     fn: _cmn.validate_interface,     good: 'pv_home' },
 	{ name: 'validate_instance',      fn: _cmn.validate_instance,      good: 'media' },
 	{ name: 'validate_routing_table', fn: _cmn.validate_routing_table, good: 'pvtable' },
-	{ name: 'validate_hostname',      fn: _cmn.validate_hostname,      good: 'api.protonvpn.ch' },
+	{ name: 'validate_hostname',      fn: _cmn.validate_hostname,      good: 'api.example.net' },
 	{ name: 'validate_location_code', fn: _cmn.validate_location_code, good: 'DE-BER' },
 	{ name: 'validate_country_code',  fn: _cmn.validate_country_code,  good: 'DE' },
 	{ name: 'validate_time',          fn: _cmn.validate_time,          good: '03:30' }
@@ -92,11 +92,11 @@ eq('and an empty list does too', _cmn.instance_interface([]), 'burrow');
 
 // ── the guard has to be on the PATH, not merely in the file ─────────────
 //
-// Three rounds have now gone to the same shape of defect: a validator exists,
-// is correct, and is not called by the code the value actually travels
-// through. A definition nothing invokes protects nothing, so these check the
-// values at the point the rest of the backend reads them — load_settings()
-// and the feature-bit tests — rather than the validators in isolation.
+// The same shape of defect has recurred: a validator exists, is correct, and
+// is not called by the code the value actually travels through. A definition
+// nothing invokes protects nothing, so these check the values at the point
+// the rest of the backend reads them — load_settings() and the IPv6 stamp
+// readers — rather than the validators in isolation.
 
 import { cursor } from 'uci';
 
@@ -121,31 +121,33 @@ eq('a well-formed table name is kept',
 eq('and an absent one stays empty',
 	settings({}).routing_table, '');
 
-// The feature stamp decides whether IPv6 is routed into a gateway at all.
-// Both readers document themselves as failing closed — "a missing or
-// unparsable stamp deliberately reads as no IPv6", because the alternative is
-// a v6 default route into a gateway that drops it. Under REG_NEWLINE the
-// anchored `^[0-9]+$` matches a LINE, so a stamp whose FIRST line happens to
-// carry the bit passed, and the black hole those comments exist to prevent
-// was reachable through a malformed stamp.
+// The burrow_ipv6 stamp decides whether IPv6 is routed into a gateway at
+// all. Both readers fail closed — a missing or malformed stamp reads as no
+// IPv6, because the alternative is a v6 default route into a gateway that
+// drops it. An anchored shape test would match a LINE under REG_NEWLINE, so
+// the stamp is compared whole: anything but exactly '1' is not capable,
+// including a multiline value whose first line is '1'.
 function capable(stamp) {
 	global.MOCK_UCI = { network: { pv_media: { '.type': 'interface',
-		proto: 'wireguard', burrow_features: stamp } } };
+		proto: 'wireguard', burrow_ipv6: stamp } } };
 	return _cmn.iface_ipv6_capable(cursor(), 'pv_media');
 }
-// 28 = IPv6|Streaming|P2P, the usual combination on a v6-capable gateway.
-ok('a plain stamp with the bit still reads as capable', capable('28') == true);
-ok('a plain stamp without it still reads as not capable', capable('12') == false);
-ok('a stamp with the bit on its first line is not trusted',
-	capable('28\njunk') == false);
-ok('nor one with the bit on a later line', capable('junk\n28') == false);
-ok('nor one with a trailing newline', capable('28\n') == false);
+ok('a plain 1 stamp still reads as capable', capable('1') == true);
+ok('a plain 0 stamp still reads as not capable', capable('0') == false);
+ok('a stamp with 1 on its first line is not trusted',
+	capable('1\njunk') == false);
+ok('nor one with 1 on a later line', capable('junk\n1') == false);
+ok('nor one with a trailing newline', capable('1\n') == false);
 
-ok('a relay whose features carry the bit on one line is not trusted',
-	_cmn.relay_ipv6_capable({ features: '28\njunk' }) == false);
-ok('a relay with a plain string of digits still is',
-	_cmn.relay_ipv6_capable({ features: '28' }) == true);
-ok('and an integer one still is', _cmn.relay_ipv6_capable({ features: 28 }) == true);
+// The server-record side: a Server forwards IPv6 only when its `ipv6` is the
+// boolean true. A string — multiline or not — or a number is not that.
+const _sel = require('burrow.select');
+ok('a server whose ipv6 flag is a multiline string is not trusted',
+	_sel.forwards_ipv6({ ipv6: 'true\njunk' }) == false);
+ok('a server whose ipv6 flag is a plain string is not either',
+	_sel.forwards_ipv6({ ipv6: 'true' }) == false);
+ok('nor one whose ipv6 flag is a number', _sel.forwards_ipv6({ ipv6: 1 }) == false);
+ok('a server whose ipv6 flag is true is', _sel.forwards_ipv6({ ipv6: true }) == true);
 
 // The external-IP probe reads an HTTP response from a third party, so its
 // shape test is the only thing standing between that response and the page.
@@ -161,7 +163,7 @@ ok('an address with something after it is not',
 // ── the curl config is line-oriented; what goes in it must be one line ──
 //
 // safe_header_value is the sink's rule, not the value's: uid and access token
-// are opaque strings from Proton and this package has no business deciding
+// are opaque strings from the provider and this package has no business deciding
 // what they look like, only what they must not contain to travel safely
 // through a file read one option per line with values in quoted fields.
 ok('an ordinary credential is safe to send',
@@ -180,8 +182,8 @@ ok('and a non-string is not a credential at all',
 // because curl stops reading the config there and silently drops the rest.
 //
 // These are a BACKSTOP, and knowingly a restatement of the predicate — which
-// is the kind of test that let this hole through a whole round of review. The
-// real check is in test_curlconfig.uc, where the same values are put to real
+// is the kind of test that once let this hole through unnoticed. The real
+// check is in test_curlconfig.uc, where the same values are put to real
 // curl and the predicate is required to agree with what the parser does. This
 // copy exists only so an environment with no curl binary is not left with the
 // predicate unasserted altogether.

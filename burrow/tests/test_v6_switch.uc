@@ -5,7 +5,7 @@
 //
 // Measured on a live router: steering `lan` DID work, it just took up to ten
 // minutes to start. Everything else was correct — the rules, masq6, the zone
-// and forwarding, the gateway's IPv6 bit, bidirectional traffic on the tunnel.
+// and forwarding, the gateway's IPv6 stamp, bidirectional traffic on the tunnel.
 // What was wrong was only the timing, from a captured advertisement:
 //
 //     prefix <our ULA>/64      valid 5400s  pref 2700s
@@ -153,10 +153,10 @@ function ssteer(over) {
 
 // A network in the state the owner's `lan` was in: previously served by an
 // ISP relay, so it carries the leftovers guest/media never had.
-function mkall(features) {
+function mkall(stamp) {
 	let iface = { '.type': 'interface', proto: 'wireguard', private_key: KEY };
-	if (features != null)
-		iface.burrow_features = '' + features;
+	if (stamp != null)
+		iface.burrow_ipv6 = stamp;
 	return { network: {
 		globals: { '.type': 'globals', ula_prefix: 'fd7a:1b2c:3d4e::/48' },
 		pv_media: iface,
@@ -177,7 +177,8 @@ function mkall(features) {
 	} };
 }
 
-const F_V6 = 28;
+// The burrow_ipv6 stamp of a gateway that forwards IPv6.
+const V6 = '1';
 
 // How long a wedged ubus hangs for. Long enough that an unbounded probe is
 // unmistakable against the suite's shortened budget, short enough that the
@@ -186,7 +187,7 @@ const WEDGE_S = 10;
 
 // ── 1. what the takeover does with the ISP-relay leftovers ───────────────
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	let d = global.MOCK_UCI.dhcp.media;
@@ -232,7 +233,7 @@ const WEDGE_S = 10;
 // A network that never had these options must not acquire saved values for
 // them, or release would write options the user never had.
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.dhcp.media = { '.type': 'dhcp', interface: 'media',
 		ra: 'disabled', dhcpv6: 'disabled' };
 	let uci = cursor();
@@ -250,7 +251,7 @@ const WEDGE_S = 10;
 
 // ── 2. the networks whose clients have to be told ────────────────────────
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let res = enforce_routing(uci, ssteer({ ipv6_mode: 'auto' }));
 	eq('plan: a claimed network is named, as one whose clients must move in',
@@ -270,9 +271,9 @@ const WEDGE_S = 10;
 // here would be noise — and worse, it would suggest to the reader that
 // something moved.
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.pv_other = { '.type': 'interface', proto: 'wireguard',
-		private_key: KEY, burrow_features: '' + F_V6 };
+		private_key: KEY, burrow_ipv6: V6 };
 	global.MOCK_UCI.burrow = {
 		main: { '.type': 'instance', interface: 'pv_media', enabled: '1',
 			routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] },
@@ -299,7 +300,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	// netifd already reports the addressing we asked for: nothing to wait for.
 	netifd_says({ media: [ hinted('media') ] });
@@ -312,7 +313,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	// The address netifd reports is still the ISP one, and never changes:
 	// the wait must give up rather than hang, and still nudge odhcpd.
@@ -328,7 +329,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	// Release: our prefix is gone from the bridge, so there is nothing to wait
 	// for and the advertisement that deprecates it can go out now.
@@ -344,7 +345,7 @@ const WEDGE_S = 10;
 
 {
 	reset_stubs();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let notes = [];
 	ra_refresh(uci, 'pv_media', [], notes);
@@ -359,7 +360,7 @@ const WEDGE_S = 10;
 // never established.
 {
 	reset_stubs();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let notes = [];
 	capture_log();
@@ -375,7 +376,7 @@ const WEDGE_S = 10;
 // pass every test above.
 {
 	reset_stubs();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
 		enabled: '1', routing_table: '101', ipv6_mode: 'auto',
 		source_network: [ 'media' ] } };
@@ -396,14 +397,14 @@ const WEDGE_S = 10;
 // configuration to record something nobody will read.
 {
 	reset_stubs();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	netifd_says({ media: [ 'fd7a:1b2c:3d4e:1234::1' ] });
 	ra_refresh(uci, 'pv_media', [ { net: 'media', want: true } ], []);
 	ok('stamp: a claim records when the clients were told',
 		int(global.MOCK_UCI.network.pv_media.burrow_v6_ra_at || '0') > 0);
 
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	uci = cursor();
 	ra_refresh(uci, 'pv_media', [ { net: 'media', want: false } ], []);
 	ok('stamp: a release advertises but records nothing',
@@ -412,7 +413,7 @@ const WEDGE_S = 10;
 
 // ── 4. and the user is told the clients are moving ───────────────────────
 {
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	let s = ssteer({ ipv6_mode: 'auto' });
 	enforce_routing(uci, s);
@@ -442,37 +443,31 @@ const WEDGE_S = 10;
 		off.active == false && off.clients_settling == false);
 }
 
-// ── 5. the built-in client version, without a network round trip ─────────
-{
-	const _api = require('burrow.api');
-	let v = _api.builtin_app_version();
-	ok('appversion: the package names the version it stamps',
-		type(v) == 'string' && match(v, /^linux-vpn-[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+$/));
-	// Same value the request header carries when nothing overrides it, which
-	// is the whole point: the page must not claim a version that is not the
-	// one being sent.
-	eq('appversion: and it is the one actually stamped', v, _api.app_version());
-}
-
-// ── 6. every instance gets the same in-tunnel address ────────────────────
-// Proton assigns one fixed /128 to every client on every gateway, so with
-// several instances netifd installs several identical `from <that address>
-// lookup <table>` source rules and only the first can ever match. Pinned
-// because the shape is what makes the collision unavoidable: if a future
-// Proton ever hands out per-instance addresses, this test is where that shows
-// up and the comment at the write site can go.
+// ── 6. the in-tunnel address is the registration's ──────────────────────
+// Some providers assign one fixed /128 to every client on every gateway, so
+// with several instances netifd installs several identical `from <that
+// address> lookup <table>` source rules and only the first can ever match.
+// The core writes the registration's addresses verbatim, so two instances
+// whose registrations carry the same address end up with exactly that shape.
+// Pinned because the shape is what makes the collision unavoidable.
 {
 	const _apply = require('burrow.apply');
-	global.MOCK_UCI = mkall(F_V6);
+	const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+	const SV = loadfile(HERE + '/fixtures/servers.uc')();
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.pv_other = { '.type': 'interface', proto: 'wireguard',
 		private_key: KEY };
 	let uci = cursor();
-	let relay = { public_key: 'pk', ip_address: '1.2.3.4', port: 51820,
-		name: 'NL#1', features: F_V6 };
-	_apply.write_relay(uci, 'pv_media', relay,
-		ssteer({ routing_table: 'pv_media' }));
-	_apply.write_relay(uci, 'pv_other', relay,
-		ssteer({ name: 'other', interface: 'pv_other', routing_table: 'pv_other' }));
+	let server = SV.server('NL#1', { country: 'nl', city: 'Amsterdam', ipv6: true,
+		host: '1.2.3.4' });
+	let peer = { endpoint_host: '1.2.3.4', endpoint_port: 51820,
+		public_key: server.endpoints[0].public_key, allowed_ips: [ '0.0.0.0/0', '::/0' ] };
+	const SHARED6 = 'fd00:2::2/128';
+	let reg = { addresses: [ '10.2.0.2/32', SHARED6 ] };
+	_apply.write_relay(uci, 'pv_media', server, peer,
+		ssteer({ routing_table: 'pv_media' }), reg, null);
+	_apply.write_relay(uci, 'pv_other', server, peer,
+		ssteer({ name: 'other', interface: 'pv_other', routing_table: 'pv_other' }), reg, null);
 
 	eq('shared /128: both instances carry the very same tunnel addresses',
 		global.MOCK_UCI.network.pv_media.addresses,
@@ -481,7 +476,7 @@ const WEDGE_S = 10;
 		global.MOCK_UCI.network.pv_media.ip6table == 'pv_media' &&
 		global.MOCK_UCI.network.pv_other.ip6table == 'pv_other');
 	ok('shared /128: which is exactly what collides at priority 10000',
-		index(global.MOCK_UCI.network.pv_media.addresses, _cmn.FIXED_ADDRESS6) >= 0);
+		index(global.MOCK_UCI.network.pv_media.addresses, SHARED6) >= 0);
 }
 
 // ── 7. the readiness wait answers the question that was asked ────────────
@@ -497,7 +492,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	netifd_says({ media: [ other_ula('media') ] });
 	ra_refresh(uci, 'pv_media', [ { net: 'media', want: true } ], []);
@@ -511,7 +506,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	netifd_says({ media: [ hinted('media') ] });
 	ra_refresh(uci, 'pv_media', [ { net: 'media', want: true } ], []);
@@ -525,7 +520,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	netifd_says({ media: [ other_ula('media') ] });
 	ra_refresh(uci, 'pv_media', [ { net: 'media', want: false } ], []);
@@ -538,7 +533,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	netifd_says({ media: [ hinted('media') ] });
 	ra_refresh(uci, 'pv_media', [ { net: 'media', want: false } ], []);
@@ -554,7 +549,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.globals.ula_prefix = 'fd7a:1b2c:3d4e:4444::/64';
 	let uci = cursor();
 	netifd_says({ media: [ 'fd7a:1b2c:3d4e:4444::1' ] });
@@ -581,7 +576,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.globals.ula_prefix = '';
 	let uci = cursor();
 	let t0 = ms_now();
@@ -611,7 +606,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	netifd_says({ media: [ other_ula('media') ] });   // never satisfied
 	ubus_wedges(WEDGE_S);                             // and every answer hangs
@@ -642,7 +637,7 @@ const WEDGE_S = 10;
 		reset_stubs();
 		capture_log();
 		writefile(STATE + '/ubus-timeout-status', status);
-		global.MOCK_UCI = mkall(F_V6);
+		global.MOCK_UCI = mkall(V6);
 		let uci = cursor();
 		netifd_says({ media: [ other_ula('media') ] });
 		ubus_wedges(WEDGE_S);
@@ -660,7 +655,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	// No fixture written, so the stub exits immediately.
 	ra_refresh(uci, 'pv_media', [ { net: 'media', want: true } ], []);
@@ -677,7 +672,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	netifd_says({ media: [ other_ula('media') ] });
 	let t0 = ms_now();
@@ -743,7 +738,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	// Upper case and a fully-expanded tail: the same /64 the hint asks for.
 	let h = uc(_routing.v6_hint('media'));
@@ -757,7 +752,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	// One hextet different, spelled with a leading zero so a textual compare
 	// would also call it different — for the wrong reason.
@@ -773,7 +768,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.network.globals.ula_prefix = 'fd7a:0:0::/48';
 	let uci = cursor();
 	// Same /64 as fd7a:0:0:<hint>::1, written with the zero run compressed.
@@ -796,7 +791,7 @@ const WEDGE_S = 10;
 			'fd7a:1b2c:3d4e:HINT::1::2' ]) {
 		reset_stubs();
 		capture_log();
-		global.MOCK_UCI = mkall(F_V6);
+		global.MOCK_UCI = mkall(V6);
 		let uci = cursor();
 		netifd_says({ media: [ replace(bad, 'HINT', _routing.v6_hint('media')) ] });
 		ra_refresh(uci, 'pv_media', [ { net: 'media', want: true } ], []);
@@ -812,7 +807,7 @@ const WEDGE_S = 10;
 {
 	reset_stubs();
 	capture_log();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	let uci = cursor();
 	netifd_says({ media: [ 'fd7a:1b2c:3d4e:zzzz::1' ] });
 	ra_refresh(uci, 'pv_media', [ { net: 'media', want: true } ], []);
@@ -828,7 +823,7 @@ const WEDGE_S = 10;
 // indistinguishable from success.
 {
 	reset_stubs();
-	global.MOCK_UCI = mkall(F_V6);
+	global.MOCK_UCI = mkall(V6);
 	global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
 		enabled: '1', routing_table: '101', ipv6_mode: 'auto',
 		source_network: [ 'media' ] } };

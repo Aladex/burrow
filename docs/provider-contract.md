@@ -624,8 +624,13 @@ Some UI needs have no contract function, such as Proton's client-version
 picker. A provider can export
 `rpc: { <name>: { access: 'read'|'write', call: function(ctx, args) → result } }`.
 
-- The core exposes one rpcd method: `provider_rpc { provider, method, args }`.
-- `access` decides which half of the LuCI ACL may call it.
+- The core exposes two rpcd methods, `provider_rpc { provider, method, args }`
+  for `access: 'read'` methods and `provider_rpc_write { … }` for
+  `access: 'write'` ones. rpcd's ACL grants whole ubus methods, so one method
+  per access level is what lets the read half of the LuCI ACL reach read
+  methods only; each relay refuses a method of the other access level.
+- `provider` may be left out when `instance` names an instance; its provider
+  is used then.
 - Calls run with an account-wide `ctx` and follow every rule here: the result
   envelope, no UCI, `ctx` only.
 

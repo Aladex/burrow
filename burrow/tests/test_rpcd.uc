@@ -6,9 +6,10 @@
 // or stops validating its arguments breaks the UI without breaking any unit
 // test. Globals `RPCD`, `fixture` and `KEY` are supplied by run.sh.
 //
-// Only offline-reachable paths are exercised: every method that would reach
-// api.protonvpn.ch is called on the argument-validation / no-session branch
-// that returns before any request is made.
+// Everything runs offline: the providers behind the methods are the test
+// providers in fixtures/loader, which answer without a network, and every
+// path that would start a download is taken on its refusal branch or
+// detached into a program the test machine does not have.
 
 'use strict';
 
@@ -17,10 +18,21 @@
 const RUN = getenv('BURROW_RUN_DIR') || '/tmp';
 
 import { readfile, mkdir, unlink, open } from 'fs';
+import { cursor } from 'uci';
 const _common = require('burrow.common');
 const _cache = require('burrow.cache');
-const _api = require('burrow.api');
 const _apply_mod = require('burrow.apply');
+const _registration = require('burrow.registration');
+const _instance = require('burrow.instance');
+const CTX = require('burrow.ctx');
+
+// The offline test providers: 'local' (no sign-in, no rpc table) and
+// 'rpcauth' (a sign-in with a second factor, an account card, a device limit and rpc
+// methods of both access classes).
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
+const SV = loadfile(HERE + '/fixtures/servers.uc')();
 
 // Our own pid: the one process guaranteed to be alive when a 'running' apply
 // record has to look live to the liveness check.
@@ -40,14 +52,25 @@ function eq(l, g, w) {
 		printf('       got:  %s\n       want: %s\n', gs, ws);
 }
 
+// The calls a provider counted in its own store (both test providers keep
+// them under 'calls').
+function calls(id) {
+	let r = _instance.provider(id);
+	return CTX.make({ provider: r.provider }).secrets.get('calls') || {};
+}
+
 // The suite shares /tmp and the state dir with the other test programs; start
 // from a known-empty credential state so the "not logged in" branches are the
 // ones actually taken.
-unlink(_api.SESSION_FILE);
-unlink(_common.FETCH_STATUS_FILE);
+for (let id in [ 'local', 'rpcauth' ]) {
+	unlink(CTX.store_path(id));
+	unlink(_common.fetch_status_path(id));
+}
 unlink(_common.APPLY_STATUS_FILE);
 unlink(_common.APPLY_LOCK_FILE);
 unlink(RUN + '/burrow_rotate_state.json');
+for (let n in [ 'main', 'extra', 'bare' ])
+	_registration.forget(n);
 
 // Load the rpcd program; its top-level return is { burrow: methods }.
 let obj = loadfile(RPCD)();
@@ -58,11 +81,11 @@ ok('rpcd object present', m != null);
 //    so a rename is a silent 404 in the browser rather than a build error.
 {
 	let expected = [
-		'status', 'instances', 'locations', 'servers', 'external_ip',
-		'refresh_status', 'session_state', 'account',
-		'auth_info', 'auth_finish', 'set_totp', 'refresh_session', 'logout',
-		'certificate_renew', 'apply', 'apply_start', 'apply_status',
-		'rotate_now', 'disconnect',
+		'status', 'instances', 'providers', 'session_state', 'locations', 'servers',
+		'external_ip', 'refresh_status', 'apply_status', 'account', 'devices',
+		'provider_rpc',
+		'login', 'refresh_session', 'logout', 'remove_device', 'provider_rpc_write',
+		'key_renew', 'apply', 'apply_start', 'rotate_now', 'disconnect',
 		'clear_credentials', 'create_instance', 'delete_instance', 'refresh_locations'
 	];
 	let missing = [];
@@ -75,8 +98,7 @@ ok('rpcd object present', m != null);
 	// the ACL does not list is invisible to the browser (Permission denied),
 	// and an ACL entry with no method behind it is dead configuration. Neither
 	// shows up as an error anywhere else, so compare the two sets directly.
-	let acl_path = replace(RPCD, /\/burrow\/tests\/.*$/, '') +
-		'/luci-app-burrow/root/usr/share/rpcd/acl.d/luci-app-burrow.json';
+	let acl_path = HERE + '/../../luci-app-burrow/root/usr/share/rpcd/acl.d/luci-app-burrow.json';
 	let acl_raw = readfile(acl_path);
 	ok('the LuCI ACL file is readable', acl_raw != null);
 	if (acl_raw) {
@@ -94,31 +116,70 @@ ok('rpcd object present', m != null);
 				push(orphaned, name);
 		eq('every rpcd method is granted by the ACL', sort(ungranted), []);
 		eq('every ACL entry has a method behind it', sort(orphaned), []);
+		// A provider's own calls are split by access class: the read half
+		// reaches only the read relay, so a read-only user cannot sign in,
+		// sign out or run a provider's write method.
+		let read_half = acl.read.ubus.burrow;
+		eq('the read half of the ACL holds no write relay',
+			filter([ 'provider_rpc_write', 'login', 'logout', 'remove_device', 'key_renew' ],
+				(n) => index(read_half, n) >= 0), []);
+		ok('and grants the read relay', index(read_half, 'provider_rpc') >= 0);
 	}
 
 	// rpcd derives the accepted argument names from the `args` template; a
 	// method that takes arguments without declaring them gets them stripped.
 	let undeclared = [];
-	for (let name in [ 'status', 'servers', 'auth_info', 'auth_finish', 'set_totp',
-	                   'external_ip', 'certificate_renew', 'apply', 'apply_start',
-	                   'rotate_now',
-	                   'disconnect', 'create_instance', 'delete_instance' ])
+	for (let name in [ 'status', 'session_state', 'locations', 'servers', 'external_ip',
+	                   'refresh_status', 'account', 'devices', 'provider_rpc',
+	                   'login', 'refresh_session', 'logout', 'remove_device',
+	                   'provider_rpc_write', 'key_renew', 'apply', 'apply_start',
+	                   'rotate_now', 'disconnect', 'clear_credentials',
+	                   'create_instance', 'delete_instance', 'refresh_locations' ])
 		if (type(m[name].args) != 'object')
 			push(undeclared, name);
 	eq('argument-taking methods declare their schema', undeclared, []);
 	eq('servers declares the location set', type(m.servers.args.locations), 'array');
+	// Without these declared, rpcd strips them and every call falls back to
+	// the instance's provider or arrives without its payload.
+	eq('provider-scoped methods declare provider and instance',
+		filter([ 'session_state', 'locations', 'servers', 'refresh_status', 'account', 'devices',
+		         'provider_rpc', 'login', 'refresh_session', 'logout', 'remove_device',
+		         'provider_rpc_write', 'refresh_locations' ],
+			(n) => !exists(m[n].args, 'provider') || !exists(m[n].args, 'instance')), []);
+	eq('login declares its payload as an object', type(m.login.args.payload), 'object');
+	eq('the rpc relays declare method and args',
+		[ type(m.provider_rpc.args.args), type(m.provider_rpc_write.args.args),
+		  exists(m.provider_rpc.args, 'method') ], [ 'object', 'object', true ]);
+	ok('create_instance declares the provider', exists(m.create_instance.args, 'provider'));
 }
 
-// Build a cache on disk for the read methods.
-let cache = _cache.normalize(json(readfile(fixture)).LogicalServers);
+// Build a cache on disk for the read methods: seven countries, the three
+// hop modes of the 'local' provider, one city with two standard servers.
+let fixture_servers = [
+	SV.server('NL#1', { country: 'nl', city: 'Amsterdam', ipv6: true }),
+	SV.server('NL#2', { country: 'nl', city: 'Amsterdam' }),
+	SV.server('JP#1', { country: 'jp', city: 'Tokyo', ipv6: true }),
+	SV.server('JP#2', { country: 'jp', city: 'Osaka' }),
+	SV.server('JP-DB#1', { country: 'jp', city: 'Tokyo', hop_modes: [ 'double' ], entry_country: 'ch' }),
+	SV.server('FR#1', { country: 'fr', city: 'Paris' }),
+	SV.server('FR-MH#1', { country: 'fr', city: 'Paris', hop_modes: [ 'multi' ], hop_port: 51821 }),
+	SV.server('US#1', { country: 'us', city: 'Chicago' }),
+	SV.server('CH#1', { country: 'ch', city: 'Zurich', hop_modes: [ 'standard', 'multi' ], hop_port: 51821 }),
+	SV.server('SE#1', { country: 'se', city: 'Stockholm' }),
+	SV.server('DE#1', { country: 'de', city: 'Berlin', ipv6: true })
+];
+let cache = SV.doc(fixture_servers);
 let cdir = RUN + '/pvrpcd_' + time();
 mkdir(cdir);
-ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_cache.json') == true);
+// One cache file per provider; nothing ever reads a shared one.
+ok('fixture cache written', _cache.write_cache(cache, _common.cache_file_path({ cache_dir: cdir }, 'local')) == true);
+eq('the cache file is named after its provider', _common.cache_file_path({ cache_dir: cdir }, 'local'),
+	cdir + '/burrow_servers_local.json');
 
 // 2. status / instances against an unconfigured instance.
 {
 	global.MOCK_UCI = { burrow: {
-		main: { '.type': 'instance', interface: 'burrow', cache_dir: cdir } },
+		main: { '.type': 'instance', interface: 'burrow', provider: 'local', cache_dir: cdir } },
 		network: {} };
 	global.MOCK_UBUS = {};
 
@@ -139,22 +200,52 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	eq('status carries the rotation block', type(st.rotation), 'object');
 	eq('status resolves next_run for the UI', st.rotation.next_run, null); // rotation off
 	eq('status carries routing detection', type(st.routing), 'object');
+	eq('status names the provider', [ st.provider, st.runnable ], [ 'local', true ]);
 	ok('status never leaks the private key',
 		index(sprintf('%J', st), KEY) < 0);
 
 	eq('instances lists main', length(m.instances.call().instances), 1);
+
+	// The installed providers, for the instance form and the sign-in card.
+	let pl = {};
+	for (let p in m.providers.call().providers)
+		pl[p.id] = p;
+	ok('providers lists the installed ones',
+		pl.local && pl.local.name != null && pl.local.capabilities.login == 'none' &&
+		pl.rpcauth && pl.rpcauth.capabilities.device_limit == 1);
+	eq('a provider\'s rpc methods carry their access',
+		sort(pl.rpcauth.rpc, (a, b) => (a.name < b.name) ? -1 : 1),
+		[ { name: 'bump', access: 'write' }, { name: 'echo', access: 'read' } ]);
+	eq('a provider without rpc methods lists none', pl.local.rpc, []);
+	ok('a provider that does not load is listed as unavailable, with why',
+		pl.broken && pl.broken.unavailable === true && length(pl.broken.problems) > 0);
 }
 
-// 3. locations / servers read straight from the cache document.
+// 3. locations / servers read straight from the provider's cache document.
 {
 	let loc = m.locations.call();
 	eq('locations available', loc.available, true);
 	eq('locations ready', loc.state, 'ready');
+	eq('locations name the provider they come from', loc.provider, 'local');
 	eq('locations country count', length(loc.countries), 7);
-	ok('locations carry the per-kind counts for the UI',
-		loc.countries[0].standard_count != null &&
-		loc.countries[0].secure_core_count != null &&
-		loc.countries[0].tor_count != null);
+	ok('locations carry the per-mode counts for the UI',
+		loc.countries[0].modes.standard != null &&
+		loc.countries[0].modes.double != null &&
+		loc.countries[0].modes.multi != null &&
+		loc.countries[0].ipv6_count != null);
+	let jp = filter(loc.countries, (c) => c.code == 'jp')[0];
+	eq('the per-mode counts are the cache\'s',
+		[ jp.modes.standard.count, jp.modes.double.count, jp.modes.multi.count, jp.ipv6_count ],
+		[ 2, 1, 0, 1 ]);
+	// The provider can be named instead of taken from the instance.
+	eq('locations of a named provider', m.locations.call({ args: { provider: 'local' } }).state, 'ready');
+	// Per-provider caches: another provider's list is not this one.
+	eq('another provider has its own cache',
+		m.locations.call({ args: { provider: 'rpcauth' } }).state, 'missing');
+	ok('locations refuse a malformed provider id',
+		m.locations.call({ args: { provider: 'Not_An_Id' } }).error != null);
+	ok('locations refuse a provider that is not installed',
+		index(m.locations.call({ args: { provider: 'nosuch' } }).error || '', 'not installed') >= 0);
 
 	// Legacy single country/city call.
 	eq('servers legacy city call',
@@ -168,25 +259,28 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	eq('servers union dedups a city inside its country',
 		length(m.servers.call({ args: { locations: [ 'nl', 'nl-amsterdam' ],
 			hop_mode: 'standard' } }).relays), 2);
-	// Hop mode is a hard filter: picking a Secure Core relay for a 'standard'
-	// tunnel would build a peer the client cannot actually use.
-	eq('servers filter secure_core',
+	// Hop mode is a hard filter: picking a server of another mode would build
+	// a peer the instance cannot actually use.
+	eq('servers filter the fixed-entry hop mode',
 		length(m.servers.call({ args: { locations: [ 'jp' ],
-			hop_mode: 'secure_core' } }).relays), 1);
-	eq('servers filter tor',
-		length(m.servers.call({ args: { locations: [ 'fr' ], hop_mode: 'tor' } }).relays), 1);
+			hop_mode: 'double' } }).relays), 1);
+	eq('servers filter the selected-entry hop mode',
+		length(m.servers.call({ args: { locations: [ 'fr' ], hop_mode: 'multi' } }).relays), 1);
 	// Garbage entries in the set are dropped, not passed through to the cache.
 	eq('servers ignore malformed location entries',
 		length(m.servers.call({ args: { locations: [ 'nl', 'not a code', 42 ],
 			hop_mode: 'standard' } }).relays), 2);
 	eq('servers with no selection return nothing',
 		length(m.servers.call({ args: { hop_mode: 'standard' } }).relays), 0);
-	// The public key stays in the cache: the browser has no use for it and it
-	// is the one field that would let a compromised view build a tunnel.
+	// The endpoints stay in the cache: the browser has no use for them and
+	// they are what would let a compromised view build a tunnel.
 	let rel = m.servers.call({ args: { locations: [ 'nl' ], hop_mode: 'standard' } }).relays;
-	ok('servers never expose the relay public key', rel[0].public_key == null);
+	ok('servers never expose the endpoints or the public key',
+		rel[0].endpoints == null && index(sprintf('%J', rel), SV.KEY) < 0);
 	ok('servers carry the grouping fields the UI needs',
-		rel[0].country_code != null && rel[0].city_code != null && rel[0].name != null);
+		rel[0].id != null && rel[0].country != null && rel[0].city_code != null && rel[0].name != null);
+	eq('servers of another provider come from its own cache',
+		m.servers.call({ args: { provider: 'rpcauth', locations: [ 'nl' ] } }).available, false);
 
 	// With no cache on disk the UI must be told to fetch, not shown an empty list.
 	global.MOCK_UCI.burrow.main.cache_dir = RUN + '/pvrpcd_absent';
@@ -196,6 +290,12 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	eq('servers unavailable without a cache',
 		m.servers.call({ args: { locations: [ 'nl' ] } }).available, false);
 	global.MOCK_UCI.burrow.main.cache_dir = cdir;
+
+	// Without a provider there is no list to read.
+	global.MOCK_UCI.burrow.main.provider = null;
+	ok('locations need a provider or an instance that has one', m.locations.call().error != null);
+	eq('servers need one too', m.servers.call({ args: { locations: [ 'nl' ] } }).available, false);
+	global.MOCK_UCI.burrow.main.provider = 'local';
 }
 
 // 3b. A servers reply has to fit in ONE ubus message (issue #4). ubusd drops a
@@ -244,33 +344,28 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	eq('blob model: one u32 field', ubus_reply_len({ a: 1 }), 16 + 12);
 	eq('blob model: an array of one short string', ubus_reply_len({ relays: [ 'x' ] }), 16 + 28);
 
-	// A fleet the size of Proton's US one: thousands of logicals, one server
-	// each, spread over a dozen cities, plus a small neighbour for set unions.
+	// A fleet the size of the largest real country: thousands of servers,
+	// spread over a dozen cities, plus a small neighbour for set unions.
 	let cities = [ 'New York City', 'Los Angeles', 'Chicago', 'Dallas', 'Miami',
 		'Seattle', 'Atlanta', 'Denver', 'Phoenix', 'Secaucus', 'Ashburn', 'San Jose' ];
-	function logical(cc, i, city) {
-		return {
-			Name: sprintf('%s-%s#%d', uc(cc), uc(substr(city, 0, 2)), i),
-			EntryCountry: uc(cc), ExitCountry: uc(cc), City: city,
-			Tier: (i % 10) ? 2 : 0, Features: (i % 3) ? 0 : 16,
-			Score: 1.0 + i / 10000.0, Load: i % 100, Status: 1,
-			Servers: [ { EntryIP: sprintf('10.%d.%d.1', (i >> 8) & 255, i & 255),
-				Domain: sprintf('node-%s-%02d.protonvpn.net', cc, i % 90),
-				X25519PublicKey: 'lDqI02+FFU6CeisxCSKxVgi28TKT9SowZybo1M4abEU=',
-				Status: 1 } ]
-		};
+	function server_of(cc, i, city) {
+		return SV.server(sprintf('%s-%s#%d', uc(cc), uc(substr(city, 0, 2)), i), {
+			name: sprintf('%s %s #%d', uc(cc), city, i), country: cc, city: city,
+			ipv6: (i % 3) == 0, load: i % 100, score: 1.0 + i / 10000.0,
+			features: (i % 10) ? [ 'p2p', 'streaming' ] : [ 'free' ],
+			host: sprintf('10.%d.%d.1', (i >> 8) & 255, i & 255) });
 	}
 	let fleet = [];
 	for (let i = 1; i <= 5000; i++)
-		push(fleet, logical('us', i, cities[i % length(cities)]));
+		push(fleet, server_of('us', i, cities[i % length(cities)]));
 	for (let i = 1; i <= 400; i++)
-		push(fleet, logical('ca', i, 'Toronto'));
-	let big = _cache.normalize(fleet);
+		push(fleet, server_of('ca', i, 'Toronto'));
+	let big = SV.doc(fleet);
 	let bdir = RUN + '/pvrpcd_big_' + time();
 	mkdir(bdir);
 	ok('large fixture cache written',
-		_cache.write_cache(big, bdir + '/burrow_servers_cache.json') == true);
-	big = _cache.read_cache(bdir + '/burrow_servers_cache.json');
+		_cache.write_cache(big, bdir + '/burrow_servers_local.json') == true);
+	big = _cache.read_cache(bdir + '/burrow_servers_local.json');
 	global.MOCK_UCI.burrow.main.cache_dir = bdir;
 
 	// What the old single reply would have weighed: the reason for the paging.
@@ -295,7 +390,7 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 				oversized++;
 			stamps['' + rep.generation] = true;
 			for (let r in rep.relays)
-				push(names, r.name + '@' + r.hostname);
+				push(names, r.id + '@' + r.city_code);
 			if (rep.next == null)
 				break;
 			if (type(rep.next) != 'int' || rep.next <= offset) {
@@ -309,7 +404,7 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	function names_of(list) {
 		let out = [];
 		for (let r in list)
-			push(out, r.name + '@' + r.hostname);
+			push(out, r.id + '@' + r.city_code);
 		return out;
 	}
 	let cases = [
@@ -376,13 +471,13 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	// with another list, then give it the timestamp of the old one — the walk
 	// has to see a different generation all the same.
 	let gen1 = m.servers.call({ args: { locations: [ 'us' ], offset: 0 } }).generation;
-	let again = _cache.normalize([ logical('us', 9001, 'Austin') ]);
+	let again = SV.doc([ server_of('us', 9001, 'Austin') ]);
 	ok('replacement cache written',
-		_cache.write_cache(again, bdir + '/burrow_servers_cache.json') == true);
-	let raw = json(readfile(bdir + '/burrow_servers_cache.json'));
+		_cache.write_cache(again, bdir + '/burrow_servers_local.json') == true);
+	let raw = json(readfile(bdir + '/burrow_servers_local.json'));
 	raw.cached_at_epoch = big.cached_at_epoch;
 	raw.cached_at = big.cached_at;
-	_common.atomic_write(bdir + '/burrow_servers_cache.json', sprintf('%J', raw));
+	_common.atomic_write(bdir + '/burrow_servers_local.json', sprintf('%J', raw));
 	let gen2 = m.servers.call({ args: { locations: [ 'us' ], offset: 0 } }).generation;
 	ok('a generation is a non-empty string', type(gen1) == 'string' && length(gen1) > 0);
 	ok('a cache replaced within the same second has another generation', gen1 != gen2);
@@ -390,7 +485,7 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	// setting that picks the directory can change between two pages.
 	let bdir2 = bdir + '_copy';
 	mkdir(bdir2);
-	_common.atomic_write(bdir2 + '/burrow_servers_cache.json', sprintf('%J', raw));
+	_common.atomic_write(bdir2 + '/burrow_servers_local.json', sprintf('%J', raw));
 	global.MOCK_UCI.burrow.main.cache_dir = bdir2;
 	ok('the same cache at another path has another generation',
 		m.servers.call({ args: { locations: [ 'us' ], offset: 0 } }).generation != gen2);
@@ -412,7 +507,7 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	// 3c. Nothing that reaches the bus may exceed it, whatever the cache holds.
 	//     A cache on disk is not necessarily one this version normalized (an
 	//     older package wrote it, or it was edited by hand), so the reply path
-	//     cannot rely on normalization alone. Both records below are
+	//     cannot rely on validation alone. Both records below are
 	//     hostile: one field of 1.1 million characters, and one field that
 	//     is an array of 90 000 zeros — 270 KB as JSON but over 1 MB as blob.
 	let long_name = 'x';
@@ -422,21 +517,19 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	let zeros = [];
 	for (let i = 0; i < 90000; i++)
 		push(zeros, 0);
-	// A relay record as the cache stores it.
-	let cached_relay = (name) => ({ hostname: 'node-us-01.protonvpn.net',
-		ip_address: '10.0.0.1', name: name, public_key: 'k', load: 10, score: 1.5,
-		features: 0, secure_core: false, tor: false, entry_country: 'us', tier: 2,
-		location: 'us-chicago', port: 51820, active: true, country_code: 'us',
-		city_code: 'us-chicago', city: 'Chicago' });
+	// A server record as the cache stores it.
+	let cached_relay = (id, name) => ({ id: id, name: name, country: 'us', city: 'Chicago',
+		city_code: 'us-chicago', load: 10, score: 1.5, hop_modes: [ 'standard' ], ipv6: false,
+		features: [], endpoints: [ { host: '10.0.0.1', port: 51820, public_key: SV.KEY } ] });
 	for (let bad in [ [ 'an oversized name', long_name ], [ 'a nested name', zeros ] ]) {
-		let doc = { countries: [ { code: 'us', name: 'US', display_name: 'US',
+		let doc = { provider: 'local', countries: [ { code: 'us', name: 'US', display_name: 'US',
 			gateway_count: 2, cities: [ { code: 'us-chicago', name: 'Chicago',
 				country: 'US', country_code: 'us', gateway_count: 2,
-				relays: [ cached_relay('US#1'), cached_relay(bad[1]) ] } ] } ],
-			stats: { countries: 1, cities: 1, gateways: 2, servers_seen: 2 } };
+				relays: [ cached_relay('US#1', 'US#1'), cached_relay('US#2', bad[1]) ] } ] } ],
+			stats: { countries: 1, cities: 1, gateways: 2, endpoints: 2, servers_seen: 2 } };
 		let hdir = sprintf('%s/pvrpcd_hostile_%d_%d', RUN, time(), length(bad[0]));
 		mkdir(hdir);
-		_cache.write_cache(doc, hdir + '/burrow_servers_cache.json');
+		_cache.write_cache(doc, hdir + '/burrow_servers_local.json');
 		global.MOCK_UCI.burrow.main.cache_dir = hdir;
 		for (let args in [ { country: 'us' }, { country: 'us', offset: 0 },
 		                   { locations: [ 'us' ] }, { locations: [ 'us' ], offset: 0 },
@@ -453,19 +546,17 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 }
 
 // 4. refresh_status: the UI polls this while a fetch runs, so the idle answer
-//    must be a state object rather than null.
+//    must be a state object rather than null. One status per provider.
 {
 	eq('refresh_status idle without a job file', m.refresh_status.call().state, 'idle');
-	_cache.write_fetch_status({ state: 'running', progress: 10 });
+	_cache.write_fetch_status('local', { state: 'running', progress: 10 });
 	eq('refresh_status reports a running job', m.refresh_status.call().state, 'running');
+	eq('refresh_status is per provider',
+		m.refresh_status.call({ args: { provider: 'rpcauth' } }).state, 'idle');
 	// A refresh cannot even be started while one is in flight.
-	_api.session_store({ uid: 'u', access_token: 'a', refresh_token: 'r',
-		access_expires_at: time() + 1800, session_expires_at: time() + 30 * 86400,
-		scope: 'vpn', twofa: false });
 	eq('refresh_locations refuses to stack jobs',
 		m.refresh_locations.call({}).already_running, true);
-	unlink(_api.SESSION_FILE);
-	unlink(_common.FETCH_STATUS_FILE);
+	unlink(_common.fetch_status_path('local'));
 	eq('refresh_status idle again', m.refresh_status.call().state, 'idle');
 }
 
@@ -474,7 +565,7 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 //     start an apply and poll it, and a poll must never come back null.
 {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance',
-		interface: 'burrow', cache_dir: cdir } }, network: {} };
+		interface: 'burrow', provider: 'local', cache_dir: cdir } }, network: {} };
 
 	eq('apply_status idle without a job file', m.apply_status.call({}).state, 'idle');
 	eq('apply_start rejects an unknown instance',
@@ -507,86 +598,139 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	eq('apply_status idle again', m.apply_status.call({}).state, 'idle');
 }
 
-// 5. Credential-facing methods, all on their offline branch. None of these may
-//    reach the network, and none may echo a secret back to the browser.
+// 5. Credential-facing methods. Sign-in is one generic relay: the payload
+//    goes to the provider unchanged, its answer (including a `next` prompt)
+//    comes back unchanged, and no secret is ever echoed to the browser.
 {
-	eq('session_state without a session', m.session_state.call({}).state, 'no_session');
-	eq('session_state asks for a login', m.session_state.call({}).action_required, 're_login');
-	// The client version this package stamps, carried on a call the page
-	// already makes when it loads. Without it the "built into the package"
-	// option can only be offered unnamed until somebody presses Fetch — a
-	// network round trip to read a label, on the one control people reach for
-	// when a sign-in has just been refused for being too old.
-	eq('session_state names the built-in client version, with no session',
-		m.session_state.call({}).app_version_builtin,
-		require('burrow.api').builtin_app_version());
-	eq('account without a session', m.account.call({}).error, 'not logged in');
-	eq('refresh_locations without a session', m.refresh_locations.call({}).error, 'not logged in');
+	let P = { args: { provider: 'rpcauth' } };
+	let with_args = (a) => { let o = { provider: 'rpcauth' }; for (let k, v in a) o[k] = v; return { args: o }; };
 
-	// auth_info is the SRP step-1 relay; the username is bounded before it ever
-	// becomes part of a request URL.
-	eq('auth_info rejects an empty username',
-		m.auth_info.call({ args: { username: '' } }).error, 'invalid username');
-	eq('auth_info rejects a whitespace-only username',
-		m.auth_info.call({ args: { username: '   ' } }).error, 'invalid username');
-	let long_name = '';
-	for (let i = 0; i < 200; i++)
-		long_name += 'a';
-	eq('auth_info rejects an over-long username',
-		m.auth_info.call({ args: { username: long_name } }).error, 'invalid username');
+	let ss = m.session_state.call(P);
+	eq('session_state without a session', [ ss.logged_in, ss.provider ], [ false, 'rpcauth' ]);
+	eq('session_state asks for a login', ss.action, 'login');
+	eq('account without a session', [ m.account.call(P).error, m.account.call(P).code ],
+		[ 'not logged in', 'not_logged_in' ]);
+	// A list that needs a session is not even started without one.
+	eq('refresh_locations without a session', [ m.refresh_locations.call(P).error,
+		m.refresh_locations.call(P).code ], [ 'not logged in', 'not_logged_in' ]);
 
-	// auth_finish carries the browser-computed proof. Both completeness and
-	// encoding are checked before the proof is forwarded.
-	eq('auth_finish rejects a missing proof',
-		m.auth_finish.call({ args: {} }).error, 'incomplete SRP proof');
-	eq('auth_finish rejects a partial proof',
-		m.auth_finish.call({ args: { username: 'u', srp_session: 's',
-			client_ephemeral: 'AAAA' } }).error, 'incomplete SRP proof');
-	eq('auth_finish rejects a non-base64 ephemeral',
-		m.auth_finish.call({ args: { username: 'u', srp_session: 's',
-			client_ephemeral: 'not base64!', client_proof: 'AAAA' } }).error,
-		'malformed SRP proof encoding');
-	eq('auth_finish rejects a non-base64 proof',
-		m.auth_finish.call({ args: { username: 'u', srp_session: 's',
-			client_ephemeral: 'AAAA', client_proof: '../../etc/passwd' } }).error,
-		'malformed SRP proof encoding');
+	// The payload is checked for shape only; what it holds is the provider's.
+	eq('login rejects a payload that is not an object',
+		m.login.call(with_args({ payload: 'token' })).code, 'invalid_input');
+	eq('login relays the provider\'s refusal with its code',
+		m.login.call(with_args({ payload: { token: 'wrong' } })),
+		{ ok: false, error: 'token refused', code: 'bad_credentials', retry_after: null });
+	let r = m.login.call(with_args({ payload: { token: 'twofa' } }));
+	eq('login relays the next prompt unchanged', r, { ok: false, next: { step: 'totp', data: { digits: 6 } } });
+	eq('session_state reports the pending second factor',
+		[ m.session_state.call(P).logged_in, m.session_state.call(P).action ], [ false, 'second_factor' ]);
+	eq('a wrong code comes back as second_factor',
+		m.login.call(with_args({ payload: { step: 'totp', code: '000000' } })).code, 'second_factor');
+	eq('and the sign-in is still pending', m.session_state.call(P).action, 'second_factor');
+	eq('the right code completes the sign-in',
+		m.login.call(with_args({ payload: { step: 'totp', code: '123456' } })), { ok: true });
+	ss = m.session_state.call(P);
+	eq('session_state reports the session', [ ss.logged_in, ss.account ], [ true, 'tester' ]);
+	ok('session_state never returns the session token', index(sprintf('%J', ss), 'sess-') < 0);
+	eq('login of a provider without sign-in is a no-op success',
+		m.login.call({ args: { provider: 'local', payload: {} } }), { ok: true });
 
-	// TOTP codes are 6-8 digits; anything else is rejected locally so a typo
-	// does not burn one of the account's rate-limited attempts.
-	eq('set_totp rejects letters', m.set_totp.call({ args: { code: 'abcdef' } }).error,
-		'invalid TOTP code');
-	eq('set_totp rejects a short code', m.set_totp.call({ args: { code: '123' } }).error,
-		'invalid TOTP code');
-	eq('set_totp rejects an over-long code',
-		m.set_totp.call({ args: { code: '1234567890' } }).error, 'invalid TOTP code');
-	eq('set_totp rejects a missing code', m.set_totp.call({ args: {} }).error,
-		'invalid TOTP code');
+	// The account card and the device list, where the provider has them.
+	eq('account relays the provider\'s card', m.account.call(P).account.tier, 'test');
+	eq('account of a provider without a card is unsupported',
+		m.account.call({ args: { provider: 'local' } }).code, 'unsupported');
+	eq('devices lists the account\'s devices', m.devices.call(P).devices, [ { id: 'dev-1', name: 'router' } ]);
+	eq('devices of a provider without a limit is unsupported',
+		m.devices.call({ args: { provider: 'local' } }).code, 'unsupported');
+	eq('remove_device rejects an empty id', m.remove_device.call(with_args({ id: '' })).code, 'invalid_input');
+	eq('remove_device rejects a multi-line id',
+		m.remove_device.call(with_args({ id: 'dev-1\nx' })).code, 'invalid_input');
+	eq('remove_device relays the provider\'s refusal',
+		m.remove_device.call(with_args({ id: 'dev-9' })).code, 'invalid_input');
+	eq('remove_device frees a slot', [ m.remove_device.call(with_args({ id: 'dev-1' })).ok,
+		calls('rpcauth').remove_device ], [ true, 1 ]);
+	eq('remove_device of a provider without a limit is unsupported',
+		m.remove_device.call({ args: { provider: 'local', id: 'dev-1' } }).code, 'unsupported');
+
+	// A provider's own calls, each through the relay of its access class.
+	eq('provider_rpc relays a read method',
+		m.provider_rpc.call(with_args({ method: 'echo', args: { a: 1 } })), { ok: true, echo: { a: 1 } });
+	eq('provider_rpc refuses a write method',
+		m.provider_rpc.call(with_args({ method: 'bump', args: {} })).code, 'invalid_input');
+	eq('and it did not run', calls('rpcauth').bump, null);
+	eq('provider_rpc_write relays a write method',
+		m.provider_rpc_write.call(with_args({ method: 'bump', args: {} })), { ok: true, count: 1 });
+	eq('provider_rpc_write refuses a read method',
+		m.provider_rpc_write.call(with_args({ method: 'echo', args: {} })).code, 'invalid_input');
+	eq('an unknown rpc method is unsupported',
+		m.provider_rpc.call(with_args({ method: 'nosuch', args: {} })).code, 'unsupported');
+	eq('a provider without an rpc table has no methods',
+		m.provider_rpc.call({ args: { provider: 'local', method: 'echo', args: {} } }).code, 'unsupported');
+	eq('rpc arguments that are not an object arrive as an empty one',
+		m.provider_rpc.call(with_args({ method: 'echo', args: 'x' })).echo, {});
+
+	// Refresh the session on demand: maintain() with force.
+	eq('refresh_session runs a forced maintain', [ m.refresh_session.call(P).ok,
+		calls('rpcauth').maintain_forced ], [ true, 1 ]);
+	eq('refresh_locations with a session starts', m.refresh_locations.call(P).started, true);
+
+	// Signing out takes the provider's tunnels down first, and only those.
+	global.MOCK_UCI = { burrow: {
+		main: { '.type': 'instance', interface: 'burrow', provider: 'local', enabled: '1', cache_dir: cdir },
+		extra: { '.type': 'instance', interface: 'pv_extra', provider: 'rpcauth', enabled: '1' } },
+		network: { burrow: { '.type': 'interface', auto: '1' }, pv_extra: { '.type': 'interface', auto: '1' } },
+		firewall: {} };
+	eq('logout ok', m.logout.call(P).ok, true);
+	eq('logout takes the provider\'s instances down',
+		[ global.MOCK_UCI.burrow.extra.enabled, global.MOCK_UCI.network.pv_extra.auto ], [ '0', '0' ]);
+	eq('and leaves other providers\' instances alone',
+		[ global.MOCK_UCI.burrow.main.enabled, global.MOCK_UCI.network.burrow.auto ], [ '1', '1' ]);
+	eq('session_state after logout', m.session_state.call(P).logged_in, false);
+	eq('refresh_session without a session relays not_logged_in', m.refresh_session.call(P).code,
+		'not_logged_in');
+	// The provider follows the instance when none is named.
+	eq('the instance\'s provider is used when none is named',
+		m.session_state.call({ args: { instance: 'extra' } }).provider, 'rpcauth');
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
+		provider: 'local', cache_dir: cdir } }, network: {} };
+	unlink(CTX.store_path('rpcauth'));
 }
 
 // 6. Instance-scoped write methods reject an unknown instance before doing any
 //    work — this is the guard that keeps a typo from acting on 'main'.
 {
 	for (let name in [ 'apply', 'apply_start', 'rotate_now', 'disconnect',
-	                   'certificate_renew', 'clear_credentials', 'external_ip' ])
+	                   'key_renew', 'clear_credentials', 'external_ip' ])
 		eq(name + ' rejects an unknown instance',
 			m[name].call({ args: { instance: 'nope' } }).error, 'no such instance');
+	// Provider-scoped methods have nothing to act on without a provider.
+	for (let name in [ 'session_state', 'login', 'logout', 'account', 'devices', 'provider_rpc',
+	                   'provider_rpc_write', 'refresh_session', 'refresh_locations', 'refresh_status' ])
+		ok(name + ' needs a provider or a known instance',
+			type(m[name].call({ args: { instance: 'nope', payload: {} } }).error) == 'string');
 }
 
 // 7. apply / rotate_now on a configured-but-logged-out instance.
 {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		country_code: 'nl', hop_mode: 'standard', cache_dir: cdir } },
+		provider: 'rpcauth', country_code: 'nl', hop_mode: 'standard', cache_dir: cdir } },
 		network: {} };
-	// Without a session there is no certificate to register, so apply must fail
+	// Without a session there is no key to register, so apply must fail
 	// loudly with the actionable error rather than half-configure the interface.
 	let ap = m.apply.call({});
 	eq('apply fails without a session', ap.state, 'failure');
-	eq('apply names the missing session', ap.error, 'not logged in');
+	eq('apply names the missing session', [ ap.error, ap.code ], [ 'not logged in', 'not_logged_in' ]);
 	ok('apply wrote no interface', global.MOCK_UCI.network.burrow == null);
+	eq('apply recorded no registration', _registration.read('main'), null);
+
+	// An instance without a provider is not runnable, and says so.
+	global.MOCK_UCI.burrow.main.provider = null;
+	ap = m.apply.call({});
+	eq('apply refuses an instance without a provider', [ ap.state, ap.runnable ], [ 'failure', false ]);
 
 	// A pinned server turns rotation into a no-op instead of an error.
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		fixed_server: 'NL#85', cache_dir: cdir } },
+		provider: 'local', fixed_server: 'NL#1', cache_dir: cdir } },
 		network: { burrow: { '.type': 'interface', private_key: KEY } } };
 	let rn = m.rotate_now.call({});
 	eq('rotate_now skipped with a pinned server', rn.skipped, true);
@@ -595,9 +739,30 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	// Without a key there is nothing to rotate; say so instead of burning
 	// max_retries on candidates that cannot possibly hand shake.
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		cache_dir: cdir } }, network: {} };
+		provider: 'local', cache_dir: cdir } }, network: {} };
 	eq('rotate_now skipped without a keypair',
 		m.rotate_now.call({}).reason, 'instance has no keypair yet; apply first');
+}
+
+// 7b. key_renew: renew the instance's registration in place, through its
+//     provider. Never a new slot: without a registration there is nothing
+//     to renew.
+{
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
+		provider: 'local', cache_dir: cdir } }, network: {} };
+	let kr = m.key_renew.call({});
+	eq('key_renew without a registration says to apply first',
+		[ kr.ok, kr.code, index(kr.error || '', 'apply first') >= 0 ], [ false, 'invalid_input', true ]);
+	let res = _instance.resolve(cursor(), 'main');
+	let reg = _apply_mod.ensure_registration(cursor(), res);
+	ok('a registration to renew', reg.ok === true && reg.registration.id != null);
+	let before = calls('local');
+	kr = m.key_renew.call({ args: { instance: 'main' } });
+	eq('key_renew renews it in place', [ kr.ok, kr.registration.id, kr.key_changed ],
+		[ true, reg.registration.id, false ]);
+	eq('through the provider', calls('local').renew, (before.renew || 0) + 1);
+	ok('key_renew never returns the private key',
+		index(sprintf('%J', kr), global.MOCK_UCI.network.burrow.private_key) < 0);
 }
 
 // 8. disconnect must take the tunnel down AND release the managed routing
@@ -605,7 +770,7 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 //    table, which looks like a total loss of internet.
 {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		enabled: '1', routing_table: 'pvx', source_network: 'lan', cache_dir: cdir } },
+		provider: 'local', enabled: '1', routing_table: 'pvx', source_network: 'lan', cache_dir: cdir } },
 		network: {
 			burrow: { '.type': 'interface', private_key: KEY, auto: '1',
 				burrow_managed_routing: '1' },
@@ -618,18 +783,20 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	eq('disconnect flips the master switch off', global.MOCK_UCI.burrow.main.enabled, '0');
 	eq('disconnect keeps the interface down', global.MOCK_UCI.network.burrow.auto, '0');
 	ok('disconnect releases the steering rule', global.MOCK_UCI.network.steerrule == null);
+	ok('disconnect keeps the registration', _registration.read('main') != null);
 
-	// clear_credentials is the step beyond disconnect: it drops the identity so
+	// clear_credentials goes one further than disconnect: it drops the identity so
 	// the instance reports 'not_configured' again, but must keep the interface
 	// section and the settings — otherwise "log out" would silently destroy a
 	// configured tunnel the user only wanted to re-key.
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		country_code: 'nl', cache_dir: cdir } },
+		provider: 'local', country_code: 'nl', cache_dir: cdir } },
 		network: {
 			burrow: { '.type': 'interface', private_key: KEY, auto: '1' },
 			pvpeer: { '.type': 'wireguard_burrow', interface: 'burrow',
 				endpoint_host: '1.2.3.4' }
 		} };
+	let unreg0 = calls('local').unregister || 0;
 	eq('clear_credentials ok', m.clear_credentials.call({}).ok, true);
 	ok('clear_credentials removes the key',
 		global.MOCK_UCI.network.burrow.private_key == null);
@@ -640,6 +807,9 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 		global.MOCK_UCI.network.burrow.auto, '0');
 	ok('clear_credentials keeps the settings',
 		global.MOCK_UCI.burrow.main.country_code == 'nl');
+	// The registration goes too, or the dropped key keeps a device slot.
+	eq('clear_credentials unregisters the key through the provider',
+		[ _registration.read('main'), calls('local').unregister ], [ null, unreg0 + 1 ]);
 	eq('the instance is back to not_configured', m.status.call().state, 'not_configured');
 }
 
@@ -647,7 +817,7 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 //    because deleting 'main' resets every one of its settings.
 {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		cache_dir: cdir } }, network: {} };
+		provider: 'rpcauth', cache_dir: cdir } }, network: {} };
 
 	eq('create rejects a missing name', m.create_instance.call({ args: {} }).error,
 		'invalid instance name');
@@ -660,18 +830,38 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 	eq('create rejects the reserved globals name',
 		m.create_instance.call({ args: { instance: 'globals' } }).error, 'this name is reserved');
 
-	let cr = m.create_instance.call({ args: { instance: 'extra' } });
+	let cr = m.create_instance.call({ args: { instance: 'extra', provider: 'local' } });
 	eq('create ok', cr.ok, true);
 	eq('create derives the interface name', cr.interface, 'pv_extra');
+	eq('create sets the provider', [ cr.provider, global.MOCK_UCI.burrow.extra.provider,
+		global.MOCK_UCI.burrow.extra.enabled ], [ 'local', 'local', '1' ]);
 	ok('create rejects a duplicate',
 		m.create_instance.call({ args: { instance: 'extra' } }).error != null);
 	eq('instances lists both', length(m.instances.call().instances), 2);
+
+	// Every instance takes a device slot of its provider's account.
+	let lim = m.create_instance.call({ args: { instance: 'third', provider: 'rpcauth' } });
+	eq('create refuses past the provider\'s device limit',
+		[ lim.code, global.MOCK_UCI.burrow.third ], [ 'device_limit', null ]);
+	ok('create refuses a provider that is not installed',
+		index(m.create_instance.call({ args: { instance: 'third', provider: 'nosuch' } }).error || '',
+			'not installed') >= 0 && global.MOCK_UCI.burrow.third == null);
+	let bare = m.create_instance.call({ args: { instance: 'bare' } });
+	eq('create without a provider makes an instance that is not runnable yet',
+		[ bare.ok, bare.provider, global.MOCK_UCI.burrow.bare.enabled ], [ true, null, '0' ]);
+	eq('which status reports', m.status.call({ args: { instance: 'bare' } }).action_required, 'set_provider');
+	m.delete_instance.call({ args: { instance: 'bare' } });
 
 	eq('delete rejects a missing name', m.delete_instance.call({ args: {} }).error,
 		'invalid instance name');
 	eq('delete rejects an unknown instance',
 		m.delete_instance.call({ args: { instance: 'ghost' } }).error, 'no such instance');
+	_registration.record('extra', 'local', { id: 'dev-extra-1', addresses: [ '10.64.9.2/32' ],
+		expires_at: time() + 86400 }, null);
+	let unreg0 = calls('local').unregister || 0;
 	eq('delete ok', m.delete_instance.call({ args: { instance: 'extra' } }).ok, true);
+	eq('delete unregisters the key through the provider',
+		[ _registration.read('extra'), calls('local').unregister ], [ null, unreg0 + 1 ]);
 	eq('instances back to one', length(m.instances.call().instances), 1);
 }
 
@@ -680,14 +870,15 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 //     uci-defaults does not re-run an old migration.
 {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		country_code: 'nl', rotation_enabled: '1', config_version: '1', cache_dir: cdir } },
+		provider: 'local', country_code: 'nl', rotation_enabled: '1', config_version: '1', cache_dir: cdir } },
 		network: { burrow: { '.type': 'interface', private_key: KEY,
 			vpn_type: 'burrow' } } };
 	let rr = m.delete_instance.call({ args: { instance: 'main' } });
 	ok('main reset ok', rr.ok == true && rr.reset == 'main');
 	ok('main section kept', global.MOCK_UCI.burrow.main != null);
 	ok('main options wiped', global.MOCK_UCI.burrow.main.country_code == null &&
-		global.MOCK_UCI.burrow.main.rotation_enabled == null);
+		global.MOCK_UCI.burrow.main.rotation_enabled == null &&
+		global.MOCK_UCI.burrow.main.provider == null);
 	eq('migration stamp kept', global.MOCK_UCI.burrow.main.config_version, '1');
 	ok('main network interface removed', global.MOCK_UCI.network.burrow == null);
 }
@@ -696,7 +887,7 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 // call, or a polling UI exhausts ubusd's descriptors.
 {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		cache_dir: cdir } },
+		provider: 'local', cache_dir: cdir } },
 		network: { burrow: { '.type': 'interface', private_key: KEY } } };
 	global.MOCK_UBUS = { 'network.interface.burrow~status': { up: true, l3_device: 'burrow' } };
 	global.MOCK_UBUS_OPEN = 0;
@@ -736,5 +927,9 @@ ok('fixture cache written', _cache.write_cache(cache, cdir + '/burrow_servers_ca
 }
 
 unlink(RUN + '/burrow_rotate_state.json');
+for (let id in [ 'local', 'rpcauth' ])
+	unlink(CTX.store_path(id));
+for (let n in [ 'main', 'extra', 'bare' ])
+	_registration.forget(n);
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL RPCD TESTS PASSED');
 exit(fails ? 1 : 0);

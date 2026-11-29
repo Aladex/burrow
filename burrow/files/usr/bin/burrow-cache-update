@@ -1,28 +1,35 @@
 #!/usr/bin/ucode -S
 // SPDX-License-Identifier: MIT
 // One-shot burrow server-list cache updater. Invoked by the burrow
-// procd service and safe to run manually. Requires a live session (the
-// /vpn/logicals endpoint is authenticated). Any CLI arguments are ignored.
+// procd service and safe to run manually: `burrow-cache-update [provider]`
+// refreshes that provider's list, or the list of every provider an instance
+// uses. A provider whose list needs a session skips without one.
 
 'use strict';
 
 import { cursor } from 'uci';
 const _common = require('burrow.common');
-const load_settings = _common.load_settings,
-      cache_file_path = _common.cache_file_path,
-      log = _common.log;
-const fetch_and_build = require('burrow.cache').fetch_and_build;
+const log = _common.log;
+const _cache = require('burrow.cache');
+const _instance = require('burrow.instance');
 
 let uci = cursor();
-let settings = load_settings(uci);
-let path = cache_file_path(settings);
-
-let res = fetch_and_build(path);
-if (!res || res.error) {
-	log('cache update failed: ' + (res ? res.error : 'unknown error'));
-	exit(1);
+let ids = (length(ARGV) && _common.validate_provider_id(ARGV[0])) ? [ ARGV[0] ] : _instance.providers_in_use(uci);
+if (!length(ids)) {
+	log('cache update: no instance has a provider yet');
+	exit(0);
 }
-
-printf('burrow-cache-update: cached %d servers in %d cities across %d countries -> %s\n',
-	res.stats.gateways, res.stats.cities, res.stats.countries, path);
-exit(0);
+let rc = 0;
+for (let id in ids) {
+	let res = _cache.refresh(uci, id);
+	if (res.error) {
+		log(sprintf('cache update failed (%s): %s', id, res.error));
+		rc = 1;
+	} else if (res.skipped) {
+		printf('burrow-cache-update: %s: skipped (%s)\n', id, res.reason);
+	} else {
+		printf('burrow-cache-update: %s: cached %d servers in %d cities across %d countries -> %s\n',
+			id, res.stats.gateways, res.stats.cities, res.stats.countries, res.path);
+	}
+}
+exit(rc);

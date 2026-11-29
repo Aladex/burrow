@@ -147,10 +147,27 @@ function invoke(provider, fname, args) {
 	}
 }
 
+// The ids of the providers installed on the module path, sorted. Whether
+// each one loads is load()'s question; this only finds the files.
+function installed(search) {
+	let out = [];
+	for (let pat in (search || REQUIRE_SEARCH_PATH)) {
+		if (type(pat) != 'string' || substr(pat, -4) != '*.uc')
+			continue;
+		let dir = substr(pat, 0, length(pat) - 4) + 'burrow/provider';
+		for (let n in (lsdir(dir) || [])) {
+			let m = match(n, /^([a-z][a-z0-9]{1,15})\.uc$/);
+			if (m && index(out, m[1]) < 0)
+				push(out, m[1]);
+		}
+	}
+	return sort(out);
+}
+
 // Forget what this process loaded (tests, and a package upgrade in a
 // long-lived process).
 function reset() {
 	loaded = {};
 }
 
-return { load, for_instance, invoke, locate, owned_files, reset };
+return { load, for_instance, invoke, locate, owned_files, installed, reset };

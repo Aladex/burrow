@@ -23,8 +23,7 @@ const should_refresh = _service.should_refresh,
       should_recover = _service.should_recover,
       watchdog_update = _service.watchdog_update,
       watchdog_result_update = _service.watchdog_result_update,
-      should_refresh_session = _service.should_refresh_session,
-      should_renew_certificate = _service.should_renew_certificate;
+      should_renew_registration = _service.should_renew_registration;
 
 let fails = 0;
 function ok(l, c) { if (c) printf('ok   %s\n', l); else { fails++; printf('FAIL %s\n', l); } }
@@ -243,38 +242,36 @@ function eq(l, g, w) {
 	eq('watchdog: a negative counter is normalized', watchdog_result_update(null, -5), 1);
 }
 
-// 6. Proton-specific credential horizons, at the exact thresholds.
-//    ACCESS_REFRESH_MARGIN=300s; the session horizon margin is
-//    SESSION_MAX_AGE - SESSION_REFRESH_AGE = 5 days; the certificate threshold
-//    is CERT_MAX_DAYS - CERT_RENEW_DAYS = 65 days before expiry.
+// 6. Key registration renewal, at the exact thresholds. The provider's own
+//    refresh_at wins; without one the registration is renewed RENEW_MARGIN
+//    (7 days) before it expires, or halfway through its life when that comes
+//    later. Session upkeep is the provider's maintain(), not decided here.
 {
 	let now = 100000;
-	let live = { access_expires_at: now + 1800, session_expires_at: now + 30 * 86400 };
+	const MARGIN = 7 * 86400;
+	// Registered long ago, so the halfway point is well before the margin.
+	let rec = (reg) => ({ provider: 'local', registration: reg, registered_at: now - 365 * 86400 });
 
-	eq('session: exactly at the access margin refreshes',
-		should_refresh_session({ ...live, access_expires_at: now + 300 }, now), true);
-	eq('session: one second outside the access margin waits',
-		should_refresh_session({ ...live, access_expires_at: now + 301 }, now), false);
-	eq('session: exactly at the session margin refreshes',
-		should_refresh_session({ ...live, session_expires_at: now + 5 * 86400 }, now), true);
-	eq('session: one second outside the session margin waits',
-		should_refresh_session({ ...live, session_expires_at: now + 5 * 86400 + 1 }, now), false);
-	// A session record without horizons (older format) must not loop the daemon
-	// into refreshing on every single tick.
-	eq('session: missing horizons never force a refresh',
-		should_refresh_session({ uid: 'u' }, now), false);
-
-	eq('certificate: exactly at the renew threshold renews',
-		should_renew_certificate({ expires_at: now + 65 * 86400, refresh_at: 0 }, now), true);
-	eq('certificate: one second before the threshold waits',
-		should_renew_certificate({ expires_at: now + 65 * 86400 + 1, refresh_at: 0 }, now), false);
-	// Proton's own RefreshTime wins over our threshold, in both directions.
-	eq('certificate: RefreshTime exactly reached renews',
-		should_renew_certificate({ expires_at: now + 365 * 86400, refresh_at: now }, now), true);
-	eq('certificate: RefreshTime in the future is respected',
-		should_renew_certificate({ expires_at: now + 365 * 86400, refresh_at: now + 1 }, now), false);
-	eq('certificate: a record without an expiry is ignored',
-		should_renew_certificate({ serial: 'x' }, now), false);
+	eq('registration: exactly at the renew margin renews',
+		should_renew_registration(rec({ expires_at: now + MARGIN }), now), true);
+	eq('registration: one second before the margin waits',
+		should_renew_registration(rec({ expires_at: now + MARGIN + 1 }), now), false);
+	// The provider's refresh_at wins over the margin, in both directions.
+	eq('registration: refresh_at exactly reached renews',
+		should_renew_registration(rec({ expires_at: now + 365 * 86400, refresh_at: now }), now), true);
+	eq('registration: refresh_at in the future is respected',
+		should_renew_registration(rec({ expires_at: now + MARGIN - 1, refresh_at: now + 1 }), now), false);
+	eq('registration: a record without an expiry is ignored',
+		should_renew_registration(rec({ id: 'x' }), now), false);
+	eq('registration: no record, nothing to renew', should_renew_registration(null, now), false);
+	// A short registration is not renewed the moment it is made: halfway
+	// through its life comes after the margin here.
+	let short = { provider: 'local', registration: { expires_at: now + 3 * 86400 },
+		registered_at: now - 86400 };
+	eq('registration: a short one waits for its halfway point',
+		should_renew_registration(short, now), false);
+	eq('registration: and renews once it is reached',
+		should_renew_registration(short, now + 86400), true);
 }
 
 // 7. Watchdog metadata shares the per-instance rotation state file. A recovery

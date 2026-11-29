@@ -105,8 +105,8 @@ const ERROR_CODES = [
 // form reads stdin and writes stdout; none names a file, so none can read or
 // overwrite one (openssl's -in/-out/-config/-engine/-pass file: and its
 // positional file arguments are all outside the list by construction). The
-// set is what Proton's Ed25519 handling needs once its sh pipelines become
-// chained calls, with base64 and byte slicing done in ucode:
+// set is what an Ed25519-certificate provider needs once its sh pipelines
+// become chained calls, with base64 and byte slicing done in ucode:
 //   genpkey -algorithm ED25519   new key, PEM private key on stdout
 //   pkey -pubout                 PEM private (stdin) -> PEM public
 //   pkey -outform DER            PEM private (stdin) -> PKCS#8 DER (seed = last 32 bytes)
@@ -146,7 +146,7 @@ const ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
 // are shorter and may not carry an underscore (`<id>_<option>` must split
 // unambiguously at the first one).
 const PROVIDER_ID_RE = /^[a-z][a-z0-9]{1,15}$/;
-// Server ids are what a user pins (`fixed_server`): Proton's logical names
+// Server ids are what a user pins (`fixed_server`): logical server names
 // carry '#' ('NL#85'), relay host names carry '-' and '.'.
 const SERVER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9#._:+-]{0,63}$/;
 const COUNTRY_RE = /^[a-z]{2}$/;

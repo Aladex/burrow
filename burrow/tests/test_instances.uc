@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: MIT
 // Instance lifecycle: several tunnels side by side, each with its own key,
-// certificate, interface and settings. The backend has always been written per
-// instance; these tests pin the contract down and cover the rpcd surface that
-// exposes it.
+// registration, interface and settings. The backend has always been written
+// per instance; these tests pin the contract down and cover the rpcd surface
+// that exposes it. Instances use the offline 'local' test provider
+// (tests/fixtures/loader), so registering and unregistering a key runs the
+// real provider path without a network.
 
 'use strict';
 
 import { cursor } from 'uci';
-import { unlink } from 'fs';
+import { unlink, readfile } from 'fs';
+
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
 
 const _apply = require('burrow.apply');
-const _api = require('burrow.api');
 const _common = require('burrow.common');
+const _instance = require('burrow.instance');
+const _registration = require('burrow.registration');
 
 let ok = true;
 function check(name, cond) {
@@ -22,84 +29,114 @@ function check(name, cond) {
 
 const statedir = getenv('BURROW_STATE_DIR') || '/etc/burrow';
 
+// How often the 'local' provider has been asked for `what` (it counts its
+// calls in its provider-scope store).
+function local_calls(what) {
+	let doc = null;
+	try {
+		doc = json(readfile(statedir + '/local.json') || 'null');
+	} catch (e) {
+		doc = null;
+	}
+	let calls = (type(doc) == 'object' && type(doc.provider) == 'object') ? doc.provider.calls : null;
+	return (type(calls) == 'object' && calls[what]) ? calls[what] : 0;
+}
+
 function reset_uci() {
 	global.MOCK_UCI = {
 		burrow: {
 			globals: { '.type': 'globals' },
-			main: { '.type': 'instance', interface: 'burrow' }
+			main: { '.type': 'instance', interface: 'burrow', provider: 'local' }
 		},
 		network: {}
 	};
 	return cursor();
 }
 
+function resolved(uci, name) {
+	return _instance.resolve(uci, name);
+}
+
 // ── creation ─────────────────────────────────────────────────────────────
 {
 	let uci = reset_uci();
-	let r = _apply.create_instance(uci, 'media');
+	let r = _apply.create_instance(uci, 'media', 'local');
 	check('create_instance succeeds', r.ok == true);
 	check('and derives the interface name from the instance', r.interface == 'pv_media');
 	check('the section is an instance', uci.get('burrow', 'media') == 'instance');
 	check('with the interface stored', uci.get('burrow', 'media', 'interface') == 'pv_media');
 	check('and enabled by default', uci.get('burrow', 'media', 'enabled') == '1');
+	check('and the provider stored', uci.get('burrow', 'media', 'provider') == 'local');
 
 	check('a duplicate name is refused',
-		(_apply.create_instance(uci, 'media') || {}).error != null);
+		(_apply.create_instance(uci, 'media', 'local') || {}).error != null);
 	check('the globals section name is reserved',
-		(_apply.create_instance(uci, 'globals') || {}).error != null);
+		(_apply.create_instance(uci, 'globals', 'local') || {}).error != null);
 	check('an invalid name is refused',
-		(_apply.create_instance(uci, 'no spaces!') || {}).error != null);
+		(_apply.create_instance(uci, 'no spaces!', 'local') || {}).error != null);
 	// 'pv_' + name has to stay within the netifd interface name limit.
 	check('a name too long for an interface is refused',
-		(_apply.create_instance(uci, 'abcdefghijklmnopqrstuvwxyz') || {}).error != null);
+		(_apply.create_instance(uci, 'abcdefghijklmnopqrstuvwxyz', 'local') || {}).error != null);
 
 	// Two instances must never end up sharing one WireGuard interface.
 	uci.set('network', 'pv_other', 'interface');
 	check('an interface that already exists is refused',
-		(_apply.create_instance(uci, 'other') || {}).error != null);
+		(_apply.create_instance(uci, 'other', 'local') || {}).error != null);
+
+	check('a provider that is not installed is refused',
+		(_apply.create_instance(uci, 'nowhere', 'missing') || {}).error != null &&
+		uci.get('burrow', 'nowhere') == null);
+
+	// Without a provider the instance exists but cannot run, so it is not
+	// switched on.
+	let bare = _apply.create_instance(uci, 'bare');
+	check('without a provider the instance is created but stays off',
+		bare.ok == true && bare.provider == null && uci.get('burrow', 'bare', 'enabled') == '0');
 }
 
-// ── per-instance keys and certificates ───────────────────────────────────
+// ── the device limit: one instance per slot ──────────────────────────────
 {
-	unlink(statedir + '/certificate.json');
 	let uci = reset_uci();
-	_apply.create_instance(uci, 'media');
+	let first = _apply.create_instance(uci, 'one', 'rotlimit');
+	check('the first instance of a one-slot provider is created', first.ok == true);
+	let second = _apply.create_instance(uci, 'two', 'rotlimit');
+	check('a second one is refused with device_limit',
+		second.ok == null && second.code == 'device_limit' && second.error != null);
+	check('and nothing of it is created', uci.get('burrow', 'two') == null);
+	check('the limit is per provider',
+		(_apply.create_instance(uci, 'three', 'local') || {}).ok == true);
+}
 
-	_api.session_store({ uid: 'u', access_token: 'a', refresh_token: 'r',
-		access_expires_at: time() + 1800, session_expires_at: time() + 86400,
-		scope: 'vpn', twofa: false });
+// ── per-instance keys and registrations ──────────────────────────────────
+{
+	unlink(_registration.STORE);
+	let uci = reset_uci();
+	_apply.create_instance(uci, 'media', 'local');
 
-	let serial = 100;
-	let real_create = _api.certificate_create;
-	_api.certificate_create = function(pubkey, mode, days, renew) {
-		return { ok: true, serial: '' + (++serial), mode: mode,
-			expires_at: time() + 365 * 86400, refresh_at: time() + 300 * 86400 };
-	};
-
-	check('main gets a keypair', (_apply.ensure_keypair(uci, 'main') || {}).ok == true);
+	check('main gets a keypair', (_apply.ensure_registration(uci, resolved(uci, 'main')) || {}).ok == true);
 	let k1 = uci.get('network', 'burrow', 'private_key');
-	check('media gets a keypair', (_apply.ensure_keypair(uci, 'media') || {}).ok == true);
+	check('media gets a keypair', (_apply.ensure_registration(uci, resolved(uci, 'media')) || {}).ok == true);
 	let k2 = uci.get('network', 'pv_media', 'private_key');
-	_api.certificate_create = real_create;
 
 	check('each instance has its own key', k1 != null && k2 != null && k1 != k2);
 	check('creating the second key leaves the first alone',
 		uci.get('network', 'burrow', 'private_key') == k1);
 
-	let c1 = _apply.read_cert_state('main') || {};
-	let c2 = _apply.read_cert_state('media') || {};
-	check('certificates are recorded per instance',
-		c1.serial != null && c2.serial != null && c1.serial != c2.serial);
-	check('and so are the key seeds', c1.key_seed != null && c2.key_seed != null &&
-		c1.key_seed != c2.key_seed);
+	let c1 = _registration.read('main') || {};
+	let c2 = _registration.read('media') || {};
+	check('registrations are recorded per instance',
+		c1.registration != null && c2.registration != null && c1.registration.id != c2.registration.id);
+	check('and so are the public keys', c1.public_key != null && c2.public_key != null &&
+		c1.public_key != c2.public_key);
+	check('the private keys stay on the interfaces only',
+		index(readfile(_registration.STORE) || '', k1) < 0 && index(readfile(_registration.STORE) || '', k2) < 0);
 
-	_apply.forget_cert_state('media');
+	_registration.forget('media');
 	check('forgetting one instance keeps the other',
-		_apply.read_cert_state('media') == null &&
-		(_apply.read_cert_state('main') || {}).serial == c1.serial);
+		_registration.read('media') == null &&
+		((_registration.read('main') || {}).registration || {}).id == c1.registration.id);
 
-	unlink(_api.SESSION_FILE);
-	unlink(statedir + '/certificate.json');
+	unlink(_registration.STORE);
 }
 
 // ── deletion: 'main' is reset, the others are removed ────────────────────
@@ -133,16 +170,23 @@ function reset_uci() {
 	if (m.create_instance)
 		check('create_instance takes an instance argument',
 			m.create_instance.args != null && m.create_instance.args.instance != null);
+	if (m.create_instance)
+		check('and a provider argument',
+			m.create_instance.args != null && m.create_instance.args.provider != null);
 	if (m.delete_instance)
 		check('delete_instance takes an instance argument',
 			m.delete_instance.args != null && m.delete_instance.args.instance != null);
 
 	if (m.create_instance && m.delete_instance) {
 		reset_uci();
-		let r = m.create_instance.call({ args: { instance: 'media' } });
-		check('the rpc creates the instance', r.ok == true && r.interface == 'pv_media');
+		let r = m.create_instance.call({ args: { instance: 'media', provider: 'local' } });
+		check('the rpc creates the instance', r.ok == true && r.interface == 'pv_media' &&
+			r.provider == 'local');
 		check('and refuses an empty name',
-			(m.create_instance.call({ args: { instance: '' } }) || {}).error != null);
+			(m.create_instance.call({ args: { instance: '', provider: 'local' } }) || {}).error != null);
+		m.create_instance.call({ args: { instance: 'solo', provider: 'rotlimit' } });
+		check('the device_limit code reaches the caller',
+			(m.create_instance.call({ args: { instance: 'duo', provider: 'rotlimit' } }) || {}).code == 'device_limit');
 		// Unlike every other method, delete must not silently fall back to
 		// 'main' when the caller passes nothing — that would wipe the wrong
 		// instance's settings.
@@ -237,125 +281,62 @@ function reset_uci() {
 	unlink(rt);
 }
 
-// ── deleting an instance must not leave a year-long registration ─────────
-// The API refuses DELETE for our scope (403/9100), so the only way to stop a
-// dead instance's certificate from squatting a device slot is to renew it down
-// to the minimum: a renewal supersedes the previous registration for that key.
+// ── deleting or clearing an instance gives its registration up ──────────
+// Every registration occupies a slot on the account. Deleting the instance,
+// or clearing its credentials, unregisters the key with the provider and
+// forgets the identity, or the dropped key would keep squatting that slot.
 {
-	unlink(statedir + '/certificate.json');
+	unlink(_registration.STORE);
 	let uci = reset_uci();
-	_apply.create_instance(uci, 'media');
+	_apply.create_instance(uci, 'media', 'local');
+	_apply.ensure_registration(uci, resolved(uci, 'main'));
+	_apply.ensure_registration(uci, resolved(uci, 'media'));
+	let main_id = ((_registration.read('main') || {}).registration || {}).id;
 
-	let tombstoned = null, deleted = null;
-	let real_tomb = _api.certificate_tombstone;
-	let real_del = _api.certificate_delete;
-	let real_pem = _api.pem_from_seed;
-	_api.certificate_tombstone = function(pem) { tombstoned = pem; return { ok: true }; };
-	_api.certificate_delete = function(serial) { deleted = serial; return { skipped: true }; };
-	_api.pem_from_seed = function(seed) {
-		return { pem_public: '-----BEGIN PUBLIC KEY-----' + seed };
-	};
-
-	_apply.record_cert_state('media', { serial: '77', key_seed: 'SEEDSEED' });
+	let n0 = local_calls('unregister');
 	_apply.delete_instance(uci, 'media');
-	check('deletion shortens the certificate instead of leaking it',
-		tombstoned == '-----BEGIN PUBLIC KEY-----SEEDSEED');
-	check('and does not bother with the DELETE that always fails', deleted == null);
-	check('and forgets the instance either way', _apply.read_cert_state('media') == null);
+	check('deletion unregisters the key with the provider', local_calls('unregister') == n0 + 1);
+	check('and forgets the instance either way', _registration.read('media') == null);
+	check('the other instance keeps its registration',
+		main_id != null && ((_registration.read('main') || {}).registration || {}).id == main_id);
 
-	// Without a seed the key cannot be rebuilt locally — but the listing
-	// carries the public key of every certificate, which is all a tombstone
-	// needs, so an instance from before seeds were kept is still cleaned up.
-	tombstoned = null;
-	let real_list = _api.certificate_list;
-	_api.certificate_list = function(mode) {
-		return { ok: true, certificates: [
-			{ serial: '11', client_key: 'PEM-OTHER-KEY', expires_at: time() + 99 },
-			{ serial: '88', client_key: 'PEM-EIGHTY-EIGHT', expires_at: time() + 99 }
-		] };
-	};
-	_apply.create_instance(uci, 'other');
-	_apply.record_cert_state('other', { serial: '88' });
-	_apply.delete_instance(uci, 'other');
-	check('with no seed the public key is looked up in the listing',
-		tombstoned == 'PEM-EIGHTY-EIGHT');
-	check('and the futile revoke is not attempted', deleted == null);
+	// An instance that never registered has nothing to give up.
+	_apply.create_instance(uci, 'fresh', 'local');
+	let n1 = local_calls('unregister');
+	_apply.delete_instance(uci, 'fresh');
+	check('an instance without a registration is deleted without a provider call',
+		local_calls('unregister') == n1 && uci.get('burrow', 'fresh') == null);
 
-	// Nothing to work with at all: fall back to the revoke that always fails,
-	// so at least the log tells the user where to clean up by hand.
-	tombstoned = null;
-	_api.certificate_list = function(mode) { return { error: 'offline' }; };
-	_apply.create_instance(uci, 'third');
-	_apply.record_cert_state('third', { serial: '99' });
-	_apply.delete_instance(uci, 'third');
-	check('with no listing either it still tries to revoke', deleted == '99');
-	check('and invents no tombstone', tombstoned == null);
-	_api.certificate_list = real_list;
+	// Clearing the credentials keeps the instance but drops its identity.
+	let n2 = local_calls('unregister');
+	let c = _apply.clear_credentials(uci, 'main');
+	check('clearing the credentials succeeds', c.ok == true && c.interface == 'burrow');
+	check('and unregisters the key with the provider', local_calls('unregister') == n2 + 1);
+	check('and forgets the registration', _registration.read('main') == null);
+	check('and drops the private key from the interface',
+		uci.get('network', 'burrow', 'private_key') == null);
+	check('but keeps the instance', uci.get('burrow', 'main') == 'instance');
 
-	_api.certificate_tombstone = real_tomb;
-	_api.certificate_delete = real_del;
-	_api.pem_from_seed = real_pem;
-	unlink(statedir + '/certificate.json');
+	// The next apply makes and registers a fresh key.
+	let k = _apply.ensure_registration(uci, resolved(uci, 'main'));
+	check('a cleared instance registers a new key on demand',
+		k.ok == true && ((k.registration || {}).id != main_id) &&
+		_common.validate_wg_key(uci.get('network', 'burrow', 'private_key')) != null);
+
+	unlink(_registration.STORE);
 }
 
-// ── the account card counts device slots, not live sessions ──────────────
-// /vpn/v1/sessions tracks the legacy OpenVPN/IKEv2 logins and stays empty
-// however many WireGuard tunnels are up, so a card driven by it read "0 of 11"
-// with two tunnels running. What a WireGuard client occupies is a registered
-// certificate — count those instead.
+// ── the account card is the provider's ──────────────────────────────────
+// rpcd only forwards account_info(); what a card holds and how devices are
+// counted is provider behaviour, tested with each provider.
 {
 	let mod = loadfile(RPCD)();
 	let m = (mod && mod.burrow) ? mod.burrow : {};
-	let real_call = _api.api_call;
-	let real_list = _api.certificate_list;
-	let asked = [];
-
-	_api.session_store({ uid: 'u', access_token: 'a', refresh_token: 'r',
-		access_expires_at: time() + 1800, session_expires_at: time() + 86400,
-		scope: 'vpn', twofa: false });
-	// rpcd reaches the API through the module namespace, so this is stubbable.
-	_api.api_call = function(opts) {
-		push(asked, opts.url);
-		return { code: 200, data: { VPN: { PlanTitle: 'VPN Plus', MaxTier: 2,
-			MaxConnect: 11, Name: 'leaky', Password: 'leaky' } } };
-	};
-	// The API keeps listing certificates after they expire, so the card must
-	// count only the live ones.
-	_api.certificate_list = function(mode) {
-		let now = time();
-		return { ok: true, certificates: [
-			{ serial: '1', expires_at: now + 86400 },
-			{ serial: '2', expires_at: now + 86400 },
-			{ serial: '3', expires_at: now + 86400 },
-			{ serial: 'stale', expires_at: now - 60 },
-			{ serial: 'ancient', expires_at: 0 }
-		] };
-	};
-
-	let acct = m.account.call({});
-	check('the card reports the plan', acct.plan == 'VPN Plus');
-	check('and the device allowance', acct.max_connect == 11);
-	check('and counts registered certificates', acct.devices_used == 3);
-	check('expired certificates are not counted', acct.devices_used != 5);
-	check('the old sessions field is gone', acct.sessions_used == null);
-	check('the legacy OpenVPN credentials are never echoed',
-		index(sprintf('%J', acct), 'leaky') < 0);
-	let hit_sessions = false;
-	for (let u in asked)
-		if (index(u, '/sessions') >= 0)
-			hit_sessions = true;
-	check('and /vpn/v1/sessions is not called at all', hit_sessions == false);
-
-	// A listing failure must not hide the plan limits we already have.
-	_api.certificate_list = function(mode) { return { error: 'boom' }; };
-	let degraded = m.account.call({});
-	check('a listing failure still reports the plan', degraded.plan == 'VPN Plus');
-	check('and leaves the count unknown', degraded.devices_used == null);
-
-	_api.api_call = real_call;
-	_api.certificate_list = real_list;
-	unlink(_api.SESSION_FILE);
+	reset_uci();
+	let acct = m.account ? m.account.call({ args: { provider: 'local' } }) : {};
+	check('a provider without an account card answers unsupported',
+		acct.code == 'unsupported' && acct.error != null);
 }
 
-unlink(statedir + '/certificate.json');
+unlink(_registration.STORE);
 exit(ok ? 0 : 1);

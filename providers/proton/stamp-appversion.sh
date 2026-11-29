@@ -26,7 +26,7 @@ if [ "${1:-}" = "--print-upstream" ]; then
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
-API_UC="${1:-$here/files/usr/share/ucode/burrow/api.uc}"
+API_UC="${1:-$here/files/usr/share/ucode/burrow/provider/proton/api.uc}"
 SRC="${BURROW_VERSIONS_YML:-https://raw.githubusercontent.com/ProtonVPN/proton-vpn-gtk-app/master/versions.yml}"
 
 fallback() {

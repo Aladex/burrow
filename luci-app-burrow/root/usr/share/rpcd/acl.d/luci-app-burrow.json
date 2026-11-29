@@ -6,15 +6,16 @@
 				"burrow": [
 					"status",
 					"instances",
-					"auth_info",
+					"providers",
 					"session_state",
 					"locations",
 					"servers",
 					"external_ip",
 					"refresh_status",
-					"client_versions",
 					"apply_status",
-					"account"
+					"account",
+					"devices",
+					"provider_rpc"
 				]
 			},
 			"uci": [
@@ -24,11 +25,12 @@
 		"write": {
 			"ubus": {
 				"burrow": [
-					"auth_finish",
-					"set_totp",
+					"login",
 					"refresh_session",
 					"logout",
-					"certificate_renew",
+					"remove_device",
+					"provider_rpc_write",
+					"key_renew",
 					"apply",
 					"apply_start",
 					"disconnect",

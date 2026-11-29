@@ -13,7 +13,7 @@ set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
 STAMP="$here/../stamp-appversion.sh"
-API_UC="$here/../files/usr/share/ucode/burrow/api.uc"
+API_UC="$here/../files/usr/share/ucode/burrow/provider/proton/api.uc"
 
 ok=0
 failed=0

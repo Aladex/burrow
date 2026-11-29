@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // The Proton /vpn/logicals normalizer: contract Server records from the real
 // response shape, the incremental walk and its fallback, the record-level
-// edge cases, and — over the same fixtures — agreement with the core's
-// ported Proton cache normalizer on every relay it produces.
+// edge cases, and — over the same fixtures — agreement with what the earlier
+// normalizer of this package produced for every relay
+// (fixtures/previous_relays.json, recorded from it).
 
 'use strict';
 
@@ -15,8 +16,7 @@ const FIX = ROOT + '/burrow/tests/fixtures';
 const L = require('burrow.provider.proton.logicals');
 const C = require('burrow.contract');
 const P = require('burrow.provider.proton');
-const OLD = require('burrow.cache');
-const COMMON = require('burrow.common');
+const PREVIOUS = json(readfile(HERE + '/fixtures/previous_relays.json'));
 
 let fails = 0;
 function check(label, cond, detail) {
@@ -84,40 +84,35 @@ const ESCAPES = readfile(FIX + '/logicals_escapes.json');
 		sprintf('%J', L.normalize(json(ESCAPES).LogicalServers).servers));
 }
 
-// ── agreement with the core's ported normalizer ──────────────────────────
-// Every relay the old cache document lists is an endpoint of the server of
+// ── agreement with the earlier normalizer ────────────────────────────────
+// Every relay the earlier normalizer listed is an endpoint of the server of
 // the same logical, with the same address, key, mode, IPv6 flag, location,
 // load, score and entry; and nothing else is.
-for (let pair in [ [ 'sample', SAMPLE ], [ 'escapes', ESCAPES ] ]) {
-	let doc = OLD.normalize_body(pair[1]);
+for (let pair in [ [ 'sample', SAMPLE, 'logicals_sample' ], [ 'escapes', ESCAPES, 'logicals_escapes' ] ]) {
+	let before = PREVIOUS[pair[2]];
 	let mine = by_id(L.normalize_body(pair[1]).servers);
-	let relays = [];
-	for (let c in doc.countries)
-		for (let city in c.cities)
-			for (let r in city.relays)
-				push(relays, r);
 	let wrong = [];
-	for (let r in relays) {
+	for (let r in before.relays) {
 		let s = mine[r.name];
 		if (!s) {
 			push(wrong, r.name + ': missing');
 			continue;
 		}
-		let ep = filter(s.endpoints, function(e) { return e.host == r.ip_address && e.public_key == r.public_key; });
+		let ep = filter(s.endpoints, function(e) { return e.host == r.host && e.public_key == r.public_key; });
 		// A logical may list the same physical server more than once (the
-		// free JP logicals list one node four times); the old document kept
+		// free JP logicals list one node four times); the earlier list kept
 		// a relay per listing, and so does the endpoint list.
 		if (!length(ep))
-			push(wrong, r.name + ': no endpoint ' + r.ip_address);
-		if (s.hop_modes[0] != COMMON.relay_kind(r))
-			push(wrong, r.name + ': mode ' + s.hop_modes[0] + ' vs ' + COMMON.relay_kind(r));
-		if (s.ipv6 != COMMON.relay_ipv6_capable(r))
+			push(wrong, r.name + ': no endpoint ' + r.host);
+		if (s.hop_modes[0] != r.mode)
+			push(wrong, r.name + ': mode ' + s.hop_modes[0] + ' vs ' + r.mode);
+		if (s.ipv6 != r.ipv6)
 			push(wrong, r.name + ': ipv6');
-		if (s.city_code != r.city_code || s.country != r.country_code || s.city != r.city)
+		if (s.city_code != r.city_code || s.country != r.country || s.city != r.city)
 			push(wrong, r.name + ': location');
 		if (s.load != r.load || s.score != r.score)
 			push(wrong, r.name + ': load/score');
-		if (r.secure_core && s.entry_country != r.entry_country)
+		if (r.entry_country != null && s.entry_country != r.entry_country)
 			push(wrong, r.name + ': entry');
 		if ((index(s.features, 'free') >= 0) != (r.tier == 0))
 			push(wrong, r.name + ': tier');
@@ -127,10 +122,10 @@ for (let pair in [ [ 'sample', SAMPLE ], [ 'escapes', ESCAPES ] ]) {
 	let endpoints = 0;
 	for (let id, s in mine)
 		endpoints += length(s.endpoints);
-	check(sprintf('every old relay of the %s fixture is the same endpoint here', pair[0]), length(wrong) == 0,
+	check(sprintf('every earlier relay of the %s fixture is the same endpoint here', pair[0]), length(wrong) == 0,
 		sprintf('%J', wrong));
-	check(sprintf('and there are no others (%d endpoints, %d relays)', endpoints, length(relays)),
-		endpoints == length(relays) && endpoints == doc.stats.gateways);
+	check(sprintf('and there are no others (%d endpoints, %d relays)', endpoints, length(before.relays)),
+		endpoints == length(before.relays) && endpoints == before.gateways);
 }
 
 // ── record-level edge cases ──────────────────────────────────────────────
@@ -216,6 +211,144 @@ for (let pair in [ [ 'sample', SAMPLE ], [ 'escapes', ESCAPES ] ]) {
 	check('the walk that gave up is logged', length(logs) == 1 && index(logs[0], 'gave up') >= 0);
 	check('a body that is not a logicals response is null', L.normalize_body('{"Code":1000}') == null &&
 		L.normalize_body('') == null && L.normalize_body(null) == null);
+}
+
+// ── the walk, case by case ───────────────────────────────────────────────
+// What the walk must agree with the whole-document parse about, and what it
+// must refuse to guess at. `logs` collects what normalize_body() says when
+// it gives up, so a fallback can never be silent.
+{
+	const KEY = 'Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=';
+	let logs = [];
+	let nb = function(raw) {
+		logs = [];
+		return L.normalize_body(raw, function(m) { push(logs, m); });
+	};
+	let same = function(a, b) {
+		return a != null && b != null && sprintf('%J', a.servers) == sprintf('%J', b.servers);
+	};
+	let want = L.normalize(json(SAMPLE).LogicalServers);
+	let empty = L.normalize([]);
+
+	let plain = by_id(L.normalize(json(SAMPLE).LogicalServers).servers)['NL#85'];
+	check('combined features are standard', plain && sprintf('%J', plain.hop_modes) == '[ "standard" ]' &&
+		plain.ipv6 === true && sprintf('%J', plain.features) == '[ "p2p", "streaming" ]');
+
+	let four = L.normalize([
+		{ Name: 'X#1', Status: 0, ExitCountry: 'DE', City: 'Berlin', Servers: [ { Status: 1, EntryIP: '1.2.3.4', X25519PublicKey: KEY } ] },
+		{ Name: 'X#2', Status: 1, ExitCountry: 'DE', City: 'Berlin', Servers: [ { Status: 0, EntryIP: '1.2.3.5', X25519PublicKey: KEY } ] },
+		{ Name: 'X#3', Status: 1, ExitCountry: 'DE', City: 'Berlin', Servers: [ { Status: 1, EntryIP: '1.2.3.6' } ] },
+		{ Name: 'X#4', Status: 1, ExitCountry: 'DE', City: 'Berlin', Servers: [ { Status: 1, X25519PublicKey: KEY } ] } ]);
+	check('all four logicals seen', four.seen == 4 && length(four.servers) == 0);
+
+	let compact = sprintf('%J', json(SAMPLE));
+	let c = nb(compact);
+	check('raw-body parse is byte-identical on a compact body', same(c, want));
+	check('and the walk was used (compact body)', c && c.mode == 'walk');
+
+	let wrapped = '{"Code":1000,"LogicalServers":' + sprintf('%J', json(SAMPLE).LogicalServers) + ',"Trailing":1}';
+	let w = nb(wrapped);
+	check('a body with a leading Code and trailing root fields parses', same(w, want) && w.mode == 'walk');
+
+	let reordered = map(json(SAMPLE).LogicalServers, function(l) {
+		let re = {};
+		for (let k in keys(l))
+			if (k != 'Name')
+				re[k] = l[k];
+		re.Name = l.Name;
+		return re;
+	});
+	let rb = nb(sprintf('%J', { Code: 1000, LogicalServers: reordered }));
+	check('Name-not-first falls back to the whole parse', rb != null);
+	check('and is byte-identical too (Name not first)', same(rb, want));
+	check('and the fallback was used', rb && rb.mode == 'whole' && length(logs) == 1);
+
+	let fleet_j = sprintf('%J', json(SAMPLE).LogicalServers);
+	let wrong = [
+		{ body: '{"LogicalServers":[],"Other":' + fleet_j + '}', empty: true },
+		{ body: '{"Code":1000,"LogicalServers":[],"Other":' + fleet_j + '}', empty: true },
+		{ body: '{"Code":1000,"Other":' + fleet_j + '}', empty: false },
+		{ body: '{"Code":1000,"A":[1,2,{"LogicalServers":' + substr(fleet_j, 0, length(fleet_j) - 2) + ',"B":0}]}]}', empty: false }
+	];
+	for (let i = 0; i < length(wrong); i++) {
+		let rw = nb(wrong[i].body);
+		if (!wrong[i].empty) {
+			check(sprintf('non-root logicals are rejected, not walked (%d)', i), rw == null);
+		} else {
+			check(sprintf('logicals under a non-root key are not walked (%d)', i), rw != null && rw.mode == 'whole');
+			check(sprintf('and only the real LogicalServers counts (%d)', i), same(rw, empty));
+		}
+		check(sprintf('and the fallback reported itself (%d)', i), length(logs) == 1, sprintf('%J', logs));
+	}
+
+	check('garbage yields null, not a crash', nb('{ not json') == null);
+	check('garbage between the array open and the first logical is rejected',
+		nb('{"LogicalServers":[ GARBAGE ' + substr(fleet_j, 1) + '}') == null);
+	check('a syntactically invalid root prefix is rejected', nb('{"Code":,"LogicalServers":' + fleet_j + '}') == null);
+
+	let esc_ls = sprintf('%J', json(ESCAPES).LogicalServers);
+	check('a trailing LogicalServers:null rejects the body',
+		nb('{"LogicalServers":' + esc_ls + ',"LogicalServers":null,"Code":1000}') == null);
+	check('and the fallback reported itself (raw null duplicate)', length(logs) == 1);
+	let dup2 = nb('{"LogicalServers":' + esc_ls + ',"Logical\\u0053ervers":[],"Code":1000}');
+	check('an escaped trailing duplicate still parses', dup2 != null);
+	check('and the LAST array wins, like the whole parse (escaped duplicate)', same(dup2, empty));
+	check('and the fallback reported itself (escaped duplicate)', dup2 && dup2.mode == 'whole' && length(logs) == 1);
+	check('an escaped trailing LogicalServers:null rejects the body',
+		nb('{"LogicalServers":' + esc_ls + ',"Logical\\u0053ervers":null,"Code":1000}') == null);
+	check('and the fallback reported itself (escaped null duplicate)', length(logs) == 1);
+
+	// The parse mode belongs to each result now, so a later call can never
+	// read a stale one.
+	check('the mode comes with the result of a walk', nb(compact).mode == 'walk');
+	check('an empty body has no result and no mode', nb('') == null && length(logs) == 0);
+	check('a non-string body is rejected', nb(23) == null);
+
+	let nest = function(n) {
+		let d = 0;
+		for (let i = 0; i < n; i++)
+			d = [ d ];
+		return d;
+	};
+	let deep_body = function(n, deep_last) {
+		let one = { Name: 'DE#1', Status: 1, ExitCountry: 'DE', City: 'Berlin',
+			Servers: [ { Status: 1, EntryIP: '1.2.3.4', X25519PublicKey: KEY } ] };
+		let extra = { Name: 'DE#2', Status: 1, ExitCountry: 'DE', City: 'Berlin',
+			Servers: [ { Status: 1, EntryIP: '1.2.3.5', X25519PublicKey: KEY } ], Extra: nest(n) };
+		return sprintf('%J', { LogicalServers: deep_last ? [ one, extra ] : [ extra, one ],
+			ResponseMetadata: {}, Code: 1000 });
+	};
+	let d28 = nb(deep_body(28, true));
+	check('28 nested levels as the last logical still walks', d28 != null && d28.mode == 'walk');
+	check('and both servers survive (28, last)', d28 && length(d28.servers) == 2);
+	let d28f = nb(deep_body(28, false));
+	check('28 nested levels as a middle logical still walks', d28f != null && d28f.mode == 'walk');
+	check('and both servers survive (28, middle)', d28f && length(d28f.servers) == 2);
+	for (let t in [ [ 29, true, 'in the last logical' ], [ 29, false, 'in a middle logical' ], [ 30, true, '' ], [ 31, true, '' ] ]) {
+		let label = sprintf('%d nested levels %s reject like the whole parse', t[0], t[2]);
+		check(replace(label, '  ', ' '), nb(deep_body(t[0], t[1])) == null);
+		check(sprintf('and the fallback reported itself (%d%s)', t[0], t[1] ? ', last' : ', middle'), length(logs) == 1);
+	}
+
+	check('a forged array boundary inside a logical rejects the body',
+		nb('{"LogicalServers":[{"Name":"A","Status":1,"ExitCountry":"DE","City":"Berlin","Servers":[{"Status":1,' +
+			'"EntryIP":"1.2.3.4","X25519PublicKey":"' + KEY + '"}]}],[{"Z":1},{"Name":"B","Status":1,"ExitCountry":"DE",' +
+			'"City":"Berlin","Servers":[{"Status":1,"EntryIP":"1.2.3.5","X25519PublicKey":"' + KEY + '"}]}],' +
+			'"ResponseMetadata":{},"Code":1000}') == null);
+	check('and the fallback reported itself (forged boundary)', length(logs) == 1);
+
+	let fleet = [ { Name: 'T#1', Status: 1, ExitCountry: 'DE', City: 'Berlin',
+		Servers: [ { Status: 1, EntryIP: '1.2.3.4', X25519PublicKey: KEY } ] } ];
+	L.normalize(fleet);
+	check('normalize releases each logical as it consumes it', fleet[0] == null);
+
+	// A body cut short in its tail: the walk gives up on the last of the
+	// escapes fixture's five logicals, and its log line says so, counting all
+	// five pieces.
+	let cut = substr(ESCAPES, 0, length(ESCAPES) - 12);
+	check('a truncated body falls back and fails', nb(cut) == null);
+	check('the fallback log counts every logical (5 of 5)', length(logs) == 1 && index(logs[0], 'at logical 5 of 5') >= 0,
+		sprintf('%J', logs));
 }
 
 // ── peak memory of the walk ──────────────────────────────────────────────

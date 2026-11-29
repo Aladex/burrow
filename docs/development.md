@@ -41,7 +41,7 @@ sh burrow/list-sources.sh shell && sh burrow/list-sources.sh ucode
 for f in $(sh burrow/list-sources.sh shell); do sh -n "$f"; done
 for f in $(sh burrow/list-sources.sh ucode); do $UC/ucode -L "burrow/tests/mocks/*.uc" -L "burrow/tests/compile-mocks/*.uc" -L "burrow/files/usr/share/ucode/*.uc" -L "$UC/*.so" -c "$f"; done; rm -f uc.out
 UCODE=$UC/ucode UCODE_EXTRA_L="$UC/*.so" sh burrow/tests/run.sh
-sh burrow/tests/test_stamp.sh
+sh providers/proton/tests/test_stamp.sh
 node --test luci-app-burrow/tests/*.test.mjs
 npm install --no-save eslint@9 @eslint/js@9 globals@15 && npx eslint --max-warnings 0 luci-app-burrow
 for f in $(find . -path ./node_modules -prune -o -path ./.git -prune -o -name '*.json' -print); do jq -e . "$f" >/dev/null || echo "BAD $f"; done

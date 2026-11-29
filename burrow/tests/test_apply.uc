@@ -6,15 +6,14 @@
 // the feature — a wedged record would make the connect button dead forever,
 // and nothing else in the suite would notice.
 //
-// Only offline paths are exercised: the instance under test has no session,
-// so apply() fails at certificate registration without touching the network.
+// Only offline paths are exercised: the instance under test has no provider,
+// so apply() refuses it as not runnable without touching the network.
 
 'use strict';
 
 import { readfile, unlink, stat } from 'fs';
 const _common = require('burrow.common');
 const _apply = require('burrow.apply');
-const _api = require('burrow.api');
 const APPLY_STATUS_FILE = _common.APPLY_STATUS_FILE,
       APPLY_LOCK_FILE = _common.APPLY_LOCK_FILE,
       APPLY_MAX_RUNTIME = _common.APPLY_MAX_RUNTIME;
@@ -32,7 +31,6 @@ function eq(l, g, w) {
 // below are the ones under test.
 unlink(APPLY_STATUS_FILE);
 unlink(APPLY_LOCK_FILE);
-unlink(_api.SESSION_FILE);
 
 // Our own pid is the one process guaranteed to be alive for the liveness
 // checks; anything above pid_max is guaranteed not to be.
@@ -161,8 +159,8 @@ const DEAD_PID = 1073741824;
 }
 
 // 5. run_apply() is the worker body: it takes the lock, records the outcome
-//    and releases the lock. Run against a logged-out instance, so apply()
-//    fails at certificate registration without any network access.
+//    and releases the lock. Run against an instance without a provider, so
+//    apply() fails before any registration or network access.
 {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance',
 		interface: 'burrow' } }, network: {} };
@@ -170,7 +168,8 @@ const DEAD_PID = 1073741824;
 
 	let res = _apply.run_apply('main');
 	eq('the worker reports the apply failure', res.state, 'failure');
-	eq('the worker names the missing session', res.error, 'not logged in');
+	eq('the worker says the instance is not runnable', res.runnable, false);
+	ok('the worker names the missing provider', index(res.error || '', 'no option provider') >= 0);
 
 	let st = _apply.read_apply_status();
 	eq('the worker records the instance', st.instance, 'main');
@@ -180,7 +179,7 @@ const DEAD_PID = 1073741824;
 	ok('the worker records a finish time',
 		st.finished_at != null && type(st.finished_at_epoch) == 'int');
 	eq('the worker carries the full apply result', st.result.state, 'failure');
-	eq('the worker surfaces the error at the top level', st.error, 'not logged in');
+	eq('the worker surfaces the error at the top level', st.error, res.error);
 	eq('the finished record carries no pid', st.pid, null);
 	// A finished record must not read as running, or the next apply is refused.
 	ok('a finished record is not running', _apply.apply_running(st) == false);
@@ -188,7 +187,8 @@ const DEAD_PID = 1073741824;
 
 	// An unknown/invalid instance name falls back to 'main', like the rotation
 	// worker does — the CLI must never act on a section it made up.
-	eq('the worker defaults to main', _apply.run_apply('no way').error, 'not logged in');
+	eq('the worker defaults to main', _apply.run_apply('no way').error,
+		'instance "main" has no option provider, so it is not runnable');
 	eq('the defaulted record names main', _apply.read_apply_status().instance, 'main');
 	unlink(APPLY_STATUS_FILE);
 }

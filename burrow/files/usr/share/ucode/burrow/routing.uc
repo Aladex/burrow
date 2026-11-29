@@ -34,13 +34,11 @@ const run = _common.run,
 
 const MARK = 'burrow_managed';
 const ROLE = 'burrow_role';
-// ProtonVPN in-tunnel DNS resolvers by mode. 'standard' only resolves
-// through the tunnel; 'off' keeps the system/WAN resolver. Built from the
-// constants rather than repeated, so the v6 resolver cannot drift away from
-// the in-tunnel address it belongs to (see common.uc FIXED_ADDRESS6).
-const VPN_DNS = {
-	standard: _common.VPN_DNS4 + ' ' + _common.VPN_DNS6
-};
+// The resolvers an instance pushes come from its provider: the DNS variant
+// it chose (`vpn_dns`), declared in capabilities.dns or carried by the key
+// registration. burrow.instance resolves them into s.dns_servers
+// ({ v4: [..], v6: [..] }, or null for 'off'); the routing layer only writes
+// what it is given.
 // Addressing written onto a steered network while IPv6 goes through the
 // tunnel, with the section's previous values recorded under V6_SAVED + option
 // and the owning interface under V6_MARK.
@@ -308,12 +306,37 @@ function route_cidr(sec) {
 	return sprintf('%s/%d', int_to_ip4(ip & mask), len);
 }
 
+// The IPv4 networks of every instance's registered tunnel addresses
+// (Registration.addresses, as burrow.registration stored them), as a set of
+// 'a.b.c.d/len' targets: a provider that hands out 10.5.0.2/16 puts
+// 10.5.0.0/16 here. Derived, never a provider's range written into the core.
+function tunnel_networks() {
+	let out = {};
+	let all = require('burrow.registration').all();
+	for (let n, rec in all) {
+		let reg = (type(rec) == 'object') ? rec.registration : null;
+		for (let a in ((type(reg) == 'object' && type(reg.addresses) == 'array') ? reg.addresses : [])) {
+			let m = match('' + a, /^([0-9.]+)\/([0-9]+)$/);
+			if (!m)
+				continue;
+			let len = int(m[2]), ip = ip4_to_int(m[1]);
+			if (ip == null || len < 0 || len > 32)
+				continue;
+			let mask = (len == 0) ? 0 : ((0xffffffff << (32 - len)) & 0xffffffff);
+			out[sprintf('%s/%d', int_to_ip4(ip & mask), len)] = true;
+		}
+	}
+	return out;
+}
+
 // Every local IPv4 subnet as { target: 'a.b.c.d/len', iface: <logical name> },
 // from the static config plus (when available) netifd's runtime state, which
 // also covers DHCP-assigned networks and tunnels like a user WireGuard link.
-// `skip` maps interface names to ignore (the burrow instances themselves —
-// they all share the fixed ProtonVPN range).
-function local_subnets(uci, skip) {
+// `skip` maps interface names to ignore (the burrow instances themselves),
+// and `own` maps the networks of every instance's registered tunnel
+// addresses (tunnel_networks()) — those are the tunnels' own space wherever
+// netifd reports them, never a local destination to route around them.
+function local_subnets(uci, skip, own) {
 	let out = [];
 	let seen = {};
 	let add = function(name, addr, len) {
@@ -324,7 +347,7 @@ function local_subnets(uci, skip) {
 			return;
 		let mask = (0xffffffff << (32 - len)) & 0xffffffff;
 		let target = sprintf('%s/%d', int_to_ip4(ip & mask), len);
-		if (target == '10.2.0.0/16' || seen[target])
+		if ((own && own[target]) || seen[target])
 			return;
 		seen[target] = 1;
 		push(out, { target: target, iface: name });
@@ -939,12 +962,12 @@ function reconcile_rules(uci, sectype, role, iface, want_nets, mkopts) {
 // outlives the tunnel: it is the half that has to be standing exactly when
 // there is nothing to route into.
 //
-// ProtonVPN forwards IPv6 only on the gateways that carry bit 16 of the
-// logical Features bitmask. Measured on 12 gateways across 11 countries by
-// probing 2606:4700:4700::1111 through the tunnel: all six with the bit
-// answered in 0.02-1.07 s, all six without it timed out at 8-12 s on every
-// attempt while the WireGuard TX counter kept climbing — the packets leave and
-// nothing comes back. Routing v6 into such a gateway does not enable IPv6, it
+// A provider may forward IPv6 only on some of its servers; the provider says
+// which (Server.ipv6, stamped as burrow_ipv6). Measured on one such fleet, 12
+// servers across 11 countries, by probing 2606:4700:4700::1111 through the
+// tunnel: all six that forward it answered in 0.02-1.07 s, all six that do
+// not timed out at 8-12 s on every attempt while the WireGuard TX counter
+// kept climbing — the packets leave and nothing comes back. Routing v6 into such a gateway does not enable IPv6, it
 // swallows it, and a black hole is worse than a block: clients wait out Happy
 // Eyeballs on every connection and anything that is not a browser simply
 // hangs. So 'auto' adds the lookup only when the bit is really there, and a
@@ -967,7 +990,7 @@ function reconcile_rules(uci, sectype, role, iface, want_nets, mkopts) {
 // What this does NOT relax is the leak guard. "Switched off by the user" and
 // "the tunnel is not up right now" are different states, and only the first
 // reaches here as !steering. An ENABLED instance whose tunnel is down, or
-// whose gateway lacks bit 16, still holds its clients' ULA addressing, so the
+// whose server does not forward IPv6, still holds its clients' ULA addressing, so the
 // prohibit stays — that is exactly the leak it exists to stop. `ipv6_mode`
 // 'off' remains the way to ask for no guard at all while the instance runs.
 function reconcile_ipv6_rules(uci, s, iface, steering, table, nets) {
@@ -1606,9 +1629,9 @@ function ra_refresh(uci, iface, plan, notes) {
 // Reconcile the ULA addressing this module writes onto the steered networks
 // while IPv6 goes through the tunnel. Returns true on change.
 //
-// Proton hands every client the same fixed /128 (FIXED_ADDRESS6) on every
-// gateway and publishes no delegable prefix, so LAN clients can only reach
-// IPv6 behind NAT6 — which means they must not hold an ISP GUA at the same
+// A provider hands the tunnel at most one IPv6 address (a /128, the same one
+// for every client with some providers) and no delegable prefix, so LAN
+// clients can only reach IPv6 behind NAT6 — which means they must not hold an ISP GUA at the same
 // time, or Happy Eyeballs prefers it and IPv6 leaves through the WAN while the
 // tunnel sits unused. `ip6class local` takes the prefix from the router's own
 // ULA instead of the delegation and `delegate 0` stops the ISP prefix from
@@ -2426,7 +2449,7 @@ function ipv6_state(uci, s, mode, connected) {
 	let out = { mode: s.ipv6_mode || 'block', gateway_ipv6: capable,
 		active: false, reason: null,
 		// What the instance asked for, and whether that ask currently binds
-		// server selection. They differ under secure_core/tor or a non-'auto'
+		// server selection. They differ in a hop mode without IPv6 or a non-'auto'
 		// mode, where the option is kept but cannot apply — reporting only one
 		// of the two would either hide the setting or overstate it.
 		require_ipv6: (s.require_ipv6 ? true : false),
@@ -2611,14 +2634,14 @@ function enforce(uci, s) {
 
 	// 1c. Bypass routes for local subnets, so the steered default does not
 	//     swallow LAN↔VLAN or LAN↔local-tunnel traffic. The burrow
-	//     instances' own interfaces are excluded (they share the fixed
-	//     ProtonVPN range).
+	//     instances' own interfaces are excluded, and so is the address space
+	//     their registrations put on them, wherever it shows up.
 	let locals = [];
 	if (steer) {
 		let skip = {};
 		for (let n in _common.list_instances(uci))
 			skip[_common.load_settings(uci, n).interface] = true;
-		locals = local_subnets(uci, skip);
+		locals = local_subnets(uci, skip, tunnel_networks());
 	}
 	if (reconcile_local_routes(uci, iface, table || '', locals))
 		cn = true;
@@ -2655,9 +2678,9 @@ function enforce(uci, s) {
 			}
 		}
 		// NAT6 on our own zone, for the ULA the steered networks get under
-		// ipv6_mode=auto: the tunnel's address is a fixed /128 shared by every
-		// Proton client, so masquerading is the only way a LAN client can use
-		// it. Set unconditionally — it is inert while nothing routes IPv6 into
+		// ipv6_mode=auto: the tunnel's address is a single /128 (with some
+		// providers shared by every client), so masquerading is the only way a
+		// LAN client can use it. Set unconditionally — it is inert while nothing routes IPv6 into
 		// the zone, and doing it here rather than at creation also repairs a
 		// zone stamped by a version that predates it.
 		let ourzone = find_managed(uci, 'zone', 'zone', iface);
@@ -2772,14 +2795,17 @@ function enforce(uci, s) {
 	}
 
 	// 5. DNS override on the interface (stamped, netifd-managed lifecycle). The
-	// stamp records the mode, so changing resolvers re-applies instead of
-	// being skipped as "already set".
-	let mode = (managed && s.vpn_dns && s.vpn_dns != 'off') ? s.vpn_dns : null;
+	// stamp records the addresses, not just the variant id, so a change of
+	// resolvers under the same id — or another provider's variant of the same
+	// name — re-applies instead of being skipped as "already set".
+	let dns = (managed && s.vpn_dns && s.vpn_dns != 'off' && type(s.dns_servers) == 'object')
+		? [ ...(s.dns_servers.v4 || []), ...(s.dns_servers.v6 || []) ] : [];
 	let stamped = uci.get('network', iface, MARK + '_dns');
-	if (mode && VPN_DNS[mode]) {
-		if (stamped != mode) {
-			uci.set('network', iface, 'dns', split(VPN_DNS[mode], ' '));
-			uci.set('network', iface, MARK + '_dns', mode);
+	if (length(dns)) {
+		let want = join(' ', dns);
+		if (stamped != want) {
+			uci.set('network', iface, 'dns', dns);
+			uci.set('network', iface, MARK + '_dns', want);
 			cn = true;
 		}
 	} else if (stamped != null && stamped != '') {
@@ -2804,4 +2830,4 @@ return { detect, enforce, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
 	ensure_rt_table, drop_rt_table, netifd_dump, wan_verdicts, wan_uplinks,
 	stack_refusal, route_device, reconcile_endpoint_guard, endpoint_literal,
 	GUARD_PRIORITY, mark_network_pending, network_pending, activate_network,
-	owe_network, settle_network };
+	owe_network, settle_network, local_subnets, tunnel_networks };

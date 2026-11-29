@@ -1,34 +1,39 @@
 // SPDX-License-Identifier: MIT
-// Fixture tests for the cache/selection layer. fixtures/logicals_sample.json is
-// a trimmed copy of a REAL authenticated /vpn/logicals response (captured
-// 2026-07-30), keeping one logical per Features variant plus both tiers, so the
-// feature decoding and the Secure Core / Tor split are checked against Proton's
-// actual wire format rather than something invented here. Its ROOT shape also
-// matches the real wire format: LogicalServers FIRST, then ResponseMetadata
-// and Code trailing the array — and JP-FREE#3's city carries a \uXXXX escape
-// (São Paulo, written as Proton sends it), so every test runs over the two
-// byte classes that once made the raw-body walk give up on live data (the
-// issue #1 blocker).
-//
-// Globals `fixture` and `KEY` come from run.sh.
+// Tests for the server-list cache and the selection over it. The core never
+// sees a provider's own server format: it receives contract Server records
+// from fetch_servers(), keeps the valid ones, files them into a
+// country/city document, stores one file per provider and serves trimmed
+// records and per-mode counts to the UI. The fleet below is built from
+// Server records (fixtures/servers.uc) for the offline 'local' provider,
+// whose capabilities declare three hop modes: 'standard' (IPv6), 'double'
+// (a fixed entry, no IPv6) and 'multi' (an entry the core selects, IPv6).
+// The refresh itself is driven end to end through that provider, with the
+// server list served by the curl stub.
 
 'use strict';
 
 // Runtime scratch dir of THIS run (tests/run.sh gives each run its own, so
 // two suites can execute concurrently); never the shared /tmp.
 const RUN = getenv('BURROW_RUN_DIR') || '/tmp';
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+const ROOT = HERE + '/../..';
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
 
 import { readfile, writefile, unlink, popen } from 'fs';
+import { cursor } from 'uci';
+const _common = require('burrow.common');
+const _instance = require('burrow.instance');
 const _cache = require('burrow.cache');
-const normalize = _cache.normalize, locations_tree = _cache.locations_tree,
+const locations_tree = _cache.locations_tree,
       pool_relays = _cache.pool_relays, city_relays = _cache.city_relays,
-      city_code_of = _cache.city_code_of, write_cache = _cache.write_cache,
-      read_cache = _cache.read_cache, cache_is_stale = _cache.cache_is_stale;
+      write_cache = _cache.write_cache, read_cache = _cache.read_cache,
+      cache_is_stale = _cache.cache_is_stale, valid_servers = _cache.valid_servers;
 const _select = require('burrow.select');
 const candidates = _select.candidates, location_candidates = _select.location_candidates,
       selection_candidates = _select.selection_candidates,
-      by_hostname = _select.by_hostname, pick = _select.pick;
-const relay_kind = require('burrow.common').relay_kind;
+      by_id = _select.by_id, pick = _select.pick;
+const SV = loadfile(HERE + '/fixtures/servers.uc')();
 
 let failures = 0;
 
@@ -48,103 +53,97 @@ function eq(name, got, want) {
 	}
 }
 
-const raw = json(readfile(fixture));
-const doc = normalize(raw.LogicalServers);
+const LOCAL = _instance.provider('local');
+if (!LOCAL.ok)
+	die(sprintf('the local test provider does not load: %J\n', LOCAL.problems));
+const CAPS = LOCAL.provider.capabilities;
 
-// 1. normalization over the real fixture
+// Loads are chosen so every average below is known by hand: Tokyo standard
+// (88, 90) = 89, JP standard over Tokyo and Osaka (88, 90, 77) = 85,
+// Amsterdam (30, 46) = 38.
+function fleet() {
+	return [
+		SV.server('JP#1', { country: 'jp', city: 'Tokyo', load: 88, score: 1.2,
+			aliases: [ 'node-jp-01.example.invalid' ] }),
+		SV.server('JP#2', { country: 'jp', city: 'Tokyo', load: 90 }),
+		// A double-mode server: filed under its own country (the visible
+		// exit), entering elsewhere. Its IPv6 flag must not count: the mode
+		// carries no IPv6.
+		SV.server('SE-JP#1', { country: 'jp', city: 'Tokyo', hop_modes: [ 'double' ],
+			entry_country: 'se', load: 50, ipv6: true }),
+		SV.server('JP#3', { country: 'jp', city: 'Osaka', load: 77 }),
+		SV.server('NL#1', { country: 'nl', city: 'Amsterdam', load: 30, ipv6: true }),
+		SV.server('NL#2', { country: 'nl', city: 'Amsterdam', load: 46 }),
+		SV.server('FR#1', { country: 'fr', city: 'Paris', hop_modes: [ 'multi' ],
+			hop_port: 3001, load: 98, ipv6: true })
+	];
+}
+
+// One record the contract refuses (its key is not a WireGuard key): what a
+// provider returns is validated before anything is stored.
+function broken() {
+	return SV.server('XX#1', { country: 'de', city: 'Berlin', key: 'not-a-key' });
+}
+
+const FLEET = fleet();
+const V = valid_servers([ ...FLEET, broken() ], CAPS);
+const doc = _cache.build_document('local', V.servers, length(FLEET) + 1);
+
+function find(d, id) {
+	for (let r in _cache.all_servers(d))
+		if (r.id == id)
+			return r;
+	return null;
+}
+
+// 1. the document built from Server records
 {
-	eq('servers_seen counts every logical', doc.stats.servers_seen, length(raw.LogicalServers));
-	ok('countries found', doc.stats.countries > 0);
-	ok('gateways found', doc.stats.gateways > 0);
+	eq('an invalid record is dropped, the rest kept', [ V.dropped, length(V.servers) ],
+		[ 1, length(FLEET) ]);
+	eq('servers_seen counts every record the provider returned', doc.stats.servers_seen,
+		length(FLEET) + 1);
+	eq('countries found', doc.stats.countries, 3);
+	eq('gateways found', doc.stats.gateways, length(FLEET));
+	eq('endpoints are counted across servers', doc.stats.endpoints, length(FLEET));
+	eq('the document names its provider', doc.provider, 'local');
 
-	// Every relay must be usable: a key, an endpoint and a port.
+	// Every stored server must be usable: an endpoint with an address, a
+	// port and a key — the peer is built from nothing else.
 	let bad = 0;
-	for (let c in doc.countries)
-		for (let city in c.cities)
-			for (let r in city.relays)
-				if (!r.public_key || !r.ip_address || !r.port)
-					bad++;
-	eq('every relay has key, endpoint and port', bad, 0);
+	for (let r in _cache.all_servers(doc))
+		if (!length(r.endpoints) || !r.endpoints[0].host || !r.endpoints[0].port ||
+		    !r.endpoints[0].public_key)
+			bad++;
+	eq('every stored server has an endpoint with host, port and key', bad, 0);
 
-	// Countries are keyed by the EXIT country: SE-JP#1 (Secure Core, entry SE,
-	// exit JP) must live under JP, not SE.
+	// Countries are keyed by Server.country: SE-JP#1 (entry se) lives under jp.
 	let jp = null;
 	for (let c in doc.countries)
 		if (c.code == 'jp')
 			jp = c;
-	ok('exit country grouping (jp present)', jp != null);
+	ok('country grouping (jp present)', jp != null);
 	let sc = null;
 	for (let city in jp.cities)
 		for (let r in city.relays)
-			if (r.name == 'SE-JP#1')
+			if (r.id == 'SE-JP#1')
 				sc = r;
-	ok('secure core logical grouped by exit country', sc != null);
-	eq('secure core flag decoded', sc.secure_core, true);
-	eq('secure core keeps the entry country', sc.entry_country, 'se');
-	eq('secure core is not tor', sc.tor, false);
-	eq('relay_kind of a secure core relay', relay_kind(sc), 'secure_core');
+	ok('a double-mode server is filed under its country, not its entry', sc != null);
+	eq('the stored record keeps its entry_country', sc.entry_country, 'se');
+	eq('a server is filed under its own city_code',
+		map(filter(jp.cities, (c) => length(filter(c.relays, (r) => r.id == 'SE-JP#1'))), (c) => c.code),
+		[ 'jp-tokyo' ]);
+	eq('cities and servers are sorted by name',
+		[ map(jp.cities, (c) => c.name), map(jp.cities[1].relays, (r) => r.id) ],
+		[ [ 'Osaka', 'Tokyo' ], [ 'JP#1', 'JP#2', 'SE-JP#1' ] ]);
 
-	// Tor: FR#13-TOR has Features=2.
-	let tor = null;
-	for (let c in doc.countries)
-		for (let city in c.cities)
-			for (let r in city.relays)
-				if (r.name == 'FR#13-TOR')
-					tor = r;
-	ok('tor logical present', tor != null);
-	eq('tor flag decoded', tor.tor, true);
-	eq('relay_kind of a tor relay', relay_kind(tor), 'tor');
-
-	// A combined bitmask (28 = IPv6|Streaming|P2P) is neither Secure Core nor Tor.
-	let plain = null;
-	for (let c in doc.countries)
-		for (let city in c.cities)
-			for (let r in city.relays)
-				if (r.name == 'NL#85')
-					plain = r;
-	ok('combined-feature logical present', plain != null);
-	eq('features bitmask preserved', plain.features, 28);
-	eq('combined features are standard', relay_kind(plain), 'standard');
-	ok('load carried over', plain.load > 0);
-	ok('score carried over (lower is better)', plain.score > 0);
-
-	// Free tier is marked so the UI can hide what the account cannot use.
-	let free = null;
-	for (let c in doc.countries)
-		for (let city in c.cities)
-			for (let r in city.relays)
-				if (r.name == 'JP-FREE#1')
-					free = r;
-	ok('free-tier logical present', free != null);
-	eq('free tier recorded', free.tier, 0);
-	eq('paid tier recorded', plain.tier, 2);
-
-	// City codes are synthesized as cc-city because Proton sends a city NAME.
-	eq('city code synthesis', city_code_of('jp', 'Tokyo'), 'jp-tokyo');
-	eq('city code strips punctuation', city_code_of('us', 'New York City'), 'us-newyorkcity');
-	eq('secure core relay city code', sc.city_code, 'jp-tokyo');
+	let plain = find(doc, 'JP#1');
+	eq('load carried over', plain.load, 88);
+	eq('score carried over (lower is better)', plain.score, 1.2);
 }
 
-// 2. offline logicals and dead servers are skipped
+// 3. locations_tree carries per-mode counts for the UI
 {
-	let d = normalize([
-		{ Name: 'X#1', Status: 0, ExitCountry: 'DE', City: 'Berlin', Features: 0,
-		  Servers: [ { Status: 1, EntryIP: '1.2.3.4', X25519PublicKey: 'k' } ] },
-		{ Name: 'X#2', Status: 1, ExitCountry: 'DE', City: 'Berlin', Features: 0,
-		  Servers: [ { Status: 0, EntryIP: '1.2.3.5', X25519PublicKey: 'k' } ] },
-		{ Name: 'X#3', Status: 1, ExitCountry: 'DE', City: 'Berlin', Features: 0,
-		  Servers: [ { Status: 1, EntryIP: '1.2.3.6' } ] },
-		{ Name: 'X#4', Status: 1, ExitCountry: 'DE', City: 'Berlin', Features: 0,
-		  Servers: [ { Status: 1, X25519PublicKey: 'k' } ] }
-	]);
-	eq('all four logicals seen', d.stats.servers_seen, 4);
-	eq('none of them is usable', d.stats.gateways, 0);
-	eq('no country survives', length(d.countries), 0);
-}
-
-// 3. locations_tree carries per-kind counts for the UI
-{
-	let tree = locations_tree(doc);
+	let tree = locations_tree(doc, CAPS);
 	ok('tree not empty', length(tree) > 0);
 	let jp = null;
 	for (let c in tree)
@@ -152,11 +151,11 @@ const doc = normalize(raw.LogicalServers);
 			jp = c;
 	ok('tree has jp', jp != null);
 	eq('tree country total matches cache', jp.gateway_count,
-		jp.standard_count + jp.secure_core_count + jp.tor_count);
+		jp.modes.standard.count + jp.modes.double.count + jp.modes.multi.count);
 	ok('tree cities present', length(jp.cities) > 0);
 
-	// The average load rides next to the counts, per kind, null where the
-	// kind is absent: the tree carries no per-relay data, so the UI cannot
+	// The average load rides next to the counts, per mode, null where the
+	// mode is absent: the tree carries no per-server data, so the UI cannot
 	// recompute it and must never invent one.
 	let tokyo = null, amsterdam = null;
 	for (let c in tree)
@@ -167,17 +166,17 @@ const doc = normalize(raw.LogicalServers);
 				amsterdam = ct;
 		}
 	ok('tree has tokyo', tokyo != null);
-	eq('tokyo standard load averages its gateways', tokyo.standard_load, 89);
-	eq('tokyo secure-core load averages its gateways', tokyo.secure_core_load, 50);
-	eq('tokyo has no tor load', tokyo.tor_load, null);
-	eq('jp standard load averages across cities', jp.standard_load, 85);
-	eq('jp secure-core load', jp.secure_core_load, 50);
-	eq('amsterdam standard load', amsterdam.standard_load, 38);
+	eq('tokyo standard load averages its gateways', tokyo.modes.standard.load, 89);
+	eq('tokyo double load averages its gateways', tokyo.modes.double.load, 50);
+	eq('tokyo has no multi load', tokyo.modes.multi.load, null);
+	eq('jp standard load averages across cities', jp.modes.standard.load, 85);
+	eq('jp double load', jp.modes.double.load, 50);
+	eq('amsterdam standard load', amsterdam.modes.standard.load, 38);
 
-	// Tor is a first-class kind like the other two: FR#13-TOR (Load 98) is
-	// the only Tor relay in the fixture, so Paris and FR must average to 98 —
-	// a present kind must never collapse to 0 — while countries without the
-	// kind carry null at the country level too.
+	// Every declared mode is first-class: FR#1 (load 98) is the only multi
+	// server, so Paris and FR must average to 98 — a present mode must never
+	// collapse to 0 — while countries without the mode carry null at the
+	// country level too.
 	let fr = null, paris = null, nl = null;
 	for (let c in tree) {
 		if (c.code == 'fr')
@@ -190,35 +189,46 @@ const doc = normalize(raw.LogicalServers);
 	}
 	ok('tree has fr', fr != null);
 	ok('tree has paris', paris != null);
-	eq('paris counts its tor gateway', paris.tor_count, 1);
-	eq('paris tor load is its gateway load', paris.tor_load, 98);
-	eq('fr counts its tor gateway', fr.tor_count, 1);
-	eq('fr tor load averages its tor gateways', fr.tor_load, 98);
-	eq('paris has no standard load', paris.standard_load, null);
-	eq('jp has no country-level tor load', jp.tor_load, null);
-	eq('nl has no country-level tor load', nl.tor_load, null);
-	eq('nl has no country-level secure-core load', nl.secure_core_load, null);
+	eq('paris counts its multi gateway', paris.modes.multi.count, 1);
+	eq('paris multi load is its gateway load', paris.modes.multi.load, 98);
+	eq('fr counts its multi gateway', fr.modes.multi.count, 1);
+	eq('fr multi load averages its multi gateways', fr.modes.multi.load, 98);
+	eq('paris has no standard load', paris.modes.standard.load, null);
+	eq('jp has no country-level multi load', jp.modes.multi.load, null);
+	eq('nl has no country-level multi load', nl.modes.multi.load, null);
+	eq('nl has no country-level double load', nl.modes.double.load, null);
+
+	eq('every declared hop mode is listed, also where it has no server',
+		sort(keys(nl.modes)), [ 'double', 'multi', 'standard' ]);
+	eq('nl counts its IPv6 server', nl.ipv6_count, 1);
+	eq('a server in a mode without IPv6 does not count as IPv6', jp.ipv6_count, 0);
+	eq('a multi server counts as IPv6 (the mode carries it)', fr.ipv6_count, 1);
+	let one = { hop_modes: [ { id: 'standard', entry: 'none', ipv6: true } ], ipv6: 'none' };
+	let t1 = locations_tree(doc, one);
+	eq('only the declared modes are listed', keys(t1[0].modes), [ 'standard' ]);
+	eq('a provider without IPv6 counts none', t1[0].ipv6_count + t1[1].ipv6_count + t1[2].ipv6_count, 0);
 }
 
 // 4. hop-mode filtering: the same location yields different pools
 {
 	let std = candidates(doc, 'jp', '', 'standard');
-	let sc = candidates(doc, 'jp', '', 'secure_core');
-	let tor = candidates(doc, 'jp', '', 'tor');
+	let dbl = candidates(doc, 'jp', '', 'double');
+	let multi = candidates(doc, 'jp', '', 'multi');
 	ok('jp has standard relays', length(std) > 0);
-	ok('jp has a secure core relay', length(sc) > 0);
-	eq('jp has no tor relay', length(tor), 0);
+	ok('jp has a double-mode server', length(dbl) > 0);
+	eq('jp has no multi-mode server', length(multi), 0);
 
-	// Secure Core must never leak into the standard pool.
+	// A server of another mode must never leak into the standard pool.
 	let leaked = 0;
 	for (let r in std)
-		if (r.secure_core || r.tor)
+		if (index(r.hop_modes, 'standard') < 0)
 			leaked++;
-	eq('standard pool holds no secure core or tor', leaked, 0);
+	eq('standard pool holds only servers that list standard', leaked, 0);
 
-	// An unknown hop mode falls back to standard rather than returning nothing.
-	eq('unknown hop mode behaves as standard', length(candidates(doc, 'jp', '', 'nonsense')),
-		length(std));
+	// Every hop mode is its own fleet: a mode no server lists yields nothing
+	// rather than falling back to another mode's servers.
+	eq('an unknown hop mode yields no server (no fallback fleet)',
+		length(candidates(doc, 'jp', '', 'nonsense')), 0);
 }
 
 // 5. location sets: union, dedup, garbage
@@ -231,9 +241,9 @@ const doc = normalize(raw.LogicalServers);
 	let dup = location_candidates(doc, [ 'jp', 'jp-tokyo' ], 'standard');
 	let seen = {}, dupes = 0;
 	for (let r in dup) {
-		if (seen[r.hostname])
+		if (seen[r.id])
 			dupes++;
-		seen[r.hostname] = true;
+		seen[r.id] = true;
 	}
 	eq('country plus its own city does not duplicate', dupes, 0);
 
@@ -257,7 +267,7 @@ const doc = normalize(raw.LogicalServers);
 	ok('pool not empty', length(pool) > 0);
 	let wrong = 0;
 	for (let r in pool)
-		if (r.country_code != 'jp' && r.country_code != 'nl')
+		if (r.country != 'jp' && r.country != 'nl')
 			wrong++;
 	eq('pool stays inside the requested countries', wrong, 0);
 	eq('pool with an empty set is empty', length(pool_relays(doc, [], 'standard')), 0);
@@ -269,28 +279,26 @@ const doc = normalize(raw.LogicalServers);
 		if (r.city_code != 'nl-amsterdam')
 			outside++;
 	eq('city relays stay in that city', outside, 0);
-	ok('city relays are trimmed (no public key)', city[0].public_key == null);
+	ok('city relays are trimmed (no endpoints, so no key or address)',
+		city[0].endpoints == null && city[0].id == 'NL#1');
 }
 
-// 6b. many logical servers share ONE physical domain
-// Proton runs dozens of logicals (NL#85, NL#339, ...) on the same machine, so
-// deduping the pool by domain silently threw away most of the parc: 940 Dutch
-// servers collapsed into 73. Dedup must key on the logical name.
+// 6b. many servers share ONE physical address
+// A provider can run dozens of servers on the same machine (one address, one
+// key), so deduping the pool by endpoint silently threw away most of the
+// fleet: 940 Dutch servers once collapsed into 73. Dedup must key on the id.
 {
-	let mk = function(name, domain) {
-		return { Name: name, Status: 1, ExitCountry: 'NL', City: 'Amsterdam',
-			Features: 0, Tier: 2, Load: 10, Score: 1,
-			Servers: [ { Status: 1, EntryIP: '1.2.3.4', Domain: domain,
-				X25519PublicKey: 'k' + name } ] };
+	let mk = function(id, host) {
+		return SV.server(id, { country: 'nl', city: 'Amsterdam', host: host });
 	};
-	let doc2 = normalize([
-		mk('NL#1', 'node-nl-01.protonvpn.net'),
-		mk('NL#2', 'node-nl-01.protonvpn.net'),
-		mk('NL#3', 'node-nl-01.protonvpn.net'),
-		mk('NL#4', 'node-nl-02.protonvpn.net')
+	let doc2 = SV.doc([
+		mk('NL#1', '198.51.100.1'),
+		mk('NL#2', '198.51.100.1'),
+		mk('NL#3', '198.51.100.1'),
+		mk('NL#4', '198.51.100.2')
 	]);
-	eq('all four logicals are cached', doc2.stats.gateways, 4);
-	eq('the pool keeps every logical despite the shared domain',
+	eq('all four servers are cached', doc2.stats.gateways, 4);
+	eq('the pool keeps every server despite the shared address',
 		length(pool_relays(doc2, [ 'nl' ], 'standard')), 4);
 	eq('selection keeps them too',
 		length(location_candidates(doc2, [ 'nl' ], 'standard')), 4);
@@ -351,12 +359,13 @@ const doc = normalize(raw.LogicalServers);
 		_cache.REPLY_LIMIT <= 1048576);
 }
 
-// 6d. Normalization keeps every relay field a bounded scalar. Proton's API is
-// the input here, and a field of the wrong type or an absurd length survives
-// into the cache and from there into a reply (issue #4 review): a Name of 1.1
-// million characters made one relay larger than a ubus message, and a Name
-// that was an array of 90 000 zeros was small as JSON but over 1 MB as blob.
-// Such a logical is dropped; its well-formed neighbours are kept.
+// 6d. Only bounded, well-typed records reach the cache. The provider's API is
+// the input behind every record, and a field of the wrong type or an absurd
+// length survives into the cache and from there into a reply (issue #4
+// review): a name of 1.1 million characters made one record larger than a
+// ubus message, and a name that was an array of 90 000 zeros was small as
+// JSON but over 1 MB as blob. valid_servers() drops such a record and keeps
+// its well-formed neighbours.
 {
 	let long_name = 'x';
 	for (let i = 0; i < 21; i++)
@@ -365,67 +374,67 @@ const doc = normalize(raw.LogicalServers);
 	let zeros = [];
 	for (let i = 0; i < 90000; i++)
 		push(zeros, 0);
-	let mk = function(over, srv_over) {
-		let srv = { Status: 1, EntryIP: '10.0.0.1', Domain: 'node-us-01.protonvpn.net',
-			X25519PublicKey: 'key' };
-		for (let k, v in (srv_over || {}))
-			srv[k] = v;
-		let l = { Name: 'US#1', ExitCountry: 'US', EntryCountry: 'US', City: 'Chicago',
-			Features: 0, Tier: 2, Load: 10, Score: 1.5, Status: 1, Servers: [ srv ] };
+	let mk = function(over, ep_over, id) {
+		let s = SV.server(id || 'US#1', { country: 'us', city: 'Chicago' });
 		for (let k, v in (over || {}))
-			l[k] = v;
-		return l;
+			s[k] = v;
+		for (let k, v in (ep_over || {}))
+			s.endpoints[0][k] = v;
+		return s;
 	};
-	let relays_of = function(d) {
-		let out = [];
-		for (let c in d.countries)
-			for (let city in c.cities)
-				for (let r in city.relays)
-					push(out, r);
-		return out;
+	let kept = function(list) {
+		return map(valid_servers(list, CAPS).servers, (r) => r.id);
 	};
-	eq('a well-formed logical is kept', length(relays_of(normalize([ mk() ]))), 1);
+	eq('a well-formed server is kept', kept([ mk() ]), [ 'US#1' ]);
 	let rejected = [
-		[ 'a 1.1M-character Name', { Name: long_name } ],
-		[ 'a Name that is an array of 90 000 zeros', { Name: zeros } ],
-		[ 'a City that is an object', { City: { a: 1 } } ],
-		[ 'an over-long City', { City: substr(long_name, 0, 4096) } ],
-		[ 'an ExitCountry that is an array', { ExitCountry: [ 'US' ] } ],
-		[ 'an EntryCountry that is an array', { EntryCountry: zeros } ]
+		[ 'a 1.1M-character name', { name: long_name } ],
+		[ 'a name that is an array of 90 000 zeros', { name: zeros } ],
+		[ 'a city that is an object', { city: { a: 1 } } ],
+		[ 'an over-long city', { city: substr(long_name, 0, 4096) } ],
+		[ 'a country that is an array', { country: [ 'us' ] } ],
+		[ 'an entry_country that is an array', { entry_country: zeros } ]
 	];
 	for (let c in rejected)
-		eq(`a logical with ${c[0]} is dropped, its neighbour kept`,
-			map(relays_of(normalize([ mk(c[1]), mk({ Name: 'US#2' }) ])), (r) => r.name),
-			[ 'US#2' ]);
-	let srv_rejected = [
-		[ 'a Domain that is an array', { Domain: zeros } ],
-		[ 'an over-long Domain', { Domain: substr(long_name, 0, 4096) } ],
-		[ 'an EntryIP that is an object', { EntryIP: { ip: 1 } } ],
-		[ 'an over-long public key', { X25519PublicKey: substr(long_name, 0, 4096) } ]
+		eq(`a server with ${c[0]} is dropped, its neighbour kept`,
+			kept([ mk(c[1]), mk(null, null, 'US#2') ]), [ 'US#2' ]);
+	let ep_rejected = [
+		[ 'an alias that is an array', { aliases: [ zeros ] }, null ],
+		[ 'an over-long alias', { aliases: [ substr(long_name, 0, 4096) ] }, null ],
+		[ 'an endpoint host that is an object', null, { host: { ip: 1 } } ],
+		[ 'an endpoint host that is a name', null, { host: 'vpn.example.invalid' } ],
+		[ 'an over-long public key', null, { public_key: substr(long_name, 0, 4096) } ],
+		[ 'no endpoints', { endpoints: [] }, null ]
 	];
-	for (let c in srv_rejected)
-		eq(`a server with ${c[0]} is dropped`,
-			length(relays_of(normalize([ mk(null, c[1]) ]))), 0);
-	// Numbers are numbers: anything else counts as absent rather than being
-	// carried along in whatever shape it arrived.
-	let r = relays_of(normalize([ mk({ Load: zeros, Score: { s: 1 }, Tier: [ 2 ],
-		Features: 'many' }) ]))[0];
-	eq('non-numeric numbers become zero',
-		[ r.load, r.score, r.tier, r.features ], [ 0, 0, 0, 0 ]);
-	ok('every relay field in the cache is a scalar',
-		length(filter(values(r), (v) => type(v) == 'array' || type(v) == 'object')) == 0);
-	ok('a normal relay is far below the page budget',
-		_cache.blob_size('', _cache.trim_relay(relays_of(normalize([ mk() ]))[0])) * 100 <
-			_cache.SERVERS_PAGE_BUDGET);
+	for (let c in ep_rejected)
+		eq(`a server with ${c[0]} is dropped`, kept([ mk(c[1], c[2]) ]), []);
+	// Numbers are numbers: a load or score in any other shape is not carried
+	// along in whatever shape it arrived (the provider makes them numbers or
+	// leaves them out).
+	eq('a server with a non-numeric load or score is dropped',
+		kept([ mk({ load: zeros }), mk({ score: { s: 1 } }, null, 'US#2'),
+			mk({ load: 'many' }, null, 'US#3') ]), []);
+	eq('a hop mode the provider did not declare drops the server',
+		kept([ mk({ hop_modes: [ 'tunnel' ] }) ]), []);
+	let dup = valid_servers([ mk({ city: 'First' }), mk({ city: 'Second' }) ], CAPS);
+	eq('a repeated id keeps the first record',
+		[ length(dup.servers), dup.servers[0].city, dup.dropped ], [ 1, 'First', 1 ]);
+
+	let r = _cache.trim_relay(mk({ aliases: [ 'node-us-01.example.invalid' ] }));
+	ok('every field of a trimmed server is a scalar or a list of short strings',
+		length(filter(values(r), (v) => type(v) == 'object' ||
+			(type(v) == 'array' && length(filter(v, (e) => type(e) != 'string' ||
+				length(e) > _cache.MAX_TEXT))))) == 0);
+	ok('a normal server is far below the page budget',
+		_cache.blob_size('', r) * 100 < _cache.SERVERS_PAGE_BUDGET);
 }
 
 // 7. lookup and picking
 {
-	let r = by_hostname(doc, 'NL#85');
-	ok('lookup by logical name', r != null);
-	eq('lookup returns the right relay', r.name, 'NL#85');
-	ok('lookup by per-server domain also works', by_hostname(doc, r.hostname) != null);
-	ok('unknown hostname yields null', by_hostname(doc, 'nope') == null);
+	let r = by_id(doc, 'NL#1');
+	ok('lookup by id', r != null);
+	eq('lookup returns the right server', r.id, 'NL#1');
+	eq('lookup by alias also works', by_id(doc, 'node-jp-01.example.invalid').id, 'JP#1');
+	ok('unknown id yields null', by_id(doc, 'nope') == null);
 
 	let list = candidates(doc, 'nl', '', 'standard');
 	ok('pick returns a member of the list', pick(list) != null);
@@ -434,18 +443,24 @@ const doc = normalize(raw.LogicalServers);
 	// Rotation must move away from the current server when there is anywhere
 	// to go, and stay put rather than fail when there is not.
 	if (length(list) > 1) {
-		let cur = list[0].hostname;
+		let cur = list[0].id;
 		let other = pick(list, cur);
-		ok('pick avoids the excluded host', other.hostname != cur);
+		ok('pick avoids the excluded server', other.id != cur);
 	}
 	let single = [ list[0] ];
 	eq('excluding the only candidate falls back to it',
-		pick(single, list[0].hostname).hostname, list[0].hostname);
-
+		pick(single, list[0].id).id, list[0].id);
+	let tokyo = filter(candidates(doc, 'jp', 'jp-tokyo', 'standard'), (s) => s.id != 'SE-JP#1');
+	let hits = 0;
+	for (let i = 0; i < 20; i++)
+		if (pick(tokyo, 'node-jp-01.example.invalid').id == 'JP#1')
+			hits++;
+	eq('an alias excludes its server too', hits, 0);
 }
 
 // 8. cache file: schema guard, staleness, atomic round-trip
 {
+	let doc = SV.doc(fleet());
 	let path = RUN + '/burrow_test_cache.json';
 	unlink(path);
 	eq('missing cache is stale', cache_is_stale(path), true);
@@ -482,292 +497,23 @@ const doc = normalize(raw.LogicalServers);
 	unlink(path);
 }
 
-// 9. issue #1 — the OOM: the whole parsed fleet must never exist at once
-// beside the normalized document. normalize_body() walks the raw body one
-// logical at a time; normalize() releases each logical it consumes.
-{
-	let body = readfile(fixture);
-	let want = normalize(json(body).LogicalServers);
-	delete want.generated_at;
-	// Excerpt of the real 2026-09-17 response: accented cities as raw
-	// <U+XXXX> escapes and root fields trailing the array.
-	let esc_fixture = replace(fixture, /[^\/]+$/, 'logicals_escapes.json');
-
-	if (type(_cache.normalize_body) != 'function') {
-		ok('normalize_body is exported by burrow.cache', false);
-	} else {
-	// body_parse_mode() reports which parse the LAST normalize_body() call
-	// took: the fallback must be rare and visible, so every test below pins
-	// the mode, not just the result (byte-identity passes either way).
-	let have_mode = type(_cache.body_parse_mode) == 'function';
-	ok('body_parse_mode is exported by burrow.cache', have_mode);
-	let mode = function() { return have_mode ? _cache.body_parse_mode() : null; };
-	// Parsing straight from the raw body must be byte-identical to the
-	// monolithic parse — on the pretty-printed fixture shape AND on a
-	// compact %J serialization (Proton's own responses are compact).
-	let pretty = _cache.normalize_body(body);
-	delete pretty.generated_at;
-	eq('raw-body parse is byte-identical to the monolith (pretty body)', pretty, want);
-	eq('and the walk was used', mode(), 'walk');
-	let compact = sprintf('%J', json(body));
-	let comp = _cache.normalize_body(compact);
-	delete comp.generated_at;
-	eq('raw-body parse is byte-identical on a compact body', comp, want);
-	eq('and the walk was used', mode(), 'walk');
-
-	// A body with root fields AFTER the LogicalServers array is exactly what
-	// Proton sends — real responses trail the array with ResponseMetadata
-	// and Code. The walk must consume the array and validate the tail, NOT
-	// fall back (falling back here is what made the fix useless on live
-	// data — the issue #1 blocker).
-	let wrapped = '{"Code":1000,"LogicalServers":' +
-		sprintf('%J', json(body).LogicalServers) + ',"Trailing":1}';
-	let fall = _cache.normalize_body(wrapped);
-	ok('a body with trailing root fields parses', fall != null);
-	if (fall) {
-		delete fall.generated_at;
-		eq('and it is byte-identical too', fall, want);
-		eq('and the walk handled the trailing fields', mode(), 'walk');
-	}
-
-	// The walk must also give up cleanly when the logicals do not START with
-	// their Name key: the split pieces then fail the boundary check, and the
-	// monolithic fallback parses the reordered keys without noticing.
-	let reordered = map(json(body).LogicalServers, function(l) {
-		let re = {};
-		for (let k in keys(l))
-			if (k != 'Name')
-				re[k] = l[k];
-		re.Name = l.Name;
-		return re;
-	});
-	let rb = _cache.normalize_body(sprintf('%J',
-		{ Code: 1000, LogicalServers: reordered }));
-	ok('Name-not-first falls back to the monolith', rb != null);
-	if (rb) {
-		delete rb.generated_at;
-		eq('and is byte-identical too', rb, want);
-		eq('and the fallback was used', mode(), 'monolith');
-	}
-
-	// Key order inside a JSON object is free, so moving one field of ONLY the
-	// first logical ahead of its Name key must not change the cache. The walk
-	// reconstructs the first logical starting at its Name key, so it must
-	// refuse this shape and let the monolith keep the field.
-	let first_moved = function(key) {
-		let ls = json(body).LogicalServers;
-		let re = {};
-		re[key] = ls[0][key];
-		for (let k in keys(ls[0]))
-			if (k != key)
-				re[k] = ls[0][k];
-		ls[0] = re;
-		return sprintf('%J', { Code: 1000, LogicalServers: ls });
-	};
-	let fc = _cache.normalize_body(first_moved('City'));
-	ok('City before Name in the FIRST logical only still parses', fc != null);
-	if (fc) {
-		delete fc.generated_at;
-		eq('and the city is not lost to Unknown', fc, want);
-	}
-	let fst = _cache.normalize_body(first_moved('Status'));
-	ok('Status before Name in the FIRST logical only still parses', fst != null);
-	if (fst) {
-		delete fst.generated_at;
-		eq('and its gateways survive', fst, want);
-	}
-
-	// The walk must consume the ROOT LogicalServers array: logicals living
-	// under any other key, or a "LogicalServers" key nested inside something
-	// else, are not the fleet. The first two variants fall back and yield
-	// the real (empty) array's empty document; the last two have no root
-	// array at all, so the monolithic parse itself yields null.
-	let fleet_j = sprintf('%J', json(body).LogicalServers);
-	let want_empty = normalize([]);
-	delete want_empty.generated_at;
-	let wrong = [
-		{ body: '{"LogicalServers":[],"Other":' + fleet_j + '}', want: want_empty },
-		{ body: '{"Code":1000,"LogicalServers":[],"Other":' + fleet_j + '}', want: want_empty },
-		{ body: '{"Code":1000,"Other":' + fleet_j + '}', want: null },
-		{ body: '{"Code":1000,"A":[1,2,{"LogicalServers":' +
-			substr(fleet_j, 0, length(fleet_j) - 2) + ',"B":0}]}]}', want: null }
-	];
-	for (let i = 0; i < length(wrong); i++) {
-		let rw = _cache.normalize_body(wrong[i].body);
-		if (wrong[i].want == null) {
-			eq(sprintf('non-root logicals are rejected, not walked (%d)', i), rw, null);
-		} else {
-			ok(sprintf('logicals under a non-root key are not walked (%d)', i), rw != null);
-			if (rw) {
-				delete rw.generated_at;
-				eq(sprintf('and only the real LogicalServers counts (%d)', i), rw, want_empty);
-			}
-		}
-		eq(sprintf('and the fallback reported itself (%d)', i), mode(), 'monolith');
-	}
-
-	eq('garbage yields null, not a crash', _cache.normalize_body('{ not json'), null);
-	eq('a response without the array yields null',
-		_cache.normalize_body('{"Code":1000}'), null);
-	// A head that merely CONTAINS "LogicalServers" and '[' is not enough: the
-	// monolithic parser rejects these bodies, so the walk must not accept them.
-	eq('garbage between the array open and the first logical is rejected',
-		_cache.normalize_body('{"LogicalServers":[ GARBAGE ' +
-			substr(sprintf('%J', json(body).LogicalServers), 1) + '}'), null);
-	eq('a syntactically invalid root prefix is rejected',
-		_cache.normalize_body('{"Code":,"LogicalServers":' +
-			sprintf('%J', json(body).LogicalServers) + '}'), null);
-
-	// The shape that actually broke on live data (issue #1 blocker): real
-	// responses carry \uXXXX escapes in city names (São Paulo, San José,
-	// Bogotá, Lomé — see the fixture, an excerpt of the 2026-09-17 capture)
-	// AND root fields trailing the array. The walk used to give up on the
-	// trailing fields and silently fell back to the monolithic parse — peak
-	// and all. Byte-identity alone cannot catch that (the fallback produces
-	// the same document), so the mode is pinned too.
-	let esc_body = readfile(esc_fixture);
-	let esc_want = normalize(json(esc_body).LogicalServers);
-	delete esc_want.generated_at;
-	let esc = _cache.normalize_body(esc_body);
-	ok('a body with escapes and trailing root fields parses', esc != null);
-	if (esc) {
-		delete esc.generated_at;
-		eq('and it is byte-identical to the monolith', esc, esc_want);
-		eq('and the fast path was taken', mode(), 'walk');
-	}
-
-	// Duplicate root keys: ucode's monolithic parser keeps the LAST
-	// occurrence, the walk would keep the FIRST array — so a trailing
-	// LogicalServers field must force the fallback, or the two paths
-	// disagree (the equivalence promise). Case 1: the later empty array must
-	// win, like the monolith; case 2: a later null must reject the body.
-	let esc_ls = sprintf('%J', json(esc_body).LogicalServers);
-	let dup1 = _cache.normalize_body('{"LogicalServers":' + esc_ls +
-		',"LogicalServers":[],"Code":1000}');
-	ok('a trailing duplicate LogicalServers still parses', dup1 != null);
-	if (dup1) {
-		delete dup1.generated_at;
-		eq('and the LAST array wins, like the monolith', dup1, want_empty);
-		eq('and the fallback reported itself', mode(), 'monolith');
-	}
-	eq('a trailing LogicalServers:null rejects the body',
-		_cache.normalize_body('{"LogicalServers":' + esc_ls +
-			',"LogicalServers":null,"Code":1000}'), null);
-	eq('and the fallback reported itself', mode(), 'monolith');
-
-	// The same hole through the DECODED side: an escaped key spelling is
-	// invisible to raw-text checks but decodes to a real duplicate for the
-	// monolithic parser. \\u0053 stays a raw six-character escape in the
-	// body — a single-backslash \u0053 in a ucode literal would decode to
-	// the letter S before the body is even built.
-	let dup2 = _cache.normalize_body('{"LogicalServers":' + esc_ls +
-		',"Logical\\u0053ervers":[],"Code":1000}');
-	ok('an escaped trailing duplicate still parses', dup2 != null);
-	if (dup2) {
-		delete dup2.generated_at;
-		eq('and the LAST array wins, like the monolith', dup2, want_empty);
-		eq('and the fallback reported itself', mode(), 'monolith');
-	}
-	eq('an escaped trailing LogicalServers:null rejects the body',
-		_cache.normalize_body('{"LogicalServers":' + esc_ls +
-			',"Logical\\u0053ervers":null,"Code":1000}'), null);
-	eq('and the fallback reported itself', mode(), 'monolith');
-
-	// body_parse_mode() must never go stale: it describes the LAST call, and
-	// a call that rejects its input before parsing is not a parse at all.
-	_cache.normalize_body(compact);
-	eq('mode after a walk', mode(), 'walk');
-	eq('an empty body is rejected', _cache.normalize_body(''), null);
-	eq('mode is cleared when nothing was parsed', mode(), null);
-	eq('a null body is rejected', _cache.normalize_body(null), null);
-	eq('mode stays cleared', mode(), null);
-	eq('a non-string body is rejected', _cache.normalize_body(23), null);
-	eq('mode stays cleared', mode(), null);
-
-	// The decoder's nesting limit applies to the WHOLE document on the old
-	// path: the root object and the LogicalServers array add two levels
-	// around every logical, so json(raw) throws 'nesting too deep' for a
-	// logical whose fields nest 29-30 levels while the same logical still
-	// parses on its own (boundary measured on this ucode build: 28 walks,
-	// 29-30 fall back and reject, 31 fails even standalone — kept as a
-	// guard). The walk must not accept what the monolith rejects: deep
-	// pieces fall back, and the monolith then rejects the body too.
-	let nest = function(n) {
-		let d = 0;
-		for (let i = 0; i < n; i++)
-			d = [ d ];
-		return d;
-	};
-	let deep_body = function(n, deep_last) {
-		let plain = { Name: 'DE#1', Status: 1, ExitCountry: 'DE',
-			City: 'Berlin', Servers: [ { Status: 1, EntryIP: '1.2.3.4',
-			X25519PublicKey: 'k' } ] };
-		let extra = { Name: 'DE#2', Status: 1, ExitCountry: 'DE',
-			City: 'Berlin', Servers: [ { Status: 1, EntryIP: '1.2.3.5',
-			X25519PublicKey: 'k' } ], Extra: nest(n) };
-		return sprintf('%J', { LogicalServers:
-			deep_last ? [ plain, extra ] : [ extra, plain ],
-			ResponseMetadata: {}, Code: 1000 });
-	};
-	let d28 = _cache.normalize_body(deep_body(28, true));
-	ok('28 nested levels as the last logical still walks', d28 != null);
-	if (d28)
-		eq('and both gateways survive', d28.stats.gateways, 2);
-	eq('28 nested levels report walk', mode(), 'walk');
-	let d28f = _cache.normalize_body(deep_body(28, false));
-	ok('28 nested levels as a middle logical still walks', d28f != null);
-	if (d28f)
-		eq('and both gateways survive', d28f.stats.gateways, 2);
-	eq('28 nested middle levels report walk', mode(), 'walk');
-	eq('29 nested levels in the last logical reject like the monolith',
-		_cache.normalize_body(deep_body(29, true)), null);
-	eq('and the fallback reported itself', mode(), 'monolith');
-	eq('29 nested levels in a middle logical reject like the monolith',
-		_cache.normalize_body(deep_body(29, false)), null);
-	eq('and the fallback reported itself', mode(), 'monolith');
-	eq('30 nested levels reject like the monolith',
-		_cache.normalize_body(deep_body(30, true)), null);
-	eq('and the fallback reported itself', mode(), 'monolith');
-	eq('31 nested levels fail even standalone (old boundary)',
-		_cache.normalize_body(deep_body(31, true)), null);
-	eq('and the fallback reported itself', mode(), 'monolith');
-
-	// A forged array boundary inside a logical's text ('}],[{') is a syntax
-	// error for the monolith; the walk must not parse around it either.
-	eq('a forged array boundary inside a logical rejects the body',
-		_cache.normalize_body('{"LogicalServers":[{"Name":"A","Status":1,' +
-			'"ExitCountry":"DE","City":"Berlin","Servers":[{"Status":1,' +
-			'"EntryIP":"1.2.3.4","X25519PublicKey":"k"}]}],[{"Z":1},{' +
-			'"Name":"B","Status":1,"ExitCountry":"DE","City":"Berlin",' +
-			'"Servers":[{"Status":1,"EntryIP":"1.2.3.5",' +
-			'"X25519PublicKey":"k"}]}],"ResponseMetadata":{},"Code":1000}'),
-		null);
-	eq('and the fallback reported itself', mode(), 'monolith');
-	}
-
-	// normalize() consumes its input: each parsed logical is released as it
-	// is normalized, so the parsed fleet and the growing document never
-	// coexist in full.
-	let fleet = [ { Name: 'T#1', Status: 1, ExitCountry: 'DE', City: 'Berlin',
-		Features: 0, Servers: [ { Status: 1, EntryIP: '1.2.3.4',
-		X25519PublicKey: 'k' } ] } ];
-	normalize(fleet);
-	eq('normalize releases each logical as it consumes it', fleet[0], null);
-}
-
-// 9b. peak guard: the whole path (read, parse, normalize, serialize) over a
-// realistic 18k-logical fleet must stay far below the monolithic parse peak.
-// Measured before the fix: ~14x the body size (200-213 MB peak for a 14.5 MB
-// body, dev build and router alike). 6x catches a regression to the monolith
-// with room for allocator differences. Runs in a CHILD process so the number
-// is the child's own VmHWM, not this suite's. The generated fleet carries
-// the REAL response shape (\uXXXX city escapes, root fields trailing the
-// array), so the guard also fails if the walk ever gives up on live-shaped
-// data and silently falls back again (the issue #1 blocker).
+// 9b. peak guard (issue #1 — the OOM): the whole refresh path over a
+// realistic 18k-logical fleet must stay far below the whole-document parse
+// peak. The fleet is the shape the provider's API really sends (\uXXXX city
+// escapes, root fields trailing the array); the path is read, the provider's
+// incremental walk, the core's validation and document build, and the one
+// sprintf write_cache() serializes with. Measured before the walk existed:
+// ~14x the body size (200-213 MB peak for a 14.5 MB body, dev build and
+// router alike). 6x catches a regression to the whole parse with room for
+// allocator differences. Runs in a CHILD process so the number is the
+// child's own VmHWM, not this suite's. The walk mode is pinned too: a walk
+// that gives up on live-shaped data and silently parses the whole body again
+// was exactly the issue #1 blocker.
 {
 	let ucode = getenv('UCODE') || 'ucode';
 	let measure = getenv('PVT_MEASURE');
-	let lflags = getenv('PVT_UCODE_L') || '';
+	let lflags = (getenv('PVT_UCODE_L') || '') +
+		" -L '" + ROOT + "/providers/proton/files/usr/share/ucode/*.uc'";
 	let fleetfile = RUN + '/peak_fleet.json';
 	let gen = popen(sprintf('%s %s -D mode=generate -D fleet=%s -S %s 2>&1',
 		ucode, lflags, fleetfile, measure), 'r');
@@ -780,41 +526,112 @@ const doc = normalize(raw.LogicalServers);
 	let mout = mp ? mp.read('all') : '';
 	let mcode = mp ? mp.close() : -1;
 	ok('peak measurement runs', mcode == 0 && index(mout, 'gateways 19800') >= 0);
+	ok('the walk handled the live-shaped fleet (no whole-body fallback)',
+		index(mout, 'mode walk\n') >= 0);
+	ok('every generated server passes the contract',
+		index(mout, 'servers 18000 dropped 0 ') >= 0);
 	let bytes = match(mout, /input_bytes (\d+)/);
 	let hwm = match(mout, /stage after_serialize rss_kB \d+ hwm_kB (\d+)/);
 	ok('measurement reports input size and peak', bytes != null && hwm != null);
 	if (bytes && hwm)
-		ok(sprintf('peak stays under 6x the body (got %dx)',
-			int(hwm[1]) * 1024 / int(bytes[1])),
+		ok(sprintf('peak stays under 6x the body (got %.2fx)',
+			int(hwm[1]) * 1024.0 / int(bytes[1])),
 			int(hwm[1]) * 1024 <= 6 * int(bytes[1]));
+	if (!(bytes && hwm && int(hwm[1]) * 1024 <= 6 * int(bytes[1])))
+		print('       ', replace(trim(mout), /\n/g, '\n        '), '\n');
 	unlink(fleetfile);
 }
 
-// 9c. the fallback log must count ALL logical pieces: a body truncated in
-// its document tail makes the walk give up on the last of the excerpt's
-// five logicals, and the log must say 'of 5' — not one less. Runs in a
-// CHILD process so stderr (where log() writes) is capturable.
+// 10. refresh through the provider: fetch, validate, build, publish — and
+// keep the old cache whenever anything on the way fails.
 {
-	let ucode = getenv('UCODE') || 'ucode';
-	let lflags = getenv('PVT_UCODE_L') || '';
-	let esc_fixture = replace(fixture, /[^\/]+$/, 'logicals_escapes.json');
-	let probe = RUN + '/fallback_log_probe.uc';
-	writefile(probe,
-		"import { readfile } from 'fs';\n" +
-		"const _c = require('burrow.cache');\n" +
-		"let raw = readfile(global.fix);\n" +
-		"raw = substr(raw, 0, length(raw) - 12);\n" +
-		"let doc = _c.normalize_body(raw);\n" +
-		"print('doc ', doc ? 'ok' : 'null', ' mode ', _c.body_parse_mode());\n");
-	let lp = popen(sprintf('%s %s -D fix=%s -S %s 2>&1',
-		ucode, lflags, esc_fixture, probe), 'r');
-	let lout = lp ? lp.read('all') : '';
-	let lcode = lp ? lp.close() : -1;
-	ok('fallback probe runs and falls back',
-		lcode == 0 && index(lout, 'doc null mode monolith') >= 0);
-	ok('fallback log counts every logical (5 of 5)',
-		index(lout, 'gave up at logical 5 of 5') >= 0);
-	unlink(probe);
+	const resp = RUN + '/curl-response';
+	global.MOCK_UCI = {
+		burrow: {
+			globals: { '.type': 'globals' },
+			main: { '.type': 'instance', interface: 'burrow', provider: 'local' }
+		},
+		network: {}
+	};
+	let uci = cursor();
+	let path = _common.cache_file_path(_common.load_settings(uci), 'local');
+	eq('the cache file is per provider', path, RUN + '/burrow_servers_local.json');
+	unlink(path);
+
+	let served = [ ...fleet(), broken() ];
+	writefile(resp, '200\n' + sprintf('%J', { servers: served }));
+	let r = _cache.refresh(uci, 'local');
+	ok('a refresh through the provider succeeds', r.ok === true);
+	eq('and says where it wrote', r.path, path);
+	let back = read_cache(path);
+	ok('the refreshed cache reads back', back != null);
+	eq('it names its provider', back ? back.provider : null, 'local');
+	eq('servers_seen counts what the provider returned', back ? back.stats.servers_seen : null,
+		length(served));
+	eq('the record the contract refuses is not stored', back ? back.stats.gateways : null,
+		length(served) - 1);
+	let stored = back ? find(back, 'NL#1') : null;
+	eq('a stored server keeps its endpoints for the peer',
+		stored ? stored.endpoints[0].public_key : null, SV.KEY);
+	let st = _cache.read_fetch_status('local');
+	eq('the fetch status says done, with the counts',
+		st ? [ st.state, st.servers, st.gateways ] : null, [ 'done', length(served), length(served) - 1 ]);
+	eq('another provider has no fetch status', _cache.read_fetch_status('other'), null);
+	eq('a fetch status needs a valid provider id', _cache.write_fetch_status('../x', { state: 'done' }), false);
+	let gen = back ? back.generation : null;
+
+	writefile(resp, '503\n');
+	r = _cache.refresh(uci, 'local');
+	ok('a failed download is an error', type(r.error) == 'string');
+	eq('and the old cache stays', (read_cache(path) || {}).generation, gen);
+	eq('the fetch status says error', (_cache.read_fetch_status('local') || {}).state, 'error');
+
+	writefile(resp, '200\nnot json');
+	r = _cache.refresh(uci, 'local');
+	ok('a body the provider cannot read is an error', type(r.error) == 'string');
+	eq('and the old cache stays (unreadable body)', (read_cache(path) || {}).generation, gen);
+
+	writefile(resp, '200\n' + sprintf('%J', { servers: [ broken() ] }));
+	r = _cache.refresh(uci, 'local');
+	ok('a list with no usable server is an error', type(r.error) == 'string');
+	eq('and the old cache stays (nothing usable)', (read_cache(path) || {}).generation, gen);
+
+	// A list that depends on the account is fetched only with a session.
+	let base = LOCAL.provider;
+	let gated = {};
+	for (let k, v in base)
+		gated[k] = v;
+	gated.capabilities = {};
+	for (let k, v in base.capabilities)
+		gated.capabilities[k] = v;
+	gated.capabilities.servers_need_login = true;
+	let fetched = 0;
+	gated.fetch_servers = function(ctx) {
+		fetched++;
+		return base.fetch_servers(ctx);
+	};
+	gated.session_status = function(ctx) { return { logged_in: false, action: 'login' }; };
+	writefile(resp, '200\n' + sprintf('%J', { servers: fleet() }));
+	r = _cache.fetch_and_build(gated, path, { uci: uci });
+	ok('a list that needs a session is not fetched without one',
+		r.skipped === true && r.not_logged_in === true && fetched == 0);
+	eq('the fetch status says why', (_cache.read_fetch_status('local') || {}).error, 'not signed in');
+	eq('and the old cache stays (no session)', (read_cache(path) || {}).generation, gen);
+	gated.session_status = function(ctx) { return { logged_in: true }; };
+	r = _cache.fetch_and_build(gated, path, { uci: uci });
+	ok('with a session it is fetched and published', r.ok === true && fetched == 1 &&
+		(read_cache(path) || {}).generation != gen);
+
+	// One writer per provider: a refresh that finds the lock taken stands back.
+	let lock = _common.acquire_lock(_common.cache_lock_path('local'), 600);
+	r = _cache.refresh(uci, 'local');
+	ok('a refresh while another one runs is skipped', r.skipped === true);
+	_common.release_lock(lock);
+
+	ok('refreshing a provider that is not installed is an error',
+		type(_cache.refresh(uci, 'nosuch').error) == 'string');
+	unlink(resp);
+	unlink(path);
 }
 
 print(failures ? sprintf('\nFAILURES: %d\n', failures) : '\nALL CACHE TESTS PASSED\n');

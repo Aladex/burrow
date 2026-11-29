@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Peak-RSS measurement for the /vpn/logicals -> normalize() path (issue #1:
+// Peak-RSS measurement for the server-list refresh path (issue #1:
 // burrow-service OOM-killed on routers with little free RAM).
 //
 // Not part of run.sh; invoked directly, and by the peak regression test in
@@ -9,18 +9,25 @@
 //     live fleet size) with exactly the field shape of the committed fixture
 //     (a trimmed real /vpn/logicals response) — a 13 MB fixture must never
 //     be committed — and write it as one JSON document, the same shape curl
-//     leaves on disk for fetch_servers().
-//   measure: read that document back the way fetch_servers() does, parse it,
-//     run the REAL normalize() from burrow.cache over it, and print VmHWM
+//     leaves on disk for the provider's fetch_servers(). Every public key is
+//     a valid WireGuard key, so the contract validation keeps every server.
+//   measure: the refresh path after the download lands: read the body, run
+//     the provider's walk over it (burrow.provider.proton.logicals
+//     normalize_body), drop the text, validate the records and build the
+//     document with the REAL burrow.cache (valid_servers, build_document),
+//     serialize it as write_cache() does, and print VmHWM
 //     (/proc/self/status) after each stage.
-//   -D out=<path>: also write the normalized document (sans the volatile
+//   -D out=<path>: also write the built document (sans the volatile
 //     generated_at stamp) so two builds can be diffed byte for byte.
+//
+// The provider's modules must be on the search path next to the core's.
 //
 // Usage:
 //   ucode -L "mocks/*.uc" -L "../files/usr/share/ucode/*.uc" \
+//     -L "../../providers/proton/files/usr/share/ucode/*.uc" \
 //     -D fixture=fixtures/logicals_sample.json -D mode=generate \
 //     -D fleet=/tmp/fleet.json -S measure_peak.uc
-//   ucode -L ... -D mode=measure -D fleet=/tmp/fleet.json [-D out=/tmp/norm.json] \
+//   ucode -L ... -D mode=measure -D fleet=/tmp/fleet.json [-D out=/tmp/doc.json] \
 //     -S measure_peak.uc
 
 'use strict';
@@ -49,7 +56,7 @@ function b64(chars) {
 	return out;
 }
 
-// One synthetic logical with exactly the field set Proton sends (see
+// One synthetic logical with exactly the field set the provider sends (see
 // fixtures/logicals_sample.json). `i` drives every varying field, so the
 // output is deterministic.
 function mk_logical(i) {
@@ -62,7 +69,7 @@ function mk_logical(i) {
 	let sc = (f & 1) ? true : false;
 	let entry = sc ? ccs[(i + 7) % length(ccs)] : cc;
 	// Live is ~750 bytes/logical (13.4 MB / 18k), i.e. barely over one physical
-	// server per logical — most Proton logicals wrap exactly one.
+	// server per logical — most logicals wrap exactly one.
 	let nservers = 1 + ((i % 10 == 0) ? 1 : 0);
 	let servers = [];
 	for (let s = 0; s < nservers; s++) {
@@ -72,14 +79,17 @@ function mk_logical(i) {
 			Domain: sprintf('node-%s-%d.protonvpn.net', lc(cc), (i * 4 + s) % 100),
 			ID: b64(86) + '==',
 			Label: '',
-			X25519PublicKey: b64(42) + '=',
+			// A well-formed WireGuard key: 42 base64 characters, a 43rd
+			// that carries only the four bits a 32-byte key leaves ('A'),
+			// then the padding.
+			X25519PublicKey: b64(42) + 'A=',
 			Generation: 0,
 			Status: 1,
 			ServicesDown: 0,
 			ServicesDownReason: null
 		});
 	}
-	// A share of the fleet gets accented cities — Proton sends those as
+	// A share of the fleet gets accented cities — the provider sends those as
 	// \uXXXX escapes on the wire (450 in the 2026-09 capture), so the
 	// generator must produce that byte class too (issue #1 blocker).
 	let city = sprintf('City%d', i % 250);
@@ -120,7 +130,7 @@ if (mode == 'generate') {
 	let body = sprintf('%J', { LogicalServers: fleet,
 		ResponseMetadata: { ListIsTruncated: false }, Code: 1000 });
 	fleet = null;
-	// %J emits raw UTF-8, but Proton escapes non-ASCII as XXXX on the
+	// %J emits raw UTF-8, but the provider escapes non-ASCII as XXXX on the
 	// wire (\u00e3/\u00e9/\u00e1 in the 2026-09 capture) — match that, so the
 	// raw-body walk is measured against the byte sequences it will really
 	// see. Only city names contain these characters. The doubled backslash
@@ -136,10 +146,13 @@ if (mode == 'generate') {
 }
 
 // ── measure ──────────────────────────────────────────────────────────────
-// The same path fetch_servers() takes after the download lands: read the
-// body, then normalize straight from it (one logical at a time — the point
-// of the issue #1 fix — with the monolithic parse as normalize_body()'s own
-// fallback).
+// The same path a refresh takes after the download lands: the provider walks
+// the raw body one logical at a time (the point of the issue #1 fix, with the
+// whole-document parse as its own fallback, reported in `mode`), the text is
+// released, and the core validates the records and builds the document.
+const L = require('burrow.provider.proton.logicals');
+const caps = require('burrow.provider.proton').capabilities;
+
 let st = stat(fleet_path);
 if (!st)
 	die(sprintf('fleet file %s missing — run mode=generate first\n', fleet_path));
@@ -149,21 +162,35 @@ probe('start');
 let raw = readfile(fleet_path);
 probe('after_read');
 
-let doc = _cache.normalize_body(raw);
+let acc = L.normalize_body(raw, function(m) { warn(m + '\n'); });
 raw = null;
-if (!doc)
+if (!acc)
 	die('normalize_body returned null for the synthetic fleet\n');
 probe('after_normalize');
-printf('logicals %d gateways %d countries %d cities %d\n',
-	doc.stats.servers_seen, doc.stats.gateways, doc.stats.countries,
+let walk_mode = acc.mode, logicals = acc.seen;
+let list = acc.servers;
+acc = null;
+let returned = length(list);
+
+let v = _cache.valid_servers(list, caps);
+list = null;
+let doc = _cache.build_document('proton', v.servers, returned);
+let dropped = v.dropped;
+v = null;
+probe('after_build');
+printf('mode %s\n', walk_mode);
+printf('logicals %d servers %d dropped %d gateways %d countries %d cities %d\n',
+	logicals, doc.stats.gateways, dropped, doc.stats.endpoints, doc.stats.countries,
 	doc.stats.cities);
 
-// write_cache() serializes the whole document in one sprintf; that string is
-// part of the real peak, so measure it too.
-let ser = sprintf('%J', doc);
+// Publishing the document is part of the real peak, so it is measured too:
+// through write_cache() itself, into a file next to the fleet.
+let cache_out = fleet_path + '.cache';
+if (!_cache.write_cache(doc, cache_out))
+	die('write_cache failed\n');
 probe('after_serialize');
-printf('serialized_bytes %d\n', length(ser));
-ser = null;
+printf('serialized_bytes %d\n', (stat(cache_out) || {}).size || 0);
+unlink(cache_out);
 gc();
 probe('after_release');
 
@@ -171,5 +198,5 @@ if (global.out) {
 	// The stamp differs between runs; everything else must not.
 	delete doc.generated_at;
 	writefile(global.out, sprintf('%J', doc));
-	printf('normalized_written %s\n', global.out);
+	printf('document_written %s\n', global.out);
 }

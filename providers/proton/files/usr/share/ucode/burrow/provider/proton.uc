@@ -27,7 +27,25 @@ const RANDOM = require('burrow.provider.proton.random');
 
 const fail = API.fail;
 
-// The tunnel addresses and resolvers every Proton certificate gets.
+// The tunnel addresses and resolvers every Proton certificate gets: Proton
+// assigns the same ones to every WireGuard client.
+//
+// The IPv6 address is deliberately NOT the one Proton publishes, and this
+// looks wrong until it is measured. Their web client still writes
+// 2a07:b944::2:2/128 into every generated config, and every third-party guide
+// repeats it — but that address is one-way. Measured on a live tunnel with no
+// NAT of any kind in the path: a request sourced from 2a07:b944::2:2 is
+// forwarded and answered (Cloudflare replies in ~25 ms), but the reply comes
+// back addressed to fd54:20a4:d33b:b10c:0:2:0:2, which the router does not
+// hold, so nothing ever arrives. Sourcing from the fd54 address instead gives
+// a complete round trip (0% loss, ~18 ms, TCP sessions reaching ESTABLISHED).
+// The fd54 prefix is a Proton-side constant, not per session and not per
+// account: identical across three gateways in two countries, and reported
+// independently by an unrelated user on a different account. Do not "fix"
+// this back to the documented address: that silently breaks IPv6 for every
+// client behind the tunnel. The v6 resolver is the counterpart of the
+// address, and answers: verified live, it resolves A and AAAA records through
+// the tunnel.
 const ADDRESS4 = '10.2.0.2/32';
 const ADDRESS6 = 'fd54:20a4:d33b:b10c:0:2:0:2/128';
 const DNS4 = '10.2.0.1';

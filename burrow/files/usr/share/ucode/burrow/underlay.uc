@@ -404,8 +404,8 @@ function decide(uci, s, data) {
 	if (nohost)
 		return { go: true, mode: mode };
 	if (!ep)
-		// Proton endpoints are written by EntryIP; a name here was not
-		// written by this package, and what it resolves to cannot be judged.
+		// Endpoints are IP literals by contract; a name here was not written
+		// by this package, and what it resolves to cannot be judged.
 		return { go: false, mode: mode, reason: 'the endpoint is not an IP address' };
 	if (data == null)
 		data = _routing.netifd_dump();

@@ -4,8 +4,9 @@
 // SRP relay carries the browser's data unchanged, the second factor keeps a
 // pending session, the client-version gate and Proton's own messages, the
 // session refresh and its lock, the certificate key chain and its renewal and
-// retirement, the account card, the version picker and the peer. Where the
-// core's ported Proton code computes the same thing, the two are compared.
+// retirement, the account card, the version picker and the peer. Where an
+// earlier implementation of this package computed the same thing, the values
+// it produced are the expectations.
 
 'use strict';
 
@@ -20,7 +21,7 @@ const P = require('burrow.provider.proton');
 const API = require('burrow.provider.proton.api');
 const KEYS = require('burrow.provider.proton.keys');
 const VERSIONS = require('burrow.provider.proton.versions');
-const OLD = require('burrow.api');
+const run_tool_for_check = require('burrow.ctx').run_tool;
 
 let fails = 0;
 function check(label, cond, detail) {
@@ -259,7 +260,7 @@ function proton_reply(status, code, error, headers) {
 		return last(x).headers['x-pm-appversion'];
 	};
 	check('the built-in client version is sent by default', av({ app_version: '' }) == API.PM_APPVERSION);
-	check('which is the one the old code stamps', API.PM_APPVERSION == OLD.PM_APPVERSION);
+	check('which is the version the package stamps', API.PM_APPVERSION == 'linux-vpn-gtk@4.18.2');
 	check('a well-formed override is sent instead', av({ app_version: 'linux-vpn-cli@4.20.1' }) == 'linux-vpn-cli@4.20.1');
 	check('a multi-line override falls back to the built-in',
 		av({ app_version: 'linux-vpn-gtk@4.18.9\nurl = "http://evil"' }) == API.PM_APPVERSION);
@@ -296,7 +297,7 @@ function proton_reply(status, code, error, headers) {
 	check('and both horizons start over', after.access_expires_at == e2.j.now + 600 &&
 		after.session_expires_at == e2.j.now + 30 * 86400);
 	check('under the session lock', index(e2.j.locks, 'session') >= 0);
-	check('which matches the old daemon rule', OLD.ACCESS_REFRESH_MARGIN == API.ACCESS_REFRESH_MARGIN);
+	check('which keeps the 300-second margin the daemon always used', API.ACCESS_REFRESH_MARGIN == 300);
 
 	// A refresh on request, whatever the margin says.
 	let ef = env();
@@ -399,7 +400,8 @@ function proton_reply(status, code, error, headers) {
 	check('the Ed25519 seed is kept in the instance store', KEYS.is_seed(seed));
 	check('and nowhere in the provider store', index(sprintf('%J', e.j.secrets), seed || '-') < 0);
 	check('the WireGuard key is SHA-512(seed)[0:32], as the old code derives it',
-		reg.private_key == OLD.wg_key_from_seed(seed).wg_private);
+		reg.private_key == b64enc(substr(run_tool_for_check([ 'openssl', 'dgst', '-sha512', '-binary' ],
+			b64dec(seed)).stdout, 0, 32)));
 	let forms = map(e.j.execs, function(a) { return join(' ', a); });
 	check('the key is made with the allowed openssl chain', sprintf('%J', slice(forms, n0, n0 + 4)) == sprintf('%J', [
 		'openssl genpkey -algorithm ED25519', 'openssl pkey -pubout', 'openssl pkey -outform DER',
@@ -412,11 +414,15 @@ function proton_reply(status, code, error, headers) {
 		body.ClientPublicKeyMode == 'EC' && body.Mode == 'persistent' && body.DeviceName == 'OpenWrt' &&
 		body.Duration == '365 days' && body.Renew == null && type(body.Features) == 'object' &&
 		body.Features.RandomNAT === true && body.Features.NetShieldLevel === 0, sprintf('%J', body));
-	check('the old code builds the same body', sprintf('%J', body) ==
-		sprintf('%J', OLD.certificate_body(body.ClientPublicKey, 'persistent', 365)));
+	check('the body is exactly the one earlier versions sent', sprintf('%J', body) ==
+		sprintf('%J', { ClientPublicKey: body.ClientPublicKey, ClientPublicKeyMode: 'EC', Duration: '365 days',
+			Features: { NetShieldLevel: 0, RandomNAT: true, PortForwarding: false, SplitTCP: true },
+			Mode: 'persistent', DeviceName: 'OpenWrt' }));
 	let pem = KEYS.pem_from_seed(e.I(), seed);
 	check('the registered PEM is the one the seed rebuilds', pem.pem_public == body.ClientPublicKey);
-	check('and the one the old code rebuilds', OLD.pem_from_seed(seed).pem_public == body.ClientPublicKey);
+	check('and the one openssl rebuilds from the seed on its own',
+		trim(run_tool_for_check([ 'openssl', 'pkey', '-inform', 'DER', '-pubout' ],
+			KEYS.PKCS8_PREFIX + b64dec(seed)).stdout) == body.ClientPublicKey);
 	check('the registration carries the fixed addresses', sprintf('%J', reg.addresses) ==
 		sprintf('%J', [ '10.2.0.2/32', 'fd54:20a4:d33b:b10c:0:2:0:2/128' ]));
 	let cert = e.w.certs[reg.id];
@@ -485,8 +491,7 @@ function proton_reply(status, code, error, headers) {
 		tb.body.Duration == '10 minutes' && tb.body.ClientPublicKey == body.ClientPublicKey, sprintf('%J', tb.body));
 	check('and reports the certificate as retained, with a message', u.ok === true && u.retained === true &&
 		index(u.message, 'within minutes') > 0);
-	check('the old code uses the same duration for a tombstone',
-		OLD.certificate_body('x', 'persistent', 1, true, '10 minutes').Duration == tb.body.Duration);
+	check('the tombstone lasts ten minutes, as it always did', tb.body.Duration == '10 minutes');
 
 	let e6 = env();
 	signin(e6);
@@ -674,6 +679,64 @@ function proton_reply(status, code, error, headers) {
 	check('and no request', length(e.j.requests) == 0);
 	check('a mode the server does not carry is refused', P.peer(e.I(), server, 'tor', null).error.code == 'invalid_input');
 	check('an entry server is refused', P.peer(e.I(), server, 'standard', server).error.code == 'invalid_input');
+}
+
+// ── sign-in shapes, the account card and session timing ─────────────────
+{
+	let e = env();
+	let n = length(e.j.requests);
+	check('the info step rejects a whitespace-only username',
+		P.login(e.A(), { step: 'info', username: '   ' }).error.code == 'invalid_input' && length(e.j.requests) == n);
+	let long = '';
+	for (let i = 0; i < 130; i++)
+		long += 'u';
+	check('the info step rejects an over-long username',
+		P.login(e.A(), { step: 'info', username: long }).error.code == 'invalid_input' && length(e.j.requests) == n);
+	let r = P.login(e.A(), { step: 'info', username: W.USER_2FA });
+	P.login(e.A(), proof_payload(r.next, W.USER_2FA));
+	n = length(e.j.requests);
+	check('the second-factor step rejects an over-long code',
+		P.login(e.A(), { step: 'totp', code: '123456789' }).error.code == 'second_factor' && length(e.j.requests) == n);
+	check('the second-factor step rejects a missing code',
+		P.login(e.A(), { step: 'totp' }).error.code == 'second_factor' && length(e.j.requests) == n);
+
+	// The account card: the device count comes from the certificate listing
+	// only; the legacy sessions endpoint is never asked, and a listing that
+	// fails leaves the count unknown without losing the plan.
+	let a = env();
+	signin(a);
+	let card = P.account_info(a.A());
+	check('the account card carries no sessions field', card.ok && card.account.sessions == null);
+	check('and /vpn/v1/sessions is not called at all',
+		length(filter(a.j.requests, function(q) { return index(q.url, '/vpn/v1/sessions') >= 0; })) == 0);
+	a.hook = function(req) { return (index(req.url, '/certificate/all') > 0) ? { status: 500, body: 'oops' } : null; };
+	card = P.account_info(a.A());
+	check('a listing failure still reports the plan', card.ok === true && card.account.plan == 'VPN Plus');
+	check('and leaves the count unknown', card.account.devices_used == null);
+
+	// Session timing: a lapsed access token is refreshed, and the session
+	// itself stays signed in meanwhile.
+	let t = env({ world: { access_ttl: 600 } });
+	signin(t);
+	t.b.advance(700);
+	check('a stale access token still means an active session', P.session_status(t.A()).logged_in === true);
+	n = length(t.j.requests);
+	P.maintain(t.A());
+	check('an already expired access token triggers a refresh', length(t.j.requests) == n + 1 &&
+		last(t).url == W.BASE + '/auth/refresh');
+	let u = env();
+	signin(u);
+	u.b.advance(25 * 86400 - 1);
+	n = length(u.j.requests);
+	P.maintain(u.A());
+	check('one second outside the session margin waits', length(u.j.requests) == n);
+	u.b.advance(1);
+	P.maintain(u.A());
+	check('and on the margin it refreshes', length(u.j.requests) == n + 1);
+
+	let dns = P.capabilities.dns[0];
+	check('the in-tunnel resolver is the counterpart of the tunnel address',
+		dns.v4[0] == '10.2.0.1' && dns.v6[0] == 'fd54:20a4:d33b:b10c:0:2:0:1');
 }
 
 // ── the loader takes it ──────────────────────────────────────────────────
