@@ -1253,7 +1253,7 @@ function owes_activation(uci, name) {
 // up when that changed its key, addresses or resolvers — or when an earlier
 // change has still not been brought up (catch_up). A tunnel left running on
 // the old key would stop working the moment the provider dropped it.
-function renew_registration(uci, instance) {
+function renew_registration(uci, instance, wait_ms) {
 	let name = validate_instance(instance) || 'main';
 	// The renewal and its catch-up are one operation under the instance lock.
 	let out = _registration.with_instance(name, function() {
@@ -1273,11 +1273,11 @@ function renew_registration(uci, instance) {
 		if (!a.ok)
 			r.ok = false;
 		return r;
-	}, _registration.io.lock_wait_ms);
+	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	return out;
 }
 
-function apply(uci, instance) {
+function apply(uci, instance, wait_ms) {
 	let name = validate_instance(instance) || 'main';
 	// The whole apply under the instance lock: no renewal, catch-up,
 	// rotation, disconnect or teardown of this instance runs in the middle of
@@ -1300,7 +1300,7 @@ function apply(uci, instance) {
 		}
 		restore_wan_default(snap);
 		return res;
-	}, _registration.io.lock_wait_ms);
+	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (out.ok === false && type(out.error) == 'object')
 		return { state: 'failure', error: out.error.message, code: out.error.code };
 	return out;
@@ -1479,7 +1479,7 @@ function start_apply(instance) {
 // since netifd rules survive a reboot. `ipv6_mode` 'off' is how a user asks
 // for no IPv6 guard while the instance keeps running; this is the other thing.
 // The next apply re-enables everything.
-function disconnect(uci, instance) {
+function disconnect(uci, instance, wait_ms) {
 	let name = validate_instance(instance) || 'main';
 	// The whole disconnect under the instance lock, from the settings as they
 	// are once it has it: the DNS override goes with the rest of the
@@ -1512,7 +1512,7 @@ function disconnect(uci, instance) {
 		run([ 'ifdown', iface ]);
 		restore_wan_default(snap);
 		return { ok: true, interface: iface };
-	}, _registration.io.catch_up_wait_ms);
+	}, (wait_ms != null) ? wait_ms : _registration.io.catch_up_wait_ms);
 	if (type(out.error) == 'object')
 		return { error: out.error.message, code: out.error.code };
 	return out;
@@ -1527,7 +1527,7 @@ function disconnect(uci, instance) {
 // the account, and whatever the provider keeps for the instance lives in its
 // secret store. Both go too (burrow.registration unregister), or the dropped
 // key keeps occupying a device slot.
-function clear_credentials(uci, instance) {
+function clear_credentials(uci, instance, wait_ms) {
 	let name = validate_instance(instance) || 'main';
 	// One operation under the instance lock, from taking the tunnel down to
 	// removing the key: a registration cannot land between giving the old one
@@ -1571,7 +1571,7 @@ function clear_credentials(uci, instance) {
 		if (unreg.retained)
 			o.retained = unreg.message || true;
 		return o;
-	}, _registration.io.lock_wait_ms);
+	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (type(out.error) == 'object')
 		return { error: out.error.message, code: out.error.code };
 	return out;
@@ -1586,7 +1586,7 @@ function clear_credentials(uci, instance) {
 // refusal carries code 'device_limit', which leads the UI to the device
 // list. Without a provider the instance is created but not runnable until
 // one is set.
-function create_instance(uci, name, provider) {
+function create_instance(uci, name, provider, wait_ms) {
 	let valid = validate_instance(name);
 	if (!valid || valid != name)
 		return { error: 'invalid instance name' };
@@ -1633,7 +1633,7 @@ function create_instance(uci, name, provider) {
 		uci.set('burrow', name, 'enabled', prov ? '1' : '0');
 		uci.commit('burrow');
 		return { ok: true, instance: name, interface: iface, provider: prov ? prov.id : null };
-	}, _registration.io.lock_wait_ms);
+	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (type(out.error) == 'object')
 		return { error: out.error.message, code: out.error.code };
 	return out;
@@ -1644,7 +1644,7 @@ function create_instance(uci, name, provider) {
 // the shared cache options and the UI, so instead of deleting the section
 // its options are reset to the shipped defaults (the migration stamp is
 // kept).
-function delete_instance(uci, name) {
+function delete_instance(uci, name, wait_ms) {
 	if (!validate_instance(name) || validate_instance(name) != name)
 		return { error: 'no such instance' };
 	// One operation under the instance lock, from giving the registration up
@@ -1707,7 +1707,7 @@ function delete_instance(uci, name) {
 		restore_wan_default(snap);
 		return (name == 'main') ? { ok: true, reset: name, interface: iface } :
 			{ ok: true, deleted: name, interface: iface };
-	}, _registration.io.lock_wait_ms);
+	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (type(out.error) == 'object')
 		return { error: out.error.message, code: out.error.code };
 	return out;

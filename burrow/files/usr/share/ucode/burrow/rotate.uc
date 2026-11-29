@@ -69,6 +69,13 @@ function state_path(instance) {
 		_common.RUN_DIR + '/burrow_rotate_state_' + n + '.json';
 }
 
+// How long one rotation may take, candidates included: it holds the
+// instance's lock throughout, and an apply, a renewal or a teardown of the
+// instance waits for it. Each candidate is counted at its handshake wait plus
+// CANDIDATE_OVERHEAD (the peer write, a reload and the ifup).
+const ROTATE_MAX_RUNTIME = _common.APPLY_MAX_RUNTIME;
+const CANDIDATE_OVERHEAD = 10;
+
 function lock_path(instance) {
 	let n = validate_instance(instance) || 'main';
 	return (n == 'main') ? ROTATE_LOCK :
@@ -254,12 +261,23 @@ function rotate_inner(uci, instance) {
 
 	let env = { res: res, cache: cache, reg: rec ? rec.registration : null, uci: uci, peer: null };
 	let parked = null;
+	// The time budget: as many candidates as fit in ROTATE_MAX_RUNTIME at
+	// their worst, and none once the clock says the budget is spent.
+	let started = time();
+	let per = (type(s.verify_timeout) == 'int' ? s.verify_timeout : int(s.verify_timeout || 0)) + CANDIDATE_OVERHEAD;
+	let allowed = int(ROTATE_MAX_RUNTIME / per);
+	let tried = 0, untried = 0;
 	for (let relay in plan) {
 		// Never rotate onto the current server: a successful rotation must change
 		// the gateway. plan_candidates already drops it; this guards the case
 		// where the exclusion key was unknown (unstamped peer).
 		if (current_gw && _select.names(relay, current_gw))
 			continue;
+		if (tried >= allowed || time() - started + per > ROTATE_MAX_RUNTIME) {
+			untried++;
+			continue;
+		}
+		tried++;
 		if (!connect_one(uci, iface, relay, env)) {
 			// Parked on this candidate's endpoint (the check above passed for
 			// the current one, so only an endpoint-specific route can do
@@ -321,15 +339,19 @@ function rotate_inner(uci, instance) {
 	if (parked)
 		return { skipped: true, reason: _apply.WAITING, waiting_for_uplink: true,
 			detail: parked, restored: saved != null };
+	if (untried)
+		return { error: sprintf('no working server among the %d candidates the rotation\'s time budget ' +
+			'(%d s) allows; %d more were not tried', tried, ROTATE_MAX_RUNTIME, untried),
+			budget_spent: true, tried: tried, untried: untried, restored: saved != null };
 	return { error: 'no working server found', restored: saved != null };
 }
 
 // Public rotation entry: per-instance lock, skip on pinned fixed_server or
 // empty plan, try candidates with handshake verify (never the current
 // gateway), restore the saved peer on total failure.
-function rotate(uci, instance) {
+function rotate(uci, instance, wait_ms) {
 	uci = uci || cursor();
-	let lock = acquire_lock(lock_path(instance), 300);
+	let lock = _common.acquire_owned_lock(lock_path(instance));
 	if (!lock)
 		return { skipped: true, reason: 'rotation already running' };
 
@@ -348,13 +370,13 @@ function rotate(uci, instance) {
 			if (uci.get('burrow', name) == null)
 				return { skipped: true, reason: 'no such instance' };
 			return rotate_inner(uci, instance);
-		}, _registration.io.catch_up_wait_ms);
+		}, (wait_ms != null) ? wait_ms : _registration.io.catch_up_wait_ms);
 		if (type(res) == 'object' && res.ok === false && type(res.error) == 'object')
 			res = { skipped: true, reason: res.error.message, busy: true };
 	} catch (e) {
 		res = { error: 'rotation error: ' + e };
 	}
-	release_lock(lock);
+	_common.release_owned_lock(lock);
 	restore_wan_default(snap);
 	return res;
 }
@@ -401,48 +423,41 @@ function commit_pending(uci) {
 	_routing.owe_network();
 }
 
-function reconcile_one(uci, s, by, data) {
+// reconcile_one's body, under both locks and after the re-read.
+function reconcile_locked(uci, name, by, data, leaked) {
+	let s = load_settings(uci, name);
 	let iface = s.interface;
-	let name = s.name;
-	if (!s.enabled || uci.get('network', iface) == null) {
+	if (uci.get('burrow', name) == null || !s.enabled || uci.get('network', iface) == null) {
 		_underlay.unpark(name);
 		return 'inactive';
 	}
+	let nohost = uci.get('network', iface, 'nohostroute') == '1';
+	let owner = _underlay.pin_owner(uci, iface);
+	// Taken down for a leak, now or on an earlier tick while the lock was
+	// busy: NO_UPLINK keeps every other path from starting it unpinned.
+	let why = _underlay.waiting(name);
+	if (why != null && index(why, 'leak: ') == 0 && !nohost && owner == 'none' &&
+	    _underlay.set_pin(uci, iface, _underlay.NO_UPLINK)) {
+		commit_pending(uci);
+		owner = _underlay.pin_owner(uci, iface);
+	}
+	if (leaked)
+		return 'leak';
 	let ep = _routing.endpoint_literal(uci, iface);
 	if (!ep)
 		return 'no endpoint';
-	let nohost = uci.get('network', iface, 'nohostroute') == '1';
-	let owner = _underlay.pin_owner(uci, iface);
 	let st = by[iface];
 	// A registration generation the interface has not been brought up on:
 	// owed whether the interface is down or still up on its previous one.
 	let owed = _apply.owes_activation(uci, name);
 
 	if (st && st.up) {
-		let why = _underlay.leak(data, ep.addr);
-		if (why) {
-			_common.log(name + ': LEAK — ' + why + '; taking the tunnel down');
-			if (!nohost && owner == 'none' && _underlay.set_pin(uci, iface, _underlay.NO_UPLINK))
-				commit_pending(uci);
-			_underlay.park_leak(name, why);
-			run([ 'ifdown', iface ]);
-			return 'leak';
-		}
 		if (!nohost && owner == 'none') {
-			// The pin is the instance's interface configuration: written
-			// under its lock, and only while the instance is still there.
 			let res = _underlay.pick(data, ep.addr);
-			if (res.iface)
-				_registration.with_instance(name, function() {
-					_apply.reread(uci);
-					if (uci.get('burrow', name) == null || uci.get('network', iface) == null)
-						return null;
-					if (_underlay.set_pin(uci, iface, res.iface)) {
-						commit_pending(uci);
-						_common.log(name + ': endpoint pinned to uplink ' + res.iface);
-					}
-					return null;
-				}, _registration.io.tick_wait_ms);
+			if (res.iface && _underlay.set_pin(uci, iface, res.iface)) {
+				commit_pending(uci);
+				_common.log(name + ': endpoint pinned to uplink ' + res.iface);
+			}
 		}
 		if (!owed) {
 			_underlay.unpark(name, 'connected');
@@ -458,7 +473,7 @@ function reconcile_one(uci, s, by, data) {
 	// interface is gone. Whether it may come back now is the gate's own
 	// decision — the leak hold included — so the reconcile can be no more
 	// lenient than rotation, the watchdog or a manual connect.
-	let waiting = _underlay.waiting(name) != null;
+	let waiting = why != null;
 	let pin = uci.get('network', iface, 'tunlink');
 	let gone = !nohost && owner == 'managed' &&
 		(pin == _underlay.NO_UPLINK || !(by[pin] && by[pin].up));
@@ -470,48 +485,12 @@ function reconcile_one(uci, s, by, data) {
 		return d.hold ? 'leak backoff' : 'waiting';
 	}
 	let via = d.to;
-
-	// The rotation lock: rotation and the watchdog bring this instance up
-	// too, and two ifups at once would race each other's peer.
-	let lock = acquire_lock(lock_path(name), 300);
-	if (!lock)
-		return 'busy';
-	let up = false, cu = null, busy = false, vanished = false;
-	try {
-		// Under the instance lock too, briefly (the tick walks every
-		// instance): settings and debt as they are once it has it, and
-		// nothing brought back for an instance disabled or deleted meanwhile.
-		let r = _registration.with_instance(name, function() {
-			_apply.reread(uci);
-			let now = load_settings(uci, name);
-			if (uci.get('burrow', name) == null || !now.enabled || uci.get('network', iface) == null)
-				return { vanished: true };
-			if (_apply.owes_activation(uci, name)) {
-				owed = true;
-				return { cu: _apply.catch_up(uci, name, null, true) };
-			}
-			owed = false;
-			return { up: bring_up(iface, uci) };
-		}, _registration.io.tick_wait_ms);
-		if (r.ok === false) {
-			busy = true;
-		} else if (r.vanished) {
-			vanished = true;
-		} else if (r.cu) {
-			cu = r.cu;
-			up = cu.caught_up;
-		} else {
-			up = r.up;
-		}
-	} catch (e) {
-		_common.log(name + ': bringing the tunnel up failed: ' + e);
-	}
-	release_lock(lock);
-	if (busy)
-		return 'busy';
-	if (vanished) {
-		_underlay.unpark(name);
-		return 'inactive';
+	let up = false, cu = null;
+	if (owed) {
+		cu = _apply.catch_up(uci, name, null, true);
+		up = cu.caught_up;
+	} else {
+		up = bring_up(iface, uci);
 	}
 	if (up)
 		_common.log(name + ': bringing the tunnel up' + (via ? ' through uplink ' + via : ''));
@@ -521,9 +500,50 @@ function reconcile_one(uci, s, by, data) {
 	// generation it still owes brings it back here on its own.
 	else if (!owed && !_apply.parked())
 		_underlay.park(name, _apply.ACTIVATION_FAILED);
-	if (!up && cu && cu.error && cu.error.code == 'busy')
-		return 'busy';
 	return up ? 'brought up' : 'waiting';
+}
+
+function reconcile_one(uci, name, by, data) {
+	// Safety first, and not behind any lock: a tunnel whose endpoint is
+	// routed where it must not be goes down now, whatever else holds the
+	// instance. Only the ifdown and the park record (tmpfs, read by the gate
+	// before every bring-up) happen here; the persistent pin that keeps it
+	// down follows under the lock below, from re-read settings.
+	let s0 = load_settings(uci, name);
+	let leaked = null;
+	if (s0.enabled && uci.get('network', s0.interface) != null) {
+		let ep0 = _routing.endpoint_literal(uci, s0.interface);
+		let st0 = by[s0.interface];
+		if (ep0 && st0 && st0.up) {
+			leaked = _underlay.leak(data, ep0.addr);
+			if (leaked) {
+				_common.log(name + ': LEAK — ' + leaked + '; taking the tunnel down');
+				_underlay.park_leak(name, leaked);
+				run([ 'ifdown', s0.interface ]);
+			}
+		}
+	}
+
+	// Everything else under the rotation lock and then the instance lock
+	// (the one order; rotation and the watchdog bring the instance up too),
+	// every decision made from the configuration as it is once both are
+	// held: an apply that changed the endpoint or the pin while this waited
+	// is what the choice below is made from.
+	let lock = _common.acquire_owned_lock(lock_path(name));
+	if (!lock)
+		return leaked ? 'leak' : 'busy';
+	let out = 'waiting';
+	try {
+		let r = _registration.with_instance(name, function() {
+			_apply.reread(uci);
+			return reconcile_locked(uci, name, by, data, leaked);
+		}, _registration.io.tick_wait_ms);
+		out = (type(r) == 'string') ? r : (leaked ? 'leak' : 'busy');
+	} catch (e) {
+		_common.log(name + ': bringing the tunnel up failed: ' + e);
+	}
+	_common.release_owned_lock(lock);
+	return out;
 }
 
 // Returns { <instance>: what was done } or { skipped: why }.
@@ -562,7 +582,7 @@ function uplink_reconcile(uci) {
 					return null;
 				}, _registration.io.tick_wait_ms);
 			for (let n in _common.list_instances(uci))
-				out[n] = reconcile_one(uci, load_settings(uci, n), by, data);
+				out[n] = reconcile_one(uci, n, by, data);
 			// One reload for whatever this run committed — and for anything an
 			// earlier run committed whose reload failed. With nothing owed,
 			// nothing runs. A bring_up above has already loaded its own.

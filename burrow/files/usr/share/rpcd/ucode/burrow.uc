@@ -15,6 +15,12 @@
 'use strict';
 
 import { cursor } from 'uci';
+// An rpc handler never waits for an instance's lock: rpcd answers one call
+// at a time, and a wait behind an apply or a rotation would stall every other
+// request (the UI's included). Busy is answered at once, and the UI retries.
+// The daemon and the detached apply worker are the ones that wait.
+const RPC_WAIT_MS = 0;
+
 const _common = require('burrow.common');
 const validate_instance = _common.validate_instance,
       validate_country_code = _common.validate_country_code,
@@ -399,9 +405,21 @@ methods.logout = {
 		let p = req_provider(uci, request);
 		if (p.error)
 			return { error: p.error };
-		for (let name in list_instances(uci))
-			if (load_settings(uci, name).provider == p.provider.id)
-				_apply.disconnect(uci, name);
+		// Every one of them stopped first, or no sign-out: an instance that
+		// could not be stopped (another operation of it still runs) would
+		// keep running on a session that no longer exists. The ones already
+		// stopped are named, and the sign-out can simply be asked again.
+		let stopped = [];
+		for (let name in list_instances(uci)) {
+			if (load_settings(uci, name).provider != p.provider.id)
+				continue;
+			let d = _apply.disconnect(uci, name, RPC_WAIT_MS);
+			if (d.error)
+				return { error: sprintf('could not stop %s (%s); not signed out%s', name, d.error,
+					length(stopped) ? '; already stopped: ' + join(', ', stopped) : ''),
+					code: d.code || 'busy', stopped: stopped };
+			push(stopped, name);
+		}
 		return answer_of(_instance.call(p.provider, 'logout', { uci: uci }, []));
 	}
 };
@@ -439,7 +457,7 @@ methods.key_renew = {
 		let name = req_instance(uci, request);
 		if (!name)
 			return { error: 'no such instance' };
-		return answer_of(_apply.renew_registration(uci, name));
+		return answer_of(_apply.renew_registration(uci, name, RPC_WAIT_MS));
 	}
 };
 
@@ -450,7 +468,7 @@ methods.apply = {
 		let name = req_instance(uci, request);
 		if (!name)
 			return { error: 'no such instance' };
-		return _apply.apply(uci, name);
+		return _apply.apply(uci, name, RPC_WAIT_MS);
 	}
 };
 
@@ -484,7 +502,7 @@ methods.rotate_now = {
 		let name = req_instance(uci, request);
 		if (!name)
 			return { error: 'no such instance' };
-		return _rotate.rotate(uci, name);
+		return _rotate.rotate(uci, name, RPC_WAIT_MS);
 	}
 };
 
@@ -495,7 +513,7 @@ methods.disconnect = {
 		let name = req_instance(uci, request);
 		if (!name)
 			return { error: 'no such instance' };
-		return _apply.disconnect(uci, name);
+		return _apply.disconnect(uci, name, RPC_WAIT_MS);
 	}
 };
 
@@ -510,7 +528,7 @@ methods.clear_credentials = {
 		let name = req_instance(uci, request);
 		if (!name)
 			return { error: 'no such instance' };
-		return _apply.clear_credentials(uci, name);
+		return _apply.clear_credentials(uci, name, RPC_WAIT_MS);
 	}
 };
 
@@ -532,7 +550,7 @@ methods.create_instance = {
 		if (!name)
 			return { error: 'invalid instance name' };
 		let p = request.args.provider;
-		return _apply.create_instance(cursor(), name, (p != null && p != '') ? '' + p : null);
+		return _apply.create_instance(cursor(), name, (p != null && p != '') ? '' + p : null, RPC_WAIT_MS);
 	}
 };
 
@@ -545,7 +563,7 @@ methods.delete_instance = {
 		let uci = cursor();
 		if (uci.get('burrow', name) == null)
 			return { error: 'no such instance' };
-		return _apply.delete_instance(uci, name);
+		return _apply.delete_instance(uci, name, RPC_WAIT_MS);
 	}
 };
 

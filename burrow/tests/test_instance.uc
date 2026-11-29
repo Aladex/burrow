@@ -1333,6 +1333,153 @@ function config(sections) {
 	unlink(R.STORE);
 }
 
+// ── bounded, fresh and never waited on from an rpc call ────────────────
+// A rotation stops at its time budget. The reconcile decides from the
+// settings as they are once it holds the locks. A sign-out does not happen
+// while one of the provider's tunnels could not be stopped. And an rpc call
+// never waits for an instance's lock: busy is the answer, at once.
+{
+	const UL = require('burrow.underlay');
+	const CMN = require('burrow.common');
+	const ROT = require('burrow.rotate');
+	let rpc = loadfile(RPCD)().burrow;
+	let real_dump = RT.netifd_dump, real_refusal = RT.stack_refusal, real_route = RT.route_device;
+	writefile(STATE + '/ubus-reload-ok', '');
+	unlink(STATE + '/ifup-ok');
+	let ifups = function() { return length(match(readfile(STATE + '/ifup.log') || '', /ifup burrow/g) || []); };
+	let ifdowns = function() { return length(split(trim(readfile(STATE + '/ifdown.log') || ''), '\n')); };
+	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let setup = function(extra, net) {
+		unlink(R.STORE);
+		unlink(STATE + '/local.json');
+		unlink(STATE + '/ifup.log');
+		UL.unpark('main');
+		let main = { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1', cache_dir: RUN,
+			country_code: 'nl' };
+		for (let k, v in (extra || {}))
+			main[k] = v;
+		let network = { burrow: { '.type': 'interface', auto: '1' },
+			peer_burrow: { '.type': 'wireguard_burrow', interface: 'burrow', endpoint_host: '198.51.100.7',
+				endpoint_port: '51820', public_key: KEY, burrow_gateway: 'NL#0' } };
+		for (let k, v in (net || {}))
+			network.burrow[k] = v;
+		global.MOCK_UCI = { burrow: { main: main }, network: network, firewall: {}, dhcp: {} };
+		let uci = cursor();
+		let kr = R.ensure(uci, I.resolve(uci, 'main'));
+		// Running on that registration already: nothing owed.
+		R.mark_active('main', kr.gen);
+		return uci;
+	};
+
+	// A rotation through more candidates than its time budget allows, at
+	// the longest handshake wait, every one of them failing.
+	let uci = setup({ max_retries: '50', verify_timeout: '30' }, { nohostroute: '1' });
+	let fleet = [];
+	for (let i = 0; i < 20; i++)
+		push(fleet, SV.server(sprintf('NL#%d', i), { country: 'nl', host: sprintf('198.51.100.%d', 10 + i) }));
+	CACHE.write_cache(CACHE.build_document('local', fleet), CMN.cache_file_path(CMN.load_settings(uci, 'main'), 'local'));
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+	let rot = ROT.rotate(uci, 'main');
+	let allowed = int(CMN.APPLY_MAX_RUNTIME / 40);
+	check('a rotation stops trying candidates when its time budget is spent, and says so', rot.budget_spent === true &&
+		rot.tried == allowed && rot.untried == 19 - allowed && index(rot.error, 'time budget') >= 0,
+		sprintf('%J', rot));
+	check('having brought up no more candidates than the budget allows, then the previous peer',
+		ifups() == allowed + 1, ifups());
+
+	// The reconcile, while it waits for the lock, sees an apply move the
+	// endpoint to another uplink and pin it there: it decides from that.
+	uci = setup();
+	RT.stack_refusal = function(dev) { return null; };
+	// Where the kernel routes the endpoint: through wan_a's device.
+	RT.route_device = function(family, addr) { return 'eth1'; };
+	let uplinks = function(burrow_up) {
+		return { interface: [
+			{ interface: 'wan_a', up: true, proto: 'dhcp', l3_device: 'eth1', metric: 0,
+				route: [ { target: '198.51.100.0', mask: 24, nexthop: '0.0.0.0' } ] },
+			{ interface: 'wan_b', up: true, proto: 'dhcp', l3_device: 'eth2', metric: 0,
+				route: [ { target: '203.0.113.0', mask: 24, nexthop: '0.0.0.0' } ] },
+			{ interface: 'burrow', up: burrow_up, proto: 'wireguard', l3_device: 'burrow' } ] };
+	};
+	RT.netifd_dump = function() { return uplinks(true); };
+	let real_with = R.with_instance, seen = 0;
+	R.with_instance = function(inst, fn, wait, held) {
+		if (inst == 'main' && !held && ++seen == 2) {
+			// What an apply finishing meanwhile leaves: another server, on
+			// another uplink, pinned by the gate.
+			let u = cursor();
+			u.set('network', 'peer_burrow', 'endpoint_host', '203.0.113.9');
+			UL.set_pin(u, 'burrow', 'wan_b');
+			u.commit('network');
+		}
+		return real_with(inst, fn, wait, held);
+	};
+	let out = ROT.uplink_reconcile(uci);
+	R.with_instance = real_with;
+	check('the reconcile keeps the pin an apply set while it waited', out.main == 'up' &&
+		cursor().get('network', 'burrow', 'tunlink') == 'wan_b', sprintf('%J', [ out, cursor().get('network', 'burrow', 'tunlink') ]));
+	// And a leak taken down while the lock was busy gets its pin once it is free.
+	uci = setup();
+	RT.netifd_dump = function() {
+		let d = uplinks(true);
+		// The endpoint's route now leads into another tunnel: a leak.
+		d.interface[0].proto = 'wireguard';
+		return d;
+	};
+	let downs = ifdowns();
+	R.io.tick_wait_ms = 300;
+	let busy_out = R.with_instance('main', function() { return ROT.uplink_reconcile(cursor()); });
+	R.io.tick_wait_ms = 2000;
+	check('a leak is taken down at once, even while the instance is busy', busy_out.main == 'leak' &&
+		ifdowns() == downs + 1 && index(UL.waiting('main') || '', 'leak: ') == 0 &&
+		cursor().get('network', 'burrow', 'tunlink') == null, sprintf('%J', [ busy_out, UL.waiting('main') ]));
+	RT.netifd_dump = function() { return uplinks(false); };
+	ROT.uplink_reconcile(cursor());
+	check('and pinned to no uplink on the next tick, under the lock', cursor().get('network', 'burrow', 'tunlink') ==
+		UL.NO_UPLINK, cursor().get('network', 'burrow', 'tunlink'));
+	RT.stack_refusal = real_refusal;
+	RT.route_device = real_route;
+	UL.forget_leaks('main');
+	unlink(RUN + '/burrow_uplink_main.json');
+
+	// Signing out while an instance of the provider cannot be stopped.
+	uci = setup();
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+	downs = ifdowns();
+	let lo = R.with_instance('main', function() {
+		return rpc.logout.call({ args: { provider: 'local' } });
+	});
+	check('a sign-out with an instance that cannot be stopped now fails and says why', lo.error != null &&
+		lo.code == 'busy' && index(lo.error, 'not signed out') >= 0, sprintf('%J', lo));
+	check('and stops nothing and signs nothing out', cursor().get('burrow', 'main', 'enabled') == '1' &&
+		ifdowns() == downs && length(keys(calls())) > 0, sprintf('%J', calls()));
+
+	// rpc calls while another operation holds the instance: busy at once.
+	uci = setup();
+	let answers = {}, slow = [];
+	R.with_instance('main', function() {
+		for (let m in [ 'key_renew', 'apply', 'rotate_now', 'disconnect', 'clear_credentials', 'delete_instance' ]) {
+			let t0 = time();
+			answers[m] = rpc[m].call({ args: { instance: 'main' } });
+			if (time() - t0 > 1)
+				push(slow, m);
+		}
+		return null;
+	});
+	check('no rpc call waits for a busy instance', length(slow) == 0, sprintf('%J', slow));
+	check('each answers busy', answers.key_renew.code == 'busy' && answers.apply.code == 'busy' &&
+		answers.rotate_now.busy === true && answers.disconnect.code == 'busy' &&
+		answers.clear_credentials.code == 'busy' && answers.delete_instance.code == 'busy', sprintf('%J', answers));
+	check('and changes nothing', R.read('main') != null && cursor().get('burrow', 'main', 'enabled') == '1' &&
+		cursor().get('network', 'burrow', 'private_key') != null);
+
+	RT.netifd_dump = real_dump;
+	UL.unpark('main');
+	unlink(STATE + '/ubus-reload-ok');
+	unlink(STATE + '/ifup.log');
+	unlink(R.STORE);
+}
+
 // ── a first apply uses the resolvers its registration brought ────────────
 {
 	unlink(R.STORE);

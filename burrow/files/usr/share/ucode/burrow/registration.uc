@@ -91,10 +91,6 @@ const _instance = require('burrow.instance');
 const STATE_DIR = getenv('BURROW_STATE_DIR') || '/etc/burrow';
 const STORE = STATE_DIR + '/registrations.json';
 const STORE_LOCK = _common.RUN_DIR + '/burrow_registrations.lock';
-// Every operation of an instance runs under its lock from start to end — an
-// apply included, which may take APPLY_MAX_RUNTIME — so a holder older than
-// that, with a margin, is dead.
-const INSTANCE_LOCK_AGE = _common.APPLY_MAX_RUNTIME + 60;
 const INSTANCE_LOCK_WAIT_MS = 90000;
 
 // A registration that says when it expires but not when to renew it is
@@ -343,7 +339,9 @@ function with_instance(instance, fn, wait_ms, held) {
 	let limit = (type(wait_ms) == 'int') ? wait_ms : io.lock_wait_ms;
 	let l = null;
 	for (let waited = 0; !l; waited += 200) {
-		l = _common.acquire_lock(path, INSTANCE_LOCK_AGE);
+		// Held for whole operations, so it knows its owner: stale only once
+		// that process is gone (burrow.common acquire_owned_lock).
+		l = _common.acquire_owned_lock(path);
 		if (l || waited >= limit)
 			break;
 		sleep(200);
@@ -354,10 +352,10 @@ function with_instance(instance, fn, wait_ms, held) {
 	try {
 		res = fn();
 	} catch (e) {
-		_common.release_lock(l);
+		_common.release_owned_lock(l);
 		die((type(e) == 'object') ? e.message : e);
 	}
-	_common.release_lock(l);
+	_common.release_owned_lock(l);
 	return res;
 }
 

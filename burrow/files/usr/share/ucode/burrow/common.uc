@@ -9,7 +9,7 @@
 
 'use strict';
 
-import { open, stat, unlink, rename, popen } from 'fs';
+import { open, stat, unlink, rename, popen, readfile } from 'fs';
 
 // ── Constants ────────────────────────────────────────────────────────────
 
@@ -704,6 +704,98 @@ function release_lock(token) {
 		unlink(token);
 }
 
+// ── Locks that know their owner ──────────────────────────────────────────
+// For a lock held across a whole operation, which can take minutes: it is
+// stale only when the process holding it is gone, never merely because it
+// is old. The file says who holds it — the pid and that process's start time
+// (field 22 of /proc/<pid>/stat), since a pid alone is reused — and only an
+// owner that cannot be checked at all (a file with anything else in it, such
+// as a lock an earlier version left behind, or one still being written) is
+// judged by age, and then only past OWNED_LOCK_LAST_RESORT, longer than any
+// operation that holds such a lock is allowed to run.
+const OWNED_LOCK_LAST_RESORT = 900;
+// A takeover marker older than this belonged to a process that died in the
+// middle of the few steps a takeover takes.
+const TAKEOVER_STALE = 10;
+
+// "<pid> <start time>" of a process, or null when it does not exist.
+function process_identity(pid) {
+	let raw = readfile('/proc/' + pid + '/stat');
+	if (!raw)
+		return null;
+	// The command name is in parentheses and may contain anything, spaces
+	// and parentheses included: the fields are counted after the last ')'.
+	let i = rindex(raw, ')');
+	if (i < 0)
+		return null;
+	let f = split(trim(substr(raw, i + 1)), ' ');
+	let own = (pid == 'self') ? split(trim(raw), ' ')[0] : '' + pid;
+	return (length(f) > 19 && match(own, /^[0-9]+$/)) ? own + ' ' + f[19] : null;
+}
+
+// This process, as an owner.
+function lock_owner() {
+	return process_identity('self');
+}
+
+// Whether the owner a lock file names is alive: true, false, or null when
+// the file does not name one that can be checked.
+function owner_alive(text) {
+	let m = match(text || '', /^([0-9]+) ([0-9]+)$/);
+	if (!m)
+		return null;
+	return process_identity(m[1]) === m[0];
+}
+
+// Take `path` for this process. Returns the path token, or null when a live
+// owner holds it (or another process is taking over a stale one right now).
+function acquire_owned_lock(path) {
+	let me = lock_owner();
+	if (!me)
+		return null;
+	let fh = open(path, 'wx');
+	if (!fh) {
+		let held = trim(readfile(path) || '');
+		let alive = owner_alive(held);
+		if (alive === true)
+			return null;
+		if (alive === null) {
+			let st = stat(path);
+			if (!st || !st.mtime || time() - st.mtime <= OWNED_LOCK_LAST_RESORT)
+				return null;
+		}
+		// Its owner is gone. Taken over by one contender at a time: two that
+		// both found it stale must not both remove it, or the second would
+		// remove the first one's fresh lock.
+		let marker = path + '.takeover';
+		let tm = open(marker, 'wx');
+		if (!tm) {
+			let ms = stat(marker);
+			if (ms && ms.mtime && time() - ms.mtime > TAKEOVER_STALE)
+				unlink(marker);
+			return null;
+		}
+		tm.close();
+		// Still the same dead owner (nobody took it over in between): ours
+		// to remove.
+		if (trim(readfile(path) || '') == held)
+			unlink(path);
+		fh = open(path, 'wx');
+		unlink(marker);
+		if (!fh)
+			return null;
+	}
+	fh.write(me + '\n');
+	fh.close();
+	return path;
+}
+
+// Let `token` go — only while this process still owns it.
+function release_owned_lock(token) {
+	if (token && trim(readfile(token) || '') == lock_owner())
+		unlink(token);
+}
+
 // ── Process helpers ──────────────────────────────────────────────────────
 
 // Single-quote a string for /bin/sh.
@@ -781,5 +873,6 @@ return {
 	validate_country_code, validate_location_code, validate_instance, validate_routing_table, validate_dir,
 	ip_words, ip_in_prefix,
 	load_settings, list_instances, globals_section, cache_file_path, iso_ts, redact, log,
-	atomic_write, acquire_lock, release_lock, sh_quote, open_cmd, run, run_ip
+	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, lock_owner, owner_alive,
+	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip
 };
