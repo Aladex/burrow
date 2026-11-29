@@ -40,9 +40,19 @@ test('the resolvers are named, with their addresses', async () => {
 	const { ctx } = await nordPage();
 	assert.deepEqual(options(ctx.dnsSel), [
 		[ 'off', 'Off: use the system resolver' ],
-		[ 'standard', 'NordVPN resolvers inside the tunnel (103.86.96.100, 103.86.99.100)' ],
-		[ 'threat', 'NordVPN Threat Protection, which blocks ads and malware (103.86.96.96, 103.86.99.99)' ]
+		[ 'standard', 'NordVPN resolvers inside the tunnel' ],
+		[ 'threat', 'NordVPN Threat Protection, which blocks ads and malware' ]
 	]);
+	// The addresses of the selected one, on the line below the select.
+	for (const [ id, addrs ] of [ [ 'standard', '103.86.96.100, 103.86.99.100' ],
+		[ 'threat', '103.86.96.96, 103.86.99.99' ] ]) {
+		ctx.dnsSel.value = id;
+		ctx.dnsSel.attrs.change();
+		assert.equal(text(ctx.dnsAddrs), 'Addresses: ' + addrs);
+	}
+	ctx.dnsSel.value = 'off';
+	ctx.dnsSel.attrs.change();
+	assert.ok(ctx.dnsAddrs.classList.contains('hidden'), 'the system resolver has no addresses to show');
 });
 
 test('a provider without IPv6 gets no IPv6 controls beyond Block and Off', async () => {

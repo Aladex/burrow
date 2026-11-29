@@ -142,8 +142,8 @@ test('the Locations description matches the accordion picker', () => {
 	});
 	assert.ok(loc, 'the connection section renders no Locations row');
 	const desc = findAllClass(loc, 'cbi-value-description').map(text).join(' ');
-	assert.match(desc, /adds the whole country/, desc);
-	assert.match(desc, /Cities/,
+	assert.match(desc, /Ticking a country adds all of it/, desc);
+	assert.match(desc, /Show cities/,
 		'the description never says how a country is expanded: ' + desc);
 	assert.doesNotMatch(desc, /chip/i,
 		'the description still sends the user to the chips: ' + desc);
@@ -164,7 +164,7 @@ test('country rows are acc rows built from a hit cell and a separate expand cell
 	assert.equal(box(de).attrs.type, 'checkbox');
 	const exp = cell(de, 'bw-acc-exp');
 	assert.equal(exp.tag, 'button', 'the expander is a real button');
-	assert.equal(text(exp), 'Cities', 'the expander says what it opens, in words');
+	assert.equal(text(exp), 'Show cities', 'the expander says what it opens, in words');
 });
 
 test('the hit cell toggles the whole country; the exp cell does not select', () => {
@@ -190,8 +190,8 @@ test('the exp cell expands and collapses the cities inline, never swapping the l
 	const el = ctx._poolListEl;
 	assert.ok(has(mustRow(el, 'DE'), 'bw-acc-open'),
 		'the expanded country carries bw-acc-open');
-	assert.equal(text(cell(mustRow(el, 'DE'), 'bw-acc-exp')), 'Hide',
-		'the open expander offers to hide the cities');
+	assert.equal(text(cell(mustRow(el, 'DE'), 'bw-acc-exp')), 'Hide cities',
+		'the open expander offers to hide the cities, the same words as Show');
 	assert.equal(cell(mustRow(el, 'DE'), 'bw-acc-exp').attrs['aria-expanded'], 'true');
 	assert.equal(accRows(el).filter((r) => has(r, 'bw-acc-city')).length, 2,
 		'DE shows its two cities inline');
@@ -211,7 +211,8 @@ test('a city hit narrows the country and the row shows the partial state', () =>
 	press(mustRow(ctx._poolListEl, 'Frankfurt'));
 	assert.deepEqual(codes(ctx), [ 'de-fra' ], 'one city hit narrows to that city');
 	const de = mustRow(ctx._poolListEl, 'DE');
-	assert.ok(has(de, 'is-in'), 'a narrowed country reads as already picked');
+	// The checkbox carries the state; a muted row read as unavailable.
+	assert.ok(!has(de, 'is-in'), 'a picked row is not drawn muted');
 	assert.equal(box(de).indeterminate, true, 'the partial country is indeterminate');
 	assert.equal(box(de).checked, false, 'and not checked');
 	assert.equal(box(mustRow(ctx._poolListEl, 'Frankfurt')).checked, true);
@@ -526,8 +527,8 @@ test('the accordion panel geometry is scoped to the picker panel', () => {
 		'the expanded row keeps its tint');
 	assert.ok(src.includes("class: 'bw-pool-panel bw-pool-acc hidden'"),
 		'the location panel element carries bw-pool-acc');
-	assert.ok(src.includes("class: 'bw-pool-panel hidden'"),
-		'the server panel keeps its plain panel class');
+	assert.ok(src.includes("class: 'bw-pool-panel bw-srv-panel hidden'"),
+		'the server panel keeps the plain panel class, without the accordion geometry');
 });
 
 test('the hit and exp cells carry their own hover and column geometry', () => {
