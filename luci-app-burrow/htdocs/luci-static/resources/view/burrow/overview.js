@@ -718,10 +718,39 @@ return view.extend({
 				return;
 			// A provider setting edited while this loaded is kept.
 			var kept = this.editedSince(rev);
-			dom.content(this.formNode, nodes(this.buildFormSections(kept)));
+			dom.content(this.formNode, nodes(this.buildFormSections(rev)));
 			if (kept)
 				this.keepDirty();
 		}, this));
+	},
+
+	// An edit of one of a provider's settings controls. The revision it was
+	// made at is kept per option; an edit the plugin does not name counts for
+	// every globals option of the provider.
+	noteOptionEdit: function (pid, name) {
+		if (this._building)
+			return;
+		this.markDirty();
+		this._optEdits = this._optEdits || {};
+		var edits = this._optEdits[pid] = this._optEdits[pid] || {};
+		edits[(typeof name === 'string' && name) ? name : '*'] = this._editRev;
+	},
+
+	// The globals options of provider `pid` whose control was edited after
+	// revision `since`. Instance-scoped options are never kept: their value
+	// belongs to the instance the form is on, which a transition changes.
+	keptOptions: function (pid, since) {
+		var edits = (this._optEdits || {})[pid] || {};
+		var globals = (this.caps(pid).options || []).filter(function (o) {
+			return o && o.name && o.scope !== 'instance';
+		}).map(function (o) { return o.name; });
+		var out = [];
+		globals.forEach(function (name) {
+			var at = Math.max(edits[name] || 0, edits['*'] || 0);
+			if (at > since)
+				out.push(name);
+		});
+		return out;
 	},
 
 	// Whether anything was edited since the edit revision was `rev`.
@@ -959,7 +988,7 @@ return view.extend({
 				// The deleted or reset instance's own form is rebuilt; a
 				// provider setting edited while the delete ran is kept.
 				var kept = this.editedSince(rev);
-				dom.content(this.formNode, nodes(this.buildFormSections(kept)));
+				dom.content(this.formNode, nodes(this.buildFormSections(rev)));
 				if (kept)
 					this.keepDirty();
 			}, this));
@@ -2976,7 +3005,9 @@ return view.extend({
 			rpcWrite: function (method, args) {
 				return callProviderRpcWrite(pid, method, args || {});
 			},
-			markDirty: function () { self.markDirty(); },
+			// `name`: the option whose control was edited, so a rebuild after a
+			// transition can keep exactly that edit (see keptOptions()).
+			markDirty: function (name) { self.noteOptionEdit(pid, name); },
 			notice: function (t, k, ms) { return self.notice(t, k, ms); },
 			repaintKeepingFocus: function (c, b, f) { return self.repaintKeepingFocus(c, b, f); }
 		};
@@ -3509,7 +3540,7 @@ return view.extend({
 		return loading.then(L.bind(function (current) {
 			if (!current)
 				return;
-			dom.content(this.formNode, nodes(this.buildFormSections(this.editedSince(rev))));
+			dom.content(this.formNode, nodes(this.buildFormSections(rev)));
 			this._dirty = dirty;
 			this.markDirty();
 		}, this));
@@ -3658,13 +3689,15 @@ return view.extend({
 		return out;
 	},
 
-	// `keepSettings`: leave the provider settings blocks as they are instead
-	// of putting them back on uci. A transition (switching instance, picking
-	// a provider, a delete) asks for it when the user edited since it began:
-	// those blocks sit on the account cards, outside the form area the
-	// loading note replaces, and stay editable meanwhile, so an edit there is
-	// newer than uci and must survive the rebuild.
-	buildFormSections: function (keepSettings) {
+	// `since`: the edit revision at which a transition (switching instance,
+	// picking a provider, a delete) began; absent for a rebuild that puts
+	// everything back on uci (first render, Discard, Save). The provider
+	// settings blocks sit on the account cards, outside the form area the
+	// loading note replaces, and stay editable during a transition. On its
+	// rebuild each block reloads every option from uci, the instance-scoped
+	// ones from the new target, except the globals options whose control the
+	// user edited since the transition began: those keep the user's value.
+	buildFormSections: function (since) {
 		this.refs = {};
 		this._formLoading = false;
 		// Building the form fires the same change paths as user input; the
@@ -3675,12 +3708,11 @@ return view.extend({
 		this.updateRotationAvailability();
 		// The provider settings live on the account cards but are collected,
 		// validated and discarded with this form, so a rebuild from uci puts
-		// them back on what uci holds, unless they hold a newer edit.
-		if (!keepSettings)
-			this.eachSettings(L.bind(function (pid, block) {
-				if (typeof block.reset === 'function')
-					block.reset();
-			}, this));
+		// them back on what uci holds, except edits newer than a transition.
+		this.eachSettings(L.bind(function (pid, block) {
+			if (typeof block.reset === 'function')
+				block.reset(since == null ? [] : this.keptOptions(pid, since));
+		}, this));
 		this._building = false;
 		return sections;
 	},

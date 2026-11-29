@@ -741,15 +741,24 @@ the browser: the plugin turns it into a proof and relays only that.
 account card, or, for a provider whose `login` is `'none'`, in a settings
 section of its own; either way it is kept across repaints. The page calls `validate()` before
 a save (a message refuses the save and is shown), `collect()` when it writes
-the form into uci, and `reset()` whenever it rebuilds the form from uci
-(first render, discard, save). `api`:
+the form into uci, and `reset(keep)` whenever it rebuilds the form from uci.
+`reset(keep)` puts every option's control back on uci except the options
+named in `keep`, an array. `keep` is empty on a full rebuild (first render,
+discard, save). After a transition (another instance selected, a provider
+picked, the selected instance deleted) it names the globals options whose
+control the user edited while the transition was loading: the settings
+stay editable then, and such an edit is newer than uci. Instance-scoped
+options are never in `keep`: they always load from the instance the form is
+now on. A control reports its edit with `api.markDirty(name)`; an edit
+reported without a name counts for every globals option of the provider.
+`api`:
 
 | field | meaning |
 |---|---|
 | `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: `globals`, or the selected instance. An instance-scoped option exists only while the selected instance uses this provider; otherwise `get` answers nothing and `set` does nothing, so `reset()` and `collect()` follow the instance the form is on. An empty value removes the option. |
 | `valid(name, value)` | The option's declaration applied to `value`: type, `values`, `min`/`max`, `pattern` (§11). |
 | `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for this provider (§12). |
-| `markDirty()` | Enables Save and Discard. |
+| `markDirty(name?)` | Marks the form edited and enables Save and Discard. `name` is the option whose control changed (see `reset(keep)`). |
 | `uci`, `option(name)`, `section(name)`, `declaration(name)`, `notice(…)`, `nodes(v)` | LuCI's uci model and small helpers. |
 
 ### 13.6 What the plugin never sees

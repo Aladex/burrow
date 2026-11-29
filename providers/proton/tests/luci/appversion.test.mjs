@@ -673,3 +673,34 @@ test('a discard puts the control back on what uci holds', async () => {
 	assert.equal(sel.value, 'linux-vpn-gtk@4.9.0', 'a discard left the abandoned choice');
 	assert.ok(options(sel).includes('linux-vpn-gtk@4.17.0'), 'a discard threw away the fetched list');
 });
+
+// ── a rebuild after a transition (switching instance, picking a provider) ─
+//
+// The control reports its edits by option name, and its reset(keep) leaves
+// a kept option alone: the page keeps a globals option the user changed
+// while another instance's form was loading, and reloads everything else.
+
+test('picking an entry names the option it edited', async () => {
+	const { view, ctx, sel } = await card();
+	ctx.markDirty = view.spec.markDirty;   // the page's own revision keeping
+	const rev = ctx._editRev || 0;
+	sel.value = '';
+	fire(sel, 'change');
+	assert.deepEqual(ctx.keptOptions('proton', rev), [ 'app_version' ]);
+});
+
+test('reset keeps the choice when the page keeps app_version, and reloads it otherwise', async () => {
+	const { band, ctx, sel } = await card({ uci: { burrow: {
+		main: { '.type': 'instance', provider: 'proton' },
+		globals: { '.type': 'globals', proton_app_version: 'linux-vpn-gtk@4.17.0' } } } });
+	await fetchBtn(band).attrs.click(EV);
+	const block = ctx.providerSettings('proton');
+	sel.value = 'linux-vpn-gtk@4.18.2';
+	block.reset([ 'app_version' ]);
+	assert.equal(sel.value, 'linux-vpn-gtk@4.18.2', 'a kept edit was reset from uci');
+	block.reset([]);
+	assert.equal(sel.value, 'linux-vpn-gtk@4.17.0', 'the control did not go back to uci');
+	sel.value = 'linux-vpn-gtk@4.18.2';
+	block.reset();
+	assert.equal(sel.value, 'linux-vpn-gtk@4.17.0', 'a reset without a list must reload too');
+});

@@ -220,7 +220,7 @@ return baseclass.extend({
 		this.appVerSel = E('select', { class: 'cbi-input-select bw-appver-list',
 			'data-bw-focus': 'appver-select', 'aria-label': _('Client version') });
 		this.appVerSel.addEventListener('change', function () {
-			api.markDirty();
+			api.markDirty('app_version');
 			self.syncClientVersionSummary();
 		});
 		this.appVerBtn = E('button', { class: 'cbi-button bw-appver-fetch',
@@ -250,8 +250,16 @@ return baseclass.extend({
 			node: this.appVerBox,
 			validate: L.bind(this.validateSettings, this),
 			collect: L.bind(this.collectSettings, this),
-			reset: L.bind(this.syncClientVersion, this)
+			reset: L.bind(this.resetSettings, this)
 		};
+	},
+
+	// Back on uci, except an option the page says holds a newer edit (the
+	// user changed it while the form was loading another instance).
+	resetSettings: function (keep) {
+		if (Array.isArray(keep) && keep.indexOf('app_version') >= 0)
+			return;
+		this.syncClientVersion();
 	},
 
 	// The summary says which version is in force, so the disclosure does
