@@ -560,6 +560,56 @@ function make(extra) {
 	check('and leaves the other call\'s temp files as they were', untouched());
 	release();
 
+	// The other call created the name and removed it again before anyone
+	// looked: our exclusive create failed, but the name is free by the time
+	// the failure could be examined. Replayed by an opener in front of the
+	// real one; the allocation must move on rather than stop.
+	let real_open = CTX.files.open;
+	let tried = [], replayed = 0;
+	let replay = function(stem) {
+		CTX.files.open = function(path, mode, perm) {
+			push(tried, path);
+			if (!replayed && index(path, stem) >= 0) {
+				replayed++;
+				let other = real_open(path, 'wx', 0o600);
+				other.close();
+				let mine = real_open(path, mode, perm);
+				unlink(path);
+				return mine;
+			}
+			return real_open(path, mode, perm);
+		};
+	};
+	replay('burrow_http_config');
+	respond(200, { ok: true });
+	r = ctx.http({ method: 'POST', url: 'https://api.example.invalid/vanished', body: { a: 2 } });
+	CTX.files.open = real_open;
+	let config_names = filter(tried, function(p) { return index(p, 'burrow_http_config') >= 0; });
+	check('a name created and removed again by another call does not end the allocation',
+		replayed == 1 && r.status == 200, sprintf('%J', r));
+	check('the next candidate name is used instead', length(config_names) == 2 &&
+		match(config_names[0], /\.0\.tmp$/) && match(config_names[1], /\.1\.tmp$/), sprintf('%J', config_names));
+	check('and nothing is left behind', length(leftovers()) == 0, sprintf('%J', leftovers()));
+
+	tried = [];
+	replayed = 0;
+	replay('testprov.json.tmp.');
+	let ok3 = sctx.secrets.set('third', 'value-three-Ef56');
+	CTX.files.open = real_open;
+	check('a store write survives the same interleaving', replayed == 1 && ok3 === true &&
+		make({ state_dir: dir }).secrets.get('third') == 'value-three-Ef56');
+
+	// A directory that refuses every name: bounded attempts, then a clean
+	// failure.
+	tried = [];
+	CTX.files.open = function(path, mode, perm) { push(tried, path); return real_open(path, mode, perm); };
+	let nodir = make({ run_dir: RUN + '/no-such-run-dir' });
+	r = nodir.http({ url: 'https://api.example.invalid/nowhere' });
+	CTX.files.open = real_open;
+	check('a run directory that refuses every name fails cleanly', r.status == 0 &&
+		index('' + r.error, 'could not stage') >= 0, sprintf('%J', r));
+	check(sprintf('after at most %d attempts', CTX.NAME_TRIES), length(tried) == CTX.NAME_TRIES, length(tried));
+
 	// Bounded: with every name taken the call fails instead of spinning.
 	take(RUN, 'burrow_http_headers', 64);
 	r = ctx.http({ url: 'https://api.example.invalid/full' });

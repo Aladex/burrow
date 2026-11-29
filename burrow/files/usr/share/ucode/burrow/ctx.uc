@@ -81,19 +81,32 @@ function clone(v) {
 	return (v == null) ? v : json(sprintf('%J', v));
 }
 
+// The one call that creates files, in an object of its own so a test can put
+// an opener in front of it and replay an interleaving with another process.
+const files = { open: open };
+
 // Write `data` into a freshly created file, 0600 from the first byte:
 // writing it with the default umask and tightening it afterwards would leave
 // a window in which another local user can open it. The write is buffered,
 // so it is only known to have landed once the flush succeeded; a short write
 // (a full tmpfs, a file-size limit) is a failure, never a truncated file.
 //
-// Returns 'ok', 'taken' when the name already exists — another process
-// created it first, which the exclusive create exists to detect — or
-// 'failed'. Only 'taken' is worth another name.
+// Returns 'ok', 'retry' when the exclusive create failed, or 'failed' when
+// the file was created but could not be written.
+//
+// Why a failed create is always 'retry': the usual cause is that another
+// call holds the name, but the cause cannot be told reliably. fs.open()
+// records no error when open(2) itself fails, so fs.error() has nothing to
+// say, and looking at the name afterwards is a race of its own — the other
+// call may have created the file and removed it again in between, which
+// would read as "no such file" and wrongly end the allocation. Retrying a
+// create that failed for some other reason only costs a few bounded cheap
+// attempts. A failure after the file exists is known not to be a taken
+// name, so that one stops at once.
 function write_new(path, data) {
-	let fh = open(path, 'wx', 0o600);
+	let fh = files.open(path, 'wx', 0o600);
 	if (!fh)
-		return stat(path) ? 'taken' : 'failed';
+		return 'retry';
 	let n = fh.write(data);
 	let flushed = fh.flush();
 	fh.close();
@@ -109,7 +122,7 @@ function write_new(path, data) {
 // concurrent call (two calls in the same second count from the same
 // number), and the one that loses simply moves on to the next name. The
 // number of tries is bounded, so a directory that refuses every name
-// fails rather than spins.
+// (missing, read-only) fails rather than spins.
 const NAME_TRIES = 64;
 
 // A fresh 0600 file named by `name(n)` holding `data`. Returns its path, or
@@ -806,7 +819,7 @@ function make(opts) {
 }
 
 return {
-	MAX_RESPONSE, MAX_LARGE, MAX_REQUEST_BODY, MAX_EXEC_STDIN,
+	MAX_RESPONSE, MAX_LARGE, MAX_REQUEST_BODY, MAX_EXEC_STDIN, NAME_TRIES, files,
 	make, store_path, drop_instance_secrets, resolve_options, read_options,
 	typed_option, run_tool, http_request, parse_headers
 };

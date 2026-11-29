@@ -11,7 +11,9 @@ on:
 # Cancel superseded runs on the same branch/tag; keep distinct tags independent.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded pull-request runs are cancelled; pushes to master always run to
+  # the end, so every commit on master gets a complete verdict.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   static:
