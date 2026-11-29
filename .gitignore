@@ -1,3 +1,11 @@
 node_modules/
 package-lock.json
 uc.out
+
+# The screenshot rig (luci-app-burrow/tests/browser): the LuCI theme's own
+# stylesheets, fetched at a pinned release by fetch-theme.sh, and the pages
+# rendered from them. Neither is ours to keep in the repository.
+luci-app-burrow/tests/browser/cascade.css
+luci-app-burrow/tests/browser/mobile.css
+luci-app-burrow/tests/browser/theme.version
+luci-app-burrow/tests/browser/out/
