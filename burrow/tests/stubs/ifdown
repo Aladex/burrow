@@ -15,6 +15,18 @@
 # how many times. run.sh gives every run its own state directory, so the log
 # cannot leak between runs.
 printf '%s\n' "$1" >> "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/ifdown.log"
+# A test that needs an ifdown that blocks opts in with ifdown-blocks-s (seconds,
+# spent in the real sleep, by absolute path: the suite's sleep stub is
+# instant and would hide it).
+state_dir="${BURROW_STATE_DIR:-/tmp/burrow-test-state}"
+if [ -f "$state_dir/ifdown-blocks-s" ]; then
+	for real in /bin/sleep /usr/bin/sleep; do
+		if [ -x "$real" ]; then
+			"$real" "$(cat "$state_dir/ifdown-blocks-s")"
+			break
+		fi
+	done
+fi
 # A test that needs ifdown to fail opts in with ifdown-fails (the exit status
 # it should report).
 if [ -f "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/ifdown-fails" ]; then

@@ -77,7 +77,11 @@ function state_path(instance) {
 // back and healing the WAN. Every command on the way that can block runs
 // against the deadline in force and is killed there (common.bounded), a
 // handshake wait gets only the time that is left, and no candidate starts
-// once its deadline has passed.
+// once its deadline has passed. Both deadlines count from the same start —
+// the moment the rotation has its locks — so the work before the first
+// candidate comes out of the candidates' time, never out of the reserve.
+// What the bound does not cover (local netlink reads, a killed command's
+// children): see burrow.common, "Commands under a deadline".
 const ROTATE_MAX_RUNTIME = _common.APPLY_MAX_RUNTIME;
 const ROLLBACK_RESERVE = 60;
 
@@ -266,9 +270,10 @@ function rotate_inner(uci, instance) {
 
 	let env = { res: res, cache: cache, reg: rec ? rec.registration : null, uci: uci, peer: null };
 	let parked = null;
-	// The deadline for trying candidates; what lies beyond it up to
-	// ROTATE_MAX_RUNTIME is the rollback's.
-	let deadline = _common.clock.now() + ROTATE_MAX_RUNTIME - ROLLBACK_RESERVE;
+	// The deadline for trying candidates: the rotation's own end, set when
+	// it took its locks, less the rollback's reserve.
+	let end = _common.deadline_at();
+	let deadline = ((end != null) ? end : _common.clock.now() + ROTATE_MAX_RUNTIME) - ROLLBACK_RESERVE;
 	let tried = 0, untried = 0;
 	for (let relay in plan) {
 		// Never rotate onto the current server: a successful rotation must change
@@ -384,10 +389,12 @@ function rotate(uci, instance, wait_ms) {
 			_apply.reread(uci);
 			if (uci.get('burrow', name) == null)
 				return { skipped: true, reason: 'no such instance' };
+			// The whole rotation, rollback and heal included, by this —
+			// counted from now, before anything else is done.
+			let start = _common.clock.now();
 			// Before anything here reloads netifd: what the heal puts back.
 			let snap = wan_default_snapshot();
-			// The whole rotation, rollback and heal included, by this.
-			return _common.with_deadline(_common.clock.now() + ROTATE_MAX_RUNTIME, function() {
+			return _common.with_deadline(start + ROTATE_MAX_RUNTIME, function() {
 				let r = rotate_inner(uci, instance);
 				restore_wan_default(snap);
 				return r;

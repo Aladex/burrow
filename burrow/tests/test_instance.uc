@@ -1441,7 +1441,7 @@ function config(sections) {
 			return killed ? -9 : 1;
 		};
 	};
-	let slow_rotation = function(ifup_secs) {
+	let slow_rotation = function(ifup_secs, preflight_secs) {
 		unlink(STATE + '/ifup.log');
 		kills = [];
 		writefile(STATE + '/clock', '0');
@@ -1452,7 +1452,18 @@ function config(sections) {
 		CMN.exec.system = slow_ifup(ifup_secs);
 		base = time();
 		CMN.clock.now = function() { return base + int(trim(readfile(STATE + '/clock') || '0')); };
+		// Work before the first candidate (the rotation reads the
+		// registration there) that takes `preflight_secs`.
+		let real_read = R.read, pre = preflight_secs || 0;
+		R.read = function(n) {
+			if (pre > 0) {
+				writefile(STATE + '/clock', '' + (int(trim(readfile(STATE + '/clock') || '0')) + pre));
+				pre = 0;
+			}
+			return real_read(n);
+		};
 		let r = ROT.rotate(uci, 'main');
+		R.read = real_read;
 		let used = int(trim(readfile(STATE + '/clock') || '0'));
 		CMN.clock.now = real_now;
 		CMN.exec.system = real_system;
@@ -1487,6 +1498,47 @@ function config(sections) {
 	check('an ifup that would outlast the whole budget is killed at the candidates\' deadline, the rollback\'s at the end',
 		sr.rot.tried == 1 && sr.rot.budget_spent === true && sr.used <= ROT.ROTATE_MAX_RUNTIME && ifups() == 2 &&
 		sr.rot.restored_up === false, sprintf('%J', [ sr.rot, sr.used, ifups() ]));
+
+	// Five seconds of work before the first candidate come out of the
+	// candidates' time, not the rollback's: with ifups of 58 s the rollback
+	// still has its 60 s.
+	sr = slow_rotation(58, 5);
+	check('time spent before the first candidate comes out of the candidates\' window, not the rollback reserve',
+		sr.rot.budget_spent === true && sr.rollback_killed === false && sr.used <= ROT.ROTATE_MAX_RUNTIME,
+		sprintf('%J', [ sr.rot, sr.used, kills ]));
+
+	// The IPv6 teardown on a rotation's path is bounded too: an ifdown that
+	// blocks (here the real sleep, 3 s) is killed at the deadline.
+	writefile(STATE + '/ifdown-blocks-s', '3');
+	let t1 = time();
+	CMN.with_deadline(CMN.clock.now() + 1, function() { return A.tear_down_peer(uci, 'burrow'); });
+	let took = time() - t1;
+	unlink(STATE + '/ifdown-blocks-s');
+	check('a teardown under a deadline does not outlast it', took <= 2, took);
+
+	// Past the deadline, nothing more that can block is started: not a
+	// netifd read (here one that would hang, the wedged-ubus stub)...
+	writefile(STATE + '/ubus-wedge-s', '3');
+	let c0 = clock();
+	let dump = CMN.with_deadline(CMN.clock.now() - 1, function() { return real_dump(); });
+	let c1 = clock();
+	unlink(STATE + '/ubus-wedge-s');
+	let ms = (c1[0] - c0[0]) * 1000 + int((c1[1] - c0[1]) / 1000000);
+	check('past the deadline netifd is not asked at all', dump == null && ms < 500, ms);
+	// ...nor the heal's reads (a recording `ip` first on PATH, in a child).
+	let fake = RUN + '/expired-heal-bin';
+	system([ 'mkdir', '-p', fake ]);
+	writefile(fake + '/ip', '#!/bin/sh\necho "$*" >> "' + fake + '/ip.log"\nexit 0\n');
+	system([ 'chmod', '755', fake + '/ip' ]);
+	unlink(fake + '/ip.log');
+	let hp = require('fs').popen(sprintf('PATH=%s:%s %s %s -S %s/expired-heal.uc 2>/dev/null', fake, getenv('PATH'),
+		getenv('UCODE') || 'ucode', getenv('PVT_UCODE_L') || '', getenv('PVT_HELPERS')), 'r');
+	let healed = hp ? trim(hp.read('all')) : '';
+	if (hp)
+		hp.close();
+	check('past the deadline the WAN heal stops instead of reading ip or netifd', healed == 'false' &&
+		readfile(fake + '/ip.log') == null, sprintf('%J', [ healed, readfile(fake + '/ip.log') ]));
+	system([ 'rm', '-rf', fake ]);
 
 	// The reconcile, while it waits for the lock, sees an apply move the
 	// endpoint to another uplink and pin it there: it decides from that.

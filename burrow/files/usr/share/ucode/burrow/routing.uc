@@ -398,7 +398,8 @@ function local_subnets(uci, skip, own) {
 		}
 	});
 
-	let d = run([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network.interface', 'dump' ]);
+	let d = _common.expired() ? { code: -1 } :
+		run([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network.interface', 'dump' ]);
 	if (d.code == 0) {
 		let data;
 		try {
@@ -574,6 +575,10 @@ function wan_has_ipv6() {
 
 // `ubus call network.interface dump`, parsed; null when netifd cannot be asked.
 function netifd_dump() {
+	// Past the deadline of the operation it serves: not asked, as if netifd
+	// did not answer.
+	if (_common.expired())
+		return null;
 	let d = run([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network.interface', 'dump' ]);
 	if (d.code != 0)
 		return null;

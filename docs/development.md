@@ -63,6 +63,22 @@ the package's dependency chain declares (the same check the core runs on its
 own sources in `burrow/tests/test_target_commands.uc`), and
 `test_stamp.sh` is the parser regression suite for `stamp-appversion.sh`.
 
+## Time bounds
+
+A rotation holds its instance's lock and promises to end within
+`ROTATE_MAX_RUNTIME` (300 s), rollback and WAN recovery included
+(`burrow/files/usr/share/ucode/burrow/rotate.uc`). Every command on its path
+that can block on the network or on netifd runs against that deadline and is
+killed there (`burrow.common`, "Commands under a deadline"), and nothing that
+can block is started once it has passed. Two things are outside the bound:
+
+- local netlink reads through `ip` and `wg show` are not bounded;
+- a killed command's own children survive the kill: SIGKILL reaches the
+  direct child only, so what it started (the ubus call behind `ifup`, for
+  instance) may still finish later. netifd brings interfaces up
+  asynchronously anyway; the instance lock serializes burrow's own
+  decisions, not netifd's work.
+
 ## Packaging
 
 The packages are plain OpenWrt packages: `burrow`, `luci-app-burrow` and one

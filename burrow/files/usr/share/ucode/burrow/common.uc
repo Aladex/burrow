@@ -832,9 +832,20 @@ function run(argv) {
 // path run against it: bounded() kills one at the deadline (ucode's
 // system() with a timeout sends it SIGKILL and answers -9) and that counts as
 // the step failing. system() does not capture output, so it serves the
-// commands whose output nobody reads (ifup, a reload, a pause); the ones
-// that are read stay on run(), bounded by their own timeout (ubus -t, see
-// ubus_timeout) or by being local and quick (ip, wg).
+// commands whose output nobody reads (ifup, ifdown, a reload, a pause); the
+// ubus reads stay on run(), bounded by ubus's own -t (ubus_timeout). Once
+// the deadline has passed, nothing more that can block is started
+// (expired()): bounded() answers killed without running, and the reads that
+// ask it are skipped.
+//
+// What the bound does not cover:
+//   * local netlink reads through `ip` and `wg show` are not bounded; they
+//     do not wait on the network or on netifd;
+//   * a killed command's own children are not: SIGKILL reaches the direct
+//     child only, so what it started (the ubus call behind ifup, say) may
+//     still finish after the operation has moved on. netifd brings
+//     interfaces up asynchronously in any case: the instance lock serializes
+//     burrow's own decisions, not netifd's work.
 
 // The clock deadlines are read from; a test runs it at its own pace.
 const clock = {
@@ -869,6 +880,18 @@ function time_left() {
 	return (deadline == null) ? null : deadline - clock.now();
 }
 
+// The deadline in force (a clock time), or null.
+function deadline_at() {
+	return deadline;
+}
+
+// Whether a deadline is set and has passed: nothing more that can block may
+// start.
+function expired() {
+	let left = time_left();
+	return left != null && left <= 0;
+}
+
 // Run `argv` (output discarded), killed at the deadline when one is set.
 // { code, killed }: killed when the deadline ended it or had already passed.
 // Without a deadline it runs as the caller always ran it: through `runner`
@@ -894,7 +917,10 @@ function pause(secs, runner) {
 }
 
 // The -t for a ubus call: its usual bound, cut down to what the deadline
-// leaves (at least one second, so the call can still answer).
+// leaves — at least one second while any time is left, so the call can
+// still answer. Past the deadline a call is not to be made at all
+// (expired()); what is returned then is only a placeholder for an argv that
+// bounded() will not run.
 function ubus_timeout(usual) {
 	let left = time_left();
 	if (left == null || left >= int(usual))
@@ -957,5 +983,5 @@ return {
 	load_settings, list_instances, globals_section, cache_file_path, iso_ts, redact, log,
 	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
-	clock, exec, with_deadline, time_left, bounded, pause, ubus_timeout
+	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout
 };

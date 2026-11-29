@@ -487,7 +487,9 @@ function tear_down_peer(uci, iface) {
 	// No peer, no endpoint to guard.
 	let guard = _routing.reconcile_endpoint_guard(uci, { interface: iface, enabled: false });
 	uci.commit('network');
-	run([ 'ifdown', iface ]);
+	// Bounded by the deadline of the operation it is part of (a rotation's
+	// IPv6 teardown).
+	_common.bounded([ 'ifdown', iface ], run);
 	if (guard) {
 		_routing.settle_network();
 	}
@@ -804,6 +806,11 @@ function restore_wan_default(snap) {
 	// after an immediate check passes, so probe a few times.
 	for (let attempt = 0; attempt < 3; attempt++) {
 		_common.pause(2, run);
+		// The operation's deadline has passed: no further reads or repairs.
+		if (_common.expired()) {
+			log('out of time before the WAN default route could be checked; restored nothing');
+			return false;
+		}
 		let r = run_ip([ '-4', 'route', 'show', 'default' ]);
 		if (r.code != 0)
 			return false;
