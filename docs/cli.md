@@ -24,7 +24,7 @@ ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   
 ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"provider":"proton"}'  # refresh the session now
 ubus call burrow logout '{"provider":"proton"}'          # every instance of that provider switched off, session forgotten
-ubus call burrow account '{"provider":"proton"}'         # plan, devices, where the provider has an account card
+ubus call burrow account '{"provider":"proton"}'         # plan, devices, where the provider has an account
 ubus call burrow devices '{"provider":"mullvad"}'        # where the provider limits devices
 ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
 ubus call burrow locations '{"provider":"nord"}'        # the cached country/city tree

@@ -24,7 +24,7 @@ ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   
 ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"provider":"proton"}'  # обновить сессию сейчас
 ubus call burrow logout '{"provider":"proton"}'          # все инстансы провайдера выключены, сессия забыта
-ubus call burrow account '{"provider":"proton"}'         # тариф, устройства — где у провайдера есть карточка аккаунта
+ubus call burrow account '{"provider":"proton"}'         # тариф, устройства — где у провайдера есть аккаунт
 ubus call burrow devices '{"provider":"mullvad"}'        # где провайдер ограничивает устройства
 ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
 ubus call burrow locations '{"provider":"nord"}'        # кэшированное дерево стран и городов

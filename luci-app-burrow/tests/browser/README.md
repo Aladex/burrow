@@ -43,8 +43,9 @@ LuCI has no release tags: an OpenWrt release pins a LuCI commit in its
 
 ## Scenes
 
-`overview`, `overview-phone`, `accounts` (a Proton and a Nord account card,
-both signed in), `instances`, `provider-choice` (the add-instance dialog),
+`overview`, `overview-phone`, `providers` and `providers-phone` (the
+Providers tab with the eight made-up providers of `fixtures.mjs`, one detail
+open), `instances`, `provider-choice` (the add-instance dialog),
 `sign-in` (Proton), `sign-out` (the confirmation, naming the tunnels that stop),
 `location-picker`, `location-picker-phone`,
 `location-filter`, `server-picker`, `server-picker-phone`, `routing`,

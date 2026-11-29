@@ -2,19 +2,37 @@
 
 **English** · [Русский](usage.ru.md) · [Deutsch](usage.de.md) · [← README](../README.md)
 
-Open **VPN → burrow**. The page has four parts, top to bottom:
+Open **VPN → burrow**. The page has two tabs, **Instances** and
+**Providers**; the address names the open one (`#instances`, `#providers`),
+and the browser remembers it.
 
-- one **account card** per installed provider that has a sign-in
-  ([Proton VPN](#signing-in-to-proton-vpn), [NordVPN](#signing-in-to-nordvpn),
-  [Mullvad](#signing-in-to-mullvad)); a provider without one, such as
-  `burrow-wireguard`, has its settings block instead;
+**Providers** has one row per installed provider
+([Proton VPN](#signing-in-to-proton-vpn), [NordVPN](#signing-in-to-nordvpn),
+[Mullvad](#signing-in-to-mullvad), [WireGuard](#wireguard-configurations)):
+its name with a light, its state in a few words (*signed in, session until
+…*, *not signed in*, *2 files imported*), how many instances use it, and its
+buttons. The arrow before the name opens the provider's detail: what the row
+cannot say in a few words, the account (plan, paid time), the instances, and
+the provider's settings. Providers that instances use come first, then the
+ones ready to use, then the rest. Other providers are packages
+(`burrow-<name>`); one installed appears here after a reload.
+
+![The Providers tab](screenshots/providers.png)
+
+**Instances** has, top to bottom:
+
+- a warning line for each provider that an instance uses and that needs you
+  (not signed in, a code to enter, an expired session), with a button to its
+  row on Providers;
 - the **status card** of the selected instance: what the tunnel is doing and
   the actions on it;
 - the **VPN instances** table: one row per instance, **Add instance** beside
   it;
 - the form of the selected instance: **Connection**, **Traffic routing**,
-  **Automatic rotation** and **Advanced settings**, with **Save and
-  reconnect** and **Discard changes** at the bottom.
+  **Automatic rotation** and **Advanced settings**.
+
+**Save and reconnect** and **Discard changes** are at the bottom of both tabs:
+a provider's settings are saved with the form.
 
 The form is saved only by **Save and reconnect**: it writes the settings,
 registers the instance's key with its provider if it has none yet, and
@@ -26,15 +44,17 @@ tens of seconds. The page follows the apply and reports its outcome.
 A fresh install ships with one instance, `main`, and no provider. Choose the
 provider in the form first; with exactly one provider package installed it is
 already selected. A provider whose list or keys need an account shows a
-**Sign in** button on its card, and the status card says the instance needs
-it. Sign-in is per provider, not per instance: every instance of a provider
-uses the one account.
+**Sign in** button on its row on Providers, and the Instances tab says that
+the instance needs it. When you add an instance for a provider that is not
+signed in yet, the page offers the sign-in right away. Sign-in is per
+provider, not per instance: every instance of a provider uses the one
+account.
 
 ### Signing in to Proton VPN
 
 ![The sign-in dialog](screenshots/sign-in.png)
 
-Press **Sign in** on the **Proton VPN account** card. The dialog asks for your
+Press **Sign in** on the **Proton VPN** row. The dialog asks for your
 Proton username and password; the password is turned into an SRP proof right
 in the browser and never reaches the router. If the account has two-factor
 authentication, a second step asks for the code from your authenticator; a
@@ -42,37 +62,35 @@ wrong code can be typed again without repeating the password step.
 
 The server list downloads right after a successful sign-in. It is large
 (Proton publishes tens of thousands of servers), so the first refresh takes a
-few seconds; the card says **Downloading the server list of Proton VPN…**
+few seconds; the page says **Downloading the server list of Proton VPN…**
 until it is done.
 
-The card shows the session and the date it runs to. Proton sessions are kept
+The row shows the session and the date it runs to. Proton sessions are kept
 alive by the daemon and renewed without asking; when the session does end, the
-card asks you to sign in again. The **Client version** disclosure on the same
-card names the Proton client version in force; leave it on **Built into the
+row asks you to sign in again. The **Client version** disclosure in the row's
+detail names the Proton client version in force; leave it on **Built into the
 package** unless Proton refuses sign-ins with Code 5003
 ([Configuration](configuration.md#provider-options)).
 
 ### Signing in to NordVPN
 
-![Two accounts](screenshots/accounts.png)
-
 Create an access token in your Nord Account dashboard under *Manual
 configuration* → **Generate new token** (a non-expiring one is fine), press
-**Sign in** on the **NordVPN account** card and paste it: 64 hexadecimal
+**Sign in** on the **NordVPN** row and paste it: 64 hexadecimal
 characters; surrounding whitespace from the paste, line breaks included, is
 removed. The token is checked against NordVPN once and then kept in a file
 only root can read, because every new instance and every key refresh needs
 it. It never expires on a schedule; one that NordVPN stops accepting is
-forgotten and the card asks again.
+forgotten and the row asks again.
 
 **Sign out** removes the token from this router only. It stays valid at
 NordVPN until you revoke it in the dashboard.
 
 ### Signing in to Mullvad
 
-Press **Sign in** on the **Mullvad VPN account** card and enter the 16-digit
+Press **Sign in** on the **Mullvad VPN** row and enter the 16-digit
 account number. It is exchanged for an access token and both are kept
-root-only. The card shows how much paid time the account has left
+root-only. The row's detail shows how much paid time the account has left
 (**paid until …**) and lists the devices on the account: an account holds
 five, every instance takes one, and deleting an instance removes its device.
 **Check again** asks Mullvad for the current time; burrow does so every few
@@ -80,8 +98,9 @@ hours on its own.
 
 ### WireGuard configurations
 
-`burrow-wireguard` has no account. Its settings block takes a WireGuard `.conf`
-and imports it: every `[Peer]` of the file becomes a server, the addresses and
+`burrow-wireguard` has no account. **Import** on its row opens its detail,
+where a WireGuard `.conf` is picked or pasted and imported; the row says how
+many files are imported: every `[Peer]` of the file becomes a server, the addresses and
 DNS of the file become the instance's, and the imported servers form the list
 the location and server pickers show. Rotation then moves between the
 imported peers like it does between a provider's servers. Three things to
@@ -238,14 +257,15 @@ settings), counted from when the list was last fetched; the daemon restarts on
 every config change, and a restart refreshes only a list that is missing,
 unreadable or older than that interval. Proton's list is fetched only while
 signed in, and again right after a sign-in. **Update server list** — on the
-account card, or under Advanced settings — starts a refresh now. A refresh
+provider's row, or under Advanced settings — starts a refresh now. A refresh
 that fails keeps the previous list, which is marked *stale* after a day.
 
 ## Signing out
 
-**Sign out** on an account card switches every instance of that provider off
+**Sign out** on a provider's row asks first, naming the instances it stops,
+then switches every instance of that provider off
 first, then forgets the session or token. Their keys stay registered: after
 signing in again, press **Enable** on each; it reuses its registration.
 Instances of other providers are not touched. The Nord token and the Mullvad
-account number are removed from the router only; see the notes on their cards
-for what stays at the provider.
+account number are removed from the router only; see the notes in their rows'
+details for what stays at the provider.

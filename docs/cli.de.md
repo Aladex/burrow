@@ -24,7 +24,7 @@ ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   
 ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"provider":"proton"}'  # Sitzung jetzt aktualisieren
 ubus call burrow logout '{"provider":"proton"}'          # jede Instanz dieses Anbieters ausgeschaltet, Sitzung vergessen
-ubus call burrow account '{"provider":"proton"}'         # Tarif, Geräte, wo der Anbieter eine Kontokarte hat
+ubus call burrow account '{"provider":"proton"}'         # Tarif, Geräte, wo der Anbieter ein Konto hat
 ubus call burrow devices '{"provider":"mullvad"}'        # wo der Anbieter Geräte begrenzt
 ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
 ubus call burrow locations '{"provider":"nord"}'        # der zwischengespeicherte Länder-/Städtebaum
