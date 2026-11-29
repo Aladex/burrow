@@ -122,9 +122,17 @@ DNS override — and firewall and network are reloaded once. Objects you made
 yourself are never touched, and a `tunlink` you set yourself stays.
 `/etc/config/burrow` stays as well (it is a conffile; delete it by hand for a
 clean slate), while `/etc/burrow` goes with the package, so a reinstall means
-signing in again. If netifd does not accept the reload, the removal fails
-with the service stopped and can simply be run again while the package is
-still there.
+signing in again. If the removal fails part-way — a configuration file could
+not be saved, or a daemon did not accept the reload; it says which — the
+router keeps working as before, and the removal can simply be run again while
+the package is still there. A configuration file that could not be saved
+stops the removal there: nothing after it is saved and nothing is reloaded, so
+the tunnels and the kill switch stay up together. If the router restarts
+before the retry and the firewall was saved but the network was not, LAN may
+have no internet until the removal is run again — or, with an instance that
+routes all LAN traffic, may reach the internet through the WAN rather than the
+tunnel, since it is the kill switch that was already removed. The router
+itself stays reachable from the LAN.
 
 ## Coming from protonvpn-wireguard or nordvpn-wireguard
 

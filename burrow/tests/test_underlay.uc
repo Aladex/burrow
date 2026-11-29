@@ -1061,17 +1061,22 @@ function env_of(uci, name) {
 	body = replace(body, '$$', '$$');
 	ok('S2: it runs the cleanup', index(body, '/usr/bin/burrow-uplink --uninstall') >= 0);
 	let rec = STATE + '/prerm.log';
+	let err = STATE + '/prerm.err';
 	let script = STATE + '/prerm.sh';
-	// The cleanup stand-in records the call and exits with UPLINK_RC, so the
-	// script's handling of a failed cleanup is exercised too.
+	// The cleanup stand-in records the call, says on stderr what it could not
+	// do, and exits with UPLINK_RC, so the script's handling of both is
+	// exercised: a failure is reported by what the cleanup says, a success by
+	// nothing.
 	let stub = STATE + '/uplink-stub';
-	writefile(stub, '#!/bin/sh\necho uplink >> ' + rec + '\nexit "${UPLINK_RC:-0}"\n');
+	writefile(stub, '#!/bin/sh\necho uplink >> ' + rec + '\necho "could not commit firewall" >&2\nexit "${UPLINK_RC:-0}"\n');
 	writefile(script, replace(replace(body, '/usr/bin/burrow-uplink', 'sh ' + stub),
 		'/etc/init.d/burrow', 'echo init >> ' + rec + ' #'));
-	let status = 0;
+	let status = 0, said = '';
 	let runs = function(env, args) {
 		unlink(rec);
-		status = system([ '/bin/sh', '-c', env + ' sh ' + script + ' ' + args + ' >/dev/null 2>&1' ]);
+		unlink(err);
+		status = system([ '/bin/sh', '-c', env + ' sh ' + script + ' ' + args + ' >/dev/null 2>' + err ]);
+		said = trim(readfile(err) || '');
 		return split(trim(readfile(rec) || ''), '\n');
 	};
 	eq('S2: removal (opkg) stops the service and cleans', runs('', 'remove'), [ 'init', 'uplink' ]);
@@ -1081,14 +1086,16 @@ function env_of(uci, name) {
 	eq('S2: an apk upgrade does not clean', runs('PKG_UPGRADE=1', ''), [ '' ]);
 	eq('S2: a staging root is never touched', runs('IPKG_INSTROOT=/tmp/root', 'remove'), [ '' ]);
 	runs('', 'remove');
-	eq('S2: a successful cleanup lets the removal go on', status, 0);
+	eq('S2: a successful cleanup lets the removal go on, and says nothing', [ status, said ], [ 0, '' ]);
 	runs('UPLINK_RC=1', 'remove');
-	ok('S2: a failed cleanup fails the removal, so it can be retried', status != 0);
+	ok('S2: a failed cleanup fails the removal, so it can be retried, and passes on what the cleanup said',
+		status != 0 && index(said, 'could not commit firewall') >= 0, said);
 	runs('UPLINK_RC=1', 'upgrade 0.7.8-r1');
-	eq('S2: an upgrade is never failed by it', status, 0);
+	eq('S2: an upgrade is never failed by it', [ status, said ], [ 0, '' ]);
 	unlink(stub);
 	unlink(script);
 	unlink(rec);
+	unlink(err);
 }
 
 // ════════════════════════════════════════════════════════════════════════

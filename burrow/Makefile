@@ -71,9 +71,12 @@ endef
 # Never on upgrade — the new version keeps every object — and never into a
 # staging root. default_prerm hands this script its own path first, so the
 # upgrade word is looked for in every argument. If netifd or the firewall does
-# not accept the reload, the removal fails (opkg: "prerm script failed") and
-# can be retried: the modules are still there, the reload is still owed, and
-# the service stays stopped and the hotplug hook inert meanwhile.
+# not accept the reload, or a configuration file cannot be saved, the removal
+# fails (opkg: "prerm script failed") and can be retried: the modules are
+# still there, what was saved is still owed, the service stays stopped and
+# the hotplug hook inert meanwhile. What the cleanup then has to say — which
+# file it could not save, which daemon did not accept the reload — is passed
+# on; nothing is printed when it succeeds.
 define Package/burrow/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
@@ -82,7 +85,7 @@ for a in "$$@"; do
 	[ "$$a" = upgrade ] && exit 0
 done
 /etc/init.d/burrow stop >/dev/null 2>&1
-/usr/bin/burrow-uplink --uninstall >/dev/null 2>&1 || exit 1
+out=$$(/usr/bin/burrow-uplink --uninstall 2>&1 >/dev/null) || { echo "$$out" >&2; exit 1; }
 exit 0
 endef
 
