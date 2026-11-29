@@ -947,6 +947,180 @@ function config(sections) {
 	unlink(R.STORE);
 }
 
+// ── every identity write is one locked operation, and leaves no debt behind ─
+// Resolvers that could not be put in force are owed even for a generation
+// already active, and only for that one. Giving an identity up, disconnecting
+// and deleting each hold the instance lock across all of their writes, so a
+// registration or a catch-up cannot land in the middle of them.
+{
+	const UL = require('burrow.underlay');
+	const CMN = require('burrow.common');
+	let real_dump = RT.netifd_dump;
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+	writefile(STATE + '/ubus-reload-ok', '');
+	writefile(STATE + '/ifup-ok', '');
+	let ifups = function() { return length(match(readfile(STATE + '/ifup.log') || '', /ifup burrow/g) || []); };
+	let setup = function(vpn_dns) {
+		unlink(R.STORE);
+		unlink(STATE + '/local.json');
+		unlink(STATE + '/ifup.log');
+		UL.unpark('main');
+		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', auto_routing: '1', vpn_dns: vpn_dns, cache_dir: RUN, country_code: 'nl' } },
+			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } }, firewall: {}, dhcp: {} };
+		let uci = cursor();
+		CACHE.write_cache(CACHE.build_document('local', [ SV.server('NL#1', { country: 'nl', host: '198.51.100.7' }) ]),
+			CMN.cache_file_path(CMN.load_settings(uci, 'main'), 'local'));
+		return uci;
+	};
+	let dns = function(uci) { return sprintf('%J', uci.get('network', 'burrow', 'dns')); };
+	let prov = I.resolve(cursor(), 'main').provider;
+
+	// An active generation whose resolvers an apply could not commit.
+	let uci = setup('off');
+	let ap = A.apply(uci, 'main');
+	let rec = R.read('main');
+	check('an apply without registration resolvers leaves nothing owed', ap.state == 'success' &&
+		!R.owed(rec) && rec.active_gen === rec.gen, sprintf('%J', [ ap, rec ]));
+	uci.set('burrow', 'main', 'vpn_dns', 'assigned');
+	uci.commit('burrow');
+	let real_commit = uci.commit;
+	uci.commit = function(conf) { return (conf == 'network') ? false : real_commit(conf); };
+	ap = A.apply(uci, 'main');
+	uci.commit = real_commit;
+	rec = R.read('main');
+	check('switching to the registration\'s resolvers with a failing commit says so', ap.state == 'partial_failure' &&
+		ap.dns_applied === false, sprintf('%J', ap));
+	check('and owes them for that generation, though it was active', R.owed(rec) === true &&
+		rec.routing_owed === rec.gen && rec.active_gen === rec.gen, sprintf('%J', rec));
+	uci = cursor();
+	check('a renewal that changes nothing keeps them owed', R.renew(uci, I.resolve(uci, 'main')).ok === true &&
+		R.owed(R.read('main')) === true);
+	unlink(STATE + '/ifup.log');
+	let r = A.catch_up(uci, 'main');
+	rec = R.read('main');
+	check('the next catch-up puts them in force, without restarting the tunnel', r.ok === true &&
+		r.caught_up === true && r.dns_applied === true && r.restarted == null && ifups() == 0 &&
+		dns(uci) == sprintf('%J', rec.registration.dns.v4) && !R.owed(rec) && rec.routing_owed == null,
+		sprintf('%J', [ r, dns(uci), rec ]));
+	let old_gen = rec.gen;
+	R.restore('main', { ...rec, registration: { ...rec.registration, id: 'dev-main-7' } });
+	R.renew(uci, I.resolve(uci, 'main'));
+	R.owe_routing('main', old_gen);
+	rec = R.read('main');
+	check('a debt recorded for an older generation does not touch the newer one', rec.gen === old_gen + 1 &&
+		rec.routing_owed == null, sprintf('%J', rec));
+
+	// Clearing the credentials: a registration cannot land between giving
+	// the old one up and removing the key.
+	uci = setup('assigned');
+	R.ensure(uci, I.resolve(uci, 'main'));
+	R.io.lock_wait_ms = 300;
+	let real_unreg = prov.unregister_key, inner = null;
+	prov.unregister_key = function(ctx, reg) {
+		if (inner == null)
+			inner = R.ensure(uci, I.resolve(uci, 'main'));
+		return real_unreg(ctx, reg);
+	};
+	let cl = A.clear_credentials(uci, 'main');
+	prov.unregister_key = real_unreg;
+	R.io.lock_wait_ms = 90000;
+	check('a registration while the credentials are cleared waits for it', inner && inner.ok === false &&
+		inner.error.code == 'busy', sprintf('%J', inner));
+	check('and the identity is gone on both sides', cl.ok === true && R.read('main') == null &&
+		uci.get('network', 'burrow', 'private_key') == null && uci.get('network', 'burrow', 'addresses') == null &&
+		uci.get('network', 'burrow', R.IFACE_TAG) == null, sprintf('%J', cl));
+	let kr = R.ensure(uci, I.resolve(uci, 'main'));
+	check('after which a registration stores and writes a fresh one', kr.ok === true && R.read('main') != null &&
+		uci.get('network', 'burrow', 'private_key') != null);
+	// The exact gap: a registration tried once the old one is forgotten,
+	// while the key is being removed.
+	R.io.lock_wait_ms = 300;
+	let real_guard = RT.reconcile_endpoint_guard;
+	inner = null;
+	RT.reconcile_endpoint_guard = function(u, st) {
+		if (inner == null)
+			inner = R.ensure(uci, I.resolve(uci, 'main'));
+		return real_guard(u, st);
+	};
+	cl = A.clear_credentials(uci, 'main');
+	RT.reconcile_endpoint_guard = real_guard;
+	R.io.lock_wait_ms = 90000;
+	check('a registration between forgetting the record and removing the key waits too', inner &&
+		inner.ok === false && inner.error.code == 'busy' && cl.ok === true && R.read('main') == null &&
+		uci.get('network', 'burrow', 'private_key') == null, sprintf('%J', [ inner, cl ]));
+	R.ensure(uci, I.resolve(uci, 'main'));
+	// While another key operation holds the lock, nothing is removed.
+	R.io.lock_wait_ms = 300;
+	cl = R.with_instance('main', function() { return A.clear_credentials(uci, 'main'); });
+	R.io.lock_wait_ms = 90000;
+	check('clearing while another key operation runs removes nothing and says busy', cl.code == 'busy' &&
+		R.read('main') != null && uci.get('network', 'burrow', 'private_key') != null, sprintf('%J', cl));
+
+	// Deleting an instance: the same.
+	uci = setup('assigned');
+	R.ensure(uci, I.resolve(uci, 'main'));
+	global.MOCK_UCI.burrow.media = { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1' };
+	R.io.lock_wait_ms = 300;
+	let del = R.with_instance('main', function() { return A.delete_instance(uci, 'main'); });
+	check('deleting while another key operation runs removes nothing and says busy', del.code == 'busy' &&
+		R.read('main') != null && uci.get('network', 'burrow') != null, sprintf('%J', del));
+	inner = null;
+	prov.unregister_key = function(ctx, reg) {
+		if (inner == null)
+			inner = R.ensure(uci, I.resolve(uci, 'main'));
+		return real_unreg(ctx, reg);
+	};
+	del = A.delete_instance(uci, 'main');
+	prov.unregister_key = real_unreg;
+	R.io.lock_wait_ms = 90000;
+	check('a registration while the instance is deleted waits for it', inner && inner.ok === false &&
+		inner.error.code == 'busy', sprintf('%J', inner));
+	check('and the record and the interface are both gone', del.ok === true && R.read('main') == null &&
+		uci.get('network', 'burrow') == null, sprintf('%J', del));
+
+	// Disconnecting: a catch-up that decided before the disconnect does not
+	// bring the tunnel back or put its resolvers back afterwards.
+	uci = setup('assigned');
+	R.ensure(uci, I.resolve(uci, 'main'));
+	let real_with = R.with_instance, hooked = false, disc = null;
+	R.with_instance = function(inst, fn, wait) {
+		if (!hooked) {
+			hooked = true;
+			disc = A.disconnect(uci, 'main');
+		}
+		return real_with(inst, fn, wait);
+	};
+	r = A.catch_up(uci, 'main');
+	R.with_instance = real_with;
+	check('a catch-up that waited behind a disconnect finds the instance off', disc && disc.ok === true &&
+		r.ok === true && r.caught_up === false && ifups() == 0, sprintf('%J', [ disc, r ]));
+	check('and leaves its resolvers off the interface', uci.get('network', 'burrow', 'dns') == null &&
+		uci.get('network', 'burrow', 'auto') == '0', dns(uci));
+	// And while the disconnect writes, a key operation waits.
+	uci = setup('assigned');
+	R.ensure(uci, I.resolve(uci, 'main'));
+	R.io.lock_wait_ms = 300;
+	let inner_renew = null;
+	RT.reconcile_endpoint_guard = function(u, st) {
+		if (inner_renew == null)
+			inner_renew = R.renew(uci, I.resolve(uci, 'main'));
+		return real_guard(u, st);
+	};
+	disc = A.disconnect(uci, 'main');
+	RT.reconcile_endpoint_guard = real_guard;
+	R.io.lock_wait_ms = 90000;
+	check('a renewal while an instance is disconnected waits for it', disc.ok === true && inner_renew &&
+		inner_renew.ok === false && inner_renew.error.code == 'busy', sprintf('%J', inner_renew));
+
+	RT.netifd_dump = real_dump;
+	UL.unpark('main');
+	unlink(STATE + '/ubus-reload-ok');
+	unlink(STATE + '/ifup-ok');
+	unlink(STATE + '/ifup.log');
+	unlink(R.STORE);
+}
+
 // ── a first apply uses the resolvers its registration brought ────────────
 {
 	unlink(R.STORE);

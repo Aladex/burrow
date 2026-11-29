@@ -50,6 +50,20 @@
 // under the instance lock, so a renewal and an apply writing its peer cannot
 // interleave into a key of one registration and addresses of another.
 //
+// Resolvers are owed apart from the activation: `routing_owed` holds the
+// generation whose routing enforcement (the DNS override among it) could not
+// be committed, set by whoever failed to (owe_routing) and cleared once one
+// goes through (routing_done). Kept apart so that a generation already
+// running on its key is not restarted only to get its resolvers in force,
+// and tied to the generation so that it never invalidates a newer one.
+//
+// Everything that writes or removes this state holds the instance lock while
+// it does and reads the record under it: the operations here, the
+// activation catch-up and an apply's routing enforcement (burrow.apply), and
+// the local half of giving an identity up (unregister's `after`), so a new
+// registration can never land between forgetting the old one and removing
+// its key from the interface.
+//
 // One instance's register / renew / unregister run under a lock of that
 // instance, with the stored state re-read under it: the daemon's renewal and
 // an rpc renewal (or an apply) must not both register and then each persist
@@ -199,9 +213,39 @@ function record(instance, provider_id, registration, public_key, pending, gen) {
 	if (type(gen) == 'int')
 		rec.gen = gen;
 	return update(function(all) {
-		if (type(all[n]) == 'object' && type(all[n].active_gen) == 'int')
-			rec.active_gen = all[n].active_gen;
+		let old = all[n];
+		if (type(old) == 'object' && type(old.active_gen) == 'int')
+			rec.active_gen = old.active_gen;
+		// Owed resolvers of a generation that this record keeps stay owed.
+		if (type(old) == 'object' && type(old.routing_owed) == 'int' && old.routing_owed === rec.gen)
+			rec.routing_owed = old.routing_owed;
 		all[n] = rec;
+	});
+}
+
+// Generation `gen`'s routing enforcement could not be committed: owed until
+// one is. Only while `gen` is still the record's. Bool.
+function owe_routing(instance, gen) {
+	let n = _common.validate_instance(instance);
+	if (!n || type(gen) != 'int')
+		return false;
+	return update(function(all) {
+		if (type(all[n]) == 'object' && all[n].gen === gen)
+			all[n].routing_owed = gen;
+	});
+}
+
+// Generation `gen`'s routing enforcement is in force. Bool.
+function routing_done(instance, gen) {
+	let n = _common.validate_instance(instance);
+	if (!n || type(gen) != 'int')
+		return false;
+	let rec = read(n);
+	if (!rec || rec.routing_owed == null)
+		return true;
+	return update(function(all) {
+		if (type(all[n]) == 'object' && all[n].gen === gen)
+			delete all[n].routing_owed;
 	});
 }
 
@@ -219,11 +263,12 @@ function mark_active(instance, gen) {
 }
 
 // Whether the running interface still has to catch up with the record: its
-// generation was never brought up. Not while a mark is unresolved — the
-// repair decides first which registration the interface holds.
+// generation was never brought up, or its resolvers are not in force. Not
+// while a mark is unresolved — the repair decides first which registration
+// the interface holds.
 function owed(rec) {
 	return type(rec) == 'object' && rec.pending == null && type(rec.gen) == 'int' &&
-		rec.active_gen !== rec.gen;
+		(rec.active_gen !== rec.gen || rec.routing_owed === rec.gen);
 }
 
 // The next generation after `rec`'s.
@@ -599,7 +644,11 @@ function renew(uci, res) {
 // effort — a failure is logged and never blocks the caller (a deletion must
 // go through on a dead WAN). A provider that cannot remove it says
 // `retained`, and that message is logged for the user.
-function unregister(uci, res, instance) {
+//
+// `after()`, when given, removes the local half of the identity (the key on
+// the interface, the interface itself) inside the same lock; its result is
+// `local` in the answer. A `busy` answer has no `local`: nothing was done.
+function unregister(uci, res, instance, after) {
 	return with_instance(instance, function() {
 		let rec = read(instance);
 		let out = { ok: true };
@@ -617,6 +666,8 @@ function unregister(uci, res, instance) {
 		forget(instance);
 		if (rec && _common.validate_provider_id(rec.provider))
 			CTX.drop_instance_secrets(rec.provider, instance);
+		if (type(after) == 'function')
+			out.local = after();
 		return out;
 	});
 }
@@ -655,7 +706,8 @@ function expired(rec, now) {
 }
 
 return {
-	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, read, record, settle, mark_active, owed, restore, forget, all,
+	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, read, record, settle, mark_active, owe_routing, routing_done,
+	owed, restore, forget, all,
 	core_keypair,
 	with_instance, ensure, renew, unregister, renew_at, due, expired
 };

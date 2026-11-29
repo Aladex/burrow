@@ -878,7 +878,7 @@ for (let name in [ 'via', 'metric', 'proto', 'dev', 'src', 'onlink' ]) {
 				length(match(body, /restore_wan_default\(/g)), name);
 		}
 	}
-	eq('callers: every heal site was checked (apply, disconnect, delete twice, rotate, key renewal)', sites, 6);
+	eq('callers: every heal site was checked (apply, disconnect, delete three times, rotate, catch-up)', sites, 7);
 }
 
 // ── Against the real kernel ──────────────────────────────────────────────
