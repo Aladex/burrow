@@ -40,6 +40,15 @@
 // returns the identity that is imported then — a changed key, addresses and
 // resolvers the core puts on the interface.
 //
+// The record can outlive what it records: an instance deleted while the
+// provider could not be loaded, or reset while the record was busy, never
+// gives its registration back. So the guard is the default, not a dead end:
+// an import with `replace_identity: true` forgets every such record and
+// takes the new identity. The instances that still hold the old one get the
+// new one at their next renewal (within a day), or at once when reset or
+// deleted and set up again. Files of the old identity still have to be
+// removed first: two identities are never imported side by side.
+//
 // Servers: one per [Peer], `<name>.<n>`. The exit country comes from the
 // import form, since a file does not say it; without a city the
 // configuration's name stands in, so each file is a location of its own.
@@ -278,6 +287,8 @@ function import_config(ctx, args) {
 	if (type(args) != 'object')
 		return fail('invalid_input', 'import needs { name, country, city, text }');
 	let name = args.name;
+	// Only an explicit true overrides the guard below.
+	let replace_identity = (args.replace_identity === true);
 	if (type(name) != 'string' || !match(name, NAME_RE) || !one_line(name, 24))
 		return fail('invalid_input', 'the name must be 1 to 24 lower-case letters, digits, "-" or "_", starting with a letter or digit');
 	let country = (type(args.country) == 'string') ? lc(trim(args.country)) : '';
@@ -303,11 +314,20 @@ function import_config(ctx, args) {
 		let identity = st.identity;
 		if (identity && !same_identity(identity, p.iface)) {
 			let users = sort(keys(st.issued));
-			if (length(others) || length(users))
+			if (length(others))
 				return fail('invalid_input', 'this file has another [Interface] (PrivateKey, Address or DNS) than the ' +
 					'configurations already imported, and burrow holds one WireGuard identity at a time. Remove the ' +
-					'existing imported configurations first; instances using them must be reset or deleted' +
-					(length(users) ? sprintf(' (in use by: %s)', join(', ', users)) : ''));
+					'existing imported configurations first; instances using them must be reset or deleted');
+			// Instances are the only obstacle: the one case the override
+			// clears, and the one the message names them in (the plugin
+			// offers the override on it).
+			if (length(users) && !replace_identity)
+				return fail('invalid_input', 'this file has another [Interface] (PrivateKey, Address or DNS) than the ' +
+					'identity instances still hold, and burrow holds one WireGuard identity at a time. Reset or delete ' +
+					'them first, or replace the identity: they then get the new one at their next key renewal' +
+					sprintf(' (in use by: %s)', join(', ', users)));
+			if (length(users))
+				ctx.log('replaced the identity still recorded for ' + join(', ', users));
 			identity = null;
 		}
 		if (!identity)

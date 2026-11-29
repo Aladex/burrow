@@ -10,11 +10,45 @@ const WATCHDOG_GRACE = _common.WATCHDOG_GRACE,
       WATCHDOG_COOLDOWN_MAX = _common.WATCHDOG_COOLDOWN_MAX;
 const _registration = require('burrow.registration');
 
-// Refresh when the interval elapsed, or on first tick if the cache is stale.
-function should_refresh(settings, last_cache, now, cache_stale) {
-	if (last_cache == 0 && cache_stale)
+// Refresh when the interval has elapsed since `last_cache`, the last refresh.
+function should_refresh(settings, last_cache, now) {
+	// Nothing known (0): refresh, whatever the clock says. A router's clock
+	// sits near zero until NTP sets it, and `now - 0` would then look recent.
+	if (type(last_cache) != 'int' || last_cache <= 0)
+		return true;
+	// Remembered from a clock that was ahead and has since been set back:
+	// stale, rather than waiting for the clock to catch up with it.
+	if (last_cache > now)
 		return true;
 	return (now - last_cache) >= settings.cache_refresh_interval;
+}
+
+// When a provider's list on disk was built, from its own record
+// (`cached_at_epoch`, burrow.cache): the last refresh a freshly started
+// daemon knows of. 0 — refresh at once — for a cache that is missing, could
+// not be read or parsed (burrow.cache read_cache answers null), carries no
+// usable timestamp, or claims a time ahead of the clock: a list that cannot
+// say how old it is is treated as old.
+function cache_refreshed_at(doc, now) {
+	let at = (type(doc) == 'object') ? doc.cached_at_epoch : null;
+	return (type(at) == 'int' && at > 0 && at <= now) ? at : 0;
+}
+
+// The daemon's refresh decision for one provider's list on one tick.
+// `seen` is the daemon's memory of when it last started a refresh, per
+// provider; it is empty after every start, and procd restarts the daemon on
+// every configuration change. So a provider it has not seen yet is seeded
+// from the list's own timestamp (`read_doc()`, called only then): a restart
+// refreshes only a list that is missing, unreadable or older than
+// `cache_refresh_interval`, instead of re-downloading every list on every
+// save. Records the refresh it decides on.
+function cache_refresh_due(seen, pid, settings, now, read_doc) {
+	if (seen[pid] == null)
+		seen[pid] = cache_refreshed_at(read_doc(), now);
+	if (!should_refresh(settings, seen[pid], now))
+		return false;
+	seen[pid] = now;
+	return true;
 }
 
 // `hm` is the current local time as "HH:MM". Rotation only runs when the
@@ -131,7 +165,7 @@ function watchdog_result_update(result, fails) {
 }
 
 return {
-	should_refresh, should_rotate, next_rotation, should_recover,
+	should_refresh, cache_refreshed_at, cache_refresh_due, should_rotate, next_rotation, should_recover,
 	watchdog_update, watchdog_result_update,
 	should_renew_registration
 };

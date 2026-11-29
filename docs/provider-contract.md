@@ -410,7 +410,7 @@ no session it returns `not_logged_in`.
 | `features` | array of declared feature ids | no | Tags for the UI (§4). |
 | `aliases` | array of ids | no | Other names that should match a pin, e.g. Proton per-server domains. They must not collide with another server's `id`. |
 | `endpoints` | array of 1..16 `{ host, host6?, port, public_key, hop_port? }` | yes | How to reach the server. `host` is an **IPv4 or IPv6 literal, never a name**: the underlay gate, the endpoint guard and the uplink reconcile all key on the address, and a name would need a DNS lookup outside the tunnel. `host6` is an optional IPv6 entry address. `port` is the port a single-hop peer uses. `public_key` is the server's WireGuard key. `hop_port` is the port on an entry server that forwards to this server when it is the exit of an `entry: 'select'` mode (Mullvad's per-relay `multihop_port`). Proton: one endpoint per physical server of a logical. |
-| `raw` | object, ≤1 KiB as JSON | no | Provider-private data (e.g. Mullvad's selection `weight`). Stored for every server, so keep it small. The core and UI ignore it, and `peer()` must not need it for anything §9 checks. |
+| `raw` | object, ≤1 KiB as JSON | no | Provider-private data (e.g. a selection hint of the service's own). Stored for every server, so keep it small. The core and UI ignore it, and `peer()` must not need it for anything §9 checks. |
 
 All text fields are single-line and at most 128 characters. They travel over
 ubus (1 MiB frames) and into the tmpfs cache.
@@ -678,7 +678,7 @@ per page, so a plugin may keep state on itself (form fields, a fetched list).
 | `renderSettings(api)` | no | The provider-settings block (below). |
 | `describeServer(server, api)` | no | Extra text or nodes for a server row (Proton: the entry country of a Secure Core server). `api.countryLabel(code)` gives the localized country name. |
 | `renderAccount(info, api)` | no | The account line of the status card from `account_info` (a string or a node). Without it the page shows the plan and `devices_max`. |
-| `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. |
+| `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. The handler runs with the page as `this`; a failure it meets is reported through `api.notice`. The page adds Sign out next to it (§13.3). |
 | `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown on the signed-in account card and after a sign-out. |
 
 Labels a plugin leaves out fall back to the id, so a forgotten one leaves a
@@ -695,6 +695,13 @@ offered as a filter.
 - **Account cards:** one per installed provider whose `login` is not
   `'none'`, driven by `session_state` (`logged_in`, `expires_at`, `action`).
   `second_factor` resumes the sign-in at that step.
+- **A session the provider keeps but cannot use:** `logged_in` false with an
+  `action` other than `login` and `second_factor` (Mullvad's
+  `account_expired`) means the provider still holds the session. The card
+  shows the plugin's `statusAction` for it (or the sign-in prompt when the
+  plugin renders none) and **always also Sign out**, so the user can leave
+  that session and sign in with another account. A plugin does not draw its
+  own Sign out.
 - **Hop modes:** a select of the declared modes, the first being the default.
   An `entry: 'select'` mode adds an entry-location choice.
 - **IPv6:** `'none'` offers `ipv6_mode` Block and Off only; `'per_server'`
@@ -951,7 +958,7 @@ registration with the contract's own validators.
 | login | `POST https://api.mullvad.net/auth/v1/token { account_number }` → `{ access_token, expiry }` (source). An invalid account → `400 {"code":"INVALID_ACCOUNT","error":"Bad account number"}` (**verified live**, one call) → `bad_credentials`. |
 | maintain | Renew the access token before `expiry`. `INVALID_ACCESS_TOKEN` → fetch a new one and retry once (source). `INVALID_ACCOUNT` → `session_expired`. |
 | account_info | `GET /accounts/v1/accounts/me` → `{ id, expiry }` (source). |
-| fetch_servers | `GET /app/v1/relays` (public: **verified live**: 200, about 680 KB, ETag, 304 on `If-None-Match`) merged by hostname with `GET /www/relays/wireguard/` (public, **verified live**) for `multihop_port`. Inactive relays are dropped. `id` = hostname, `country` = location prefix, `city_code` = location key (already `cc-city`), `city` from `locations`, `load: null`, `ipv6: true`, `endpoints: [{ host: ipv4_addr_in, host6: ipv6_addr_in, port: 51820, public_key, hop_port: multihop_port }]`, `raw: { weight }`, `features` from `owned`. |
+| fetch_servers | `GET /app/v1/relays` (public: **verified live**: 200, about 680 KB, ETag, 304 on `If-None-Match`) merged by hostname with `GET /www/relays/wireguard/` (public, **verified live**) for `multihop_port`. Inactive relays are dropped. `id` = hostname, `country` = location prefix, `city_code` = location key (already `cc-city`), `city` from `locations`, `load: null`, `ipv6: true`, `endpoints: [{ host: ipv4_addr_in, host6: ipv6_addr_in, port: 51820, public_key, hop_port: multihop_port }]`, `features` from `owned`; no `raw` (the selection `weight` is not kept). |
 | register_key | `POST /accounts/v1/devices { pubkey, hijack_dns: false }` → 201 `{ id, name, pubkey, ipv4_address, ipv6_address, … }` (source) → `{ id, name, addresses: [ipv4_address, ipv6_address] }`. With `prev`: `PUT /accounts/v1/devices/{id}/pubkey { pubkey }` → 200 (source). `MAX_DEVICES_REACHED` → `device_limit` (code in source). 429 → `rate_limited` (source treats 429 as throttling). |
 | unregister_key | `DELETE /accounts/v1/devices/{id}` → 204. `DEVICE_NOT_FOUND`/404 → `ok` (source). |
 | list/remove_device | `GET /accounts/v1/devices` → `{ id, name, pubkey, created, … }`, **without addresses** (source). That is why the core persists the registration's addresses. `remove_device` = `DELETE`. |
@@ -1003,7 +1010,7 @@ What did not fit, and the decision:
   single-peer `Peer`. Decision: use the documented single-peer
   `multihop_port` method. Nested multihop is out of scope for version 1.
 - **No load** → `load` is optional.
-- **`weight`** → `raw`. The core's selection is uniform random. Ignoring
+- **`weight`** → not kept. The core's selection is uniform random. Ignoring
   Mullvad's weights is an accepted deviation (`include_in_country` is true
   everywhere today).
 - **Per-device addresses, not returned by the list** → registration
@@ -1014,6 +1021,101 @@ What did not fit, and the decision:
   so.
 - **Relay-list signatures (Sigsum)** are not verified by burrow. The list
   comes over TLS from `api.mullvad.net`, as for the other providers.
+
+#### As built (`providers/mullvad`)
+
+The provider passes the contract suite unchanged; no core or contract change
+was needed. Rechecked live on 2026-11-29, the day it was written:
+
+- `app/v1/relays`: 559 WireGuard relays, 493 active at that moment, every one
+  with an IPv6 ingress address; the gateways and the port ranges as above.
+  The www list: 559 relays, `multihop_port` on every one (3002–3622, unique);
+  keys, addresses and activity agree with the app list (0 differences).
+- Error bodies: an unknown account number is `400 {"code":"INVALID_ACCOUNT",
+  "error":"Bad account number"}`; a wrong access token is `401
+  {"detail":"Incorrect authentication credentials.","code":
+  "INVALID_ACCESS_TOKEN"}`; a missing one is `401 {…,"code":
+  "NOT_AUTHENTICATED"}`. The text is in `error` or in `detail`.
+- The app source is still at `a28986ad`; the paths, bodies and expected
+  statuses of the account calls are taken from it (`mullvad-api/src/
+  {access,device,lib}.rs`), and the blocking-resolver masks from
+  `mullvad-daemon/src/dns.rs`.
+
+Decisions the implementation made:
+
+- **Session.** The 16-digit account number is the session, kept with the
+  access token and its expiry in the secret store; the token is fetched
+  again a minute before it runs out, and once more when the API refuses it
+  (`INVALID_ACCESS_TOKEN`), as the app does. An account the API refuses
+  (`INVALID_ACCOUNT`) ends the session (`session_expired`). Login, logout,
+  the token refresh and the storing of the paid time run under one lock
+  (`session`), none of them inside another; the refresh and the paid-time
+  store also commit only while the account they asked Mullvad for is still
+  the session, so a sign-in that took the lock over from a dead holder is
+  never overwritten with the old account's token, paid time or forgotten,
+  and a paid time that arrives after a sign-in is answered `busy`, not as
+  the new account's.
+- **The store's answers count.** Every write and delete of the session is
+  checked: a sign-out, a sign-in, a token refresh or a read of the paid time
+  that the store refuses is a `provider` failure saying so, never a success
+  that durable state contradicts. When the store keeps a session the API
+  refused, the result says the session could not be removed instead of
+  `session_expired`.
+- **Paid time.** Read at sign-in and by `maintain()` every six hours (and on
+  a forced refresh). Once it has passed, `session_status` answers
+  `{ logged_in: false, action: 'account_expired' }`; the plugin offers to
+  check again (and says why when the check fails), and the page adds Sign
+  out (§13.3). `account_info` answers `expires_at`, `devices_used` and
+  `devices_max: 5`.
+- **Renewal keeps the device.** The core renews with the key it holds, so a
+  renewal with an unchanged key only checks that the device is still there
+  and still holds that key (`GET …/devices/{id}`, its `pubkey`); a device
+  that holds another key (replaced elsewhere, or the router restored from an
+  old backup) gets this key back on the same device (`PUT …/pubkey`), as
+  does a different key. A device removed elsewhere (`404`/`DEVICE_NOT_FOUND`)
+  is registered anew, taking the slot it had freed.
+- **Device keys are not rotated (out of scope for now).** The core renews a
+  `key_source: 'core'` registration with the key it already holds, and the
+  provider never generates a key of its own: the key is kept until the
+  instance is cleared. Mullvad's app rotates its key every 30 days by its own
+  policy; doing the same needs the core to make a new keypair on renewal,
+  which is a separate change.
+- **Devices on the page.** The plugin lists the account's devices on demand
+  and marks the ones this router's instances use (from their
+  registrations). Only another device can be removed there, and only while
+  that is known for every instance: a record counts only when it is whole —
+  a named instance whose registration says it holds none, or names a device.
+  A record without registration state, a Mullvad registration without an id,
+  or an unnamed instance is a failed lookup, like a refused or missing list:
+  the list is shown without Remove, with the reason, and ownership is asked
+  again right before a removal is sent, by the same rule.
+- **Device limit.** `MAX_DEVICES_REACHED` is `device_limit`, whatever HTTP
+  status carries it; the message is Mullvad's, followed by what to do.
+- **Relays.** A relay without an IPv4 and an IPv6 address literal, without a
+  key, or with a location that is malformed or missing from the list's
+  `locations` is dropped (`capabilities.ipv6` is
+  `'all'`). Without the www list the relays still come, for the standard
+  mode only, and the log says multihop is unavailable until the next
+  refresh.
+- **Port.** The `port` option (instance, default 51820) moves a standard
+  peer to any port of the five ranges; `validate_options` refuses the
+  others. Multihop always uses the exit relay's `multihop_port`.
+- **DNS.** `standard` is the gateway pair; nine content-blocking variants are
+  offered (ads, trackers, malware, ads+trackers, ads+trackers+malware,
+  adult, gambling, social media, all), IPv4 only.
+- **Not supported**, as said in the package description: DAITA,
+  quantum-resistant tunnels, Shadowsocks, QUIC and LWO obfuscation.
+
+Still unverified without an account (the implementation's assumption in
+brackets): a successful token response and its lifetime (any 2xx with
+`access_token` and an RFC 3339 `expiry`; without a usable expiry the token is
+kept ten minutes); the device create status (201, 200 accepted) and the
+address form (`address/prefix`; a bare address gets `/32` or `/128`); that a
+`GET` of one device answers 200; that `PUT …/pubkey` with a new key keeps the
+device id; the status of `MAX_DEVICES_REACHED` (keyed on the code); `DELETE`
+answering 204 (200 and 404 accepted); `accounts/me` answering `expiry`; rate
+limits and `Retry-After`; that multihop forwards end to end; that the
+resolvers answer.
 
 ### 16.4 Generic WireGuard
 
@@ -1079,7 +1181,7 @@ What did not fit, and the decision:
 | session | 30 d refresh token, rotating, access token refreshed | static token | account number → access token | `session_status`, `maintain` |
 | server list | authenticated, about 13 MB | public, paged (250 per page, each page in large mode) | public, about 680 KB + www list | `servers_need_login`, `large`, `ctx.progress` |
 | load | `Load` % | `load` % | — | `Server.load` (nullable) |
-| ranking | `Score` (lower is better) | — | `weight` (selection weight) | `Server.score`; weight in `raw`, ignored |
+| ranking | `Score` (lower is better) | — | `weight` (selection weight) | `Server.score`; Mullvad's weight not kept |
 | port | 51820 | 51820 | any in `port_ranges`; multihop: per-relay `multihop_port` | `endpoints[].port`, `endpoints[].hop_port`, `Peer.endpoint_port`, provider option |
 | client version gate | `x-pm-appversion` | — | — | option `proton_app_version` + rpc `client_versions` |
 | obfuscation / DAITA / PQ | Stealth (not supported) | Obfuscated servers (not used) | Shadowsocks, QUIC, LWO, DAITA, PQ (not supported) | — (out of scope) |

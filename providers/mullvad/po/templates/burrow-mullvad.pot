@@ -1,0 +1,229 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8"
+
+# The strings of the Mullvad plugin of luci-app-burrow, as LuCI's scanner
+# finds them when it is run from the root of this repository:
+#   /path/to/luci/build/i18n-scan.pl providers/mullvad/htdocs \
+#       > providers/mullvad/po/templates/burrow-mullvad.pot
+# Do not hand-edit it.
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:288
+msgid "%d of 5 devices in use. Deleting an instance removes its device."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:141
+msgid "%s of %s devices"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:82
+msgid "16 digits"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:86
+msgid "Account number"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:115
+msgid ""
+"Add time to the account at mullvad.net; until then the tunnels cannot "
+"connect. burrow checks the account again every few hours, or now with Check "
+"again."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:207
+msgid "Asking Mullvad…"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:113
+msgid "Check again"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:160
+msgid "Devices on the account"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:95
+msgid "Enter the 16-digit account number."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:46
+msgid "Mullvad VPN"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:61
+msgid "Mullvad resolver inside the tunnel"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:62
+msgid "Mullvad resolver, blocking ads"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:65
+msgid "Mullvad resolver, blocking ads and trackers"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:66
+msgid "Mullvad resolver, blocking ads, trackers and malware"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:67
+msgid "Mullvad resolver, blocking adult content"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:70
+msgid "Mullvad resolver, blocking everything it can"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:68
+msgid "Mullvad resolver, blocking gambling"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:64
+msgid "Mullvad resolver, blocking malware"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:69
+msgid "Mullvad resolver, blocking social media"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:63
+msgid "Mullvad resolver, blocking trackers"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:57
+msgid "Mullvad-owned"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:51
+msgid "Multihop"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:171
+msgid "Port"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:153
+msgid "Port of a standard connection"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:283
+msgid "Remove"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:300
+msgid ""
+"Remove the device \"%s\" from the Mullvad account? Whatever uses it stops "
+"connecting."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:73
+msgid ""
+"Signing out removes the account number from this router. The devices its "
+"instances registered stay on the account until the instances are deleted or "
+"you remove the devices."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:49
+msgid "Standard"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:194
+msgid ""
+"The Mullvad port must be 51820 or one of 53, 123, 4000-33433, 33565-51820 "
+"and 52001-60000; \"%s\" is not."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:119
+msgid "The account could not be checked: %s"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:88
+msgid ""
+"The account number is your Mullvad sign-in. The router keeps it in a file "
+"only root can read, and each instance registers one of the account's five "
+"devices."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:308
+msgid ""
+"The device \"%s\" was not removed: instance %s on this router uses it. "
+"Delete that instance instead."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:315
+msgid "The device \"%s\" was removed from the account."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:313
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:319
+msgid "The device could not be removed: %s"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:304
+msgid ""
+"The device was not removed: which devices this router uses could not be read "
+"(%s)."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:215
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:221
+msgid "The devices could not be listed: %s"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:156
+msgid ""
+"The port of a standard connection of the selected instance: 51820, or any of "
+"Mullvad's 53, 123, 4000-33433, 33565-51820 and 52001-60000. Multihop uses "
+"the exit relay's own port."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:52
+msgid ""
+"Traffic enters through one relay and leaves through another. Locations are "
+"where it leaves; Entry locations below are where it may enter."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:291
+msgid ""
+"Which of these devices this router uses could not be read (%s), so none can "
+"be removed here. Try again, or remove a device in your Mullvad account."
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:276
+msgid "added %s"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:275
+msgid "instance %s on this router"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:101
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:123
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:215
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:313
+msgid "no response"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:114
+msgid "no time left on the account"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:57
+msgid "owned"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:139
+msgid "paid until %s"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:243
+msgid "the router sent an instance it could not describe"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:235
+msgid "the router sent no list of its instances"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:238
+msgid "the router sent no usable registration for instance \"%s\""
+msgstr ""

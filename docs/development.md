@@ -98,6 +98,22 @@ can block is started once it has passed. Two things are outside the bound:
   asynchronously anyway; the instance lock serializes burrow's own
   decisions, not netifd's work.
 
+## Screenshots
+
+`docs/screenshots/*.png` are taken from the real page with the LuCI bootstrap
+theme of OpenWrt v24.10.8, by the rig in `luci-app-burrow/tests/browser`
+(its README says what it does and why):
+
+```sh
+cd luci-app-burrow/tests/browser
+sh fetch-theme.sh && node render.mjs && node shoot.mjs
+```
+
+It needs Chrome or Chromium (`google-chrome-stable`, or the binary as
+`node shoot.mjs /path/to/chrome`), node 22 or newer, and optionally
+ImageMagick to optimize the PNGs. The theme's stylesheets and the rendered
+pages are not committed.
+
 ## Packaging
 
 The packages are plain OpenWrt packages: `burrow`, `luci-app-burrow` and one

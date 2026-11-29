@@ -10,7 +10,7 @@
 
 'use strict';
 
-import { writefile, unlink } from 'fs';
+import { writefile, unlink, readfile } from 'fs';
 const _cmn = require('burrow.common');
 const _rotate = require('burrow.rotate');
 // Runtime scratch dir of THIS run (see tests/run.sh); never the shared /tmp.
@@ -34,21 +34,104 @@ function eq(l, g, w) {
 		printf('       got:  %s\n       want: %s\n', gs, ws);
 }
 
-// 1. cache refresh cadence. The first tick after a boot is special: an empty
-//    clock must not be read as "the interval already elapsed" unless the cache
-//    on disk really is stale, or every restart would re-download the list.
+// 1. cache refresh cadence. The first tick after a start is special: the
+//    daemon's own memory is empty then, and procd restarts it on every
+//    configuration change. An empty memory must not read as "the interval
+//    already elapsed", or every save would re-download every provider's list:
+//    the list's own timestamp says when it was built. These checks run on the
+//    real clock, because a clock near 0 hides exactly that mistake (now - 0 is
+//    small there and huge on a router).
+const _cache = require('burrow.cache');
+const cache_refreshed_at = _service.cache_refreshed_at,
+      cache_refresh_due = _service.cache_refresh_due;
 {
 	let s = { cache_refresh_interval: 21600 };
+	let NOW = time();
 
-	ok('refresh on first tick if stale', should_refresh(s, 0, 1000, true) == true);
-	ok('no refresh on first tick if fresh', should_refresh(s, 0, 1000, false) == false);
-	ok('refresh after interval', should_refresh(s, 1000, 1000 + 21600, false) == true);
-	ok('no refresh before interval', should_refresh(s, 1000, 1000 + 21599, false) == false);
-	ok('refresh exactly on the interval boundary',
-		should_refresh(s, 1000, 1000 + 21600, false) == true);
-	// A boot with a stale cache still refreshes once the interval has elapsed
-	// even if the first-tick shortcut did not apply.
-	ok('long-idle instance refreshes', should_refresh(s, 1000, 1000 + 86400, false) == true);
+	ok('refresh after the interval', should_refresh(s, NOW - 21600, NOW) == true);
+	ok('no refresh before it', should_refresh(s, NOW - 21599, NOW) == false);
+	ok('with no refresh known, the first tick refreshes', should_refresh(s, 0, NOW) == true);
+
+	// The list's own timestamp.
+	eq('a list built an hour ago was refreshed then', cache_refreshed_at({ cached_at_epoch: NOW - 3600 }, NOW),
+		NOW - 3600);
+	eq('a missing or unreadable list counts as never refreshed', cache_refreshed_at(null, NOW), 0);
+	eq('so does one with no timestamp', cache_refreshed_at({ countries: [] }, NOW), 0);
+	eq('or a timestamp that is no number', cache_refreshed_at({ cached_at_epoch: '' + (NOW - 60) }, NOW), 0);
+	eq('or one ahead of the clock', cache_refreshed_at({ cached_at_epoch: NOW + 60 }, NOW), 0);
+
+	// The daemon's decision across a restart: `seen` starts empty.
+	let reads = 0;
+	let doc = { cached_at_epoch: NOW - 3600 };
+	let read = function() { reads++; return doc; };
+	let seen = {};
+	ok('a restart with a list built an hour ago does not refresh it', cache_refresh_due(seen, 'p', s, NOW, read) == false);
+	ok('nor on the next ticks', cache_refresh_due(seen, 'p', s, NOW + 30, read) == false &&
+		cache_refresh_due(seen, 'p', s, NOW - 3600 + 21599, read) == false);
+	ok('the list is read once, when the provider is first seen', reads == 1);
+	ok('it refreshes when the interval since the list was built has passed',
+		cache_refresh_due(seen, 'p', s, NOW - 3600 + 21600, read) == true);
+	ok('and then again only after another interval', cache_refresh_due(seen, 'p', s, NOW - 3600 + 21630, read) == false &&
+		cache_refresh_due(seen, 'p', s, NOW - 3600 + 43200, read) == true);
+
+	for (let c in [ [ 'older than the interval', { cached_at_epoch: NOW - 21600 } ], [ 'missing', null ],
+	                [ 'without a timestamp', { countries: [] } ], [ 'dated in the future', { cached_at_epoch: NOW + 3600 } ] ]) {
+		let fresh = {};
+		ok(sprintf('a restart with a list %s refreshes it at once', c[0]),
+			cache_refresh_due(fresh, 'p', s, NOW, function() { return c[1]; }) == true);
+	}
+	let two = {};
+	cache_refresh_due(two, 'a', s, NOW, function() { return { cached_at_epoch: NOW - 60 }; });
+	ok('each provider has its own clock', cache_refresh_due(two, 'b', s, NOW, function() { return null; }) == true &&
+		cache_refresh_due(two, 'a', s, NOW + 30, function() { return null; }) == false);
+
+	// The clock's edges. Before NTP a router's clock is near zero: below the
+	// interval, `now - 0` looks recent, yet nothing is known. A clock that was
+	// ahead and is set back leaves a remembered time in the future. A forward
+	// jump makes every remembered time old.
+	let early = s.cache_refresh_interval - 1;
+	ok('an early clock below the interval with nothing known still refreshes', should_refresh(s, 0, early) == true);
+	ok('an early clock with a missing list refreshes at once', cache_refresh_due({}, 'p', s, early,
+		function() { return null; }) == true);
+	ok('and with a list from a clock that was later', cache_refresh_due({}, 'p', s, early,
+		function() { return { cached_at_epoch: NOW - 60 }; }) == true);
+	ok('a refresh in this very second is not repeated', should_refresh(s, NOW, NOW) == false);
+	let ahead = { p: NOW + 30 * 86400 };
+	ok('a refresh remembered 30 days ahead, the clock since set back: refreshed on the next tick',
+		cache_refresh_due(ahead, 'p', s, NOW, read) == true);
+	ok('and from then on the corrected clock counts', ahead.p == NOW && cache_refresh_due(ahead, 'p', s, NOW + 30, read) == false);
+	ok('a remembered time just one second ahead is stale too', should_refresh(s, NOW + 1, NOW) == true);
+	let jump = { p: early - 60 };
+	ok('a forward jump of the clock (NTP after an early boot) makes the last refresh old',
+		cache_refresh_due(jump, 'p', s, NOW, read) == true && jump.p == NOW);
+
+	// Through the real cache file and its reader.
+	let path = RUN + '/burrow_servers_refreshtest.json';
+	let file = function(text) {
+		writefile(path, text);
+		return cache_refresh_due({}, 'refreshtest', s, NOW, function() { return _cache.read_cache(path); });
+	};
+	let cache = function(at) {
+		return sprintf('%J', { schema_version: _cmn.CACHE_SCHEMA_VERSION, countries: [], cached_at_epoch: at });
+	};
+	ok('a list file built an hour ago: no refresh after a restart', file(cache(NOW - 3600)) == false);
+	ok('one older than the interval: refresh', file(cache(NOW - 21601)) == true);
+	ok('one that is not JSON: refresh', file('{"countries": [') == true);
+	ok('one of another schema: refresh', file(sprintf('%J', { schema_version: -1, countries: [],
+		cached_at_epoch: NOW - 60 })) == true);
+	ok('one dated in the future: refresh', file(cache(NOW + 3600)) == true);
+	unlink(path);
+	ok('no file at all: refresh', cache_refresh_due({}, 'refreshtest', s, NOW,
+		function() { return _cache.read_cache(path); }) == true);
+
+	// The daemon decides with exactly this, per provider and from the list
+	// file. It is not run here (its event loop is not modelled; see
+	// compile-mocks/uloop.uc), so its source is held to it.
+	let daemon = readfile(replace(sourcepath(), /\/[^\/]+$/, '') + '/../files/usr/bin/burrow-service') || '';
+	ok('the daemon decides each refresh with cache_refresh_due, seeded from the list file',
+		index(daemon, 'cache_refresh_due(last_cache, pid, shared, now, function() { return read_cache(path); })') >= 0);
+	ok('and nothing else in it starts a refresh', length(split(daemon, '_cache.refresh(')) == 2 &&
+		index(daemon, 'should_refresh(') < 0);
 }
 
 // 2. rotation trigger. Three independent gates (master switch, rotation

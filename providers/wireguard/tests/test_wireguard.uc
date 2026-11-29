@@ -304,7 +304,7 @@ function stored(b) {
 	let other = conf(null, null, { key: K.OTHER_PRIVATE, address: '10.99.0.2/32' });
 	let r = imp(b, 'home', 'de', other);
 	ok('replacing the last file with another identity is refused while an instance holds the current one',
-		r.ok === false && match(r.error.message, /instances using them must be reset or deleted \(in use by: main\)/) != null,
+		r.ok === false && match(r.error.message, /Reset or delete them first, or replace the identity: .* \(in use by: main\)$/) != null,
 		sprintf('%J', r));
 	r = WG.rpc.remove.call(b.account(), { name: 'home' });
 	ok('removing the last file is allowed', r.ok === true && length(stored(b).configs || [ 1 ]) == 0);
@@ -326,6 +326,52 @@ function stored(b) {
 	eq('and a new registration carries it', [ (reg2.registration || {}).private_key, (reg2.registration || {}).addresses ],
 		[ K.OTHER_PRIVATE, [ '10.99.0.2/32' ] ]);
 	eq('giving back a registration twice is fine', WG.unregister_key(b.instance('main'), reg.registration), { ok: true });
+}
+// ── a record that outlived its instance: the explicit override ───────────
+// An instance deleted while the provider could not be loaded, or reset
+// while the record was busy, never gives its registration back. The guard
+// must not leave the user stuck: replace_identity forgets every such record.
+{
+	let b = both(env());
+	WG.register_key(b.instance('main'), null, null);
+	WG.register_key(b.instance('media'), null, null);
+	WG.rpc.remove.call(b.account(), { name: 'service' });
+	WG.rpc.remove.call(b.account(), { name: 'home' });
+	let other = conf(null, null, { key: K.OTHER_PRIVATE, address: '10.99.0.2/32' });
+	let call = function(args) {
+		return WG.rpc['import'].call(b.account(), { name: 'new', country: 'de', text: other, ...args });
+	};
+	let r = call({});
+	ok('without the override the records still refuse another identity, naming every instance', r.ok === false &&
+		match(r.error.message, /\(in use by: main, media\)$/) != null, sprintf('%J', r));
+	for (let v in [ 'yes', 1, 'true', {} ]) {
+		r = call({ replace_identity: v });
+		ok(sprintf('an override of %J is no override', v), r.ok === false && index(r.error.message, 'in use by') >= 0,
+			sprintf('%J', r));
+	}
+	r = call({ replace_identity: true });
+	ok('with replace_identity: true the new identity is imported', r.ok === true, sprintf('%J', r));
+	eq('every old record is forgotten, the new identity is the store\'s', [ stored(b).issued,
+		stored(b).identity.private_key ], [ {}, K.OTHER_PRIVATE ]);
+	ok('and the log says whose records went, without a key', length(filter(b.journal.logs,
+		(x) => index(x, 'main, media') >= 0)) == 1 && !length(filter(b.journal.logs, (x) => length(leaks(x)))));
+	let rn = WG.register_key(b.instance('main'), null, null);
+	eq('an instance that renews gets the new identity', (rn.registration || {}).private_key, K.OTHER_PRIVATE);
+}
+{
+	// The override never puts two identities side by side: files of the old
+	// one have to go first, override or not.
+	let b = both(env());
+	WG.register_key(b.instance('main'), null, null);
+	let other = conf(null, null, { key: K.OTHER_PRIVATE, address: '10.99.0.2/32' });
+	let r = WG.rpc['import'].call(b.account(), { name: 'new', country: 'de', text: other, replace_identity: true });
+	ok('the override does not import beside files of the old identity', r.ok === false &&
+		match(r.error.message, /Remove the existing imported configurations first/) != null &&
+		index(r.error.message, 'in use by') < 0, sprintf('%J', r));
+	eq('and changes nothing', [ stored(b).identity.private_key, keys(stored(b).issued) ], [ K.PRIVATE, [ 'main' ] ]);
+	r = WG.rpc['import'].call(b.account(), { name: 'service', country: 'nl', text: W.SERVICE, replace_identity: true });
+	ok('with the same identity the override is a plain import that keeps the records', r.ok === true &&
+		sprintf('%J', keys(stored(b).issued)) == '[ "main" ]', sprintf('%J', r));
 }
 {
 	// The record is lost with a sign-out, which must empty the provider

@@ -2,9 +2,8 @@ name: Package feed
 
 # Builds signed opkg (OpenWrt 24.10) and apk (snapshot) package feeds and
 # publishes them to GitHub Pages. Private keys live in repository secrets; the
-# matching public keys are committed under keys/ — which does not exist yet:
-# the owner generates the keypair and adds the public halves and the
-# OPKG_USIGN_SEC / APK_SEC_PEM secrets.
+# matching public keys are committed under keys/: the usign key under its key
+# id, the apk key as keys/burrow-apk.pem.
 #
 # The feed gets its own new keypair, generated for this repository and not
 # carried over from the old ones: usign for opkg (committed under keys/ under
@@ -49,6 +48,7 @@ jobs:
         burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
         burrow-proton=libc burrow
         burrow-nord=libc burrow
+        burrow-mullvad=libc burrow
         burrow-wireguard=libc burrow
         luci-app-burrow=libc luci-base burrow
     strategy:
@@ -138,10 +138,11 @@ jobs:
           # Install every feed: luci-app-burrow is built through luci.mk,
           # which lives in the luci feed.
           ./scripts/feeds update -a
-          rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-wireguard
+          rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-mullvad package/burrow-wireguard
           cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
           cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton
           cp -r "$GITHUB_WORKSPACE/providers/nord" package/burrow-nord
+          cp -r "$GITHUB_WORKSPACE/providers/mullvad" package/burrow-mullvad
           cp -r "$GITHUB_WORKSPACE/providers/wireguard" package/burrow-wireguard
           # Stamp the current upstream client version into the copy being
           # packaged (never the checkout). The script always exits 0 and
@@ -164,7 +165,7 @@ jobs:
           # NO_DEPS: compile without the runtime dependencies, as build.yml
           # does — the same reasoning, and the same Depends read-back below.
           # The apk signing key is the feed's own, installed by the step above.
-          make package/burrow/compile package/burrow-proton/compile package/burrow-nord/compile \
+          make package/burrow/compile package/burrow-proton/compile package/burrow-nord/compile package/burrow-mullvad/compile \
             package/burrow-wireguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
 
       # Exactly one package per name, the name read from the package itself

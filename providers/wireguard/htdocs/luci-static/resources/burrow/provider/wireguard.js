@@ -101,7 +101,7 @@ return baseclass.extend({
 
 		var node = E('div', { class: 'bw-wg' }, nodes([
 			E('p', {}, nodes(_('Import the WireGuard configuration files (.conf) your VPN service or your own server gives you. Each [Peer] in them becomes a server burrow can connect to and rotate between. The files are kept in a file only root can read, not in the router configuration.'))),
-			E('p', {}, nodes(_('All imported files have to share one [Interface]: the same private key and the same addresses. To use a file with another key, remove the imported ones first.'))),
+			E('p', {}, nodes(_('All imported files have to share one [Interface]: the same private key, addresses and DNS. To use a file with another one, remove the imported files first; instances that still use the old key are named then, and you can reset them or replace the key for them.'))),
 			this.listEl,
 			E('h4', {}, nodes(_('Import a file'))),
 			field(_('File'), this.fileEl, _('Or paste the file\'s text below.')),
@@ -168,6 +168,11 @@ return baseclass.extend({
 
 	pickFile: function (ev) {
 		var self = this;
+		// The file field is disabled while an import runs; a pick that gets
+		// through anyway is not read into a form the import is about to
+		// empty.
+		if (this.busy)
+			return Promise.resolve();
 		var gen = ++this.readGen;
 		var file = ev && ev.target && ev.target.files ? ev.target.files[0] : null;
 		if (!file)
@@ -189,7 +194,9 @@ return baseclass.extend({
 		});
 	},
 
-	doImport: function () {
+	// `replaceIdentity`: the user confirmed replacing the identity instances
+	// still hold (offerReplace); sent as the provider's explicit override.
+	doImport: function (replaceIdentity) {
 		var self = this;
 		if (this.busy)
 			return Promise.resolve();
@@ -207,21 +214,31 @@ return baseclass.extend({
 			return Promise.resolve(this.say(_('Enter the two-letter code of the server\'s country.'), true));
 		this.busy = true;
 		// A read still running belongs to an earlier choice: it must not
-		// change the form under this import, nor after it.
+		// change the form under this import, nor after it. No new one can
+		// start meanwhile: the file and the text are locked with the button.
 		this.readGen++;
-		this.importBtn.disabled = true;
+		this.setLocked(true);
 		this.say(_('Importing…'));
 		var api = this.api;
+		var args = { name: name, country: country, city: city, text: text };
+		if (replaceIdentity === true)
+			args.replace_identity = true;
 		// A call that throws instead of rejecting still ends in the handlers
 		// below, so the button always comes back.
 		return Promise.resolve()
-			.then(function () { return api.rpcWrite('import', { name: name, country: country, city: city, text: text }); })
+			.then(function () { return api.rpcWrite('import', args); })
 			.then(function (res) {
 				if (!res || res.ok !== true) {
-					self.say((res && res.error) || _('no response'), true);
+					var users = /\(in use by: ([^)]*)\)$/.exec((res && res.error) || '');
+					if (users && replaceIdentity !== true)
+						self.offerReplace((res && res.error) || '', users[1].split(/,\s*/));
+					else
+						self.say((res && res.error) || _('no response'), true);
 					return;
 				}
-				// The text held a private key: it does not stay in the page.
+				// The text held a private key: it does not stay in the page,
+				// and no read finishing late may put a file back.
+				self.readGen++;
 				self.textEl.value = '';
 				self.fileEl.value = '';
 				self.nameEl.value = '';
@@ -241,8 +258,44 @@ return baseclass.extend({
 			})
 			.then(function () {
 				self.busy = false;
-				self.importBtn.disabled = false;
+				self.setLocked(false);
 			});
+	},
+
+	setLocked: function (on) {
+		this.importBtn.disabled = on;
+		this.fileEl.disabled = on;
+		this.textEl.disabled = on;
+	},
+
+	// The import was refused only because instances still hold the current
+	// identity. Usually they do, and resetting or deleting them is the way;
+	// but a record can outlive its instance (deleted while the provider could
+	// not be loaded, say), so the override is offered, confirmed, with what
+	// it means for the instances named.
+	offerReplace: function (message, names) {
+		var self = this;
+		var nodes = this.api.nodes;
+		// No prototype: an instance may be named "constructor" or "toString".
+		var known = Object.create(null);
+		this.api.uci.sections('burrow', 'instance', function (s) { known[s['.name']] = true; });
+		var shown = names.map(function (n) {
+			return known[n] ? n : _('%s (no longer exists)').format(n);
+		});
+		var btn = E('button', { class: 'cbi-button cbi-button-negative bw-wg-replace',
+			click: function (ev) {
+				if (ev && ev.preventDefault)
+					ev.preventDefault();
+				if (!window.confirm(_('Replace the WireGuard identity? Instances that used the old identity (%s) get the new one at their next renewal (within a day), or immediately after Reset settings or Delete.').format(names.join(', '))))
+					return Promise.resolve();
+				return self.doImport(true);
+			} }, nodes(_('Replace the identity')));
+		this.msgEl.className = 'cbi-value-description bw-wg-msg bw-wg-bad';
+		dom.content(this.msgEl, nodes([
+			E('div', {}, nodes(message)),
+			E('div', {}, nodes(_('Still recorded as using the current identity: %s.').format(shown.join(', ')))),
+			btn
+		]));
 	},
 
 	doRemove: function (name) {

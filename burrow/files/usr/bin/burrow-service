@@ -17,7 +17,7 @@ const load_settings = _common.load_settings,
       cache_file_path = _common.cache_file_path,
       log = _common.log;
 const _cache = require('burrow.cache');
-const cache_is_stale = _cache.cache_is_stale;
+const read_cache = _cache.read_cache;
 const _instance = require('burrow.instance');
 const _registration = require('burrow.registration');
 const _rotate = require('burrow.rotate');
@@ -27,7 +27,7 @@ const rotate = _rotate.rotate,
       read_state = _rotate.read_state,
       record = _rotate.record;
 const _service = require('burrow.service');
-const should_refresh = _service.should_refresh,
+const cache_refresh_due = _service.cache_refresh_due,
       should_rotate = _service.should_rotate,
       should_recover = _service.should_recover,
       should_renew_registration = _service.should_renew_registration,
@@ -39,7 +39,9 @@ const _underlay = require('burrow.underlay');
 
 uloop.init();
 
-// When each provider's cache was last refreshed, by provider id.
+// When this daemon last started a refresh of each provider's list, by
+// provider id. Seeded from the list's own timestamp the first time a
+// provider is seen (burrow.service cache_refresh_due).
 let last_cache = {};
 
 function tick() {
@@ -70,10 +72,8 @@ function tick() {
 					log(pid + ': session upkeep failed: ' + r.error.message);
 			});
 		let path = cache_file_path(shared, pid);
-		if (should_refresh(shared, last_cache[pid] || 0, now, cache_is_stale(path))) {
-			last_cache[pid] = now;
+		if (cache_refresh_due(last_cache, pid, shared, now, function() { return read_cache(path); }))
 			uloop.task(function() { _cache.refresh(cursor(), pid); });
-		}
 	}
 
 	// Endpoint underlay (burrow.underlay): bring back what the gate parked,
