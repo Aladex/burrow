@@ -272,6 +272,12 @@ function refusingOnce(message) {
 }
 const replaceBtn = (plugin) => findAllClass(plugin.msgEl, 'bw-wg-replace')[0];
 
+test('a missing instance named like an object property is still said to exist no longer', async () => {
+	const { plugin } = await wgPage({ backend: refusingOnce(IN_USE.replace('main, gone', 'main, constructor')) });
+	await fill(plugin, {});
+	assert.match(text(plugin.msgEl), /Still recorded as using the current identity: main, constructor \(no longer exists\)\./);
+});
+
 test('an import refused only for instances holding the identity offers to replace it', async () => {
 	const be = refusingOnce(IN_USE);
 	const { plugin } = await wgPage({ backend: be });

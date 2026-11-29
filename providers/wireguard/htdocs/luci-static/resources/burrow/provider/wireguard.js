@@ -276,7 +276,8 @@ return baseclass.extend({
 	offerReplace: function (message, names) {
 		var self = this;
 		var nodes = this.api.nodes;
-		var known = {};
+		// No prototype: an instance may be named "constructor" or "toString".
+		var known = Object.create(null);
 		this.api.uci.sections('burrow', 'instance', function (s) { known[s['.name']] = true; });
 		var shown = names.map(function (n) {
 			return known[n] ? n : _('%s (no longer exists)').format(n);
