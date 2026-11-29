@@ -73,8 +73,26 @@ installed as `/usr/share/ucode/burrow/provider/<id>.uc` and loaded with
 `require('burrow.provider.<id>')`. Like `common.uc`, it ends with a CommonJS
 `return { … }`. ES `export` cannot be used because the CI compile check
 compiles each file as a program. The module may `require` its own helper
-modules under `burrow/provider/<id>/`. It must not import `uci`, `ubus` or
-`fs`, and must not run commands except through `ctx.exec` (§5).
+modules under `burrow/provider/<id>/`.
+
+**What the module must not do.** It must not touch UCI, ubus, files, sockets
+or syslog by any route, and must not run commands except through `ctx.exec`
+(§5). In code terms:
+
+- It does not import or `require` any of `fs`, `uci`, `ubus`, `uloop`,
+  `socket`, `rtnl`, `nl80211`, `resolv`, `io`, `log`, `debug`
+  (`contract.FORBIDDEN_MODULES`). Pure modules (`math`, `struct`, `digest`,
+  `burrow.*`) are fine.
+- It does not call the builtins `system`, `include`, `loadfile`,
+  `loadstring` or `render` (`contract.FORBIDDEN_CALLS`). They would run a
+  command or a source file outside every check here.
+- It names every `require()`d module literally. A name built at run time
+  (`require('f' + 's')`) would get past the two rules above.
+
+`contract.validate_source()` checks both statically. The core's loader runs
+it on the module file before loading it, and refuses a module that fails.
+Static checking cannot prove good behaviour on its own: the contract suite
+adds runtime tripwires (§18) for the routes it can observe.
 
 | export | type | required | meaning |
 |---|---|---|---|
@@ -168,7 +186,7 @@ fake provider does, so the suite has to get this right).
 | `ctx.log(msg)` | function | One syslog line, tagged `burrow` and the provider id. The core strips control characters, caps the length and **redacts every string held in the secret store and every value of the last login payload**. Even so, never log secrets. |
 | `ctx.progress(info)` | function | Optional progress of a long `fetch_servers`, e.g. `{ stage: 'download', loaded: 1250, total: 7000 }`. It lands in the fetch-status file the UI polls. |
 | `ctx.now()` | function → int | The clock in epoch seconds. Use it instead of `time()`, so tests can move it. |
-| `ctx.exec(argv, stdin)` | function → `{ code, stdout }` | Runs a **local** tool, without a shell, for computation the core does not provide (e.g. `openssl` for key derivation). It must never be used for networking or for `uci`, `ubus`, `ip` or `wg set`. Secrets go through `stdin`, never through `argv` (argv is visible in `ps`). |
+| `ctx.exec(argv, stdin)` | function → `{ code, stdout, error? }` | Runs a **local** tool without a shell, for computation the core does not provide. Only the **allow-list** (`contract.EXEC_ALLOW`) runs: `openssl` `genpkey`/`pkey`/`dgst`/`enc`/`rand`, and `wg` `genkey`/`pubkey`. The tool is named bare (no path), every argument is a single-line string, and the core checks each call with `contract.validate_exec()`. A refused command does not run and answers `code: 126` with the reason in `error`. Shells, `uci`, `ubus`, `ip`, `wg set` and anything that writes configuration or uses the network are therefore impossible. Secrets go through `stdin`, **never through `argv`** (argv is visible to every user in `ps`), and the suite fails a provider that puts one there. A pipeline such as Proton's `openssl … \| openssl dgst` becomes chained calls, each step's `stdout` passed to the next as `stdin`. Extending the allow-list is a contract change (§14). |
 
 **`ctx.http(req)`**
 
@@ -638,6 +656,8 @@ the Nord and Mullvad providers can rely on them without a core change:
 - Register before persisting. Unregister on delete and clear. The private key
   stays on the interface in `/etc/config/network`, and nowhere else.
 - Redaction of every known secret in logs, and the `ctx.http` sink guards.
+- `validate_source()` on every provider module before loading it, and
+  `validate_exec()` on every `ctx.exec` call.
 - Brand-free core identifiers: config `burrow`, stamps `burrow_*`, log tag
   `burrow`, firewall rule names without a service name.
 
@@ -675,8 +695,12 @@ What did not fit, and the decision:
   per-mode `ipv6` flag.
 - **Fixed addresses and DNS in core constants** → registration `addresses`
   and `capabilities.dns`.
-- **Openssl with the seed in argv** (`sh -c … sh <seed>`) → it must go
-  through `ctx.exec` stdin. This is a small rewrite in the Proton provider.
+- **Openssl through `sh -c` pipelines, with the seed in argv**
+  (`sh -c … sh <seed>`, a `mktemp` file) → chained `ctx.exec` calls on the
+  allow-list: `openssl genpkey` to stdout, `openssl pkey` with the key on
+  stdin, `openssl dgst -sha512 -binary` on the decoded seed. Base64 and
+  `head -c`/`tail -c` are done in ucode (`b64enc`/`b64dec`/`substr`), and the
+  seed travels on stdin only. This is a rewrite of three helpers in the Proton provider.
 - **Legacy seed-in-UCI repair** (`migrate_legacy_key` reads and writes
   network UCI) → becomes a core migration step. The provider
   never reads UCI.
@@ -848,7 +872,7 @@ A provider's test file runs the shared suite with its own fixture:
 
 ```ucode
 const suite = loadfile(HERE + '/contract/suite.uc')();      // burrow/tests/contract
-let res = suite.run('/path/to/burrow/provider/<id>.uc', fixture);   // a path: the load is watched too
+let res = suite.run('/path/to/burrow/provider/<id>.uc', fixture);   // always a path (below)
 exit(res.fails ? 1 : 0);
 ```
 
@@ -888,16 +912,29 @@ The suite checks:
 - the error model;
 - that a refused session is reported and forgotten;
 - `account_info` and the rpc envelope;
-- that **no provider call and not the module load opens a UCI cursor at
-  all** (a tripwire around every call, so a write that is deleted again is
-  still caught);
+- that the module was given **by path**. The suite refuses a module
+  object, because one loaded elsewhere could hold a cursor or connection
+  taken where no tripwire was watching. The suite reads the file, runs
+  `validate_source()` on it, and loads it itself under the tripwires;
+- that **no provider call and not the module load opens a UCI cursor or a
+  ubus connection at all**. A tripwire around every call catches it, so a
+  write that is deleted again is still seen, and a connection that is closed
+  again too;
+- that `ctx.exec` was asked to run nothing outside the allow-list, and that
+  no secret appears in any exec argv;
 - that no secret appears in the log of any context, error paths included, or
   in an error message. "Secret" covers the fixture's list plus everything
   the provider ever put in its secret stores, even if it was deleted later.
 
 The fake provider (`burrow/tests/fixtures/fake_provider.uc`) is the
 reference: small, complete, and broken on purpose in mutation runs to prove
-each check bites.
+each check bites. `fake_provider_limit1.uc` runs the same suite
+on a one-device account, the edge case of every capacity check. There, a
+second instance must be refused with `device_limit`.
+
+What the runtime checks cannot see is a route with no mock to observe, such
+as writing a file through `fs` or calling `system()`. That is what the static
+source check is for, so it is part of the guarantee, not a courtesy.
 
 ## 19. Changes from the initial design
 

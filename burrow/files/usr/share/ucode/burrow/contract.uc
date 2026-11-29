@@ -100,6 +100,28 @@ const ERROR_CODES = [
 	'provider'            // anything else the provider reported; show it verbatim
 ];
 
+// What ctx.exec may run: local computation the core does not provide, and
+// nothing else. A tool is named bare (no path) with its subcommand, so no
+// shell, no `uci`/`ubus`/`ip`/`wg set`, nothing that writes configuration or
+// talks to the network. Proton needs openssl for its Ed25519 key handling;
+// `wg pubkey`/`wg genkey` cover deriving and making WireGuard keys. Extending
+// this list is a contract change.
+const EXEC_ALLOW = {
+	openssl: [ 'genpkey', 'pkey', 'dgst', 'enc', 'rand' ],
+	wg: [ 'genkey', 'pubkey' ]
+};
+
+// Modules a provider must not load: everything that reaches files, UCI,
+// ubus, sockets, the event loop, netlink or syslog. A provider does all of
+// that through ctx or not at all. Pure modules (math, struct, digest, the
+// burrow.* helpers) stay allowed.
+const FORBIDDEN_MODULES = [ 'fs', 'uci', 'ubus', 'uloop', 'socket', 'rtnl', 'nl80211',
+	'resolv', 'io', 'log', 'debug' ];
+
+// Builtins that run a command or another source file outside the checks
+// above.
+const FORBIDDEN_CALLS = [ 'system', 'include', 'loadfile', 'loadstring', 'render' ];
+
 // Hop mode and dns ids end up in UCI values and in LuCI element ids.
 const ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
 // Provider ids also name a UCI option prefix and a package suffix, so they
@@ -689,6 +711,71 @@ function validate_registration(r, caps) {
 	return out;
 }
 
+// ── ctx.exec and the module source ───────────────────────────────────────
+
+// One ctx.exec argv: a bare allowed tool, an allowed subcommand, every
+// argument a single-line string. Secrets travel on stdin, which this does not
+// see; that argv carries no secret is the suite's business, because only it
+// knows the secrets.
+function validate_exec(argv) {
+	if (!is_list(argv) || !length(argv))
+		return [ 'exec: argv must be a non-empty array' ];
+	let out = [];
+	for (let a in argv)
+		if (type(a) != 'string' || !one_line(a))
+			push(out, 'exec: every argument must be a single-line string');
+	if (length(out))
+		return out;
+	let tool = argv[0];
+	if (index(tool, '/') >= 0)
+		return [ 'exec: name the tool bare, not by path ("' + tool + '")' ];
+	if (!exists(EXEC_ALLOW, tool))
+		return [ 'exec: "' + tool + '" is not an allowed tool (allowed: ' +
+			join(', ', sort(keys(EXEC_ALLOW))) + ')' ];
+	if (length(argv) < 2 || !in_list(EXEC_ALLOW[tool], argv[1]))
+		return [ 'exec: "' + tool + ' ' + (argv[1] || '') + '" is not allowed (allowed: ' +
+			join(', ', EXEC_ALLOW[tool]) + ')' ];
+	return [];
+}
+
+// A static look at a provider's source text: no forbidden module is
+// imported or required, and no forbidden builtin is called. It cannot prove
+// a provider well-behaved — the contract suite's runtime tripwires do that
+// part — but it catches the plain route before anything runs, and the core's
+// loader runs the same check. Whole-line comments are ignored, so prose
+// about these modules does not trip it.
+function validate_source(text) {
+	if (type(text) != 'string')
+		return [ 'source: no text to check' ];
+	let code = [];
+	for (let line in split(text, '\n')) {
+		let t = trim(line);
+		if (substr(t, 0, 2) == '//' || substr(t, 0, 1) == '*' || substr(t, 0, 2) == '/*')
+			continue;
+		push(code, line);
+	}
+	let body = join('\n', code);
+	let out = [];
+	for (let m in FORBIDDEN_MODULES) {
+		for (let q in [ "'", '"' ]) {
+			if (index(body, 'from ' + q + m + q) >= 0)
+				push(out, 'source: imports the forbidden module "' + m + '"');
+			if (index(body, 'require(' + q + m + q + ')') >= 0)
+				push(out, 'source: requires the forbidden module "' + m + '"');
+		}
+	}
+	for (let f in FORBIDDEN_CALLS)
+		if (match(body, regexp('(^|[^A-Za-z0-9_.])' + f + '[ \t]*\\(')))
+			push(out, 'source: calls ' + f + '(), which runs code outside the contract');
+	// A module name built at run time ('f' + 's') would walk past every
+	// check above, so require() only takes a literal.
+	let calls = match(body, /(^|[^A-Za-z0-9_.])require[ \t]*\(/g) || [];
+	let literal = match(body, /(^|[^A-Za-z0-9_.])require[ \t]*\([ \t]*('[^'\n]*'|"[^"\n]*")[ \t]*\)/g) || [];
+	if (length(calls) != length(literal))
+		push(out, 'source: calls require() with a computed module name; name the module literally');
+	return uniq(out);
+}
+
 // ── Results and errors ───────────────────────────────────────────────────
 
 function validate_error(e) {
@@ -757,6 +844,7 @@ return {
 	CONTRACT_VERSION, REQUIRED_FUNCTIONS, OPTIONAL_FUNCTIONS, CAPABILITY_FIELDS,
 	LOGIN_TYPES, IPV6_KINDS, KEY_SOURCES, ENTRY_KINDS, OPTION_TYPES, OPTION_SCOPES,
 	RPC_ACCESS, ERROR_CODES, MAX_TEXT, MAX_RAW,
+	EXEC_ALLOW, FORBIDDEN_MODULES, FORBIDDEN_CALLS, validate_exec, validate_source,
 	is_ip, is_cidr, is_wg_key,
 	validate_provider, validate_capabilities,
 	validate_server, validate_servers,

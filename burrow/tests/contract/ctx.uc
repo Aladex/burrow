@@ -26,10 +26,18 @@
 //   * clock: now() reads the backing's clock, which the suite moves.
 //   * log: one log for every context of the backing, error paths included.
 //
+//   * exec: the contract's allow-list (burrow.contract validate_exec) is
+//     enforced here as the core enforces it: a refused command never runs
+//     and is recorded, and every argv is recorded, so the suite can fail on
+//     a refusal and on a secret in a command line.
+//
 // What it does not model: locking is a plain call (the suite is single
-// process), and exec refuses everything unless the fixture scripts it.
+// process), and an allowed exec answers whatever the fixture scripts
+// (code 127 when it scripts nothing).
 
 'use strict';
+
+const C = require('burrow.contract');
 
 const MAX_RESPONSE = 1024 * 1024;
 const MAX_LARGE = 32 * 1024 * 1024;
@@ -102,7 +110,8 @@ function make(opts) {
 		ever_secrets: [],       // every string that was ever stored
 		locks: [],
 		progress: [],
-		execs: [],
+		execs: [],              // every argv, allowed or not
+		exec_refused: [],       // { argv, problems } for each refused one
 		contexts: 0,
 		now: (opts.now != null) ? opts.now : time()
 	};
@@ -174,8 +183,13 @@ function make(opts) {
 				return journal.now;
 			},
 			exec: function(argv, stdin) {
-				push(journal.execs, argv);
-				return opts.exec ? opts.exec(argv, stdin) : { code: 127, stdout: '' };
+				push(journal.execs, clone(argv));
+				let problems = C.validate_exec(argv);
+				if (length(problems)) {
+					push(journal.exec_refused, { argv: clone(argv), problems: problems });
+					return { code: 126, stdout: '', error: problems[0] };
+				}
+				return opts.exec ? opts.exec(clone(argv), stdin) : { code: 127, stdout: '' };
 			}
 		};
 		if (instance) {

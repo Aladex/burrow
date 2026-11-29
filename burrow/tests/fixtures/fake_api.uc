@@ -12,7 +12,8 @@
 //   'device_limit'    — creating a device answers 409 MAX_DEVICES
 //
 // Independently of the scenario, the account holds at most DEVICE_LIMIT
-// devices, so filling it is something a test can actually do.
+// devices (or opts.device_limit), so filling it is something a test can
+// actually do.
 //
 // The world keeps its own state (issued sessions, registered devices), so a
 // provider that forgets what the API told it shows up as a wrong answer, not
@@ -36,8 +37,9 @@ function servers() {
 	return json(readfile(HERE + '/fake_servers.json')).servers;
 }
 
-function make(env) {
+function make(env, opts) {
 	let now = (env && env.now) ? env.now : time;
+	let limit = (opts && opts.device_limit) ? opts.device_limit : DEVICE_LIMIT;
 	let seq = 0;
 	let world = {
 		scenario: 'ok',
@@ -112,7 +114,7 @@ function make(env) {
 			return reply(200, { devices: out });
 		}
 		if (m == 'POST' && path == '/v1/devices') {
-			if (sc == 'device_limit' || length(keys(world.devices)) >= DEVICE_LIMIT)
+			if (sc == 'device_limit' || length(keys(world.devices)) >= limit)
 				return reply(409, { error: 'MAX_DEVICES' });
 			let id = sprintf('dev%d', ++seq);
 			world.devices[id] = { id: id, name: (req.body && req.body.name) || 'device',

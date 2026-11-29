@@ -10,8 +10,10 @@
 //   let suite = loadfile(<dir>/suite.uc)();
 //   let res = suite.run('<path to the provider module>', fixture);  // prints ok/FAIL lines
 //   exit(res.fails ? 1 : 0);
-// Passing the path rather than the loaded module lets the suite watch the
-// load itself (a provider that opens UCI at load time is caught too).
+// The module is given by PATH, never as a loaded object: the suite reads the
+// source for the static check and loads it under its own tripwires, so a
+// cursor or connection taken at load time is seen. An object that was loaded
+// elsewhere could have taken one unwatched, so it is refused.
 //
 // The fixture is an object:
 //   settings   function(instance) -> the core settings of that instance, as the
@@ -60,9 +62,17 @@
 // the uci mock's backing store is unset, and any cursor the provider opens
 // brings it back into being — so a write followed by a delete is seen as
 // clearly as one that stays. The contract says a provider does not touch UCI
-// at all, so opening a cursor is the violation.
+// at all, so opening a cursor is the violation. The other routes to UCI are
+// watched the same way: a ubus connection (the mock's open counter is set to
+// a marker that no connect/disconnect pair restores), and ctx.exec, whose
+// refusals and argv the ctx double records. On top of that the module source
+// is checked statically for forbidden modules and builtins
+// (burrow.contract validate_source), which covers the routes no mock can
+// observe, such as the fs module or system().
 
 'use strict';
+
+import { readfile } from 'fs';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 const C = require('burrow.contract');
@@ -91,22 +101,33 @@ function run(module_or_path, fixture) {
 		printf('-- %s\n', name);
 	};
 
-	// What the provider did to UCI, and every message it returned, across
-	// all calls; judged in the last section.
+	// What the provider did to UCI and ubus, and every message it returned,
+	// across all calls; judged in the last section.
 	let uci_touches = [];
+	let ubus_touches = [];
 	let messages = [];
 
-	// The tripwire: the uci mock creates its store on the first cursor().
+	// The tripwires. The uci mock creates its store on the first cursor();
+	// the ubus mock adds to its open counter on connect() — and a string
+	// marker plus one is no longer the marker, whatever disconnect does next.
+	const UBUS_IDLE = 'no-connection';
+	let arm = function() {
+		global.MOCK_UCI = null;
+		global.MOCK_UBUS = null;
+		global.MOCK_UBUS_OPEN = UBUS_IDLE;
+	};
 	let uci_watch = function(label) {
 		if (global.MOCK_UCI != null)
 			push(uci_touches, { label: label, data: sprintf('%J', global.MOCK_UCI) });
-		global.MOCK_UCI = null;
+		if (global.MOCK_UBUS_OPEN !== UBUS_IDLE)
+			push(ubus_touches, label);
+		arm();
 	};
 
 	// Calls into the provider never take the suite down with them: a throw is
 	// a contract failure of that check, reported like any other.
 	let call = function(label, f) {
-		global.MOCK_UCI = null;
+		arm();
 		let res = null;
 		try {
 			res = f();
@@ -121,15 +142,21 @@ function run(module_or_path, fixture) {
 	};
 
 	section('module');
-	global.MOCK_UCI = null;
-	let provider = module_or_path;
-	if (type(module_or_path) == 'string') {
-		try {
-			provider = loadfile(module_or_path)();
-		} catch (e) {
-			provider = null;
-			ok('the provider module loads', false, [ '' + e ]);
-		}
+	if (!ok('the suite is given the provider module by path', type(module_or_path) == 'string',
+			[ 'a module loaded elsewhere could hold a cursor or connection taken unwatched' ])) {
+		printf('[%s] stopping: give suite.run() the path of the module\n', pid);
+		return { fails, checks };
+	}
+	let source = readfile(module_or_path);
+	valid('the module source loads no forbidden module and calls no forbidden builtin',
+		C.validate_source(source));
+	arm();
+	let provider = null;
+	try {
+		provider = loadfile(module_or_path)();
+	} catch (e) {
+		provider = null;
+		ok('the provider module loads', false, [ '' + e ]);
 	}
 	uci_watch('loading the module');
 	if (type(provider) == 'object' && type(provider.id) == 'string')
@@ -489,11 +516,19 @@ function run(module_or_path, fixture) {
 		if (r2 && r2.ok)
 			registration = r2.registration;
 
-		// A second instance on the same account has a registration of its own.
+		// A second instance on the same account has a registration of its own
+		// — unless the account holds a single device, and then the second one
+		// has to be refused for exactly that reason.
 		let s1 = register(e, 'second', 1, null);
-		ok('a second instance registers its own key', s1 && s1.ok === true, [ sprintf('got %J', s1) ]);
 		reg_secret(s1);
-		let second = (s1 && s1.ok) ? s1.registration : null;
+		let second = null;
+		if (caps.device_limit === 1)
+			ok('with a device limit of 1 a second instance is refused with device_limit',
+				s1 && s1.ok === false && s1.error && s1.error.code == 'device_limit', [ sprintf('got %J', s1) ]);
+		else {
+			ok('a second instance registers its own key', s1 && s1.ok === true, [ sprintf('got %J', s1) ]);
+			second = (s1 && s1.ok) ? s1.registration : null;
+		}
 		if (registration && second) {
 			if (registration.id != null || second.id != null)
 				ok('the two instances hold different registrations', registration.id != second.id,
@@ -563,11 +598,13 @@ function run(module_or_path, fixture) {
 				before != null && sprintf('%J', before) == sprintf('%J', after),
 				[ sprintf('before %J, after %J', before, after) ]);
 
-			let rm = call('remove_device', function() { return provider.remove_device(e.A(), regs[1].id); });
+			// The last slot filled; with a limit of 1 that is the only one.
+			let victim = regs[length(regs) - 1];
+			let rm = call('remove_device', function() { return provider.remove_device(e.A(), victim.id); });
 			valid('remove_device() returns a valid result', C.validate_result(rm));
 			ok('remove_device() succeeds', rm && rm.ok === true, [ sprintf('got %J', rm) ]);
 			let ids = device_ids(e) || [];
-			ok('and the device is gone from the account', index(ids, '' + regs[1].id) < 0, ids);
+			ok('and the device is gone from the account', index(ids, '' + victim.id) < 0, ids);
 			let again = register(e, 'over', caps.device_limit, null);
 			ok('and its slot can be registered again', again && again.ok === true, [ sprintf('got %J', again) ]);
 			reg_secret(again);
@@ -678,6 +715,22 @@ function run(module_or_path, fixture) {
 		// Stronger than any scan, and what the contract actually says: the
 		// provider does not touch UCI at all, not even to read it.
 		ok('no provider call and not the module load opened a UCI cursor', length(touched) == 0, touched);
+		ok('no provider call and not the module load opened a ubus connection',
+			length(ubus_touches) == 0, ubus_touches);
+
+		// ctx.exec: only the allow-list runs, and no secret rides in argv
+		// (argv is visible to every user of the router in `ps`).
+		let refused = [], in_argv = [];
+		for (let e in envs) {
+			for (let r in e.j.exec_refused)
+				push(refused, sprintf('%J: %s', r.argv, r.problems[0]));
+			for (let argv in e.j.execs)
+				for (let s in secrets)
+					if (index(sprintf('%J', argv), s) >= 0)
+						push(in_argv, sprintf('%s… in the argv of %s', substr(s, 0, 6), argv[0]));
+		}
+		ok('ctx.exec was asked to run nothing outside the allow-list', length(refused) == 0, refused);
+		ok('no secret appears in a ctx.exec command line', length(in_argv) == 0, in_argv);
 
 		// Every context of every section logs into its backing's log, error
 		// paths included.

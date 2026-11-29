@@ -349,6 +349,31 @@ caught('a status with logged_in as text is caught', C.validate_status({ logged_i
 clean('a device is valid', C.validate_device({ id: 'd1', name: 'router', created_at: time() - 60 }));
 caught('a device without an id is caught', C.validate_device({ name: 'router' }), 'device.id');
 
+// ── ctx.exec allow-list and the source check ─────────────────────────────
+clean('openssl genpkey is an allowed exec', C.validate_exec([ 'openssl', 'genpkey', '-algorithm', 'ED25519' ]));
+clean('wg pubkey is an allowed exec', C.validate_exec([ 'wg', 'pubkey' ]));
+caught('uci is refused as an exec', C.validate_exec([ 'uci', 'set', 'burrow.main.x=y' ]), 'not an allowed tool');
+caught('ubus is refused as an exec', C.validate_exec([ 'ubus', 'call', 'uci', 'set' ]), 'not an allowed tool');
+caught('a shell is refused as an exec', C.validate_exec([ 'sh', '-c', 'openssl rand 4' ]), 'not an allowed tool');
+caught('wg set is refused (it writes the interface)', C.validate_exec([ 'wg', 'set', 'bw_main' ]), 'is not allowed');
+caught('a tool named by path is refused', C.validate_exec([ '/usr/bin/openssl', 'pkey' ]), 'bare');
+caught('an argument with a newline is refused', C.validate_exec([ 'openssl', 'pkey', 'a\nb' ]), 'single-line');
+caught('an empty argv is refused', C.validate_exec([]), 'non-empty');
+clean('a source without forbidden imports passes', C.validate_source("'use strict';\nconst C = require('burrow.contract');\n"));
+for (let m in C.FORBIDDEN_MODULES) {
+	caught('importing ' + m + ' is caught', C.validate_source("import { x } from '" + m + "';\n"), '"' + m + '"');
+	caught('requiring ' + m + ' is caught', C.validate_source('let x = require("' + m + '");\n'), '"' + m + '"');
+}
+for (let f in C.FORBIDDEN_CALLS)
+	caught('calling ' + f + '() is caught', C.validate_source('let a = 1;\n' + f + " ('x');\n"), f + '()');
+caught('require() with a computed name is caught', C.validate_source("let m = require('f' + 's');\n"), 'computed');
+caught('require() of a variable is caught', C.validate_source('let m = require(name);\n'), 'computed');
+clean('require() of a literal pure module passes', C.validate_source("let m = require('burrow.contract');\n"));
+clean('a method of the same name on an object is not a call to the builtin',
+	C.validate_source('let a = obj.system(1);\n'));
+clean('a whole-line comment naming a module is not an import',
+	C.validate_source("// never: import { cursor } from 'uci';\nlet a = 1;\n"));
+
 // ── primitives ───────────────────────────────────────────────────────────
 ok('is_ip accepts IPv4', C.is_ip('10.2.0.1'));
 ok('is_ip accepts IPv6', C.is_ip('fd54:20a4:d33b:b10c:0:2:0:1'));
