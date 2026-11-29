@@ -780,11 +780,16 @@ scopes of a provider's options (§11):
   the save and is shown in the row) and `collect()`, then commits: it writes
   this provider's options only, validates and reconnects no instance, and
   the option takes effect when the backend next reads it. Here `set()`
-  fills a draft of the row's own, never LuCI's uci model, whose save sends
-  everything staged in it: the draft is sent by this Save alone, option by
-  option, and a failed save takes back whatever it sent, so a refused value
-  cannot ride along with a later save of anything else. `get()` reads the
-  saved values. While a save runs the row's buttons are out of reach. When it
+  fills a draft of the row's own, never LuCI's uci model or the browser's
+  uci session, whose save sends everything staged in it. The row's Save
+  sends the draft to rpcd `set_provider_options { provider, values }`: the
+  core checks every name against the provider's declared `globals` options
+  and every value against its declaration and the provider's
+  `validate_options()`, writes only those options and commits the config
+  itself, under its own lock, and answers `{ ok, options }` or an error
+  naming the `option`. A refused or failed save leaves nothing anywhere to
+  take back, and Save shows why. `get()` reads the saved values. While a
+  save runs the row's buttons are out of reach. When it
   succeeds the page calls `reset(keep)`, `keep` naming the options edited
   while it ran: those keep their newer value and the row stays unsaved.
   Discard calls `reset([])`. The instance form neither collects nor resets

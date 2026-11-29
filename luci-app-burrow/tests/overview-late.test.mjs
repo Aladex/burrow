@@ -627,7 +627,10 @@ test('a provider setting saves on its own: no instance validation, no reconnect,
 	const after = JSON.parse(JSON.stringify(L.uciData.burrow));
 	after.globals.zeta_region = before.globals.zeta_region;
 	assert.deepEqual(after, before, 'the save wrote more than the edited setting');
-	assert.ok(L.rpcCalls.some((c) => c.method === 'apply'), 'the change was not committed');
+	assert.deepEqual(L.rpcCalls.filter((c) => c.method === 'set_provider_options').map((c) => c.args),
+		[ [ 'zeta', { region: 'west' } ] ], 'burrow was not asked to write exactly this setting');
+	assert.deepEqual(L.rpcCalls.filter((c) => [ 'set', 'delete', 'apply', 'revert' ].includes(c.method)), [],
+		'the browser\'s uci session was used');
 	assert.ok(saveRow(ctx, 'zeta').classList.contains('hidden'), 'Save stays offered after saving');
 	assert.ok(notes.some((n) => /settings of Zeta are saved/.test(n.t)));
 	assert.ok(!ctx._dirty);
@@ -636,7 +639,7 @@ test('a provider setting saves on its own: no instance validation, no reconnect,
 test('an edit the plugin does not name, made while a save runs, keeps the row unsaved', async () => {
 	let hold;
 	const gate = new Promise((r) => { hold = r; });
-	const r = settingsPage({ rpc: { set: (...a) => gate.then(() => r.L.uciRpc.set(...a)) } });
+	const r = settingsPage({ rpc: { set_provider_options: (...a) => gate.then(() => r.L.burrowRpc.set_provider_options(...a)) } });
 	const { L, ctx, log } = r;
 	edit(log.zeta.region, 'west');
 	const saving = ctx.saveProviderSettings('zeta');

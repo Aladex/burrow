@@ -387,6 +387,27 @@ export function loadView(opts) {
 	// (a provider's own settings): set and delete are staged in the session,
 	// apply commits them to the config, revert drops them. A test that names
 	// one of these methods in opts.rpc answers it instead.
+	// burrow's set_provider_options as the backend answers a write it accepts:
+	// the values land in the globals section (main without one) and are
+	// committed at once. Its checks are the backend's, tested there.
+	const burrowRpc = {
+		set_provider_options: (provider, values) => {
+			const b = uciData.burrow = uciData.burrow || {};
+			const sec = b.globals ? 'globals' : 'main';
+			b[sec] = b[sec] || {};
+			const options = {};
+			for (const [ name, v ] of Object.entries(values || {})) {
+				if (v === '' || v == null) {
+					delete b[sec][provider + '_' + name];
+					options[name] = null;
+				} else {
+					b[sec][provider + '_' + name] = v;
+					options[name] = v;
+				}
+			}
+			return { ok: true, options };
+		}
+	};
 	const uciStaged = [];
 	const uciRpc = {
 		set: (config, section, values) => { uciStaged.push([ 'set', config, section, values ]); return {}; },
@@ -419,9 +440,10 @@ export function loadView(opts) {
 		rpc: {
 			declare: (decl) => function (...args) {
 				rpcCalls.push({ method: decl.method, args });
-				if (decl.object === 'uci' && !Object.prototype.hasOwnProperty.call(opts.rpc || {}, decl.method) &&
-				    uciRpc[decl.method])
-					return Promise.resolve(uciRpc[decl.method](...args));
+				const own = (decl.object === 'uci') ? uciRpc : (decl.object === 'burrow') ? burrowRpc : {};
+				if (!Object.prototype.hasOwnProperty.call(opts.rpc || {}, decl.method) &&
+				    Object.prototype.hasOwnProperty.call(own, decl.method))
+					return Promise.resolve(own[decl.method](...args));
 				const canned = (opts.rpc || {})[decl.method];
 				return Promise.resolve(
 					typeof canned === 'function' ? canned(...args) : canned);
@@ -519,7 +541,7 @@ export function loadView(opts) {
 	// The stylesheet is a plain string constant inside the view, injected by
 	// render(); tests that assert on it (theme variables, panel width) read
 	// the source rather than standing up the whole form.
-	return { spec, globals, notices, rpcCalls, uciData, uciStaged, uciRpc, modals, src, loadPlugin };
+	return { spec, globals, notices, rpcCalls, uciData, uciStaged, uciRpc, burrowRpc, modals, src, loadPlugin };
 }
 
 // A view context with the real methods on its prototype and only the state a

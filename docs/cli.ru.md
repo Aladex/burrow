@@ -43,6 +43,7 @@ ubus call burrow create_instance '{"instance":"media","provider":"nord"}'
 ubus call burrow delete_instance '{"instance":"media"}'  # 'main' сбрасывается, а не удаляется
 ubus call burrow provider_rpc '{"provider":"proton","method":"client_versions"}'
 ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","args":{...}}'
+ubus call burrow set_provider_options '{"provider":"proton","values":{"app_version":""}}'
 ```
 
 `login` передаёт payload провайдеру без изменений и возвращает его результат:
@@ -54,7 +55,12 @@ ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","arg
 как их объявляет его пакет: `client_versions` (что выпустил официальный клиент)
 и `app_version` (встроенное и настроенное значение) у Proton — методы чтения;
 `import` и `remove` (запись) и `list` (чтение) у WireGuard управляют
-импортированными файлами `.conf`.
+импортированными файлами `.conf`. `set_provider_options` записывает собственные
+параметры провайдера с областью `globals` (имена без префикса `<provider>_`;
+пустое значение возвращает значение по умолчанию) и применяет их: параметр,
+который провайдер не объявляет, параметр инстанса или значение, которое не
+проходит объявление или проверку самого провайдера, отклоняют всю запись с
+`code: 'invalid_input'` и `option`, о котором речь.
 
 `status` одного инстанса, и каждая запись `instances`, — это:
 

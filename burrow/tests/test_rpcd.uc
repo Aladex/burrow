@@ -86,7 +86,8 @@ ok('rpcd object present', m != null);
 		'provider_rpc',
 		'login', 'refresh_session', 'logout', 'remove_device', 'provider_rpc_write',
 		'key_renew', 'apply', 'apply_start', 'rotate_now', 'disconnect',
-		'clear_credentials', 'create_instance', 'delete_instance', 'refresh_locations'
+		'clear_credentials', 'create_instance', 'delete_instance', 'refresh_locations',
+		'set_provider_options'
 	];
 	let missing = [];
 	for (let name in expected)
@@ -668,6 +669,74 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 		m.provider_rpc.call({ args: { provider: 'local', method: 'echo', args: {} } }).code, 'unsupported');
 	eq('rpc arguments that are not an object arrive as an empty one',
 		m.provider_rpc.call(with_args({ method: 'echo', args: 'x' })).echo, {});
+
+	// A provider's own options: written by the backend, the provider-wide
+	// ones only, each checked, nothing else of the config touched.
+	{
+		let spo = (values, provider) => m.set_provider_options.call({ args: {
+			provider: (provider != null) ? provider : 'rpcauth', values: values } });
+		let base = () => ({ burrow: {
+			globals: { '.type': 'globals', rpcauth_tier: '2', other_option: 'kept' },
+			main: { '.type': 'instance', interface: 'burrow', provider: 'rpcauth', mtu: '1400',
+				rpcauth_port: '51820' } }, network: {} });
+		global.MOCK_UCI = base();
+		let before = json(sprintf('%J', global.MOCK_UCI));
+		eq('set_provider_options declares provider and values',
+			[ exists(m.set_provider_options.args, 'provider'), type(m.set_provider_options.args.values) ],
+			[ true, 'object' ]);
+		let r = spo({ region: 'north' });
+		eq('a provider-wide option is written and committed', [ r.ok, r.options,
+			global.MOCK_UCI.burrow.globals.rpcauth_region ], [ true, { region: 'north' }, 'north' ]);
+		let after = json(sprintf('%J', global.MOCK_UCI));
+		delete after.burrow.globals.rpcauth_region;
+		eq('and nothing else of the configuration changed', after, before);
+		eq('an empty value removes the option', [ spo({ region: '' }).ok,
+			global.MOCK_UCI.burrow.globals.rpcauth_region ], [ true, null ]);
+
+		global.MOCK_UCI = base();
+		before = sprintf('%J', global.MOCK_UCI);
+		r = spo({ colour: 'red' });
+		eq('an option the provider does not declare is refused, by name',
+			[ r.ok, r.code, r.option ], [ false, 'invalid_input', 'colour' ]);
+		r = spo({ port: '53' });
+		eq('an instance option is refused here, by name', [ r.ok, r.code, r.option ],
+			[ false, 'invalid_input', 'port' ]);
+		ok('and says where it belongs', index(r.error, 'each instance') >= 0);
+		r = spo({ region: 'North 1' });
+		eq('a value its declaration refuses is refused, by name', [ r.ok, r.code, r.option ],
+			[ false, 'invalid_input', 'region' ]);
+		r = spo({ tier: '9' });
+		eq('and a number out of range', [ r.ok, r.option ], [ false, 'tier' ]);
+		r = spo({ tier: 2 });
+		eq('a value that is not text is refused', [ r.ok, r.option ], [ false, 'tier' ]);
+		ok('and says it has to be text', index(r.error, 'has to be text') >= 0);
+		r = spo({ region: 'nowhere' });
+		eq('the provider\'s own check refuses, naming the option',
+			[ r.ok, r.code, r.option, r.error ], [ false, 'invalid_input', 'region', 'region nowhere is not served' ]);
+		r = spo({ tier: '3' });
+		eq('a refusal that names no option is still a refusal', [ r.ok, r.code, r.option ],
+			[ false, 'invalid_input', null ]);
+		r = spo({ region: 'north', colour: 'red' });
+		eq('one refused option refuses the whole write', r.ok, false);
+		eq('and nothing of a refused write is written', sprintf('%J', global.MOCK_UCI), before);
+		eq('no option at all is refused', spo({}).code, 'invalid_input');
+		eq('values that are not an object are refused',
+			m.set_provider_options.call({ args: { provider: 'rpcauth', values: 'region=north' } }).ok, false);
+		eq('the provider has to be named', spo({ region: 'north' }, '').code, 'invalid_input');
+		eq('an unknown provider is refused', spo({ region: 'north' }, 'nosuch').ok, false);
+
+		global.MOCK_UCI_COMMIT_FAIL = true;
+		r = spo({ region: 'north' });
+		global.MOCK_UCI_COMMIT_FAIL = false;
+		eq('a commit that fails is reported', [ r.ok, r.code ], [ false, 'config_write' ]);
+		ok('with the reason', index(r.error, 'I/O error') >= 0);
+
+		let lock = _common.acquire_lock(RUN + '/burrow_provider_options.lock', 30);
+		r = spo({ region: 'north' });
+		_common.release_lock(lock);
+		eq('a write already running answers busy at once', [ r.ok, r.code ], [ false, 'busy' ]);
+		eq('and the lock is released after a write', spo({ region: 'south' }).ok, true);
+	}
 
 	// Refresh the session on demand: maintain() with force.
 	eq('refresh_session runs a forced maintain', [ m.refresh_session.call(P).ok,

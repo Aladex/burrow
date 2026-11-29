@@ -193,7 +193,15 @@ export function cursor() {
 			return done(true);
 		},
 		save: function() { return done(true); },
-		commit: function() { return done(true); },
+		// global.MOCK_UCI_COMMIT_FAIL makes a commit fail the way a full or
+		// read-only overlay does: nothing written, and error() says why.
+		commit: function() {
+			if (global.MOCK_UCI_COMMIT_FAIL) {
+				err = 'I/O error';
+				return null;
+			}
+			return done(true);
+		},
 		changes: function() { return done([]); },
 		revert: function() { return done(true); },
 		error: function() { return err; }

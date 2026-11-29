@@ -159,7 +159,20 @@ return {
 		key_source: 'core',
 		servers_need_login: true,
 		features: [],
-		options: []
+		// Two provider-wide options and one per instance; validate_options
+		// refuses one region by name and one combination without a name.
+		options: [
+			{ name: 'region', scope: 'globals', type: 'string', default: '', pattern: /^[a-z]+$/ },
+			{ name: 'tier', scope: 'globals', type: 'int', default: 1, min: 1, max: 3 },
+			{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 }
+		]
+	},
+	validate_options: function(o) {
+		if (o.region == 'nowhere')
+			return [ 'region nowhere is not served' ];
+		if (o.tier == 3 && o.region == '')
+			return [ 'the third tier needs a region' ];
+		return [];
 	},
 	session_status, login, logout, maintain, account_info, list_devices, remove_device,
 	fetch_servers, register_key, unregister_key, peer,

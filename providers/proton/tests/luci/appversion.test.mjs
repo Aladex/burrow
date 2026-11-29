@@ -787,9 +787,9 @@ function pick(sel, v) {
 
 test('an edit made while the row\'s Save runs stays on the control, unsaved', async () => {
 	const gate = pending();
-	// rpcd's set, held until the test lets it through.
+	// burrow's write, held until the test lets it through.
 	const c = await card(Object.assign({}, G417, { rpc: {
-		set: (...a) => gate.p.then(() => c.view.uciRpc.set(...a)) } }));
+		set_provider_options: (...a) => gate.p.then(() => c.view.burrowRpc.set_provider_options(...a)) } }));
 	pick(c.sel, 'linux-vpn-gtk@4.18.0');
 	const saving = c.ctx.saveProviderSettings('proton');
 	await tick();
@@ -805,7 +805,8 @@ test('an edit made while the row\'s Save runs stays on the control, unsaved', as
 	assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.18.0');
 	assert.equal(c.plugin.appVerSaved, 'linux-vpn-gtk@4.18.0', 'the saved value is not the new baseline');
 	assert.ok(options(c.sel).includes('linux-vpn-gtk@4.18.0'), 'the saved value is no longer offered');
-	assert.equal(c.view.rpcCalls.filter((x) => x.method === 'set').length, 1, 'the second press sent again');
+	assert.equal(c.view.rpcCalls.filter((x) => x.method === 'set_provider_options').length, 1,
+		'the second press sent again');
 	assert.equal(c.sel.value, 'linux-vpn-gtk@4.19.1', 'the newer edit was put back on the saved value');
 	assert.ok(!c.ctx._provRows.proton.saveEl.classList.contains('hidden'), 'the newer edit looks saved');
 	assert.ok(c.ctx._provRows.proton.saveBtns.every((b) => !b.disabled));
@@ -814,14 +815,22 @@ test('an edit made while the row\'s Save runs stays on the control, unsaved', as
 	assert.ok(c.ctx._provRows.proton.saveEl.classList.contains('hidden'));
 });
 
-for (const [ name, rpc ] of [
-	[ 'sending it', { set: () => Promise.reject(new Error('offline')) } ],
-	[ 'committing it', { apply: () => Promise.reject(new Error('offline')) } ]
+// What the row's Save may meet, and what it must leave behind: a call rpcd
+// refuses outright (a bare status, such as 6 for no permission), a write
+// burrow refuses, and a transport failure. None of them is saved, the row
+// says why and stays unsaved, Discard goes back to the saved value, and the
+// browser's uci session is never used: a change somebody staged there is
+// neither sent, committed nor reverted by it.
+for (const [ name, answer, said ] of [
+	[ 'rpcd refuses the call', () => 6, /refused the call \(status 6\)/ ],
+	[ 'burrow refuses the value', () => ({ ok: false, error: 'linux-vpn-gtk@4.18.0 is not served', code: 'invalid_input',
+		option: 'app_version' }), /is not served/ ],
+	[ 'the call fails', () => Promise.reject(new Error('offline')), /offline/ ]
 ]) {
-	test('a Save that fails in ' + name + ' leaves nothing behind: Discard goes back, no other save sends it', async () => {
-		const c = await card(Object.assign({}, G417, { rpc }));
-		// LuCI's uci model is never written: everything staged there goes
-		// out with the next save of anything else.
+	test('a Save where ' + name + ' saves nothing and leaves the session alone', async () => {
+		const c = await card(Object.assign({}, G417, { rpc: { set_provider_options: answer } }));
+		// A change of somebody else's, staged in the session before.
+		c.view.uciStaged.push([ 'set', 'burrow', 'main', { mtu: '1400' } ]);
 		const model = [];
 		const uciApi = c.view.globals.uci;
 		const origSet = uciApi.set, origUnset = uciApi.unset;
@@ -829,22 +838,33 @@ for (const [ name, rpc ] of [
 		uciApi.unset = (...a) => { model.push(a); return origUnset(...a); };
 		pick(c.sel, 'linux-vpn-gtk@4.18.0');
 		await c.ctx.saveProviderSettings('proton');
-		assert.deepEqual(model, [], 'the provider save staged its draft in the uci model');
-		assert.match(text(c.ctx._provRows.proton.saveErr), /Save failed: .*offline/);
+		uciApi.set = origSet;
+		uciApi.unset = origUnset;
+		assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.17.0', 'a refused value was saved');
+		assert.match(text(c.ctx._provRows.proton.saveErr), said);
 		assert.ok(!c.ctx._provRows.proton.saveEl.classList.contains('hidden'), 'a failed save looks done');
-		assert.deepEqual(c.view.uciStaged, [], 'the refused value is still staged in the session');
+		assert.deepEqual(model, [], 'the provider save wrote into the uci model');
+		assert.deepEqual(c.view.rpcCalls.filter((x) => [ 'set', 'delete', 'apply', 'revert' ].includes(x.method)), [],
+			'the provider save used the uci session');
+		assert.deepEqual(c.view.uciStaged, [ [ 'set', 'burrow', 'main', { mtu: '1400' } ] ],
+			'the change staged by somebody else was touched');
 		c.ctx.discardProviderSettings('proton');
 		assert.equal(c.sel.value, 'linux-vpn-gtk@4.17.0', 'Discard kept the refused value');
 		assert.ok(c.ctx._provRows.proton.saveEl.classList.contains('hidden'));
-		// The next save of the instance commits whatever the session holds.
-		uciApi.set = origSet;
-		uciApi.unset = origUnset;
-		c.ctx.collectIntoUci();
-		await c.view.globals.uci.save();
-		assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.17.0');
-		assert.deepEqual(c.view.uciStaged, []);
 	});
 }
+
+test('a Save that succeeds leaves a change staged by somebody else where it was', async () => {
+	const c = await card(G417);
+	c.view.uciStaged.push([ 'set', 'burrow', 'main', { mtu: '1400' } ]);
+	pick(c.sel, 'linux-vpn-gtk@4.18.0');
+	await c.ctx.saveProviderSettings('proton');
+	assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.18.0');
+	assert.deepEqual(c.view.uciStaged, [ [ 'set', 'burrow', 'main', { mtu: '1400' } ] ]);
+	assert.equal(c.view.uciData.burrow.main.mtu, undefined, 'somebody else\'s staged change was committed');
+	assert.deepEqual(c.view.rpcCalls.filter((x) => x.method === 'set_provider_options').map((x) => x.args),
+		[ [ 'proton', { app_version: 'linux-vpn-gtk@4.18.0' } ] ]);
+});
 
 test('a saved version stays offered after a fetch that does not list it', async () => {
 	const c = await card(Object.assign({}, G417, { versions: { ok: true, versions: [ 'linux-vpn-gtk@4.19.1' ],
@@ -866,4 +886,25 @@ test('an unsaved choice stays on the control after a fetch that does not list it
 	await fetchBtn(c.band).attrs.click(EV);
 	assert.equal(c.sel.value, 'linux-vpn-gtk@4.9.0', 'a refetch dropped the unsaved choice');
 	assert.ok(options(c.sel).includes('linux-vpn-gtk@4.17.0'), 'the saved value is no longer offered');
+});
+
+// LuCI's uci model in the page keeps what it loaded: burrow commits the
+// saved value without this page's model hearing of it. What the page saved
+// is what the row goes back to and what the list keeps offering.
+test('the saved value is the row\'s baseline even though the page\'s uci model never heard of it', async () => {
+	const c = await card(Object.assign({}, G417, {
+		versions: { ok: true, versions: [ 'linux-vpn-gtk@4.19.1' ], current: '' },
+		// Committed by burrow; the model the page reads is not reloaded.
+		rpc: { set_provider_options: (provider, values) => ({ ok: true, options: values }) }
+	}));
+	pick(c.sel, 'linux-vpn-gtk@4.18.0');
+	await c.ctx.saveProviderSettings('proton');
+	assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.17.0',
+		'precondition: the page\'s model still holds the old value');
+	assert.equal(c.plugin.appVerSaved, 'linux-vpn-gtk@4.18.0', 'the baseline is the model\'s stale value');
+	await fetchBtn(c.band).attrs.click(EV);
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.18.0');
+	pick(c.sel, 'linux-vpn-gtk@4.19.1');
+	c.ctx.discardProviderSettings('proton');
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.18.0', 'Discard went back to a value that is no longer saved');
 });
