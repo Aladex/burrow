@@ -11,9 +11,9 @@ on:
 # Cancel superseded runs on the same branch/tag; keep distinct tags independent.
 concurrency:
   # Pull requests share a group per ref and supersede each other. Every other
-  # run gets a group of its own (by commit), so no push to master is cancelled
-  # or dropped from the queue: each commit gets a complete verdict.
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # run (push, tag, manual) gets a group of its own, so none is cancelled or
+  # dropped from the queue: each one gets a complete verdict.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
