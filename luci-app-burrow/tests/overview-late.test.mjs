@@ -386,3 +386,138 @@ test('a status answer for the instance just left is not shown for the new one', 
 	assert.notEqual(ctx.status.instance, 'main', 'the card shows the previous instance\'s status');
 	assert.equal(ctx.status.instance, 'media');
 });
+
+// ── edits made on the same form while a Save or a Discard runs ────────────
+//
+// The inputs stay usable during an apply, so an edit can land after Save was
+// pressed. It is newer than what was saved: the completion reports the
+// apply's result and leaves it on the form, dirty, for the next Save.
+
+function edit(input, value) {
+	input.value = value;
+	(input.listeners.input || []).forEach((fn) => fn());
+}
+
+test('an edit made during the apply survives its completion, and the form stays dirty', async () => {
+	const started = deferred();
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		apply: {},
+		apply_start: () => started.p,
+		apply_status: { state: 'idle' }
+	} });
+	edit(ctx.refs.mtu, '1420');
+	const save = ctx.save();
+	await flush();
+	await flush();
+	assert.equal(L.uciData.burrow.main.mtu, '1420', 'the first value was not saved');
+	const form = ctx.formNode.children;
+	const field = ctx.refs.mtu;
+	edit(field, '1460');                             // while the apply runs
+	started.release({ error: 'the tunnel did not come up' });
+	await save;
+	assert.equal(ctx.formNode.children, form, 'the completion rebuilt the form over the newer edit');
+	assert.equal(ctx.refs.mtu, field);
+	assert.equal(ctx.refs.mtu.value, '1460');
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false, 'Save is not offered for the newer edit');
+	assert.equal(L.uciData.burrow.main.mtu, '1420', 'the newer edit was written without a Save');
+	assert.ok(ctx._notices.some((n) => /Apply failed: the tunnel did not come up/.test(n.text)),
+		'the apply\'s result was not reported');
+	assert.ok(ctx._notices.some((n) => /not saved yet/.test(n.text)));
+});
+
+test('an edit made while the save commits is not marked saved', async () => {
+	const commit = deferred();
+	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		apply: () => commit.p, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
+	} });
+	edit(ctx.refs.mtu, '1420');
+	const save = ctx.save();
+	await flush();
+	edit(ctx.refs.mtu, '1460');
+	commit.release({});
+	await save;
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false);
+	assert.equal(ctx.refs.mtu.value, '1460');
+});
+
+test('without an edit during the apply the completion rebuilds from what was saved', async () => {
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		apply: {}, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
+	} });
+	edit(ctx.refs.mtu, '1420');
+	const form = ctx.formNode.children;
+	await ctx.save();
+	assert.notEqual(ctx.formNode.children, form);
+	assert.equal(ctx.refs.mtu.value, '1420');
+	assert.equal(ctx._dirty, false);
+	assert.equal(L.uciData.burrow.main.mtu, '1420');
+	assert.ok(!ctx._notices.some((n) => /not saved yet/.test(n.text)));
+});
+
+test('an edit made after Discard was pressed is kept', async () => {
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const reload = deferred();
+	L.globals.uci.load = () => reload.p;
+	edit(ctx.refs.mtu, '1420');
+	const discard = ctx.discard();
+	const field = ctx.refs.mtu;
+	edit(field, '1460');
+	reload.release();
+	await discard;
+	assert.equal(ctx.refs.mtu, field, 'the discard rebuilt the form over a newer edit');
+	assert.equal(field.value, '1460');
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false);
+});
+
+test('while a switch loads, the previous form is gone and a Save is refused', async () => {
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const sel = ctx.selectInstance('media');
+	await flush();
+	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 1,
+		'the previous instance\'s form stayed editable during the switch');
+	ctx.markDirty();                                 // e.g. a provider setting on its card
+	const before = JSON.stringify(L.uciData.burrow.media);
+	ctx.save();
+	assert.equal(JSON.stringify(L.uciData.burrow.media), before, 'a Save during the switch wrote defaults');
+	assert.ok(ctx._notices.some((n) => /still loading/.test(n.text)));
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 0);
+	assert.equal(ctx.saveProblem(), null);
+});
+
+test('an edit made while the Discard waits for its locations is kept too', async () => {
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	ctx.locationsFor = null;                         // the Discard has to ask
+	edit(ctx.refs.mtu, '1420');
+	const discard = ctx.discard();
+	await flush();
+	assert.equal(queue.length, 1);
+	const field = ctx.refs.mtu;
+	edit(field, '1460');                             // after the reload, before the tree
+	queue[0].release(tree('nl', 3, 'acme'));
+	await discard;
+	assert.equal(ctx.refs.mtu, field, 'the discard rebuilt the form over a newer edit');
+	assert.equal(field.value, '1460');
+	assert.equal(ctx._dirty, true);
+});
+
+test('while a picked provider\'s locations load, the previous form is gone', async () => {
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	L.uciData.burrow.fresh = { '.type': 'instance', provider: '' };
+	ctx.instance = 'fresh';
+	ctx.formNode.children = ctx.buildFormSections();
+	const pick = ctx.onProviderPick('zeta');
+	await flush();
+	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 1,
+		'the previous provider\'s form stayed editable while the new one loads');
+	assert.match(ctx.saveProblem(), /still loading/);
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await pick;
+	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 0);
+	assert.equal(ctx.providerId(), 'zeta');
+	assert.equal(ctx._dirty, true, 'the pick itself is an edit and stays one');
+});

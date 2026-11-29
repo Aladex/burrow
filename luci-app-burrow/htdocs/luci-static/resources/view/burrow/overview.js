@@ -707,10 +707,25 @@ return view.extend({
 		// no ticket of its own: ensureLocations() answers whether it is
 		// still current.
 		this.formTicket();
-		return this.ensureLocations().then(L.bind(function (current) {
+		var loading = this.ensureLocations();
+		// Until the new instance's form is built the previous one must not
+		// stay on screen: an edit there, or a Save, would write the previous
+		// instance's widgets into this one.
+		this.showFormLoading();
+		return loading.then(L.bind(function (current) {
 			if (current)
 				dom.content(this.formNode, nodes(this.buildFormSections()));
 		}, this));
+	},
+
+	// What the form area shows while the form of a new target is on its way.
+	// A Save is refused meanwhile (saveProblem): there are no widgets to
+	// collect, and collecting none would write defaults over the instance.
+	showFormLoading: function () {
+		this._formLoading = true;
+		if (this.formNode)
+			dom.content(this.formNode, nodes(E('p', { class: 'bw-inline-note bw-form-loading' },
+				nodes(_('Loading the settings of this instance…')))));
 	},
 
 	// ── the locations tree ───────────────────────────────────────────────
@@ -1248,9 +1263,15 @@ return view.extend({
 		}, this));
 	},
 
+	// Every edit, whatever control it comes from (the form, a plugin's
+	// settings), bumps the edit revision. A Save or a Discard notes it when
+	// it starts, and on completion it knows whether the user edited the same
+	// form meanwhile: the inputs are not locked during an apply, and an edit
+	// made while one runs is newer than what was saved.
 	markDirty: function () {
 		if (this._building)
 			return;
+		this._editRev = (this._editRev || 0) + 1;
 		this._dirty = true;
 		if (this.saveBtn)
 			this.saveBtn.disabled = false;
@@ -3454,7 +3475,9 @@ return view.extend({
 		var dirty = this._dirty;
 		// Retargeted like a switch of instance; see selectInstance().
 		this.formTicket();
-		return this.ensureLocations().then(L.bind(function (current) {
+		var loading = this.ensureLocations();
+		this.showFormLoading();
+		return loading.then(L.bind(function (current) {
 			if (!current)
 				return;
 			dom.content(this.formNode, nodes(this.buildFormSections()));
@@ -3608,6 +3631,7 @@ return view.extend({
 
 	buildFormSections: function () {
 		this.refs = {};
+		this._formLoading = false;
 		// Building the form fires the same change paths as user input; the
 		// guard keeps programmatic construction from marking it dirty.
 		this._building = true;
@@ -4155,16 +4179,21 @@ return view.extend({
 		// not the Save and Discard buttons, and it asks for no locations,
 		// which would make the newer form's own request look stale.
 		var still = this.formTicket();
+		// An edit made after Discard was pressed is newer than the discard
+		// and is kept: the discard is over without touching the form.
+		var rev = this._editRev || 0;
+		var self = this;
+		var unedited = function () { return still() && (self._editRev || 0) === rev; };
 		// uci.load() is cached, so unload first or the rebuild would render
 		// the very changes being discarded.
 		uci.unload('burrow');
 		return uci.load('burrow').then(L.bind(function () {
-			if (!still())
+			if (!unedited())
 				return false;
 			this.formProvider = this.defaultFormProvider();
 			return this.ensureLocations();
 		}, this)).then(L.bind(function (current) {
-			if (!current || !still())
+			if (!current || !unedited())
 				return;
 			dom.content(this.formNode, nodes(this.buildFormSections()));
 			this._dirty = false;
@@ -4284,6 +4313,8 @@ return view.extend({
 	// What stops a save, said both at the top of the page and next to the
 	// control, or null.
 	saveProblem: function () {
+		if (this._formLoading)
+			return _('The settings of this instance are still loading.');
 		if (!this.providerId())
 			return _('Choose the provider of this instance first.');
 		if (this.poolChips) {
@@ -4321,11 +4352,16 @@ return view.extend({
 		// made there.
 		var inst = this.instance;
 		var still = this.formTicket();
+		// The form as it was saved: an edit after this point is not in uci,
+		// and nothing on completion may clear it, mark it saved or rebuild
+		// the form over it.
+		var rev = this._editRev || 0;
+		var unedited = function () { return still() && (self._editRev || 0) === rev; };
 
 		return uci.save().then(function () {
 			return callUciApply(0, false);
 		}).then(function () {
-			if (still()) {
+			if (unedited()) {
 				self._dirty = false;
 				self.formProvider = self.defaultFormProvider();
 			}
@@ -4351,8 +4387,12 @@ return view.extend({
 			// Rebuild the whole form: a saved change can flip the detected
 			// routing mode, and the panel's shape follows it.
 			return self.refreshStatus().then(function () {
-				if (still())
+				if (unedited())
 					dom.content(self.formNode, nodes(self.buildFormSections()));
+				else if (still())
+					// The result above is the saved configuration's; the edits
+					// made since stay on the form, dirty, for the next Save.
+					self.notice(_('Your changes made while it was applying are not saved yet.'), 'info', 8000);
 			});
 		}).catch(function (e) {
 			self.dismiss(p);
