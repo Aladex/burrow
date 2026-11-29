@@ -123,6 +123,7 @@ SDK=/path/to/openwrt-sdk-...
 cp -r burrow "$SDK/package/burrow"
 cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
+cp -r providers/mullvad "$SDK/package/burrow-mullvad"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
 # The client version constant comes from upstream at package time, into the
 # copy being packaged — never the checkout. Falls back to the committed value.
@@ -142,7 +143,7 @@ cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"
 (cd "$SDK" && make package/feeds/luci/luci-base/host/compile NO_DEPS=1)
 # NO_DEPS: build the packages without compiling their runtime dependencies.
 (cd "$SDK" && make package/burrow/compile package/burrow-proton/compile \
-    package/burrow-nord/compile package/burrow-wireguard/compile \
+    package/burrow-nord/compile package/burrow-mullvad/compile package/burrow-wireguard/compile \
     package/luci-app-burrow/compile NO_DEPS=1 V=s)
 # The package set and what each package declares, read back from the packages
 # themselves: one "<name>=<depends>" line per package on stdin. "opkg" for ipk.
@@ -150,6 +151,7 @@ APK="$SDK/staging_dir/host/bin/apk" sh scripts/check-packages.sh "$SDK/bin/packa
 burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
 burrow-proton=libc burrow
 burrow-nord=libc burrow
+burrow-mullvad=libc burrow
 burrow-wireguard=libc burrow
 luci-app-burrow=libc luci-base burrow
 EOF

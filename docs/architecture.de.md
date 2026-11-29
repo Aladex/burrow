@@ -36,7 +36,10 @@ es lädt, und es gibt eine Testreihe, die jeder Anbieter bestehen muss.
 
 - **`burrow-service`**, der Daemon unter procd, tickt alle 30 Sekunden
   ([Befehlszeile](cli.de.md#dienste-und-logs)): Sitzungspflege je Anbieter, die
-  Aktualisierung der Serverlisten, Schlüsselerneuerungen, die Rotationsuhr, der
+  Aktualisierung der Serverlisten (jede Liste, wenn seit ihrem Laden das
+  Intervall abgelaufen ist; beim Start, der bei jeder Konfigurationsänderung
+  erfolgt, nur eine Liste, die fehlt, nicht lesbar oder älter als das
+  Intervall ist), Schlüsselerneuerungen, die Rotationsuhr, der
   Watchdog und ein Durchlauf über den Weg der Tunnel selbst. Jede Aufgabe läuft
   in einem kurzlebigen Kindprozess, sodass eine langsame die Schleife nie
   aufhält.
@@ -67,7 +70,7 @@ blockiert.
 | Pfad | Was | Überlebt ein Sysupgrade |
 |---|---|---|
 | `/etc/config/burrow` | die Einstellungen, keine Geheimnisse | ja (Conffile) |
-| `/etc/burrow/<id>.json` | die Geheimnisse eines Anbieters: Sitzung, Token, Kontonummer und je Instanz das, was zu ihrem Schlüssel gehört (Protons Ed25519-Seed); Modus 0600, Verzeichnis 0700 | ja (`/lib/upgrade/keep.d/burrow`) |
+| `/etc/burrow/<id>.json` | die Geheimnisse eines Anbieters: Sitzung, Token, Kontonummer und je Instanz das, was zu ihrem Schlüssel gehört (Protons Ed25519-Seed); bei `burrow-wireguard` die importierte `[Interface]`-Identität (privater Schlüssel, Adressen, DNS) und die Preshared-Schlüssel aller importierten Peers; Modus 0600, Verzeichnis 0700 | ja (`/lib/upgrade/keep.d/burrow`) |
 | `/etc/burrow/registrations.json` | die Notiz des Kerns über die Schlüsselregistrierung jeder Instanz: Adressen, DNS, Seriennummer oder Geräte-ID, Ablauf, Erneuerungszeit | ja |
 | `/etc/config/network` | das WireGuard-Interface (`private_key`, Adressen) und sein Peer; die Routing-Regeln, der Endpoint-Wächter, `tunlink` | mit dem Rest der Konfiguration |
 | `/etc/config/firewall`, `/etc/config/dhcp`, `/etc/iproute2/rt_tables` | die Objekte des verwalteten Routings und von IPv6 `auto`, gestempelt | mit dem Rest der Konfiguration |
@@ -117,16 +120,25 @@ macht, sagt der Anbieter:
   eines, und das Löschen einer Instanz löscht ihr Gerät.
 - **WireGuard** (`burrow-wireguard`): Der Schlüssel ist der `PrivateKey` der
   importierten Datei, derselbe für jede Instanz, mit einem `[Interface]` je
-  Router. Nirgends wird etwas registriert; eine Erneuerung gibt denselben
-  Schlüssel zurück.
+  Router. Bei keinem Dienst wird etwas registriert; eine Erneuerung gibt die
+  Identität zurück, die zu dem Zeitpunkt importiert ist — denselben Schlüssel,
+  sofern sie inzwischen nicht ersetzt wurde
+  ([Verwendung](usage.de.md#wireguard-konfigurationen)), sonst gelangen bei
+  dieser Erneuerung der neue Schlüssel, die Adressen und der DNS auf das
+  Interface.
 
 Für jeden Anbieter ist die Reihenfolge dieselbe: erst registrieren, dann
 vermerken, dann den Schlüssel auf das Interface schreiben; eine misslungene
 Registrierung hinterlässt nie einen verwaisten Schlüssel. Der private Schlüssel
 bleibt auf dem Interface in `/etc/config/network`, wie jeder andere
-WireGuard-Schlüssel auf OpenWrt, und nirgends sonst. Wann ein Schlüssel erneuert
-wird (zum `refresh_at`, den der Anbieter genannt hat, sonst eine Frist vor dem
-Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
+WireGuard-Schlüssel auf OpenWrt, und nirgends sonst im eigenen Zustand des
+Kerns: Die Registrierungsnotiz schneidet ihn heraus. Die eine Ausnahme ist
+`burrow-wireguard`, dessen Schlüssel aus der Datei des Benutzers kommt: Dieser
+Anbieter hält den importierten `PrivateKey` (und die Preshared-Schlüssel der
+Peers) in seiner nur für root lesbaren Zustandsdatei
+`/etc/burrow/wireguard.json`, weil jede Erneuerung ihn von dort liest. Wann ein
+Schlüssel erneuert wird (zum `refresh_at`, den der Anbieter genannt hat, sonst
+eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
 
 ## Sicherheit
 
@@ -138,7 +150,7 @@ Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
   dringend empfohlen.
 - **Token sind nur für root.** Die Geheimnisse eines Anbieters liegen in
   `/etc/burrow` mit Modus 0600, nie in UCI, nie in einer Statusantwort. Der
-  Browser erhält nach der Anmeldung weder das NordVPN-Token noch die
+  Router schickt dem Browser nach der Anmeldung weder das NordVPN-Token noch die
   Kontonummer noch einen privaten Schlüssel.
 - **Logs werden geschwärzt.** Jede Zeichenkette, die je in der Geheimnisdatei
   eines Anbieters stand, und jeder Wert aus den Nutzdaten einer Anmeldung wird
@@ -159,8 +171,14 @@ Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
 - **Nur gestempelte Objekte werden berührt.** Routing- und
   Firewall-Änderungen tragen `burrow_managed` und das Interface, zu dem sie
   gehören; alles Ungestempelte ist deins und bleibt.
-- Die Seite sieht nie Endpoints, Schlüssel oder die rohen Serverdaten eines
-  Anbieters: Die an sie gesendeten Serverzeilen lassen sie weg.
+- **Was die Seite nicht bekommt.** Die Serverzeilen einer `servers`-Antwort
+  lassen Endpoint- und Schlüsselfelder und den Roheintrag des Anbieters weg,
+  der `locations`-Baum enthält nur Namen und Anzahlen, und keine Status- oder
+  Listenantwort gibt einen gespeicherten privaten Schlüssel zurück. Was die
+  Seite durchaus sieht, ist der Endpoint des aktuellen Tunnels (in `status`,
+  gezeigt auf der Statuskarte) und bei einem WireGuard-Import der
+  schlüsseltragende Dateitext selbst: Der Browser liest ihn und schickt ihn
+  einmal an die Methode `import`, danach leert er das Feld.
 
 ## Grenzen
 

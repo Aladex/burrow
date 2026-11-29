@@ -91,11 +91,19 @@ Servern eines Anbieters. Drei Dinge sind zu wissen:
 
 - Der Import fragt nach dem Land des Servers: Eine `.conf` sagt nicht, wo der
   Server steht, die Standortwahl braucht es aber.
-- Alle importierten Dateien müssen ein und denselben `[Interface]` haben,
-  denselben privaten Schlüssel und dieselben Adressen. Eine Datei mit anderem
-  Schlüssel wird abgelehnt, bis die übrigen Importe entfernt sind.
+- Alle importierten Dateien müssen ein und denselben `[Interface]` haben:
+  denselben `PrivateKey`, dieselben `Address`-Zeilen und denselben `DNS`. Eine
+  Datei mit anderer Identität wird abgelehnt, solange eine Datei der aktuellen
+  importiert ist: Entferne diese zuerst. Abgelehnt wird sie auch, solange eine
+  Instanz noch eine Registrierung der alten Identität hält, und die Ablehnung
+  nennt diese Instanzen: Drücke bei jeder **Reset settings** (bei `main`) oder
+  **Delete** und richte sie neu ein — oder drücke **Replace the identity** in
+  der Ablehnung und bestätige. Die Notiz wird dann vergessen, die Datei
+  importiert, und die genannten Instanzen bekommen bei ihrer nächsten
+  Schlüsselerneuerung (innerhalb eines Tages) den neuen Schlüssel, die Adressen
+  und den DNS.
 - Die importierten Server erreichen die Auswahlen erst nach einer
-  Aktualisierung der Serverliste: Drücke **Refresh server list** unter Advanced
+  Aktualisierung der Serverliste: Drücke **Update server list** unter Advanced
   settings, wie der Hinweis nach dem Import sagt.
 
 ## Instanzen
@@ -113,16 +121,18 @@ Instanzen verschiedener Anbieter laufen nebeneinander.
 Unterstriche) und dem Anbieter; der Anbieter lässt sich nicht mehr wechseln,
 sobald die Instanz verbunden hat. Die neue Instanz wird mit dem gewählten
 Anbieter angelegt, und **Save and reconnect** verbindet sie. Ein Klick auf eine
-Zeile wählt die Instanz, die Formular und Statuskarte zeigen.
+Zeile oder auf ihre Schaltfläche **Edit** wählt die Instanz, die Formular und
+Statuskarte zeigen; die gewählte Zeile schreibt statt der Schaltfläche
+**Editing**.
 
 ![Die Instanzen-Tabelle](screenshots/instances.png)
 
 **Delete** in einer Zeile nimmt den Tunnel herunter, entfernt seine
 Schlüsselregistrierung beim Anbieter und beseitigt Schnittstelle,
 Firewall-Objekte und Einstellungen; Netze, die über ihn liefen, fallen auf
-deine übrigen Routen zurück. Bei `main` heißt die Schaltfläche **Reset**: Der
-Abschnitt bleibt, weil er die gemeinsamen Cache-Einstellungen verankert, und
-jede Option kehrt zu ihrem Standard zurück.
+deine übrigen Routen zurück. Bei `main` heißt die Schaltfläche **Reset
+settings**: Der Abschnitt bleibt, weil er die gemeinsamen Cache-Einstellungen
+verankert, und jede Option kehrt zu ihrem Standard zurück.
 
 Typischer Einsatz: `main` für das LAN und eine zweite Instanz für ein
 Gastnetzwerk oder ein Mediengerät, das in einem anderen Land oder über einen
@@ -144,10 +154,11 @@ beginnt ein Moduswechsel mit leerem Standort-Set: wähle für den neuen Modus ne
 aus.
 
 **Locations** ist die Menge, innerhalb derer die Instanz verbindet und rotiert.
-Ein Klick auf ein Land wählt es komplett aus, und **Cities** rechts daneben
-klappt die Städte dieses Landes direkt in der Liste auf, sodass sich das Set auf
-einzelne Städte eingrenzen lässt, ohne die Liste zu verlassen. Jede Zeile zeigt
-die Zahl der Server und ihre mittlere Last im aktuellen Modus. Protons Auswahl
+Ein Klick auf ein Land wählt es komplett aus, und **Show cities** rechts daneben
+klappt die Städte dieses Landes direkt in der Liste auf (**Hide cities** klappt
+sie wieder zu), sodass sich das Set auf einzelne Städte eingrenzen lässt, ohne
+die Liste zu verlassen. Jede Zeile zeigt die Zahl der Server und ihre mittlere
+Last im aktuellen Modus. Protons Auswahl
 hat außerdem eine Checkbox je Merkmal (P2P, Streaming, Free); Mullvads eine für
 die Markierung *Mullvad-owned*.
 
@@ -167,7 +178,8 @@ Tor), ist der Schalter nicht verfügbar.
 
 Lass **Server** auf **Automatic server**, damit die erste Verbindung und jede
 Rotation aus dem Set wählen. Die Wahl eines Servers pinnt ihn fest: Rotation und
-Watchdog sind für diese Instanz aus, bis **Back to automatic**. Die Serverliste
+Watchdog sind für diese Instanz aus, bis **Clear** neben dem angepinnten Server
+(Titel der Schaltfläche: *Back to automatic*). Die Serverliste
 ist nach Last sortiert, ganz oben die Schaltfläche **Lowest load** (geringste
 Last) mit einem Klick; bei gleicher Last wird nach Namen sortiert, numerisch,
 sodass `NL#5` vor `NL#27` steht.
@@ -202,9 +214,10 @@ Die Zustände:
 - **Not configured**: Noch kein Schlüssel; die nächste Verbindung registriert
   einen.
 
-**Refresh** ist die eine Schaltfläche, die es immer gibt; ohne Schlüssel ist sie
-die einzige. Sobald die Instanz eingerichtet und eingeschaltet ist, kommt
-**Reconnect** dazu, mit **Rotate now** (entfällt, solange ein Server angepinnt
+**Refresh status** ist die eine Schaltfläche, die es immer gibt; ohne
+Schlüssel ist sie die einzige. Sobald die Instanz eingerichtet und
+eingeschaltet ist, kommt **Reconnect** dazu, mit **Rotate now** (entfällt,
+solange ein Server angepinnt
 ist, ausgegraut, solange kein Tunnel lebt) und **Disable**; für eine
 ausgeschaltete Instanz ersetzt **Enable** diese drei. Ist die
 Schlüsselregistrierung abgelaufen, heißt die Aktion **Renew key**: Sie
@@ -238,11 +251,14 @@ Server angepinnt ist.
 
 Die Liste jedes Anbieters wird auf dem Router zwischengespeichert, eine Datei
 je Anbieter, und im Hintergrund alle paar Stunden aktualisiert (**Server
-cache** unter Advanced settings); Protons Liste wird nur bei angemeldeter
-Sitzung geladen und erneut direkt nach einer Anmeldung. **Update server list**
-auf der Kontokarte (oder **Refresh server list** unter Advanced settings) startet
-eine Aktualisierung jetzt. Eine fehlgeschlagene Aktualisierung behält die
-vorherige Liste, die nach einem Tag als *stale* markiert wird.
+cache** unter Advanced settings), gezählt seit dem letzten Laden der Liste; der
+Daemon startet bei jeder Konfigurationsänderung neu und aktualisiert beim Start
+nur eine Liste, die fehlt, nicht lesbar oder älter als dieses Intervall ist.
+Protons Liste wird nur bei angemeldeter Sitzung geladen und erneut direkt nach
+einer Anmeldung. **Update server list** — auf der Kontokarte oder unter
+Advanced settings — startet eine Aktualisierung jetzt. Eine fehlgeschlagene
+Aktualisierung behält die vorherige Liste, die nach einem Tag als *stale*
+markiert wird.
 
 ## Abmelden
 

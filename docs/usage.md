@@ -89,11 +89,17 @@ know:
 
 - The import asks for the server's country: a `.conf` does not say where the
   server is, and the location picker needs it.
-- All imported files must share one `[Interface]`, the same private key and
-  the same addresses. A file with another key is refused until the other
-  imports are removed.
+- All imported files must share one `[Interface]`: the same `PrivateKey`, the
+  same `Address` lines and the same `DNS`. A file with another identity is
+  refused while any file of the current one is imported: remove those first.
+  It is refused too while an instance still holds a registration of the old
+  identity, and the refusal names them: press **Reset settings** (on `main`)
+  or **Delete** on each and set it up again, or press **Replace the identity**
+  on the refusal and confirm. The record is then forgotten, the file is
+  imported, and the instances named get the new key, addresses and DNS at
+  their next key renewal (within a day).
 - The imported servers reach the pickers only after a server-list refresh:
-  press **Refresh server list** under Advanced settings, as the notice after
+  press **Update server list** under Advanced settings, as the notice after
   the import says.
 
 ## Instances
@@ -109,16 +115,17 @@ account and server list; instances of different providers run side by side.
 **Add instance** asks for a name (1 to 12 letters, digits or underscores) and
 the provider; the provider cannot be changed once the instance has connected.
 The new instance is created with the provider set and **Save and reconnect**
-connects it. Clicking a row selects the instance the form and the status card
-show.
+connects it. Clicking a row, or its **Edit** button, selects the instance the
+form and the status card show; the selected row then says **Editing** where the
+others offer **Edit**.
 
 ![The instances table](screenshots/instances.png)
 
 **Delete** on a row takes the tunnel down, removes its key registration at the
 provider, and removes its interface, firewall objects and settings; networks
 routed through it fall back to your other routes. On `main` the button is
-**Reset**: the section stays, because it anchors the shared cache settings, and
-every option returns to its default.
+**Reset settings**: the section stays, because it anchors the shared cache
+settings, and every option returns to its default.
 
 Typical use: `main` for the LAN and a second instance for a guest network or a
 media device that should exit in another country, or through another provider.
@@ -137,11 +144,12 @@ are different fleets rather than filters over one list, so switching mode
 starts the location set empty: pick again for the new mode.
 
 **Locations** is the set the instance connects and rotates across. Picking a
-country adds the whole country; **Cities** on its right expands that country's
-cities in place, so the set can be narrowed to individual cities without
-leaving the list. Each row shows the number of servers and their average load
-in the current mode. Proton's picker also has a filter checkbox per feature
-(P2P, Streaming, Free); Mullvad's for its *Mullvad-owned* tag.
+country adds the whole country; **Show cities** on its right expands that
+country's cities in place (**Hide cities** collapses them again), so the set
+can be narrowed to individual cities without leaving the list. Each row shows
+the number of servers and their average load in the current mode. Proton's
+picker also has a filter checkbox per feature (P2P, Streaming, Free); Mullvad's
+for its *Mullvad-owned* tag.
 
 ![Choosing locations](screenshots/location-picker.png)
 
@@ -157,9 +165,10 @@ carries IPv6 (Secure Core, Tor) the toggle is unavailable.
 
 **Server** stays on **Automatic server** to let the initial connect and every
 rotation pick from the set. Picking one server pins it: rotation and the
-watchdog are off for that instance until **Back to automatic**. The server
-list is sorted by load, with a one-click **Lowest load** on top; within an
-equal load the order is by name, numerically, so `NL#5` comes before `NL#27`.
+watchdog are off for that instance until **Clear** beside the pinned server
+(its tooltip reads *Back to automatic*). The server list is sorted by load,
+with a one-click **Lowest load** on top; within an equal load the order is by
+name, numerically, so `NL#5` comes before `NL#27`.
 
 ![Choosing a server](screenshots/server-picker.png)
 
@@ -189,12 +198,12 @@ The states:
   routing, IPv6 included.
 - **Not configured** — no key yet; the next connect registers one.
 
-**Refresh** is the one button that is always there; without a key it is the
-only one. Once the instance is configured and enabled, **Reconnect** joins it,
-with **Rotate now** (left out while a server is pinned, greyed while no tunnel
-is live) and **Disable**; for a disabled instance **Enable** replaces those
-three. When the key registration has expired, **Renew key** is the action: it
-registers the same key again with the provider.
+**Refresh status** is the one button that is always there; without a key it is
+the only one. Once the instance is configured and enabled, **Reconnect** joins
+it, with **Rotate now** (left out while a server is pinned, greyed while no
+tunnel is live) and **Disable**; for a disabled instance **Enable** replaces
+those three. When the key registration has expired, **Renew key** is the
+action: it registers the same key again with the provider.
 
 A tunnel that is waiting for an uplink says so on the card (no uplink covers
 its server's address), and comes back by itself when one does.
@@ -221,10 +230,12 @@ external probe, and it is off while a server is pinned.
 
 Each provider's list is cached on the router, one file per provider, and
 refreshed in the background every few hours (**Server cache** under Advanced
-settings); Proton's list is fetched only while signed in, and again right
-after a sign-in. **Update server list** on the account card (or **Refresh
-server list** under Advanced settings) starts a refresh now. A refresh that
-fails keeps the previous list, which is marked *stale* after a day.
+settings), counted from when the list was last fetched; the daemon restarts on
+every config change, and a restart refreshes only a list that is missing,
+unreadable or older than that interval. Proton's list is fetched only while
+signed in, and again right after a sign-in. **Update server list** — on the
+account card, or under Advanced settings — starts a refresh now. A refresh
+that fails keeps the previous list, which is marked *stale* after a day.
 
 ## Signing out
 

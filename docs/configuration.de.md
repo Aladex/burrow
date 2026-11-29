@@ -75,7 +75,7 @@ aus `main`. Gemeinsam für jede Instanz jedes Anbieters.
 | Option | Standard | Bedeutung |
 |---|---|---|
 | `cache_dir` | `/tmp` | Verzeichnis der Serverlisten, eine Datei je Anbieter (`burrow_servers_<id>.json`) |
-| `cache_refresh_interval` | `21600` | Sekunden zwischen Hintergrundaktualisierungen, 60 bis 604800. Jede Liste wird außerdem beim ersten Tick des Daemons aktualisiert, egal wie alt sie ist; der Daemon startet bei jeder Konfigurationsänderung neu, sodass jedes Speichern das Intervall von vorn beginnen lässt |
+| `cache_refresh_interval` | `21600` | Sekunden zwischen Hintergrundaktualisierungen, 60 bis 604800, gezählt seit dem letzten Laden der Liste. Der Daemon startet bei jeder Konfigurationsänderung neu; beim Start aktualisiert er nur eine Liste, die fehlt, nicht lesbar oder älter als dieser Wert ist, und lässt eine jüngere in Ruhe, bis das Intervall abgelaufen ist |
 
 Anbieteroptionen mit dem Geltungsbereich `globals` leben im selben Abschnitt.
 

@@ -69,30 +69,33 @@ Melde dich nach der Installation bei LuCI ab und wieder an, dann öffne
 ## Aus den Quellen
 
 Die Pakete sind ganz normale OpenWrt-Pakete: `burrow`, je ein `burrow-<id>`
-pro Verzeichnis unter `providers/`, und `luci-app-burrow`. Baue sie mit dem
-OpenWrt-SDK für 24.10 oder Snapshots, so wie die CI es tut:
+pro Verzeichnis unter `providers/`, und `luci-app-burrow`. Baue sie vom Stamm
+eines Checkouts aus mit dem OpenWrt-SDK für 24.10 oder Snapshots, so wie die CI
+es tut (die Feed-Befehle laufen in einer Subshell, damit die Kopien darunter,
+die relativ zum Checkout sind, die Quellen noch finden):
 
 ```sh
 SDK=/path/to/openwrt-sdk-...
-cd "$SDK" && ./scripts/feeds update -a
+(cd "$SDK" && ./scripts/feeds update -a)
 cp -r burrow "$SDK/package/burrow"
 cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
+cp -r providers/mullvad "$SDK/package/burrow-mullvad"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
 # Stamps the current Proton client version into the copy being packaged
 providers/proton/stamp-appversion.sh \
   "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
 cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"
 # Only now does defconfig see the packages; one copied after it is not built
-cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig
+(cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
 # An apk build signs every package with private-key.pem in the SDK root
 openssl ecparam -name prime256v1 -genkey -noout -out "$SDK/private-key.pem"
 openssl ec -in "$SDK/private-key.pem" -pubout -out "$SDK/public-key.pem"
 # jsmin, which luci.mk minifies the page with
 make -C "$SDK" package/feeds/luci/luci-base/host/compile NO_DEPS=1
 make -C "$SDK" package/burrow/compile package/burrow-proton/compile \
-  package/burrow-nord/compile package/burrow-wireguard/compile \
-  package/luci-app-burrow/compile NO_DEPS=1 V=s
+  package/burrow-nord/compile package/burrow-mullvad/compile \
+  package/burrow-wireguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
 ```
 
 Das vollständige Rezept, samt dem Warum hinter `NO_DEPS` und der Paketprüfung,

@@ -73,7 +73,7 @@ from `main`. Shared by every instance of every provider.
 | Option | Default | Meaning |
 |---|---|---|
 | `cache_dir` | `/tmp` | Directory of the server lists, one file per provider (`burrow_servers_<id>.json`) |
-| `cache_refresh_interval` | `21600` | Seconds between background refreshes, 60 to 604800. Every list is also refreshed on the daemon's first tick, whatever its age; the daemon restarts on every config change, so each save starts the interval afresh |
+| `cache_refresh_interval` | `21600` | Seconds between background refreshes, 60 to 604800, counted from when the list was last fetched. The daemon restarts on every config change; on a start it refreshes only a list that is missing, unreadable or older than this, and leaves a younger one alone until the interval has passed |
 
 Provider options with the scope `globals` live in the same section.
 

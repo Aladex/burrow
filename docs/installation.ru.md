@@ -66,30 +66,32 @@ LuCI. Остальное, что нужно burrow (WireGuard, `wg`, `ip`, `curl
 ## Из исходников
 
 Пакеты — обычные пакеты OpenWrt: `burrow`, по одному `burrow-<id>` на каталог
-в `providers/` и `luci-app-burrow`. Соберите их SDK OpenWrt для 24.10 или
-snapshots так же, как это делает CI:
+в `providers/` и `luci-app-burrow`. Соберите их из корня checkout'а SDK OpenWrt
+для 24.10 или snapshots так же, как это делает CI (команды фидов идут в
+подоболочке, чтобы копии ниже, относительные к checkout'у, находили исходники):
 
 ```sh
 SDK=/path/to/openwrt-sdk-...
-cd "$SDK" && ./scripts/feeds update -a
+(cd "$SDK" && ./scripts/feeds update -a)
 cp -r burrow "$SDK/package/burrow"
 cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
+cp -r providers/mullvad "$SDK/package/burrow-mullvad"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
 # Stamps the current Proton client version into the copy being packaged
 providers/proton/stamp-appversion.sh \
   "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
 cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"
 # Only now does defconfig see the packages; one copied after it is not built
-cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig
+(cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
 # An apk build signs every package with private-key.pem in the SDK root
 openssl ecparam -name prime256v1 -genkey -noout -out "$SDK/private-key.pem"
 openssl ec -in "$SDK/private-key.pem" -pubout -out "$SDK/public-key.pem"
 # jsmin, which luci.mk minifies the page with
 make -C "$SDK" package/feeds/luci/luci-base/host/compile NO_DEPS=1
 make -C "$SDK" package/burrow/compile package/burrow-proton/compile \
-  package/burrow-nord/compile package/burrow-wireguard/compile \
-  package/luci-app-burrow/compile NO_DEPS=1 V=s
+  package/burrow-nord/compile package/burrow-mullvad/compile \
+  package/burrow-wireguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
 ```
 
 Полный рецепт, включая то, почему сборка идёт с `NO_DEPS`, и проверку пакетов,

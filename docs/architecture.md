@@ -34,9 +34,11 @@ before the core loads it, and a test suite every provider must pass.
 
 - **`burrow-service`**, the daemon under procd, ticks every 30 seconds
   ([Command line](cli.md#services-and-logs)): session upkeep per provider,
-  the server-list refresh, key renewals, the rotation clock, the watchdog and
-  one pass over the tunnels' own path. Each job runs in a short-lived child so
-  a slow one never stalls the loop.
+  the server-list refresh (each list when its interval has elapsed since it
+  was fetched; on a start, which every config change causes, only a list that
+  is missing, unreadable or older than that), key renewals, the rotation
+  clock, the watchdog and one pass over the tunnels' own path. Each job runs
+  in a short-lived child so a slow one never stalls the loop.
 - **`burrow-apply`**, **`burrow-rotate`**, **`burrow-cache-update`** are
   one-shot workers the daemon or the page spawn; the rpcd `apply` method runs
   the same code in line for scripts.
@@ -60,7 +62,7 @@ block the next one for good.
 | Path | What | Kept across sysupgrade |
 |---|---|---|
 | `/etc/config/burrow` | the settings, no secrets | yes (conffile) |
-| `/etc/burrow/<id>.json` | a provider's secrets: session, tokens, account number, and per instance what belongs to its key (Proton's Ed25519 seed); mode 0600, directory 0700 | yes (`/lib/upgrade/keep.d/burrow`) |
+| `/etc/burrow/<id>.json` | a provider's secrets: session, tokens, account number, and per instance what belongs to its key (Proton's Ed25519 seed). For `burrow-wireguard`, the imported `[Interface]` identity — private key, addresses, DNS — and every imported peer's preshared key; mode 0600, directory 0700 | yes (`/lib/upgrade/keep.d/burrow`) |
 | `/etc/burrow/registrations.json` | the core's record of each instance's key registration: addresses, DNS, serial or device id, expiry, renewal time | yes |
 | `/etc/config/network` | the WireGuard interface (`private_key`, addresses) and its peer; the routing rules, the endpoint guard, `tunlink` | with the rest of the config |
 | `/etc/config/firewall`, `/etc/config/dhcp`, `/etc/iproute2/rt_tables` | the objects of managed routing and IPv6 `auto`, stamped | with the rest of the config |
@@ -107,14 +109,22 @@ provider's to say:
   deleting an instance deletes its device.
 - **WireGuard** (`burrow-wireguard`): the key is the imported file's
   `PrivateKey`, the same for every instance, with one `[Interface]` per
-  router. Nothing is registered anywhere; a renewal returns the same key.
+  router. Nothing is registered at a service; a renewal returns the identity
+  that is imported at the time — the same key, unless it was replaced in the
+  meantime ([Usage](usage.md#wireguard-configurations)), in which case the
+  new key, addresses and DNS reach the interface at that renewal.
 
 For every provider the order is the same: register first, record it, then put
 the key on the interface; a failed registration never leaves an orphaned key.
 The private key stays on the interface in `/etc/config/network`, as every other
-WireGuard key on OpenWrt does, and nowhere else. The core decides when a key
-is renewed (at the `refresh_at` the provider gave, or else a margin before
-the expiry) and shows the deadline in the status.
+WireGuard key on OpenWrt does, and nowhere else in the core's own state: the
+registration record strips it. The one exception is `burrow-wireguard`, whose
+key comes from the user's file: that provider keeps the imported `PrivateKey`
+(and the peers' preshared keys) in its root-only state file
+`/etc/burrow/wireguard.json`, because that is where every renewal reads it
+back from. The core decides when a key is renewed (at the `refresh_at` the
+provider gave, or else a margin before the expiry) and shows the deadline in
+the status.
 
 ## Security
 
@@ -124,8 +134,9 @@ the expiry) and shows the deadline in the status.
   over an unauthenticated channel; anyone on the LAN could substitute it.
   Serving LuCI over HTTPS (`luci-ssl`) is strongly recommended.
 - **Tokens are root-only.** A provider's secrets live in `/etc/burrow`, mode
-  0600, never in UCI, never in a status reply. The browser never receives the
-  NordVPN token after sign-in, the account number, or any private key.
+  0600, never in UCI, never in a status reply. The router never sends the
+  browser the NordVPN token after sign-in, the account number, or any private
+  key.
 - **Logs are redacted.** Every string that was ever in a provider's secret
   file, and every value of a login payload, is stripped from what a provider
   logs, for the life of the process, even after a logout deleted it.
@@ -143,8 +154,13 @@ the expiry) and shows the deadline in the status.
 - **Only stamped objects are touched.** Routing and firewall changes carry
   `burrow_managed` and the interface they belong to; anything unstamped is
   yours and stays.
-- The page never sees endpoints, keys or a provider's raw server data: the
-  server rows sent to it omit them.
+- **What the page is not sent.** The server rows of a `servers` reply omit
+  the endpoint and key fields and the provider's raw record, the `locations`
+  tree carries names and counts only, and no status or list reply returns a
+  stored private key. What the page does see is the current tunnel's endpoint
+  (in `status`, shown on the status card) and, for a WireGuard import, the
+  key-bearing file text itself: the browser reads it and sends it once to the
+  `import` method, then clears the field.
 
 ## Limits
 

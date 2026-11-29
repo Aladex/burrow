@@ -65,30 +65,33 @@ Log out of LuCI and back in after installing, then open **VPN → burrow**.
 ## From source
 
 The packages are plain OpenWrt packages: `burrow`, one `burrow-<id>` per
-directory under `providers/`, and `luci-app-burrow`. Build them with the
-OpenWrt SDK for 24.10 or snapshots, the way CI does:
+directory under `providers/`, and `luci-app-burrow`. Build them from the root
+of a checkout, with the OpenWrt SDK for 24.10 or snapshots, the way CI does
+(the feed commands run in a subshell so that the copies below, which are
+relative to the checkout, still find the sources):
 
 ```sh
 SDK=/path/to/openwrt-sdk-...
-cd "$SDK" && ./scripts/feeds update -a
+(cd "$SDK" && ./scripts/feeds update -a)
 cp -r burrow "$SDK/package/burrow"
 cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
+cp -r providers/mullvad "$SDK/package/burrow-mullvad"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
 # Stamps the current Proton client version into the copy being packaged
 providers/proton/stamp-appversion.sh \
   "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
 cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"
 # Only now does defconfig see the packages; one copied after it is not built
-cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig
+(cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
 # An apk build signs every package with private-key.pem in the SDK root
 openssl ecparam -name prime256v1 -genkey -noout -out "$SDK/private-key.pem"
 openssl ec -in "$SDK/private-key.pem" -pubout -out "$SDK/public-key.pem"
 # jsmin, which luci.mk minifies the page with
 make -C "$SDK" package/feeds/luci/luci-base/host/compile NO_DEPS=1
 make -C "$SDK" package/burrow/compile package/burrow-proton/compile \
-  package/burrow-nord/compile package/burrow-wireguard/compile \
-  package/luci-app-burrow/compile NO_DEPS=1 V=s
+  package/burrow-nord/compile package/burrow-mullvad/compile \
+  package/burrow-wireguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
 ```
 
 [Development](development.md) has the full recipe, including why the build

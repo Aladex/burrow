@@ -132,12 +132,13 @@ logread -e burrow
 Ein von procd beaufsichtigter Daemon (`/usr/bin/burrow-service`) liest
 `/etc/config/burrow` bei jedem 30-Sekunden-Takt neu ein und tut bei jedem Takt
 Folgendes: Er lässt jeden benutzten Anbieter seine Sitzung pflegen
-(Token-Auffrischung), aktualisiert die Serverliste jedes Anbieters, wenn ihr
-Intervall abgelaufen ist (und beim ersten Tick des Daemons jede Liste, egal wie
-alt sie ist), erneuert Schlüsselregistrierungen vor ihrem Ablauf, führt die
+(Token-Auffrischung), aktualisiert die Serverliste jedes Anbieters, wenn seit
+dem Laden der Liste auf dem Datenträger ihr Intervall abgelaufen ist (beim
+Start nur eine Liste, die fehlt, nicht lesbar oder älter als das Intervall
+ist), erneuert Schlüsselregistrierungen vor ihrem Ablauf, führt die
 Rotationsuhr und den Watchdog und macht einen Durchlauf über den Weg der
 Tunnel selbst. Eine Konfigurationsänderung startet ihn neu
-(`procd_add_reload_trigger`), sodass jedes Speichern die Liste jedes
-Anbieters neu lädt. Die Rotationsuhr und die Watchdog-Timer liegen in
+(`procd_add_reload_trigger`); der Neustart lässt eine Liste, die jünger als das
+Intervall ist, in Ruhe. Die Rotationsuhr und die Watchdog-Timer liegen in
 `/tmp/burrow_rotate_state*.json`, sodass ein Neustart sie nicht zurücksetzt
 und keine unbegründete Rotation auslöst.

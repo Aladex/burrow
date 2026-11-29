@@ -836,7 +836,10 @@ the Nord and Mullvad providers can rely on them without a core change:
 - `peer()` is called per candidate. `register_key` is called once per
   instance plus renewals, never per server.
 - Register before persisting. Unregister on delete and clear. The private key
-  stays on the interface in `/etc/config/network`, and nowhere else.
+  the core registers stays on the interface in `/etc/config/network`, and
+  nowhere else in the core's state (registrations strip it); a provider whose
+  key comes from its own store (`key_source: 'provider'`, §16.4) keeps it
+  there as well.
 - Redaction of every known secret in logs, and the `ctx.http` sink guards.
 - `validate_sources()` on every provider-owned file before loading the
   provider (a guard against mistakes, §2), and `validate_exec()` on every
@@ -1132,8 +1135,8 @@ imported, not fetched from a service.
 | where imports live | The provider scope of the secret store (`/etc/burrow/wireguard.json`, 0600), never UCI: a file carries a private key and possibly preshared keys. The import and `fetch_servers` run in account-wide contexts, which have no instance scope. |
 | session_status, login, logout | Always logged in; `login` does nothing. `logout` forgets every import, since the provider scope must be empty afterwards. The page offers no sign-out for a `login: 'none'` provider. |
 | fetch_servers | One `Server` per imported `[Peer]`, `id` `<name>.<n>`, read from the secret store with no network. The exit `country` comes from the import form (a file does not say it); without a city, the file's name stands in, so each file is a location of its own. `load: null`. `ipv6` when the peer's AllowedIPs take all of IPv6 (`::/0`, or its two halves) and the identity has an IPv6 address. |
-| register_key | `key = null`. The imported `[Interface]`: `{ private_key, addresses, dns? }`, the same for every instance and every renewal. Nothing imported is a `provider` error asking for an import. |
-| unregister_key | No-op `{ ok: true }`. |
+| register_key | `key = null`. The imported `[Interface]`: `{ private_key, addresses, dns? }`, the same for every instance, with `refresh_at` a day ahead; a renewal then returns the identity imported at that time — the same key, unless it was replaced in the meantime. Records the instance as holding the identity (`issued`). Nothing imported is a `provider` error asking for an import. |
+| unregister_key | Forgets that the instance holds the identity (`issued`), which is what lets another identity be imported; `{ ok: true }` when there was nothing to forget. |
 | peer | The record's endpoint and key; the preshared key and keepalive of the imported peer, read from the secret store; `allowed_ips` both families, whatever the file says. A server no longer imported (a list not yet refreshed) is `invalid_input`, with the advice to refresh. |
 | plugin | No sign-in. A settings section with the list of imported files (remove asks first) and an import form (pick a file or paste it, name, country, city). After an import or a removal it asks the user to refresh the server list. |
 
@@ -1147,8 +1150,12 @@ What did not fit, and the decision:
 - **Several identities.** The core keeps one server list per provider and
   selects only by hop mode, location, pins and IPv6 (§15), so a server
   imported with another key would be selected for an instance and fail.
-  Decision: one `[Interface]` identity (private key and addresses) per
-  router; a file with another one is refused until the others are removed.
+  Decision: one `[Interface]` identity (private key, addresses and DNS) per
+  router; a file with another one is refused until the other files are
+  removed, and also while an instance still holds the old identity — unless
+  the import carries `replace_identity: true`, the confirmed override the
+  plugin offers, after which the instances that held the old one get the new
+  one at their next renewal (within a day).
   Rotation spans every imported peer, and every instance shares the key,
   as with Nord. Several identities would need a contract change, such as a
   server filter bound to the registration.
