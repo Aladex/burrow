@@ -675,7 +675,7 @@ per page, so a plugin may keep state on itself (form fields, a fetched list).
 | `renderSettings(api)` | no | The provider-settings block (below). |
 | `describeServer(server, api)` | no | Extra text or nodes for a server row (Proton: the entry country of a Secure Core server). `api.countryLabel(code)` gives the localized country name. |
 | `renderAccount(info, api)` | no | The account line of the status card from `account_info` (a string or a node). Without it the page shows the plan and `devices_max`. |
-| `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. |
+| `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. The handler runs with the page as `this`; a failure it meets is reported through `api.notice`. The page adds Sign out next to it (§13.3). |
 | `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown on the signed-in account card and after a sign-out. |
 
 Labels a plugin leaves out fall back to the id, so a forgotten one leaves a
@@ -692,6 +692,13 @@ offered as a filter.
 - **Account cards:** one per installed provider whose `login` is not
   `'none'`, driven by `session_state` (`logged_in`, `expires_at`, `action`).
   `second_factor` resumes the sign-in at that step.
+- **A session the provider keeps but cannot use:** `logged_in` false with an
+  `action` other than `login` and `second_factor` (Mullvad's
+  `account_expired`) means the provider still holds the session. The card
+  shows the plugin's `statusAction` for it (or the sign-in prompt when the
+  plugin renders none) and **always also Sign out**, so the user can leave
+  that session and sign in with another account. A plugin does not draw its
+  own Sign out.
 - **Hop modes:** a select of the declared modes, the first being the default.
   An `entry: 'select'` mode adds an entry-location choice.
 - **IPv6:** `'none'` offers `ipv6_mode` Block and Off only; `'per_server'`
