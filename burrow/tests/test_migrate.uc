@@ -697,9 +697,36 @@ unlink(db);
 		ok(sprintf('the legacy import answering %d leaves the script %s', code, code ? 'for the next boot' : 'done'),
 			code ? (r['.code'] != 0) : (r['.code'] == 0));
 		ok(sprintf('and burrow\'s own migrations still ran (import answered %d)', code),
-			r['burrow.main.config_version'] == '3');
+			r['burrow.main.config_version'] == ((code == 1) ? '2' : '3'));
+	}
+	// The orphan sweep runs only after the move answered one of its two
+	// documented results, 0 or 3. Anything else may have left it half done:
+	// its own failure (1), and statuses it never gives — killed outright
+	// (a real SIGKILL and SIGSEGV of the program), not found, 2.
+	let stubs = [
+		[ '0', 'exit 0', true ], [ '3', 'exit 3', true ], [ '1', 'exit 1', false ], [ '2', 'exit 2', false ],
+		[ '127', 'exit 127', false ], [ 'SIGKILL', 'kill -KILL $$', false ], [ 'SIGSEGV', 'kill -SEGV $$', false ],
+		[ 'missing', null, false ]
+	];
+	for (let st in stubs) {
+		if (st[1] == null)
+			unlink(legacy_bin);
+		else
+			writefile(legacy_bin, '#!/bin/sh\n' + st[1] + '\n');
+		let s = migrate(
+			'burrow.main=instance\nburrow.main.interface=pv_home\n' +
+			rule('rule6', 0, { 'in': 'lan', action: 'prohibit', priority: '21000',
+				burrow_managed: '1', burrow_role: 'steer_v6', burrow_iface: 'pv_moving' }));
+		if (st[2])
+			ok(sprintf('the move answering %s lets the sweep run and the stamp advance', st[0]),
+				length(sect(s, 'rule6', 0)) == 0 && s['burrow.main.config_version'] == '3');
+		else
+			ok(sprintf('the move ending with %s keeps the rules, the stamp below 3 and the script for the next boot',
+				st[0]), length(sect(s, 'rule6', 0)) > 0 && s['burrow.main.config_version'] == '2' &&
+				s['.code'] != 0, sprintf('code %J, version %J', s['.code'], s['burrow.main.config_version']));
 	}
 	writefile(legacy_bin, real);
+	chmod(legacy_bin, 0o755);
 }
 
 unlink(mockdb);

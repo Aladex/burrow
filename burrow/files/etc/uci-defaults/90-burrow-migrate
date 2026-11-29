@@ -77,7 +77,20 @@ fi
 # Ownership is the only test. An unstamped rule is the user's, and a stamped
 # one that records no interface gives nothing to judge by, so both are left
 # exactly as they are: this script must never delete a rule somebody wrote.
-if [ "$cv" -lt 3 ]; then
+#
+# Only after the move from the old packages answered one of its two
+# documented results: 0 (done, or nothing to do) or 3 (a package still
+# installed, which keeps its own stamps; the sweep does not read them).
+# Anything else — 1 for a move that failed part way, or a status the program
+# never gives (killed by a signal, not found, a crash) — may have left the
+# move half done, and the sweep must not decide about what it left. The
+# stamp stays below 3 and the sweep runs at a later boot, once the move has
+# finished.
+case "$legacy" in
+	0|3) sweep_ok=1 ;;
+	*) sweep_ok=0 ;;
+esac
+if [ "$cv" -lt 3 ] && [ "$sweep_ok" = 1 ]; then
 	# The interfaces that still have an instance behind them.
 	#
 	# Nothing about that question is answered here, and no uci VALUE passes

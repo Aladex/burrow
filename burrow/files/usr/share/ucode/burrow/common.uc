@@ -561,6 +561,11 @@ function load_settings(uci, instance) {
 		city_code: g('city_code', ''),
 		fixed_server: g('fixed_server', ''),
 		rotation_enabled: g('rotation_enabled', '0') == '1',
+		// Set while the instance is being moved from one of the
+		// single-provider packages burrow replaces (burrow.migrate): it is
+		// configured and owns what it owned there, but nothing acts on it
+		// until the move completes.
+		migrating: g('migrating', '') != '',
 		rotation_mode: validate_rotation_mode(g('rotation_mode', 'interval')) || 'interval',
 		rotation_interval: bi('rotation_interval', '360', MIN_ROTATION_INTERVAL, MAX_ROTATION_INTERVAL),
 		rotation_time: validate_time(g('rotation_time', '04:30')) || '04:30',

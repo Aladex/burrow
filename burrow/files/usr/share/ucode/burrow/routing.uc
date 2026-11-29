@@ -2203,6 +2203,18 @@ function auto_wants(s, role) {
 	return (role == 'killswitch') ? !!s.killswitch : ((s.ipv6_mode || 'block') != 'off');
 }
 
+// Whether instance `s`, enforced now, owns the rule of `role`: it is on, its
+// routing is effectively automatic — not merely `auto_routing` set, since a
+// user route of its own makes it manual (see detect) — and it wants the
+// rule. The one test the enforcement, the takeover of rules nobody owns, and
+// the migration from the old packages all decide by. `det` is the instance's
+// detect() result when the caller has it.
+function owns_auto_rule(uci, s, role, det) {
+	if (!is_active(s) || !auto_wants(s, role))
+		return false;
+	return (det || detect(uci, s, false)).mode == 'auto';
+}
+
 // The interfaces of the configured instances, or null when the configuration
 // does not show the instance being enforced (`iface`). Deleting another
 // instance's rule on the grounds that nobody owns it is only safe against the
@@ -2278,7 +2290,7 @@ function reconcile_auto_rule(uci, iface, role, want, det, notes) {
 	// Would another configured instance take an unstamped rule over?
 	let heir = false;
 	for (let other, o in live)
-		if (other != iface && is_active(o) && auto_wants(o, role) && detect(uci, o, false).mode == 'auto')
+		if (other != iface && owns_auto_rule(uci, o, role))
 			heir = true;
 	let gone = [];
 	if (!heir)
@@ -2660,6 +2672,12 @@ function dns_in_force(uci, s) {
 }
 
 function enforce(uci, s) {
+	// An instance still being moved from an old package owns its objects
+	// already (so no other instance's enforcement takes them for orphans),
+	// but its own enforcement waits until the move completes.
+	if (s.migrating)
+		return { changed_network: false, changed_firewall: false, changed_dhcp: false, v6_ra: [],
+			notes: [ 'still being moved from the package it came from; its routing is left as it is' ] };
 	let notes = [];
 	let cn = false, cf = false, cd = false;
 	let iface = s.interface;
@@ -2899,12 +2917,12 @@ function enforce(uci, s) {
 	// 3. Kill switch: this instance's own REJECT rule LAN->WAN. fw4 evaluates
 	//    traffic rules before zone forwardings, so the user's forwardings stay
 	//    untouched.
-	if (reconcile_auto_rule(uci, iface, 'killswitch', auto && auto_wants(s, 'killswitch'), det, notes))
+	if (reconcile_auto_rule(uci, iface, 'killswitch', owns_auto_rule(uci, s, 'killswitch', det), det, notes))
 		cf = true;
 
 	// 4. IPv6 leak block: same shape, family ipv6 only ('auto' counts as
 	//    'block', see auto_wants).
-	if (reconcile_auto_rule(uci, iface, 'ipv6block', auto && auto_wants(s, 'ipv6block'), det, notes))
+	if (reconcile_auto_rule(uci, iface, 'ipv6block', owns_auto_rule(uci, s, 'ipv6block', det), det, notes))
 		cf = true;
 
 	// 5. DNS override on the interface (stamped, netifd-managed lifecycle). The
@@ -2933,7 +2951,7 @@ function enforce(uci, s) {
 		v6_ra: v6ra, notes: notes };
 }
 
-return { detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
+return { detect, enforce, dns_in_force, owns_auto_rule, unowned_rules, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
 	ra_budget_ms,
 	is_lan_side, v6_decline_reason, net_is_way_out, way_out_reason,
 	device_is_lan_side, device_way_out_reason, networks_on_device,

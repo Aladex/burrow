@@ -21,7 +21,7 @@
 
 'use strict';
 
-import { writefile, readfile } from 'fs';
+import { writefile, readfile, rename } from 'fs';
 import { cursor } from 'uci';
 const _common = require('burrow.common');
 const R = require('burrow.registration');
@@ -39,16 +39,22 @@ if (global.mode == 'hold') {
 } else if (global.mode == 'release') {
 	_common.release_owned_lock(path);
 } else if (global.mode == 'reclaim') {
+	// The parent polls for this file; write it whole (temp + rename) so a
+	// slow machine never shows the parent an empty answer.
+	let answer = function(text) {
+		writefile(global.out + '.tmp', text);
+		rename(global.out + '.tmp', global.out);
+	};
 	while (readfile(global.go) == null)
 		sleep(2);
 	let got = _common.acquire_owned_lock(path);
 	if (got) {
 		sleep(300);
 		let still = trim(readfile(path) || '') == _common.lock_owner();
-		writefile(global.out, still ? 'won kept' : 'won lost');
+		answer(still ? 'won kept' : 'won lost');
 		_common.release_owned_lock(got);
 	} else {
-		writefile(global.out, 'busy');
+		answer('busy');
 	}
 } else if (global.mode == 'rotate') {
 	printf('%J\n', require('burrow.rotate').rotate(cursor(), 'main', 0));
