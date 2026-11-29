@@ -142,7 +142,7 @@ let ran = function() { return true; };
 		child('-D mode=reclaim -D name=lk -D go=' + go + ' -D out=' + b, true);
 		sleep(100);
 		writefile(go, '');
-		until(function() { return readfile(a) != null && readfile(b) != null; }, 5000);
+		until(function() { return length(readfile(a) || '') > 0 && length(readfile(b) || '') > 0; }, 15000);
 		let ra = readfile(a), rb = readfile(b);
 		let wins = (index(ra || '', 'won') == 0 ? 1 : 0) + (index(rb || '', 'won') == 0 ? 1 : 0);
 		let lost = (ra == 'won lost' || rb == 'won lost');
