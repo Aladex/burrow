@@ -370,7 +370,7 @@ due**.
 
 ### 6.5 `account_info(ctx)` → `{ ok, account }` (optional)
 
-Online, on demand, for the account card:
+Online, on demand, for the account line of the status card and the Providers tab:
 `account: { name?, plan?, expires_at?, devices_used?, devices_max? }`. With
 no session it returns `not_logged_in`.
 
@@ -658,8 +658,8 @@ the browser.
 - The page asks rpcd `providers` for the installed providers and loads each
   plugin with `L.require('burrow.provider.<id>')`. A plugin that is missing,
   or whose `contract_version` differs from the provider module's (and the
-  page's), is not used: the provider's account card says why, and the
-  provider is not offered when an instance is created.
+  page's), is not used: the provider's row on the Providers tab says why,
+  and the provider is not offered when an instance is created.
 
 ### 13.2 Members
 
@@ -669,17 +669,19 @@ per page, so a plugin may keep state on itself (form fields, a fetched list).
 | member | required | purpose |
 |---|---|---|
 | `contract_version` | yes | Must equal the provider module's `contract_version` and the page's. |
-| `id`, `label` | yes | The provider id and the translated service name. The name appears where a provider must be named: its account card, the provider choice, the instance list. |
+| `id`, `label` | yes | The provider id and the translated service name. The name appears where a provider must be named: its row on the Providers tab, the provider choice, the instance list. |
 | `hopModes` | yes | `{ <id>: { label, description?, statusNote? } }` for every declared hop mode. `description` is shown under the hop-mode selector; `statusNote` on the status card of an instance in that mode. |
 | `features` | yes | `{ <id>: { label, badge? } }` for every declared feature. `label` names the feature's filter in the server picker, `badge` its tag on a server row. |
 | `dns` | yes | `{ <id>: label }` for every DNS variant. The page appends the variant's addresses. |
 | `renderLogin(api)` | when `login` is not `'none'` | Returns the form for the current step (below). |
 | `submitLogin(api)` | when `login` is not `'none'` | Runs the steps that need no input from the user and answers with one outcome (below). |
-| `renderSettings(api)` | no | The provider-settings block (below). |
+| `renderSettings(api)` | no | The provider-settings block (below), shown in the detail of the provider's row. |
+| `summary(api)` | no | For a provider whose `login` is `'none'`: the short state of its row on the Providers tab and of its entry in the provider choice, a string (WireGuard: "2 files imported"), or nothing while it is not known. Without it the row says "no sign-in needed". A plugin whose summary changes calls `api.repaintRow()`. |
+| `rowAction(api)` | no | For a provider whose `login` is `'none'`: `{ label, handler }`, one button on its row (WireGuard: Import). The handler runs with the page as `this`; `api.openDetails()` opens the row's detail, where the settings block is. |
 | `describeServer(server, api)` | no | Extra text or nodes for a server row (Proton: the entry country of a Secure Core server). `api.countryLabel(code)` gives the localized country name. |
-| `renderAccount(info, api)` | no | The account line of the status card from `account_info` (a string or a node). Without it the page shows the plan and `devices_max`. |
+| `renderAccount(info, api)` | no | The account line from `account_info` (a string or a node), shown on the status card and in the detail of the provider's row (Mullvad: the paid time). Without it the page shows the plan and `devices_max`. |
 | `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. The handler runs with the page as `this`; a failure it meets is reported through `api.notice`. The page adds Sign out next to it (§13.3). |
-| `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown on the signed-in account card and after a sign-out. |
+| `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown in the detail of a signed-in provider's row, in the sign-out confirmation and after a sign-out. |
 
 Labels a plugin leaves out fall back to the id, so a forgotten one leaves a
 usable page. Server features a provider did not declare are never shown or
@@ -692,18 +694,37 @@ offered as a filter.
   side by side. An instance without a provider (a fresh install's `main`)
   chooses it in its form; with exactly one usable provider installed, that
   one is the form's choice from the start.
-- **Account cards:** one per installed provider whose `login` is not
-  `'none'`, driven by `session_state` (`logged_in`, `expires_at`, `action`).
-  `second_factor` resumes the sign-in at that step.
+- **Two tabs:** Instances (the status, the instances and the form) and
+  Providers. The open tab is named in the address (`#instances`,
+  `#providers`) and remembered by the browser.
+- **The Providers tab:** one row per installed provider, driven by
+  `session_state` (`logged_in`, `expires_at`, `action`) and, for a provider
+  whose `login` is `'none'`, by the plugin's `summary` and `rowAction`. A
+  row is the provider's name with a light, its state in a few words, how
+  many instances use it and its actions (Sign in, Enter code, Sign in
+  again, the plugin's `statusAction`; Update server list and Sign out when
+  signed in). An expander opens the detail: the explanation, the account
+  line (`renderAccount`), the instances and the settings block. The rows
+  are ordered by state, not by provider: those that instances use, then
+  those ready to use (signed in, or without a sign-in), then the rest, by
+  name within each group. Nothing in the page names a provider; any number
+  of them is laid out the same way. `second_factor` resumes the sign-in at
+  that step.
+- **On the Instances tab:** a provider that an instance uses and that needs
+  the user (not signed in, second factor, an expired session, an action, a
+  missing plugin) gets one warning line with a button to its row. Creating
+  an instance offers the providers in the Providers tab's order with their
+  state, and offers the sign-in at once when the chosen one is not signed
+  in.
 - **A session the provider keeps but cannot use:** `logged_in` false with an
   `action` other than `login` and `second_factor` (Mullvad's
-  `account_expired`) means the provider still holds the session. The card
+  `account_expired`) means the provider still holds the session. The row
   shows the plugin's `statusAction` for it (or the sign-in prompt when the
   plugin renders none) and **always also Sign out**, so the user can leave
   that session and sign in with another account. A plugin does not draw its
   own Sign out.
-- **Hop modes:** a select of the declared modes, the first being the default.
-  An `entry: 'select'` mode adds an entry-location choice.
+- **Hop modes:** a segmented control of the declared modes, the first being
+  the default. An `entry: 'select'` mode adds an entry-location choice.
 - **IPv6:** `'none'` offers `ipv6_mode` Block and Off only; `'per_server'`
   adds Automatic, the per-server badge, the "IPv6 only" picker filter and the
   `require_ipv6` option; `'all'` adds Automatic only. A hop mode whose `ipv6`
@@ -724,7 +745,7 @@ form and the steps. `api` for both calls:
 | field | meaning |
 |---|---|
 | `provider` | The provider id. |
-| `step` | `''` at the start, the `next.step` the plugin last answered, or `'second_factor'` when a pending sign-in is resumed from the account card. |
+| `step` | `''` at the start, the `next.step` the plugin last answered, or `'second_factor'` when a pending sign-in is resumed from the provider's row. |
 | `data` | That step's `data`, if any. |
 | `state` | A scratch object of the plugin's that survives closing and reopening the dialog (Proton keeps the username there). It is cleared after a successful sign-in. |
 | `login(payload)` | Relays `payload` to rpcd `login` unchanged and resolves with its answer: `{ ok, data? }`, `{ ok: false, next }` or `{ ok: false, error, code, retry_after? }`. It rejects only when the call itself fails. |
@@ -748,9 +769,10 @@ the browser: the plugin turns it into a proof and relays only that.
 ### 13.5 Provider settings
 
 `renderSettings(api)` is called once per page and returns
-`{ node, validate?, collect?, reset? }`. `node` is shown on the provider's
-account card, or, for a provider whose `login` is `'none'`, in a settings
-section of its own; either way it is kept across repaints. The page calls `validate()` before
+`{ node, validate?, collect?, reset? }`. `node` is shown in the detail of
+the provider's row on the Providers tab, whatever the provider's `login`,
+and is kept across repaints. The page's Save and Discard are below both
+tabs, so a setting there is saved with the form. The page calls `validate()` before
 a save (a message refuses the save and is shown), `collect()` when it writes
 the form into uci, and `reset(keep)` whenever it rebuilds the form from uci.
 `reset(keep)` puts every option's control back on uci except the options
@@ -770,6 +792,7 @@ reported without a name counts for every globals option of the provider.
 | `valid(name, value)` | The option's declaration applied to `value`: type, `values`, `min`/`max`, `pattern` (§11). |
 | `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for this provider (§12). |
 | `markDirty(name?)` | Marks the form edited and enables Save and Discard. `name` is the option whose control changed (see `reset(keep)`). |
+| `openDetails()`, `repaintRow()` | Open the detail of the provider's row; redraw the row after something `summary` reads has changed. |
 | `uci`, `option(name)`, `section(name)`, `declaration(name)`, `notice(…)`, `nodes(v)` | LuCI's uci model and small helpers. |
 
 ### 13.6 What the plugin never sees
@@ -907,7 +930,7 @@ change.
 | function | what Nord does |
 |---|---|
 | identity | `id: 'nord'`, `name: 'NordVPN'` |
-| capabilities | `login: 'token'`; `hop_modes: [single (none, ipv6 false), multihop (fixed, ipv6 false), onion (none, ipv6 false)]`. These ids are the Nord package's own `hop_mode` values. `ipv6: 'none'`; `dns: [standard: 103.86.96.100, 103.86.99.100; threat: 103.86.96.96, 103.86.99.99]` (also today's `vpn_dns` values); `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `options: []`. No `maintain` and no `account_info`: a static token has nothing to refresh, and the API has no account card to show. |
+| capabilities | `login: 'token'`; `hop_modes: [single (none, ipv6 false), multihop (fixed, ipv6 false), onion (none, ipv6 false)]`. These ids are the Nord package's own `hop_mode` values. `ipv6: 'none'`; `dns: [standard: 103.86.96.100, 103.86.99.100; threat: 103.86.96.96, 103.86.99.99]` (also today's `vpn_dns` values); `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `options: []`. No `maintain` and no `account_info`: a static token has nothing to refresh, and the API has no account line to show. |
 | session_status | `logged_in` = a token is stored. No expiry. |
 | login | `{ token }` (64 hex; surrounding whitespace from a paste is trimmed, the case is kept). A malformed token is `bad_credentials` without a request. `GET /v1/users/services/credentials` with Basic `token:<t>` verifies it; 401/403 → `bad_credentials`. **Change:** the token is kept in `ctx.secrets`, root-only (today it is used once and discarded), so new instances and key refreshes work without asking for it again. The same answer carries the account's OpenVPN service username and password: they are never kept. |
 | logout | Forget the token. Nothing to revoke on the service: the token stays valid until the user revokes it in the dashboard. The sign-out is the delete: when the secret store cannot delete the token (unreadable, unwritable or locked), the result is a `provider` failure, not `ok`, because the session is not over. |

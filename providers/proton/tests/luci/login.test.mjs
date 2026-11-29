@@ -331,15 +331,15 @@ test('a wrong code can be retyped once the pause is over, without the password',
 });
 
 // A sign-in left waiting for its code (the router reports action
-// 'second_factor') resumes at the code form from the account card.
-test('a pending second factor resumes at the code form from the account card', async () => {
+// 'second_factor') resumes at the code form from the provider's row.
+test('a pending second factor resumes at the code form from the provider\'s row', async () => {
 	const { view, ctx, plugin } = makeLogin(router());
 	view.globals.ui.createHandlerFn = (self, fn, ...args) => () => self[fn](...args);
 	ctx.prov(PID).session = { logged_in: false, action: 'second_factor' };
-	ctx.bandEl = El('div', {});
+	ctx.provListEl = El('div', {});
 	ctx.renderBand();
-	assert.match(text(ctx.bandEl), /second factor required/);
-	const btn = findAllClass(ctx.bandEl, 'cbi-button-apply')
+	assert.match(text(ctx.provListEl), /second factor required/);
+	const btn = findAllClass(ctx.provListEl, 'cbi-button-apply')
 		.find((b) => b.attrs['data-bw-focus'] === 'login');
 	assert.ok(btn, 'the card offers no way to enter the code');
 	assert.match(text(btn), /Enter code/);

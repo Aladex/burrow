@@ -9,7 +9,7 @@
 // flexes, with min-width:0 all the way up. These tests pin that shape,
 // because it is invisible in a screenshot and easy to lose in a refactor.
 //
-// The provider's own settings block on its account card is the plugin's;
+// The provider's own settings block in its row's detail is the plugin's;
 // its layout is tested with the plugin (providers/<id>/tests/luci).
 //
 // Run: node --test luci-app-burrow/tests/*.test.mjs
@@ -40,12 +40,12 @@ const COUNTRIES = [
 		{ code: 'us-nyc', name: 'New York City', modes: mode(200), ipv6_count: 0 } ])
 ];
 
-// The account card of the one provider, rendered for `session`.
+// The Providers tab row of the one provider, rendered for `session`.
 function band(session) {
 	const ctx = F.ctxWith(spec, {}, F.record({ session }));
-	ctx.bandEl = El('div', { class: 'bw-accounts' });
+	ctx.provListEl = El('div', { class: 'bw-accounts' });
 	ctx.renderBand();
-	ctx.card = ctx._acctCards[F.PID];
+	ctx.card = ctx._provRows[F.PID].wrap;
 	return ctx;
 }
 
@@ -66,22 +66,21 @@ const CONNECTED = {
 	registration: { present: true, days_left: 311 }
 };
 
-// ── the account card in the healthy state ────────────────────────────────
+// ── the provider row in the healthy state ────────────────────────────────
 
-test('a healthy account card is one line, not a paragraph', () => {
+test('a provider row is one line; what it cannot say waits in its detail', () => {
 	const ctx = band({ logged_in: true, expires_at: inDays(26) });
-	const lines = findAllClass(ctx.card, 'bw-line');
-	assert.equal(lines.length, 1, 'the healthy card must have exactly one header line');
-	assert.equal(findAllClass(ctx.card, 'bw-acct-sub').length, 0,
-		'a standing explanation costs space on every page load and earns it once');
-	assert.match(findClass(ctx.card, 'bw-grow'), /signed in/,
+	assert.equal(findAllClass(ctx.card, 'bw-prov-row').length, 1, 'one row per provider');
+	assert.match(findClass(ctx.card, 'bw-prov-state'), /signed in/,
 		'the one line still has to say the account is signed in');
+	assert.ok(findOneClass(ctx.card, 'bw-prov-detail').classList.contains('hidden'),
+		'the detail is closed until it is asked for');
 });
 
 test('the healthy line still names the session horizon', () => {
 	const when = inDays(26);
 	const ctx = band({ logged_in: true, expires_at: when });
-	const detail = findClass(ctx.card, 'bw-grow');
+	const detail = findClass(ctx.card, 'bw-prov-state');
 	const day = String(new Date(when * 1000).getDate());
 	assert.ok(detail.includes(day),
 		'the detail must carry the session expiry date, got ' + JSON.stringify(detail));
@@ -99,9 +98,9 @@ for (const [ name, session, needle ] of [
 	});
 }
 
-test('the card is the provider\'s, named by its plugin', () => {
+test('the row is the provider\'s, named by its plugin', () => {
 	const ctx = band({ logged_in: true, expires_at: inDays(26) });
-	assert.equal(findClass(ctx.card, 'bw-line-label'), 'Acme VPN account');
+	assert.equal(findClass(ctx.card, 'bw-prov-name'), 'Acme VPN');
 });
 
 // ── the state card's facts ───────────────────────────────────────────────
@@ -211,12 +210,13 @@ test('the status poll does not close an open action menu', () => {
 	assert.ok(!ctx.stateEl.classList.contains('bw-acts-open'));
 });
 
-test('the account card keeps its open menu across a repaint too', () => {
+test('an open provider detail stays open across the poll\'s repaint', () => {
 	const ctx = band({ logged_in: true, expires_at: inDays(26) });
-	findOneClass(ctx.card, 'bw-kebab').attrs.click(EV);
+	findOneClass(ctx.card, 'bw-prov-exp').attrs.click(EV);
 	ctx.renderBand();
-	assert.ok(ctx._acctCards[F.PID].classList.contains('bw-acts-open'),
+	assert.ok(!findOneClass(ctx._provRows[F.PID].wrap, 'bw-prov-detail').classList.contains('hidden'),
 		'renderBand runs on the same five-second poll');
+	assert.equal(findOneClass(ctx.card, 'bw-prov-exp').attrs['aria-expanded'], 'true');
 });
 
 test('the primary action stays outside More', () => {
@@ -362,9 +362,9 @@ function bandWithAction(session, render) {
 		plug.statusAction = (action) => (action === 'expired_plan'
 			? { label: 'Check again', detail: 'no time left', handler: () => {} } : null);
 	const ctx = F.ctxWith(spec, {}, F.record({ session, plugin: plug }));
-	ctx.bandEl = El('div', { class: 'bw-accounts' });
+	ctx.provListEl = El('div', { class: 'bw-accounts' });
 	ctx.renderBand();
-	ctx.card = ctx._acctCards[F.PID];
+	ctx.card = ctx._provRows[F.PID].wrap;
 	return ctx;
 }
 
@@ -405,9 +405,9 @@ test('Sign out on a kept session signs out of that provider, and a failure says 
 		ctx.notice = (t, k) => { notes.push({ t: String(t), k }); return {}; };
 		ctx.dismiss = () => {};
 		ctx.refreshStatus = () => Promise.resolve();
-		ctx.bandEl = El('div', { class: 'bw-accounts' });
+		ctx.provListEl = El('div', { class: 'bw-accounts' });
 		ctx.renderBand();
-		await buttons(ctx._acctCards[F.PID])['sign-out'].attrs.click(EV);
+		await buttons(ctx._provRows[F.PID].wrap)['sign-out'].attrs.click(EV);
 		// It asks first, like the Sign out of a usable session.
 		assert.equal(view.rpcCalls.filter((c) => c.method === 'logout').length, 0, 'signed out before confirming');
 		const walk = (n) => (n && typeof n === 'object')

@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadView, El, text, findAllClass } from './luci-harness.mjs';
+import { loadView, El, text, findAllClass, findOneClass } from './luci-harness.mjs';
 import * as F from './fixtures.mjs';
 
 globalThis.window = globalThis.window || { navigator: { language: 'en' }, confirm: () => true };
@@ -244,21 +244,21 @@ function settingsPlugin(log, over) {
 	}, over || {}));
 }
 
-test('a provider without a sign-in still shows its settings, in a section of their own', () => {
+test('a provider without a sign-in shows its settings in its row\'s detail', () => {
 	const log = {};
 	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', provider: 'acme' },
 		globals: { '.type': 'globals', acme_region: 'north' } } } });
 	const rec = F.record({ caps: F.caps({ login: 'none' }), plugin: settingsPlugin(log) });
 	const ctx = F.ctxWith(L.spec, {}, rec);
-	ctx.bandEl = El('div', {});
+	ctx.provListEl = El('div', {});
 	ctx.renderBand();
 	ctx.renderBand();
 	assert.equal(log.calls, 1, 'the settings block is built once and kept');
-	const sec = findAllClass(ctx.bandEl, 'bw-prov-settings');
+	const sec = findAllClass(ctx.provListEl, 'bw-prov-settings');
 	assert.equal(sec.length, 1);
-	assert.equal(sec[0].tag, 'fieldset');
-	assert.match(text(sec[0]), /Acme VPN settings/);
-	assert.equal(findAllClass(ctx.bandEl, 'bw-acct').length, 0, 'no account card without a sign-in');
+	assert.ok(findOneClass(ctx.provListEl, 'bw-prov-detail').contains(sec[0]), 'the block is in the detail');
+	assert.ok(sec[0].contains(log.input));
+	assert.doesNotMatch(text(ctx.provListEl), /Sign in/, 'no sign-in without a sign-in');
 	assert.equal(log.input.value, 'north');
 });
 
@@ -268,7 +268,7 @@ test('those settings are validated and written with the form', () => {
 		globals: { '.type': 'globals' } } } });
 	const rec = F.record({ caps: F.caps({ login: 'none' }), plugin: settingsPlugin(log) });
 	const ctx = F.ctxWith(L.spec, {}, rec);
-	ctx.bandEl = El('div', {});
+	ctx.provListEl = El('div', {});
 	ctx.renderBand();
 	log.input.value = 'North 1';
 	assert.equal(ctx.saveProblem(), 'The region is not valid.');
@@ -281,9 +281,9 @@ test('those settings are validated and written with the form', () => {
 test('a provider without a sign-in and without settings shows nothing', () => {
 	const L = loadView({ uci: F.uciWith() });
 	const ctx = F.ctxWith(L.spec, {}, F.record({ caps: F.caps({ login: 'none' }) }));
-	ctx.bandEl = El('div', {});
+	ctx.provListEl = El('div', {});
 	ctx.renderBand();
-	assert.equal(findAllClass(ctx.bandEl, 'bw-prov-settings').length, 0);
+	assert.equal(findAllClass(ctx.provListEl, 'bw-prov-settings').length, 0);
 });
 
 // ── instance-scoped settings ──────────────────────────────────────────────
@@ -332,7 +332,7 @@ function portView() {
 			{ instance: 'other', provider: 'zeta' } ],
 		status: { provider: 'acme' }, locations: ACME_TREE, locationsFor: 'acme'
 	});
-	ctx.bandEl = El('div', {});
+	ctx.provListEl = El('div', {});
 	ctx.formNode = El('div', {});
 	ctx.renderBand();
 	ctx.formNode.children = ctx.buildFormSections();

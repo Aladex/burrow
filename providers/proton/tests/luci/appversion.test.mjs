@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-// The Proton client version: the plugin's settings block on the Proton
-// account card, with the select itself and the button that asks upstream
-// which versions exist.
+// The Proton client version: the plugin's settings block in the detail of
+// the Proton row on the Providers tab, with the select itself and the button
+// that asks upstream which versions exist.
 //
 // `proton_app_version` is the header Proton gates sign-ins on: the one
-// setting a user needs precisely when they cannot sign in. It sits next to
-// the sign-in controls, always visible, and it is a select, so the only
+// setting a user needs precisely when they cannot sign in. It sits in the
+// same row as the sign-in, and it is a select, so the only
 // values that can be chosen are ones that exist. The button that fills it
 // stays help: it fetches a list, the user picks, the user saves. A page that
 // quietly changed the version would break sign-ins for a reason its owner
@@ -88,7 +88,7 @@ function relay(opts) {
 	};
 }
 
-// The account card of the Proton provider, rendered against a config and a
+// The Providers tab row of the Proton provider, rendered against a config and a
 // session the test supplies, with the real plugin. The card is what the page
 // repaints on every status poll, so every test here builds through it.
 async function card(opts) {
@@ -104,13 +104,13 @@ async function card(opts) {
 	const ctx = makeCtx(view.spec, {
 		providers: { proton: rec }, providerIds: [ 'proton' ], formProvider: '',
 		status: { provider: 'proton' }, _serversReq: 0, refs: {}, dirty: 0,
-		bandEl: El('div', { class: 'bw-accounts' })
+		provListEl: El('div', { class: 'bw-accounts' })
 	});
 	ctx.markDirty = function () { this.dirty = (this.dirty || 0) + 1; };
 	ctx.renderBand();
 	// The built-in version arrives from a local rpc after the block is built.
 	await tick();
-	return { view, ctx, plugin, band: ctx.bandEl, sel: plugin.appVerSel };
+	return { view, ctx, plugin, band: ctx.provListEl, sel: plugin.appVerSel };
 }
 
 const fire = (el, ev) => (el.listeners[ev] || []).forEach((fn) => fn(EV));
@@ -128,14 +128,15 @@ function labels(sel) {
 
 // ── where it lives ───────────────────────────────────────────────────────
 
-test('the client version sits on the Proton account card', async () => {
+test('the client version sits in the Proton row\'s detail on the Providers tab', async () => {
 	const { band, sel } = await card();
 	assert.ok(sel, 'no client-version control was built');
 	assert.equal(findOneClass(band, 'bw-appver-list'), sel,
-		'the account card does not show the plugin\'s control');
+		'the Proton row does not show the plugin\'s control');
 	assert.match(text(band), /client version/i,
 		'the control is there but nothing labels it');
-	assert.match(text(band), /Proton VPN account/);
+	assert.match(text(band), /Proton VPN/);
+	assert.ok(findOneClass(band, 'bw-prov-detail').contains(sel), 'the control is not in the detail');
 });
 
 test('it is not in Advanced settings', async () => {
@@ -356,7 +357,7 @@ test('a repaint keeps a fetched list and an unsaved choice', async () => {
 	assert.equal(after, sel, 'the card shows a control the plugin no longer holds');
 });
 
-// The control is on the account card, but it is collected and validated
+// The control is on the Providers tab, but it is collected and validated
 // with the form, and the form is rebuilt from uci on every discard.
 test('rebuilding the form keeps the control wired to it', async () => {
 	const { ctx, band, sel, view } = await card({ uci: { burrow: { main: { '.type': 'instance',
@@ -646,7 +647,7 @@ test('a fetched version, picked and saved, lands in the globals section', async 
 		main: { '.type': 'instance', provider: 'proton', locations: [ 'de' ] },
 		globals: { '.type': 'globals' }
 	} });
-	await fetchBtn(ctx.bandEl).attrs.click(EV);
+	await fetchBtn(ctx.provListEl).attrs.click(EV);
 	sel.value = 'linux-vpn-gtk@4.17.0';
 	fire(sel, 'change');
 	assert.ok(ctx._dirty, 'the pick did not mark the page dirty');
@@ -666,7 +667,7 @@ test('a discard puts the control back on what uci holds', async () => {
 		globals: { '.type': 'globals', proton_app_version: 'linux-vpn-gtk@4.9.0' }
 	} });
 	assert.equal(sel.value, 'linux-vpn-gtk@4.9.0');
-	await fetchBtn(ctx.bandEl).attrs.click(EV);
+	await fetchBtn(ctx.provListEl).attrs.click(EV);
 	sel.value = 'linux-vpn-gtk@4.17.0';
 	fire(sel, 'change');
 	await ctx.discard();

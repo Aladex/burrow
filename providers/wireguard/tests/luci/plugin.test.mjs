@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // The generic WireGuard plugin inside the real page: loaded the way LuCI
 // loads it, with the capabilities the provider module declares. There is no
-// sign-in, so no account card: the plugin's part is a settings section of
-// its own, where files are imported (picked or pasted), listed and removed
+// sign-in: the plugin's part is the detail of its row on the Providers tab,
+// where files are imported (picked or pasted), listed and removed
 // through the provider's rpc methods. Asserted here: what the user sees, what
 // is sent and when, that nothing is sent for input the provider would refuse,
 // that the file's text (it holds a private key) leaves the page once it is
@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { text, findAllClass, htmlAssignments } from '../../../../luci-app-burrow/tests/luci-harness.mjs';
+import { text, findAllClass, htmlAssignments, fakeDocument } from '../../../../luci-app-burrow/tests/luci-harness.mjs';
 import { wgPage, backend, settle, CONF, PRIVATE } from './page.mjs';
 
 const EV = { preventDefault() {} };
@@ -26,7 +26,7 @@ function segments(seg) {
 		.map((b) => [ b.attrs['data-bw-focus'].replace(/^hop:/, ''), text(b) ]);
 }
 function section(ctx) {
-	return findAllClass(ctx.bandEl, 'bw-prov-settings').find((s) => s.attrs['data-provider'] === 'wireguard');
+	return findAllClass(ctx.provListEl, 'bw-prov').find((s) => s.attrs['data-provider'] === 'wireguard');
 }
 function writes(be, method) {
 	return be.writes.filter((w) => w.method === method);
@@ -43,15 +43,15 @@ async function fill(plugin, v) {
 const HOME = { name: 'home', country: 'de', city: 'Berlin', peers: 1, ipv6: 1, preshared: 1 };
 const SERVICE = { name: 'service', country: 'nl', city: '', peers: 2, ipv6: 1, preshared: 0 };
 
-test('the plugin loads, and the provider gets a settings section instead of an account card', async () => {
+test('the plugin loads, and the provider\'s row holds the import in its detail', async () => {
 	const { ctx, page } = await wgPage();
 	assert.ok(ctx.usable('wireguard'), 'the plugin was refused: ' + ctx.prov('wireguard').pluginProblem);
 	assert.equal(ctx.providerLabel('wireguard'), 'WireGuard');
-	assert.equal(findAllClass(ctx.bandEl, 'bw-acct').filter((c) => c.attrs['data-provider'] === 'wireguard').length, 0,
-		'a provider without sign-in has no account card');
 	const sec = section(ctx);
-	assert.ok(sec, 'no settings section');
-	assert.match(text(sec), /WireGuard settings/);
+	assert.ok(sec, 'no row for WireGuard');
+	assert.doesNotMatch(text(findAllClass(sec, 'bw-prov-row')[0]), /Sign in/, 'nothing to sign in to');
+	assert.ok(findAllClass(sec, 'bw-prov-detail')[0].contains(ctx.plugin('wireguard').importBtn),
+		'the import form is in the detail');
 	assert.match(text(sec), /Import the WireGuard configuration files/);
 	assert.match(text(sec), /share one \[Interface\]/);
 	assert.deepEqual(htmlAssignments(page), [], 'nothing on the page may go through innerHTML');
@@ -74,6 +74,41 @@ test('the list: nothing imported yet, then each file with its place and servers'
 	assert.match(text(rows[0]), /^homeBerlin, DE; 1 server, IPv6 on 1, preshared key on 1 Remove$/);
 	assert.match(text(rows[1]), /^serviceNL; 2 servers, IPv6 on 1 Remove$/);
 	assert.match(text(p.plugin.listEl), /Interface addresses: 10\.66\.66\.2\/32/);
+});
+
+test('the row says how many files are imported, and follows an import and a removal', async () => {
+	const state = (ctx) => text(findAllClass(section(ctx), 'bw-prov-state')[0]);
+	let p = await wgPage();
+	assert.equal(state(p.ctx), 'nothing imported yet');
+	p = await wgPage({ configs: [ HOME, SERVICE ] });
+	assert.equal(state(p.ctx), '2 files imported');
+	p = await wgPage({ configs: [ HOME ] });
+	assert.equal(state(p.ctx), '1 file imported');
+	p = await wgPage({ backend: backend([], { list: { ok: false, error: 'the store is unreadable' } }) });
+	assert.equal(state(p.ctx), 'the imported files could not be listed');
+	// After an import the list is read again, and the row redrawn with it.
+	p = await wgPage();
+	await fill(p.plugin, {});
+	await settle();
+	assert.equal(state(p.ctx), '1 file imported');
+});
+
+test('Import on the row opens the detail and puts the keyboard on the file field', async () => {
+	// The page opens on the Providers tab, as the address asks.
+	const saved = globalThis.window;
+	globalThis.window = Object.assign({}, saved, { location: { hash: '#providers' } });
+	try {
+		const { ctx, plugin } = await wgPage();
+		const row = section(ctx);
+		const btn = findAllClass(findAllClass(row, 'bw-prov-act')[0], 'cbi-button')[0];
+		assert.equal(text(btn), 'Import');
+		assert.ok(findAllClass(row, 'bw-prov-detail')[0].classList.contains('hidden'), 'precondition: closed');
+		btn.attrs.click({ preventDefault() {} });
+		assert.ok(!findAllClass(row, 'bw-prov-detail')[0].classList.contains('hidden'));
+		assert.equal(fakeDocument.activeElement, plugin.fileEl);
+	} finally {
+		globalThis.window = saved;
+	}
 });
 
 test('a list the provider cannot answer says so', async () => {

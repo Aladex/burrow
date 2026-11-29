@@ -116,3 +116,87 @@ export function tree(countries) {
 export function row(code, name, modes, ipv6, cities) {
 	return { code, name, modes, ipv6_count: ipv6 || 0, gateway_count: 0, cities: cities || [] };
 }
+
+// Eight made-up providers, the Providers tab's design case: signed in or
+// not, used by instances or not, one waiting for a second factor, one with
+// an expired session, one without a sign-in (files, like WireGuard) and one
+// with a long name. Each is a plain plugin: nothing in the page may know any
+// of them. `fleet()` answers the page's rpc calls per provider.
+export const FLEET = [
+	{ id: 'acme', label: 'Acme VPN', session: 'in', users: [ 'main' ] },
+	{ id: 'boreal', label: 'Boreal', session: 'in', users: [] },
+	{ id: 'cirrus', label: 'Cirrus Secure Networks International', session: 'out', users: [] },
+	{ id: 'delta', label: 'Delta', session: 'code', users: [ 'media' ] },
+	{ id: 'ember', label: 'Ember', session: 'out', users: [ 'travel', 'kids' ] },
+	{ id: 'fjord', label: 'Fjord files', session: 'none', users: [ 'office' ] },
+	{ id: 'gale', label: 'Gale', session: 'expired', users: [] },
+	{ id: 'hollow', label: 'Hollow', session: 'out', users: [] }
+];
+
+export function fleetSession(kind) {
+	const now = Math.floor(Date.now() / 1000);
+	if (kind === 'in')
+		return { logged_in: true, expires_at: now + 86400 * 24 };
+	if (kind === 'code')
+		return { logged_in: false, action: 'second_factor' };
+	if (kind === 'expired')
+		return { logged_in: false, action: 'login', expires_at: now - 86400 };
+	if (kind === 'none')
+		return { logged_in: false };
+	return { logged_in: false, action: 'login' };
+}
+
+// The plugins of the fleet. The one without a sign-in has a settings block
+// with an import field, a summary and an Import action, as WireGuard does.
+export function fleetPlugins(make) {
+	const out = {};
+	for (const f of FLEET) {
+		const over = { id: f.id, label: f.label };
+		if (f.session === 'none') {
+			over.summary = () => '2 files imported';
+			over.renderSettings = function () {
+				this.fileEl = (make || El)('input', { type: 'file', class: 'fjord-file' });
+				return { node: (make || El)('div', { class: 'fjord-settings' }, [ 'Import a file', this.fileEl ]) };
+			};
+			over.rowAction = function (api) {
+				return { label: 'Import', handler: () => { api.openDetails(); this.fileEl.focus(); } };
+			};
+		}
+		if (f.id === 'acme')
+			over.signOutNote = 'Signing out leaves the devices on the account.';
+		out['burrow.provider.' + f.id] = plugin(over);
+	}
+	return out;
+}
+
+// The rpc answers of a page with the fleet installed.
+export function fleetRpc(over) {
+	const sessions = {};
+	const instances = [];
+	for (const f of FLEET) {
+		sessions[f.id] = fleetSession(f.session);
+		for (const name of f.users)
+			instances.push({ instance: name, provider: f.id, state: f.session === 'in' || f.session === 'none'
+				? 'connected' : 'disconnected', configured: true, enabled: true });
+	}
+	return Object.assign({
+		providers: { providers: FLEET.map((f) => ({ id: f.id, name: f.label, contract_version: 1,
+			capabilities: caps(f.session === 'none' ? { login: 'none', servers_need_login: false } : {}), rpc: [] })) },
+		instances: { instances },
+		status: Object.assign({ provider: 'acme' }, instances[0]),
+		session_state: (pid) => sessions[pid] || { logged_in: false, action: 'login' },
+		locations: tree([ row('nl', 'NL', { standard: { count: 3, load: 40 } }, 1) ]),
+		servers: { relays: [], available: true },
+		account: (pid) => (pid === 'acme' ? { ok: true, account: { plan: 'Acme Plus', devices_max: 10 } }
+			: { ok: false, error: 'no' })
+	}, over || {});
+}
+
+// The uci tree of the fleet's instances.
+export function fleetUci() {
+	const burrow = {};
+	for (const f of FLEET)
+		for (const name of f.users)
+			burrow[name] = { '.type': 'instance', provider: f.id, locations: [ 'nl' ] };
+	return { burrow };
+}

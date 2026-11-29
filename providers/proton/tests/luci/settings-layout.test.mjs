@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// How the Proton client version setting sits on the Proton account card:
+// How the Proton client version setting sits in the Proton row's detail:
 // behind a disclosure that names the value in force, in one select-and-button
 // row that cannot wrap, with one sentence of help. The plugin renders it;
 // the app places it on the card and owns the row's stylesheet.
@@ -33,7 +33,7 @@ const CAPS = {
 		pattern: '/^linux-vpn-[a-z0-9-]+@[0-9]+\\.[0-9]+\\.[0-9]+$/' } ]
 };
 
-// The Proton account card, rendered with the real plugin. `builtin` is what
+// The Proton row on the Providers tab, rendered with the real plugin. `builtin` is what
 // the plugin's local `app_version` call answers, or nothing.
 function card(opts) {
 	opts = opts || {};
@@ -48,9 +48,9 @@ function card(opts) {
 		session: { logged_in: true, expires_at: inDays(26) } };
 	const ctx = makeCtx(view.spec, { providers: { proton: rec }, providerIds: [ 'proton' ],
 		formProvider: '', status: { provider: 'proton' }, refs: {} });
-	ctx.bandEl = El('div', { class: 'bw-accounts' });
+	ctx.provListEl = El('div', { class: 'bw-accounts' });
 	ctx.renderBand();
-	return { ctx, plugin, card: ctx._acctCards.proton, src: view.src };
+	return { ctx, plugin, card: ctx._provRows.proton.wrap, src: view.src };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));

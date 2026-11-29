@@ -112,8 +112,7 @@ test('the card state lights and borders follow the theme colours too', () => {
 		'.bw-led-ok{background:var(--success-color-medium,#3c8c3c)}',
 		'.bw-led-warn{background:var(--warn-color-medium,#c79100)}',
 		'.bw-led-bad{background:var(--error-color-medium,#c0392b)}',
-		'.bw-acct-warn{border-color:var(--warn-color-medium,#c79100)}',
-		'.bw-acct-bad{border-color:var(--error-color-medium,#c0392b)}'
+		'.bw-acct-warn{border-color:var(--warn-color-medium,#c79100)}'
 	])
 		assert.ok(src.includes(rule), 'missing or hard-coded: ' + rule);
 });

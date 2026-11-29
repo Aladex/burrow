@@ -204,8 +204,8 @@ return baseclass.extend({
 	// fixes, and the other two a failing sign-in returns are not.
 	CLIENT_VERSION_HELP: _('Change this only when Proton answers a sign-in with Code 5003, "this version of the app is no longer supported". Code 2028 and Code 8002 are not fixed here.'),
 
-	// The client version Proton is told (x-pm-appversion), on the Proton
-	// account card: it matters exactly when somebody is looking at a sign-in
+	// The client version Proton is told (x-pm-appversion), in the detail of
+	// the Proton row: it matters exactly when somebody is looking at a sign-in
 	// that has just failed. A select, not a text box: the only values worth
 	// sending are ones that exist, and a typo would be stored, ignored by the
 	// router and shown back as if it had applied.

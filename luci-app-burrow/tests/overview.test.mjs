@@ -34,12 +34,14 @@ async function page(opts) {
 	return { L, ctx, node };
 }
 
-test('the page renders an account card, the state card, the instances and the form', async () => {
-	const { node } = await page({ rpc: backend(), plugins: { 'burrow.provider.acme': F.plugin() } });
-	const cards = findAllClass(node, 'bw-acct').filter((n) => n.attrs['data-provider']);
+test('the page renders the two tabs: the providers, and the state card, the instances and the form', async () => {
+	const { node, ctx } = await page({ rpc: backend(), plugins: { 'burrow.provider.acme': F.plugin() } });
+	const cards = findAllClass(node, 'bw-prov').filter((n) => n.attrs['data-provider']);
 	assert.equal(cards.length, 1);
-	assert.match(text(cards[0]), /Acme VPN account/);
+	assert.match(text(cards[0]), /Acme VPN/);
 	assert.match(text(cards[0]), /not signed in/);
+	assert.ok(ctx.tabPanels.providers.contains(cards[0]), 'the provider is on the Providers tab');
+	assert.ok(ctx.tabPanels.instances.contains(ctx.stateEl) && ctx.tabPanels.instances.contains(ctx.instancesNode));
 	assert.match(text(node), /VPN instances/);
 	assert.match(text(node), /Connection/);
 	assert.match(text(node), /Save and reconnect/);
@@ -96,21 +98,27 @@ test('instances of two providers live side by side, each named with its provider
 		'burrow.provider.acme': F.plugin(),
 		'burrow.provider.zeta': F.plugin({ id: 'zeta', label: 'Zeta' })
 	} });
-	const cards = findAllClass(node, 'bw-acct').filter((n) => n.attrs['data-provider']);
+	const cards = findAllClass(node, 'bw-prov').filter((n) => n.attrs['data-provider']);
 	assert.deepEqual(cards.map((c) => c.attrs['data-provider']), [ 'acme', 'zeta' ]);
 	const rows = findAllClass(ctx.instancesNode, 'bw-inst-row').map(text);
 	assert.match(rows[0], /main.*Acme VPN/);
 	assert.match(rows[1], /media.*Zeta/);
 });
 
-test('a provider without a sign-in gets no account card', async () => {
-	const { node } = await page({ rpc: backend({ providers: { providers: [
+test('a provider without a sign-in gets a row with no sign-in, and nothing asks for one', async () => {
+	const { node, ctx } = await page({ rpc: backend({ providers: { providers: [
 		{ id: 'acme', name: 'Acme VPN', contract_version: 1, capabilities: F.caps({ login: 'none' }), rpc: [] } ] } }),
 		plugins: { 'burrow.provider.acme': F.plugin() } });
-	assert.equal(findAllClass(node, 'bw-acct').filter((n) => n.attrs['data-provider']).length, 0);
+	const rows = findAllClass(node, 'bw-prov').filter((n) => n.attrs['data-provider']);
+	assert.equal(rows.length, 1);
+	assert.match(text(rows[0]), /no sign-in needed/);
+	assert.doesNotMatch(text(rows[0]), /Sign in/);
+	assert.equal(findAllClass(ctx.attnEl, 'bw-attn').length, 0);
 });
 
-test('with no provider installed the page says what to install', async () => {
-	const { node } = await page({ rpc: backend({ providers: { providers: [] } }), plugins: {} });
-	assert.match(text(node), /Install a provider package/);
+test('with no provider installed the page says what to install, on both tabs', async () => {
+	const { ctx } = await page({ rpc: backend({ providers: { providers: [] } }), plugins: {} });
+	assert.match(text(ctx.attnEl), /Install one \(burrow-<provider>\)/);
+	assert.match(text(ctx.tabPanels.providers), /No provider package is installed/);
+	assert.match(text(ctx.tabPanels.providers), /packages named burrow-<name>/);
 });

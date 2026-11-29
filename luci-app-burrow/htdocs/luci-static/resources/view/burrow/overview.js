@@ -83,6 +83,9 @@ var APPLY_POLL_MS = 2000;
 // wedged, not slow.
 var APPLY_TIMEOUT_MS = 240000;
 var STATUS_POLL_S = 5;
+// The page's tabs, and where this browser remembers the one it showed last.
+var TABS = [ 'instances', 'providers' ];
+var TAB_KEY = 'burrow.tab';
 var REFRESH_POLL_MS = 2000;
 var REFRESH_TRIES = 60;
 
@@ -205,13 +208,38 @@ var STYLE = '' +
 	'details.bw-advanced>summary{cursor:pointer;font-weight:700;padding:.3em 0}' +
 	// A disabled Continue button has to look unavailable.
 	'button.bw-login-go[disabled]{opacity:.55;cursor:not-allowed}' +
-	// The account cards carry a tint so they read as the page's first block;
-	// everything else about their box comes from .bw-card.
-	'.bw-acct{background:var(--background-color-medium,rgba(127,127,127,.06))}' +
-	'.bw-acct-sub{font-size:90%;opacity:.8;margin-top:.35em}' +
 	'.bw-state-note{font-size:90%;opacity:.85;margin-top:.35em}' +
 	'.bw-acct-warn{border-color:var(--warn-color-medium,#c79100)}' +
-	'.bw-acct-bad{border-color:var(--error-color-medium,#c0392b)}' +
+	// The Providers tab: one row per provider, as plain flex rows like the
+	// instances (no LuCI .table classes, so the theme never stacks them its
+	// own way). The row is the expander with the light and the name, the
+	// state and the count, and the actions; the detail opens under it.
+	'.bw-prov{border-bottom:1px solid var(--border-color-medium,#ccc)}' +
+	'.bw-prov:last-child{border-bottom:none}' +
+	'.bw-prov-row{display:flex;align-items:center;gap:.4em .8em;padding:.45em .3em;min-height:2.2em}' +
+	'.bw-prov-exp{display:flex;align-items:center;gap:.5em;flex:none;cursor:pointer;padding:.1em .2em}' +
+	'.bw-prov-chev{width:1em;text-align:center;color:var(--text-color-medium,#888);font-weight:700}' +
+	'.bw-prov-name{font-weight:bold}' +
+	'.bw-prov-info{display:flex;flex-wrap:wrap;align-items:center;gap:.1em .8em;flex:1;min-width:0}' +
+	'.bw-prov-state{min-width:0;overflow-wrap:break-word}' +
+	'.bw-prov-attn{font-weight:600}' +
+	'.bw-prov-count{color:var(--text-color-medium,#666);font-size:.92em;white-space:nowrap}' +
+	'.bw-prov-act{flex:none;margin-left:auto;display:flex;flex-wrap:wrap;gap:.35em;justify-content:flex-end}' +
+	'.bw-prov-act .cbi-button{margin:0}' +
+	'.bw-prov-detail{padding:.1em .3em .8em 2.2em}' +
+	'.bw-prov-line{font-size:92%;margin:.2em 0 .4em}' +
+	'.bw-prov-more{margin-top:.8em;color:var(--text-color-medium,#666);font-size:92%}' +
+	// Narrow, a row stacks the way the instances rows wrap: the name, then
+	// its state and count, then the actions, each on a line of its own and
+	// all on the left edge, where the detail starts too.
+	'@media (max-width:33.99em){.bw-prov-row{flex-wrap:wrap}' +
+		'.bw-prov-info{flex-basis:100%}' +
+		'.bw-prov-act{margin-left:0;justify-content:flex-start}' +
+		'.bw-prov-detail{padding-left:.3em}}' +
+	// A line about a provider that needs the user, on the Instances tab.
+	'.bw-attn{display:flex;align-items:center;flex-wrap:wrap;gap:.4em .8em}' +
+	'.bw-attn-text{flex:1 1 16em;min-width:0}' +
+	'.bw-attn .cbi-button{margin:0}' +
 	'.bw-led{display:inline-block;width:.7em;height:.7em;border-radius:50%;flex:none}' +
 	'.bw-led-ok{background:var(--success-color-medium,#3c8c3c)}' +
 	'.bw-led-warn{background:var(--warn-color-medium,#c79100)}' +
@@ -387,8 +415,8 @@ function nodes(v) {
 	return [ '' + v ];
 }
 
-// Day and month only: the account card's one line has to fit beside its
-// actions at 320px; the full stamp is in the tooltip.
+// Day and month only: a provider's state line has to stay short beside its
+// actions; the full stamp is in the tooltip.
 function fmtDay(epoch) {
 	if (!epoch)
 		return '?';
@@ -1012,19 +1040,25 @@ return view.extend({
 	},
 
 	// The providers an instance can be created for: loaded, with a plugin.
+	// The providers an instance can be created for, in the Providers tab's
+	// order: the ones in use first.
 	creatableProviders: function () {
-		return this.providerOrder().filter(L.bind(function (id) {
+		return this.providerRanked(this.providerOrder().filter(L.bind(function (id) {
 			return this.usable(id);
-		}, this));
+		}, this)));
 	},
 
+	// The provider choice. Each option says the provider's state, so with
+	// many installed the one that is ready reads as such before it is
+	// picked ("Mullvad VPN, not signed in").
 	providerSelect: function (selected, attrs) {
 		var ids = this.creatableProviders();
 		var opts = [];
 		if (ids.length !== 1)
 			opts.push(E('option', { value: '' }, nodes(_('Choose a provider'))));
 		ids.forEach(L.bind(function (id) {
-			opts.push(E('option', { value: id }, nodes(this.providerLabel(id))));
+			opts.push(E('option', { value: id }, nodes(_('%s, %s').format(this.providerLabel(id),
+				this.providerStatus(id).short))));
 		}, this));
 		var sel = E('select', Object.assign({ class: 'cbi-input-select' }, attrs || {}), nodes(opts));
 		sel.value = (ids.indexOf(selected) >= 0) ? selected : (ids.length === 1 ? ids[0] : '');
@@ -1038,7 +1072,7 @@ return view.extend({
 		var err = E('div', { class: 'cbi-value-description bw-err' });
 		var none = !this.creatableProviders().length;
 		ui.showModal(_('Add VPN instance'), [
-			E('p', {}, nodes(_('A new instance runs its own tunnel on its own WireGuard interface, with its own locations and schedule. Instances of one provider share its account; each registers a key of its own.'))),
+			E('p', {}, nodes(_('A new instance runs its own tunnel, with its own locations and schedule. Instances of one provider share its account.'))),
 			E('div', { class: 'bw-field' }, nodes([ E('label', {}, nodes(_('Name'))), input ])),
 			E('div', { class: 'bw-field' }, nodes([ E('label', {}, nodes(_('Provider'))), provider ])),
 			none ? E('div', { class: 'cbi-value-description' },
@@ -1077,12 +1111,35 @@ return view.extend({
 			}, this)).then(L.bind(function () {
 				return this.selectInstance(name);
 			}, this)).then(L.bind(function () {
+				// A provider that is not signed in yet: the sign-in is offered
+				// right here, since the instance cannot connect without it.
+				if (this.needsSignIn(pid))
+					return this.offerSignIn(name, pid);
 				this.notice(_('Instance "%s" created. Pick its locations, then save.')
 					.format(name), 'info', 6000);
 			}, this));
 		}, this)).catch(L.bind(function (e) {
 			dom.content(err, nodes('' + e));
 		}, this));
+	},
+
+	// After an instance was added for a provider that is not signed in.
+	offerSignIn: function (name, pid) {
+		var label = this.providerLabel(pid);
+		ui.showModal(_('Instance "%s" created').format(name), [
+			E('p', {}, nodes(_('%s is not signed in yet. The instance connects once it is; until then, pick its locations and save.')
+				.format(label))),
+			E('div', { class: 'right' }, nodes([
+				E('button', { class: 'cbi-button', 'data-bw-focus': 'offer-later', click: ui.hideModal },
+					nodes(_('Later'))),
+				' ',
+				E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'offer-sign-in',
+					click: L.bind(function () {
+						ui.hideModal();
+						return this.showLoginModal(pid, '');
+					}, this) }, nodes(_('Sign in to %s').format(label)))
+			]))
+		]);
 	},
 
 	showDeleteInstanceModal: function (name, ev) {
@@ -3047,175 +3104,433 @@ return view.extend({
 		]));
 	},
 
-	// ── account cards ────────────────────────────────────────────────────
+	// ── tabs ─────────────────────────────────────────────────────────────
 
-	// One card per installed provider that has a sign-in. A session expiry
-	// is not an outage: the tunnels and rotation keep working from the
-	// cache, so the card stays calm.
-	renderBand: function () {
-		if (!this.bandEl)
+	// The tab the page opens on: the one the address names (#instances,
+	// #providers), else the one this browser showed last, else Instances.
+	// Storage may be missing or refuse (a private window); the page works
+	// the same without it.
+	initialTab: function () {
+		var h = '';
+		try {
+			h = String(window.location.hash || '').replace(/^#/, '');
+		} catch (e) {}
+		if (TABS.indexOf(h) >= 0)
+			return h;
+		var s = null;
+		try {
+			s = window.localStorage.getItem(TAB_KEY);
+		} catch (e) {}
+		return TABS.indexOf(s) >= 0 ? s : 'instances';
+	},
+
+	// The theme's own tab menu (cbi-tabmenu, cbi-tab, cbi-tab-disabled),
+	// with the roles a screen reader needs to read it as tabs. The links
+	// carry the address of their tab, so one can be opened in a new window
+	// or bookmarked.
+	buildTabMenu: function () {
+		this.tabLinks = {};
+		this.tabItems = {};
+		var titles = { instances: _('Instances'), providers: _('Providers') };
+		return E('ul', { class: 'cbi-tabmenu', role: 'tablist' }, nodes(TABS.map(L.bind(function (id) {
+			var a = E('a', { href: '#' + id, role: 'tab', id: 'bw-tab-' + id,
+				'aria-controls': 'bw-panel-' + id, 'data-bw-focus': 'tab:' + id,
+				click: L.bind(function (ev) {
+					if (ev && ev.preventDefault)
+						ev.preventDefault();
+					this.showTab(id, true);
+				}, this),
+				keydown: L.bind(this.tabKey, this, id) }, nodes(titles[id]));
+			this.tabLinks[id] = a;
+			this.tabItems[id] = E('li', { role: 'presentation' }, nodes(a));
+			return this.tabItems[id];
+		}, this))));
+	},
+
+	// Left and Right (Home and End) move between the tabs, as a tab list
+	// does; Tab itself leaves the list for the open panel.
+	tabKey: function (id, ev) {
+		var at = TABS.indexOf(id);
+		var to = null;
+		if (ev.key === 'ArrowRight')
+			to = TABS[(at + 1) % TABS.length];
+		else if (ev.key === 'ArrowLeft')
+			to = TABS[(at + TABS.length - 1) % TABS.length];
+		else if (ev.key === 'Home')
+			to = TABS[0];
+		else if (ev.key === 'End')
+			to = TABS[TABS.length - 1];
+		if (to == null)
 			return;
-		this._acctCards = this._acctCards || {};
-		this._setCards = this._setCards || {};
-		var cards = [];
-		var ids = this.providerOrder();
-		ids.forEach(L.bind(function (pid) {
-			var p = this.prov(pid);
-			if (!p)
-				return;
-			if (!p.unavailable && p.caps && p.caps.login === 'none') {
-				// No account to show, but the plugin may still have settings:
-				// they get a section of their own.
-				var sec = this.settingsSection(pid);
-				if (sec)
-					cards.push(sec);
-				return;
+		if (ev.preventDefault)
+			ev.preventDefault();
+		this.showTab(to, true);
+		if (this.tabLinks[to] && this.tabLinks[to].focus)
+			this.tabLinks[to].focus();
+	},
+
+	// Show one tab. `remember`: a choice of the user's, written to the
+	// address (without a jump or a history entry) and to this browser.
+	showTab: function (id, remember) {
+		if (TABS.indexOf(id) < 0)
+			id = 'instances';
+		this.tab = id;
+		TABS.forEach(L.bind(function (t) {
+			var on = (t === id);
+			if (this.tabItems && this.tabItems[t])
+				this.tabItems[t].className = on ? 'cbi-tab' : 'cbi-tab-disabled';
+			if (this.tabLinks && this.tabLinks[t]) {
+				this.tabLinks[t].setAttribute('aria-selected', on ? 'true' : 'false');
+				this.tabLinks[t].setAttribute('tabindex', on ? '0' : '-1');
 			}
-			var card = this._acctCards[pid];
-			if (!card)
-				card = this._acctCards[pid] = E('div', { class: 'bw-acct', 'data-provider': pid });
-			this.renderAccountCard(pid, card);
-			cards.push(card);
+			if (this.tabPanels && this.tabPanels[t])
+				this.tabPanels[t].classList.toggle('hidden', !on);
 		}, this));
-		if (!ids.length)
-			cards.push(E('div', { class: 'bw-card bw-acct bw-acct-bad' }, nodes([
-				this.cardLine(null, 'bw-led-bad', _('No provider'), _('no provider package is installed'), [], []),
-				E('div', { class: 'bw-acct-sub' }, nodes(_('Install a provider package (burrow-<provider>) to connect to a VPN service.')))
-			])));
-		// The cards are kept across repaints and each one repaints itself
-		// keeping focus; putting the same cards back would take them out of
-		// the page and blur whatever is focused in them. Only a changed set
-		// of cards is written.
-		var prev = this._bandCards || [];
-		var same = prev.length === cards.length &&
-			cards.every(function (c, i) { return c === prev[i]; });
-		this._bandCards = cards;
-		if (!same)
-			dom.content(this.bandEl, nodes(cards));
+		if (!remember)
+			return;
+		try {
+			window.localStorage.setItem(TAB_KEY, id);
+		} catch (e) {}
+		try {
+			if (window.history && window.history.replaceState)
+				window.history.replaceState(null, '', '#' + id);
+		} catch (e) {}
 	},
 
-	// The settings of a provider without a sign-in, as a plain LuCI section.
-	// Built once, like the block inside it, so a poll never rebuilds it.
-	settingsSection: function (pid) {
-		if (Object.prototype.hasOwnProperty.call(this._setCards, pid))
-			return this._setCards[pid];
-		var block = this.usable(pid) ? this.providerSettings(pid) : null;
-		var sec = (block && block.node) ? E('fieldset', { class: 'cbi-section bw-prov-settings',
-			'data-provider': pid }, nodes([
-			E('legend', {}, nodes(_('%s settings').format(this.providerLabel(pid)))),
-			E('div', { class: 'cbi-section-node' }, nodes([ block.node ]))
-		])) : null;
-		this._setCards[pid] = sec;
-		return sec;
+	// ── providers ────────────────────────────────────────────────────────
+
+	// The instances that use a provider, by name.
+	providerInstances: function (pid) {
+		return (this.instances || []).filter(function (st) {
+			return (st.provider || uci.get('burrow', st.instance, 'provider') || '') === pid;
+		}).map(function (st) { return st.instance; });
 	},
 
-	renderAccountCard: function (pid, card) {
+	// A list of names in a sentence: "a", "a and b", "a, b and c".
+	nameList: function (list) {
+		if (list.length < 2)
+			return list.join('');
+		return _('%s and %s').format(list.slice(0, -1).join(', '), list[list.length - 1]);
+	},
+
+	// The order of the Providers tab and of the provider choice: providers
+	// that instances use, then the ones ready to use (signed in, or without
+	// a sign-in), then the rest, by name within each group. Nothing here
+	// knows any provider: the order follows from state alone, however many
+	// are installed.
+	providerRanked: function (ids) {
+		var self = this;
+		var rank = function (pid) {
+			if (self.providerInstances(pid).length)
+				return 0;
+			var p = self.prov(pid) || {};
+			if (self.usable(pid) && ((p.session || {}).logged_in === true || (p.caps || {}).login === 'none'))
+				return 1;
+			return 2;
+		};
+		return (ids || this.providerOrder()).map(function (pid) {
+			return { pid: pid, rank: rank(pid), name: String(self.providerLabel(pid)) };
+		}).sort(function (a, b) {
+			if (a.rank !== b.rank)
+				return a.rank - b.rank;
+			var c = a.name.localeCompare(b.name);
+			return c || (a.pid < b.pid ? -1 : (a.pid > b.pid ? 1 : 0));
+		}).map(function (e) { return e.pid; });
+	},
+
+	// Whether an instance of this provider can connect only after a sign-in.
+	needsSignIn: function (pid) {
 		var p = this.prov(pid);
+		return !!(p && p.caps && p.caps.login !== 'none' && (p.session || {}).logged_in !== true);
+	},
+
+	// What the Providers tab says about one provider, as data: the light, one
+	// short line, the explanation shown in its detail, the actions of its
+	// row, and whether it needs the user. A session expiry is not an outage:
+	// the tunnels and rotation keep working from the cache, so it stays calm.
+	providerStatus: function (pid) {
+		var p = this.prov(pid) || {};
 		var label = this.providerLabel(pid);
 		var st = p.session || {};
-		var led, detail, explain = null;
-		var primary = [], secondary = [];
-		var cls = 'bw-card bw-acct';
-		var kids = [];
+		var out = { led: 'bw-led-ok', short: '', explain: null, actions: [], attention: false };
+		var signIn = function (lbl, step) {
+			return { key: 'login', label: lbl, cls: 'cbi-button cbi-button-apply',
+				fn: [ 'showLoginModal', pid, step ] };
+		};
+		var signOut = { key: 'sign-out', label: _('Sign out'), cls: 'cbi-button cbi-button-remove',
+			fn: [ 'confirmLogout', pid ] };
 
 		if (p.unavailable || !p.caps) {
-			cls += ' bw-acct-bad';
-			led = 'bw-led-bad';
-			detail = _('unavailable');
-			explain = _('The provider package could not be loaded: %s').format((p.problems || []).join('; ') || '?');
-		} else if (!p.plugin) {
-			cls += ' bw-acct-bad';
-			led = 'bw-led-bad';
-			detail = _('no web interface plugin');
-			explain = (p.pluginProblem === 'version')
+			out.led = 'bw-led-bad';
+			out.short = _('unavailable');
+			out.explain = _('The provider package could not be loaded: %s').format((p.problems || []).join('; ') || '?');
+			out.attention = true;
+			return out;
+		}
+		if (!p.plugin) {
+			out.led = 'bw-led-bad';
+			out.short = _('no web interface plugin');
+			out.explain = (p.pluginProblem === 'version')
 				? _('The web interface plugin of this provider was written for another version of burrow. Update the provider package and luci-app-burrow together.')
 				: _('The web interface plugin of this provider is missing. Reinstall the provider package.');
-		} else if (st.logged_in === true) {
-			led = 'bw-led-ok';
-			// One line, because nothing is wrong.
-			detail = st.expires_at ? _('signed in, session until %s').format(fmtDay(st.expires_at))
+			out.attention = true;
+			return out;
+		}
+		if (p.caps.login === 'none') {
+			// Nothing to sign in to: the plugin says what there is, if it can.
+			var said = this.pluginSummary(pid);
+			out.short = said || _('no sign-in needed');
+			var act = this.pluginRowAction(pid);
+			if (act)
+				out.actions.push({ key: 'row-action', label: act.label, cls: 'cbi-button cbi-button-action',
+					handler: act.handler });
+			return out;
+		}
+		if (st.logged_in === true) {
+			out.short = st.expires_at ? _('signed in, session until %s').format(fmtDay(st.expires_at))
 				: _('signed in');
 			if (st.account)
-				detail = st.account + ', ' + detail;
-			// What signing out does not do at the provider, said where the
-			// Sign out button is (Nord: the token stays valid there).
-			explain = this.signOutNote(pid);
-			secondary = [
-				E('button', { class: 'cbi-button',
-					'data-bw-focus': 'update-list',
-					click: ui.createHandlerFn(this, 'handleRefreshLocations', pid) },
-					nodes(_('Update server list'))),
-				E('button', { class: 'cbi-button cbi-button-remove',
-					'data-bw-focus': 'sign-out',
-					click: ui.createHandlerFn(this, 'confirmLogout', pid) }, nodes(_('Sign out')))
-			];
-		} else if (st.action === 'second_factor') {
-			cls += ' bw-acct-warn';
-			led = 'bw-led-warn';
-			detail = _('second factor required');
-			explain = _('The password was accepted. Enter the code from your authenticator to finish signing in.');
-			primary = [
-				E('button', { class: 'cbi-button cbi-button-apply',
-					'data-bw-focus': 'login',
-					click: ui.createHandlerFn(this, 'showLoginModal', pid, 'second_factor') }, nodes(_('Enter code')))
-			];
+				out.short = st.account + ', ' + out.short;
+			// What signing out does not do at the provider (Nord: the token
+			// stays valid there), said next to the Sign out button.
+			out.explain = this.signOutNote(pid);
+			out.actions.push({ key: 'update-list', label: _('Update server list'), cls: 'cbi-button',
+				fn: [ 'handleRefreshLocations', pid ] });
+			out.actions.push(signOut);
+			return out;
+		}
+		out.attention = true;
+		if (st.action === 'second_factor') {
+			out.led = 'bw-led-warn';
+			out.short = _('second factor required');
+			out.explain = _('The password was accepted. Enter the code from your authenticator to finish signing in.');
+			out.actions.push(signIn(_('Enter code'), 'second_factor'));
 		} else if (st.action && st.action !== 'login' && this.statusAction(pid, st.action)) {
-			var act = this.statusAction(pid, st.action);
-			cls += ' bw-acct-warn';
-			led = 'bw-led-warn';
-			detail = act.detail || act.label;
-			explain = act.explain || null;
-			if (act.handler)
-				primary = [ E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'login',
-					click: L.bind(act.handler, this) }, nodes(act.label)) ];
+			var sa = this.statusAction(pid, st.action);
+			out.led = 'bw-led-warn';
+			out.short = sa.detail || sa.label;
+			out.explain = sa.explain || null;
+			if (sa.handler)
+				out.actions.push({ key: 'login', label: sa.label, cls: 'cbi-button cbi-button-apply',
+					handler: sa.handler });
 		} else if (st.expires_at && st.expires_at * 1000 <= Date.now()) {
-			cls += ' bw-acct-warn';
-			led = 'bw-led-warn';
-			detail = _('session expired');
-			// Deliberately calm: an expired session does not drop the tunnel.
-			explain = _('The tunnels keep running, but the server list cannot be updated and keys cannot be renewed. Sign in again to restore that.');
-			primary = [
-				E('button', { class: 'cbi-button cbi-button-apply',
-					'data-bw-focus': 'login',
-					click: ui.createHandlerFn(this, 'showLoginModal', pid, '') },
-					nodes(_('Sign in again')))
-			];
+			out.led = 'bw-led-warn';
+			out.short = _('session expired');
+			out.explain = _('The tunnels keep running, but the server list cannot be updated and this router cannot register with the provider again. Sign in again to restore that.');
+			out.actions.push(signIn(_('Sign in again'), ''));
 		} else {
-			cls += ' bw-acct-bad';
-			led = 'bw-led-bad';
-			detail = _('not signed in');
-			explain = p.caps.servers_need_login
+			out.led = 'bw-led-bad';
+			out.short = _('not signed in');
+			out.explain = p.caps.servers_need_login
 				? _('%s needs your account to fetch the server list and register this router.').format(label)
 				: _('%s needs your account to register this router.').format(label);
-			primary = [
-				E('button', { class: 'cbi-button cbi-button-apply',
-					'data-bw-focus': 'login',
-					click: ui.createHandlerFn(this, 'showLoginModal', pid, '') }, nodes(_('Sign in')))
-			];
+			out.actions.push(signIn(_('Sign in'), ''));
 		}
-
 		// A session the provider keeps but cannot use (an action other than
 		// the sign-in form or a pending second factor, e.g. Mullvad's
 		// account_expired): whatever the plugin offers for it, the user can
 		// always sign out, and so sign in with another account.
-		if (p.plugin && p.caps && st.logged_in !== true && st.action &&
-		    st.action !== 'login' && st.action !== 'second_factor')
-			secondary.push(E('button', { class: 'cbi-button cbi-button-remove',
-				'data-bw-focus': 'sign-out',
-				click: ui.createHandlerFn(this, 'confirmLogout', pid) }, nodes(_('Sign out'))));
+		if (st.action && st.action !== 'login' && st.action !== 'second_factor')
+			out.actions.push(signOut);
+		return out;
+	},
 
-		card.className = this.keepOpenFlag(card, cls);
-		kids.push(this.cardLine(card, led, _('%s account').format(label), detail, primary, secondary));
-		// The explanation is kept only where it is an instruction.
-		if (explain)
-			kids.push(E('div', { class: 'bw-acct-sub' }, nodes(explain)));
-		// The provider's settings, in every session state: they are what
-		// somebody reaches for while looking at a sign-in that has just failed.
-		var settings = this.providerSettings(pid);
-		if (settings && settings.node)
-			kids.push(settings.node);
-		this.repaintKeepingFocus(card, L.bind(function () {
-			dom.content(card, nodes(kids));
+	// The plugin's short line for a provider without a sign-in (WireGuard:
+	// how many files are imported), or null.
+	pluginSummary: function (pid) {
+		var pl = this.plugin(pid);
+		if (!pl || typeof pl.summary !== 'function')
+			return null;
+		try {
+			var s = pl.summary(this.providerApi(pid));
+			return (typeof s === 'string' && s) ? s : null;
+		} catch (e) {
+			return null;
+		}
+	},
+
+	// The plugin's own action for the row of a provider without a sign-in
+	// (WireGuard: Import), or null: { label, handler }.
+	pluginRowAction: function (pid) {
+		var pl = this.plugin(pid);
+		if (!pl || typeof pl.rowAction !== 'function')
+			return null;
+		try {
+			var a = pl.rowAction(this.providerApi(pid));
+			return (a && a.label && typeof a.handler === 'function') ? a : null;
+		} catch (e) {
+			return null;
+		}
+	},
+
+	// The Providers tab and, on the Instances tab, the lines about providers
+	// that need the user. Called on every status poll: each row is built
+	// once and repaints itself keeping focus, and a plugin's settings block
+	// is put into its row once, so a poll never throws away a fetched list
+	// or an unsaved choice.
+	renderBand: function () {
+		this.renderAttention();
+		if (!this.provListEl)
+			return;
+		this._provRows = this._provRows || {};
+		var ids = this.providerRanked();
+		var rows = ids.map(L.bind(function (pid) {
+			var r = this.providerRow(pid);
+			this.paintProviderRow(pid, r);
+			return r.wrap;
+		}, this));
+		if (!ids.length)
+			rows = [ E('p', { class: 'bw-prov-none' },
+				nodes(_('No provider package is installed, so no instance can connect.'))) ];
+		// Rows are kept and only moved when the order changes (a provider
+		// signed in, or got its first instance). Moving a row takes it out of
+		// the page for a moment, which blurs whatever is focused in it; that
+		// element is still the same one, so it gets the focus back.
+		var prev = this._provOrder || [];
+		var same = prev.length === rows.length && rows.every(function (c, i) { return c === prev[i]; });
+		this._provOrder = rows;
+		if (same)
+			return;
+		var doc = this.provListEl.ownerDocument;
+		var active = doc && doc.activeElement;
+		var had = active && this.provListEl.contains && this.provListEl.contains(active);
+		dom.content(this.provListEl, nodes(rows));
+		if (had && active.focus)
+			active.focus();
+	},
+
+	// One provider's row, built once: the head that is repainted, and the
+	// detail with its lines and the plugin's settings block.
+	providerRow: function (pid) {
+		var r = this._provRows[pid];
+		if (r)
+			return r;
+		r = { head: E('div', { class: 'bw-prov-row' }),
+			lines: E('div', { class: 'bw-prov-lines' }) };
+		var kids = [ r.lines ];
+		var block = this.usable(pid) ? this.providerSettings(pid) : null;
+		if (block && block.node)
+			kids.push(E('div', { class: 'bw-prov-settings' }, nodes([ block.node ])));
+		r.detail = E('div', { class: 'bw-prov-detail hidden', id: 'bw-prov-detail-' + pid,
+			role: 'region', 'aria-label': _('%s details').format(this.providerLabel(pid)) }, nodes(kids));
+		r.wrap = E('div', { class: 'bw-prov', 'data-provider': pid }, nodes([ r.head, r.detail ]));
+		this._provRows[pid] = r;
+		return r;
+	},
+
+	paintProviderRow: function (pid, r) {
+		var s = this.providerStatus(pid);
+		var open = !!(this._provOpen || {})[pid];
+		var users = this.providerInstances(pid);
+		var label = this.providerLabel(pid);
+		var acts = r.acts = s.actions.map(L.bind(function (a) {
+			return E('button', { class: a.cls, 'data-bw-focus': a.key,
+				click: a.handler ? L.bind(a.handler, this)
+					: ui.createHandlerFn.apply(ui, [ this ].concat(a.fn)) }, nodes(a.label));
+		}, this));
+		var head = [
+			E('button', { type: 'button', class: 'bw-rowbtn bw-prov-exp', 'data-bw-focus': 'exp',
+				'aria-expanded': open ? 'true' : 'false', 'aria-controls': 'bw-prov-detail-' + pid,
+				click: L.bind(function (ev) {
+					if (ev && ev.preventDefault)
+						ev.preventDefault();
+					this.setProviderOpen(pid, !(this._provOpen || {})[pid]);
+				}, this) }, nodes([
+				E('span', { class: 'bw-prov-chev', 'aria-hidden': 'true' }, nodes(open ? '▾' : '▸')),
+				E('span', { class: 'bw-led ' + s.led }),
+				E('span', { class: 'bw-prov-name' }, nodes(label))
+			])),
+			E('span', { class: 'bw-prov-info' }, nodes([
+				E('span', { class: 'bw-prov-state' + (s.attention ? ' bw-prov-attn' : '') }, nodes(s.short)),
+				E('span', { class: 'bw-prov-count', title: users.length ? this.nameList(users) : '' },
+					nodes(users.length === 0 ? _('no instances')
+						: (users.length === 1 ? _('1 instance') : _('%d instances').format(users.length))))
+			])),
+			E('span', { class: 'bw-prov-act' }, nodes(acts))
+		];
+		r.wrap.className = 'bw-prov' + (open ? ' bw-prov-open' : '');
+		r.detail.classList.toggle('hidden', !open);
+		this.repaintKeepingFocus(r.head, function () {
+			dom.content(r.head, nodes(head));
+		});
+		// The detail: what the row's short line cannot say. The account line
+		// is the plugin's (plan, paid time), the same as the status card's.
+		var lines = [];
+		if (s.explain)
+			lines.push(E('div', { class: 'bw-prov-line' }, nodes(s.explain)));
+		var acct = this.accountFact(pid);
+		if (acct)
+			lines.push(E('div', { class: 'bw-facts' }, nodes([ this.fact(_('Account'), acct) ])));
+		if (users.length)
+			lines.push(E('div', { class: 'bw-facts' }, nodes([ this.fact(_('Instances'), this.nameList(users)) ])));
+		this.repaintKeepingFocus(r.lines, function () {
+			dom.content(r.lines, nodes(lines));
+		});
+	},
+
+	// Open or close a provider's detail.
+	setProviderOpen: function (pid, open) {
+		this._provOpen = this._provOpen || {};
+		if (open)
+			this._provOpen[pid] = true;
+		else
+			delete this._provOpen[pid];
+		var r = (this._provRows || {})[pid];
+		if (r)
+			this.paintProviderRow(pid, r);
+	},
+
+	// From a line on the Instances tab to the provider's row: the tab opens,
+	// the row's detail opens, and the keyboard lands on the row's first
+	// action (Sign in, Enter code, …) or on the row itself.
+	openProvider: function (pid) {
+		this.showTab('providers', true);
+		this.setProviderOpen(pid, true);
+		var r = (this._provRows || {})[pid];
+		if (!r)
+			return;
+		var first = (r.acts || [])[0];
+		var target = first || r.head.querySelector('[data-bw-focus="exp"]');
+		if (target && target.focus)
+			target.focus();
+		try {
+			if (r.wrap.scrollIntoView)
+				r.wrap.scrollIntoView({ block: 'nearest' });
+		} catch (e) {}
+	},
+
+	// The Instances tab's lines about providers that need the user before an
+	// instance of theirs can work: one per provider, with the way there.
+	// A provider nothing uses is left to the Providers tab.
+	renderAttention: function () {
+		if (!this.attnEl)
+			return;
+		var lines = [];
+		if (!this.providerOrder().length)
+			lines.push(E('div', { class: 'alert-message warning bw-attn' }, nodes([
+				E('span', { class: 'bw-attn-text' }, nodes(
+					_('No provider package is installed. Install one (burrow-<provider>) to connect to a VPN service.')))
+			])));
+		this.providerRanked().forEach(L.bind(function (pid) {
+			var users = this.providerInstances(pid);
+			if (!users.length)
+				return;
+			var s = this.providerStatus(pid);
+			if (!s.attention)
+				return;
+			lines.push(E('div', { class: 'alert-message warning bw-attn', 'data-provider': pid }, nodes([
+				E('span', { class: 'bw-attn-text' }, nodes(
+					_('%s: %s. Used by %s.').format(this.providerLabel(pid), s.short, this.nameList(users)))),
+				E('button', { class: 'cbi-button', 'data-bw-focus': 'attn:' + pid,
+					click: L.bind(function (ev) {
+						if (ev && ev.preventDefault)
+							ev.preventDefault();
+						this.openProvider(pid);
+					}, this) }, nodes(_('Open in Providers')))
+			])));
+		}, this));
+		this.repaintKeepingFocus(this.attnEl, L.bind(function () {
+			dom.content(this.attnEl, nodes(lines));
 		}, this));
 	},
 
@@ -3328,7 +3643,12 @@ return view.extend({
 			// transition can keep exactly that edit (see keptOptions()).
 			markDirty: function (name) { self.noteOptionEdit(pid, name); },
 			notice: function (t, k, ms) { return self.notice(t, k, ms); },
-			repaintKeepingFocus: function (c, b, f) { return self.repaintKeepingFocus(c, b, f); }
+			repaintKeepingFocus: function (c, b, f) { return self.repaintKeepingFocus(c, b, f); },
+			// The provider's row on the Providers tab: open its detail (where
+			// the settings block is), and redraw it after something its
+			// summary() reads has changed.
+			openDetails: function () { self.setProviderOpen(pid, true); },
+			repaintRow: function () { self.renderBand(); }
 		};
 	},
 
@@ -3845,7 +4165,7 @@ return view.extend({
 		this.providerSel = null;
 		if (saved && !this.formProvider)
 			return this.row(_('Provider'), [ E('span', {}, nodes(this.providerLabel(saved))) ],
-				this.usable(saved) ? null : _('This provider cannot be used from this page: see its account card above.'));
+				this.usable(saved) ? null : _('This provider cannot be used from this page: its row on the Providers tab says why.'));
 		this.providerSel = this.providerSelect(this.formProvider || '', {
 			change: L.bind(function () { this.onProviderPick(this.providerSel.value); }, this)
 		});
@@ -4028,7 +4348,7 @@ return view.extend({
 	// `since`: the edit revision at which a transition (switching instance,
 	// picking a provider, a delete) began; absent for a rebuild that puts
 	// everything back on uci (first render, Discard, Save). The provider
-	// settings blocks sit on the account cards, outside the form area the
+	// settings blocks sit on the Providers tab, outside the form area the
 	// loading note replaces, and stay editable during a transition. On its
 	// rebuild each block reloads every option from uci, the instance-scoped
 	// ones from the new target, except the globals options whose control the
@@ -4042,7 +4362,7 @@ return view.extend({
 		var sections = [ this.formHeading(), this.buildConnection(), this.buildRoutingSection(), this.buildRotation(), this.buildAdvanced() ];
 		// Sync the pin-dependent rows once every section exists.
 		this.updateRotationAvailability();
-		// The provider settings live on the account cards but are collected,
+		// The provider settings live on the Providers tab but are collected,
 		// validated and discarded with this form, so a rebuild from uci puts
 		// them back on what uci holds, except edits newer than a transition.
 		this.eachSettings(L.bind(function (pid, block) {
@@ -4838,8 +5158,9 @@ return view.extend({
 		this.instances = data.instances || [];
 		this.accounts = {};
 		this._settings = {};
-		this._acctCards = {};
-		this._setCards = {};
+		this._provRows = {};
+		this._provOrder = [];
+		this._provOpen = {};
 		// The first instance is the one the page opens on.
 		this.instance = this.instances.length ? this.instances[0].instance : 'main';
 		this.status = this.statusOf(this.instance) || {};
@@ -4852,23 +5173,64 @@ return view.extend({
 		this._locAccepted = 0;
 		this._dirty = false;
 
-		this.bandEl = E('div', { class: 'bw-accounts' });
+		// The lines about providers that need the user, above the instances.
+		this.attnEl = E('div', { class: 'bw-attn-list' });
 		// The state card is repainted by a background poll, so a screen
 		// reader is told it changed.
 		this.stateEl = E('div', { class: 'bw-state', 'aria-live': 'polite' });
 		this.instancesNode = E('div', {});
 		this.formNode = E('div', {});
 		dom.content(this.formNode, nodes(this.buildFormSections()));
+		this.provListEl = E('div', { class: 'bw-prov-list' });
 
+		var tabMenu = this.buildTabMenu();
+		this.tabPanels = {
+			instances: E('div', { id: 'bw-panel-instances', role: 'tabpanel',
+				'aria-labelledby': 'bw-tab-instances' }, nodes([
+				this.attnEl,
+				this.stateEl,
+				this.instancesNode,
+				this.formNode
+			])),
+			providers: E('div', { id: 'bw-panel-providers', role: 'tabpanel',
+				'aria-labelledby': 'bw-tab-providers' }, nodes([
+				E('fieldset', { class: 'cbi-section' }, nodes([
+					E('legend', {}, nodes(_('VPN providers'))),
+					E('div', { class: 'cbi-section-node' }, nodes([
+						this.provListEl,
+						E('p', { class: 'bw-prov-more' }, nodes(
+							_('Other providers come as packages named burrow-<name>. Install one and reload this page.')))
+					]))
+				]))
+			]))
+		};
+
+		// Save and Discard are below both tabs: the providers' settings
+		// (a client version, a port) are saved with the form, as before.
 		var body = E('div', {}, nodes([
 			E('style', { type: 'text/css' }, nodes(STYLE)),
 			E('h2', {}, nodes(_('burrow'))),
-			this.bandEl,
-			this.stateEl,
-			this.instancesNode,
-			this.formNode,
+			tabMenu,
+			this.tabPanels.instances,
+			this.tabPanels.providers,
 			this.buildActions()
 		]));
+
+		this.showTab(this.initialTab(), false);
+		// A link or a typed address that changes only the hash.
+		try {
+			if (!this._hashBound && window.addEventListener) {
+				this._hashBound = true;
+				window.addEventListener('hashchange', L.bind(function () {
+					var h = '';
+					try {
+						h = String(window.location.hash || '').replace(/^#/, '');
+					} catch (e) {}
+					if (TABS.indexOf(h) >= 0)
+						this.showTab(h, true);
+				}, this));
+			}
+		} catch (e) {}
 
 		this.bindOutsideClose();
 		this.renderBand();

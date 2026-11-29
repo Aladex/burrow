@@ -71,7 +71,7 @@ function page(opts) {
 	// The real dirty bookkeeping: what these tests are about.
 	ctx.markDirty = L.spec.markDirty;
 	ctx.formNode = El('div', {});
-	ctx.bandEl = El('div', {});
+	ctx.provListEl = El('div', {});
 	ctx.instancesNode = El('div', {});
 	ctx.buildActions();
 	ctx.formNode.children = ctx.buildFormSections();
@@ -524,7 +524,7 @@ test('while a picked provider\'s locations load, the previous form is gone', asy
 
 // ── provider settings edited while a transition loads ─────────────────────
 //
-// The settings blocks sit on the account cards, outside the form area the
+// The settings blocks sit on the Providers tab, outside the form area the
 // loading note replaces, and stay editable while an instance switch, a
 // provider pick or a delete waits. The rebuild that ends the transition
 // reloads every option from uci, instance-scoped ones from the new target,

@@ -187,7 +187,7 @@ test('after Disable the notice points at the button that is there: Enable', asyn
 
 test('Sign out asks first, naming the running instances of that provider only', async () => {
 	const { view, ctx } = await page({ mediaProvider: 'zeta' });
-	const card = ctx._acctCards[F.PID];
+	const card = ctx._provRows[F.PID].wrap;
 	await byFocus(card, 'sign-out').attrs.click(EV);
 	const m = lastModal(view);
 	assert.equal(m.title, 'Sign out of Acme VPN?');
@@ -204,7 +204,7 @@ test('Sign out asks first, naming the running instances of that provider only', 
 
 test('Sign out with two running instances names both', async () => {
 	const { view, ctx } = await page();
-	await byFocus(ctx._acctCards[F.PID], 'sign-out').attrs.click(EV);
+	await byFocus(ctx._provRows[F.PID].wrap, 'sign-out').attrs.click(EV);
 	assert.match(text(lastModal(view).children), /main and media are disabled/);
 	assert.match(text(lastModal(view).children), /They stay disabled after you sign in again, until you select each one and press Enable/);
 });
