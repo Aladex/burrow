@@ -707,15 +707,36 @@ return view.extend({
 		// no ticket of its own: ensureLocations() answers whether it is
 		// still current.
 		this.formTicket();
+		var rev = this._editRev || 0;
 		var loading = this.ensureLocations();
 		// Until the new instance's form is built the previous one must not
 		// stay on screen: an edit there, or a Save, would write the previous
 		// instance's widgets into this one.
 		this.showFormLoading();
 		return loading.then(L.bind(function (current) {
-			if (current)
-				dom.content(this.formNode, nodes(this.buildFormSections()));
+			if (!current)
+				return;
+			// A provider setting edited while this loaded is kept.
+			var kept = this.editedSince(rev);
+			dom.content(this.formNode, nodes(this.buildFormSections(kept)));
+			if (kept)
+				this.keepDirty();
 		}, this));
+	},
+
+	// Whether anything was edited since the edit revision was `rev`.
+	editedSince: function (rev) {
+		return (this._editRev || 0) !== rev;
+	},
+
+	// After a transition that kept the settings blocks' newer edits: the form
+	// stays dirty and Save and Discard stay offered.
+	keepDirty: function () {
+		this._dirty = true;
+		if (this.saveBtn)
+			this.saveBtn.disabled = false;
+		if (this.discardBtn)
+			this.discardBtn.disabled = false;
 	},
 
 	// What the form area shows while the form of a new target is on its way.
@@ -895,6 +916,7 @@ return view.extend({
 		// user may select another instance or edit meanwhile: then the answer
 		// updates the instance list and the status, and leaves that form alone.
 		var still = this.formTicket();
+		var rev = this._editRev || 0;
 		var n = this.notice(_('Deleting instance "%s"…').format(name), 'info');
 		return callDeleteInstance(name).then(L.bind(function (res) {
 			this.dismiss(n);
@@ -932,8 +954,14 @@ return view.extend({
 				this.updateStatusBand();
 				return this.ensureLocations();
 			}, this)).then(L.bind(function (current) {
-				if (current && still())
-					dom.content(this.formNode, nodes(this.buildFormSections()));
+				if (!current || !still())
+					return;
+				// The deleted or reset instance's own form is rebuilt; a
+				// provider setting edited while the delete ran is kept.
+				var kept = this.editedSince(rev);
+				dom.content(this.formNode, nodes(this.buildFormSections(kept)));
+				if (kept)
+					this.keepDirty();
 			}, this));
 		}, this)).catch(L.bind(function (e) {
 			this.dismiss(n);
@@ -3475,12 +3503,13 @@ return view.extend({
 		var dirty = this._dirty;
 		// Retargeted like a switch of instance; see selectInstance().
 		this.formTicket();
+		var rev = this._editRev || 0;
 		var loading = this.ensureLocations();
 		this.showFormLoading();
 		return loading.then(L.bind(function (current) {
 			if (!current)
 				return;
-			dom.content(this.formNode, nodes(this.buildFormSections()));
+			dom.content(this.formNode, nodes(this.buildFormSections(this.editedSince(rev))));
 			this._dirty = dirty;
 			this.markDirty();
 		}, this));
@@ -3629,7 +3658,13 @@ return view.extend({
 		return out;
 	},
 
-	buildFormSections: function () {
+	// `keepSettings`: leave the provider settings blocks as they are instead
+	// of putting them back on uci. A transition (switching instance, picking
+	// a provider, a delete) asks for it when the user edited since it began:
+	// those blocks sit on the account cards, outside the form area the
+	// loading note replaces, and stay editable meanwhile, so an edit there is
+	// newer than uci and must survive the rebuild.
+	buildFormSections: function (keepSettings) {
 		this.refs = {};
 		this._formLoading = false;
 		// Building the form fires the same change paths as user input; the
@@ -3639,12 +3674,13 @@ return view.extend({
 		// Sync the pin-dependent rows once every section exists.
 		this.updateRotationAvailability();
 		// The provider settings live on the account cards but are collected,
-		// validated and discarded with this form, so every rebuild from uci
-		// puts them back on what uci holds.
-		this.eachSettings(L.bind(function (pid, block) {
-			if (typeof block.reset === 'function')
-				block.reset();
-		}, this));
+		// validated and discarded with this form, so a rebuild from uci puts
+		// them back on what uci holds, unless they hold a newer edit.
+		if (!keepSettings)
+			this.eachSettings(L.bind(function (pid, block) {
+				if (typeof block.reset === 'function')
+					block.reset();
+			}, this));
 		this._building = false;
 		return sections;
 	},

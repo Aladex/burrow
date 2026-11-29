@@ -521,3 +521,108 @@ test('while a picked provider\'s locations load, the previous form is gone', asy
 	assert.equal(ctx.providerId(), 'zeta');
 	assert.equal(ctx._dirty, true, 'the pick itself is an edit and stays one');
 });
+
+// ── provider settings edited while a transition loads ─────────────────────
+//
+// The settings blocks sit on the account cards, outside the form area the
+// loading note replaces, and stay editable while an instance switch or a
+// provider pick waits for its locations. An edit there is newer than uci:
+// the rebuild that ends the transition keeps it, and the form stays dirty.
+
+// A plugin with one real control for its declared globals option `region`:
+// typing in it goes through the plugin's own input listener to
+// api.markDirty(), as a real plugin's control does.
+function regionPlugin(id, label, log) {
+	return F.plugin({ id, label,
+		renderSettings(api) {
+			const input = El('input', { type: 'text', class: id + '-region' });
+			input.addEventListener('input', () => api.markDirty());
+			const fill = () => { input.value = api.get('region') || ''; };
+			fill();
+			log[id] = input;
+			return {
+				node: El('div', {}, [ input ]),
+				validate: () => (api.valid('region', input.value) ? null : 'bad region'),
+				collect: () => api.set('region', input.value),
+				reset: fill
+			};
+		}
+	});
+}
+
+function settingsPage(extraUci, rpc) {
+	const log = {};
+	const r = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc });
+	Object.assign(r.L.uciData.burrow, { globals: { '.type': 'globals', acme_region: 'north', zeta_region: 'east' } },
+		extraUci || {});
+	r.ctx.providers.acme.plugin = regionPlugin('acme', 'Acme VPN', log);
+	r.ctx.providers.zeta.plugin = regionPlugin('zeta', 'Zeta', log);
+	r.ctx.renderBand();
+	r.ctx.formNode.children = r.ctx.buildFormSections();
+	return Object.assign(r, { log });
+}
+
+test('a provider setting edited while an instance switch loads keeps its value', async () => {
+	const { L, ctx, queue, log } = settingsPage();
+	assert.equal(log.acme.value, 'north');
+	const sel = ctx.selectInstance('media');
+	await flush();
+	edit(log.acme, 'south');                         // the card's control, still enabled
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	assert.equal(log.acme.value, 'south', 'the switch reset the provider setting from uci');
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false);
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.globals.acme_region, 'south');
+});
+
+test('a provider setting edited while a provider pick loads keeps its value', async () => {
+	const { L, ctx, queue, log } = settingsPage({ fresh: { '.type': 'instance', provider: '' } });
+	ctx.instance = 'fresh';
+	ctx.formNode.children = ctx.buildFormSections();
+	const pick = ctx.onProviderPick('zeta');
+	await flush();
+	edit(log.zeta, 'west');
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await pick;
+	assert.equal(log.zeta.value, 'west', 'the provider pick reset the provider setting from uci');
+	assert.equal(ctx._dirty, true);
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.globals.zeta_region, 'west');
+});
+
+test('a provider setting edited while the selected instance is deleted keeps its value', async () => {
+	let deleted = false;
+	const gone = deferred();
+	const { ctx, log } = settingsPage({}, {
+		delete_instance: () => gone.p,
+		instances: () => ({ instances: [ { instance: 'main', provider: 'acme' },
+			...(deleted ? [] : [ { instance: 'spare', provider: 'acme' } ]),
+			{ instance: 'media', provider: 'zeta' } ] })
+	});
+	ctx.instance = 'spare';
+	ctx.formNode.children = ctx.buildFormSections();
+	const del = ctx.deleteInstance('spare');
+	edit(log.acme, 'south');                         // while the delete runs
+	deleted = true;
+	gone.release({ ok: true });
+	await del;
+	assert.equal(ctx.instance, 'main');
+	assert.equal(log.acme.value, 'south', 'the delete reset the provider setting from uci');
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false);
+	assert.equal(ctx.discardBtn.disabled, false, 'the kept edit cannot be discarded');
+});
+
+test('without an edit during the switch the settings are put back on uci', async () => {
+	const { L, ctx, queue, log } = settingsPage();
+	const sel = ctx.selectInstance('media');
+	await flush();
+	L.uciData.burrow.globals.acme_region = 'west';   // changed elsewhere meanwhile
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	assert.equal(log.acme.value, 'west');
+	assert.equal(ctx._dirty, false);
+	assert.equal(ctx.saveBtn.disabled, true);
+});
