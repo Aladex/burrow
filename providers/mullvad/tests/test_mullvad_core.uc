@@ -5,7 +5,8 @@
 // the Mullvad API from the real relay samples), sign-in, the core's cache
 // refresh, apply in both hop modes with a key the core makes, a renewal that
 // keeps the device, a full account, deleting an instance (its device goes),
-// sign-out, and a token refresh racing a sign-in on the real lock and store. Nothing here is Mullvad code in the core: the device, the
+// sign-out, and on the real lock and store a token refresh and a paid-time
+// answer each racing a sign-in. Nothing here is Mullvad code in the core: the device, the
 // multihop peer and the blocking resolver are reached through the provider
 // alone.
 // Run via tests/run.sh.
@@ -244,6 +245,77 @@ ok('and leaves no account number behind', index(readfile(sfile) || '', W.ACCOUNT
 	ok('A, coming back, does not commit', t.ok === false && t.error.code == 'busy', sprintf('%J', t));
 	eq('the session is B\'s, with B\'s token', [ stored().account_number, stored().access_token ],
 		[ W.OTHER_ACCOUNT, 'mva_core_b_0a9b8c7d6e5f4a3b' ]);
+	MV.logout(mk());
+	eq('(cleanup) signed out', stored().account_number, null);
+}
+
+// ── a paid-time answer and a sign-in in two contexts, on the real lock and store ──
+// While context A reads the paid time of account A and waits for Mullvad,
+// context B signs in with account B and stores B's paid time. A's answer,
+// of an account that ran out, then arrives: it must neither overwrite B's
+// paid time nor be reported as B's.
+{
+	const CTX = require('burrow.ctx');
+	const MV = require('burrow.provider.mullvad');
+	let mk = () => CTX.make({ provider: MV, options: {}, lock_wait_ms: 300, sink: function() {} });
+	let token_answer = (t) => answer('auth', 200, { access_token: t, expiry: W.rfc3339(time() + 3600) });
+	let me_answer = (exp) => answer('me', 200, { id: 'b8e1f8a6-4c1d-4a8e-9f0e-3d2c1b0a9f8e', expiry: W.rfc3339(exp) });
+	let stored = () => (json(readfile(sfile) || '{}').provider || {});
+	let a_expiry = time() - 86400, b_expiry = time() + 30 * 86400;
+	me_answer(time() + 3600);
+	token_answer('mva_core_a_5d6e7f8a9b0c1d2e');
+	ok('(setup) context A signs in with account A', MV.login(mk(), { account_number: W.ACCOUNT }).ok === true);
+	eq('(setup) with a paid time still ahead', stored().account_expires_at > time(), true);
+
+	let a = mk(), b = null, once = false;
+	let real_http = a.http;
+	a.http = function(req) {
+		if (!once && match(req.url, /accounts\/me/)) {
+			once = true;
+			// A's time ran out since; and B signs in while Mullvad answers A.
+			me_answer(b_expiry);
+			token_answer('mva_core_b_0a9b8c7d6e5f4a3b');
+			b = MV.login(mk(), { account_number: W.OTHER_ACCOUNT });
+			me_answer(a_expiry);
+		}
+		return real_http(req);
+	};
+	let ai = MV.account_info(a);
+	ok('B signs in while A\'s paid time is being read, and stores B\'s paid time', b != null && b.ok === true &&
+		stored().account_expires_at == b_expiry, sprintf('%J', b));
+	ok('A\'s answer, of a session that is gone, is refused as stale', ai.ok === false && ai.error.code == 'busy' &&
+		index(ai.error.message, 'session changed') >= 0, sprintf('%J', ai));
+	eq('B\'s paid time stays', stored().account_expires_at, b_expiry);
+	eq('and B\'s session reads as signed in, not as ran out', MV.session_status(mk()), { logged_in: true });
+	MV.logout(mk());
+	eq('(cleanup) signed out', stored().account_number, null);
+
+	// A's token refused by the API, and B signed in before the retry: the
+	// retry goes with B's token, so the answer is B's and is stored as B's.
+	me_answer(time() + 7200);
+	token_answer('mva_core_a_6e7f8a9b0c1d2e3f');
+	ok('(setup) context A signs in with account A again', MV.login(mk(), { account_number: W.ACCOUNT }).ok === true);
+	a = mk(); b = null;
+	let asks = 0;
+	real_http = a.http;
+	a.http = function(req) {
+		if (match(req.url, /accounts\/me/)) {
+			asks++;
+			if (asks == 1) {
+				me_answer(b_expiry);
+				token_answer('mva_core_b_1b2c3d4e5f6a7b8c');
+				b = MV.login(mk(), { account_number: W.OTHER_ACCOUNT });
+				answer('me', 401, { code: 'INVALID_ACCESS_TOKEN', detail: 'Incorrect authentication credentials.' });
+			} else {
+				me_answer(b_expiry);
+			}
+		}
+		return real_http(req);
+	};
+	ai = MV.account_info(a);
+	ok('B signed in before the retry, and the retried read is stored as B\'s', b != null && b.ok === true && asks == 2 &&
+		ai.ok === true, sprintf('%J / %J / %d asks', b, ai, asks));
+	eq('B\'s paid time stays', [ stored().account_number, stored().account_expires_at ], [ W.OTHER_ACCOUNT, b_expiry ]);
 	MV.logout(mk());
 	eq('(cleanup) signed out', stored().account_number, null);
 }

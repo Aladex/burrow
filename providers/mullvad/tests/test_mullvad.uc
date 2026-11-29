@@ -213,11 +213,16 @@ function servers_of(e) {
 	e = signed_in();
 	e.b.set_now(e.world.account_expiry + 1);
 	e.world.account_expiry = e.j.now + 30 * 86400;
+	let checked = e.j.secrets.account_checked_at;
 	for (let k in [ 'account_expires_at', 'account_checked_at' ]) {
 		let m = MV.maintain(refusing(e.b.account(), { set: [ k ] }), { force: true });
 		ok(sprintf('a forced refresh whose %s the store refuses is a failure', k), m.ok === false &&
 			m.error.code == 'provider' && index(m.error.message, 'paid time could not be stored') >= 0, sprintf('%J', m));
+		if (k == 'account_expires_at')
+			eq('and a refused expiry leaves the check time as it was', e.j.secrets.account_checked_at, checked);
 	}
+	eq('the expiry goes first: a refused check time leaves the status right', e.j.secrets.account_expires_at,
+		e.world.account_expiry);
 	ok('account_info() says the same', MV.account_info(refusing(e.b.account(), { set: [ 'account_expires_at' ] })).ok === false);
 
 	e = signed_in();
@@ -294,6 +299,83 @@ function servers_of(e) {
 	t = API.token(x.account(), true);
 	ok('a refused refresh of a replaced session leaves the new one alone', t.ok === false &&
 		e.j.secrets.account_number == W.OTHER_ACCOUNT, sprintf('%J / %J', t, e.j.secrets));
+}
+
+// ── the paid time and a sign-in at the same time ──────────────────────────
+// The request is made outside the session lock (only its commit is under
+// it), so a sign-in can replace the session while Mullvad answers. The
+// answer is then for an account that is gone: it is neither stored over the
+// new account's paid time nor reported as the new account's.
+{
+	// The lock taken over as a dead holder's, the session replaced meanwhile.
+	let e = signed_in();
+	let x = exclusive(e, { session: true });
+	let b_expiry = e.j.now + 30 * 86400, swapped = false;
+	e.hook(function(req) {
+		if (!swapped && match(req.url, /accounts\/me/)) {
+			swapped = true;
+			e.j.secrets.account_number = W.OTHER_ACCOUNT;
+			e.j.secrets.access_token = 'mva_other_session';
+			e.j.secrets.account_expires_at = b_expiry;
+			e.j.secrets.account_checked_at = e.j.now;
+		}
+	});
+	e.world.account_expiry = e.j.now - 86400;
+	let a = MV.account_info(x.account());
+	ok('a paid time that arrives for a session that was replaced is not taken', a.ok === false && a.error.code == 'busy' &&
+		index(a.error.message, 'session changed while the account\'s paid time was being read') >= 0, sprintf('%J', a));
+	eq('the new account keeps its own paid time', [ e.j.secrets.account_number, e.j.secrets.account_expires_at ],
+		[ W.OTHER_ACCOUNT, b_expiry ]);
+	eq('and reads as signed in, not as ran out', MV.session_status(e.b.account()), { logged_in: true });
+
+	// A sign-out meanwhile: the answer of the account that was signed out is
+	// not stored either, and nothing resurrects its session.
+	e = signed_in();
+	x = exclusive(e, { session: true });
+	swapped = false;
+	e.hook(function(req) {
+		if (!swapped && match(req.url, /accounts\/me/)) {
+			swapped = true;
+			API.clear_session(e.b.account());
+		}
+	});
+	a = MV.account_info(x.account());
+	ok('a paid time that arrives after a sign-out is not stored', a.ok === false && a.error.code == 'busy' &&
+		!length(keys(e.j.secrets)), sprintf('%J / %J', a, e.j.secrets));
+
+	// The commit itself runs under the session lock: a sign-in that comes
+	// while the paid time is being written waits its turn.
+	e = signed_in();
+	x = exclusive(e, {});
+	let c = x.account();
+	let inner = c.secrets, during = null, once = false;
+	c.secrets = {
+		get: (k) => inner.get(k),
+		set: (k, v) => {
+			if (!once && k == 'account_expires_at') {
+				once = true;
+				during = MV.login(x.account(), { account_number: W.ACCOUNT });
+			}
+			return inner.set(k, v);
+		},
+		delete: (k) => inner.delete(k)
+	};
+	a = MV.account_info(c);
+	ok('a sign-in while the paid time is being stored waits its turn (busy)', during != null && during.ok === false &&
+		during.error.code == 'busy', sprintf('%J', during));
+	ok('and the paid time is stored', a.ok === true && e.j.secrets.account_expires_at == e.world.account_expiry,
+		sprintf('%J', a));
+	eq('the read and its commit share the session lock', uniq(e.j.locks), [ 'session' ]);
+
+	// A token about to run out is renewed inside the read; the paid time is
+	// still stored for the account the new token belongs to.
+	e = signed_in();
+	e.b.advance(3600 - 30);
+	let n = length(requests(e, /auth\/v1\/token/));
+	a = MV.account_info(e.b.account());
+	ok('a read that renews the token first stores the paid time for its account', a.ok === true &&
+		a.account.expires_at == e.world.account_expiry && length(requests(e, /auth\/v1\/token/)) == n + 1,
+		sprintf('%J', a));
 }
 
 // ── the account's paid time ──────────────────────────────────────────────

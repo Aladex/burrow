@@ -124,9 +124,11 @@ function epoch(s) {
 //
 // Who the session is and which token belongs to it change together: login
 // replaces the account, logout clears it, a refresh writes a new token for
-// the account it read. All three run under one lock, `session`, so a
-// refresh that is waiting for Mullvad cannot store the token of an account
-// that a sign-in has just replaced, nor forget the new one. None of them
+// the account it read, a read of the paid time stores it for the account
+// that authorized it. All four run under one lock, `session`, so a refresh
+// that is waiting for Mullvad cannot store the token of an account that a
+// sign-in has just replaced, nor forget the new one, and a paid time that
+// arrives after a sign-in cannot overwrite the new account's. None of them
 // calls another while holding it (the lock is not reentrant).
 const SESSION_KEYS = [ 'account_number', 'access_token', 'token_expires_at', 'account_expires_at', 'account_checked_at' ];
 const LOCK_AGE = 90;
@@ -202,7 +204,9 @@ function new_token(ctx, number, refused) {
 // secret store across an HTTP call, so it runs under the session lock, and
 // it commits only for the account it started with: should the lock have
 // been taken over as stale meanwhile, a replaced session is left alone. An
-// account the API no longer knows ends the session.
+// account the API no longer knows ends the session. Answers the token with
+// the account it belongs to, so a caller can bind what it stores to that
+// account.
 function token(ctx, force) {
 	return ctx.lock('session', LOCK_AGE, function() {
 		let number = session(ctx);
@@ -211,7 +215,7 @@ function token(ctx, force) {
 		let t = ctx.secrets.get('access_token');
 		let exp = ctx.secrets.get('token_expires_at');
 		if (!force && type(t) == 'string' && length(t) && type(exp) == 'int' && exp - TOKEN_MARGIN > ctx.now())
-			return { ok: true, token: t };
+			return { ok: true, token: t, number: number };
 		let r = new_token(ctx, number, 'session_expired');
 		if (session(ctx) != number)
 			return fail('busy', 'the Mullvad session changed while its token was being refreshed; try again');
@@ -223,13 +227,32 @@ function token(ctx, force) {
 		}
 		if (!ctx.secrets.set('access_token', r.token) || !ctx.secrets.set('token_expires_at', r.expires_at))
 			return fail('provider', 'the access token could not be stored: ' + STORE_FAILED);
-		return { ok: true, token: r.token };
+		return { ok: true, token: r.token, number: number };
+	});
+}
+
+// Stores the paid time `exp` that was read for `number`: under the session
+// lock, and only while `number` is still the session. The request itself is
+// made outside the lock (token() takes it itself), so a sign-in can replace
+// the session while Mullvad answers; such an answer is for an account that
+// is gone, and is neither stored nor reported as the new account's. Without
+// the lock a sign-in could land between the check and the write.
+function store_paid_time(ctx, number, exp) {
+	return ctx.lock('session', LOCK_AGE, function() {
+		if (session(ctx) != number)
+			return fail('busy', 'the Mullvad session changed while the account\'s paid time was being read; try again');
+		// The expiry first: should the second write be refused, the status
+		// is still right and the next maintain() reads the time again soon.
+		if (!ctx.secrets.set('account_expires_at', exp) || !ctx.secrets.set('account_checked_at', ctx.now()))
+			return fail('provider', 'the account\'s paid time could not be stored: ' + STORE_FAILED);
+		return { ok: true, expires_at: exp };
 	});
 }
 
 // One call of the account API with the session's token. A token the API
 // refuses is fetched anew once and the call repeated, as the app does.
-// Answers the raw response (the caller judges its status) or a failure.
+// Answers the raw response (the caller judges its status) with the account
+// whose token carried it, or a failure.
 function authed(ctx, req) {
 	let t = token(ctx, false);
 	if (!t.ok)
@@ -253,11 +276,11 @@ function authed(ctx, req) {
 			return { failed: fail('provider', 'Mullvad refused a fresh access token (' +
 				(code_of(res) || 'HTTP 401') + ')') };
 	}
-	return { res: res };
+	return { res: res, number: t.number };
 }
 
 return {
 	BASE, TOKEN_URL, ACCOUNT_URL, DEVICES_URL, TOKEN_MARGIN, ACCOUNT_RE,
 	fail, failure, code_of, account_number, epoch, days_from_civil,
-	session, forget, clear_session, replace_session, new_token, token, authed, STORE_FAILED
+	session, forget, clear_session, replace_session, new_token, token, authed, store_paid_time, STORE_FAILED
 };

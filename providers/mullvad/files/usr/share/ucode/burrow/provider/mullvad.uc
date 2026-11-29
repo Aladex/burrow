@@ -100,7 +100,8 @@ function session_status(ctx) {
 }
 
 // The account's paid time: { ok, expires_at } or a failure. Stored, so
-// session_status can tell an account that ran out without asking.
+// session_status can tell an account that ran out without asking — but only
+// for the account that authorized the request (store_paid_time).
 function account_data(ctx) {
 	let a = API.authed(ctx, { method: 'GET', url: API.ACCOUNT_URL });
 	if (a.failed)
@@ -110,11 +111,7 @@ function account_data(ctx) {
 	let exp = (type(a.res.json) == 'object') ? API.epoch(a.res.json.expiry) : null;
 	if (exp == null)
 		return fail('provider', 'Mullvad sent an account without an expiry');
-	// Stored for session_status; a paid time that cannot be stored would
-	// leave it telling an old story (an account topped up still "expired").
-	if (!ctx.secrets.set('account_expires_at', exp) || !ctx.secrets.set('account_checked_at', ctx.now()))
-		return fail('provider', 'the account\'s paid time could not be stored: ' + API.STORE_FAILED);
-	return { ok: true, expires_at: exp };
+	return API.store_paid_time(ctx, a.number, exp);
 }
 
 function login(ctx, payload) {

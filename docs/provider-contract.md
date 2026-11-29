@@ -1042,11 +1042,14 @@ Decisions the implementation made:
   access token and its expiry in the secret store; the token is fetched
   again a minute before it runs out, and once more when the API refuses it
   (`INVALID_ACCESS_TOKEN`), as the app does. An account the API refuses
-  (`INVALID_ACCOUNT`) ends the session (`session_expired`). Login, logout and
-  the token refresh run under one lock (`session`), none of them inside
-  another; a refresh also commits only while the account it read is still
+  (`INVALID_ACCOUNT`) ends the session (`session_expired`). Login, logout,
+  the token refresh and the storing of the paid time run under one lock
+  (`session`), none of them inside another; the refresh and the paid-time
+  store also commit only while the account they asked Mullvad for is still
   the session, so a sign-in that took the lock over from a dead holder is
-  never overwritten with the old account's token or forgotten.
+  never overwritten with the old account's token, paid time or forgotten,
+  and a paid time that arrives after a sign-in is answered `busy`, not as
+  the new account's.
 - **The store's answers count.** Every write and delete of the session is
   checked: a sign-out, a sign-in, a token refresh or a read of the paid time
   that the store refuses is a `provider` failure saying so, never a success
