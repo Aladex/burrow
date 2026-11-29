@@ -18,7 +18,7 @@ jobs:
     name: Static checks (shell / JSON / whitespace)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: sh -n on shell scripts
         run: |
           # The set is derived, and checked against a floor that is stated
@@ -46,12 +46,14 @@ jobs:
     name: ESLint (LuCI JS view)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
       - run: npm install --no-save --no-audit --no-fund --legacy-peer-deps eslint@9 @eslint/js@9 globals@15
-      - run: npx eslint luci-app-burrow
+      # --max-warnings 0: the config keeps no-undef as a warning, and a
+      # warning must fail the gate rather than annotate and pass.
+      - run: npx eslint --max-warnings 0 luci-app-burrow
       # Node's test runner needs the files globbed — a bare directory argument
       # is not expanded.
       - name: Node unit tests (view harness)
@@ -61,7 +63,7 @@ jobs:
     name: ucode syntax + offline tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build a minimal ucode (core + fs + math)
         run: |
           sudo apt-get update
@@ -123,6 +125,10 @@ jobs:
     # GitHub-hosted, with the Actions cache standing in for the warm on-disk
     # SDK a self-hosted runner would have.
     runs-on: ubuntu-24.04
+    env:
+      # The package set this repository ships, stated once: a provider package
+      # is added by adding its name here.
+      PACKAGES: burrow luci-app-burrow
     strategy:
       matrix:
         include:
@@ -131,7 +137,7 @@ jobs:
           - flavor: apk
             release: "snapshots"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Prepare host tools and the SDK working dir
         run: |
@@ -153,13 +159,24 @@ jobs:
             echo "release version: $VER"
             BASE=https://downloads.openwrt.org/releases/$VER/targets/x86/64
           fi
-          SDK=$(curl -sSL "$BASE/sha256sums" | grep -o 'openwrt-sdk-[^ ]*x86-64[^ ]*\.tar\.\(zst\|xz\)' | head -1)
+          # The sha256 comes off the very sha256sums line the SDK name is taken
+          # from: the build-state cache below needs it, because a new snapshot
+          # reuses the SDK's filename and a name-only key would restore old
+          # build state over a new toolchain.
+          SUMS=$(curl -sSL "$BASE/sha256sums")
+          SDK=$(printf '%s\n' "$SUMS" | grep -o 'openwrt-sdk-[^ ]*x86-64[^ ]*\.tar\.\(zst\|xz\)' | head -1)
+          # sha256sums lines are "<hash> *<file>" (binary-mode marker), so the
+          # name is compared as a whole field with the marker stripped.
+          SDK_SHA256=$(printf '%s\n' "$SUMS" | awk -v f="$SDK" '{n=$2; sub(/^\*/, "", n)} n == f {print $1; exit}')
+          [ -n "$SDK_SHA256" ] || { echo "no sha256 for $SDK in $BASE/sha256sums" >&2; exit 1; }
+          echo "SDK sha256: $SDK_SHA256"
           case "$SDK" in
             *.tar.zst) SDKDIR="$ROOT/${SDK%.tar.zst}" ;;
             *.tar.xz)  SDKDIR="$ROOT/${SDK%.tar.xz}" ;;
             *) echo "unrecognised SDK archive: $SDK" >&2; exit 1 ;;
           esac
           echo "SDK=$SDK" >> "$GITHUB_ENV"
+          echo "SDK_SHA256=$SDK_SHA256" >> "$GITHUB_ENV"
           echo "SDKDIR=$SDKDIR" >> "$GITHUB_ENV"
           if [ -x "$SDKDIR/scripts/feeds" ]; then
             echo "Reusing warm SDK: $SDKDIR"
@@ -175,23 +192,24 @@ jobs:
 
       # No warm disk on a GitHub-hosted runner — the Actions cache stands in.
       # dl/ is content-addressed (prefix restore-key survives SDK bumps);
-      # toolchain state is exact-key only so a bump never mixes toolchains.
+      # build state is exact-key only — SDK name AND sha256, because a new
+      # snapshot reuses the filename — so a bump never mixes toolchains.
       - name: Cache downloaded sources (dl)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.SDKDIR }}/dl
           key: openwrt-dl-burrow-${{ matrix.flavor }}-${{ env.SDK }}
           restore-keys: |
             openwrt-dl-burrow-
       - name: Cache build state (feeds, staging_dir, build_dir)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.SDKDIR }}/feeds
             ${{ env.SDKDIR }}/staging_dir
             ${{ env.SDKDIR }}/build_dir
             ${{ env.SDKDIR }}/tmp
-          key: openwrt-build-burrow-${{ matrix.flavor }}-${{ env.SDK }}
+          key: openwrt-build-burrow-${{ matrix.flavor }}-${{ env.SDK }}-${{ env.SDK_SHA256 }}
 
       - name: Build both packages
         run: |
@@ -213,10 +231,38 @@ jobs:
           ./scripts/feeds install -a
           make defconfig
           make package/burrow/compile package/luci-app-burrow/compile V=s
+      # `if-no-files-found: error` on the upload below is satisfied by a
+      # single file, so a build that emitted burrow but not luci-app-burrow
+      # would upload and release an incomplete set. Exactly one of each
+      # package in $PACKAGES, or fail naming what is missing or duplicated.
+      - name: Assert the complete package set
+        run: |
+          cd "$SDKDIR"
+          if [ "${{ matrix.flavor }}" = "opkg" ]; then
+            ext=ipk; pat='_*_all.ipk'
+          else
+            ext=apk; pat='-*.apk'
+          fi
+          fail=0
+          for p in $PACKAGES; do
+            n=0; list=''
+            for f in bin/packages/*/*/"$p"$pat; do
+              [ -f "$f" ] || continue
+              n=$((n + 1)); list="$list $f"
+            done
+            if [ "$n" -eq 0 ]; then
+              echo "missing: no $p package ($ext) under bin/packages/*/*/$p$pat" >&2
+              fail=1
+            elif [ "$n" -gt 1 ]; then
+              echo "duplicated: $n $p packages ($ext):$list" >&2
+              fail=1
+            fi
+          done
+          exit $fail
       # An apk build produces .apk files, an opkg build .ipk — one of the two
       # patterns matches nothing in each flavour, so the pair is checked as a
       # whole: an empty total is the error, not one empty half.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: burrow-${{ matrix.flavor }}
           path: |
@@ -232,8 +278,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: burrow-*
           merge-multiple: true

@@ -36,6 +36,10 @@ jobs:
     # (clean-checked-out) workspace, not a persistent cache, so the signing
     # keys never linger. GitHub-hosted for now.
     runs-on: ubuntu-24.04
+    env:
+      # The package set this repository ships, stated once: a provider package
+      # is added by adding its name here.
+      PACKAGES: burrow luci-app-burrow
     strategy:
       matrix:
         include:
@@ -44,7 +48,7 @@ jobs:
           - flavor: apk
             release: "snapshots"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download the x86/64 SDK
         run: |
@@ -124,6 +128,35 @@ jobs:
           make package/burrow/compile V=s
           make package/luci-app-burrow/compile V=s
 
+      # The feed is indexed and signed from whatever was built: a set missing
+      # one of $PACKAGES would sign and publish incomplete, which is worse
+      # than a failing build. Exactly one of each, or fail naming what is
+      # missing or duplicated.
+      - name: Assert the complete package set
+        run: |
+          cd "$SDKDIR"
+          if [ "${{ matrix.flavor }}" = "opkg" ]; then
+            ext=ipk; pat='_*_all.ipk'
+          else
+            ext=apk; pat='-*.apk'
+          fi
+          fail=0
+          for p in $PACKAGES; do
+            n=0; list=''
+            for f in bin/packages/*/*/"$p"$pat; do
+              [ -f "$f" ] || continue
+              n=$((n + 1)); list="$list $f"
+            done
+            if [ "$n" -eq 0 ]; then
+              echo "missing: no $p package ($ext) under bin/packages/*/*/$p$pat" >&2
+              fail=1
+            elif [ "$n" -gt 1 ]; then
+              echo "duplicated: $n $p packages ($ext):$list" >&2
+              fail=1
+            fi
+          done
+          exit $fail
+
       - name: Collect and sign the feed
         run: |
           OUT="$GITHUB_WORKSPACE/feed-out/packages/${{ matrix.flavor }}"
@@ -147,7 +180,7 @@ jobs:
           fi
           find "$GITHUB_WORKSPACE/feed-out" -type f
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: feed-${{ matrix.flavor }}
           path: feed-out/
@@ -164,8 +197,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: feed-*
           merge-multiple: true

@@ -4,9 +4,10 @@
 // imports. Until then this only holds the version constant the package
 // Makefile stamps into the installed copy.
 //
-// CommonJS return rather than ES `export`: ucode on OpenWrt 24.10 does not
-// support `export`, and the CI compile check runs `ucode -c` over this file,
-// which compiles it as a program and rejects `export` outside a module.
+// CommonJS return rather than ES `export`: the compile check parses this
+// file with `ucode -c`, as a program, and a program rejects `export`. The
+// return keeps that check meaningful, and matches how the core modules will
+// load (require, of a table the module returns).
 
 'use strict';
 
