@@ -10,16 +10,23 @@ burrow/                         # core package
   list-sources.sh               # the shipped sources, by kind, for the CI syntax checks
   tests/                        # offline ucode suite (run.sh, test_*.uc, mocks, stubs, fixtures)
     contract/                   # the provider contract suite and its ctx double
-luci-app-burrow/                # the LuCI app
+luci-app-burrow/                # the LuCI app: one page for every provider
   htdocs/, root/                # view, menu, ACL
-  tests/                        # node tests: view harness and rendering
+  po/templates/burrow.pot       # the page's strings
+  tests/                        # node tests: the view harness, a made-up provider
+                                # (fixtures.mjs) and the page's behaviour
 providers/<id>/                 # one provider package per service, built as burrow-<id>
-  Makefile                      # PKGARCH all, DEPENDS +burrow, installs provider/<id>.uc and <id>/*.uc
+  Makefile                      # PKGARCH all, DEPENDS +burrow, installs provider/<id>.uc,
+                                # <id>/*.uc and the LuCI plugin under /www
   stamp-appversion.sh           # (proton) stamps its client version from upstream, at package time
   files/usr/share/ucode/burrow/provider/<id>.uc   # the provider module
   files/usr/share/ucode/burrow/provider/<id>/     # its helper modules
+  htdocs/luci-static/resources/burrow/provider/<id>.js   # its LuCI plugin (contract §13)
+  htdocs/luci-static/resources/burrow/provider/<id>/     # the plugin's own files
+  po/templates/burrow-<id>.pot  # the plugin's strings
   tests/                        # the contract suite with the provider's fixtures, its own tests,
                                 # test_target_commands.uc, and (proton) test_stamp.sh
+  tests/luci/                   # node tests of the plugin, run inside the real page
 scripts/check-packages.sh       # the built packages, by name and Depends, from their own metadata
 docs/provider-contract.md       # the provider contract
 .github/workflows/              # build.yml (checks + packages), feed.yml (signed feed),
@@ -49,10 +56,21 @@ UCODE=$UC/ucode UCODE_EXTRA_L="$UC/*.so" sh burrow/tests/run.sh
 sh providers/proton/tests/test_stamp.sh
 sh -n scripts/check-packages.sh
 node --test luci-app-burrow/tests/*.test.mjs
-npm install --no-save eslint@9 @eslint/js@9 globals@15 && npx eslint --max-warnings 0 luci-app-burrow
+node --test providers/*/tests/luci/*.test.mjs
+npm install --no-save eslint@9 @eslint/js@9 globals@15 && npx eslint --max-warnings 0 luci-app-burrow providers/*/htdocs
 for f in $(find . -path ./node_modules -prune -o -path ./.git -prune -o -name '*.json' -print); do jq -e . "$f" >/dev/null || echo "BAD $f"; done
 git add -N . && git diff --check; git reset -q
 ```
+
+The node tests of a provider's plugin load the plugin into the real page
+through the app's harness (`luci-app-burrow/tests/luci-harness.mjs`), so a
+change to the page that breaks a plugin fails there.
+
+The translation templates come from LuCI's own scanner,
+`build/i18n-scan.pl` from a LuCI checkout: the page's from a LuCI tree with
+the app at `applications/luci-app-burrow`, a plugin's from the root of this
+repository over `providers/<id>/htdocs` (vendored code left out). The
+`i18n` tests fail when a template and its sources disagree.
 
 `sh burrow/tests/run.sh` covers the provider packages too: every
 `providers/<id>/tests/test_*.uc` runs with the core's mocks and stubs and that
