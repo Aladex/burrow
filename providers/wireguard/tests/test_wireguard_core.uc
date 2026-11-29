@@ -198,6 +198,54 @@ let lo = rpc.logout.call({ args: { provider: 'wireguard' } });
 ok('signing out works', lo.ok === true, sprintf('%J', lo));
 ok('and leaves no file behind', index(readfile(sfile) || '', K.PRIVATE) < 0 && index(readfile(sfile) || '', K.PSK) < 0);
 
+// ── a record that outlived its instance, cleared by the override ─────────
+// Two ways the core deletes or resets an instance without the provider
+// hearing of it: the provider package could not be loaded at the time, or
+// its unregister answered busy. The identity the instance held stays
+// recorded as in use; the explicit override in the import clears it.
+function other_identity() {
+	return replace(W.HOME, K.PRIVATE, K.OTHER_PRIVATE);
+}
+function stuck_then_replaced(label, lose_unregister) {
+	rpc.logout.call({ args: { provider: 'wireguard' } });
+	let u = config();
+	rpc_write('import', { name: 'home', country: 'de', city: 'Berlin', text: W.HOME });
+	CACHE.refresh(u, 'wireguard');
+	let a = A.apply(cursor(), 'main');
+	ok(label + ': the instance connects and holds the identity', a.state == 'success' &&
+		sprintf('%J', rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list', args: {} } }).instances) ==
+		'[ "main" ]', sprintf('%J', a));
+	let restore = lose_unregister();
+	let d = A.delete_instance(cursor(), 'main');
+	restore();
+	ok(label + ': the reset goes through', d.ok === true, sprintf('%J', d));
+	eq(label + ': and the record of main is left behind', rpc.provider_rpc.call({ args: { provider: 'wireguard',
+		method: 'list', args: {} } }).instances, [ 'main' ]);
+	rpc_write('remove', { name: 'home' });
+	let r = rpc_write('import', { name: 'new', country: 'de', text: other_identity() });
+	ok(label + ': another identity is refused, naming the instance', r.ok === false &&
+		index(r.error, '(in use by: main)') >= 0, sprintf('%J', r));
+	r = rpc_write('import', { name: 'new', country: 'de', text: other_identity(), replace_identity: true });
+	ok(label + ': the override imports it', r.ok === true, sprintf('%J', r));
+	eq(label + ': and no record is left', rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list',
+		args: {} } }).instances, []);
+}
+stuck_then_replaced('provider absent during the reset', function() {
+	// The instance names a provider that cannot be loaded when it is reset.
+	let c = cursor();
+	c.set('burrow', 'main', 'provider', 'gone');
+	c.commit('burrow');
+	return function() {};
+});
+stuck_then_replaced('unregister busy during the reset', function() {
+	let P = I.provider('wireguard').provider;
+	let real = P.unregister_key;
+	P.unregister_key = function() {
+		return { ok: false, error: { code: 'busy', message: 'another process holds the imports lock; try again shortly' } };
+	};
+	return function() { P.unregister_key = real; };
+});
+
 RT.netifd_dump = real_dump;
 unlink(STATE + '/ifup-ok');
 unlink(STATE + '/ubus-reload-ok');
