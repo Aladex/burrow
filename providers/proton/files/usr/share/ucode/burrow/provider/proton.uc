@@ -19,11 +19,11 @@
 
 'use strict';
 
-import { rand } from 'math';
 const API = require('burrow.provider.proton.api');
 const KEYS = require('burrow.provider.proton.keys');
 const LOGICALS = require('burrow.provider.proton.logicals');
 const VERSIONS = require('burrow.provider.proton.versions');
+const RANDOM = require('burrow.provider.proton.random');
 
 const fail = API.fail;
 
@@ -498,7 +498,7 @@ function peer(ctx, server, hop_mode, entry) {
 	if (type(server) != 'object' || type(server.hop_modes) != 'array' || index(server.hop_modes, hop_mode) < 0)
 		return fail('invalid_input', sprintf('this server does not carry hop mode "%s"', hop_mode));
 	let eps = (type(server.endpoints) == 'array') ? server.endpoints : [];
-	let e = length(eps) ? eps[rand() % length(eps)] : null;
+	let e = length(eps) ? eps[RANDOM.below(length(eps))] : null;
 	if (type(e) != 'object' || e.host == null || e.public_key == null)
 		return fail('invalid_input', 'the server record has no endpoint');
 	return { ok: true, peer: {

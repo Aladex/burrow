@@ -485,6 +485,91 @@ function make(extra) {
 	}
 }
 
+// ── the curl stub itself ─────────────────────────────────────────────────
+// A scripted curl failure must reach every caller, including the ones that
+// do not ask for -w (the external-IP probe): a stub that exits 0 there would
+// hide exactly the failure a test scripted.
+{
+	respond(200, 'body text');
+	writefile(RESP + '.exit', '28');
+	let p = popen('curl -s https://api.example.invalid/plain; echo "rc $?"', 'r');
+	let out = p ? p.read('all') : '';
+	p.close();
+	check('the stub reports a scripted failure without -w', index(out, 'rc 28') >= 0, out);
+	p = popen("curl -s -w '%{http_code}' https://api.example.invalid/plain; echo \" rc $?\"", 'r');
+	out = p ? p.read('all') : '';
+	p.close();
+	check('and with -w', index(out, 'rc 28') >= 0, out);
+	unlink(RESP + '.exit');
+	p = popen('curl -s https://api.example.invalid/plain; echo "rc $?"', 'r');
+	out = p ? p.read('all') : '';
+	p.close();
+	check('and succeeds when nothing is scripted', index(out, 'rc 0') >= 0 && index(out, 'body text') >= 0, out);
+	no_response();
+}
+
+// ── names taken by a concurrent call ─────────────────────────────────────
+// Two calls in the same second count from the same number. Taking the first
+// candidate names in advance is exactly what the losing call sees: the
+// exclusive create fails, and it must move on to the next name, leaving the
+// other call's file alone.
+{
+	let ctx = make();
+	let taken = [];
+	let take = function(fmt_dir, stem, upto) {
+		let t = time();
+		for (let dt = 0; dt <= 1; dt++)
+			for (let n = 0; n < upto; n++) {
+				let p = sprintf('%s/%s.%d.%d.tmp', fmt_dir, stem, t + dt, n);
+				writefile(p, 'held by another call ' + n);
+				push(taken, p);
+			}
+	};
+	let untouched = function() {
+		return length(filter(taken, function(p) {
+			return index(readfile(p) || '', 'held by another call') != 0; })) == 0;
+	};
+	let release = function() {
+		for (let p in taken)
+			unlink(p);
+		taken = [];
+	};
+	for (let stem in [ 'burrow_http_headers', 'burrow_http_config', 'burrow_http_request' ])
+		take(RUN, stem, 3);
+	respond(200, { ok: true });
+	let r = ctx.http({ method: 'POST', url: 'https://api.example.invalid/race', body: { a: 1 } });
+	check('a request whose first file names are taken still goes through', r.status == 200, sprintf('%J', r));
+	check('and leaves the other call\'s files as they were', untouched());
+	release();
+	check('and cleans up only its own files', length(leftovers()) == 0, sprintf('%J', leftovers()));
+
+	let dir = RUN + '/race-state';
+	let sctx = make({ state_dir: dir });
+	sctx.secrets.set('first', 'value-one-Ab12');
+	let t = time();
+	for (let dt = 0; dt <= 1; dt++)
+		for (let n = 0; n < 3; n++) {
+			let p = sprintf('%s/testprov.json.tmp.%d.%d', dir, t + dt, n);
+			writefile(p, 'held by another call ' + n);
+			push(taken, p);
+		}
+	check('a store write whose first temp names are taken still succeeds',
+		sctx.secrets.set('second', 'value-two-Cd34') === true &&
+		make({ state_dir: dir }).secrets.get('first') == 'value-one-Ab12' &&
+		make({ state_dir: dir }).secrets.get('second') == 'value-two-Cd34');
+	check('and leaves the other call\'s temp files as they were', untouched());
+	release();
+
+	// Bounded: with every name taken the call fails instead of spinning.
+	take(RUN, 'burrow_http_headers', 64);
+	r = ctx.http({ url: 'https://api.example.invalid/full' });
+	check('when every candidate name is taken the request fails cleanly', r.status == 0 &&
+		index('' + r.error, 'could not stage') >= 0, sprintf('%J', r));
+	check('without touching any of them', untouched());
+	release();
+	no_response();
+}
+
 // ── a store that cannot be read is never overwritten ─────────────────────
 {
 	let dir = RUN + '/corrupt-state';

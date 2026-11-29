@@ -648,6 +648,27 @@ function proton_reply(status, code, error, headers) {
 	check('peer() is always one endpoint, host, port and key together', r.ok === true && length(torn) == 0,
 		sprintf('%J', torn[0]));
 	check('and the endpoint varies between calls', length(keys(seen)) >= 2, sprintf('%J', keys(seen)));
+
+	// Every endpoint is reachable, not merely some: the random source is
+	// swapped for one that answers each index in turn, and records what range
+	// it was asked for.
+	const RANDOM = require('burrow.provider.proton.random');
+	let real_below = RANDOM.below;
+	let asked = [], reached = [];
+	for (let k = 0; k < length(server.endpoints); k++) {
+		RANDOM.below = function(n) { push(asked, n); return k; };
+		let x = P.peer(e.I(), server, 'standard', null);
+		let ep = server.endpoints[k];
+		if (x.ok && x.peer.endpoint_host == ep.host && x.peer.endpoint_port == ep.port &&
+		    x.peer.public_key == ep.public_key)
+			push(reached, k);
+	}
+	RANDOM.below = real_below;
+	check('every endpoint index can be chosen, host, port and key together',
+		sprintf('%J', reached) == '[ 0, 1, 2 ]', sprintf('%J', reached));
+	check('the choice is drawn over all of the server\'s endpoints',
+		length(asked) == 3 && length(filter(asked, function(n) { return n == 3; })) == 3, sprintf('%J', asked));
+	check('production draws from math\'s generator again', RANDOM.below === real_below);
 	check('both families are routed into the tunnel', sprintf('%J', r.peer.allowed_ips) == '[ "0.0.0.0/0", "::/0" ]');
 	check('with the keepalive of the old peer', r.peer.persistent_keepalive == 25);
 	check('and no request', length(e.j.requests) == 0);
@@ -660,7 +681,7 @@ function proton_reply(status, code, error, headers) {
 	let L = require('burrow.provider');
 	let r = L.load('proton');
 	check('the core loader accepts the provider as installed', r.ok === true, sprintf('%J', r.problems));
-	check('and checks all of its files', length(r.files) == 5, sprintf('%J', r.files));
+	check('and checks all of its files', length(r.files) == 6, sprintf('%J', r.files));
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL PROTON TESTS PASSED');

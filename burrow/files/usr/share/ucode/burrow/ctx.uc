@@ -86,48 +86,65 @@ function clone(v) {
 // a window in which another local user can open it. The write is buffered,
 // so it is only known to have landed once the flush succeeded; a short write
 // (a full tmpfs, a file-size limit) is a failure, never a truncated file.
+//
+// Returns 'ok', 'taken' when the name already exists — another process
+// created it first, which the exclusive create exists to detect — or
+// 'failed'. Only 'taken' is worth another name.
 function write_new(path, data) {
 	let fh = open(path, 'wx', 0o600);
 	if (!fh)
-		return false;
+		return stat(path) ? 'taken' : 'failed';
 	let n = fh.write(data);
 	let flushed = fh.flush();
 	fh.close();
 	if (n !== length(data) || !flushed) {
 		unlink(path);
-		return false;
+		return 'failed';
 	}
-	return true;
+	return 'ok';
+}
+
+// Candidate names are tried in turn. The exclusive create is the only check
+// that counts: a name that was free a moment ago can be taken by a
+// concurrent call (two calls in the same second count from the same
+// number), and the one that loses simply moves on to the next name. The
+// number of tries is bounded, so a directory that refuses every name
+// fails rather than spins.
+const NAME_TRIES = 64;
+
+// A fresh 0600 file named by `name(n)` holding `data`. Returns its path, or
+// null.
+function create_unique(name, data) {
+	for (let n = 0; n < NAME_TRIES; n++) {
+		let p = name(n);
+		let r = write_new(p, data);
+		if (r == 'ok')
+			return p;
+		if (r == 'failed')
+			return null;
+	}
+	return null;
 }
 
 // Atomic replacement: a complete new file, then a rename over the old one.
 // The old file stays untouched unless the new one was written in full.
 function write_private(path, data) {
-	for (let n = 0; n < 1000; n++) {
-		let tmp = sprintf('%s.tmp.%d.%d', path, time(), n);
-		if (stat(tmp))
-			continue;
-		if (!write_new(tmp, data))
-			return false;
-		if (!rename(tmp, path)) {
-			unlink(tmp);
-			return false;
-		}
-		return true;
+	let t = time();
+	let tmp = create_unique(function(n) { return sprintf('%s.tmp.%d.%d', path, t, n); }, data);
+	if (!tmp)
+		return false;
+	if (!rename(tmp, path)) {
+		unlink(tmp);
+		return false;
 	}
-	return false;
+	return true;
 }
 
 // A fresh 0600 file in `dir` holding `data` ('' for one curl writes into).
 // Returns its path, or null.
 function private_file(dir, stem, data) {
-	for (let n = 0; n < 1000; n++) {
-		let p = sprintf('%s/%s.%d.%d.tmp', dir, stem, time(), n);
-		if (stat(p))
-			continue;
-		return write_new(p, data) ? p : null;
-	}
-	return null;
+	let t = time();
+	return create_unique(function(n) { return sprintf('%s/%s.%d.%d.tmp', dir, stem, t, n); }, data);
 }
 
 // Waits for a lock file for up to `wait_ms`, polling.

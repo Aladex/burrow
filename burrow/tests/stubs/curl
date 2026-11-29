@@ -114,7 +114,7 @@ fi
 # exactly the kind of divergence that hides a defect instead of catching one.
 if [ -z "$wflag" ]; then
 	tail -n +2 "$resp"
-	exit 0
+	exit "$rc"
 fi
 
 if [ -n "$out" ]; then
