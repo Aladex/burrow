@@ -1737,122 +1737,6 @@ function delete_instance(uci, name, wait_ms) {
 	return out;
 }
 
-// ── The removal's journal ────────────────────────────────────────────────
-//
-// The removal changes four files: the firewall, network and dhcp configs, a
-// uci commit each, and the routing tables file. Each write is atomic; the
-// four together are not, and a removal stopped between two of them would
-// leave a router that is neither: the kill switch committed with its tunnel
-// gone blocks the LAN for good, the service being held (and, after a failed
-// prerm, disabled too) so nothing of this package would ever repair it.
-//
-// So before anything is changed the four files are copied, byte for byte
-// with their modes, under REMOVAL_JOURNAL, a script that puts them back is
-// left in /etc/uci-defaults, and the journal's manifest is written last: its
-// presence means "a removal may have changed some of these". If anything
-// fails before the last commit, the script runs at once and the router is
-// exactly as it was before the removal (the tunnels with their kill switch);
-// nothing has been reloaded by then, so the running state never changed. If
-// the removal is cut short instead (power lost between two commits), the
-// script runs at the next boot: /etc/init.d/boot (START=10, base-files, not
-// this package's init link) runs /etc/uci-defaults before the firewall (19)
-// and the network (20) read their configs. A removal that finds a journal
-// another run left puts the files back first. Once every commit is done the
-// manifest goes, then the script and the copies.
-//
-// The only window left: the journal is synced to flash before the first
-// change, but nothing makes a single uci commit durable sooner than libuci
-// does; a commit lost to a power cut is simply one that did not happen, and
-// the boot puts the others back.
-const CONFIG_DIR = getenv('BURROW_CONFIG_DIR') || '/etc/config';
-const UCI_DEFAULTS_DIR = getenv('BURROW_UCI_DEFAULTS') || '/etc/uci-defaults';
-const REMOVAL_JOURNAL = _common.STATE_DIR + '/removal';
-const REMOVAL_RECOVERY = UCI_DEFAULTS_DIR + '/99-burrow-removal';
-
-// The files the removal changes, in the order they are put back.
-function removal_files() {
-	return [ [ 'firewall', CONFIG_DIR + '/firewall' ], [ 'network', CONFIG_DIR + '/network' ],
-		[ 'dhcp', CONFIG_DIR + '/dhcp' ], [ 'rt_tables', _routing.RT_TABLES ] ];
-}
-
-// The recovery script. Plain sh with the paths written in, so it needs
-// nothing of this package: /etc/init.d/boot sources it in a subshell and
-// deletes it when it exits 0; on a failure it stays, and the next boot tries
-// again. A file that was not there before is removed.
-function removal_script(modes) {
-	let q = _common.sh_quote;
-	let out = [
-		'#!/bin/sh',
-		'# burrow: a removal of the package was cut short while it was changing',
-		'# these files; put back what they held before it began. Left by the',
-		'# removal and gone when it ends.',
-		'J=' + q(REMOVAL_JOURNAL),
-		'[ -f "$J/manifest" ] || exit 0',
-		'burrow_put() {',
-		'\tif [ -f "$J/$1.absent" ]; then',
-		'\t\trm -f "$3"',
-		'\telse',
-		'\t\tcp "$J/$1" "$3.burrow-restore" && chmod "$2" "$3.burrow-restore" && mv -f "$3.burrow-restore" "$3"',
-		'\tfi',
-		'}'
-	];
-	for (let f in removal_files())
-		push(out, sprintf('burrow_put %s %s %s || exit 1', f[0], (modes[f[0]] != null) ? sprintf('%o', modes[f[0]]) : '-',
-			q(f[1])));
-	push(out, 'sync', 'rm -f "$J/manifest" && rm -rf "$J"', 'sync', 'exit 0', '');
-	return join('\n', out);
-}
-
-// Put the files back when a journal says a removal may have changed them.
-// True when there was nothing to put back or it has been.
-function journal_restore() {
-	if (!stat(REMOVAL_JOURNAL + '/manifest'))
-		return true;
-	if (!stat(REMOVAL_RECOVERY) || system([ 'sh', REMOVAL_RECOVERY ]) != 0)
-		return false;
-	unlink(REMOVAL_RECOVERY);
-	return true;
-}
-
-function journal_open() {
-	if (!journal_restore()) {
-		_common.log('a removal that was cut short left ' + REMOVAL_JOURNAL + ', and the configuration it ' +
-			'holds could not be put back');
-		return false;
-	}
-	system([ 'rm', '-rf', REMOVAL_JOURNAL ]);
-	if (!stat(_common.STATE_DIR))
-		mkdir(_common.STATE_DIR, 0o700);
-	if (!mkdir(REMOVAL_JOURNAL, 0o700))
-		return false;
-	let modes = {};
-	for (let f in removal_files()) {
-		let st = stat(f[1]);
-		if (!st) {
-			if (!_common.atomic_write(REMOVAL_JOURNAL + '/' + f[0] + '.absent', ''))
-				return false;
-			continue;
-		}
-		let data = readfile(f[1]);
-		if (data == null || !_common.atomic_write(REMOVAL_JOURNAL + '/' + f[0], data, 0o600))
-			return false;
-		modes[f[0]] = st.mode & 0o7777;
-	}
-	if (!stat(UCI_DEFAULTS_DIR))
-		mkdir(UCI_DEFAULTS_DIR, 0o755);
-	if (!_common.atomic_write(REMOVAL_RECOVERY, removal_script(modes)) ||
-	    !_common.atomic_write(REMOVAL_JOURNAL + '/manifest', sprintf('%d\n', time())))
-		return false;
-	system([ 'sync' ]);
-	return true;
-}
-
-function journal_close() {
-	unlink(REMOVAL_JOURNAL + '/manifest');
-	unlink(REMOVAL_RECOVERY);
-	system([ 'rm', '-rf', REMOVAL_JOURNAL ]);
-}
-
 // Take back everything the package wrote into the router's configuration, for
 // a real removal: the prerm runs `burrow-uplink --uninstall`, which comes here
 // with the service stopped and the reconcile held off (rotate
@@ -1866,14 +1750,12 @@ function journal_close() {
 // to the user's networks (ra_refresh, after netifd has had time to put the old
 // addressing back). Each reload is recorded as owed BEFORE its config is
 // committed — the network in routing's pending record, the firewall and
-// odhcpd in their own — so a change on disk is always owed on disk too, and
+// odhcpd in their own — and a record that cannot be written fails the removal
+// with nothing committed: so a change on disk is always owed on disk too, and
 // the retry opkg allows once a prerm has failed pays a refused reload while
 // the modules are still installed, even when it finds nothing left to take.
-// A record that cannot be written, or a commit that fails, puts every file
-// back as it was before (the journal above) and drops the records this run
-// wrote: nothing changed, nothing owed. A reload refused after every commit
-// went through is not undone; it stays owed. odhcpd's readiness wait stays
-// best-effort; its reload does not. A netifd
+// A commit that fails takes its record back (nothing changed, nothing owed).
+// odhcpd's readiness wait stays best-effort; its reload does not. A netifd
 // reload has been seen to take the main default route with it
 // (restore_wan_default), so this takes the same snapshot every other reload
 // in this module does.
@@ -1884,82 +1766,53 @@ function journal_close() {
 function uninstall(uci) {
 	uci = uci || cursor();
 	let snap = wan_default_snapshot();
-	let failed = [];
-	let nothing = { interfaces: [], peers: 0, network: 0, firewall: 0, dhcp: 0 };
-	// The reloads already owed when this run began stay owed whatever it does.
-	let owed = { firewall: stat(_routing.FIREWALL_PENDING) != null, network: _routing.network_pending(),
-		dhcp: _routing.odhcpd_owed() };
-	if (!journal_open()) {
-		_common.log('could not keep a copy of the configuration in ' + REMOVAL_JOURNAL +
-			' before changing it; nothing was changed, the removal is retried');
-		return { ok: false, failed: [ 'journal' ], removed: nothing, rt_tables: null,
-			changed_network: false, changed_firewall: false, changed_dhcp: false };
-	}
-	// The walk reads what is on the disk now: a journal another run left may
-	// just have put the files back under a cursor that had read them before.
-	for (let c in [ 'firewall', 'network', 'dhcp' ])
-		uci.unload(c);
 	let res = _routing.uninstall(uci);
+	let failed = [];
 	let r = res.removed;
-	let summary = function(ok, undone) {
-		if (undone)
-			_common.log('uninstall: nothing taken back, the configuration is as it was before; the removal is retried');
-		else
-			_common.log(sprintf('uninstall: took back %d firewall section(s), %d rule(s)/route(s), ' +
-				'interface(s) %s with %d peer(s), %d claimed dhcp section(s)%s%s',
-				r.firewall, r.network, length(r.interfaces) ? join(', ', r.interfaces) : 'none', r.peers, r.dhcp,
-				(res.rt_tables == 'removed') ? ', the rt_tables lines' : '', ok ? '' : '; the removal failed and is retried'));
-		return { ok: ok, failed: failed, removed: undone ? nothing : r, rt_tables: res.rt_tables,
+	let summary = function(ok) {
+		_common.log(sprintf('uninstall: took back %d firewall section(s), %d rule(s)/route(s), ' +
+			'interface(s) %s with %d peer(s), %d claimed dhcp section(s)%s%s',
+			r.firewall, r.network, length(r.interfaces) ? join(', ', r.interfaces) : 'none', r.peers, r.dhcp,
+			(res.rt_tables == 'removed') ? ', the rt_tables lines' : '', ok ? '' : '; the removal failed and is retried'));
+		return { ok: ok, failed: failed, removed: r, rt_tables: res.rt_tables,
 			changed_network: res.changed_network, changed_firewall: res.changed_firewall,
-			changed_dhcp: res.changed_dhcp, undone: undone };
-	};
-	// Anything that fails before the last commit: every file back as it was,
-	// and the reloads this run recorded dropped (nothing it changed is on the
-	// disk any more). A copy that cannot be put back now is put back at the
-	// next boot, before anything reads it.
-	let undo = function(why) {
-		_common.log(why);
-		if (!owed.firewall)
-			unlink(_routing.FIREWALL_PENDING);
-		if (!owed.network)
-			unlink(_routing.PENDING_FILE);
-		if (!owed.dhcp)
-			_routing.odhcpd_paid();
-		if (!journal_restore()) {
-			_common.log('the configuration could not be put back now; it is put back at the next boot, ' +
-				'before the firewall and the network start (' + REMOVAL_RECOVERY + ')');
-			push(failed, 'restore');
-		}
-		return summary(false, true);
+			changed_dhcp: res.changed_dhcp };
 	};
 	// The routing tables file is written by the walk itself; one it could not
-	// rewrite still holds the lines, which harms nothing, and the retry takes
-	// them.
+	// rewrite still holds the lines, and the retry takes them.
 	if (res.rt_tables == 'failed') {
 		_common.log('could not take the routing table lines out of /etc/iproute2/rt_tables; the removal is retried');
 		push(failed, 'rt_tables');
 	}
 
-	// Owed before committed, so a change on the disk is always owed on the
-	// disk too.
+	// Owed before committed. Nothing is committed when a record cannot be
+	// written: the objects stay on disk, and the retry takes them then.
 	let owe = [ [ res.changed_firewall, 'firewall', _routing.owe_firewall ],
 		[ res.changed_network, 'network', _routing.mark_network_pending ],
 		[ res.changed_dhcp, 'dhcp', _routing.owe_odhcpd ] ];
 	for (let o in owe)
 		if (o[0] && !o[2]()) {
+			_common.log('could not record the ' + o[1] + ' reload this removal owes in ' + _common.RUN_DIR +
+				'; nothing was committed, the removal is retried');
 			push(failed, o[1] + ' (reload record)');
-			return undo('could not record the ' + o[1] + ' reload this removal owes in ' + _common.RUN_DIR);
 		}
+	if (length(filter(failed, (f) => index(f, 'reload record') >= 0)))
+		return summary(false);
 
-	// The firewall first: of the states between two commits, a kill switch
-	// without its tunnel is the one that blocks the LAN, so it never exists.
-	for (let c in [ [ res.changed_firewall, 'firewall' ], [ res.changed_network, 'network' ],
-	                [ res.changed_dhcp, 'dhcp' ] ])
-		if (c[0] && !uci.commit(c[1])) {
-			push(failed, c[1]);
-			return undo('could not commit ' + c[1] + ' for the uninstall');
-		}
-	journal_close();
+	let committed = function(conf, untake) {
+		if (uci.commit(conf))
+			return true;
+		_common.log('could not commit ' + conf + ' for the uninstall; the removal is retried');
+		push(failed, conf);
+		untake();
+		return false;
+	};
+	if (res.changed_firewall)
+		committed('firewall', function() { unlink(_routing.FIREWALL_PENDING); });
+	if (res.changed_network)
+		committed('network', function() {});
+	if (res.changed_dhcp)
+		committed('dhcp', _routing.odhcpd_paid);
 
 	let ok = !length(failed);
 	// Each daemon is reloaded when its record says so: what this run
@@ -1986,7 +1839,7 @@ function uninstall(uci) {
 		}
 	}
 	restore_wan_default(snap);
-	return summary(ok, false);
+	return summary(ok);
 }
 
 return {
@@ -1999,5 +1852,5 @@ return {
 	write_apply_status, read_apply_status, apply_running, apply_status_report,
 	run_apply, start_apply,
 	create_instance, delete_instance, restore_wan_default, wan_default_snapshot,
-	uninstall, REMOVAL_JOURNAL, REMOVAL_RECOVERY,
+	uninstall,
 };

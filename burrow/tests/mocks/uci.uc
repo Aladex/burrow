@@ -192,9 +192,6 @@ export function cursor() {
 			s[c][sec][opt] = cur;
 			return done(true);
 		},
-		// Here the configuration has no file behind it to read again; a
-		// test that models one (test_uninstall's durable cursor) overrides it.
-		unload: function() { return done(true); },
 		save: function() { return done(true); },
 		commit: function() { return done(true); },
 		changes: function() { return done([]); },
