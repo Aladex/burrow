@@ -10,7 +10,7 @@
 
 'use strict';
 
-import { readfile, writefile, unlink } from 'fs';
+import { readfile, writefile, unlink, stat } from 'fs';
 import { cursor } from 'uci';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
@@ -1381,12 +1381,12 @@ function config(sections) {
 	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
 	writefile(STATE + '/clock', '0');
 	writefile(STATE + '/ifup-advance', '30');
-	let real_now = ROT.io.now;
+	let real_now = CMN.clock.now;
 	let base = time();
-	ROT.io.now = function() { return base + int(trim(readfile(STATE + '/clock') || '0')); };
+	CMN.clock.now = function() { return base + int(trim(readfile(STATE + '/clock') || '0')); };
 	let rot = ROT.rotate(uci, 'main');
 	let spent = int(trim(readfile(STATE + '/clock') || '0'));
-	ROT.io.now = real_now;
+	CMN.clock.now = real_now;
 	unlink(STATE + '/ifup-advance');
 	unlink(STATE + '/clock');
 	check('a rotation stops starting candidates at its deadline, and says so', rot.budget_spent === true &&
@@ -1408,10 +1408,10 @@ function config(sections) {
 	writefile(STATE + '/sleep-advances-clock', '');
 	writefile(STATE + '/wg-no-handshake', '');
 	base = time();
-	ROT.io.now = function() { return base + int(trim(readfile(STATE + '/clock') || '0')); };
+	CMN.clock.now = function() { return base + int(trim(readfile(STATE + '/clock') || '0')); };
 	rot = ROT.rotate(uci, 'main');
 	spent = int(trim(readfile(STATE + '/clock') || '0'));
-	ROT.io.now = real_now;
+	CMN.clock.now = real_now;
 	for (let f in [ 'ifup-advance', 'ifup-ok', 'sleep-advances-clock', 'wg-no-handshake', 'clock' ])
 		unlink(STATE + '/' + f);
 	let starts = filter(split(trim(readfile(STATE + '/ifup-clock.log') || ''), '\n'), (l) => l != '');
@@ -1420,6 +1420,73 @@ function config(sections) {
 		rollback_at >= 0 && rollback_at <= ROT.ROTATE_MAX_RUNTIME - ROT.ROLLBACK_RESERVE + 1 &&
 		spent <= ROT.ROTATE_MAX_RUNTIME, sprintf('%J', [ rot, rollback_at, spent ]));
 	unlink(STATE + '/ifup-clock.log');
+
+	// An ifup that blocks: each would take `ifup_secs` on the simulated
+	// clock. ucode's system() kills a command at its timeout (SIGKILL, -9);
+	// on this clock that is: advance by the timeout and answer -9. Everything
+	// else still runs, through the stubs, and pauses advance the clock too.
+	let real_system = CMN.exec.system;
+	let kills = [];
+	let slow_ifup = function(ifup_secs) {
+		return function(argv, ms) {
+			if (argv[0] != 'ifup')
+				return real_system(argv, ms);
+			let now = int(trim(readfile(STATE + '/clock') || '0'));
+			writefile(STATE + '/ifup.log', (readfile(STATE + '/ifup.log') || '') + 'ifup ' + argv[1] + '\n');
+			// A timeout of 0 is none at all.
+			let limit = (ms > 0) ? int(ms / 1000) : ifup_secs;
+			let killed = ifup_secs > limit;
+			push(kills, killed);
+			writefile(STATE + '/clock', '' + (now + (killed ? limit : ifup_secs)));
+			return killed ? -9 : 1;
+		};
+	};
+	let slow_rotation = function(ifup_secs) {
+		unlink(STATE + '/ifup.log');
+		kills = [];
+		writefile(STATE + '/clock', '0');
+		writefile(STATE + '/sleep-advances-clock', '');
+		// An ifup run some other way, without the deadline, blocks the full
+		// time (stubs/ifup) and shows as time over the bound.
+		writefile(STATE + '/ifup-advance', '' + ifup_secs);
+		CMN.exec.system = slow_ifup(ifup_secs);
+		base = time();
+		CMN.clock.now = function() { return base + int(trim(readfile(STATE + '/clock') || '0')); };
+		let r = ROT.rotate(uci, 'main');
+		let used = int(trim(readfile(STATE + '/clock') || '0'));
+		CMN.clock.now = real_now;
+		CMN.exec.system = real_system;
+		unlink(STATE + '/sleep-advances-clock');
+		unlink(STATE + '/ifup-advance');
+		unlink(STATE + '/ifup-clock.log');
+		unlink(STATE + '/clock');
+		return { rot: r, used: used, rollback_killed: kills[length(kills) - 1] };
+	};
+	// The real thing, in real time: a command that outlives the deadline is
+	// killed at it (the real sleep, not the suite's instant stub).
+	let real_sleep = (stat('/bin/sleep') != null) ? '/bin/sleep' : '/usr/bin/sleep';
+	let started = time();
+	let killed = CMN.with_deadline(CMN.clock.now() + 1, function() { return CMN.bounded([ real_sleep, '5' ]); });
+	check('a command that outlives the deadline is killed at it, and says so', killed.killed === true &&
+		killed.code == -9 && time() - started <= 2, sprintf('%J', [ killed, time() - started ]));
+	check('a ubus call gets what the deadline leaves as its -t, at least a second',
+		CMN.with_deadline(CMN.clock.now() + 2, () => CMN.ubus_timeout('5')) == '2' &&
+		CMN.with_deadline(CMN.clock.now() - 3, () => CMN.ubus_timeout('5')) == '1' && CMN.ubus_timeout('5') == '5');
+	check('and without a deadline commands run as before', CMN.time_left() == null &&
+		CMN.bounded([ 'true' ]).code == 0 && CMN.bounded([ 'false' ]).code != 0);
+
+	// The case that once ran to 321 s: every failing ifup blocks 45 s.
+	let sr = slow_rotation(45);
+	check('with ifups that block 45 s each, the rotation ends within its bound, rollback and WAN recovery included',
+		sr.rot.budget_spent === true && sr.used <= ROT.ROTATE_MAX_RUNTIME && ifups() == sr.rot.tried + 1,
+		sprintf('%J', [ sr.rot, sr.used, ifups() ]));
+	check('and the last candidate is cut off at its deadline, so the rollback gets its reserve whole',
+		sr.rollback_killed === false && kills[length(kills) - 2] === true, sprintf('%J', kills));
+	// One ifup that would outlast the whole budget, and the rollback's too.
+	sr = slow_rotation(10 * ROT.ROTATE_MAX_RUNTIME);
+	check('an ifup that would outlast the whole budget is killed at the candidates\' deadline, the rollback\'s at the end',
+		sr.rot.tried == 1 && sr.rot.budget_spent === true && sr.used <= ROT.ROTATE_MAX_RUNTIME && ifups() == 2 &&
+		sr.rot.restored_up === false, sprintf('%J', [ sr.rot, sr.used, ifups() ]));
 
 	// The reconcile, while it waits for the lock, sees an apply move the
 	// endpoint to another uplink and pin it there: it decides from that.

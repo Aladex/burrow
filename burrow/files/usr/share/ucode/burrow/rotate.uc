@@ -69,19 +69,17 @@ function state_path(instance) {
 		_common.RUN_DIR + '/burrow_rotate_state_' + n + '.json';
 }
 
-// How long one rotation may take, rollback included: it holds the
-// instance's lock throughout, and an apply, a renewal or a teardown of the
-// instance waits for it. A deadline, read from the clock before every step:
-// no candidate starts once it has passed, a handshake wait gets only the time
-// that is left, and ROLLBACK_RESERVE is kept back so that putting the
-// previous peer back (its commit, a reload, an ifup) still fits.
+// How long one rotation may take, rollback and WAN recovery included: it
+// holds the instance's lock throughout, and an apply, a renewal or a teardown
+// of the instance waits for it. Two deadlines (burrow.common with_deadline):
+// the whole rotation runs against ROTATE_MAX_RUNTIME, and the candidates
+// against that less ROLLBACK_RESERVE, kept back for putting the previous peer
+// back and healing the WAN. Every command on the way that can block runs
+// against the deadline in force and is killed there (common.bounded), a
+// handshake wait gets only the time that is left, and no candidate starts
+// once its deadline has passed.
 const ROTATE_MAX_RUNTIME = _common.APPLY_MAX_RUNTIME;
 const ROLLBACK_RESERVE = 60;
-
-// The clock the deadline is read from; a test runs it at its own pace.
-const io = {
-	now: function() { return time(); }
-};
 
 function lock_path(instance) {
 	let n = validate_instance(instance) || 'main';
@@ -234,7 +232,7 @@ function rotate_inner(uci, instance) {
 		mark_ipv6_unmet(uci, s, 'no_gateway');
 		if (down && reconcile_ipv6(uci, s)) {
 			uci.commit('network');
-			run([ 'ubus', '-t', UBUS_TIMEOUT_S, 'call', 'network', 'reload' ]);
+			_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
 		}
 		return { error: 'no IPv6 gateways in the selected locations' +
 				(down ? teardown_note(s) : ''),
@@ -270,7 +268,7 @@ function rotate_inner(uci, instance) {
 	let parked = null;
 	// The deadline for trying candidates; what lies beyond it up to
 	// ROTATE_MAX_RUNTIME is the rollback's.
-	let deadline = io.now() + ROTATE_MAX_RUNTIME - ROLLBACK_RESERVE;
+	let deadline = _common.clock.now() + ROTATE_MAX_RUNTIME - ROLLBACK_RESERVE;
 	let tried = 0, untried = 0;
 	for (let relay in plan) {
 		// Never rotate onto the current server: a successful rotation must change
@@ -278,12 +276,22 @@ function rotate_inner(uci, instance) {
 		// where the exclusion key was unknown (unstamped peer).
 		if (current_gw && _select.names(relay, current_gw))
 			continue;
-		if (io.now() >= deadline) {
+		if (_common.clock.now() >= deadline) {
 			untried++;
 			continue;
 		}
 		tried++;
-		if (!connect_one(uci, iface, relay, env)) {
+		// The candidate's commands run against its deadline: an ifup or a
+		// reload that blocks is killed there and counts as this candidate
+		// failing, so it cannot eat into the rollback's time.
+		let shaken = _common.with_deadline(deadline, function() {
+			if (!connect_one(uci, iface, relay, env))
+				return null;
+			// No longer than the deadline leaves, and at least one look.
+			let left = deadline - _common.clock.now();
+			return verify_handshake(iface, (left < s.verify_timeout) ? ((left > 1) ? left : 1) : s.verify_timeout);
+		});
+		if (shaken == null) {
 			// Parked on this candidate's endpoint (the check above passed for
 			// the current one, so only an endpoint-specific route can do
 			// this). Stop: the rollback below puts the working peer back, and
@@ -293,12 +301,10 @@ function rotate_inner(uci, instance) {
 				break;
 			continue;
 		}
-		// Verify the tunnel by its WireGuard handshake, not by a ping routed
+		// Verified by its WireGuard handshake (above), not by a ping routed
 		// through it: a routed ping can fail on a perfectly good server, which
 		// made rotation cycle servers.
-		// No longer than the deadline leaves, and at least one look.
-		let left = deadline - io.now();
-		if (verify_handshake(iface, (left < s.verify_timeout) ? ((left > 1) ? left : 1) : s.verify_timeout)) {
+		if (shaken) {
 			let id = relay.id;
 			// Whether IPv6 may go through the tunnel is a property of the
 			// server, and rotation has just changed it. Nothing else re-runs
@@ -310,7 +316,7 @@ function rotate_inner(uci, instance) {
 				uci.commit('network');
 				// Plain netifd rules; a reload applies the delta and leaves
 				// the freshly connected interface alone.
-				run([ 'ubus', '-t', UBUS_TIMEOUT_S, 'call', 'network', 'reload' ]);
+				_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
 			}
 			record({ last_success: time(), server: id }, instance);
 			log('rotated ' + s.name + ' to ' + id);
@@ -332,16 +338,19 @@ function rotate_inner(uci, instance) {
 			'gateway that does not forward IPv6');
 		if (reconcile_ipv6(uci, s)) {
 			uci.commit('network');
-			run([ 'ubus', '-t', UBUS_TIMEOUT_S, 'call', 'network', 'reload' ]);
+			_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
 		}
 		return { error: 'could not reach an IPv6 gateway for the current selection' +
 				teardown_note(s),
 			ipv6_required: true, tunnel_down: true, restored: false };
 	}
+	// The rollback runs against what is left of the whole budget (the
+	// reserve): an ifup that blocks is killed at the end of it, and said so.
+	let back_up = null;
 	if (saved) {
 		restore_peer(uci, iface, saved);
 		uci.commit('network');
-		bring_up(iface, uci);
+		back_up = bring_up(iface, uci);
 	}
 	if (parked)
 		return { skipped: true, reason: _apply.WAITING, waiting_for_uplink: true,
@@ -349,8 +358,8 @@ function rotate_inner(uci, instance) {
 	if (untried)
 		return { error: sprintf('no working server among the %d candidates the rotation\'s time budget ' +
 			'(%d s) allows; %d more were not tried', tried, ROTATE_MAX_RUNTIME, untried),
-			budget_spent: true, tried: tried, untried: untried, restored: saved != null };
-	return { error: 'no working server found', restored: saved != null };
+			budget_spent: true, tried: tried, untried: untried, restored: saved != null, restored_up: back_up };
+	return { error: 'no working server found', restored: saved != null, restored_up: back_up };
 }
 
 // Public rotation entry: per-instance lock, skip on pinned fixed_server or
@@ -377,9 +386,12 @@ function rotate(uci, instance, wait_ms) {
 				return { skipped: true, reason: 'no such instance' };
 			// Before anything here reloads netifd: what the heal puts back.
 			let snap = wan_default_snapshot();
-			let r = rotate_inner(uci, instance);
-			restore_wan_default(snap);
-			return r;
+			// The whole rotation, rollback and heal included, by this.
+			return _common.with_deadline(_common.clock.now() + ROTATE_MAX_RUNTIME, function() {
+				let r = rotate_inner(uci, instance);
+				restore_wan_default(snap);
+				return r;
+			});
 		}, (wait_ms != null) ? wait_ms : _registration.io.catch_up_wait_ms);
 		if (type(res) == 'object' && res.ok === false && type(res.error) == 'object')
 			res = { skipped: true, reason: res.error.message, busy: true };
@@ -616,5 +628,5 @@ function uplink_reconcile(uci) {
 	return out;
 }
 
-return { io, ROTATE_MAX_RUNTIME, ROLLBACK_RESERVE, shuffle, current_key, plan_candidates, read_state, record, last_attempt_ts, mark_attempt, rotate,
+return { ROTATE_MAX_RUNTIME, ROLLBACK_RESERVE, shuffle, current_key, plan_candidates, read_state, record, last_attempt_ts, mark_attempt, rotate,
 	uplink_reconcile, hold_for_uninstall, UNINSTALL_MARK };

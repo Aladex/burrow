@@ -398,7 +398,7 @@ function local_subnets(uci, skip, own) {
 		}
 	});
 
-	let d = run([ 'ubus', '-t', UBUS_TIMEOUT_S, 'call', 'network.interface', 'dump' ]);
+	let d = run([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network.interface', 'dump' ]);
 	if (d.code == 0) {
 		let data;
 		try {
@@ -574,7 +574,7 @@ function wan_has_ipv6() {
 
 // `ubus call network.interface dump`, parsed; null when netifd cannot be asked.
 function netifd_dump() {
-	let d = run([ 'ubus', '-t', UBUS_TIMEOUT_S, 'call', 'network.interface', 'dump' ]);
+	let d = run([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network.interface', 'dump' ]);
 	if (d.code != 0)
 		return null;
 	try {
@@ -1093,7 +1093,8 @@ function owe_network() {
 		return true;
 	_common.log('could not record a pending network reload in ' + _common.RUN_DIR +
 		'; reloading now instead');
-	let r = _common.run([ 'ubus', '-t', UBUS_TIMEOUT_S, 'call', 'network', 'reload' ]);
+	let r = _common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ],
+		_common.run);
 	if (r.code != 0) {
 		_common.log('netifd did not accept the reload (exit ' + r.code + ') and it could ' +
 			'not be recorded for a retry; nothing will be brought up until a reload succeeds');
@@ -1148,7 +1149,8 @@ function activate_network() {
 	let token = pending_token();
 	if (token == null)
 		return true;
-	let r = _common.run([ 'ubus', '-t', UBUS_TIMEOUT_S, 'call', 'network', 'reload' ]);
+	let r = _common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ],
+		_common.run);
 	if (r.code != 0) {
 		_common.log('netifd did not accept the reload (exit ' + r.code + '); the endpoint ' +
 			'guards and pins committed so far are not loaded yet — retrying on the next tick');

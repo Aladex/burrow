@@ -266,7 +266,9 @@ function bring_up(iface, uci) {
 			return false;
 		}
 	}
-	return run([ 'ifup', iface ]).code == 0;
+	// Bounded by the deadline of the operation it is part of (a rotation):
+	// killed there, which counts as not coming up.
+	return _common.bounded([ 'ifup', iface ], run).code == 0;
 }
 
 // Newest WireGuard handshake age (seconds) for the interface. Returns -1 when
@@ -295,7 +297,11 @@ function handshake_age(iface) {
 // in tests).
 function verify_handshake(iface, seconds) {
 	for (let i = 0; i < seconds; i++) {
-		run([ 'sleep', '1' ]);
+		// Not past the deadline of the operation (after the first look).
+		let left = _common.time_left();
+		if (i > 0 && left != null && left <= 0)
+			break;
+		_common.pause(1, run);
 		let age = handshake_age(iface);
 		if (age == -1)
 			return true;
@@ -418,7 +424,7 @@ function settle_ipv6(uci, s) {
 	uci.commit('network');
 	// Plain netifd rules; a reload applies the delta and leaves the interface
 	// that was just brought up alone.
-	run([ 'ubus', '-t', UBUS_TIMEOUT_S, 'call', 'network', 'reload' ]);
+	_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
 }
 
 // The half of the teardown the user does not expect. Taking the tunnel down
@@ -797,7 +803,7 @@ function restore_wan_default(snap) {
 	// The reload applies asynchronously; the route can disappear a moment
 	// after an immediate check passes, so probe a few times.
 	for (let attempt = 0; attempt < 3; attempt++) {
-		run([ 'sleep', '2' ]);
+		_common.pause(2, run);
 		let r = run_ip([ '-4', 'route', 'show', 'default' ]);
 		if (r.code != 0)
 			return false;

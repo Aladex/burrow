@@ -826,6 +826,82 @@ function run(argv) {
 	return { code: code, stdout: out };
 }
 
+// ── Commands under a deadline ────────────────────────────────────────────
+// An operation that promises to end by a given time (a rotation, rollback
+// included) sets that deadline here, and the commands that can block on its
+// path run against it: bounded() kills one at the deadline (ucode's
+// system() with a timeout sends it SIGKILL and answers -9) and that counts as
+// the step failing. system() does not capture output, so it serves the
+// commands whose output nobody reads (ifup, a reload, a pause); the ones
+// that are read stay on run(), bounded by their own timeout (ubus -t, see
+// ubus_timeout) or by being local and quick (ip, wg).
+
+// The clock deadlines are read from; a test runs it at its own pace.
+const clock = {
+	now: function() { return time(); }
+};
+// How a bounded command is run (argv, timeout in ms → exit code, -9 when
+// killed). A test stands in for it to run commands on its clock.
+const exec = {
+	system: function(argv, ms) { return system(argv, ms); }
+};
+let deadline = null;
+
+// Run `fn` with `at` (a clock time) as the deadline of every bounded command
+// in it; an earlier deadline already in force stays in force.
+function with_deadline(at, fn) {
+	let prev = deadline;
+	if (prev == null || at < prev)
+		deadline = at;
+	let r = null;
+	try {
+		r = fn();
+	} catch (e) {
+		deadline = prev;
+		die((type(e) == 'object') ? e.message : e);
+	}
+	deadline = prev;
+	return r;
+}
+
+// Seconds left until the deadline, or null when none is set.
+function time_left() {
+	return (deadline == null) ? null : deadline - clock.now();
+}
+
+// Run `argv` (output discarded), killed at the deadline when one is set.
+// { code, killed }: killed when the deadline ended it or had already passed.
+// Without a deadline it runs as the caller always ran it: through `runner`
+// when given (a module's own reference to run, looked up at call time).
+function bounded(argv, runner) {
+	let left = time_left();
+	if (left == null)
+		return { code: (runner || run)(argv).code, killed: false };
+	if (left <= 0)
+		return { code: -1, killed: true };
+	let code = exec.system(argv, left * 1000);
+	return { code: code, killed: code == -9 };
+}
+
+// Wait `secs` seconds — or until the deadline, whichever comes first.
+// `runner` as for bounded().
+function pause(secs, runner) {
+	let left = time_left();
+	if (left != null && left < secs)
+		secs = (left > 0) ? left : 0;
+	if (secs > 0)
+		bounded([ 'sleep', '' + secs ], runner);
+}
+
+// The -t for a ubus call: its usual bound, cut down to what the deadline
+// leaves (at least one second, so the call can still answer).
+function ubus_timeout(usual) {
+	let left = time_left();
+	if (left == null || left >= int(usual))
+		return '' + usual;
+	return '' + ((left > 1) ? left : 1);
+}
+
 // Run `ip` with the given arguments, reporting its absence once.
 //
 // `ip` is a declared dependency (see the Makefile), and on the router this was
@@ -880,5 +956,6 @@ return {
 	ip_words, ip_in_prefix,
 	load_settings, list_instances, globals_section, cache_file_path, iso_ts, redact, log,
 	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
-	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip
+	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
+	clock, exec, with_deadline, time_left, bounded, pause, ubus_timeout
 };

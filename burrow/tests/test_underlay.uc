@@ -119,6 +119,11 @@ _cmn.run = function(argv) {
 	}
 	return real_run(argv);
 };
+// A rotation runs its commands against a deadline, through
+// burrow.common exec.system instead of run(): the same netifd model answers.
+_cmn.exec.system = function(argv, ms) {
+	return _cmn.run(argv).code;
+};
 
 function said(re) {
 	let n = 0;
