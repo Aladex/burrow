@@ -1049,6 +1049,54 @@ function hold_for_uninstall() {
 	return atomic_write(UNINSTALL_MARK, sprintf('%d\n', time()));
 }
 
+// ── Accounts on disk ─────────────────────────────────────────────────────
+//
+// An account's secret store is ACCOUNTS_DIR/<id>.json (burrow.ctx). While
+// the account is being removed it has a hold, ACCOUNTS_DIR/<id>.hold; once
+// removed, its id is in ACCOUNTS_DELETED, one "<id> <n>" line per account
+// ever removed (n: the number it was given out with), and stays there: ids
+// are never reused, and no process — however long it was stopped, whatever
+// context it saved — writes for a removed account again (burrow.account).
+const ACCOUNTS_DIR = STATE_DIR + '/accounts';
+const ACCOUNTS_DELETED = ACCOUNTS_DIR + '/deleted';
+
+function account_hold_path(id) {
+	return ACCOUNTS_DIR + '/' + id + '.hold';
+}
+
+// The deleted-ids record: { ok: true, ids: { <id>: n } }, or { ok: false }
+// when it is there but cannot be read or does not parse.
+function deleted_accounts() {
+	let st = stat(ACCOUNTS_DELETED);
+	if (!st)
+		return { ok: true, ids: {} };
+	let raw = (st.type == 'file') ? readfile(ACCOUNTS_DELETED) : null;
+	if (raw == null)
+		return { ok: false };
+	let ids = {};
+	for (let line in split(raw, '\n')) {
+		if (line == '')
+			continue;
+		let m = match(line, /^([a-z][a-z0-9]{1,15}[0-9]{1,5}) ([0-9]{1,5})$/);
+		if (!m)
+			return { ok: false };
+		ids[m[1]] = int(m[2]);
+	}
+	return { ok: true, ids: ids };
+}
+
+// Whether account `id` is being removed or was removed: nothing may be
+// written for it any more. Fails closed: a record that cannot be read
+// counts every account as removed.
+function account_dead(id) {
+	if (!validate_account_id(id))
+		return true;
+	if (stat(account_hold_path(id)) != null)
+		return true;
+	let d = deleted_accounts();
+	return !d.ok || d.ids[id] != null;
+}
+
 return {
 	VERSION,
 	RUN_DIR,
@@ -1073,5 +1121,6 @@ return {
 	process_identity,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
-	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall
+	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
+	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead
 };

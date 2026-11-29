@@ -26,11 +26,17 @@ const CACHE_MAX_AGE = _common.CACHE_MAX_AGE,
 
 // ── Fetch-status file (progress for the UI) ──────────────────────────────
 
+// Whether `key` is the list of an account that is being removed or was
+// (burrow.common account_dead): nothing is published or reported for it.
+function dead_list(key) {
+	return type(key) == 'object' && key.kind == 'account' && _common.account_dead(key.id);
+}
+
 // Stamp `updated_at` and atomically write one list's fetch-status file (`id`
 // a list key: a provider id or an account key, burrow.common list_stem).
 function write_fetch_status(id, status) {
 	let path = _common.fetch_status_path(id);
-	if (type(status) != 'object' || !path)
+	if (type(status) != 'object' || !path || dead_list(id))
 		return false;
 	status.updated_at = iso_ts();
 	return atomic_write(path, sprintf('%J', status));
@@ -556,6 +562,10 @@ function fetch_and_build(prov, path, opts) {
 	let lock = _common.acquire_owned_lock(_common.cache_lock_path(key));
 	if (!lock)
 		return { skipped: true, reason: 'a refresh of this list is already running or waiting' };
+	if (dead_list(key)) {
+		_common.release_owned_lock(lock);
+		return { skipped: true, reason: 'the account is being removed or was removed' };
+	}
 	let wait = (opts && type(opts.slot_wait_s) == 'int') ? opts.slot_wait_s : _common.REFRESH_SLOT_WAIT_S;
 	let slot = take_refresh_slot(key, wait);
 	if (!slot) {
@@ -572,6 +582,10 @@ function fetch_and_build(prov, path, opts) {
 	let doc = fetch_servers(prov, opts);
 	if (doc.error || doc.skipped)
 		return done(doc);
+	// The account may have been removed while the list was downloading: the
+	// list is dropped, not published under an id nobody owns any more.
+	if (dead_list(key))
+		return done({ skipped: true, reason: 'the account is being removed or was removed' });
 	if (!write_cache(doc, path)) {
 		// The old list stays usable (write_streamed never touches it on a
 		// failure); the status says why the new one is not there, and the

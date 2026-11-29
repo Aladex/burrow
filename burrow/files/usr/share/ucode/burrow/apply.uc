@@ -919,6 +919,40 @@ function owes(uci, res, rec) {
 // instance lock may still hold what it loaded before: another operation
 // committed meanwhile (an instance deleted or reset, an instance disabled).
 // Called first thing under the lock; nothing is staged on the cursor then.
+// The tunnel of an instance whose account is being changed goes down, and
+// its key, addresses and peer go with it; the interface stays, with auto 0
+// (burrow.account set_instance_account, its first stage). Nothing else: no
+// routing enforcement runs, so the kill switch, the IPv6 block and the
+// steered networks' rules of an enabled instance stay committed and loaded,
+// and its clients are blocked, not let out through the WAN, while it has no
+// tunnel. (disconnect releases them on purpose; this must not.) The reload
+// netifd needs to drop the tunnel is recorded first and its answer checked.
+// Under the instance lock. { ok } or { ok: false, error }.
+function stop_tunnel_keep_guards(uci, iface) {
+	if (!validate_interface(iface))
+		return { ok: false, error: 'invalid interface name' };
+	if (uci.get('network', iface) == null)
+		return { ok: true };
+	let down = run([ 'ifdown', iface ]);
+	if (down.code != 0)
+		return { ok: false, error: sprintf('%s did not go down (exit %d)', iface, down.code) };
+	for (let n = 0; n < 64; n++) {
+		let peer = find_peer(uci, iface);
+		if (!peer)
+			break;
+		uci.delete('network', peer);
+	}
+	for (let o in [ 'private_key', 'addresses' ])
+		if (uci.get('network', iface, o) != null)
+			uci.delete('network', iface, o);
+	uci.set('network', iface, 'auto', '0');
+	if (!uci.commit('network'))
+		return { ok: false, error: 'could not commit the network configuration' };
+	if (!_routing.mark_network_pending() || !_routing.activate_network())
+		return { ok: false, error: 'netifd did not accept the reload; it stays owed' };
+	return { ok: true };
+}
+
 function reread(uci) {
 	if (type(uci.unload) == 'function') {
 		uci.unload('burrow');
@@ -1611,7 +1645,7 @@ function create_instance(uci, name, provider, wait_ms) {
 	let valid = validate_instance(name);
 	if (!valid || valid != name)
 		return { error: 'invalid instance name' };
-	if (name == 'globals')
+	if (name == 'globals' || name == 'accounts')
 		return { error: 'this name is reserved' };
 	// Under the instance's lock: a deletion of the same name finishes before
 	// the name is checked and taken.
@@ -1887,6 +1921,6 @@ return {
 	mark_ipv6_unmet,
 	write_apply_status, read_apply_status, apply_running, apply_status_report,
 	run_apply, start_apply,
-	create_instance, delete_instance, restore_wan_default, wan_default_snapshot,
+	create_instance, delete_instance, restore_wan_default, wan_default_snapshot, stop_tunnel_keep_guards,
 	uninstall,
 };

@@ -276,6 +276,16 @@ function store_update(id, opts, say, fn) {
 		say('the secret store is locked by another process; nothing was written');
 		return false;
 	}
+	// An account that is being removed, or was, gets nothing written, by any
+	// process, whenever its context was made — except the removal's own
+	// sign-out (opts.removal_pass). Checked under the store lock, which the
+	// removal takes before it deletes the store.
+	if (substr(id, 0, 5) == 'acct_' && _common.account_dead(substr(id, 5)) &&
+	    (opts || {}).removal_pass !== substr(id, 5)) {
+		_common.release_lock(lock);
+		say('the account is being removed or was removed; nothing was written');
+		return false;
+	}
 	let l = store_load(id, opts);
 	if (l.error) {
 		_common.release_lock(lock);
@@ -832,6 +842,8 @@ function make(opts) {
 				opts.progress(rec);
 				return;
 			}
+			if (substr(key, 0, 5) == 'acct_' && _common.account_dead(substr(key, 5)))
+				return;
 			rec.updated_at = _common.iso_ts();
 			write_private(run_dir(opts) + '/burrow_' + key + '_fetch_status.json', sprintf('%J', rec));
 		},

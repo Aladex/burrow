@@ -630,6 +630,10 @@ function reconcile_one(uci, name, by, data) {
 			// The runtime state as it is now, too: what netifd reported
 			// before the wait may be gone (the tunnel went down, an
 			// activation failed meanwhile).
+			// Nothing is brought back for an instance whose account is being
+			// changed (burrow.account): its tunnel stays down until then.
+			if (uci.get('burrow', name, 'account_pending') != null)
+				return 'the change of account is not finished';
 			let now = _routing.netifd_dump();
 			if (now == null)
 				return 'netifd did not answer';
