@@ -1696,7 +1696,8 @@ return view.extend({
 				// The backend takes this provider's tunnels down before it drops
 				// the session: a consequence worth spelling out.
 				self.notice(_('Signed out of %s. Its tunnels were taken down and their networks are back on normal routing. Sign in again to restore them.')
-					.format(self.providerLabel(pid)), 'info', 6000);
+					.format(self.providerLabel(pid)) + (self.signOutNote(pid) ? ' ' + self.signOutNote(pid) : ''),
+					'info', 6000);
 			// Without a session the plan and the quota are no longer knowable.
 			if (self.accounts)
 				self.accounts[pid] = null;
@@ -2838,6 +2839,9 @@ return view.extend({
 				: _('signed in');
 			if (st.account)
 				detail = st.account + ', ' + detail;
+			// What signing out does not do at the provider, said where the
+			// Sign out button is (Nord: the token stays valid there).
+			explain = this.signOutNote(pid);
 			secondary = [
 				E('button', { class: 'cbi-button',
 					'data-bw-focus': 'update-list',
@@ -2905,6 +2909,13 @@ return view.extend({
 		this.repaintKeepingFocus(card, L.bind(function () {
 			dom.content(card, nodes(kids));
 		}, this));
+	},
+
+	// The plugin's sentence about what signing out leaves in place at the
+	// provider, or null.
+	signOutNote: function (pid) {
+		var pl = this.plugin(pid);
+		return (pl && typeof pl.signOutNote === 'string' && pl.signOutNote) ? pl.signOutNote : null;
 	},
 
 	// A session action the core does not know, as the plugin renders it.
