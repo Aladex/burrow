@@ -58,11 +58,18 @@
 // and tied to the generation so that it never invalidates a newer one.
 //
 // Everything that writes or removes this state holds the instance lock while
-// it does and reads the record under it: the operations here, the
-// activation catch-up and an apply's routing enforcement (burrow.apply), and
-// the local half of giving an identity up (unregister's `after`), so a new
-// registration can never land between forgetting the old one and removing
-// its key from the interface.
+// it does and reads the record under it — and every operation of an
+// instance holds that lock from its first step to its last (see
+// with_instance): the operations here, and in burrow.apply and
+// burrow.rotate the apply, the catch-up, the renewal, rotation, the
+// reconcile's per-instance writes, disconnect, clearing the credentials
+// (the local half through unregister's `after`), deletion and creation. A
+// new registration can never land between forgetting the old one and
+// removing its key, nor in the middle of a teardown.
+//
+// A debt the store cannot record is still found where it matters most: for
+// resolvers bound to the registration, burrow.apply compares the interface's
+// own DNS stamp with the record (owes) instead of trusting the flag alone.
 //
 // One instance's register / renew / unregister run under a lock of that
 // instance, with the stored state re-read under it: the daemon's renewal and
@@ -84,9 +91,10 @@ const _instance = require('burrow.instance');
 const STATE_DIR = getenv('BURROW_STATE_DIR') || '/etc/burrow';
 const STORE = STATE_DIR + '/registrations.json';
 const STORE_LOCK = _common.RUN_DIR + '/burrow_registrations.lock';
-// The provider call runs under the instance lock and takes at most 60 s
-// (contract §3); a holder older than this is dead.
-const INSTANCE_LOCK_AGE = 120;
+// Every operation of an instance runs under its lock from start to end — an
+// apply included, which may take APPLY_MAX_RUNTIME — so a holder older than
+// that, with a margin, is dead.
+const INSTANCE_LOCK_AGE = _common.APPLY_MAX_RUNTIME + 60;
 const INSTANCE_LOCK_WAIT_MS = 90000;
 
 // A registration that says when it expires but not when to renew it is
@@ -116,7 +124,10 @@ const io = {
 	// less than the reconcile's own lock lives, since the reconcile is one
 	// of its callers; a catch-up that gives up is tried again on the next
 	// tick.
-	catch_up_wait_ms: 20000
+	catch_up_wait_ms: 20000,
+	// How long the reconcile waits for it per instance before leaving the
+	// instance to the next tick: it walks every instance under one lock.
+	tick_wait_ms: 2000
 };
 
 function fail(code, message) {
@@ -314,10 +325,20 @@ function all() {
 // ── The instance lock ────────────────────────────────────────────────────
 
 // Run `fn` under the instance's lock, waiting `wait_ms` (default
-// io.lock_wait_ms) for it. Not reentrant. Lock order: a caller holding the
-// rotation lock may take this one (the reconcile's catch-up); nothing that
-// holds this one takes the rotation lock.
-function with_instance(instance, fn, wait_ms) {
+// io.lock_wait_ms) for it. Not reentrant: a caller that already holds it
+// says so with `held`, and `fn` then just runs.
+//
+// Every operation of an instance holds it from its first step to its last
+// (apply, rotation, renewal with its catch-up, the reconcile's bring-up,
+// disconnect, clearing the credentials, deletion, creation), and re-reads
+// the settings once it has it: nothing of one operation can land in the
+// middle of another, and none acts on an instance deleted or reset while it
+// waited. Lock order: a caller holding the rotation lock may take this one
+// (rotation, the reconcile); nothing that holds this one takes the rotation
+// lock.
+function with_instance(instance, fn, wait_ms, held) {
+	if (held)
+		return fn();
 	let path = _common.RUN_DIR + '/burrow_registration_' + instance + '.lock';
 	let limit = (type(wait_ms) == 'int') ? wait_ms : io.lock_wait_ms;
 	let l = null;
@@ -328,7 +349,7 @@ function with_instance(instance, fn, wait_ms) {
 		sleep(200);
 	}
 	if (!l)
-		return fail('busy', 'another key operation of ' + instance + ' is still running; try again shortly');
+		return fail('busy', 'another operation of ' + instance + ' is still running; try again shortly');
 	let res = null;
 	try {
 		res = fn();
@@ -525,7 +546,7 @@ function register_new(uci, res, iface) {
 // The instance's registration: the stored one when the interface still has
 // its key and the registration belongs to the instance's provider, else a
 // new one. Returns { ok, registration } or { ok: false, error }.
-function ensure(uci, res) {
+function ensure(uci, res, held) {
 	let iface = _common.validate_interface(res.s.interface);
 	if (!iface)
 		return fail('invalid_input', 'invalid interface name');
@@ -553,7 +574,7 @@ function ensure(uci, res) {
 			return { ok: true, registration: rec.registration, gen: rec.gen };
 		}
 		return register_new(uci, res, iface);
-	});
+	}, null, held);
 }
 
 // Renew the instance's registration in place: the same key again (a
@@ -562,7 +583,7 @@ function ensure(uci, res) {
 // the private key may hand out a new one; it is written to the interface
 // then. Returns { ok, registration, key_changed, addresses_changed,
 // dns_changed } or { ok: false, error }.
-function renew(uci, res) {
+function renew(uci, res, held) {
 	let iface = _common.validate_interface(res.s.interface);
 	if (!iface)
 		return fail('invalid_input', 'invalid interface name');
@@ -636,7 +657,7 @@ function renew(uci, res) {
 			out.repaired = rd.repaired;
 		_common.log(sprintf('renewed the key registration of %s', res.s.name));
 		return out;
-	});
+	}, null, held);
 }
 
 // Give the instance's registration up: unregister_key with the provider,
@@ -648,7 +669,7 @@ function renew(uci, res) {
 // `after()`, when given, removes the local half of the identity (the key on
 // the interface, the interface itself) inside the same lock; its result is
 // `local` in the answer. A `busy` answer has no `local`: nothing was done.
-function unregister(uci, res, instance, after) {
+function unregister(uci, res, instance, after, held) {
 	return with_instance(instance, function() {
 		let rec = read(instance);
 		let out = { ok: true };
@@ -669,7 +690,7 @@ function unregister(uci, res, instance, after) {
 		if (type(after) == 'function')
 			out.local = after();
 		return out;
-	});
+	}, null, held);
 }
 
 // When a registration should be renewed: refresh_at when the provider said,

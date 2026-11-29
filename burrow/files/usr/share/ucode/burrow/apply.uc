@@ -64,8 +64,8 @@ function find_peer(uci, iface) {
 // The instance's registration, registering a key first when it has none
 // (burrow.registration: register before persisting). `res` is the resolved
 // instance (burrow.instance.resolve).
-function ensure_registration(uci, res) {
-	return _registration.ensure(uci, res);
+function ensure_registration(uci, res, held) {
+	return _registration.ensure(uci, res, held);
 }
 
 // Snapshot the current peer { public_key, endpoint_host, endpoint_port,
@@ -879,15 +879,63 @@ function registration_routing(uci, res, iface, rec) {
 // under the lock: a failed commit is owed until one goes through, even for
 // a generation already active (burrow.registration owe_routing).
 function record_routing(name, gen, failed) {
-	if (length(failed))
-		_registration.owe_routing(name, gen);
-	else
-		_registration.routing_done(name, gen);
+	return length(failed) ? _registration.owe_routing(name, gen) : _registration.routing_done(name, gen);
 }
 
-function routing_failure(failed) {
-	return { code: 'provider', message: 'the routing enforcement could not be committed (' + join(', ', failed) +
-		'); the registration\'s resolvers are tried again on the next tick' };
+// Whether the instance's DNS variant takes its resolvers from the
+// registration (capabilities.dns[].from_registration).
+function registration_dns(res) {
+	for (let d in ((type(res.caps) == 'object') ? (res.caps.dns || []) : []))
+		if (type(d) == 'object' && d.id == res.s.vpn_dns)
+			return d.from_registration === true;
+	return false;
+}
+
+// Whether the interface still owes the record something: its generation was
+// never brought up or its resolvers are owed (burrow.registration owed) — or,
+// read from the interface's configuration itself so that it holds even when
+// that debt could not be recorded, a DNS variant bound to the registration
+// whose resolvers are not the ones in force there.
+function owes(uci, res, rec) {
+	if (type(rec) != 'object' || rec.pending != null)
+		return false;
+	if (_registration.owed(rec))
+		return true;
+	if (!registration_dns(res))
+		return false;
+	let s = { ...res.s, dns_servers: _instance.dns_addresses(res.caps, res.s.vpn_dns, rec.registration) };
+	return !_routing.dns_in_force(uci, s);
+}
+
+// The configuration as it is on disk now. A cursor that waited for the
+// instance lock may still hold what it loaded before: another operation
+// committed meanwhile (an instance deleted or reset, an instance disabled).
+// Called first thing under the lock; nothing is staged on the cursor then.
+function reread(uci) {
+	if (type(uci.unload) == 'function') {
+		uci.unload('burrow');
+		uci.unload('network');
+	}
+}
+
+// What the instance's settings are under the lock: resolved again, after
+// reread(). { ok, res } or { error } for an instance deleted meanwhile.
+function current(uci, name) {
+	reread(uci);
+	if (uci.get('burrow', name) == null)
+		return { error: 'no such instance' };
+	return { ok: true, res: _instance.resolve(uci, name) };
+}
+
+function routing_failure(failed, recorded, from_registration) {
+	let why = 'the routing enforcement could not be committed (' + join(', ', failed) + ')';
+	if (recorded)
+		return { code: 'provider', message: why + '; it is tried again on the next tick' };
+	// The store could not record the debt either. Said as it is: only for
+	// resolvers bound to the registration does anything still notice.
+	return { code: 'provider', message: why + ', and that could not be recorded' + (from_registration
+		? '; the next tick still finds the registration\'s resolvers missing on the interface and tries again'
+		: '; nothing will retry it — apply again once the state directory is writable') };
 }
 
 // The interface is up on generation `gen`: marked active, only while `gen`
@@ -920,7 +968,7 @@ function apply_inner(uci, instance) {
 	// The key and its registration on first use — usually an authenticated
 	// call, so the error surfaces as the provider's not_logged_in. Called
 	// unconditionally: it has its own fast path.
-	let kr = ensure_registration(uci, res);
+	let kr = ensure_registration(uci, res, true);
 	if (!kr.ok)
 		return { state: 'failure', error: kr.error.message, code: kr.error.code };
 	let cache = read_cache(cache_file_path(s));
@@ -941,21 +989,13 @@ function apply_inner(uci, instance) {
 	// stamped objects are ever touched; a detected manual scheme is left alone.
 	// The resolvers are part of it and may be the registration's: written
 	// the one way every registration-derived write is (registration_routing),
-	// under the instance lock with the record re-read there — never from
-	// the registration this apply saw a moment ago.
-	let rr = _registration.with_instance(s.name, function() {
-		let rec = _registration.read(s.name);
-		let r = registration_routing(uci, res, iface, rec);
-		r.gen = rec ? rec.gen : null;
-		if (rec)
-			record_routing(s.name, rec.gen, r.failed);
-		return r;
-	}, _registration.io.catch_up_wait_ms);
-	if (rr.ok === false)
-		return { state: 'failure', error: rr.error.message, code: rr.error.code };
+	// with the record read now, under the instance lock this apply holds.
+	let rec = _registration.read(s.name);
+	let rr = registration_routing(uci, res, iface, rec);
 	uci = rr.uci;
 	let routing = rr.routing;
-	applied = { name: s.name, gen: rr.gen, failed: rr.failed };
+	applied = { name: s.name, gen: rec ? rec.gen : null, failed: rr.failed,
+		recorded: rec ? record_routing(s.name, rec.gen, rr.failed) : true, from_registration: registration_dns(res) };
 	for (let note in routing.notes)
 		_common.log('routing: ' + note);
 
@@ -1112,31 +1152,30 @@ function apply_inner(uci, instance) {
 // catch_up's body, under the instance lock.
 function catch_up_locked(uci, name) {
 	// The settings as they are now, not as the caller saw them before it
-	// waited: a disconnect in between turned the instance off, and nothing
-	// may be brought back for it.
-	if (type(uci.unload) == 'function') {
-		uci.unload('burrow');
-		uci.unload('network');
-	}
-	let res = _instance.resolve(uci, name);
+	// waited: a disconnect in between turned the instance off, a deletion
+	// removed it, and nothing may be brought back for it.
+	let cur = current(uci, name);
+	if (!cur.ok)
+		return { ok: true, caught_up: false };
+	let res = cur.res;
 	if (!res.ok)
 		return { ok: false, caught_up: false, error: { code: 'invalid_input', message: res.error } };
 	let s = res.s;
 	let iface = validate_interface(s.interface);
 	let rec = _registration.read(s.name);
-	if (!iface || !s.enabled || !_registration.owed(rec))
+	if (!iface || !s.enabled || !owes(uci, res, rec))
 		return { ok: true, caught_up: false };
 	// Before anything below reloads netifd: what the heal puts back.
 	let snap = wan_default_snapshot();
 	let out = { ok: true, caught_up: false };
 	let rr = registration_routing(uci, res, iface, rec);
 	uci = rr.uci;
-	record_routing(s.name, rec.gen, rr.failed);
+	let recorded = record_routing(s.name, rec.gen, rr.failed);
 	if (length(rr.failed)) {
 		// The resolvers are not in force and stay owed; the interface is
 		// still brought up on its key and addresses below.
 		out.ok = false;
-		out.error = routing_failure(rr.failed);
+		out.error = routing_failure(rr.failed, recorded, registration_dns(res));
 	} else {
 		out.dns_applied = true;
 	}
@@ -1162,7 +1201,7 @@ function catch_up_locked(uci, name) {
 		if (up)
 			finish_activation(s.name, rec.gen, true);
 	}
-	out.caught_up = !_registration.owed(_registration.read(s.name));
+	out.caught_up = !owes(uci, res, _registration.read(s.name));
 	restore_wan_default(snap);
 	return out;
 }
@@ -1179,25 +1218,34 @@ function catch_up_locked(uci, name) {
 // failure, and parked so status and the log say why.
 // Returns { ok, caught_up, dns_applied?, restarted?, waiting_for_uplink?,
 // activation_pending?, error? }; caught_up is false when nothing was owed.
-function catch_up(uci, instance, res) {
-	res = res || _instance.resolve(uci, instance);
-	if (!res.ok)
-		return { ok: false, caught_up: false, error: { code: 'invalid_input', message: res.error } };
-	let s = res.s;
-	let iface = validate_interface(s.interface);
-	if (!iface || !s.enabled || !_registration.owed(_registration.read(s.name)))
-		return { ok: true, caught_up: false };
-	// One catch-up of an instance at a time, and none while a key operation
-	// of it runs: under the instance's registration lock, with the record
-	// and the settings re-read inside it, so a caller that waited works on
-	// the generation that is current by then and never writes an older one's
-	// resolvers, nor brings back an instance turned off meanwhile.
-	let out = _registration.with_instance(s.name, function() {
-		return catch_up_locked(uci, s.name);
-	}, _registration.io.catch_up_wait_ms);
+function catch_up(uci, instance, res, held) {
+	let name = validate_instance(instance) || 'main';
+	// Cheap first look without the lock, for a caller that does not hold it.
+	if (!held) {
+		res = res || _instance.resolve(uci, name);
+		if (!res.ok)
+			return { ok: false, caught_up: false, error: { code: 'invalid_input', message: res.error } };
+		if (!validate_interface(res.s.interface) || !res.s.enabled || !owes(uci, res, _registration.read(name)))
+			return { ok: true, caught_up: false };
+	}
+	// One catch-up of an instance at a time, and none while another
+	// operation of it runs: under the instance's lock, with the record and
+	// the settings re-read inside it, so a caller that waited works on the
+	// generation that is current by then and never writes an older one's
+	// resolvers, nor brings back an instance turned off or deleted meanwhile.
+	let out = _registration.with_instance(name, function() {
+		return catch_up_locked(uci, name);
+	}, _registration.io.catch_up_wait_ms, held);
 	if (out.caught_up == null)
 		out.caught_up = false;
 	return out;
+}
+
+// Whether the instance owes its interface an activation or its resolvers
+// (the reconcile asks every tick). Read only.
+function owes_activation(uci, name) {
+	let res = _instance.resolve(uci, name);
+	return res.ok && owes(uci, res, _registration.read(res.s.name));
 }
 
 // Renew one instance's registration in place (the daemon schedules it from
@@ -1206,38 +1254,56 @@ function catch_up(uci, instance, res) {
 // change has still not been brought up (catch_up). A tunnel left running on
 // the old key would stop working the moment the provider dropped it.
 function renew_registration(uci, instance) {
-	let res = _instance.resolve(uci, instance);
-	if (!res.ok)
-		return { ok: false, error: { code: 'invalid_input', message: res.error } };
-	let r = _registration.renew(uci, res);
-	if (!r.ok)
+	let name = validate_instance(instance) || 'main';
+	// The renewal and its catch-up are one operation under the instance lock.
+	let out = _registration.with_instance(name, function() {
+		let cur = current(uci, name);
+		if (!cur.ok)
+			return { ok: false, error: { code: 'invalid_input', message: cur.error } };
+		let res = cur.res;
+		if (!res.ok)
+			return { ok: false, error: { code: 'invalid_input', message: res.error } };
+		let r = _registration.renew(uci, res, true);
+		if (!r.ok)
+			return r;
+		let a = catch_up(uci, name, res, true);
+		for (let k in [ 'dns_applied', 'restarted', 'waiting_for_uplink', 'activation_pending', 'error' ])
+			if (a[k] != null)
+				r[k] = a[k];
+		if (!a.ok)
+			r.ok = false;
 		return r;
-	let a = catch_up(uci, instance, res);
-	for (let k in [ 'dns_applied', 'restarted', 'waiting_for_uplink', 'activation_pending', 'error' ])
-		if (a[k] != null)
-			r[k] = a[k];
-	if (!a.ok)
-		r.ok = false;
-	return r;
+	}, _registration.io.lock_wait_ms);
+	return out;
 }
 
 function apply(uci, instance) {
-	// Before anything here reloads netifd: what the heal puts back.
-	let snap = wan_default_snapshot();
-	applied = null;
-	let res = apply_inner(uci, instance);
-	if (type(res) == 'object' && res.state == 'success' && applied) {
-		finish_activation(applied.name, applied.gen);
-		if (length(applied.failed)) {
-			// Connected, but what the registration asks of the routing is
-			// not in force: said so, and owed (apply_inner recorded it).
-			res.state = 'partial_failure';
-			res.dns_applied = false;
-			res.error = routing_failure(applied.failed).message;
+	let name = validate_instance(instance) || 'main';
+	// The whole apply under the instance lock: no renewal, catch-up,
+	// rotation, disconnect or teardown of this instance runs in the middle of
+	// it, and it starts from the settings as they are once it has the lock.
+	let out = _registration.with_instance(name, function() {
+		reread(uci);
+		// Before anything here reloads netifd: what the heal puts back.
+		let snap = wan_default_snapshot();
+		applied = null;
+		let res = apply_inner(uci, name);
+		if (type(res) == 'object' && res.state == 'success' && applied) {
+			finish_activation(applied.name, applied.gen, true);
+			if (length(applied.failed)) {
+				// Connected, but what the registration asks of the routing is
+				// not in force: said so, with whether anything will retry it.
+				res.state = 'partial_failure';
+				res.dns_applied = false;
+				res.error = routing_failure(applied.failed, applied.recorded, applied.from_registration).message;
+			}
 		}
-	}
-	restore_wan_default(snap);
-	return res;
+		restore_wan_default(snap);
+		return res;
+	}, _registration.io.lock_wait_ms);
+	if (out.ok === false && type(out.error) == 'object')
+		return { state: 'failure', error: out.error.message, code: out.error.code };
+	return out;
 }
 
 // ── Asynchronous apply (worker + status file) ────────────────────────────
@@ -1414,17 +1480,21 @@ function start_apply(instance) {
 // for no IPv6 guard while the instance keeps running; this is the other thing.
 // The next apply re-enables everything.
 function disconnect(uci, instance) {
-	let s = load_settings(uci, instance);
-	let iface = validate_interface(s.interface);
-	if (!iface)
-		return { error: 'invalid interface name' };
-	// Before anything here reloads netifd: what the heal puts back.
-	let snap = wan_default_snapshot();
-	// The DNS override goes with the rest of the enforcement, and a catch-up
-	// must not put it back or bring the tunnel up again halfway: under the
-	// instance lock, which a catch-up takes too (and then finds the instance
-	// off).
-	let done = _registration.with_instance(s.name, function() {
+	let name = validate_instance(instance) || 'main';
+	// The whole disconnect under the instance lock, from the settings as they
+	// are once it has it: the DNS override goes with the rest of the
+	// enforcement, and a catch-up must not put it back or bring the tunnel up
+	// again halfway (it takes the same lock, and then finds the instance off).
+	let out = _registration.with_instance(name, function() {
+		let cur = current(uci, name);
+		if (!cur.ok)
+			return { error: cur.error };
+		let s = load_settings(uci, name);
+		let iface = validate_interface(s.interface);
+		if (!iface)
+			return { error: 'invalid interface name' };
+		// Before anything here reloads netifd: what the heal puts back.
+		let snap = wan_default_snapshot();
 		uci.set('burrow', s.name, 'enabled', '0');
 		uci.commit('burrow');
 
@@ -1440,12 +1510,12 @@ function disconnect(uci, instance) {
 			uci.commit('network');
 		}
 		run([ 'ifdown', iface ]);
-		return { ok: true };
+		restore_wan_default(snap);
+		return { ok: true, interface: iface };
 	}, _registration.io.catch_up_wait_ms);
-	restore_wan_default(snap);
-	if (done.ok === false)
-		return { error: done.error.message, code: done.error.code };
-	return { ok: true, interface: iface };
+	if (type(out.error) == 'object')
+		return { error: out.error.message, code: out.error.code };
+	return out;
 }
 
 // Forget the instance's WireGuard identity so it goes back to "not
@@ -1458,45 +1528,52 @@ function disconnect(uci, instance) {
 // secret store. Both go too (burrow.registration unregister), or the dropped
 // key keeps occupying a device slot.
 function clear_credentials(uci, instance) {
-	let s = load_settings(uci, instance);
-	let iface = validate_interface(s.interface);
-	if (!iface)
-		return { error: 'invalid interface name' };
+	let name = validate_instance(instance) || 'main';
+	// One operation under the instance lock, from taking the tunnel down to
+	// removing the key: a registration cannot land between giving the old one
+	// up and removing its key, and a clear that has to wait for another
+	// operation changes nothing at all.
+	let out = _registration.with_instance(name, function() {
+		let cur = current(uci, name);
+		if (!cur.ok)
+			return { error: cur.error };
+		let s = load_settings(uci, name);
+		let iface = validate_interface(s.interface);
+		if (!iface)
+			return { error: 'invalid interface name' };
 
-	run([ 'ifdown', iface ]);
+		run([ 'ifdown', iface ]);
 
-	// Giving the registration up and removing its key from the interface are
-	// one operation under the instance lock: a registration landing between
-	// them would have its fresh key deleted while its record stays.
-	let res = _instance.resolve(uci, s.name);
-	let unreg = _registration.unregister(uci, res.ok ? res : null, s.name, function() {
-		let peer = find_peer(uci, iface);
-		if (peer)
-			uci.delete('network', peer);
-		let guard = _routing.reconcile_endpoint_guard(uci, { interface: iface, enabled: false });
-		if (uci.get('network', iface) != null) {
-			uci.delete('network', iface, 'private_key');
-			uci.delete('network', iface, 'addresses');
-			uci.delete('network', iface, _registration.IFACE_TAG);
-			// Keep the interface itself: the settings that describe it are
-			// kept as well, so leave netifd a section to bring back up — just
-			// not on boot.
-			uci.set('network', iface, 'auto', '0');
+		let res = cur.res;
+		let unreg = _registration.unregister(uci, res.ok ? res : null, s.name, function() {
+			let peer = find_peer(uci, iface);
+			if (peer)
+				uci.delete('network', peer);
+			let guard = _routing.reconcile_endpoint_guard(uci, { interface: iface, enabled: false });
+			if (uci.get('network', iface) != null) {
+				uci.delete('network', iface, 'private_key');
+				uci.delete('network', iface, 'addresses');
+				uci.delete('network', iface, _registration.IFACE_TAG);
+				// Keep the interface itself: the settings that describe it
+				// are kept as well, so leave netifd a section to bring back
+				// up — just not on boot.
+				uci.set('network', iface, 'auto', '0');
+			}
+			uci.commit('network');
+			return { guard: guard };
+		}, true);
+		// The guard has to leave the kernel too, and ifdown reloads nothing.
+		if (unreg.local.guard) {
+			_routing.settle_network();
 		}
-		uci.commit('network');
-		return { guard: guard };
-	});
-	if (unreg.local == null)
-		return { error: unreg.error ? unreg.error.message : 'the identity could not be cleared',
-			code: unreg.error ? unreg.error.code : null };
-	// The guard has to leave the kernel too, and ifdown reloads nothing.
-	if (unreg.local.guard) {
-		_routing.settle_network();
-	}
-	log('cleared the WireGuard identity of ' + s.name);
-	let out = { ok: true, interface: iface };
-	if (unreg.retained)
-		out.retained = unreg.message || true;
+		log('cleared the WireGuard identity of ' + s.name);
+		let o = { ok: true, interface: iface };
+		if (unreg.retained)
+			o.retained = unreg.message || true;
+		return o;
+	}, _registration.io.lock_wait_ms);
+	if (type(out.error) == 'object')
+		return { error: out.error.message, code: out.error.code };
 	return out;
 }
 
@@ -1515,43 +1592,51 @@ function create_instance(uci, name, provider) {
 		return { error: 'invalid instance name' };
 	if (name == 'globals')
 		return { error: 'this name is reserved' };
-	if (uci.get('burrow', name) != null)
-		return { error: 'an instance with this name already exists' };
-	let prov = null;
-	if (provider != null && provider != '') {
-		let r = _instance.provider(provider);
-		if (!r.ok)
-			return { error: join('; ', r.problems) };
-		prov = r.provider;
-		let limit = prov.capabilities.device_limit;
-		if (type(limit) == 'int' && limit > 0) {
-			let used = 0;
-			for (let other in _common.list_instances(uci))
-				if (load_settings(uci, other).provider == prov.id)
-					used++;
-			if (used >= limit)
-				return { error: sprintf('%s allows %d device(s) and %d instance(s) already use them; ' +
-					'remove a device or an instance first', prov.name, limit, used),
-					code: 'device_limit' };
+	// Under the instance's lock: a deletion of the same name finishes before
+	// the name is checked and taken.
+	let out = _registration.with_instance(name, function() {
+		reread(uci);
+		if (uci.get('burrow', name) != null)
+			return { error: 'an instance with this name already exists' };
+		let prov = null;
+		if (provider != null && provider != '') {
+			let r = _instance.provider(provider);
+			if (!r.ok)
+				return { error: join('; ', r.problems) };
+			prov = r.provider;
+			let limit = prov.capabilities.device_limit;
+			if (type(limit) == 'int' && limit > 0) {
+				let used = 0;
+				for (let other in _common.list_instances(uci))
+					if (load_settings(uci, other).provider == prov.id)
+						used++;
+				if (used >= limit)
+					return { error: sprintf('%s allows %d device(s) and %d instance(s) already use them; ' +
+						'remove a device or an instance first', prov.name, limit, used),
+						code: 'device_limit' };
+			}
 		}
-	}
 
-	let iface = validate_interface('pv_' + name);
-	if (!iface)
-		return { error: 'instance name is too long for an interface name' };
-	let taken = false;
-	for (let other in _common.list_instances(uci))
-		if (load_settings(uci, other).interface == iface)
-			taken = true;
-	if (taken || uci.get('network', iface) != null)
-		return { error: 'interface ' + iface + ' already exists' };
+		let iface = validate_interface('pv_' + name);
+		if (!iface)
+			return { error: 'instance name is too long for an interface name' };
+		let taken = false;
+		for (let other in _common.list_instances(uci))
+			if (load_settings(uci, other).interface == iface)
+				taken = true;
+		if (taken || uci.get('network', iface) != null)
+			return { error: 'interface ' + iface + ' already exists' };
 
-	uci.set('burrow', name, 'instance');
-	uci.set('burrow', name, 'interface', iface);
-	uci.set('burrow', name, 'provider', prov ? prov.id : '');
-	uci.set('burrow', name, 'enabled', prov ? '1' : '0');
-	uci.commit('burrow');
-	return { ok: true, instance: name, interface: iface, provider: prov ? prov.id : null };
+		uci.set('burrow', name, 'instance');
+		uci.set('burrow', name, 'interface', iface);
+		uci.set('burrow', name, 'provider', prov ? prov.id : '');
+		uci.set('burrow', name, 'enabled', prov ? '1' : '0');
+		uci.commit('burrow');
+		return { ok: true, instance: name, interface: iface, provider: prov ? prov.id : null };
+	}, _registration.io.lock_wait_ms);
+	if (type(out.error) == 'object')
+		return { error: out.error.message, code: out.error.code };
+	return out;
 }
 
 // Delete an instance: stamped routing/firewall objects, the netifd
@@ -1560,72 +1645,76 @@ function create_instance(uci, name, provider) {
 // its options are reset to the shipped defaults (the migration stamp is
 // kept).
 function delete_instance(uci, name) {
-	if (uci.get('burrow', name) == null)
+	if (!validate_instance(name) || validate_instance(name) != name)
 		return { error: 'no such instance' };
+	// One operation under the instance lock, from giving the registration up
+	// to removing (or, for 'main', resetting) the configuration: nothing can
+	// register for the instance, catch it up or bring it back in between,
+	// and whatever waited for the lock finds it gone (or reset) afterwards.
+	let out = _registration.with_instance(name, function() {
+		let cur = current(uci, name);
+		if (!cur.ok)
+			return { error: cur.error };
+		let s = load_settings(uci, name);
+		let iface = validate_interface(s.interface);
+		if (!iface)
+			return { error: 'invalid interface name' };
 
-	let s = load_settings(uci, name);
-	let iface = validate_interface(s.interface);
-	if (!iface)
-		return { error: 'invalid interface name' };
+		// Before anything here reloads netifd: what the heal puts back.
+		let snap = wan_default_snapshot();
+		let res = cur.res;
+		let unreg = _registration.unregister(uci, res.ok ? res : null, name, function() {
+			// Remove stamped artifacts by enforcing the all-off state.
+			s.auto_routing = false;
+			s.killswitch = false;
+			s.ipv6_mode = 'off';
+			s.vpn_dns = 'off';
+			s.source_networks = [];
+			let routing = enforce_routing(uci, s);
+			uci = commit_routing(uci, routing, iface);
 
-	// Before anything here reloads netifd: what the heal puts back.
-	let snap = wan_default_snapshot();
-	// Giving the registration up, the all-off enforcement (the DNS override
-	// among it) and removing the interface are one operation under the
-	// instance lock: no registration or catch-up may land in between.
-	let res = _instance.resolve(uci, name);
-	let unreg = _registration.unregister(uci, res.ok ? res : null, name, function() {
-		// Remove stamped artifacts by enforcing the all-off state.
-		s.auto_routing = false;
-		s.killswitch = false;
-		s.ipv6_mode = 'off';
-		s.vpn_dns = 'off';
-		s.source_networks = [];
-		let routing = enforce_routing(uci, s);
-		uci = commit_routing(uci, routing, iface);
+			run([ 'ifdown', iface ]);
+			let peer = find_peer(uci, iface);
+			if (peer)
+				uci.delete('network', peer);
+			// The guard is stamped with the interface, not nested in it, so
+			// deleting the interface section does not take it along.
+			let guard = _routing.reconcile_endpoint_guard(uci, { interface: iface, enabled: false });
+			if (uci.get('network', iface) != null && uci.get('network', iface, 'vpn_type') == 'burrow')
+				uci.delete('network', iface);
+			uci.commit('network');
 
-		run([ 'ifdown', iface ]);
-		let peer = find_peer(uci, iface);
-		if (peer)
-			uci.delete('network', peer);
-		// The guard is stamped with the interface, not nested in it, so
-		// deleting the interface section does not take it along.
-		let guard = _routing.reconcile_endpoint_guard(uci, { interface: iface, enabled: false });
-		if (uci.get('network', iface) != null && uci.get('network', iface, 'vpn_type') == 'burrow')
-			uci.delete('network', iface);
-		uci.commit('network');
-		return { guard: guard };
-	});
-	if (unreg.local == null) {
-		restore_wan_default(snap);
-		return { error: unreg.error ? unreg.error.message : 'the instance could not be deleted',
-			code: unreg.error ? unreg.error.code : null };
-	}
-	if (unreg.local.guard) {
-		_routing.settle_network();
-	}
-	_underlay.unpark(name);
-
-	if (name == 'main') {
-		let all = uci.get_all('burrow', 'main');
-		for (let k in all) {
-			if (substr(k, 0, 1) == '.' || k == 'config_version')
-				continue;
-			uci.delete('burrow', 'main', k);
+			// The configuration last. 'main' is reset to the shipped defaults
+			// instead (the migration stamp is kept): it anchors the shared
+			// cache options and the UI.
+			if (name == 'main') {
+				let all = uci.get_all('burrow', 'main');
+				for (let k in all) {
+					if (substr(k, 0, 1) == '.' || k == 'config_version')
+						continue;
+					uci.delete('burrow', 'main', k);
+				}
+			} else {
+				uci.delete('burrow', name);
+			}
+			uci.commit('burrow');
+			return { guard: guard };
+		}, true);
+		if (unreg.local.guard) {
+			_routing.settle_network();
 		}
-		uci.commit('burrow');
+		_underlay.unpark(name);
 		restore_wan_default(snap);
-		return { ok: true, reset: name, interface: iface };
-	}
-
-	uci.delete('burrow', name);
-	uci.commit('burrow');
-	restore_wan_default(snap);
-	return { ok: true, deleted: name, interface: iface };
+		return (name == 'main') ? { ok: true, reset: name, interface: iface } :
+			{ ok: true, deleted: name, interface: iface };
+	}, _registration.io.lock_wait_ms);
+	if (type(out.error) == 'object')
+		return { error: out.error.message, code: out.error.code };
+	return out;
 }
 
 return {
-	ensure_registration, renew_registration, catch_up, current_peer, restore_peer, write_relay,
+	ensure_registration, renew_registration, catch_up, owes_activation, reread, current_peer, restore_peer, write_relay,
 	build_peer, endpoint_text, bring_up, parked, WAITING, ACTIVATION_FAILED,
 	instance_of,
 	verify_handshake, connect_one, apply, disconnect, clear_credentials,

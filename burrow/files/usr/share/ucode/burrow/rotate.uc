@@ -335,9 +335,22 @@ function rotate(uci, instance) {
 
 	// Before anything here reloads netifd: what the heal puts back.
 	let snap = wan_default_snapshot();
+	let name = validate_instance(instance) || 'main';
 	let res;
 	try {
-		res = rotate_inner(uci, instance);
+		// And then the instance lock (rotation, then instance: the one
+		// order): no apply, renewal or teardown of the instance runs in the
+		// middle of a rotation, and the rotation starts from the settings as
+		// they are once it has the lock — an instance deleted meanwhile is
+		// left alone.
+		res = _registration.with_instance(name, function() {
+			_apply.reread(uci);
+			if (uci.get('burrow', name) == null)
+				return { skipped: true, reason: 'no such instance' };
+			return rotate_inner(uci, instance);
+		}, _registration.io.catch_up_wait_ms);
+		if (type(res) == 'object' && res.ok === false && type(res.error) == 'object')
+			res = { skipped: true, reason: res.error.message, busy: true };
 	} catch (e) {
 		res = { error: 'rotation error: ' + e };
 	}
@@ -403,7 +416,7 @@ function reconcile_one(uci, s, by, data) {
 	let st = by[iface];
 	// A registration generation the interface has not been brought up on:
 	// owed whether the interface is down or still up on its previous one.
-	let owed = _registration.owed(_registration.read(name));
+	let owed = _apply.owes_activation(uci, name);
 
 	if (st && st.up) {
 		let why = _underlay.leak(data, ep.addr);
@@ -416,11 +429,20 @@ function reconcile_one(uci, s, by, data) {
 			return 'leak';
 		}
 		if (!nohost && owner == 'none') {
+			// The pin is the instance's interface configuration: written
+			// under its lock, and only while the instance is still there.
 			let res = _underlay.pick(data, ep.addr);
-			if (res.iface && _underlay.set_pin(uci, iface, res.iface)) {
-				commit_pending(uci);
-				_common.log(name + ': endpoint pinned to uplink ' + res.iface);
-			}
+			if (res.iface)
+				_registration.with_instance(name, function() {
+					_apply.reread(uci);
+					if (uci.get('burrow', name) == null || uci.get('network', iface) == null)
+						return null;
+					if (_underlay.set_pin(uci, iface, res.iface)) {
+						commit_pending(uci);
+						_common.log(name + ': endpoint pinned to uplink ' + res.iface);
+					}
+					return null;
+				}, _registration.io.tick_wait_ms);
 		}
 		if (!owed) {
 			_underlay.unpark(name, 'connected');
@@ -454,18 +476,43 @@ function reconcile_one(uci, s, by, data) {
 	let lock = acquire_lock(lock_path(name), 300);
 	if (!lock)
 		return 'busy';
-	let up = false, cu = null;
+	let up = false, cu = null, busy = false, vanished = false;
 	try {
-		if (owed) {
-			cu = _apply.catch_up(uci, name);
+		// Under the instance lock too, briefly (the tick walks every
+		// instance): settings and debt as they are once it has it, and
+		// nothing brought back for an instance disabled or deleted meanwhile.
+		let r = _registration.with_instance(name, function() {
+			_apply.reread(uci);
+			let now = load_settings(uci, name);
+			if (uci.get('burrow', name) == null || !now.enabled || uci.get('network', iface) == null)
+				return { vanished: true };
+			if (_apply.owes_activation(uci, name)) {
+				owed = true;
+				return { cu: _apply.catch_up(uci, name, null, true) };
+			}
+			owed = false;
+			return { up: bring_up(iface, uci) };
+		}, _registration.io.tick_wait_ms);
+		if (r.ok === false) {
+			busy = true;
+		} else if (r.vanished) {
+			vanished = true;
+		} else if (r.cu) {
+			cu = r.cu;
 			up = cu.caught_up;
 		} else {
-			up = bring_up(iface, uci);
+			up = r.up;
 		}
 	} catch (e) {
 		_common.log(name + ': bringing the tunnel up failed: ' + e);
 	}
 	release_lock(lock);
+	if (busy)
+		return 'busy';
+	if (vanished) {
+		_underlay.unpark(name);
+		return 'inactive';
+	}
 	if (up)
 		_common.log(name + ': bringing the tunnel up' + (via ? ' through uplink ' + via : ''));
 	// The gate let it through (and so cleared its park) but ifup failed: what
@@ -501,12 +548,19 @@ function uplink_reconcile(uci) {
 			// and disabled ones (which lose theirs) included. Bring_up keeps
 			// them current for every package ifup; this covers the instances
 			// no package ifup has touched since this version was installed.
-			let guards = false;
+			// Each under that instance's lock, committed before it is let
+			// go: a deletion of the instance can then not land between
+			// reading its settings and writing its guard, which would leave
+			// a guard behind for an instance that no longer exists. A busy
+			// instance keeps its guard as it is until the next tick.
 			for (let n in _common.list_instances(uci))
-				if (_routing.reconcile_endpoint_guard(uci, load_settings(uci, n)))
-					guards = true;
-			if (guards)
-				commit_pending(uci);
+				_registration.with_instance(n, function() {
+					_apply.reread(uci);
+					if (uci.get('burrow', n) != null &&
+					    _routing.reconcile_endpoint_guard(uci, load_settings(uci, n)))
+						commit_pending(uci);
+					return null;
+				}, _registration.io.tick_wait_ms);
 			for (let n in _common.list_instances(uci))
 				out[n] = reconcile_one(uci, load_settings(uci, n), by, data);
 			// One reload for whatever this run committed — and for anything an

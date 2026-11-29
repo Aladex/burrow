@@ -691,9 +691,10 @@ function config(sections) {
 	out = ROT.uplink_reconcile(f.uci);
 	check('so the tick after leaves the running tunnel alone', out.main == 'up' && ifups() == 3, sprintf('%J', out));
 
-	// An apply with a renewal in between its registration and its peer
-	// write: the renewal's key and addresses stay together, and the
-	// generation the apply did not bring up stays owed.
+	// An apply with a renewal attempted between its registration and its
+	// peer write: the apply holds the instance lock throughout, so the
+	// renewal waits; once the apply is done it goes through, keeps its key
+	// and addresses together, and the tick catches the interface up on it.
 	f = running();
 	up_now = false;
 	writefile(STATE + '/ifup-ok', '');
@@ -712,15 +713,20 @@ function config(sections) {
 			renewed = R.renew(f.uci, I.resolve(f.uci, 'main'));
 		return real_peer(ctx, server, hop_mode, entry);
 	};
+	R.io.lock_wait_ms = 300;
 	ap = A.apply(f.uci, 'main');
 	prov.peer = real_peer;
+	R.io.lock_wait_ms = 90000;
+	check('a renewal between an apply\'s registration and its peer write waits for the apply', renewed &&
+		renewed.ok === false && renewed.error.code == 'busy', sprintf('%J', renewed));
+	check('which completes with store and interface in agreement, owing nothing', ap.state == 'success' &&
+		agree(f.uci) && !R.owed(R.read('main')), sprintf('%J', ap));
+	renewed = R.renew(f.uci, I.resolve(f.uci, 'main'));
 	rec = R.read('main');
-	check('a renewal between an apply\'s registration and its peer write goes through', renewed && renewed.ok === true &&
-		renewed.addresses_changed === true, sprintf('%J', renewed));
-	check('and the interface carries that renewal\'s addresses, as the store does', ap.state == 'success' &&
-		agree(f.uci) && index(rec.registration.addresses[0], '10.64.7.') == 0,
-		sprintf('%J', [ ap.state, rec.registration.addresses, f.uci.get('network', 'burrow', 'addresses') ]));
-	check('and its generation, which the apply did not bring up, is still owed', R.owed(rec) === true);
+	check('and the renewal then carries its addresses to the interface, as to the store', renewed.ok === true &&
+		renewed.addresses_changed === true && agree(f.uci) && index(rec.registration.addresses[0], '10.64.7.') == 0,
+		sprintf('%J', [ renewed, rec.registration.addresses, f.uci.get('network', 'burrow', 'addresses') ]));
+	check('its generation owed until brought up', R.owed(rec) === true);
 	out = ROT.uplink_reconcile(f.uci);
 	check('until the next tick catches up on it', out.main == 'brought up' && !R.owed(R.read('main')) &&
 		agree(f.uci), sprintf('%J', out));
@@ -1112,6 +1118,212 @@ function config(sections) {
 	R.io.lock_wait_ms = 90000;
 	check('a renewal while an instance is disconnected waits for it', disc.ok === true && inner_renew &&
 		inner_renew.ok === false && inner_renew.error.code == 'busy', sprintf('%J', inner_renew));
+
+	RT.netifd_dump = real_dump;
+	UL.unpark('main');
+	unlink(STATE + '/ubus-reload-ok');
+	unlink(STATE + '/ifup-ok');
+	unlink(STATE + '/ifup.log');
+	unlink(R.STORE);
+}
+
+// ── an operation of an instance runs whole, and nothing outlives a teardown ─
+// Every operation holds the instance lock from its first step to its last
+// and starts from the settings as they are once it has it. A debt the store
+// cannot record is still found, from the interface itself.
+{
+	const UL = require('burrow.underlay');
+	const CMN = require('burrow.common');
+	const ROT = require('burrow.rotate');
+	let real_dump = RT.netifd_dump;
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+	writefile(STATE + '/ubus-reload-ok', '');
+	writefile(STATE + '/ifup-ok', '');
+	let setup = function(vpn_dns) {
+		unlink(R.STORE);
+		unlink(STATE + '/local.json');
+		UL.unpark('main');
+		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', auto_routing: '1', vpn_dns: vpn_dns, cache_dir: RUN, country_code: 'nl' } },
+			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } }, firewall: {}, dhcp: {} };
+		let uci = cursor();
+		CACHE.write_cache(CACHE.build_document('local', [ SV.server('NL#1', { country: 'nl', host: '198.51.100.7' }) ]),
+			CMN.cache_file_path(CMN.load_settings(uci, 'main'), 'local'));
+		return uci;
+	};
+	let ifdowns = function() { return length(split(trim(readfile(STATE + '/ifdown.log') || ''), '\n')); };
+	let prov = I.resolve(cursor(), 'main').provider;
+	let real_write = R.io.write_store;
+
+	// A failed resolver commit whose debt the store cannot record either. A
+	// failed commit leaves the interface's configuration as it was, which a
+	// cursor without staging has to be told.
+	let unrecorded = function(variant) {
+		let uci = setup('off');
+		A.apply(uci, 'main');
+		uci.set('burrow', 'main', 'vpn_dns', variant);
+		uci.commit('burrow');
+		let was = { dns: uci.get('network', 'burrow', 'dns'), stamp: uci.get('network', 'burrow', 'burrow_managed_dns') };
+		let real_commit = uci.commit;
+		uci.commit = function(conf) { return (conf == 'network') ? false : real_commit(conf); };
+		R.io.write_store = function(all) { return false; };
+		let ap = A.apply(uci, 'main');
+		R.io.write_store = real_write;
+		uci.commit = real_commit;
+		for (let k, o in { dns: 'dns', stamp: 'burrow_managed_dns' })
+			if (was[k] == null)
+				uci.delete('network', 'burrow', o);
+			else
+				uci.set('network', 'burrow', o, was[k]);
+		return { uci: uci, ap: ap };
+	};
+	let u = unrecorded('assigned');
+	let rec = R.read('main');
+	check('an apply whose resolvers and whose debt both fail to persist says exactly that', u.ap.state == 'partial_failure' &&
+		index(u.ap.error, 'could not be recorded') >= 0 && index(u.ap.error, 'next tick still finds') >= 0,
+		sprintf('%J', u.ap));
+	check('the store holds no debt for it', rec.routing_owed == null && !R.owed(rec), sprintf('%J', rec));
+	check('but the interface itself shows the registration\'s resolvers missing', A.owes_activation(u.uci, 'main') === true);
+	let r = A.catch_up(u.uci, 'main');
+	check('so the next catch-up puts them in force', r.ok === true && r.caught_up === true && r.dns_applied === true &&
+		sprintf('%J', u.uci.get('network', 'burrow', 'dns')) == sprintf('%J', R.read('main').registration.dns.v4) &&
+		A.owes_activation(u.uci, 'main') === false, sprintf('%J', r));
+	u = unrecorded('standard');
+	check('for resolvers not bound to the registration it says nothing will retry them', u.ap.state == 'partial_failure' &&
+		index(u.ap.error, 'nothing will retry it') >= 0, sprintf('%J', u.ap));
+
+	// Clearing the credentials while another operation holds the lock:
+	// nothing at all happens, the tunnel included.
+	let uci = setup('assigned');
+	A.apply(uci, 'main');
+	let downs = ifdowns();
+	R.io.lock_wait_ms = 300;
+	let cl = R.with_instance('main', function() { return A.clear_credentials(uci, 'main'); });
+	R.io.lock_wait_ms = 90000;
+	check('a clear that has to wait for another operation does not take the tunnel down', cl.code == 'busy' &&
+		ifdowns() == downs && R.read('main') != null && uci.get('network', 'burrow', 'private_key') != null,
+		sprintf('%J', [ cl, ifdowns(), downs ]));
+
+	// Resetting 'main': a registration attempted after the local teardown
+	// but before the reset waits for it, and whatever waited finds the
+	// instance reset and creates nothing.
+	uci = setup('assigned');
+	A.apply(uci, 'main');
+	R.io.lock_wait_ms = 300;
+	let real_guard = RT.reconcile_endpoint_guard, inner = null;
+	RT.reconcile_endpoint_guard = function(cu, st) {
+		if (inner == null && st && st.enabled === false)
+			inner = A.apply(uci, 'main');
+		return real_guard(cu, st);
+	};
+	let del = A.delete_instance(uci, 'main');
+	RT.reconcile_endpoint_guard = real_guard;
+	R.io.lock_wait_ms = 90000;
+	check('an apply attempted inside a reset of main waits for it', inner && inner.state == 'failure' &&
+		inner.code == 'busy', sprintf('%J', inner));
+	check('and the reset leaves no registration, no key and no provider behind', del.ok === true && del.reset == 'main' &&
+		R.read('main') == null && uci.get('network', 'burrow') == null && uci.get('burrow', 'main', 'provider') == null,
+		sprintf('%J', del));
+	uci = setup('assigned');
+	A.apply(uci, 'main');
+	let real_with = R.with_instance, hooked = false;
+	R.with_instance = function(inst, fn, wait, held) {
+		if (!hooked && !held) {
+			hooked = true;
+			A.delete_instance(uci, 'main');
+		}
+		return real_with(inst, fn, wait, held);
+	};
+	let ap = A.apply(uci, 'main');
+	R.with_instance = real_with;
+	check('an apply that waited behind the reset refuses the reset instance', ap.state == 'failure' &&
+		ap.runnable === false, sprintf('%J', ap));
+	check('and recreates neither its registration nor its interface', R.read('main') == null &&
+		uci.get('network', 'burrow') == null && uci.get('network', 'burrow', 'private_key') == null);
+
+	// Right after a reset releases the lock, an apply finds it complete:
+	// the configuration reset with it, so nothing is registered again.
+	uci = setup('assigned');
+	A.apply(uci, 'main');
+	let armed = true, after = null;
+	R.with_instance = function(inst, fn, wait, held) {
+		let r = real_with(inst, fn, wait, held);
+		if (armed && !held && inst == 'main') {
+			armed = false;
+			after = A.apply(uci, 'main');
+		}
+		return r;
+	};
+	del = A.delete_instance(uci, 'main');
+	R.with_instance = real_with;
+	check('an apply right after a reset finds main reset and registers nothing', del.ok === true && after &&
+		after.state == 'failure' && after.runnable === false && R.read('main') == null &&
+		uci.get('network', 'burrow') == null, sprintf('%J', [ del, after ]));
+
+	// The reconcile writes an instance's endpoint guard under its lock: a
+	// deletion attempted meanwhile waits, so no guard is written for an
+	// instance that is gone.
+	uci = setup('assigned');
+	A.apply(uci, 'main');
+	R.io.lock_wait_ms = 300;
+	let inner_del = null;
+	RT.reconcile_endpoint_guard = function(cu, st) {
+		if (inner_del == null && st && st.name == 'main' && st.enabled)
+			inner_del = A.delete_instance(uci, 'main');
+		return real_guard(cu, st);
+	};
+	ROT.uplink_reconcile(uci);
+	RT.reconcile_endpoint_guard = real_guard;
+	R.io.lock_wait_ms = 90000;
+	check('a deletion while the reconcile writes the instance\'s guard waits for it', inner_del &&
+		inner_del.code == 'busy' && uci.get('burrow', 'main', 'provider') == 'local', sprintf('%J', inner_del));
+
+	// Deleting another instance: a renewal that waited behind it refuses.
+	uci = setup('assigned');
+	global.MOCK_UCI.burrow.media = { '.type': 'instance', provider: 'local', interface: 'pv_media', enabled: '1' };
+	global.MOCK_UCI.network.pv_media = { '.type': 'interface', nohostroute: '1', auto: '1' };
+	uci = cursor();
+	R.ensure(uci, I.resolve(uci, 'media'));
+	hooked = false;
+	R.with_instance = function(inst, fn, wait, held) {
+		if (!hooked && !held) {
+			hooked = true;
+			A.delete_instance(uci, 'media');
+		}
+		return real_with(inst, fn, wait, held);
+	};
+	let rn = A.renew_registration(uci, 'media');
+	R.with_instance = real_with;
+	check('a renewal that waited behind a deletion refuses the deleted instance', rn.ok === false &&
+		index(rn.error.message, 'no such instance') >= 0 && R.read('media') == null &&
+		uci.get('network', 'pv_media') == null, sprintf('%J', rn));
+
+	// A rotation, and the reconcile's bring-up, while an apply runs: both
+	// wait for it (and here give up as busy) instead of moving the peer in
+	// its middle.
+	uci = setup('assigned');
+	A.apply(uci, 'main');
+	R.io.catch_up_wait_ms = 300;
+	R.io.tick_wait_ms = 300;
+	let rot = null, tick = null;
+	let real_peer = prov.peer;
+	prov.peer = function(ctx, server, hop_mode, entry) {
+		if (rot == null) {
+			rot = ROT.rotate(uci, 'main');
+			UL.park('main', 'test');
+			tick = ROT.uplink_reconcile(uci);
+		}
+		return real_peer(ctx, server, hop_mode, entry);
+	};
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: false, proto: 'wireguard' } ] }; };
+	ap = A.apply(uci, 'main');
+	prov.peer = real_peer;
+	R.io.catch_up_wait_ms = 20000;
+	R.io.tick_wait_ms = 2000;
+	UL.unpark('main');
+	check('a rotation during an apply waits for it', rot && rot.skipped === true && rot.busy === true, sprintf('%J', rot));
+	check('and so does the reconcile\'s bring-up', tick && tick.main == 'busy', sprintf('%J', tick));
+	check('while the apply completes', ap.state == 'success', sprintf('%J', ap));
 
 	RT.netifd_dump = real_dump;
 	UL.unpark('main');

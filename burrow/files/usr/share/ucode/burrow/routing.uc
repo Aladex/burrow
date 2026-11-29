@@ -2508,6 +2508,25 @@ function ipv6_state(uci, s, mode, connected) {
 // automatic mode; removes ONLY stamped objects when their toggle (or automatic
 // mode itself) is off. Never commits — the caller owns the transaction.
 // Returns { changed_network, changed_firewall, changed_dhcp, notes }.
+// The DNS override for `s` when its routing is managed: its resolvers in
+// order, or [].
+function dns_list(s, managed) {
+	return (managed && s.vpn_dns && s.vpn_dns != 'off' && type(s.dns_servers) == 'object')
+		? [ ...(s.dns_servers.v4 || []), ...(s.dns_servers.v6 || []) ] : [];
+}
+
+// Whether the interface's configuration carries the DNS override enforce()
+// would write for `s` — read from its stamp, so from what was committed, not
+// from any record of what should have been.
+function dns_in_force(uci, s) {
+	let det = detect(uci, s, false);
+	let active = is_active(s);
+	let managed = ((det.mode == 'auto') && active) || (steering_configured(s, det.mode) && active);
+	let want = join(' ', dns_list(s, managed));
+	let stamped = uci.get('network', s.interface, MARK + '_dns');
+	return (want == '') ? (stamped == null || stamped == '') : stamped == want;
+}
+
 function enforce(uci, s) {
 	let notes = [];
 	let cn = false, cf = false, cd = false;
@@ -2798,8 +2817,7 @@ function enforce(uci, s) {
 	// stamp records the addresses, not just the variant id, so a change of
 	// resolvers under the same id — or another provider's variant of the same
 	// name — re-applies instead of being skipped as "already set".
-	let dns = (managed && s.vpn_dns && s.vpn_dns != 'off' && type(s.dns_servers) == 'object')
-		? [ ...(s.dns_servers.v4 || []), ...(s.dns_servers.v6 || []) ] : [];
+	let dns = dns_list(s, managed);
 	let stamped = uci.get('network', iface, MARK + '_dns');
 	if (length(dns)) {
 		let want = join(' ', dns);
@@ -2821,7 +2839,7 @@ function enforce(uci, s) {
 		v6_ra: v6ra, notes: notes };
 }
 
-return { detect, enforce, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
+return { detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
 	ra_budget_ms,
 	is_lan_side, v6_decline_reason, net_is_way_out, way_out_reason,
 	device_is_lan_side, device_way_out_reason, networks_on_device,
