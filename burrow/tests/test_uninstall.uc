@@ -16,7 +16,8 @@
 // and the hand-made objects beside them, look-alikes included — then removed
 // and compared with what it was before burrow touched it. Only the hand-made
 // objects may remain; a second run changes nothing; a reload either daemon
-// refuses, or a commit that fails, fails the removal and a retry pays it. The
+// refuses, or a commit that fails, fails the removal — nothing after that
+// commit is committed and nothing is reloaded — and a retry pays it. The
 // maintainer script's own guards (never on upgrade, never into a staging root)
 // are test_underlay.uc's.
 //
@@ -276,19 +277,41 @@ function section(cfg, name) {
 			return cfg[k];
 	return null;
 }
-// A cursor that records which configs were committed: the uci mock applies a
-// staged change at once, so "committed" is the only thing that tells a change
-// that reached the disk from one that only ever existed on the cursor.
+// A cursor that records which configs were asked to commit, in order: the uci
+// mock applies a staged change at once, so "committed" is the only thing that
+// tells a change that reached the disk from one that only ever existed on the
+// cursor. `refuse` names a config whose commit is refused, as a flash that is
+// full refuses one. The cursor also keeps what was last committed, and
+// `reboot` drops whatever was only staged, so "nothing was committed" can be
+// seen at all — and a retry starts from the disk, as it does in a new process.
 let COMMITS = [];
-function recording_cursor() {
+let DURABLE = null;
+function durable_cursor(refuse) {
+	DURABLE = json(sprintf('%J', { network: global.MOCK_UCI.network, firewall: global.MOCK_UCI.firewall,
+		dhcp: global.MOCK_UCI.dhcp }));
 	let uci = cursor();
 	let commit = uci.commit;
 	COMMITS = [];
 	uci.commit = function(conf) {
 		push(COMMITS, conf);
-		return commit(conf);
+		if (conf == refuse)
+			return null;
+		let r = commit(conf);
+		if (r && DURABLE[conf] != null)
+			DURABLE[conf] = json(sprintf('%J', global.MOCK_UCI[conf]));
+		return r;
 	};
 	return uci;
+}
+function recording_cursor() {
+	return durable_cursor();
+}
+function reboot() {
+	for (let c in [ 'network', 'firewall', 'dhcp' ])
+		global.MOCK_UCI[c] = json(sprintf('%J', DURABLE[c]));
+}
+function nothing_owed() {
+	return !RT.network_pending() && stat(RT.FIREWALL_PENDING) == null && !RT.odhcpd_owed();
 }
 
 // ── 1. a populated router: only the hand-made objects remain ──────────────
@@ -361,6 +384,8 @@ function recording_cursor() {
 	ok('nothing is left owed', !RT.network_pending() && stat(RT.FIREWALL_PENDING) == null);
 	eq('and the removal names what it took', [ sort(res.removed.interfaces), res.removed.peers, res.removed.firewall ],
 		[ [ 'burrow', 'pv_media', 'pv_old', 'pv_table' ], 5, 7 ]);
+	ok('and its log says it took it back', length(filter(LOG, (l) => match(l, /^uninstall: took back 7 firewall section/))) == 1,
+		join('; ', LOG));
 }
 
 // ── 2. a second run changes nothing ───────────────────────────────────────
@@ -411,18 +436,78 @@ function recording_cursor() {
 	eq('and no second netifd reload', RELOADS, 1);
 	eq('the router is still as it was', router_shape(), shape(pristine()));
 
-	// A commit that fails is a removal that did not happen: on the disk the
-	// objects are all still there, and the answer says which config.
+	// A commit that fails stops the removal there: nothing after it is asked
+	// for and nothing is reloaded, so the running router is exactly as it was,
+	// the tunnels up with the kill switch, and the hold stays for the retry,
+	// which takes everything from the stamps again. The firewall goes first.
+	// Its commit refused, nothing on the disk has changed. The network's
+	// refused after it, the disk holds the one mixed state there is — the kill
+	// switch gone, the tunnels not — which is what a restart finds before the
+	// retry. What did reach the disk is owed until then; nothing else is.
+	let real_pause = C.pause;
+	for (let c in [ [ 'firewall', [ 'firewall' ] ], [ 'network', [ 'firewall', 'network' ] ], [ 'dhcp', [ 'firewall', 'network', 'dhcp' ] ] ]) {
+		let what = c[0];
+		populate();
+		unlink(FW_LOG);
+		unlink(RA_LOG);
+		let before = router_shape();
+		C.hold_for_uninstall();
+		let pauses = 0;
+		C.pause = function(secs, runner) { pauses++; return real_pause(secs, runner); };
+		let res = A.uninstall(durable_cursor(what));
+		C.pause = real_pause;
+		ok(sprintf('%s: a commit that fails fails the removal', what), res.ok === false, sprintf('%J', res));
+		eq(sprintf('%s: naming the config', what), res.failed, [ what ]);
+		eq(sprintf('%s: nothing after it is asked for', what), COMMITS, c[1]);
+		eq(sprintf('%s: and nothing is reloaded', what), [ RELOADS, lines(FW_LOG), lines(RA_LOG) ], [ 0, [], [] ]);
+		eq(sprintf('%s: nor is the WAN default route probed, as nothing was reloaded that could take it', what), pauses, 0);
+		ok(sprintf('%s: the hold is not lifted', what), C.uninstall_held());
+		eq(sprintf('%s: only a change that reached the disk is owed', what),
+			[ stat(RT.FIREWALL_PENDING) != null, RT.network_pending(), RT.odhcpd_owed() ],
+			[ what != 'firewall', what == 'dhcp', false ]);
+		ok(sprintf('%s: and it says so', what),
+			length(filter(LOG, (l) => index(l, 'could not commit ' + what + ' for the uninstall; nothing after it is committed and nothing is reloaded') >= 0)) == 1 &&
+			length(filter(LOG, (l) => match(l, /^uninstall: found \d+ firewall section/) && index(l, 'the removal failed and is retried') >= 0)) == 1,
+			join('; ', LOG));
+		reboot();
+		if (what == 'firewall') {
+			eq('firewall: a restart finds the router as it was, the kill switch with its tunnels', router_shape(), before);
+		} else {
+			eq(what + ': a restart finds the kill switch gone from the disk', stamped(global.MOCK_UCI.firewall, null), []);
+			if (what == 'network') {
+				eq('network: and the tunnels still on it', private_keys(), [ 'burrow', 'pv_media', 'pv_old', 'pv_table', 'wg0', 'wg1' ]);
+				eq('network: with their guards and the pins',
+					[ length(filter(stamped(global.MOCK_UCI.network, null), (r) => index(r, 'endpoint_guard') == 0)),
+						global.MOCK_UCI.network.burrow.tunlink ], [ 3, 'wan' ]);
+			} else {
+				eq('dhcp: and the tunnels gone from it', private_keys(), [ 'wg0', 'wg1' ]);
+			}
+			eq(what + ': and the claimed announcement still there', global.MOCK_UCI.dhcp.guest.burrow_managed_v6, 'pv_media');
+		}
+		// The retry, as opkg runs the prerm again: a new process, reading the
+		// disk. It commits what is left and loads each daemon once — the
+		// firewall and the network for what the failed run committed.
+		res = A.uninstall(recording_cursor());
+		ok(sprintf('%s: the retry takes everything back from the stamps', what),
+			res.ok === true && as_pristine() && any_stamp() == null, sprintf('%J', res));
+		eq(sprintf('%s: committing what is left', what), sort(COMMITS),
+			(what == 'firewall') ? [ 'dhcp', 'firewall', 'network' ] : (what == 'network') ? [ 'dhcp', 'network' ] : [ 'dhcp' ]);
+		eq(sprintf('%s: and loading each daemon once', what), [ RELOADS, lines(FW_LOG), lines(RA_LOG) ], [ 1, [ 'reload' ], [ 'reload' ] ]);
+		ok(sprintf('%s: with nothing left owed', what), nothing_owed());
+		eq(sprintf('%s: and the routing tables file', what), readfile(RT_TABLES), '100\tmytable\n');
+		unlink(ROT.UNINSTALL_MARK);
+	}
+	// A reload owed before the removal began is another change's debt: a
+	// commit that fails does not take it back, and the retry pays it.
 	populate();
-	let uci = cursor();
-	let commit = uci.commit;
-	uci.commit = function(conf) { return (conf == 'firewall') ? null : commit(conf); };
-	res = A.uninstall(uci);
-	ok('a commit that fails fails the removal', res.ok === false, sprintf('%J', res));
-	eq('naming the config', res.failed, [ 'firewall' ]);
-	// The rest went through, and was loaded.
-	eq('netifd was reloaded', RELOADS, 1);
-	eq('the firewall was not, with nothing committed for it', lines(FW_LOG), [ ]);
+	unlink(FW_LOG);
+	RT.mark_network_pending();
+	res = A.uninstall(durable_cursor('firewall'));
+	ok('a commit that fails leaves a reload owed before it owed', res.ok === false && RT.network_pending() &&
+		stat(RT.FIREWALL_PENDING) == null, sprintf('%J', [ res, RT.network_pending() ]));
+	reboot();
+	res = A.uninstall(recording_cursor());
+	ok('and the retry pays it', res.ok === true && RELOADS == 1 && nothing_owed() && as_pristine(), sprintf('%J', res));
 }
 
 // ── 4. ownership is the stamp, whatever the configuration says ────────────
@@ -555,30 +640,9 @@ function recording_cursor() {
 // What a removal is about to owe is recorded before anything is committed, so
 // a reload that fails is never forgotten: a record that cannot be written
 // fails the removal with nothing committed, and the retry does it all again.
-// The rt_tables lines and odhcpd's reload are held to the same rule.
+// The rt_tables lines and odhcpd's reload are held to the same rule. The
+// durable cursor and `reboot` are the ones above the first section.
 const ODHCPD_FAILS = STATE + '/odhcpd-reload-fails';
-// The mock applies a change at once; on a router it is only staged until its
-// config is committed. A durable cursor keeps what was last committed, and
-// `reboot` drops whatever was only staged, so "nothing was committed" can be
-// seen at all.
-let DURABLE = null;
-function durable_cursor() {
-	DURABLE = json(sprintf('%J', { network: global.MOCK_UCI.network, firewall: global.MOCK_UCI.firewall,
-		dhcp: global.MOCK_UCI.dhcp }));
-	let uci = cursor();
-	let commit = uci.commit;
-	uci.commit = function(conf) {
-		let r = commit(conf);
-		if (r && DURABLE[conf] != null)
-			DURABLE[conf] = json(sprintf('%J', global.MOCK_UCI[conf]));
-		return r;
-	};
-	return uci;
-}
-function reboot() {
-	for (let c in [ 'network', 'firewall', 'dhcp' ])
-		global.MOCK_UCI[c] = json(sprintf('%J', DURABLE[c]));
-}
 function refusing_writes(path, fn) {
 	let real = C.atomic_write;
 	C.atomic_write = function(p, data, perm) { return (p == path) ? false : real(p, data, perm); };
@@ -601,6 +665,8 @@ for (let c in [ [ 'firewall', RT.FIREWALL_PENDING, function(on) { on ? writefile
 	reboot();
 	eq(sprintf('%s: and nothing was committed: the objects are all still there', what), router_shape(), before);
 	eq(sprintf('%s: and no reload was asked for', what), c[3](), 0);
+	ok(sprintf('%s: nor is one owed: the records this run wrote went with the commits it never made', what), nothing_owed(),
+		sprintf('%J', [ RT.network_pending(), stat(RT.FIREWALL_PENDING) != null, RT.odhcpd_owed() ]));
 	// The retry, with the record writable and the reload refused.
 	res = A.uninstall(cursor());
 	ok(sprintf('%s: the retry takes everything back, and its refused reload fails it', what), res.ok === false &&
@@ -616,10 +682,15 @@ for (let c in [ [ 'firewall', RT.FIREWALL_PENDING, function(on) { on ? writefile
 {
 	// rt_tables: a rewrite that fails is a failed removal, the lines kept.
 	populate();
-	let res = refusing_writes(RT_TABLES, function() { return A.uninstall(cursor()); });
+	unlink(FW_LOG);
+	unlink(RA_LOG);
+	let res = refusing_writes(RT_TABLES, function() { return A.uninstall(recording_cursor()); });
 	ok('rt_tables that cannot be rewritten fail the removal, naming it', res.ok === false &&
 		index(res.failed, 'rt_tables') >= 0 && res.rt_tables == 'failed', sprintf('%J', res));
 	ok('with the stamped lines still in place', length(rt_ours()) > 0);
+	// The lines harm nothing; the rest is taken back and loaded all the same.
+	eq('while everything else is committed and loaded', [ sort(COMMITS), RELOADS, lines(FW_LOG), lines(RA_LOG) ],
+		[ [ 'dhcp', 'firewall', 'network' ], 1, [ 'reload' ], [ 'reload' ] ]);
 	res = A.uninstall(cursor());
 	ok('the retry takes them out', res.ok === true && res.rt_tables == 'removed' && length(rt_ours()) == 0,
 		sprintf('%J', res));

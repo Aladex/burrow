@@ -3215,7 +3215,7 @@ return { detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_
 	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu,
 	ensure_rt_table, drop_rt_table, drop_all_rt_tables, netifd_dump, wan_verdicts, wan_uplinks,
 	stack_refusal, route_device, reconcile_endpoint_guard, endpoint_literal,
-	GUARD_PRIORITY, mark_network_pending, network_pending, activate_network,
+	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
 	FIREWALL_INIT, FIREWALL_PENDING, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
 	odhcpd_owed, odhcpd_paid, uninstall };
