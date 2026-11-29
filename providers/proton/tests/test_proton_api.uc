@@ -37,7 +37,7 @@ check('PM_APPVERSION uses the linux-vpn-<type>@<version> format',
 	match(API.PM_APPVERSION, /^linux-vpn-[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+$/) != null);
 // Pinned to the current official Linux client (versions.yml at the root of
 // ProtonVPN/proton-vpn-gtk-app); stamp-appversion.sh moves it with upstream.
-check('PM_APPVERSION is the current official client', API.PM_APPVERSION == 'linux-vpn-gtk@4.18.2');
+check('PM_APPVERSION is the current official client', API.PM_APPVERSION == 'linux-vpn-gtk@4.19.1');
 
 // ── Proton's own message, verbatim ───────────────────────────────────────
 // Every error response from Proton carries a ready, human-readable `Error`.

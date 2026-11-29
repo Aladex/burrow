@@ -21,7 +21,7 @@ const API_BASE = 'https://api.protonvpn.ch';
 // 'linux-vpn-<type>@<version>', and the value is the current release from
 // versions.yml in ProtonVPN/proton-vpn-gtk-app. The proton_app_version option
 // overrides it without a package update.
-const PM_APPVERSION = 'linux-vpn-gtk@4.18.2';
+const PM_APPVERSION = 'linux-vpn-gtk@4.19.1';
 const APP_VERSION_RE = /^linux-vpn-[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+$/;
 
 const SESSION_KEY = 'session';
