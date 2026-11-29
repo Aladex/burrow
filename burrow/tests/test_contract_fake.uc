@@ -8,6 +8,8 @@
 'use strict';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+// The fake provider requires its helper modules by name, as a real one does.
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
 const suite = loadfile(HERE + '/contract/suite.uc')();
 const fixture = loadfile(HERE + '/fixtures/fake_fixture.uc')();
 

@@ -355,7 +355,29 @@ clean('wg pubkey is an allowed exec', C.validate_exec([ 'wg', 'pubkey' ]));
 caught('uci is refused as an exec', C.validate_exec([ 'uci', 'set', 'burrow.main.x=y' ]), 'not an allowed tool');
 caught('ubus is refused as an exec', C.validate_exec([ 'ubus', 'call', 'uci', 'set' ]), 'not an allowed tool');
 caught('a shell is refused as an exec', C.validate_exec([ 'sh', '-c', 'openssl rand 4' ]), 'not an allowed tool');
-caught('wg set is refused (it writes the interface)', C.validate_exec([ 'wg', 'set', 'bw_main' ]), 'is not allowed');
+caught('wg set is refused (it writes the interface)', C.validate_exec([ 'wg', 'set', 'bw_main' ]), 'not an allowed form');
+// Only the exact stdin/stdout forms run: no file-taking flag, no file argument.
+for (let form in [ [ 'openssl', 'pkey', '-pubout' ], [ 'openssl', 'pkey', '-outform', 'DER' ],
+                   [ 'openssl', 'pkey', '-inform', 'DER', '-pubout' ], [ 'openssl', 'dgst', '-sha512', '-binary' ],
+                   [ 'wg', 'genkey' ] ])
+	clean('the allowed form "' + join(' ', form) + '" passes', C.validate_exec(form));
+for (let bad in [
+	[ 'openssl', 'enc', '-none', '-out', '/etc/config/burrow' ],
+	[ 'openssl', 'dgst', '-sha256', '/etc/burrow/fake.json' ],
+	[ 'openssl', 'dgst', '-sha512', '-binary', '/etc/burrow/fake.json' ],
+	[ 'openssl', 'pkey', '-in', '/etc/burrow/proton.json', '-pubout' ],
+	[ 'openssl', 'pkey', '-pubout', '-out', '/etc/config/network' ],
+	[ 'openssl', 'genpkey', '-algorithm', 'ED25519', '-out', '/etc/config/burrow' ],
+	[ 'openssl', 'genpkey', '-algorithm', 'RSA' ],
+	[ 'openssl', 'genpkey', '-algorithm', 'ED25519', '-config', '/tmp/x.cnf' ],
+	[ 'openssl', 'pkey', '-pubout', '-engine', 'x' ],
+	[ 'openssl', 'enc', '-base64', '-d', '-A' ],
+	[ 'openssl', 'rand', '-hex', '16' ],
+	[ 'openssl', '-pubout', 'pkey' ],
+	[ 'wg', 'genkey', '/etc/x' ],
+	[ 'wg', 'pubkey', '-' ]
+])
+	caught('"' + join(' ', bad) + '" is refused', C.validate_exec(bad), 'not an allowed form');
 caught('a tool named by path is refused', C.validate_exec([ '/usr/bin/openssl', 'pkey' ]), 'bare');
 caught('an argument with a newline is refused', C.validate_exec([ 'openssl', 'pkey', 'a\nb' ]), 'single-line');
 caught('an empty argv is refused', C.validate_exec([]), 'non-empty');
@@ -369,6 +391,34 @@ for (let f in C.FORBIDDEN_CALLS)
 caught('require() with a computed name is caught', C.validate_source("let m = require('f' + 's');\n"), 'computed');
 caught('require() of a variable is caught', C.validate_source('let m = require(name);\n'), 'computed');
 clean('require() of a literal pure module passes', C.validate_source("let m = require('burrow.contract');\n"));
+// Legal whitespace does not hide a forbidden module.
+caught('require (\'fs\') with a space is caught', C.validate_source("const fs = require ('fs');\n"), '"fs"');
+caught('import … from<TAB>\'fs\' is caught', C.validate_source("import { writefile } from\t'fs';\n"), '"fs"');
+caught('an import with newlines inside the braces is caught',
+	C.validate_source("import {\n\twritefile,\n\treadfile\n}\nfrom\n'fs';\n"), '"fs"');
+caught('require( \'fs\' ) with spaces inside is caught', C.validate_source("let f = require( 'fs' );\n"), '"fs"');
+caught('a call to system with a space before the parenthesis is caught',
+	C.validate_source("system ('true');\n"), 'system()');
+// Text is not code: strings and comments do not trip it.
+clean('"Avoid system() here" inside a string is accepted', C.validate_source('log("Avoid system() here");\n'));
+clean('an import written inside a string is accepted', C.validate_source("let doc = \"import { x } from 'fs'\";\n"));
+clean('a template literal mentioning require(\'fs\') is accepted', C.validate_source("let t = `require('fs')`;\n"));
+caught('code inside a template ${...} is still code', C.validate_source("let t = `x ${require('fs').stat('/')} y`;\n"), '"fs"');
+clean('a template ${...} with harmless code is accepted', C.validate_source("let t = `n = ${length(a) + 1}`;\n"));
+clean('a block comment with a forbidden import is accepted', C.validate_source("/* import { x } from 'fs' */\nlet a = 1;\n"));
+clean('a trailing comment with a forbidden import is accepted', C.validate_source("let a = 1; // require('fs')\n"));
+clean('a regex literal holding quotes does not confuse the scanner',
+	C.validate_source("let r = /[\"']/g;\nlet b = 'x';\n"));
+caught('and code after it is still checked', C.validate_source("let r = /[\"']/g;\nconst f = require('fs');\n"), '"fs"');
+// Every provider-owned file is checked, and problems name the file.
+clean('an entry module and a clean helper pass', C.validate_sources([
+	{ name: 'burrow/provider/demo.uc', text: "const h = require('burrow.provider.demo.servers');\n" },
+	{ name: 'burrow/provider/demo/servers.uc', text: "return { n: 1 };\n" } ]));
+caught('a helper with a forbidden import is caught', C.validate_sources([
+	{ name: 'burrow/provider/demo.uc', text: "const h = require('burrow.provider.demo.servers');\n" },
+	{ name: 'burrow/provider/demo/servers.uc', text: "import { writefile } from 'fs';\n" } ]),
+	'burrow/provider/demo/servers.uc: source: imports the forbidden module "fs"');
+caught('an empty file set is refused', C.validate_sources([]), 'no provider files');
 clean('a method of the same name on an object is not a call to the builtin',
 	C.validate_source('let a = obj.system(1);\n'));
 clean('a whole-line comment naming a module is not an import',

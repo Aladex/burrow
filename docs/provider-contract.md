@@ -89,10 +89,30 @@ or syslog by any route, and must not run commands except through `ctx.exec`
 - It names every `require()`d module literally. A name built at run time
   (`require('f' + 's')`) would get past the two rules above.
 
-`contract.validate_source()` checks both statically. The core's loader runs
-it on the module file before loading it, and refuses a module that fails.
-Static checking cannot prove good behaviour on its own: the contract suite
-adds runtime tripwires (§18) for the routes it can observe.
+**A provider's own files** are its entry module `burrow/provider/<id>.uc`
+and every `.uc` file under `burrow/provider/<id>/`, which it loads as
+`burrow.provider.<id>.*`. A provider ships no code anywhere else. The rules
+above apply to every one of these files.
+
+`contract.validate_sources()` checks all of them statically.
+
+- It removes comments and string, template and regex literals first, so
+  prose about a module in a comment or a log message is not mistaken for
+  code.
+- It then matches the code with any whitespace the language allows, so
+  `require ('fs')`, `from<TAB>'fs'` and an import spread over several lines
+  are all seen.
+- The core's loader lists the same files and runs the same check before
+  loading the module, and refuses a provider that fails.
+
+**What this check is, and is not.** Providers are first-party code in this
+repository, reviewed like the core, not third-party plugins. The source check
+guards against mistakes: a forgotten import, a helper reaching for `fs`, a
+leftover `system()`. It is not a sandbox and does not try to stop code written
+to evade it, such as reaching a builtin through `global[...]` or building code
+at run time. Code review covers that, as it does for the core. The runtime
+boundary that *is* enforced is `ctx.exec` (§5). The contract suite adds
+runtime tripwires (§18) for the routes it can observe.
 
 | export | type | required | meaning |
 |---|---|---|---|
@@ -186,7 +206,7 @@ fake provider does, so the suite has to get this right).
 | `ctx.log(msg)` | function | One syslog line, tagged `burrow` and the provider id. The core strips control characters, caps the length and **redacts every string held in the secret store and every value of the last login payload**. Even so, never log secrets. |
 | `ctx.progress(info)` | function | Optional progress of a long `fetch_servers`, e.g. `{ stage: 'download', loaded: 1250, total: 7000 }`. It lands in the fetch-status file the UI polls. |
 | `ctx.now()` | function → int | The clock in epoch seconds. Use it instead of `time()`, so tests can move it. |
-| `ctx.exec(argv, stdin)` | function → `{ code, stdout, error? }` | Runs a **local** tool without a shell, for computation the core does not provide. Only the **allow-list** (`contract.EXEC_ALLOW`) runs: `openssl` `genpkey`/`pkey`/`dgst`/`enc`/`rand`, and `wg` `genkey`/`pubkey`. The tool is named bare (no path), every argument is a single-line string, and the core checks each call with `contract.validate_exec()`. A refused command does not run and answers `code: 126` with the reason in `error`. Shells, `uci`, `ubus`, `ip`, `wg set` and anything that writes configuration or uses the network are therefore impossible. Secrets go through `stdin`, **never through `argv`** (argv is visible to every user in `ps`), and the suite fails a provider that puts one there. A pipeline such as Proton's `openssl … \| openssl dgst` becomes chained calls, each step's `stdout` passed to the next as `stdin`. Extending the allow-list is a contract change (§14). |
+| `ctx.exec(argv, stdin)` | function → `{ code, stdout, error? }` | Runs a **local** tool without a shell, for computation the core does not provide. This is a **runtime boundary the core enforces**. Only these exact argument lists run (`contract.EXEC_ALLOW`, checked by `contract.validate_exec()` on every call): `openssl genpkey -algorithm ED25519` (new key, PEM on stdout) · `openssl pkey -pubout` (PEM private on stdin → PEM public) · `openssl pkey -outform DER` (PEM private → PKCS#8 DER; the seed is its last 32 bytes) · `openssl pkey -inform DER -pubout` (DER rebuilt from the seed → PEM public) · `openssl dgst -sha512 -binary` (seed → SHA-512) · `wg genkey` · `wg pubkey`. Every form reads stdin and writes stdout, so no file can be read or written: openssl's `-in`, `-out`, `-config`, `-engine`, `-pass file:` and its positional file arguments are refused, and so is any other order or extra flag. The tool is named bare (no path). Base64 and byte slicing are done in ucode, which is why `openssl enc` is not on the list. A refused command does not run and answers `code: 126` with the reason in `error`. Shells, `uci`, `ubus`, `ip`, `wg set` and anything that writes configuration or uses the network are therefore impossible. Secrets go through `stdin`, **never through `argv`** (argv is visible to every user in `ps`), and the suite fails a provider that puts one there. A pipeline such as Proton's `openssl … \| openssl dgst` becomes chained calls, each step's `stdout` passed to the next as `stdin`. Extending the allow-list is a contract change (§14). |
 
 **`ctx.http(req)`**
 
@@ -656,8 +676,9 @@ the Nord and Mullvad providers can rely on them without a core change:
 - Register before persisting. Unregister on delete and clear. The private key
   stays on the interface in `/etc/config/network`, and nowhere else.
 - Redaction of every known secret in logs, and the `ctx.http` sink guards.
-- `validate_source()` on every provider module before loading it, and
-  `validate_exec()` on every `ctx.exec` call.
+- `validate_sources()` on every provider-owned file before loading the
+  provider (a guard against mistakes, §2), and `validate_exec()` on every
+  `ctx.exec` call (a runtime boundary, §5).
 - Brand-free core identifiers: config `burrow`, stamps `burrow_*`, log tag
   `burrow`, firewall rule names without a service name.
 
@@ -914,8 +935,9 @@ The suite checks:
 - `account_info` and the rpc envelope;
 - that the module was given **by path**. The suite refuses a module
   object, because one loaded elsewhere could hold a cursor or connection
-  taken where no tripwire was watching. The suite reads the file, runs
-  `validate_source()` on it, and loads it itself under the tripwires;
+  taken where no tripwire was watching. The suite reads the entry file and
+  every file under the provider's directory, runs `validate_sources()` on
+  them, and loads the module itself under the tripwires;
 - that **no provider call and not the module load opens a UCI cursor or a
   ubus connection at all**. A tripwire around every call catches it, so a
   write that is deleted again is still seen, and a connection that is closed
@@ -933,8 +955,11 @@ on a one-device account, the edge case of every capacity check. There, a
 second instance must be refused with `device_limit`.
 
 What the runtime checks cannot see is a route with no mock to observe, such
-as writing a file through `fs` or calling `system()`. That is what the static
-source check is for, so it is part of the guarantee, not a courtesy.
+as writing a file through `fs` or calling `system()`. The static source check
+covers that as a guard against mistakes in reviewed first-party code (§2). It
+does not promise to stop code written to evade it, and neither does this
+suite. The `ctx.exec` allow-list, by contrast, is enforced at run time in the
+double exactly as the core enforces it.
 
 ## 19. Changes from the initial design
 

@@ -101,14 +101,32 @@ const ERROR_CODES = [
 ];
 
 // What ctx.exec may run: local computation the core does not provide, and
-// nothing else. A tool is named bare (no path) with its subcommand, so no
-// shell, no `uci`/`ubus`/`ip`/`wg set`, nothing that writes configuration or
-// talks to the network. Proton needs openssl for its Ed25519 key handling;
-// `wg pubkey`/`wg genkey` cover deriving and making WireGuard keys. Extending
-// this list is a contract change.
+// nothing else — as EXACT argument lists, tool and subcommand included. Every
+// form reads stdin and writes stdout; none names a file, so none can read or
+// overwrite one (openssl's -in/-out/-config/-engine/-pass file: and its
+// positional file arguments are all outside the list by construction). The
+// set is what Proton's Ed25519 handling needs once its sh pipelines become
+// chained calls, with base64 and byte slicing done in ucode:
+//   genpkey -algorithm ED25519   new key, PEM private key on stdout
+//   pkey -pubout                 PEM private (stdin) -> PEM public
+//   pkey -outform DER            PEM private (stdin) -> PKCS#8 DER (seed = last 32 bytes)
+//   pkey -inform DER -pubout     PKCS#8 DER rebuilt from the seed (stdin) -> PEM public
+//   dgst -sha512 -binary         seed (stdin) -> SHA-512, the WireGuard key's source
+// plus wg genkey / wg pubkey (stdin -> stdout, no arguments). Anything else,
+// including the same flags in another order, is refused; extending the list
+// is a contract change.
 const EXEC_ALLOW = {
-	openssl: [ 'genpkey', 'pkey', 'dgst', 'enc', 'rand' ],
-	wg: [ 'genkey', 'pubkey' ]
+	openssl: [
+		[ 'genpkey', '-algorithm', 'ED25519' ],
+		[ 'pkey', '-pubout' ],
+		[ 'pkey', '-outform', 'DER' ],
+		[ 'pkey', '-inform', 'DER', '-pubout' ],
+		[ 'dgst', '-sha512', '-binary' ]
+	],
+	wg: [
+		[ 'genkey' ],
+		[ 'pubkey' ]
+	]
 };
 
 // Modules a provider must not load: everything that reaches files, UCI,
@@ -713,67 +731,197 @@ function validate_registration(r, caps) {
 
 // ── ctx.exec and the module source ───────────────────────────────────────
 
-// One ctx.exec argv: a bare allowed tool, an allowed subcommand, every
-// argument a single-line string. Secrets travel on stdin, which this does not
-// see; that argv carries no secret is the suite's business, because only it
-// knows the secrets.
+// One ctx.exec argv: a bare allowed tool followed by exactly one of its
+// allowed argument lists. Secrets travel on stdin, which this does not see;
+// that argv carries no secret is the suite's business, because only it knows
+// the secrets.
 function validate_exec(argv) {
 	if (!is_list(argv) || !length(argv))
 		return [ 'exec: argv must be a non-empty array' ];
-	let out = [];
 	for (let a in argv)
 		if (type(a) != 'string' || !one_line(a))
-			push(out, 'exec: every argument must be a single-line string');
-	if (length(out))
-		return out;
+			return [ 'exec: every argument must be a single-line string' ];
 	let tool = argv[0];
 	if (index(tool, '/') >= 0)
 		return [ 'exec: name the tool bare, not by path ("' + tool + '")' ];
 	if (!exists(EXEC_ALLOW, tool))
 		return [ 'exec: "' + tool + '" is not an allowed tool (allowed: ' +
 			join(', ', sort(keys(EXEC_ALLOW))) + ')' ];
-	if (length(argv) < 2 || !in_list(EXEC_ALLOW[tool], argv[1]))
-		return [ 'exec: "' + tool + ' ' + (argv[1] || '') + '" is not allowed (allowed: ' +
-			join(', ', EXEC_ALLOW[tool]) + ')' ];
-	return [];
+	let rest = sprintf('%J', slice(argv, 1));
+	for (let form in EXEC_ALLOW[tool])
+		if (sprintf('%J', form) == rest)
+			return [];
+	return [ 'exec: "' + join(' ', argv) + '" is not an allowed form; allowed: ' +
+		join('; ', map(EXEC_ALLOW[tool], function(f) { return tool + ' ' + join(' ', f); })) ];
 }
 
-// A static look at a provider's source text: no forbidden module is
-// imported or required, and no forbidden builtin is called. It cannot prove
-// a provider well-behaved — the contract suite's runtime tripwires do that
-// part — but it catches the plain route before anything runs, and the core's
-// loader runs the same check. Whole-line comments are ignored, so prose
-// about these modules does not trip it.
+function is_space(c) {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// Where a '/' starts a regular expression literal rather than a division:
+// after an operator, an opening bracket, a separator, or at the start.
+function regex_may_follow(last) {
+	return last == '' || index('(,=:[!&|?{};+-*%<>~^', last) >= 0;
+}
+
+// The code of a source text with comments removed, string, template and
+// regex literals replaced by placeholders, and every run of whitespace
+// folded to one space. A string literal becomes "#<n>" and its text is kept
+// in `strings`, so a check can still read a module name without ever
+// mistaking prose inside a string for code. This is a scanner, not a ucode
+// parser: it is exact for the code a provider normally contains, and makes
+// no claim about text written to confuse it. The code inside a template's
+// ${...} is scanned as code, by a call to itself, so the function is
+// declared ahead of its body.
+let strip_source = null;
+strip_source = function(text) {
+	let out = [], strings = [];
+	let n = length(text), i = 0, last = '';
+	while (i < n) {
+		let c = substr(text, i, 1), d = substr(text, i + 1, 1);
+		if (c == '/' && d == '/') {
+			let e = index(substr(text, i), '\n');
+			i = (e < 0) ? n : i + e;
+			continue;
+		}
+		if (c == '/' && d == '*') {
+			let e = index(substr(text, i + 2), '*/');
+			i = (e < 0) ? n : i + 2 + e + 2;
+			push(out, ' ');
+			continue;
+		}
+		if (c == "'" || c == '"' || c == '`') {
+			let j = i + 1, buf = [];
+			while (j < n && substr(text, j, 1) != c) {
+				if (substr(text, j, 1) == '\\') {
+					push(buf, substr(text, j, 2));
+					j += 2;
+					continue;
+				}
+				// A template's ${...} is code, not text: scan it as code.
+				if (c == '`' && substr(text, j, 2) == '${') {
+					let depth = 1, k = j + 2;
+					while (k < n && depth > 0) {
+						let t = substr(text, k, 1);
+						if (t == '{')
+							depth++;
+						else if (t == '}')
+							depth--;
+						k++;
+					}
+					let inner = strip_source(substr(text, j + 2, k - j - 3));
+					for (let x in inner.strings)
+						push(strings, x);
+					// Renumber the inner placeholders past the ones so far.
+					let base = length(strings) - length(inner.strings);
+					push(out, ' ' + replace(inner.code, /"#([0-9]+)"/g, function(m, num) {
+						return '"#' + (base + int(num)) + '"';
+					}) + ' ');
+					push(buf, '${}');
+					j = k;
+					continue;
+				}
+				push(buf, substr(text, j, 1));
+				j++;
+			}
+			push(strings, join('', buf));
+			push(out, '"#' + (length(strings) - 1) + '"');
+			last = '"';
+			i = j + 1;
+			continue;
+		}
+		if (c == '/' && regex_may_follow(last)) {
+			let j = i + 1, in_class = false;
+			while (j < n) {
+				let r = substr(text, j, 1);
+				if (r == '\\') {
+					j += 2;
+					continue;
+				}
+				if (r == '\n')
+					break;
+				if (r == '[')
+					in_class = true;
+				else if (r == ']')
+					in_class = false;
+				else if (r == '/' && !in_class)
+					break;
+				j++;
+			}
+			j++;
+			while (j < n && match(substr(text, j, 1), /^[a-z]$/))
+				j++;
+			push(out, ' /re/ ');
+			last = '/';
+			i = j;
+			continue;
+		}
+		if (is_space(c)) {
+			if (length(out) && out[length(out) - 1] != ' ')
+				push(out, ' ');
+		} else {
+			push(out, c);
+			last = c;
+		}
+		i++;
+	}
+	return { code: join('', out), strings: strings };
+};
+
+// A static look at one provider source file: no forbidden module imported
+// or required, every require() naming its module literally, no forbidden
+// builtin called. Comments and string contents are not code, so prose about
+// these modules — in a comment or in a log message — does not trip it, and
+// whitespace the language allows (`require ('fs')`, a tab or newline before
+// `from`) does not hide anything.
+//
+// What it is: a guard against mistakes in first-party code that is reviewed
+// like the core. What it is not: a sandbox. Deliberate evasion (reaching a
+// builtin through global[...], building code at run time) is out of its
+// scope; the contract suite's runtime tripwires and code review cover the
+// rest.
 function validate_source(text) {
 	if (type(text) != 'string')
 		return [ 'source: no text to check' ];
-	let code = [];
-	for (let line in split(text, '\n')) {
-		let t = trim(line);
-		if (substr(t, 0, 2) == '//' || substr(t, 0, 1) == '*' || substr(t, 0, 2) == '/*')
-			continue;
-		push(code, line);
-	}
-	let body = join('\n', code);
+	let st = strip_source(text);
+	let code = st.code;
 	let out = [];
-	for (let m in FORBIDDEN_MODULES) {
-		for (let q in [ "'", '"' ]) {
-			if (index(body, 'from ' + q + m + q) >= 0)
-				push(out, 'source: imports the forbidden module "' + m + '"');
-			if (index(body, 'require(' + q + m + q + ')') >= 0)
-				push(out, 'source: requires the forbidden module "' + m + '"');
-		}
-	}
-	for (let f in FORBIDDEN_CALLS)
-		if (match(body, regexp('(^|[^A-Za-z0-9_.])' + f + '[ \t]*\\(')))
-			push(out, 'source: calls ' + f + '(), which runs code outside the contract');
-	// A module name built at run time ('f' + 's') would walk past every
-	// check above, so require() only takes a literal.
-	let calls = match(body, /(^|[^A-Za-z0-9_.])require[ \t]*\(/g) || [];
-	let literal = match(body, /(^|[^A-Za-z0-9_.])require[ \t]*\([ \t]*('[^'\n]*'|"[^"\n]*")[ \t]*\)/g) || [];
+	let name_of = function(ph) {
+		let m = match(ph, /^"#([0-9]+)"$/);
+		return m ? st.strings[int(m[1])] : null;
+	};
+	let mods = [];
+	for (let m in (match(code, /(^|[^A-Za-z0-9_$.])(from|import) ?("#[0-9]+")/g) || []))
+		push(mods, [ 'imports', name_of(m[3]) ]);
+	let calls = match(code, /(^|[^A-Za-z0-9_$.])require ?\(/g) || [];
+	let literal = match(code, /(^|[^A-Za-z0-9_$.])require ?\( ?("#[0-9]+") ?\)/g) || [];
+	for (let m in literal)
+		push(mods, [ 'requires', name_of(m[2]) ]);
 	if (length(calls) != length(literal))
 		push(out, 'source: calls require() with a computed module name; name the module literally');
+	for (let m in mods)
+		if (in_list(FORBIDDEN_MODULES, m[1]))
+			push(out, 'source: ' + m[0] + ' the forbidden module "' + m[1] + '"');
+	for (let f in FORBIDDEN_CALLS)
+		if (match(code, regexp('(^|[^A-Za-z0-9_$.])' + f + ' ?\\(')))
+			push(out, 'source: calls ' + f + '(), which runs code outside the contract');
 	return uniq(out);
+}
+
+// Every file a provider owns: [ { name, text } ], its entry module
+// burrow/provider/<id>.uc and every helper under burrow/provider/<id>/
+// (module names burrow.provider.<id>.*). Problems carry the file name.
+// Finding the files is the caller's job — this module does no I/O — and
+// both the core's loader and the contract suite list them the same way.
+function validate_sources(files) {
+	if (!is_list(files) || !length(files))
+		return [ 'source: no provider files to check' ];
+	let out = [];
+	for (let f in files)
+		for (let p in validate_source(type(f) == 'object' ? f.text : null))
+			push(out, ((type(f) == 'object' && type(f.name) == 'string') ? f.name : '?') + ': ' + p);
+	return out;
 }
 
 // ── Results and errors ───────────────────────────────────────────────────
@@ -845,6 +993,7 @@ return {
 	LOGIN_TYPES, IPV6_KINDS, KEY_SOURCES, ENTRY_KINDS, OPTION_TYPES, OPTION_SCOPES,
 	RPC_ACCESS, ERROR_CODES, MAX_TEXT, MAX_RAW,
 	EXEC_ALLOW, FORBIDDEN_MODULES, FORBIDDEN_CALLS, validate_exec, validate_source,
+	validate_sources, strip_source,
 	is_ip, is_cidr, is_wg_key,
 	validate_provider, validate_capabilities,
 	validate_server, validate_servers,

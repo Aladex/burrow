@@ -66,13 +66,15 @@
 // watched the same way: a ubus connection (the mock's open counter is set to
 // a marker that no connect/disconnect pair restores), and ctx.exec, whose
 // refusals and argv the ctx double records. On top of that the module source
-// is checked statically for forbidden modules and builtins
-// (burrow.contract validate_source), which covers the routes no mock can
-// observe, such as the fs module or system().
+// and every helper under its directory are checked statically for forbidden
+// modules and builtins (burrow.contract validate_sources), which covers the
+// routes no mock can observe, such as the fs module or system(). That check
+// guards against mistakes in reviewed first-party code; it is not a sandbox
+// against code written to evade it.
 
 'use strict';
 
-import { readfile } from 'fs';
+import { readfile, lsdir, stat } from 'fs';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 const C = require('burrow.contract');
@@ -147,9 +149,25 @@ function run(module_or_path, fixture) {
 		printf('[%s] stopping: give suite.run() the path of the module\n', pid);
 		return { fails, checks };
 	}
-	let source = readfile(module_or_path);
-	valid('the module source loads no forbidden module and calls no forbidden builtin',
-		C.validate_source(source));
+	// Every file the provider owns: the entry module and everything under the
+	// directory of the same name (burrow/provider/<id>.uc and
+	// burrow/provider/<id>/, i.e. the burrow.provider.<id>.* modules).
+	let files = [ { name: module_or_path, text: readfile(module_or_path) } ];
+	// Declared first: the walk calls itself for subdirectories.
+	let walk = null;
+	walk = function(dir) {
+		for (let n in (lsdir(dir) || [])) {
+			let p = dir + '/' + n;
+			let st = stat(p);
+			if (st && st.type == 'directory')
+				walk(p);
+			else if (match(n, /\.uc$/))
+				push(files, { name: p, text: readfile(p) });
+		}
+	};
+	walk(replace(module_or_path, /\.uc$/, ''));
+	valid(sprintf('no provider-owned file (%d) loads a forbidden module or calls a forbidden builtin',
+		length(files)), C.validate_sources(files));
 	arm();
 	let provider = null;
 	try {
