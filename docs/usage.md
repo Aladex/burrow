@@ -1,0 +1,251 @@
+# Usage
+
+**English** · [Русский](usage.ru.md) · [Deutsch](usage.de.md) · [← README](../README.md)
+
+Open **VPN → burrow**. The page has four parts, top to bottom:
+
+- one **account card** per installed provider that has a sign-in
+  ([Proton VPN](#signing-in-to-proton-vpn), [NordVPN](#signing-in-to-nordvpn),
+  [Mullvad](#signing-in-to-mullvad)); a provider without one, such as
+  `burrow-wireguard`, has its settings block instead;
+- the **status card** of the selected instance: what the tunnel is doing and
+  the actions on it;
+- the **VPN instances** table: one row per instance, **Add instance** beside
+  it;
+- the form of the selected instance: **Connection**, **Traffic routing**,
+  **Automatic rotation** and **Advanced settings**, with **Save and
+  reconnect** and **Discard changes** at the bottom.
+
+The form is saved only by **Save and reconnect**: it writes the settings,
+registers the instance's key with its provider if it has none yet, and
+connects. The first connect verifies a real WireGuard handshake and can take
+tens of seconds. The page follows the apply and reports its outcome.
+
+## Signing in
+
+A fresh install ships with one instance, `main`, and no provider. Choose the
+provider in the form first; with exactly one provider package installed it is
+already selected. A provider whose list or keys need an account shows a
+**Sign in** button on its card, and the status card says the instance needs
+it. Sign-in is per provider, not per instance: every instance of a provider
+uses the one account.
+
+### Signing in to Proton VPN
+
+![The sign-in dialog](screenshots/sign-in.png)
+
+Press **Sign in** on the **Proton VPN account** card. The dialog asks for your
+Proton username and password; the password is turned into an SRP proof right
+in the browser and never reaches the router. If the account has two-factor
+authentication, a second step asks for the code from your authenticator; a
+wrong code can be typed again without repeating the password step.
+
+The server list downloads right after a successful sign-in. It is large
+(Proton publishes tens of thousands of servers), so the first refresh takes a
+few seconds; the card says **Downloading the server list of Proton VPN…**
+until it is done.
+
+The card shows the session and the date it runs to. Proton sessions are kept
+alive by the daemon and renewed without asking; when the session does end, the
+card asks you to sign in again. The **Client version** disclosure on the same
+card names the Proton client version in force; leave it on **Built into the
+package** unless Proton refuses sign-ins with Code 5003
+([Configuration](configuration.md#provider-options)).
+
+### Signing in to NordVPN
+
+![Two accounts](screenshots/accounts.png)
+
+Create an access token in your Nord Account dashboard under *Manual
+configuration* → **Generate new token** (a non-expiring one is fine), press
+**Sign in** on the **NordVPN account** card and paste it: 64 hexadecimal
+characters; surrounding whitespace from the paste, line breaks included, is
+removed. The token is checked against NordVPN once and then kept in a file
+only root can read, because every new instance and every key refresh needs
+it. It never expires on a schedule; one that NordVPN stops accepting is
+forgotten and the card asks again.
+
+**Sign out** removes the token from this router only. It stays valid at
+NordVPN until you revoke it in the dashboard.
+
+### Signing in to Mullvad
+
+Press **Sign in** on the **Mullvad VPN account** card and enter the 16-digit
+account number. It is exchanged for an access token and both are kept
+root-only. The card shows how much paid time the account has left
+(**paid until …**) and lists the devices on the account: an account holds
+five, every instance takes one, and deleting an instance removes its device.
+**Check again** asks Mullvad for the current time; burrow does so every few
+hours on its own.
+
+### WireGuard configurations
+
+`burrow-wireguard` has no account. Its settings block takes a WireGuard `.conf`
+and imports it: every `[Peer]` of the file becomes a server, the addresses and
+DNS of the file become the instance's, and the imported servers form the list
+the location and server pickers show. Rotation then moves between the
+imported peers like it does between a provider's servers. Three things to
+know:
+
+- The import asks for the server's country: a `.conf` does not say where the
+  server is, and the location picker needs it.
+- All imported files must share one `[Interface]`: the same `PrivateKey`, the
+  same `Address` lines and the same `DNS`. Two identities are never kept side
+  by side: a file with another identity is refused while any other file is
+  imported; remove those first. Replacing the only imported file, under its
+  own name, is how a new identity comes in — and so is importing into an
+  empty list — but only while no instance holds a registration of the old
+  identity. Removing the last file does not free the identity: a
+  registration keeps it, and the instance keeps its key and addresses. The
+  refusal names the instances: press **Reset settings** (on `main`) or
+  **Delete** on each and set it up again, or press **Replace the identity** on
+  the refusal and confirm. The record is then forgotten, the file is imported,
+  and the instances named get the new key, addresses and DNS at their next key
+  renewal (within a day).
+- The imported servers reach the pickers only after a server-list refresh:
+  press **Update server list** under Advanced settings, as the notice after
+  the import says.
+
+## Instances
+
+![Adding an instance](screenshots/provider-choice.png)
+
+Every instance runs its own WireGuard interface (`burrow` for `main`,
+`pv_<name>` for the others), its own key and registration with its provider,
+its own locations and schedule, and, when it steers traffic, its own routing
+table and firewall zone. Instances of one provider share that provider's
+account and server list; instances of different providers run side by side.
+
+**Add instance** asks for a name (1 to 12 letters, digits or underscores) and
+the provider; the provider cannot be changed once the instance has connected.
+The new instance is created with the provider set and **Save and reconnect**
+connects it. Clicking a row, or its **Edit** button, selects the instance the
+form and the status card show; the selected row then says **Editing** where the
+others offer **Edit**.
+
+![The instances table](screenshots/instances.png)
+
+**Delete** on a row takes the tunnel down, removes its key registration at the
+provider, and removes its interface, firewall objects and settings; networks
+routed through it fall back to your other routes. On `main` the button is
+**Reset settings**: the section stays, because it anchors the shared cache
+settings, and every option returns to its default.
+
+Typical use: `main` for the LAN and a second instance for a guest network or a
+media device that should exit in another country, or through another provider.
+
+## Connection
+
+![The connection of a NordVPN instance](screenshots/nord-instance.png)
+
+**Provider** is fixed once chosen. **Hop mode** is one of the connection kinds
+the provider offers: Standard, Secure Core (entry through a Proton-owned server
+in a privacy-friendly country) and Tor for Proton; Standard, Double VPN (the
+country you pick is the exit; each server row shows where it enters) and Onion
+over VPN for NordVPN; Standard and Multihop (one relay in, another out) for
+Mullvad, where **Entry locations** says where the tunnel may enter. The modes
+are different fleets rather than filters over one list, so switching mode
+starts the location set empty: pick again for the new mode.
+
+**Locations** is the set the instance connects and rotates across. Picking a
+country adds the whole country; **Show cities** on its right expands that
+country's cities in place (**Hide cities** collapses them again), so the set
+can be narrowed to individual cities without leaving the list. Each row shows
+the number of servers and their average load in the current mode. Proton's
+picker also has a filter checkbox per feature (P2P, Streaming, Free); Mullvad's
+for its *Mullvad-owned* tag.
+
+![Choosing locations](screenshots/location-picker.png)
+
+When the provider forwards IPv6 only on some servers (Proton), the picker head
+has an **IPv6 only** toggle next to the filter box: with it on, countries and
+cities that have no IPv6-forwarding servers are left out, and a line under the
+list says how many were hidden, separately for countries and cities. It is a
+view filter only; what the instance saves and connects to is the **Only use
+servers that forward IPv6** option under Traffic routing. In a mode that never
+carries IPv6 (Secure Core, Tor) the toggle is unavailable.
+
+![The IPv6 only filter](screenshots/location-filter.png)
+
+**Server** stays on **Automatic server** to let the initial connect and every
+rotation pick from the set. Picking one server pins it: rotation and the
+watchdog are off for that instance until **Clear** beside the pinned server
+(its tooltip reads *Back to automatic*). The server list is sorted by load,
+with a one-click **Lowest load** on top; within an equal load the order is by
+name, numerically, so `NL#5` comes before `NL#27`.
+
+![Choosing a server](screenshots/server-picker.png)
+
+A saved location the server list no longer knows is shown dashed and reads
+*not in the server list*: it is still in the saved set and still written back
+on every save, so it is shown rather than hidden; its **Remove** is the way to
+get rid of it.
+
+## The status card
+
+The status card is one line while all is well: the state, the instance (when
+there are several), the server and where it is, and the endpoint. Under it
+come the facts as labelled pairs: handshake age, IPv6, rotation, key
+registration (days left), external IP and plan. The external IP as seen
+through the tunnel is the one check that proves traffic really leaves through
+the VPN, which a handshake alone does not.
+
+The states:
+
+- **Connected** — a handshake in the last 3 minutes.
+- **Degraded** — the interface is up but the last handshake is older.
+- **Connecting** — the interface is up, no handshake yet.
+- **Disconnected** — the interface is down: the tunnel was taken down (a
+  failed connect, a leak the daemon stopped) or it is parked waiting for an
+  uplink.
+- **Disabled** — the instance is switched off; its networks are back on normal
+  routing, IPv6 included.
+- **Not configured** — no key yet; the next connect registers one.
+
+**Refresh status** is the one button that is always there; without a key it is
+the only one. Once the instance is configured and enabled, **Reconnect** joins
+it, with **Rotate now** (left out while a server is pinned, greyed while no
+tunnel is live) and **Disable**; for a disabled instance **Enable** replaces
+those three. When the key registration has expired, **Renew key** is the
+action: it registers the same key again with the provider.
+
+A tunnel that is waiting for an uplink says so on the card (no uplink covers
+its server's address), and comes back by itself when one does.
+
+## Rotation and the watchdog
+
+![Automatic rotation](screenshots/rotation.png)
+
+**Automatic rotation** moves the instance to another server of its set, either
+every N minutes (**Every few hours**) or at a fixed time of day (**At a set
+time**, router local time). The card shows the **Next rotation**. Enabling
+rotation starts the clock rather than rotating at once. A candidate is only
+accepted once a real WireGuard handshake completes; if none does, the previous
+peer is restored. Rotation never picks the server the instance is already on,
+and only ever within the instance's hop mode.
+
+The optional **Auto-reconnect (watchdog)**, under Advanced settings, recovers
+a tunnel that stays *Connecting*, *Degraded* or *Disconnected* for a minute:
+it rotates to another verified server, waiting longer between failed attempts
+(2 minutes, doubling up to 15). Detection is by handshake only, with no
+external probe, and it is off while a server is pinned.
+
+## The server list
+
+Each provider's list is cached on the router, one file per provider, and
+refreshed in the background every few hours (**Server cache** under Advanced
+settings), counted from when the list was last fetched; the daemon restarts on
+every config change, and a restart refreshes only a list that is missing,
+unreadable or older than that interval. Proton's list is fetched only while
+signed in, and again right after a sign-in. **Update server list** — on the
+account card, or under Advanced settings — starts a refresh now. A refresh
+that fails keeps the previous list, which is marked *stale* after a day.
+
+## Signing out
+
+**Sign out** on an account card switches every instance of that provider off
+first, then forgets the session or token. Their keys stay registered: after
+signing in again, press **Enable** on each; it reuses its registration.
+Instances of other providers are not touched. The Nord token and the Mullvad
+account number are removed from the router only; see the notes on their cards
+for what stays at the provider.
