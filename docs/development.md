@@ -94,15 +94,16 @@ EOF
 ```
 
 `NO_DEPS` is the SDK's own switch (`include/subdir.mk`) that drops the
-build-order edges between packages, which it derives from `DEPENDS`. Those
-edges exist for packages that link against what they depend on; for
-script-only packages they only mean compiling curl, openssl, ucode, rpcd,
-luci-base and all these pull in from source — minutes to an hour per run, for
-nothing the build uses. Without them the `.ipk`/`.apk` is the same file: the
-`Depends` field is written from `DEPENDS` at packaging time and is not
-affected by the switch. `scripts/check-packages.sh` reads that field back and
-compares it with the expected set, so a change in how dependencies are
-declared cannot silently drop one.
+build-order edges between packages, which the SDK derives from `DEPENDS`
+(and from `PKG_BUILD_DEPENDS`). Those edges are what makes an image build
+compile a package's dependencies ahead of it — necessary for a package that
+links against them, and for a script-only package nothing but compiling
+curl, openssl, ucode, rpcd, luci-base and all these pull in from source:
+minutes to an hour per run, for nothing the build uses. Without them the
+`.ipk`/`.apk` carries exactly the same `Depends`: that field is written from
+`DEPENDS` at packaging time and is not affected by the switch.
+`scripts/check-packages.sh` reads it back and compares it with the expected
+set, so a change in how dependencies are declared cannot silently drop one.
 
 The alternative, declaring the dependencies as `EXTRA_DEPENDS`, would keep
 the `Depends` field but keep them out of Kconfig as well: image builds
