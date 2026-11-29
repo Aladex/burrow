@@ -1,0 +1,9 @@
+# burrow global settings. Instance sections (config instance) arrive with the
+# core code; for now this file only ships the defaults below.
+
+config globals 'globals'
+	# Root directory for the server cache; empty means the built-in default.
+	option cache_dir ''
+
+	# Seconds between server-list refreshes (6 hours by default).
+	option cache_refresh_interval '21600'

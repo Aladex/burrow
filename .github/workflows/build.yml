@@ -1,0 +1,247 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+# Cancel superseded runs on the same branch/tag; keep distinct tags independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Static checks (shell / JSON / whitespace)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: sh -n on shell scripts
+        run: |
+          # The set is derived, and checked against a floor that is stated
+          # independently of the derivation, so a predicate that stops matching
+          # a category fails by name instead of quietly covering less. Both
+          # live in list-sources.sh, which is also the ucode step's source —
+          # the rule is stated once. It exits non-zero when it cannot produce a
+          # set it trusts, which fails this step.
+          files=$(sh burrow/list-sources.sh shell)
+          echo "$(printf '%s\n' "$files" | grep -c .) shell script(s) to check"
+          for f in $files; do
+            echo "sh -n $f"; sh -n "$f"
+          done
+      - name: Validate all JSON
+        run: |
+          fail=0
+          for f in $(find . -path ./node_modules -prune -o -name '*.json' -print); do
+            echo "jq $f"; jq -e . "$f" >/dev/null || fail=1
+          done
+          exit $fail
+      - name: Whitespace / conflict markers
+        run: git diff --check "$(git hash-object -t tree /dev/null)"
+
+  eslint:
+    name: ESLint (LuCI JS view)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - run: npm install --no-save --no-audit --no-fund --legacy-peer-deps eslint@9 @eslint/js@9 globals@15
+      - run: npx eslint luci-app-burrow
+      # Node's test runner needs the files globbed — a bare directory argument
+      # is not expanded.
+      - name: Node unit tests (view harness)
+        run: node --test luci-app-burrow/tests/*.test.mjs
+
+  ucode:
+    name: ucode syntax + offline tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build a minimal ucode (core + fs + math)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake gcc build-essential libjson-c-dev git
+          # Pinned to a commit, not master. Upstream f2d62f8 (2026-08-08)
+          # started caching sources by resolved path and reuses an already-open
+          # file without rewinding it, so a second loadfile() of the same path
+          # reads from EOF. A test loading the rpcd module twice is a
+          # legitimate thing to do, and since that commit it dies with
+          # "Syntax error: Unexpected character" one line past the end of the
+          # rpcd module. The regression is upstream's, not this repository's —
+          # before unpinning, check that a repeated loadfile() works again.
+          UCODE_COMMIT=5b4cfe154b07b77eed84435ce5e62c6f5606b589  # last good, 2026-08-08
+          mkdir -p /tmp/ucode
+          cd /tmp/ucode
+          git init -q .
+          git remote add origin https://github.com/jow-/ucode.git
+          # Fetch the SHA itself: a shallow clone of a branch head would drift.
+          git fetch -q --depth 1 origin "$UCODE_COMMIT"
+          git checkout -q FETCH_HEAD
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DFS_SUPPORT=ON -DMATH_SUPPORT=ON -DSTRUCT_SUPPORT=OFF \
+            -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF \
+            -DRTNL_SUPPORT=OFF -DNL80211_SUPPORT=OFF -DRESOLV_SUPPORT=OFF \
+            -DDEBUG_SUPPORT=OFF -DLOG_SUPPORT=OFF
+          cmake --build build -j"$(nproc)"
+      - name: Compile-check every ucode source the package ships
+        run: |
+          UC=/tmp/ucode/build/ucode
+          LIB="$PWD/burrow/files/usr/share/ucode"
+          MOCKS="$PWD/burrow/tests/mocks"
+          # Stand-ins that exist only so the compiler can resolve an import —
+          # today, uloop, which this interpreter is built without. Deliberately
+          # a separate directory from tests/mocks: run.sh puts that one on
+          # every suite's RUNTIME path, and a stand-in that models no behaviour
+          # has no business being importable by a test. tests/test_mocks.uc
+          # asserts the separation from both sides.
+          CMOCKS="$PWD/burrow/tests/compile-mocks"
+          B=/tmp/ucode/build
+          # Derived, and checked against a floor stated independently of the
+          # derivation (the payload trees — the real definition of what
+          # ships). list-sources.sh holds both, and refuses to print a set it
+          # cannot vouch for, which fails this step. See that file for why
+          # derivation alone is not enough.
+          files=$(sh burrow/list-sources.sh ucode)
+          echo "$(printf '%s\n' "$files" | grep -c .) ucode source(s) to compile"
+          for f in $files; do
+            echo "ucode -c $f"
+            "$UC" -L "$MOCKS/*.uc" -L "$CMOCKS/*.uc" -L "$LIB/*.uc" -L "$B/*.so" -c "$f"
+          done
+      - name: Run offline unit tests (modules compiled by import)
+        run: |
+          UCODE=/tmp/ucode/build/ucode \
+          UCODE_EXTRA_L="/tmp/ucode/build/*.so" \
+            sh burrow/tests/run.sh
+
+  build-packages:
+    name: Build packages (${{ matrix.flavor }})
+    # GitHub-hosted, with the Actions cache standing in for the warm on-disk
+    # SDK a self-hosted runner would have.
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - flavor: opkg
+            release: "24.10"
+          - flavor: apk
+            release: "snapshots"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare host tools and the SDK working dir
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd build-essential clang flex bison g++ gawk \
+            gettext git libncurses-dev libssl-dev python3 python3-setuptools \
+            rsync unzip zlib1g-dev file wget jq curl ca-certificates \
+            gcc-multilib g++-multilib
+          # The ephemeral workspace on GitHub-hosted runners; the Actions
+          # cache below stands in for a warm SDK.
+          ROOT="$GITHUB_WORKSPACE/.sdk"
+          mkdir -p "$ROOT"
+          if [ "${{ matrix.release }}" = "snapshots" ]; then
+            BASE=https://downloads.openwrt.org/snapshots/targets/x86/64
+          else
+            # Latest x of the release line, from the releases index.
+            VER=$(curl -sSL https://downloads.openwrt.org/releases/ \
+              | grep -o '${{ matrix.release }}\.[0-9]*' | sort -V | tail -1)
+            echo "release version: $VER"
+            BASE=https://downloads.openwrt.org/releases/$VER/targets/x86/64
+          fi
+          SDK=$(curl -sSL "$BASE/sha256sums" | grep -o 'openwrt-sdk-[^ ]*x86-64[^ ]*\.tar\.\(zst\|xz\)' | head -1)
+          case "$SDK" in
+            *.tar.zst) SDKDIR="$ROOT/${SDK%.tar.zst}" ;;
+            *.tar.xz)  SDKDIR="$ROOT/${SDK%.tar.xz}" ;;
+            *) echo "unrecognised SDK archive: $SDK" >&2; exit 1 ;;
+          esac
+          echo "SDK=$SDK" >> "$GITHUB_ENV"
+          echo "SDKDIR=$SDKDIR" >> "$GITHUB_ENV"
+          if [ -x "$SDKDIR/scripts/feeds" ]; then
+            echo "Reusing warm SDK: $SDKDIR"
+          else
+            echo "Fetching SDK: $SDK"
+            curl -fSL -o "$ROOT/sdk.tar" "$BASE/$SDK"
+            case "$SDK" in
+              *.zst) tar -I zstd -xf "$ROOT/sdk.tar" -C "$ROOT" ;;
+              *)     tar -xf "$ROOT/sdk.tar" -C "$ROOT" ;;
+            esac
+            rm -f "$ROOT/sdk.tar"
+          fi
+
+      # No warm disk on a GitHub-hosted runner — the Actions cache stands in.
+      # dl/ is content-addressed (prefix restore-key survives SDK bumps);
+      # toolchain state is exact-key only so a bump never mixes toolchains.
+      - name: Cache downloaded sources (dl)
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDKDIR }}/dl
+          key: openwrt-dl-burrow-${{ matrix.flavor }}-${{ env.SDK }}
+          restore-keys: |
+            openwrt-dl-burrow-
+      - name: Cache build state (feeds, staging_dir, build_dir)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.SDKDIR }}/feeds
+            ${{ env.SDKDIR }}/staging_dir
+            ${{ env.SDKDIR }}/build_dir
+            ${{ env.SDKDIR }}/tmp
+          key: openwrt-build-burrow-${{ matrix.flavor }}-${{ env.SDK }}
+
+      - name: Build both packages
+        run: |
+          cd "$SDKDIR"
+          # Drop any package built by a previous run so the artifact glob only
+          # picks up freshly built files (a warm SDK keeps old ones around).
+          rm -f bin/packages/*/*/*burrow*.apk bin/packages/*/*/*burrow*.ipk 2>/dev/null || true
+          # Install every feed: luci-app-burrow pulls luci-base -> lucihttp,
+          # whose Lua binding needs headers a narrowed install does not provide.
+          ./scripts/feeds update -a
+          rm -rf package/burrow
+          cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
+          rm -rf feeds/luci/applications/luci-app-burrow
+          cp -r "$GITHUB_WORKSPACE/luci-app-burrow" feeds/luci/applications/luci-app-burrow
+          # Reindex the luci feed (-i, no fetch) so the just-copied app is
+          # registered; feeds install reads the index, so without this the
+          # compile target does not exist.
+          ./scripts/feeds update -i luci
+          ./scripts/feeds install -a
+          make defconfig
+          make package/burrow/compile package/luci-app-burrow/compile V=s
+      # An apk build produces .apk files, an opkg build .ipk — one of the two
+      # patterns matches nothing in each flavour, so the pair is checked as a
+      # whole: an empty total is the error, not one empty half.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burrow-${{ matrix.flavor }}
+          path: |
+            ${{ env.SDKDIR }}/bin/packages/*/*/*burrow*.apk
+            ${{ env.SDKDIR }}/bin/packages/*/*/*burrow*.ipk
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    runs-on: ubuntu-24.04
+    needs: [static, eslint, ucode, build-packages]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: burrow-*
+          merge-multiple: true
+          path: dist
+      - name: Create the release with package artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          find dist -type f
+          gh release create "$GITHUB_REF_NAME" $(find dist -name '*.apk' -o -name '*.ipk') \
+            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

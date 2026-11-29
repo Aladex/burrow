@@ -1,0 +1,190 @@
+name: Package feed
+
+# Builds signed opkg (OpenWrt 24.10) and apk (snapshot) package feeds and
+# publishes them to GitHub Pages. Private keys live in repository secrets; the
+# matching public keys are committed under keys/ — which does not exist yet:
+# the owner generates the keypair and adds the public halves and the
+# OPKG_USIGN_SEC / APK_SEC_PEM secrets.
+#
+# The feed gets its own new keypair, generated for this repository and not
+# carried over from the old ones: usign for opkg (committed under keys/ under
+# its 16-lowercase-hex key id, so there is no fixed name to read and it is
+# discovered by glob) and an ECDSA prime256v1 PEM for apk
+# (keys/burrow-apk.pem). The curve is not a free choice: the SDK generates its
+# own key with `openssl ecparam -name prime256v1`, and dropping an Ed25519 key
+# in its place makes package/toolchain fail to build with no usable error
+# message.
+#
+# The deploy job runs only when the repository variable PUBLISH_FEED is
+# 'true': the repository is private and the feed must NOT be published yet.
+# Build and signing still run on every tag, so the pipeline is proven long
+# before anything is made public.
+#
+# Note: publishing to GitHub Pages from a PRIVATE repository needs a paid plan.
+# On the free plan the build and signing steps still run; only the final
+# gh-pages push fails until the repository is public.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build ${{ matrix.flavor }} feed
+    # Tag/dispatch only (no untrusted PRs). The SDK stays in the
+    # (clean-checked-out) workspace, not a persistent cache, so the signing
+    # keys never linger. GitHub-hosted for now.
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - flavor: opkg
+            release: "24.10"
+          - flavor: apk
+            release: "snapshots"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the x86/64 SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd build-essential clang flex bison g++ gawk \
+            gettext git libncurses-dev libssl-dev python3 python3-setuptools \
+            rsync unzip zlib1g-dev file wget jq curl ca-certificates \
+            gcc-multilib g++-multilib
+          if [ "${{ matrix.release }}" = "snapshots" ]; then
+            BASE=https://downloads.openwrt.org/snapshots/targets/x86/64
+          else
+            VER=$(curl -sSL https://downloads.openwrt.org/releases/ \
+              | grep -o '${{ matrix.release }}\.[0-9]*' | sort -V | tail -1)
+            echo "release version: $VER"
+            BASE=https://downloads.openwrt.org/releases/$VER/targets/x86/64
+          fi
+          SDK=$(curl -sSL "$BASE/sha256sums" | grep -o 'openwrt-sdk-[^ ]*x86-64[^ ]*\.tar\.\(zst\|xz\)' | head -1)
+          echo "SDK=$SDK"
+          curl -fSL -o sdk.tar "$BASE/$SDK"
+          case "$SDK" in
+            *.zst) tar -I zstd -xf sdk.tar ;;
+            *) tar -xf sdk.tar ;;
+          esac
+          echo "SDKDIR=$(echo openwrt-sdk-*/)" >> "$GITHUB_ENV"
+
+      - name: Install the signing keys
+        env:
+          OPKG_USIGN_SEC: ${{ secrets.OPKG_USIGN_SEC }}
+          APK_SEC_PEM: ${{ secrets.APK_SEC_PEM }}
+        run: |
+          cd "$SDKDIR"
+          if [ "${{ matrix.flavor }}" = "opkg" ]; then
+            if [ -z "$OPKG_USIGN_SEC" ]; then
+              echo "the OPKG_USIGN_SEC secret is empty - the owner must add it" >&2
+              exit 1
+            fi
+            # The usign public key has no fixed name: it is committed under
+            # keys/ as its 16-lowercase-hex key id. Discovered by glob, and
+            # exactly one such file must be there.
+            found=0
+            for k in "$GITHUB_WORKSPACE"/keys/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]; do
+              [ -f "$k" ] || continue
+              found=$((found + 1))
+              pub="$k"
+            done
+            if [ "$found" -ne 1 ]; then
+              echo "expected exactly one usign public key under keys/ (a file named with 16 lowercase hex characters), found $found" >&2
+              exit 1
+            fi
+            printf '%s\n' "$OPKG_USIGN_SEC" > key-build
+            cp "$pub" key-build.pub
+          else
+            if [ -z "$APK_SEC_PEM" ]; then
+              echo "the APK_SEC_PEM secret is empty - the owner must add it" >&2
+              exit 1
+            fi
+            if [ ! -f "$GITHUB_WORKSPACE/keys/burrow-apk.pem" ]; then
+              echo "keys/burrow-apk.pem is missing - the owner must add the apk public key" >&2
+              exit 1
+            fi
+            printf '%s\n' "$APK_SEC_PEM" > private-key.pem
+            cp "$GITHUB_WORKSPACE/keys/burrow-apk.pem" public-key.pem
+          fi
+
+      - name: Build the packages
+        run: |
+          cp -r burrow "$SDKDIR/package/burrow"
+          cd "$SDKDIR"
+          ./scripts/feeds update -a
+          cp -r "$GITHUB_WORKSPACE/luci-app-burrow" feeds/luci/applications/luci-app-burrow
+          ./scripts/feeds update -i luci
+          ./scripts/feeds install -a
+          ./scripts/feeds install luci-app-burrow
+          make defconfig
+          # V=s on purpose: without it a failure inside the SDK prints only
+          # "package/<name> failed to build" and the real cause is invisible.
+          make package/burrow/compile V=s
+          make package/luci-app-burrow/compile V=s
+
+      - name: Collect and sign the feed
+        run: |
+          OUT="$GITHUB_WORKSPACE/feed-out/packages/${{ matrix.flavor }}"
+          mkdir -p "$OUT"
+          find "$SDKDIR/bin/packages" -name '*burrow*' -exec cp {} "$OUT/" \;
+          ls -la "$OUT"
+          cd "$OUT"
+          if [ "${{ matrix.flavor }}" = "opkg" ]; then
+            PATH="$GITHUB_WORKSPACE/$SDKDIR/staging_dir/host/bin:$PATH" MKHASH=mkhash \
+              "$GITHUB_WORKSPACE/$SDKDIR/scripts/ipkg-make-index.sh" . > Packages
+            gzip -fk Packages
+            "$GITHUB_WORKSPACE/$SDKDIR/staging_dir/host/bin/usign" -S -m Packages \
+              -s "$GITHUB_WORKSPACE/$SDKDIR/key-build" -x Packages.sig
+          else
+            "$GITHUB_WORKSPACE/$SDKDIR/staging_dir/host/bin/apk" mkndx \
+              --root "$GITHUB_WORKSPACE/$SDKDIR" \
+              --keys-dir "$GITHUB_WORKSPACE/$SDKDIR" \
+              --allow-untrusted \
+              --sign "$GITHUB_WORKSPACE/$SDKDIR/private-key.pem" \
+              --output packages.adb *.apk
+          fi
+          find "$GITHUB_WORKSPACE/feed-out" -type f
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feed-${{ matrix.flavor }}
+          path: feed-out/
+          if-no-files-found: error
+
+  deploy:
+    name: Publish to GitHub Pages
+    # The repository is private and the feed must not be published yet: this
+    # job stays off until the owner sets the repository variable PUBLISH_FEED
+    # to 'true'.
+    if: vars.PUBLISH_FEED == 'true'
+    runs-on: ubuntu-24.04
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: feed-*
+          merge-multiple: true
+          path: site
+      - name: Add the public keys and a landing page
+        run: |
+          mkdir -p site/keys
+          cp keys/* site/keys/
+          cat > site/index.html <<'EOF'
+          <!doctype html><title>burrow package feed</title>
+          <h1>burrow package feed</h1>
+          <p>Signed OpenWrt package feeds for
+          <a href="https://github.com/Aladex/burrow">burrow</a>.
+          See the repository README for installation instructions.</p>
+          EOF
+      - name: Push to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: site
+          publish_branch: gh-pages
+          force_orphan: true

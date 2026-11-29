@@ -1,0 +1,15 @@
+{
+	"luci-app-burrow": {
+		"description": "Grant access to burrow status, configuration and control",
+		"read": {
+			"uci": [
+				"burrow"
+			]
+		},
+		"write": {
+			"uci": [
+				"burrow"
+			]
+		}
+	}
+}

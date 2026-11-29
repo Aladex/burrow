@@ -1,0 +1,27 @@
+{
+	"admin/vpn": {
+		"title": "VPN",
+		"order": 60,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-burrow"
+			]
+		}
+	},
+	"admin/vpn/burrow": {
+		"title": "burrow",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "burrow/overview"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-burrow"
+			]
+		}
+	}
+}
