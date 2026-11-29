@@ -210,8 +210,10 @@ function instance_of(uci, iface) {
 // waiting for an uplink" from "ifup failed" — the first must stop a candidate
 // loop, the second moves on to the next server.
 let last_park = null;
-// The instance and registration generation the running apply registered or
-// found (apply_inner), marked active once the apply succeeded.
+// What the running apply enforced (apply_inner, under the instance lock):
+// { name, gen, failed } — the registration generation whose resolvers it
+// wrote, and the configs whose commit failed. apply() hands it to
+// finish_activation once the tunnel is up.
 let applied = null;
 const RELOAD_FAILED = 'netifd has not loaded the endpoint guard (network reload failed); ' +
 	'not bringing the tunnel up until it has';
@@ -857,6 +859,38 @@ function restore_wan_default(snap) {
 	return true;
 }
 
+// The registration-derived writes, in one place: every path that writes
+// them — apply and catch-up — comes through here, under the instance lock
+// (burrow.registration with_instance), with `rec` read under it.
+//
+// registration_routing: the instance's routing enforcement with the
+// resolvers of `rec` (a DNS variant bound to the registration has them only
+// there), every commit checked. { uci, routing, failed: [config…] }.
+function registration_routing(uci, res, iface, rec) {
+	let s = res.s;
+	s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, rec ? rec.registration : null);
+	let routing = enforce_routing(uci, s);
+	let committed = { failed: [] };
+	uci = commit_routing(uci, routing, iface, committed);
+	return { uci: uci, routing: routing, failed: committed.failed };
+}
+
+function routing_failure(failed) {
+	return { code: 'provider', message: 'the routing enforcement could not be committed (' + join(', ', failed) +
+		'); the registration\'s resolvers are tried again on the next tick' };
+}
+
+// The interface is up on generation `gen`, whose routing was enforced with
+// `failed` commits. Marked active only when none failed — and only while
+// `gen` is still the record's (mark_active). Otherwise it stays owed.
+// Under the lock when the caller does not hold it already (`held`).
+function finish_activation(name, gen, failed, held) {
+	if (length(failed || []))
+		return { ok: false, error: routing_failure(failed) };
+	let mark = function() { return { ok: true, caught_up: _registration.mark_active(name, gen) }; };
+	return held ? mark() : _registration.with_instance(name, mark, _registration.io.catch_up_wait_ms);
+}
+
 // Main transactional apply: settings + provider -> registration -> enforce routing ->
 // fixed server or shuffled candidates with handshake verify -> rollback on
 // total failure. A fixed server is applied once; an automatic selection
@@ -881,11 +915,6 @@ function apply_inner(uci, instance) {
 	let kr = ensure_registration(uci, res);
 	if (!kr.ok)
 		return { state: 'failure', error: kr.error.message, code: kr.error.code };
-	applied = { name: s.name, gen: kr.gen };
-	// A DNS variant bound to the registration has its resolvers only now:
-	// the settings were resolved before a first registration existed.
-	s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, kr.registration);
-
 	let cache = read_cache(cache_file_path(s));
 	if (!cache)
 		return { state: 'failure', error: 'server list not available; refresh the cache first' };
@@ -902,8 +931,21 @@ function apply_inner(uci, instance) {
 
 	// Reconcile the managed routing/firewall objects with the settings. Only
 	// stamped objects are ever touched; a detected manual scheme is left alone.
-	let routing = enforce_routing(uci, s);
-	uci = commit_routing(uci, routing, iface);
+	// The resolvers are part of it and may be the registration's: written
+	// the one way every registration-derived write is (registration_routing),
+	// under the instance lock with the record re-read there — never from
+	// the registration this apply saw a moment ago.
+	let rr = _registration.with_instance(s.name, function() {
+		let rec = _registration.read(s.name);
+		let r = registration_routing(uci, res, iface, rec);
+		r.gen = rec ? rec.gen : null;
+		return r;
+	}, _registration.io.catch_up_wait_ms);
+	if (rr.ok === false)
+		return { state: 'failure', error: rr.error.message, code: rr.error.code };
+	uci = rr.uci;
+	let routing = rr.routing;
+	applied = { name: s.name, gen: rr.gen, failed: rr.failed };
 	for (let note in routing.notes)
 		_common.log('routing: ' + note);
 
@@ -1066,16 +1108,13 @@ function catch_up_locked(uci, res, iface) {
 	// Before anything below reloads netifd: what the heal puts back.
 	let snap = wan_default_snapshot();
 	let out = { ok: true, caught_up: false };
-	s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, rec.registration);
-	let routing = enforce_routing(uci, s);
-	let committed = { failed: [] };
-	uci = commit_routing(uci, routing, iface, committed);
-	if (length(committed.failed)) {
+	let rr = registration_routing(uci, res, iface, rec);
+	uci = rr.uci;
+	if (length(rr.failed)) {
 		// The resolvers are not in force; the interface is still brought up
 		// on its key and addresses below, and the generation stays owed.
 		out.ok = false;
-		out.error = { code: 'provider', message: 'the routing enforcement could not be committed (' +
-			join(', ', committed.failed) + '); the registration\'s resolvers are tried again on the next tick' };
+		out.error = routing_failure(rr.failed);
 	} else {
 		out.dns_applied = true;
 	}
@@ -1094,8 +1133,8 @@ function catch_up_locked(uci, res, iface) {
 			out.error = out.error || { code: 'provider', message: 'the registration is stored, but ' + ACTIVATION_FAILED };
 		}
 	}
-	if (up && out.dns_applied)
-		out.caught_up = _registration.mark_active(s.name, rec.gen);
+	if (up)
+		out.caught_up = finish_activation(s.name, rec.gen, rr.failed, true).caught_up === true;
 	restore_wan_default(snap);
 	return out;
 }
@@ -1158,10 +1197,16 @@ function apply(uci, instance) {
 	let snap = wan_default_snapshot();
 	applied = null;
 	let res = apply_inner(uci, instance);
-	// The interface is up on the generation this apply used, its resolvers
-	// enforced. One that moved on since (a renewal in between) stays owed.
-	if (type(res) == 'object' && res.state == 'success' && applied)
-		_registration.mark_active(applied.name, applied.gen);
+	if (type(res) == 'object' && res.state == 'success' && applied) {
+		let fin = finish_activation(applied.name, applied.gen, applied.failed);
+		if (!fin.ok) {
+			// Connected, but what the registration asks of the routing is
+			// not in force: said so, and the generation stays owed.
+			res.state = 'partial_failure';
+			res.dns_applied = false;
+			res.error = fin.error.message;
+		}
+	}
 	restore_wan_default(snap);
 	return res;
 }

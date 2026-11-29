@@ -840,6 +840,113 @@ function config(sections) {
 	unlink(R.STORE);
 }
 
+// ── an apply writes the registration's resolvers the same one way ───────
+// Its routing enforcement carries the resolvers a registration assigns, so
+// it goes through the locked path a catch-up takes: the record is read under
+// the instance lock, every commit is checked, and the generation is marked
+// active only when its resolvers are in force.
+{
+	const UL = require('burrow.underlay');
+	const CMN = require('burrow.common');
+	let real_dump = RT.netifd_dump;
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+	writefile(STATE + '/ubus-reload-ok', '');
+	writefile(STATE + '/ifup-ok', '');
+	let setup = function() {
+		unlink(R.STORE);
+		unlink(STATE + '/local.json');
+		UL.unpark('main');
+		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', auto_routing: '1', vpn_dns: 'assigned', cache_dir: RUN, country_code: 'nl' } },
+			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } }, firewall: {}, dhcp: {} };
+		let uci = cursor();
+		CACHE.write_cache(CACHE.build_document('local', [ SV.server('NL#1', { country: 'nl', host: '198.51.100.7' }) ]),
+			CMN.cache_file_path(CMN.load_settings(uci, 'main'), 'local'));
+		R.ensure(uci, I.resolve(uci, 'main'));
+		return uci;
+	};
+	let dns = function(uci) { return sprintf('%J', uci.get('network', 'burrow', 'dns')); };
+
+	// A renewal to other resolvers, and its catch-up, both done before the
+	// apply reaches its routing enforcement.
+	let uci = setup();
+	let real_with = R.with_instance, hooked = false, renewed = null, caught = null;
+	R.with_instance = function(inst, fn, wait) {
+		if (!hooked) {
+			hooked = true;
+			let rec = R.read('main');
+			R.restore('main', { ...rec, registration: { ...rec.registration, id: 'dev-main-7' } });
+			renewed = R.renew(uci, I.resolve(uci, 'main'));
+			caught = A.catch_up(uci, 'main');
+		}
+		return real_with(inst, fn, wait);
+	};
+	let ap = A.apply(uci, 'main');
+	R.with_instance = real_with;
+	let rec = R.read('main');
+	check('a renewal and its catch-up go through before an apply enforces its routing', renewed &&
+		renewed.dns_changed === true && caught && caught.caught_up === true, sprintf('%J', [ renewed, caught ]));
+	check('the apply writes the renewed resolvers, not the ones it registered with', ap.state == 'success' &&
+		index(rec.registration.dns.v4[0], '10.64.7.') == 0 && dns(uci) == sprintf('%J', rec.registration.dns.v4),
+		sprintf('%J', [ ap.state, dns(uci), rec.registration.dns ]));
+	check('and the record and the interface agree that generation is in force', rec.gen === 2 &&
+		rec.active_gen === 2 && !R.owed(rec), sprintf('%J', rec));
+
+	// While the apply enforces its routing, it holds the instance lock: a
+	// renewal or a catch-up of the same instance waits for it.
+	uci = setup();
+	R.io.lock_wait_ms = 300;
+	R.io.catch_up_wait_ms = 300;
+	let real_dns = I.dns_addresses, armed = false, first_lock = true, inner_cu = null, inner_renew = null;
+	R.with_instance = function(inst, fn, wait) {
+		if (first_lock) {
+			first_lock = false;
+			armed = true;
+		}
+		return real_with(inst, fn, wait);
+	};
+	I.dns_addresses = function(caps, variant, reg) {
+		if (armed) {
+			armed = false;
+			inner_renew = R.renew(uci, I.resolve(uci, 'main'));
+			inner_cu = A.catch_up(uci, 'main', I.resolve(uci, 'main'));
+		}
+		return real_dns(caps, variant, reg);
+	};
+	ap = A.apply(uci, 'main');
+	I.dns_addresses = real_dns;
+	R.with_instance = real_with;
+	R.io.lock_wait_ms = 90000;
+	R.io.catch_up_wait_ms = 20000;
+	check('a renewal during an apply\'s routing enforcement waits for it', inner_renew && inner_renew.ok === false &&
+		inner_renew.error.code == 'busy', sprintf('%J', inner_renew));
+	check('and so does a catch-up', inner_cu && inner_cu.ok === false && inner_cu.error.code == 'busy',
+		sprintf('%J', inner_cu));
+	check('while the apply completes and owes nothing', ap.state == 'success' && !R.owed(R.read('main')),
+		sprintf('%J', ap));
+
+	// An apply whose routing commit fails while the peer comes up.
+	uci = setup();
+	let real_commit = uci.commit;
+	uci.commit = function(conf) { return (conf == 'network') ? false : real_commit(conf); };
+	ap = A.apply(uci, 'main');
+	uci.commit = real_commit;
+	check('an apply whose resolvers cannot be committed says so, though it connected', ap.state == 'partial_failure' &&
+		ap.restarted === true && ap.dns_applied === false && index(ap.error, 'network') >= 0, sprintf('%J', ap));
+	check('and does not mark its generation active', R.owed(R.read('main')) === true, sprintf('%J', R.read('main')));
+	uci = cursor();
+	let r = A.catch_up(uci, 'main');
+	check('the next catch-up puts the resolvers in force and owes nothing', r.ok === true && r.caught_up === true &&
+		!R.owed(R.read('main')) && dns(uci) == sprintf('%J', R.read('main').registration.dns.v4), sprintf('%J', r));
+
+	RT.netifd_dump = real_dump;
+	UL.unpark('main');
+	unlink(STATE + '/ubus-reload-ok');
+	unlink(STATE + '/ifup-ok');
+	unlink(STATE + '/ifup.log');
+	unlink(R.STORE);
+}
+
 // ── a first apply uses the resolvers its registration brought ────────────
 {
 	unlink(R.STORE);
