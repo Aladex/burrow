@@ -106,10 +106,16 @@ var STYLE = '' +
 	// the input keeps the width, a toggle never wraps mid-label.
 	'.bw-pool-filterrow{display:flex;align-items:center;flex-wrap:wrap;gap:.3em .6em;margin:0 0 .3em 0}' +
 	'.bw-pool-filterrow .bw-pool-filter{margin:0;flex:1 1 8em;width:auto}' +
+	'.bw-dns-addrs{font-size:90%;color:var(--text-color-medium,#888);margin-top:.3em}' +
+	'.bw-pool-legend{font-size:88%;color:var(--text-color-medium,#888);margin:0 .3em .3em}' +
 	'.bw-pool-v6only,.bw-feat{flex:none;white-space:nowrap;font-weight:normal}' +
 	'.bw-pool-row{display:flex;align-items:center;gap:.55em;padding:.34em .5em;border-radius:.3em;cursor:pointer;white-space:nowrap;width:100%;box-sizing:border-box}' +
 	'.bw-pool-row:hover{background:rgba(0,105,214,.14)}' +
+	// A note row (no matches, a hidden count) is muted. A chosen row is not:
+	// it carries the selection tint and says so in words.
 	'.bw-pool-row.is-in{opacity:.55}' +
+	'.bw-pool-row.is-chosen{background:rgba(0,105,214,.14)}' +
+	'.bw-chosen{color:var(--primary-color-medium,#0069d6);font-weight:600;flex:none;white-space:nowrap}' +
 	'.bw-pool-row .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}' +
 	'.bw-pool-remove{color:var(--error-color-medium,#c0392b);font-weight:600}' +
 	'.bw-pool-remove:hover{background:rgba(192,57,43,.12)}' +
@@ -125,11 +131,16 @@ var STYLE = '' +
 	'.bw-pool-acc .bw-acc-hit{flex:1;min-width:0;display:flex;align-items:center;gap:.55em;padding:.34em .5em;border-radius:.3em;cursor:pointer;white-space:nowrap;margin:0;font-weight:normal}' +
 	'.bw-pool-acc .bw-acc-hit:hover{background:rgba(0,105,214,.14)}' +
 	'.bw-pool-acc .bw-acc-hit input{flex:none;margin:0}' +
+	// A country with some of its cities picked. The theme draws its own
+	// checkbox (appearance:none, the mark in ::after) and has no mixed
+	// state, so the dash is drawn the way it draws the tick.
+	'.bw-acc-hit input[type="checkbox"]:indeterminate::after{-webkit-mask:none;mask:none;' +
+		'background:var(--fg-color,currentColor);top:6px;left:3px;width:8px;height:2px}' +
 	// The metadata (load dot and figure, server count, IPv6 count) is a
 	// sibling of the name, never inside it: .grow alone flexes and
 	// ellipsises, so a long country name can never eat these.
 	'.bw-pool-acc .bw-acc-meta{flex:none;display:flex;align-items:center;gap:.4em;color:var(--text-color-medium,#888);font-variant-numeric:tabular-nums}' +
-	'.bw-pool-acc .bw-acc-exp{flex:none;width:4.5em;padding:0 .3em;align-self:stretch;display:flex;align-items:center;justify-content:center;border-left:1px solid var(--border-color-medium,#ddd);color:var(--text-color-medium,#888);font-size:90%;cursor:pointer}' +
+	'.bw-pool-acc .bw-acc-exp{flex:none;width:6.5em;font-size:.92em;padding:0 .3em;align-self:stretch;display:flex;align-items:center;justify-content:center;border-left:1px solid var(--border-color-medium,#ddd);color:var(--text-color-medium,#888);font-size:90%;cursor:pointer}' +
 	'.bw-pool-acc .bw-acc-exp:hover{background:rgba(0,105,214,.14)}' +
 	'.bw-acc-city .bw-acc-hit{padding-left:2.1em}' +
 	'.bw-pool-acc .bw-acc-city .bw-acc-exp{cursor:default}' +
@@ -147,6 +158,17 @@ var STYLE = '' +
 	// A capability, not a state: muted and theme-driven, and it shares a
 	// narrow row with the load figure, which must never be pushed off.
 	'.bw-badge{flex:none;font-size:85%;color:var(--text-color-medium,#888);white-space:nowrap}' +
+	// A server row is the dot, the name with its tags on a line below it,
+	// and the load. The name wraps rather than being cut: it is what tells
+	// two servers of one city apart.
+	'.bw-srv-panel{width:26em}' +
+	'.bw-pool-row.bw-srv-row{align-items:flex-start;white-space:normal}' +
+	'.bw-srv-row .bw-dot{margin-top:.35em}' +
+	'.bw-srv-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:.1em}' +
+	'.bw-srv-name{overflow-wrap:anywhere}' +
+	'.bw-srv-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:.1em .7em}' +
+	'.bw-srv-meta:empty{display:none}' +
+	'.bw-feat-row{display:flex;flex-wrap:wrap;gap:.2em 1.1em;margin:0 0 .35em .1em}' +
 	'.bw-tagline{flex:none;color:var(--text-color-medium,#888);white-space:nowrap}' +
 	'.bw-srv-grp{font-weight:600;padding:.35em .5em .15em;color:var(--text-color-medium,#888)}' +
 	'.bw-pool-row.bw-srv-quick{font-weight:600}' +
@@ -154,11 +176,19 @@ var STYLE = '' +
 	// table stacking never applies; wraps naturally down to about 340px.
 	'.bw-inst-row{display:flex;align-items:center;gap:.8em;padding:.55em .3em;border-bottom:1px solid var(--border-color-medium,#ccc);cursor:pointer}' +
 	'.bw-inst-row:last-child{border-bottom:none}' +
-	'.bw-inst-row.bw-inst-sel{background:rgba(0,105,214,.08)}' +
+	// The selected row is the one the form below edits: tinted, and its
+	// action cell says so in words where the other rows offer Edit.
+	'.bw-inst-row.bw-inst-sel{background:rgba(0,105,214,.14)}' +
+	'.bw-inst-editing{font-weight:600;white-space:nowrap}' +
+	'.bw-inst-act{display:flex;gap:.35em;align-items:center}' +
+	'.bw-form-head{margin:1.2em 0 .2em}' +
 	'.bw-inst-info{display:flex;flex-wrap:wrap;align-items:center;gap:.25em .8em;flex:1;min-width:0}' +
 	'.bw-inst-name{font-weight:bold}' +
 	'.bw-inst-dim{color:var(--text-color-medium,#666);font-size:.92em}' +
 	'.bw-inst-act{flex:none;margin-left:auto}' +
+	// A select sized to its longest option, never wider than its column:
+	// a value cut by the select's own width cannot be confirmed.
+	'select.bw-fit{width:auto;max-width:100%}' +
 	'details.bw-advanced>summary{cursor:pointer;font-weight:700;padding:.3em 0}' +
 	// A disabled Continue button has to look unavailable.
 	'button.bw-login-go[disabled]{opacity:.55;cursor:not-allowed}' +
@@ -196,7 +226,12 @@ var STYLE = '' +
 	// template wraps to a second row.
 	'.bw-line{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;' +
 		'align-items:center;gap:.35em .5em;min-height:1.9em}' +
-	'.bw-line .bw-grow{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+	// The detail wraps rather than being cut: on a phone the cut part was
+	// the location of the tunnel or the date of the session. Narrow, it takes
+	// a line of its own under the label and the actions, the full width of
+	// the card, so it wraps between words and not inside an address.
+	'.bw-line .bw-grow{min-width:0;overflow-wrap:break-word}' +
+	'@media (max-width:33.99em){.bw-line .bw-grow{grid-row:2;grid-column:1/-1}}' +
 	'.bw-line-label{font-weight:700;white-space:nowrap}' +
 	'.bw-acts{display:flex;gap:.35em;align-items:center;justify-self:end}' +
 	// Secondary actions are hidden only where they do not fit. The More
@@ -315,6 +350,31 @@ function fmtDay(epoch) {
 		return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 	} catch (e) {
 		return d.toLocaleDateString();
+	}
+}
+
+// A point in time in the reader's locale, to the minute: seconds and a
+// raw ISO stamp say nothing a person acts on. `t` is epoch seconds or an
+// ISO string; null when it cannot be read.
+function fmtStamp(t) {
+	var ms = (typeof t === 'number') ? t * 1000 : Date.parse(t);
+	if (!isFinite(ms))
+		return null;
+	var d = new Date(ms);
+	try {
+		return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+	} catch (e) {
+		return d.toLocaleString();
+	}
+}
+
+// The time of day in the reader's locale, to the minute.
+function fmtTime(epoch) {
+	var d = new Date(epoch * 1000);
+	try {
+		return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+	} catch (e) {
+		return d.toLocaleTimeString();
 	}
 }
 
@@ -641,7 +701,7 @@ return view.extend({
 			var r = st.rotation || {};
 			var next = '';
 			if (r.enabled && r.next_run)
-				next = _('next rotation %s').format(new Date(r.next_run * 1000).toLocaleTimeString());
+				next = _('next rotation %s').format(fmtTime(r.next_run));
 			else if (r.enabled)
 				next = _('rotation on schedule');
 			var pid = st.provider || uci.get('burrow', st.instance, 'provider') || '';
@@ -664,10 +724,28 @@ return view.extend({
 					st.gateway ? E('span', {}, nodes(st.gateway)) : '',
 					next ? E('span', { class: 'bw-inst-dim' }, nodes(next)) : ''
 				])),
-				E('span', { class: 'bw-inst-act' }, nodes(E('button', {
-					class: 'cbi-button cbi-button-remove',
-					click: L.bind(this.showDeleteInstanceModal, this, st.instance)
-				}, nodes(st.instance === 'main' ? _('Reset') : _('Delete')))))
+				// The selected row says it is the one being edited; the
+				// others offer Edit, so the row reads as something to choose.
+				E('span', { class: 'bw-inst-act' }, nodes([
+					selected
+						? E('span', { class: 'bw-inst-editing' }, nodes(_('Editing')))
+						: E('button', { type: 'button', class: 'cbi-button cbi-button-edit',
+							'data-bw-focus': 'edit:' + st.instance,
+							click: L.bind(function (ev) {
+								ev.stopPropagation();
+								this.selectInstance(st.instance);
+							}, this) }, nodes(_('Edit'))),
+					// main cannot be deleted, only returned to its defaults:
+					// the label says which of the two this button does.
+					E('button', {
+						class: 'cbi-button cbi-button-remove',
+						'data-bw-focus': 'del:' + st.instance,
+						title: st.instance === 'main'
+							? _('Removes the key registration and returns every setting of main to its default')
+							: _('Deletes the instance, its tunnel and its settings'),
+						click: L.bind(this.showDeleteInstanceModal, this, st.instance)
+					}, nodes(st.instance === 'main' ? _('Reset settings') : _('Delete')))
+				]))
 			])));
 		}, this));
 
@@ -923,19 +1001,56 @@ return view.extend({
 		if (ev)
 			ev.stopPropagation();
 		var main = (name === 'main');
-		ui.showModal(main ? _('Reset "main" to defaults?')
-			: _('Delete instance "%s"?').format(name), [
-			E('p', {}, nodes(main
-				? _('The tunnel is taken down, its key registration is removed at the provider, the key, interface and firewall objects are removed, and every setting returns to its default. Other instances are not affected.')
-				: _('The tunnel is taken down, its key registration is removed at the provider, and its interface, firewall objects and settings are removed. Networks routed through it fall back to your other routes.'))),
+		var lines = [ E('p', {}, nodes(main
+			? _('main is the default instance and cannot be deleted; this clears it instead. The tunnel is taken down, its key registration is removed at the provider, the key, interface and firewall objects are removed, and every setting returns to its default. Other instances are not affected.')
+			: _('The tunnel is taken down, its key registration is removed at the provider, and its interface, firewall objects and settings are removed. Networks routed through it fall back to your other routes.'))) ];
+		// What stops right now, when the tunnel is up: said by name.
+		var st = this.statusOf(name) || {};
+		var nets = this.instanceNetworks(name);
+		if (st.enabled !== false && this.dispState(st) !== 'disabled' && nets)
+			lines.push(E('p', {}, nodes(this.instanceNetworkCount(name) > 1
+				? _('%s go back to your internet connection without the VPN.').format(nets)
+				: _('%s goes back to your internet connection without the VPN.').format(nets))));
+		ui.showModal(main ? _('Reset the settings of "main"?')
+			: _('Delete instance "%s"?').format(name), lines.concat([
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
 				' ',
 				E('button', { class: 'cbi-button cbi-button-negative',
 					click: L.bind(this.deleteInstance, this, name) },
-					nodes(main ? _('Reset') : _('Delete')))
+					nodes(main ? _('Reset settings') : _('Delete')))
 			]))
-		]);
+		]));
+	},
+
+	// What an instance routes, from its saved settings, as words: "All LAN
+	// traffic", "lan and guest", or null when it routes nothing yet.
+	instanceNetworks: function (name) {
+		if (uci.get('burrow', name, 'auto_routing') === '1')
+			return _('All LAN traffic');
+		var v = uci.get('burrow', name, 'source_network');
+		var list = Array.isArray(v) ? v : (v ? [ v ] : []);
+		if (!list.length)
+			return null;
+		if (list.length === 1)
+			return list[0];
+		return _('%s and %s').format(list.slice(0, -1).join(', '), list[list.length - 1]);
+	},
+
+	// How many networks instanceNetworks() names: the whole LAN counts as one.
+	instanceNetworkCount: function (name) {
+		if (uci.get('burrow', name, 'auto_routing') === '1')
+			return 1;
+		var v = uci.get('burrow', name, 'source_network');
+		return Array.isArray(v) ? v.length : (v ? 1 : 0);
+	},
+
+	// The heading of the form: which instance the sections below edit.
+	formHeading: function () {
+		var pid = this.providerId();
+		return E('h3', { class: 'bw-form-head' }, nodes(pid
+			? _('Settings of %s (%s)').format(this.instance, this.providerLabel(pid))
+			: _('Settings of %s').format(this.instance)));
 	},
 
 	deleteInstance: function (name) {
@@ -1685,6 +1800,35 @@ return view.extend({
 			p.session = (st && typeof st === 'object' && !st.error) ? st : null;
 	},
 
+	// Signing out takes down every tunnel of the provider, so it is asked
+	// first, with those tunnels named.
+	confirmLogout: function (pid) {
+		var label = this.providerLabel(pid);
+		var stop = (this.instances || []).filter(L.bind(function (st) {
+			var p = st.provider || uci.get('burrow', st.instance, 'provider') || '';
+			return p === pid && st.enabled !== false && this.dispState(st) !== 'disabled';
+		}, this)).map(function (st) { return st.instance; });
+		var lines = [ E('p', {}, nodes(stop.length
+			? (stop.length === 1
+				? _('The tunnel of %s is taken down, and its networks go back to your internet connection without the VPN until you sign in again.').format(stop[0])
+				: _('The tunnels of %s are taken down, and their networks go back to your internet connection without the VPN until you sign in again.')
+					.format(_('%s and %s').format(stop.slice(0, -1).join(', '), stop[stop.length - 1])))
+			: _('No running instance uses this account.'))) ];
+		if (this.signOutNote(pid))
+			lines.push(E('p', {}, nodes(this.signOutNote(pid))));
+		ui.showModal(_('Sign out of %s?').format(label), lines.concat([
+			E('div', { class: 'right' }, nodes([
+				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
+				' ',
+				E('button', { class: 'cbi-button cbi-button-negative', 'data-bw-focus': 'sign-out-confirm',
+					click: L.bind(function () {
+						ui.hideModal();
+						return this.handleLogout(pid);
+					}, this) }, nodes(_('Sign out')))
+			]))
+		]));
+	},
+
 	handleLogout: function (pid) {
 		var self = this;
 		var n = this.notice(_('Signing out…'), 'info');
@@ -1978,10 +2122,13 @@ return view.extend({
 				name = cname;
 				detail = _('%d servers').format(g.whole.count);
 			} else {
+				// The same unit as a whole country: servers. Which cities is
+				// in the name already.
 				name = cname + ': ' +
 					g.cities.map(function (e) { return e.name || e.code; }).join(', ');
-				detail = g.cities.length === 1 ? _('1 city')
-					: _('%d cities').format(g.cities.length);
+				var n = 0;
+				g.cities.forEach(function (e) { if (e.count != null) n += e.count; });
+				detail = _('%d servers').format(n);
 			}
 			list.appendChild(this.selRow(g.cc, name, detail, false));
 		}, this));
@@ -1992,18 +2139,26 @@ return view.extend({
 		if (list)
 			this.poolChips.appendChild(list);
 
+		// "Countries" only while every row is a whole country; a country
+		// narrowed to cities is a location, not a country picked.
+		var allWhole = groups.every(function (g) { return !!g.whole; });
 		var summary = '';
 		if (groups.length === 1)
-			summary = total ? _('1 country, about %d servers').format(total) : _('1 country');
+			summary = allWhole
+				? (total ? _('1 country, about %d servers').format(total) : _('1 country'))
+				: (total ? _('1 location, about %d servers').format(total) : _('1 location'));
 		else if (groups.length)
-			summary = total ? _('%d countries, about %d servers').format(groups.length, total)
-				: _('%d countries').format(groups.length);
+			summary = allWhole
+				? (total ? _('%d countries, about %d servers').format(groups.length, total)
+					: _('%d countries').format(groups.length))
+				: (total ? _('%d locations, about %d servers').format(groups.length, total)
+					: _('%d locations').format(groups.length));
 		this.poolChips.appendChild(this.poolCount);
 		dom.content(this.poolCount, nodes(summary));
 
 		var note = '';
 		if (!(this.locations || {}).available)
-			note = _('The server list is not loaded yet. Use "Refresh server list" under Advanced settings if it does not appear.');
+			note = _('The server list is not loaded yet. Use "Update server list" under Advanced settings if it does not appear.');
 		else if (!groups.length)
 			note = _('Add at least one country or city.');
 		dom.content(this.poolNote, nodes(note));
@@ -2168,7 +2323,7 @@ return view.extend({
 			E('button', { type: 'button', class: 'cbi-button bw-pool-x',
 				'data-bw-focus': 'panel-close',
 				click: L.bind(function (ev) { ev.stopPropagation(); this.poolClosePanel(); }, this) },
-				nodes(_('Close')))
+				nodes(_('Done')))
 		])));
 		var filt = E('input', { type: 'text', class: 'cbi-input-text bw-pool-filter',
 			'data-bw-focus': 'panel-filter', 'aria-label': _('Filter'),
@@ -2202,6 +2357,8 @@ return view.extend({
 				v6box, _('IPv6 only') ])));
 		}
 		panel.appendChild(E('div', { class: 'bw-pool-filterrow' }, nodes(row)));
+		panel.appendChild(E('div', { class: 'bw-pool-legend' },
+			nodes(_('Average server load, and the number of servers in brackets.'))));
 		this._poolListEl = E('div', {});
 		panel.appendChild(this._poolListEl);
 		this.poolRenderCountryList();
@@ -2216,9 +2373,9 @@ return view.extend({
 		if (typeof avg === 'number') {
 			kids.push(E('span', { class: 'bw-dot ' + this.srvLoadClass(avg),
 				title: _('Average load of these servers') }));
-			kids.push(E('span', {}, nodes('%d%%'.format(avg))));
+			kids.push(E('span', { title: _('Average load of these servers') }, nodes('%d%%'.format(avg))));
 		}
-		kids.push(E('span', {}, nodes('(%d)'.format(count) + this.v6CountLabel(v6row))));
+		kids.push(E('span', { title: _('Number of servers') }, nodes('(%d)'.format(count) + this.v6CountLabel(v6row))));
 		return kids;
 	},
 
@@ -2266,7 +2423,7 @@ return view.extend({
 			var st = this.poolCountryHas(cc);
 			var open = !!(this._poolExpanded || {})[cc];
 			el.appendChild(E('div', { class: 'bw-pool-row bw-acc-row' +
-				(st.has ? ' is-in' : '') + (open ? ' bw-acc-open' : '') }, nodes([
+				(open ? ' bw-acc-open' : '') }, nodes([
 				this.accHit('cc:' + cc, st.whole, st.has && !st.whole,
 					L.bind(function () { this.poolToggleWhole(cc); }, this), [
 						E('span', { class: 'grow' }, nodes(c.name)),
@@ -2279,7 +2436,7 @@ return view.extend({
 						'aria-expanded': open ? 'true' : 'false',
 						'aria-label': (open ? _('Hide the cities of %s') : _('Show the cities of %s')).format(c.name),
 						click: L.bind(function (ev) { ev.stopPropagation(); this.poolToggleExpand(cc); }, this) },
-						nodes(open ? _('Hide') : _('Cities')))
+						nodes(open ? _('Hide cities') : _('Show cities')))
 					: E('span', { class: 'bw-acc-exp' })
 			])));
 			if (!open)
@@ -2292,8 +2449,7 @@ return view.extend({
 				var on = st.whole || !!st.cities[city.code];
 				// The city's expand cell is an inert spacer that keeps the
 				// column aligned; a tab stop on it would do nothing.
-				el.appendChild(E('div', { class: 'bw-pool-row bw-acc-row bw-acc-city' +
-					(on ? ' is-in' : '') }, nodes([
+				el.appendChild(E('div', { class: 'bw-pool-row bw-acc-row bw-acc-city' }, nodes([
 					this.accHit('city:' + city.code, on, false,
 						L.bind(function () { this.poolToggleCity(cc, city.code); }, this), [
 							E('span', { class: 'grow' }, nodes(city.name)),
@@ -2508,7 +2664,7 @@ return view.extend({
 			E('button', { type: 'button', class: 'cbi-button bw-pool-x',
 				'data-bw-focus': 'srv-panel-close',
 				click: L.bind(function (ev) { ev.stopPropagation(); this.srvClosePanel(); }, this) },
-				nodes(_('Close')))
+				nodes(_('Done')))
 		])));
 		var filt = E('input', { type: 'text', class: 'cbi-input-text bw-pool-filter',
 			'data-bw-focus': 'srv-panel-filter', 'aria-label': _('Filter servers'),
@@ -2521,7 +2677,7 @@ return view.extend({
 		// The provider's declared features, as view filters. Undeclared tags
 		// get none: nothing says what they mean.
 		var filters = this.featureFilters();
-		var row = [ filt ];
+		var row = [];
 		this.declaredFeatures().forEach(L.bind(function (id) {
 			var box = E('input', { type: 'checkbox', 'data-bw-focus': 'srv-feat:' + id,
 				change: L.bind(function () {
@@ -2532,7 +2688,11 @@ return view.extend({
 			row.push(E('label', { class: 'bw-check bw-feat',
 				title: _('Show only servers with this feature') }, nodes([ box, this.featureInfo(id).label ])));
 		}, this));
-		panel.appendChild(E('div', { class: 'bw-pool-filterrow' }, nodes(row)));
+		// The filter box takes the whole width; the feature filters follow
+		// on a line of their own, so they never split around it.
+		panel.appendChild(E('div', { class: 'bw-pool-filterrow' }, nodes([ filt ])));
+		if (row.length)
+			panel.appendChild(E('div', { class: 'bw-feat-row' }, nodes(row)));
 		this._srvListEl = E('div', {});
 		panel.appendChild(this._srvListEl);
 		this.srvRenderList();
@@ -2575,10 +2735,11 @@ return view.extend({
 		var feats = this.declaredFeatures();
 
 		el.appendChild(E('button', { type: 'button', class: 'bw-rowbtn bw-pool-row bw-srv-quick' +
-			(chosen ? '' : ' is-in'),
+			(chosen ? '' : ' is-chosen'),
 			'data-bw-focus': 'srv:auto', 'aria-pressed': chosen ? 'false' : 'true',
 			click: L.bind(function (ev) { ev.stopPropagation(); this.srvSetChosen(''); }, this) }, nodes([
-				E('span', { class: 'grow' }, nodes(_('Automatic: rotation picks')))
+				E('span', { class: 'grow' }, nodes(_('Automatic: picked from the locations'))),
+				chosen ? '' : E('span', { class: 'bw-chosen' }, nodes(_('selected')))
 			])));
 		var best = this.srvLowestLoad();
 		if (best) {
@@ -2639,19 +2800,33 @@ return view.extend({
 				}).map(L.bind(function (x) {
 					return E('span', { class: 'bw-badge bw-feat-badge' }, nodes(this.featureInfo(x).badge));
 				}, this));
+				// Each tag is its own item of the meta line, so two never run
+				// together, and the line wraps under the name instead of
+				// squeezing it.
+				var meta = [];
+				var desc = this.describeServer(r);
+				if (desc.length)
+					meta.push(E('span', { class: 'bw-tagline' }, nodes(desc)));
+				meta = meta.concat(badges);
+				if (showV6 && this.relayHasV6(r))
+					meta.push(E('span', { class: 'bw-badge bw-srv-v6',
+						title: _('This server forwards IPv6 through the tunnel') }, nodes(_('IPv6'))));
+				if (isCur)
+					meta.push(E('span', { class: 'bw-srv-cur' }, nodes(_('connected now'))));
+				if (isPin)
+					meta.push(E('span', { class: 'bw-chosen' }, nodes(_('selected'))));
 				el.appendChild(E('button', { type: 'button',
-					class: 'bw-rowbtn bw-pool-row' + (isPin ? ' is-in' : ''),
+					class: 'bw-rowbtn bw-pool-row bw-srv-row' + (isPin ? ' is-chosen' : ''),
 					'data-bw-focus': 'srv:' + r.id,
 					'aria-pressed': isPin ? 'true' : 'false',
 					click: L.bind(function (ev) { ev.stopPropagation(); this.srvSetChosen(r.id); }, this) }, nodes([
 						E('span', { class: 'bw-dot ' + this.srvLoadClass(r.load) }),
-						E('span', { class: 'grow' }, nodes('%s / %s'.format(r.city || '?', r.name || r.id))),
-						E('span', { class: 'bw-tagline' }, nodes(this.describeServer(r))),
-						E('span', {}, nodes(badges)),
-						(showV6 && this.relayHasV6(r)) ? E('span', { class: 'bw-badge bw-srv-v6',
-							title: _('This server forwards IPv6 through the tunnel') }, nodes(_('IPv6'))) : '',
-						isCur ? E('span', { class: 'bw-srv-cur' }, nodes(_('current'))) : '',
-						E('span', { class: 'bw-srv-load' }, nodes(r.load != null ? '%d%%'.format(r.load) : ''))
+						E('span', { class: 'bw-srv-main' }, nodes([
+							E('span', { class: 'bw-srv-name' }, nodes('%s / %s'.format(r.city || '?', r.name || r.id))),
+							E('span', { class: 'bw-srv-meta' }, nodes(meta))
+						])),
+						E('span', { class: 'bw-srv-load', title: _('Server load') },
+							nodes(r.load != null ? _('%d%% load').format(r.load) : ''))
 					])));
 			}, this));
 		}, this));
@@ -2849,7 +3024,7 @@ return view.extend({
 					nodes(_('Update server list'))),
 				E('button', { class: 'cbi-button cbi-button-remove',
 					'data-bw-focus': 'sign-out',
-					click: ui.createHandlerFn(this, 'handleLogout', pid) }, nodes(_('Sign out')))
+					click: ui.createHandlerFn(this, 'confirmLogout', pid) }, nodes(_('Sign out')))
 			];
 		} else if (st.action === 'second_factor') {
 			cls += ' bw-acct-warn';
@@ -3060,7 +3235,7 @@ return view.extend({
 	// daemon will not bring it back.
 	actionButtons: function (st, disp) {
 		var refresh = E('button', { class: 'cbi-button', 'data-bw-focus': 'refresh',
-			click: ui.createHandlerFn(this, 'refreshStatus') }, nodes(_('Refresh')));
+			click: ui.createHandlerFn(this, 'refreshStatus') }, nodes(_('Refresh status')));
 
 		// An expired key registration stops the tunnel until it is renewed,
 		// so renewing it is the action, whatever else the state offers.
@@ -3093,8 +3268,10 @@ return view.extend({
 				'data-bw-focus': 'rotate',
 				click: ui.createHandlerFn(this, 'handleRotateNow') }, nodes(_('Rotate now'))));
 		}
-		secondary.push(E('button', { class: 'cbi-button cbi-button-remove',
+		// Reversible, so not drawn like Delete or Sign out.
+		secondary.push(E('button', { class: 'cbi-button',
 			'data-bw-focus': 'disable',
+			title: _('Takes the tunnel down and returns its networks to normal routing; the settings stay, and Enable brings it back'),
 			click: ui.createHandlerFn(this, 'handleDisconnect') }, nodes(_('Disable'))));
 
 		return {
@@ -3179,6 +3356,10 @@ return view.extend({
 		var pid = st.provider || this.providerId();
 		if (pid && this.providerOrder().length > 1)
 			facts.push(this.fact(_('Provider'), this.providerLabel(pid)));
+		// Whose traffic this is: a connected tunnel says nothing about a
+		// client until it is known which networks go through it.
+		if (st.configured !== false && this.instance)
+			facts.push(this.fact(_('Networks'), this.instanceNetworks(this.instance) || _('none yet')));
 		var hs = this.fmtHandshake(st.latest_handshake_seconds);
 		if (hs)
 			facts.push(this.fact(_('Handshake'), hs));
@@ -3202,7 +3383,7 @@ return view.extend({
 		var reg = st.registration || {};
 		if (reg.present && reg.days_left != null)
 			facts.push(this.fact(_('Key'), reg.expired ? _('expired')
-				: _('%d days left').format(reg.days_left)));
+				: _('expires in %d days').format(reg.days_left)));
 		if (disp === 'connected') {
 			var ipKey = this.instance + '|' + (st.gateway || '');
 			if (this.extIp && this.extIp.key === ipKey)
@@ -3460,7 +3641,7 @@ return view.extend({
 			if (res && res.error)
 				self.notice(_('Disconnect failed: %s').format(res.error), 'error');
 			else
-				self.notice(_('Instance disabled. Its networks are back on normal routing, IPv6 included. Reconnect restores the VPN.'), 'info', 6000);
+				self.notice(_('Instance disabled. Its networks are back on normal routing, IPv6 included. Enable restores the VPN.'), 'info', 6000);
 			return self.refreshStatus();
 		}).catch(function (e) {
 			self.dismiss(n);
@@ -3627,7 +3808,7 @@ return view.extend({
 			'data-bw-focus': 'srv-clear', title: _('Back to automatic'),
 			'aria-label': _('Clear the pinned server'),
 			click: L.bind(this.srvClearPin, this) }, nodes(_('Clear')));
-		this.srvPanel = E('div', { class: 'bw-pool-panel hidden' });
+		this.srvPanel = E('div', { class: 'bw-pool-panel bw-srv-panel hidden' });
 		this.srvWrap = E('span', { class: 'bw-pool-wrap' }, nodes([ this.srvTrigger, this.srvClear, this.srvPanel ]));
 
 		this.entryRow = this.buildEntryRow();
@@ -3645,7 +3826,7 @@ return view.extend({
 			E('div', {}, nodes([ this.poolChips ])),
 			this.poolWrap,
 			this.poolNote
-		], _('Countries this instance connects between. Picking a country adds the whole country; Cities on its right narrows it to some of them. The initial connect and the rotation both pick within this set.')));
+		], _('The places this instance picks its servers from, for the first connection and for every rotation. Ticking a country adds all of it; Show cities narrows it to some of its cities.')));
 		rows.push(this.entryRow);
 		rows.push(this.row(_('Server'), [ this.srvWrap ],
 			_('Automatic picks a server from the set and works with rotation. Pinning a specific server locks it and turns automatic rotation off.')));
@@ -3714,7 +3895,7 @@ return view.extend({
 		// Building the form fires the same change paths as user input; the
 		// guard keeps programmatic construction from marking it dirty.
 		this._building = true;
-		var sections = [ this.buildConnection(), this.buildRoutingSection(), this.buildRotation(), this.buildAdvanced() ];
+		var sections = [ this.formHeading(), this.buildConnection(), this.buildRoutingSection(), this.buildRotation(), this.buildAdvanced() ];
 		// Sync the pin-dependent rows once every section exists.
 		this.updateRotationAvailability();
 		// The provider settings live on the account cards but are collected,
@@ -3794,13 +3975,13 @@ return view.extend({
 			var v6mode = g('ipv6_mode', 'block');
 			if ([ 'block', 'auto', 'off' ].indexOf(v6mode) < 0 || (v6mode === 'auto' && !hasV6))
 				v6mode = 'block';
-			var v6opts = [ E('option', { value: 'block' }, nodes(_('Block: no IPv6 past the router'))) ];
+			// Short names: the select shows the whole value; what each one does
+			// is the help text below it.
+			var v6opts = [ E('option', { value: 'block' }, nodes(_('Block'))) ];
 			if (hasV6)
-				v6opts.push(E('option', { value: 'auto' }, nodes(c6 === 'all'
-					? _('Automatic: through the tunnel')
-					: _('Automatic: through the tunnel where the server supports it'))));
-			v6opts.push(E('option', { value: 'off' }, nodes(_('Off: leave IPv6 alone'))));
-			this.v6Sel = E('select', { class: 'cbi-input-select', change: L.bind(this.onRoutingToggle, this) }, nodes(v6opts));
+				v6opts.push(E('option', { value: 'auto' }, nodes(_('Automatic'))));
+			v6opts.push(E('option', { value: 'off' }, nodes(_('Off'))));
+			this.v6Sel = E('select', { class: 'cbi-input-select bw-fit', change: L.bind(this.onRoutingToggle, this) }, nodes(v6opts));
 			this.v6Sel.value = v6mode;
 			this.v6Warn = E('div', { class: 'cbi-value-description bw-inline-note hidden' },
 				nodes(_('IPv6 stays outside the tunnel and can reveal your address.')));
@@ -3839,19 +4020,22 @@ return view.extend({
 
 			body.appendChild(this.row(_('Traffic routing'), [
 				E('label', { class: 'bw-check' }, nodes([ this.autoRouting, _('Route all LAN traffic through the VPN') ]))
-			], _('Creates a firewall zone and a default route through the tunnel; turning it off removes exactly what was created.')));
+			], _('Sends the whole LAN zone through this instance, using a firewall zone and a default route; turning it off removes both. While it is on, Steered networks does not apply.')));
 			this.steerRow = this.row(_('Steered networks'), [ this.steerWrap ],
-				_('Or route only these networks through this instance: policy rules send their traffic into its routing table.'));
+				_('Without "Route all LAN traffic", only the networks ticked here go through this instance; the others keep using your internet connection directly.'));
 			if (nets.length)
 				body.appendChild(this.steerRow);
+			// The label names the networks it covers, kept current by
+			// onRoutingToggle(): this instance's, never another's.
+			this.ksLabel = E('span', {}, nodes(_('Block LAN internet access while the VPN is down')));
 			this.ksRow = this.row(_('Kill switch'), [
-				E('label', { class: 'bw-check' }, nodes([ this.ksBox, _('Block LAN internet access while the VPN is down') ]))
-			]);
+				E('label', { class: 'bw-check' }, nodes([ this.ksBox, this.ksLabel ]))
+			], _('Covers only the networks this instance routes. Networks of other instances, and the router itself, are not affected.'));
 			var v6help = (c6 === 'per_server')
-				? _('This provider forwards IPv6 only on some servers. Automatic routes it through the tunnel on those and keeps blocking it on the rest, so it can never fall back to your internet provider. Block is the default: an IPv6 path around the tunnel would reveal your address as plainly as no VPN at all.')
+				? _('Block, the default, lets no IPv6 past the router: an IPv6 path around the tunnel would reveal your address as plainly as no VPN at all. Automatic sends IPv6 through the tunnel on the servers that forward it and keeps blocking it on the rest, so it never falls back to your internet provider. Off leaves IPv6 alone.')
 				: (c6 === 'all'
-					? _('This provider forwards IPv6 on every server. Automatic routes it through the tunnel. Block is the default: an IPv6 path around the tunnel would reveal your address as plainly as no VPN at all.')
-					: _('This provider does not carry IPv6. Block keeps it from going around the tunnel, which would reveal your address as plainly as no VPN at all.'));
+					? _('Block, the default, lets no IPv6 past the router: an IPv6 path around the tunnel would reveal your address as plainly as no VPN at all. Automatic sends IPv6 through the tunnel; this provider forwards it on every server. Off leaves IPv6 alone.')
+					: _('This provider does not carry IPv6. Block, the default, keeps it from going around the tunnel, which would reveal your address as plainly as no VPN at all. Off leaves IPv6 alone.'));
 			this.v6Row = this.row(_('IPv6'), [ this.v6Sel, this.v6Note, this.v6Warn ], v6help);
 			body.appendChild(this.ksRow);
 			body.appendChild(this.v6Row);
@@ -3919,6 +4103,15 @@ return view.extend({
 		var on = auto || this.steeredNetworks().length > 0;
 		if (this.steerRow) this.steerRow.classList.toggle('hidden', !!auto);
 		if (this.ksRow) this.ksRow.classList.toggle('hidden', !on);
+		if (this.ksLabel) {
+			var steered = this.steeredNetworks();
+			dom.content(this.ksLabel, nodes(auto
+				? _('Block internet access for the LAN zone while this VPN is down')
+				: _('Block internet access for %s while this VPN is down').format(
+					steered.length > 1
+						? _('%s and %s').format(steered.slice(0, -1).join(', '), steered[steered.length - 1])
+						: (steered[0] || _('the steered networks')))));
+		}
 		if (this.v6Row) this.v6Row.classList.toggle('hidden', !on);
 		var rt = (this.status || {}).routing || {};
 		var mode = this.v6Sel ? this.v6Sel.value : 'block';
@@ -4067,10 +4260,10 @@ return view.extend({
 		var d = new Date(r.next_run * 1000);
 		var diff = Math.floor((d.getTime() - Date.now()) / 1000);
 		if (diff < 90)
-			return '%s (%s)'.format(d.toLocaleString(), _('due now'));
+			return '%s (%s)'.format(fmtStamp(r.next_run), _('due now'));
 		var h = Math.floor(diff / 3600), m = Math.floor((diff % 3600) / 60);
 		var rel = h > 0 ? _('in %dh %dm').format(h, m) : _('in %dm').format(m);
-		return '%s (%s)'.format(d.toLocaleString(), rel);
+		return '%s (%s)'.format(fmtStamp(r.next_run), rel);
 	},
 
 	onRotationToggle: function () {
@@ -4112,11 +4305,8 @@ return view.extend({
 				return;
 			var label = (pl && pl.dns && pl.dns[d.id]) || d.id;
 			var addrs = (d.v4 || []).concat(d.v6 || []);
-			if (addrs.length)
-				label += ' (' + addrs.join(', ') + ')';
-			else if (d.from_registration)
-				label += ' (' + _('from the key registration') + ')';
-			out.push([ d.id, label ]);
+			out.push([ d.id, label, addrs.length ? addrs.join(', ')
+				: (d.from_registration ? _('from the key registration') : '') ]);
 		});
 		return out;
 	},
@@ -4156,10 +4346,10 @@ return view.extend({
 			}, this) }, nodes(_('Use recommended'))));
 		}
 		var mtuDesc = atRec
-			? _('This is the recommended MTU for your WAN (MTU %d). Empty means the netifd default (1420).').format(rtx.wan_mtu || 0)
+			? _('This is the recommended MTU for your WAN (MTU %d). Empty means the system default (1420).').format(rtx.wan_mtu || 0)
 			: (recMtu
 				? _('Recommended %d for your WAN (MTU %d). Empty means the default (1420). Lower it if sites hang or throughput is poor; LTE and 5G often need less.').format(recMtu, rtx.wan_mtu || 0)
-				: _('WireGuard interface MTU. Empty means the netifd default (1420).'));
+				: _('WireGuard interface MTU. Empty means the system default (1420).'));
 
 		this.wdBox = E('input', { type: 'checkbox', change: L.bind(this.markDirty, this) });
 		this.wdBox.checked = (g('watchdog', '0') === '1');
@@ -4168,9 +4358,20 @@ return view.extend({
 		var dnsMode = g('vpn_dns', 'off');
 		if (!dnsList.some(function (o) { return o[0] === dnsMode; }))
 			dnsMode = 'off';
-		this.dnsSel = E('select', { class: 'cbi-input-select', change: L.bind(this.markDirty, this) },
-			nodes(dnsList.map(function (o) { return E('option', { value: o[0] }, nodes(o[1])); })));
+		// The option is the resolver's name; its addresses are said on the
+		// line below, for the one selected, so the select never cuts a name.
+		this.dnsAddrs = E('div', { class: 'bw-dns-addrs' }, nodes(''));
+		var showAddrs = L.bind(function () {
+			var o = dnsList.filter(L.bind(function (x) { return x[0] === this.dnsSel.value; }, this))[0];
+			dom.content(this.dnsAddrs, nodes((o && o[2]) ? _('Addresses: %s').format(o[2]) : ''));
+			this.dnsAddrs.classList.toggle('hidden', !(o && o[2]));
+		}, this);
+		this.dnsSel = E('select', { class: 'cbi-input-select bw-fit', change: L.bind(function () {
+			showAddrs();
+			this.markDirty();
+		}, this) }, nodes(dnsList.map(function (o) { return E('option', { value: o[0] }, nodes(o[1])); })));
 		this.dnsSel.value = dnsMode;
+		showAddrs();
 
 		var pid = this.providerId();
 		var body = E('div', { class: 'cbi-section-node' }, nodes([
@@ -4191,10 +4392,10 @@ return view.extend({
 			this.row(_('Server cache'), [
 				E('div', { class: 'bw-inline' }, nodes([
 					this.cacheRow,
-					pid ? E('button', { class: 'cbi-button', click: L.bind(this.refreshCache, this) }, nodes(_('Refresh server list'))) : ''
+					pid ? E('button', { class: 'cbi-button', click: L.bind(this.refreshCache, this) }, nodes(_('Update server list'))) : ''
 				]))
 			], pid ? _('The server list of %s.').format(this.providerLabel(pid)) : ''),
-			this.row(_('DNS'), [ this.dnsSel ],
+			this.row(_('DNS'), [ this.dnsSel, this.dnsAddrs ],
 				_('Which resolver to use while connected. The provider\'s resolvers only work through the tunnel.'))
 		]));
 
@@ -4213,7 +4414,9 @@ return view.extend({
 		var l = this.locations || {};
 		if (!l.available)
 			return _('Server list not loaded');
-		var when = l.cached_at || '';
+		// A stamp that is not a date is shown as it came: it is still
+		// what the backend said.
+		var when = l.cached_at ? (fmtStamp(l.cached_at) || l.cached_at) : '';
 		var count = (l.stats && l.stats.gateways) ? l.stats.gateways : 0;
 		var txt = when ? _('%d servers, updated %s').format(count, when) : _('%d servers').format(count);
 		if (l.state === 'stale')

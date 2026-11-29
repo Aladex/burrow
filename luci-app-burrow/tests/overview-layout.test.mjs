@@ -114,15 +114,15 @@ test('the facts are labelled pairs, not a run-on line', () => {
 	const facts = findAllClass(ctx.stateEl, 'bw-fact');
 	const labels = facts.map((f) => text(f.children[0]));
 	assert.deepEqual(labels,
-		[ 'Handshake', 'IPv6', 'Rotation', 'Key', 'External IP', 'Plan' ],
+		[ 'Networks', 'Handshake', 'IPv6', 'Rotation', 'Key', 'External IP', 'Plan' ],
 		'every fact must carry its own label');
 	// The label is the only place the word appears.
-	assert.ok(!text(facts[0].children[1]).includes('Handshake'),
+	assert.ok(!text(facts[1].children[1]).includes('Handshake'),
 		'the value must not repeat its own label');
 	// Each value in its own element is what lets it ellipsise on its own.
 	for (const f of facts)
 		assert.equal(f.children.length, 2, 'a fact is exactly a label and a value');
-	assert.equal(text(facts[3].children[1]), '311 days left');
+	assert.equal(text(facts[4].children[1]), 'expires in 311 days');
 });
 
 test('the header detail is joined with commas, not middots', () => {
@@ -257,7 +257,9 @@ test('a long city list stays inside the name column', () => {
 	const row = findAllClass(ctx.poolChips, 'bw-selrow')[0];
 	assert.match(text(findOneClass(row, 'bw-selname')), /Atlanta.*New York City/,
 		'the cities are still named');
-	assert.match(text(findOneClass(row, 'bw-seldetail')), /5 cities/,
+	// Servers, the unit a whole country shows too: "5 cities" beside
+	// "231 servers" was two units in one column.
+	assert.match(text(findOneClass(row, 'bw-seldetail')), /^\d+ servers$/,
 		'the count is its own column so the name can be cut instead');
 	assert.ok(src.includes('.bw-selrow .bw-selname{min-width:0;overflow:hidden;' +
 		'text-overflow:ellipsis;white-space:nowrap}'),
@@ -312,9 +314,12 @@ test('the header line is a grid with exactly one flexing column', () => {
 	const cols = /\.bw-line\{display:grid;grid-template-columns:([^;]*);/.exec(src)[1];
 	assert.equal(cols.split(' ').length, 5,
 		'the template must have a column per header item, got ' + cols);
-	assert.ok(src.includes('.bw-line .bw-grow{min-width:0;overflow:hidden;' +
-		'text-overflow:ellipsis;white-space:nowrap}'),
-	'the flexing column is the one that ellipsises');
+	// It wraps instead of cutting: on a phone the cut part was the
+	// tunnel's location and the session's date.
+	assert.ok(src.includes('.bw-line .bw-grow{min-width:0;overflow-wrap:break-word}'),
+		'the flexing column wraps, and nothing in it is cut');
+	assert.ok(!/\.bw-line \.bw-grow\{[^}]*(ellipsis|nowrap)/.test(src),
+		'the header detail must not be ellipsised');
 });
 
 test('the select-and-button row is a grid, so the select shrinks and the button cannot wrap', () => {

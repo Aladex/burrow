@@ -106,7 +106,7 @@ return baseclass.extend({
 				E('div', { class: 'bw-field' }, nodes([ E('label', {}, nodes(_('Proton username'))), this.userEl ])),
 				E('div', { class: 'bw-field' }, nodes([ E('label', {}, nodes(_('Password'))), this.passEl ])),
 				E('div', { class: 'cbi-value-description' },
-					nodes(_('The password is turned into a proof in this page and never reaches the router.')))
+					nodes(_('The password stays in this browser: the sign-in is worked out here, and the password never reaches the router.')))
 			];
 			focus = api.state.user ? this.passEl : this.userEl;
 		}
@@ -271,7 +271,7 @@ return baseclass.extend({
 		var v = this.appVerSel.value || '';
 		var shown = labels.has(v) ? labels.get(v) : (v || this.builtInLabel());
 		dom.content(this.appVerSummary,
-			this.api.nodes(_('Client version: %s').format(shown)));
+			this.api.nodes(_('Client version reported to Proton: %s').format(shown)));
 	},
 
 	// The label for "no override": it names the version when the page knows
