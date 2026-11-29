@@ -10,7 +10,7 @@ read-only sessions and the write methods to write sessions; from the command
 line, as root, all of them are open.
 
 Where a method takes `provider`, the provider of `instance` (default `main`) is
-used when `provider` is left out.
+used when `provider` is left out or empty.
 
 ```bash
 ubus call burrow status                    # runtime state of 'main'
@@ -23,7 +23,7 @@ ubus call burrow login '{"provider":"proton","payload":{"step":"info","username"
 ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   # SRP relay
 ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"provider":"proton"}'  # refresh the session now
-ubus call burrow logout '{"provider":"proton"}'          # tunnels of that provider down, session forgotten
+ubus call burrow logout '{"provider":"proton"}'          # every instance of that provider switched off, session forgotten
 ubus call burrow account '{"provider":"proton"}'         # plan, devices, where the provider has an account card
 ubus call burrow devices '{"provider":"mullvad"}'        # where the provider limits devices
 ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
@@ -53,7 +53,8 @@ the contract's codes (`not_logged_in`, `bad_credentials`, `second_factor`,
 `provider_rpc_write` reach a provider's own read and write methods, as its
 package declares them: Proton's `client_versions` (what the official client has
 released) and `app_version` (the built-in and the configured value) are read
-methods; a `.conf` import would be a write one.
+methods; WireGuard's `import` and `remove` (write) and `list` (read) manage
+the imported `.conf` files.
 
 `status` of one instance, and every entry of `instances`, is:
 
@@ -127,9 +128,11 @@ logread -e burrow
 One procd-supervised daemon (`/usr/bin/burrow-service`) re-reads
 `/etc/config/burrow` on every 30-second tick and, on each tick: lets every
 provider in use maintain its session (token refresh), refreshes each
-provider's server list when its interval has elapsed (or at once on the first
-tick when the list is stale), renews key registrations ahead of their expiry,
-runs the rotation clock and the watchdog, and makes one pass over the tunnels'
-own path. A config change restarts it (`procd_add_reload_trigger`). The
-rotation clock and the watchdog timers are kept in `/tmp/burrow_rotate_state*.json`
-so a restart does not reset them or fire a spurious rotation.
+provider's server list when its interval has elapsed (and every one of them on
+the daemon's first tick, whatever the age of the list), renews key
+registrations ahead of their expiry, runs the rotation clock and the watchdog,
+and makes one pass over the tunnels' own path. A config change restarts it
+(`procd_add_reload_trigger`), so each save re-downloads every provider's list.
+The rotation clock and the watchdog timers are kept in
+`/tmp/burrow_rotate_state*.json` so a restart does not reset them or fire a
+spurious rotation.

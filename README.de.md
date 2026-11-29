@@ -22,8 +22,9 @@ verschiedener Anbieter laufen nebeneinander.
 
 ## Unterstützte Releases
 
-OpenWrt 24.10 (opkg) und OpenWrt Snapshots / 25.x (apk). Die Pakete enthalten
-nur Skripte und Daten, ein Build dient also jeder Zielplattform.
+OpenWrt 24.10 (opkg) und OpenWrt Snapshots (apk). Die Pakete enthalten
+nur Skripte und Daten, ein Build dient also jeder Zielplattform. OpenWrt 25.x
+(apk) dürfte ebenfalls funktionieren, ist aber nicht getestet.
 
 ## Schnellstart
 
@@ -33,8 +34,9 @@ Die CI baut für jeden Release signierte Pakete und veröffentlicht sie unter
 **OpenWrt 24.10 (opkg):**
 
 ```sh
-# <id> ist die usign-Schlüsseldatei unter keys/ in diesem Repository, benannt
-# nach 16 Hexadezimalzeichen in Kleinbuchstaben
+# <id> ist die usign-Schlüsseldatei, die mit dem ersten Release unter keys/ in
+# diesem Repository veröffentlicht wird, benannt nach 16 Hexadezimalzeichen
+# in Kleinbuchstaben
 wget -O /etc/opkg/keys/<id> https://aladex.github.io/burrow/keys/<id>
 echo 'src/gz burrow https://aladex.github.io/burrow/packages/opkg' \
   >> /etc/opkg/customfeeds.conf
@@ -42,7 +44,7 @@ opkg update
 opkg install luci-app-burrow burrow-proton      # und jedes weitere Anbieterpaket
 ```
 
-**OpenWrt Snapshots / 25.x (apk):**
+**OpenWrt Snapshots (apk):**
 
 ```sh
 wget -O /etc/apk/keys/burrow-apk.pem \
@@ -70,12 +72,13 @@ Build, siehe [Installation](docs/installation.de.md).
 | `burrow-proton` | Proton-Benutzername und Passwort, im Browser in einen Beweis verwandelt; ein Zwei-Faktor-Code, wenn das Konto einen verwendet | Standard, Secure Core, Tor | auf den Servern, die es weiterleiten |
 | `burrow-nord` | ein Access-Token aus dem Nord-Account-Dashboard | Standard, Double VPN, Onion over VPN | keines |
 | `burrow-mullvad` | die Kontonummer | Standard, Multihop | auf jedem Server |
-| `burrow-wireguard` | keine; eine WireGuard-`.conf` wird importiert | eine je importiertem Peer | wie in der Datei |
+| `burrow-wireguard` | keine; eine WireGuard-`.conf` wird importiert | Standard (jeder importierte Peer ist ein Server) | wie in der Datei |
 
-Jede Instanz registriert ihren eigenen Schlüssel bei ihrem Anbieter und behält
-ihn über alle Server; die Rotation wechselt nur den Peer. Alle Instanzen eines
-Anbieters teilen dessen Konto und Serverliste. Ein Konto je Anbieter und
-Router.
+Jede Instanz hat ihre eigene Schlüsselregistrierung bei ihrem Anbieter und
+behält ihren Schlüssel über alle Server; die Rotation wechselt nur den Peer.
+Bei NordVPN und WireGuard ist es derselbe Schlüssel für jede Instanz. Alle
+Instanzen eines Anbieters teilen dessen Konto und Serverliste. Ein Konto je
+Anbieter und Router.
 
 ## Umstieg von protonvpn-wireguard oder nordvpn-wireguard
 
@@ -87,7 +90,7 @@ opkg remove luci-app-nordvpn nordvpn-wireguard
 ```
 
 ```sh
-apk del luci-app-protonvpn protonvpn-wireguard          # Snapshots / 25.x
+apk del luci-app-protonvpn protonvpn-wireguard          # Snapshots (apk)
 apk del luci-app-nordvpn nordvpn-wireguard
 ```
 
@@ -105,9 +108,10 @@ ein. Diese beiden Dateien darfst du löschen.
 
 - OpenVPN und IKEv2: burrow spricht nur WireGuard.
 - Proton Stealth, die obfuszierten Server von NordVPN.
-- Mullvad DAITA, quantenresistente Tunnel, Verschleierung (Shadowsocks, QUIC,
-  LWO) und die Rotation von Geräteschlüsseln: dafür braucht es Mullvads
-  eigenen Client.
+- Mullvad DAITA, quantenresistente Tunnel und Verschleierung (Shadowsocks,
+  QUIC, LWO): dafür braucht es Mullvads eigenen Client.
+- Rotation der Mullvad-Geräteschlüssel: burrow behält den Schlüssel eines
+  Geräts und rotiert ihn nicht.
 
 ## Dokumentation
 

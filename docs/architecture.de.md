@@ -52,11 +52,15 @@ es lädt, und es gibt eine Testreihe, die jeder Anbieter bestehen muss.
   statt zu warten.
 
 Jede Operation auf einer Instanz (Verbinden, Rotation, Erneuerung, Abbau, der
-Durchlauf über den Tunnelweg) hält die Sperre dieser Instanz von ihrem ersten
-bis zu ihrem letzten Schritt, sodass sich zwei nie verzahnen; die Rotation, die
-Cache-Aktualisierung und der Uplink-Durchlauf haben eigene Sperren. Eine Sperre
-nennt den Prozess, der sie hält, und gilt nur dann als verwaist, wenn dieser
-Prozess nicht mehr existiert.
+Abgleich des Routings) hält die Sperre dieser Instanz von ihrem ersten bis zu
+ihrem letzten Schritt, sodass sich zwei nie verzahnen; die Rotation, die
+Cache-Aktualisierung und der Uplink-Durchlauf haben eigene Sperren. Die
+Instanzsperre und die Rotationssperre nennen den Prozess, der sie hält, und
+gelten nur dann als verwaist, wenn dieser Prozess nicht mehr existiert; die
+übrigen (Cache-Aktualisierung, Uplink-Durchlauf, Verbinden, die Sperren der
+Registrierungs- und Geheimnisspeicher) werden nach Alter freigegeben, sodass
+ein Prozess, der ohne Freigabe abgebrochen wurde, den nächsten nicht für immer
+blockiert.
 
 ## Wo der Zustand liegt
 
@@ -111,14 +115,18 @@ macht, sagt der Anbieter:
   registriert die öffentliche Hälfte als Gerät des Kontos; die Antwort trägt
   die Adressen des Geräts. Ein Konto hält fünf Geräte, also belegt jede Instanz
   eines, und das Löschen einer Instanz löscht ihr Gerät.
+- **WireGuard** (`burrow-wireguard`): Der Schlüssel ist der `PrivateKey` der
+  importierten Datei, derselbe für jede Instanz, mit einem `[Interface]` je
+  Router. Nirgends wird etwas registriert; eine Erneuerung gibt denselben
+  Schlüssel zurück.
 
 Für jeden Anbieter ist die Reihenfolge dieselbe: erst registrieren, dann
 vermerken, dann den Schlüssel auf das Interface schreiben; eine misslungene
 Registrierung hinterlässt nie einen verwaisten Schlüssel. Der private Schlüssel
 bleibt auf dem Interface in `/etc/config/network`, wie jeder andere
 WireGuard-Schlüssel auf OpenWrt, und nirgends sonst. Wann ein Schlüssel erneuert
-wird (vor `refresh_at` oder vor dem Ablauf), entscheidet der Kern, und zeigt die
-Frist im Status.
+wird (zum `refresh_at`, den der Anbieter genannt hat, sonst eine Frist vor dem
+Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
 
 ## Sicherheit
 

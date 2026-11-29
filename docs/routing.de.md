@@ -3,8 +3,9 @@
 [English](routing.md) · [Русский](routing.ru.md) · **Deutsch** · [← README](../README.de.md)
 
 Jede Instanz entscheidet selbst, wie der Traffic der Netze des Routers in ihren
-Tunnel gelangt. Es gibt drei verwaltete Schemata und eines mit Abstand, und
-burrow findet heraus, welches gilt, bevor es irgendetwas berührt:
+Tunnel gelangt. Es gibt drei verwaltete Schemata und eines, bei dem burrow die
+Finger davon lässt, und burrow findet heraus, welches gilt, bevor es
+irgendetwas berührt:
 
 - **Automatisch**: `auto_routing` an, eine Firewall-Zone für das Interface und
   der gesamte LAN-Traffic durch den Tunnel.
@@ -122,7 +123,7 @@ Daraus ergeben sich drei Modi:
 
   Nur das Deaktivieren der Instanz nimmt die Wache weg, und das muss es auch:
   **Disable** gibt den gelenkten Netzen ihre normale Adressierung zurück, die
-  Clients halten also wieder eine Anbieter-Adresse. Ein danach stehen
+  Clients halten also wieder eine ISP-Adresse. Ein danach stehen
   gebliebenes `prohibit` schützt nichts und zerbricht alles: Es weist jedes
   IPv6-Paket aus diesen Netzen ab und übersteht als netifd-Konfig jeden
   Neustart. Wer die Absicherung ohne Deaktivieren loswerden will, nimmt `off`.
@@ -134,7 +135,7 @@ Adresse unter allen Clients teilen, es gibt kein Präfix zu delegieren: Unter
 (`ip6assign 64`, `ip6class local`, `delegate 0` und ein Hinweis auf ein
 Sub-Präfix je Netz, damit zwei gelenkte Netze nie dasselbe `/64` beanspruchen)
 und hinter der Zone der Instanz per NAT6 übersetzt. Der Client sieht dann nur
-eine ULA und keine Anbieter-Adresse, und genau das hindert Happy Eyeballs
+eine ULA und keine ISP-Adresse, und genau das hindert Happy Eyeballs
 daran, das WAN vorzuziehen. Ein Präfix zuzuteilen heißt aber nicht, es
 anzukündigen: In einem Netz, in dem IPv6 nie benutzt wurde, `ra 'disabled'`,
 wozu die frühere Blockade-Politik geradezu einlud, bekäme der Client überhaupt
@@ -150,7 +151,7 @@ ISP-Relay hing: `ra_flags` (die Flags *managed* und *other configuration*) und
 `ndp`. Das M-Flag schickt den Client zu DHCPv6, um eine Adresse zu holen, die
 das Advertisement bereits mitbringt: reine Verzögerung beim Umschalten, und ein
 Client ganz ohne DHCPv6 wartet auf etwas, das nie kommt. `ndp 'relay'` leitet
-Neighbour Discovery zum Uplink weiter und hält damit den Weg zum Anbieter-Router
+Neighbour Discovery zum Uplink weiter und hält damit den Weg zum ISP-Router
 genau für die Clients offen, die gerade davon weggeholt werden. DHCPv6 selbst
 bleibt in beide Richtungen unangetastet: `auto` schaltet keinen Server ein, den
 du ausgeschaltet hast, und keinen aus, den du eingeschaltet hast.
@@ -158,7 +159,7 @@ du ausgeschaltet hast, und keinen aus, den du eingeschaltet hast.
 Die Adressierung zu ändern ist nicht dasselbe, wie sie von den Clients benutzen
 zu lassen. Die unaufgeforderten Advertisements von odhcpd liegen Minuten
 auseinander, und ein Client, der das entscheidende verpasst hat, behielt seine
-Anbieter-Adresse bis zum nächsten. Beim Übernehmen wie beim Freigeben eines
+ISP-Adresse bis zum nächsten. Beim Übernehmen wie beim Freigeben eines
 Netzes wartet burrow deshalb, bis netifd die neue Adressierung meldet, und bittet
 odhcpd dann um eine erneute Ankündigung, was es die von RFC 4861 vorgesehene
 Anfangsserie senden lässt. Für fünf Minuten danach sagt die Statuskarte, dass
@@ -201,8 +202,8 @@ du mit einem Server ohne IPv6 verbunden bist, und lässt sich kein geeigneter
 erreichen, wird der Tunnel abgebaut statt weiterzulaufen; ein Tunnel, der die
 Anforderung erfüllt, bleibt unangetastet. IPv6 entweicht dabei nicht: Die
 `prohibit`-Regel steht, ob der Tunnel oben oder unten ist, solange die Instanz
-aktiviert ist. IPv4 aus den gelenkten Netzen geht bei liegendem Tunnel zu deinem
-Anbieter, genau wie nach jedem anderen Verbindungsfehler; schalte den Kill
+aktiviert ist. IPv4 aus den gelenkten Netzen geht bei liegendem Tunnel über
+deinen ISP, genau wie nach jedem anderen Verbindungsfehler; schalte den Kill
 Switch ein, wenn dir lieber ist, dass diese Netze dann gar keinen Zugang haben.
 
 Beide Hälften stehen dort, wo du sie siehst: Die Statuskarte nennt die
@@ -274,9 +275,9 @@ Watchdog, nicht die geplante Rotation und auch kein Verbinden oder Rotieren von
 Hand; diese werden mit dem Grund („held after a leak“) abgelehnt.
 
 Außerdem bekommt jede aktivierte Instanz eine netifd-Regel
-`to <Endpoint> unreachable` mit Priorität 89999. Sie kommt nach `main` und
+`to <endpoint> unreachable` mit Priorität 89999. Sie kommt nach `main` und
 `default` und fängt nur, was beide verfehlen: netifd gibt jedem Interface mit
-Routing-Tabelle eine Regel `iif lo lookup <Tabelle>` ab Priorität 90000, und
+Routing-Tabelle eine Regel `iif lo lookup <table>` ab Priorität 90000, und
 Traffic des Routers, der in `main` nichts findet, fiele sonst in die erste
 Tunnel-Tabelle, auf die er trifft. Gegen eine schlechte Route, die bereits in
 `main` steht, tut sie nichts; dafür ist die Prüfung oben da. Eine Regel in der
@@ -304,8 +305,11 @@ Was garantiert ist und was nicht:
   wird aus dem netifd-Dump gelesen, der nicht verrät, ob die Adresse off-link
   ist; eine solche Adresse gilt als on-link.
 
-Das Entfernen des Pakets nimmt die Schutzregeln, die von ihm geschriebenen
-`tunlink`-Werte (den Platzhalter eingeschlossen) und die Stempel wieder aus
-`/etc/config/network`; ein `tunlink` von dir bleibt. Ein Update behält sie.
-Lädt netifd das Ergebnis nicht, schlägt das Entfernen fehl (der Dienst bleibt
-gestoppt) und kann wiederholt werden, solange das Paket noch da ist.
+Das Entfernen des Pakets nimmt alles Gestempelte wieder aus `/etc/config/network`
+und `/etc/config/firewall`: die Schutzregeln, die von ihm geschriebenen
+`tunlink`-Werte (den Platzhalter eingeschlossen), die Schnittstellen und Peers,
+die Regeln und Routen des gelenkten Routings und den DNS-Override. Ein `tunlink`
+von dir bleibt, und ebenso alles, was du selbst gemacht hast. Ein Update behält
+alles. Lädt netifd das Ergebnis nicht, schlägt das Entfernen fehl (der Dienst
+bleibt gestoppt) und kann wiederholt werden, solange das Paket noch da ist
+([Installation](installation.de.md#upgrade-und-entfernen)).

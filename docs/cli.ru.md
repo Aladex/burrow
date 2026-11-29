@@ -9,8 +9,8 @@
 чтения сессиям только для чтения, а методы записи — сессиям с правом записи; из
 командной строки, от root, открыты все.
 
-Там, где метод принимает `provider`, при пустом `provider` используется
-провайдер инстанса `instance` (по умолчанию `main`).
+Там, где метод принимает `provider`, когда `provider` не задан или пуст,
+используется провайдер инстанса `instance` (по умолчанию `main`).
 
 ```bash
 ubus call burrow status                    # состояние 'main' в рантайме
@@ -23,10 +23,10 @@ ubus call burrow login '{"provider":"proton","payload":{"step":"info","username"
 ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   # ретрансляция SRP
 ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"provider":"proton"}'  # обновить сессию сейчас
-ubus call burrow logout '{"provider":"proton"}'          # туннели провайдера вниз, сессия забыта
+ubus call burrow logout '{"provider":"proton"}'          # все инстансы провайдера выключены, сессия забыта
 ubus call burrow account '{"provider":"proton"}'         # тариф, устройства — где у провайдера есть карточка аккаунта
 ubus call burrow devices '{"provider":"mullvad"}'        # где провайдер ограничивает устройства
-ubus call burrow remove_device '{"provider":"mullvad","id":"<id устройства>"}'
+ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
 ubus call burrow locations '{"provider":"nord"}'        # кэшированное дерево стран и городов
 ubus call burrow servers '{"provider":"proton","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
 ubus call burrow refresh_locations '{"provider":"proton"}'   # асинхронное обновление списка серверов
@@ -53,7 +53,8 @@ ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","arg
 `provider_rpc_write` ведут к собственным методам провайдера на чтение и запись,
 как их объявляет его пакет: `client_versions` (что выпустил официальный клиент)
 и `app_version` (встроенное и настроенное значение) у Proton — методы чтения;
-импорт `.conf` был бы методом записи.
+`import` и `remove` (запись) и `list` (чтение) у WireGuard управляют
+импортированными файлами `.conf`.
 
 `status` одного инстанса, и каждая запись `instances`, — это:
 
@@ -114,7 +115,7 @@ burrow-uplink                  # один проход по пути самих 
 асинхронное подключение со страницы; `burrow-rotate` и `burrow-cache-update` —
 воркеры, которые порождает демон. `burrow-uplink` запускается хуком hotplug на
 каждое событие интерфейса и демоном каждые 30 секунд; вручную он печатает один
-объект JSON, `{ "<инстанс>": "up" | "brought up" | "waiting" | "leak" | … }`.
+объект JSON, `{ "<instance>": "up" | "brought up" | "waiting" | "leak" | … }`.
 
 ## Сервисы и логи
 
@@ -127,10 +128,11 @@ logread -e burrow
 Один демон под procd (`/usr/bin/burrow-service`) перечитывает
 `/etc/config/burrow` на каждом тике раз в 30 секунд и на каждом тике: даёт
 каждому используемому провайдеру поддержать свою сессию (обновление токена),
-обновляет список серверов каждого провайдера, когда истёк его интервал (или
-сразу на первом тике, если список устарел), продлевает регистрации ключей до
-истечения срока, ведёт часы ротации и watchdog и делает один проход по пути
-самих туннелей. Изменение конфигурации перезапускает его
-(`procd_add_reload_trigger`). Часы ротации и таймеры watchdog хранятся в
+обновляет список серверов каждого провайдера, когда истёк его интервал (и все
+списки сразу на первом тике демона, каков бы ни был их возраст), продлевает
+регистрации ключей до истечения срока, ведёт часы ротации и watchdog и делает
+один проход по пути самих туннелей. Изменение конфигурации перезапускает его
+(`procd_add_reload_trigger`), так что каждое сохранение заново скачивает список
+каждого провайдера. Часы ротации и таймеры watchdog хранятся в
 `/tmp/burrow_rotate_state*.json`, поэтому перезапуск их не сбрасывает и не
-вызывает лишней ротации.
+вызывает ложной ротации.

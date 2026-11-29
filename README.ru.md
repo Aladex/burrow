@@ -21,8 +21,9 @@ WireGuard. Инстансы разных провайдеров работают
 
 ## Поддерживаемые релизы
 
-OpenWrt 24.10 (opkg) и OpenWrt snapshots / 25.x (apk). Пакеты содержат только
-скрипты и данные, поэтому одной сборки хватает для любой платформы.
+OpenWrt 24.10 (opkg) и OpenWrt snapshots (apk). Пакеты содержат только
+скрипты и данные, поэтому одной сборки хватает для любой платформы. OpenWrt
+25.x (apk) предположительно работает, но не проверялся.
 
 ## Быстрый старт
 
@@ -32,8 +33,8 @@ CI собирает подписанные пакеты для каждого р
 **OpenWrt 24.10 (opkg):**
 
 ```sh
-# <id> — файл ключа usign в keys/ этого репозитория, имя из 16 шестнадцатеричных
-# символов в нижнем регистре
+# <id> — файл ключа usign, который будет опубликован в keys/ этого репозитория
+# с первым релизом; имя из 16 шестнадцатеричных символов в нижнем регистре
 wget -O /etc/opkg/keys/<id> https://aladex.github.io/burrow/keys/<id>
 echo 'src/gz burrow https://aladex.github.io/burrow/packages/opkg' \
   >> /etc/opkg/customfeeds.conf
@@ -41,7 +42,7 @@ opkg update
 opkg install luci-app-burrow burrow-proton      # и любые другие пакеты провайдеров
 ```
 
-**OpenWrt snapshots / 25.x (apk):**
+**OpenWrt snapshots (apk):**
 
 ```sh
 wget -O /etc/apk/keys/burrow-apk.pem \
@@ -68,10 +69,11 @@ Feed заработает с первым релизом. До него, и дл
 | `burrow-proton` | имя пользователя и пароль Proton, из которых браузер сам вычисляет доказательство; код двухфакторной аутентификации, если он включён | Standard, Secure Core, Tor | на серверах, которые его форвардят |
 | `burrow-nord` | access-токен из дашборда Nord Account | Standard, Double VPN, Onion over VPN | нет |
 | `burrow-mullvad` | номер аккаунта | Standard, Multihop | на каждом сервере |
-| `burrow-wireguard` | без входа; импортируется `.conf` WireGuard | по одному на импортированный пир | как в файле |
+| `burrow-wireguard` | без входа; импортируется `.conf` WireGuard | Standard (каждый импортированный пир — сервер) | как в файле |
 
-Каждый инстанс регистрирует свой ключ у своего провайдера и сохраняет его при
-смене серверов; ротация меняет только пира. Все инстансы одного провайдера
+У каждого инстанса своя регистрация ключа у своего провайдера, и свой ключ он
+сохраняет при смене серверов; ротация меняет только пира. У NordVPN и WireGuard
+это один и тот же ключ для всех инстансов. Все инстансы одного провайдера
 делят его учётную запись и список серверов. Одна учётная запись на провайдера
 на роутер.
 
@@ -85,7 +87,7 @@ opkg remove luci-app-nordvpn nordvpn-wireguard
 ```
 
 ```sh
-apk del luci-app-protonvpn protonvpn-wireguard          # snapshots / 25.x
+apk del luci-app-protonvpn protonvpn-wireguard          # snapshots (apk)
 apk del luci-app-nordvpn nordvpn-wireguard
 ```
 
@@ -102,8 +104,10 @@ burrow не импортирует их настройки. Он не читае
 
 - OpenVPN и IKEv2: burrow говорит только по WireGuard.
 - Proton Stealth, обфусцированные серверы NordVPN.
-- Mullvad DAITA, квантово-стойкие туннели, обфускация (Shadowsocks, QUIC, LWO)
-  и ротация ключей устройств: для этого нужен собственный клиент Mullvad.
+- Mullvad DAITA, квантово-стойкие туннели и обфускация (Shadowsocks, QUIC,
+  LWO): для этого нужен собственный клиент Mullvad.
+- Ротация ключей устройств Mullvad: burrow хранит ключ устройства и не
+  ротирует его.
 
 ## Документация
 

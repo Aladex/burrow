@@ -283,8 +283,11 @@ What this does and does not guarantee:
   is read from netifd's dump, which does not say whether the address is
   off-link; such an address is treated as on-link.
 
-Removing the package takes the guards, the `tunlink` values it wrote (the
-placeholder included) and the stamps back out of `/etc/config/network`; a
-`tunlink` of yours stays. An upgrade keeps them. If netifd will not load the
-result, the removal fails (with the service stopped) so it can be retried while
-the package is still there.
+Removing the package takes everything it stamped back out of
+`/etc/config/network` and `/etc/config/firewall`: the guards, the `tunlink`
+values it wrote (the placeholder included), the interfaces and peers, the
+steering rules and routes and the DNS override. A `tunlink` of yours stays,
+and so does anything you made yourself. An upgrade keeps them all. If netifd
+will not load the result, the removal fails (with the service stopped) so it
+can be retried while the package is still there
+([Installation](installation.md#upgrading-and-removing)).

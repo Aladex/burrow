@@ -9,8 +9,8 @@ es wird nie ein Geheimnis zurückgegeben. Die Zugriffskontrolle der LuCI-App
 gibt die Lesemethoden an Sitzungen nur mit Leserecht und die Schreibmethoden an
 Sitzungen mit Schreibrecht; von der Befehlszeile aus, als root, sind alle offen.
 
-Nimmt eine Methode `provider`, wird bei leerem `provider` der Anbieter des
-`instance` benutzt (Standard `main`).
+Nimmt eine Methode `provider` und fehlt `provider` oder ist er leer, wird der
+Anbieter des `instance` (Standard `main`) benutzt.
 
 ```bash
 ubus call burrow status                    # Laufzeitzustand von 'main'
@@ -23,10 +23,10 @@ ubus call burrow login '{"provider":"proton","payload":{"step":"info","username"
 ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   # SRP-Weiterleitung
 ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"provider":"proton"}'  # Sitzung jetzt aktualisieren
-ubus call burrow logout '{"provider":"proton"}'          # Tunnel dieses Anbieters unten, Sitzung vergessen
+ubus call burrow logout '{"provider":"proton"}'          # jede Instanz dieses Anbieters ausgeschaltet, Sitzung vergessen
 ubus call burrow account '{"provider":"proton"}'         # Tarif, Geräte, wo der Anbieter eine Kontokarte hat
 ubus call burrow devices '{"provider":"mullvad"}'        # wo der Anbieter Geräte begrenzt
-ubus call burrow remove_device '{"provider":"mullvad","id":"<Geräte-ID>"}'
+ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
 ubus call burrow locations '{"provider":"nord"}'        # der zwischengespeicherte Länder-/Städtebaum
 ubus call burrow servers '{"provider":"proton","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
 ubus call burrow refresh_locations '{"provider":"proton"}'   # asynchrone Aktualisierung der Serverliste
@@ -53,8 +53,9 @@ weiterer Schritt nötig ist (der Zwei-Faktor-Code von Proton), oder
 `client_rejected` …). `provider_rpc` und `provider_rpc_write` führen zu den
 eigenen Lese- und Schreibmethoden eines Anbieters, wie sein Paket sie erklärt:
 Protons `client_versions` (was der offizielle Client veröffentlicht hat) und
-`app_version` (der eingebaute und der eingestellte Wert) sind Lesemethoden; ein
-`.conf`-Import wäre eine Schreibmethode.
+`app_version` (der eingebaute und der eingestellte Wert) sind Lesemethoden;
+WireGuards `import` und `remove` (schreiben) und `list` (lesen) verwalten die
+importierten `.conf`-Dateien.
 
 `status` einer Instanz, und jeder Eintrag von `instances`, ist:
 
@@ -118,7 +119,7 @@ asynchrone Verbinden der Seite ausführt; `burrow-rotate` und
 `burrow-cache-update` sind die Werker, die der Daemon startet. `burrow-uplink`
 läuft durch den Hotplug-Hook bei jedem Interface-Ereignis und durch den Daemon
 alle 30 Sekunden; von Hand gibt es ein JSON-Objekt aus,
-`{ "<Instanz>": "up" | "brought up" | "waiting" | "leak" | … }`.
+`{ "<instance>": "up" | "brought up" | "waiting" | "leak" | … }`.
 
 ## Dienste und Logs
 
@@ -129,12 +130,14 @@ logread -e burrow
 ```
 
 Ein von procd beaufsichtigter Daemon (`/usr/bin/burrow-service`) liest
-`/etc/config/burrow` bei jedem 30-Sekunden-Takt neu ein und lässt bei jedem
-Takt jeden benutzten Anbieter seine Sitzung pflegen (Token-Auffrischung), die
-Serverliste jedes Anbieters aktualisieren, wenn ihr Intervall abgelaufen ist
-(oder sofort beim ersten Tick, wenn die Liste veraltet ist), Schlüsselregistrierungen
-vor ihrem Ablauf erneuern, die Rotationsuhr und den Watchdog führen und einen
-Durchlauf über den Weg der Tunnel selbst machen. Eine Konfigurationsänderung
-startet ihn neu (`procd_add_reload_trigger`). Die Rotationsuhr und die
-Watchdog-Timer liegen in `/tmp/burrow_rotate_state*.json`, sodass ein Neustart
-sie nicht zurücksetzt und keine Rotation auslöst.
+`/etc/config/burrow` bei jedem 30-Sekunden-Takt neu ein und tut bei jedem Takt
+Folgendes: Er lässt jeden benutzten Anbieter seine Sitzung pflegen
+(Token-Auffrischung), aktualisiert die Serverliste jedes Anbieters, wenn ihr
+Intervall abgelaufen ist (und beim ersten Tick des Daemons jede Liste, egal wie
+alt sie ist), erneuert Schlüsselregistrierungen vor ihrem Ablauf, führt die
+Rotationsuhr und den Watchdog und macht einen Durchlauf über den Weg der
+Tunnel selbst. Eine Konfigurationsänderung startet ihn neu
+(`procd_add_reload_trigger`), sodass jedes Speichern die Liste jedes
+Anbieters neu lädt. Die Rotationsuhr und die Watchdog-Timer liegen in
+`/tmp/burrow_rotate_state*.json`, sodass ein Neustart sie nicht zurücksetzt
+und keine unbegründete Rotation auslöst.

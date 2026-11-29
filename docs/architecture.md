@@ -47,10 +47,13 @@ before the core loads it, and a test suite every provider must pass.
   applies with `apply_start` and watches `apply_status` instead of waiting.
 
 Every operation on an instance (apply, rotation, renewal, teardown, the
-reconcile) takes that instance's lock from its first step to its last, so two
-of them never interleave; the rotation, the cache refresh and the uplink pass
-have locks of their own. A lock names the process holding it and is only
-judged stale when that process is gone.
+routing reconcile) takes that instance's lock from its first step to its last,
+so two of them never interleave; the rotation, the cache refresh and the uplink
+pass have locks of their own. The instance lock and the rotation lock name the
+process holding them and are only judged stale when that process is gone; the
+others (cache refresh, uplink pass, apply, the registration and secret-store
+locks) are reclaimed by age, so a process killed without releasing one cannot
+block the next one for good.
 
 ## Where state lives
 
@@ -102,13 +105,16 @@ provider's to say:
   the public half as a device of the account; the answer carries the device's
   addresses. An account holds five devices, so every instance takes one, and
   deleting an instance deletes its device.
+- **WireGuard** (`burrow-wireguard`): the key is the imported file's
+  `PrivateKey`, the same for every instance, with one `[Interface]` per
+  router. Nothing is registered anywhere; a renewal returns the same key.
 
 For every provider the order is the same: register first, record it, then put
 the key on the interface; a failed registration never leaves an orphaned key.
 The private key stays on the interface in `/etc/config/network`, as every other
 WireGuard key on OpenWrt does, and nowhere else. The core decides when a key
-is renewed (ahead of `refresh_at`, or of the expiry) and shows the deadline in
-the status.
+is renewed (at the `refresh_at` the provider gave, or else a margin before
+the expiry) and shows the deadline in the status.
 
 ## Security
 

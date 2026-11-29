@@ -60,7 +60,8 @@ auf derselben Karte nennt die gültige Proton-Client-Version; lass sie auf
 Erstelle ein Access-Token in deinem Nord-Account-Dashboard unter *Manual
 configuration* → **Generate new token** (ein nicht ablaufendes ist in Ordnung),
 drücke auf der Karte **NordVPN account** **Sign in** und füge es ein: 64
-Hexadezimalzeichen, Leerraum rund um den eingefügten Text wird akzeptiert. Das
+Hexadezimalzeichen; Leerraum rund um den eingefügten Text, Zeilenumbrüche
+eingeschlossen, wird entfernt. Das
 Token wird einmal bei NordVPN geprüft und dann in einer nur für root lesbaren
 Datei behalten, denn jede neue Instanz und jede Schlüsselauffrischung braucht
 es. Es läuft nach keinem Zeitplan ab; eines, das NordVPN nicht mehr annimmt,
@@ -86,7 +87,16 @@ WireGuard-`.conf` entgegen und importiert sie: jeder `[Peer]` der Datei wird ein
 Server, die Adressen und der DNS der Datei werden die der Instanz, und die
 importierten Server bilden die Liste, die die Standort- und Serverwahl zeigen.
 Die Rotation wechselt dann zwischen den importierten Peers wie zwischen den
-Servern eines Anbieters.
+Servern eines Anbieters. Drei Dinge sind zu wissen:
+
+- Der Import fragt nach dem Land des Servers: Eine `.conf` sagt nicht, wo der
+  Server steht, die Standortwahl braucht es aber.
+- Alle importierten Dateien müssen ein und denselben `[Interface]` haben,
+  denselben privaten Schlüssel und dieselben Adressen. Eine Datei mit anderem
+  Schlüssel wird abgelehnt, bis die übrigen Importe entfernt sind.
+- Die importierten Server erreichen die Auswahlen erst nach einer
+  Aktualisierung der Serverliste: Drücke **Refresh server list** unter Advanced
+  settings, wie der Hinweis nach dem Import sagt.
 
 ## Instanzen
 
@@ -124,7 +134,7 @@ anderen Anbieter austreten soll.
 
 **Provider** ist nach der Wahl fest. **Hop mode** ist eine der Verbindungsarten,
 die der Anbieter anbietet: Standard, Secure Core (Eintritt über einen
-gehärteten, Proton-eigenen Server in einem datenschutzfreundlichen Land) und
+Proton-eigenen Server in einem datenschutzfreundlichen Land) und
 Tor bei Proton; Standard, Double VPN (das gewählte Land ist der Ausgang; jede
 Serverzeile zeigt, wo eingetreten wird) und Onion over VPN bei NordVPN;
 Standard und Multihop (ein Relay hinein, ein anderes hinaus) bei Mullvad, wo
@@ -145,7 +155,8 @@ die Markierung *Mullvad-owned*.
 
 Leitet der Anbieter IPv6 nur auf einem Teil seiner Server weiter (Proton), liegt
 im Kopf der Auswahl neben dem Filterfeld der Schalter **IPv6 only** (Nur IPv6):
-Ist er aktiv, bleiben Länder und Städte ohne IPv6-Server außen vor, und eine
+Ist er aktiv, bleiben Länder und Städte ohne Server, die IPv6 weiterleiten,
+außen vor, und eine
 Zeile unter der Liste sagt, wie viele ausgeblendet wurden, getrennt für Länder
 und Städte. Es ist ein reiner Ansichtsfilter; was die Instanz speichert und
 wohin sie sich verbindet, bleibt die Option **Only use servers that forward
@@ -157,9 +168,9 @@ Tor), ist der Schalter nicht verfügbar.
 Lass **Server** auf **Automatic server**, damit die erste Verbindung und jede
 Rotation aus dem Set wählen. Die Wahl eines Servers pinnt ihn fest: Rotation und
 Watchdog sind für diese Instanz aus, bis **Back to automatic**. Die Serverliste
-ist nach Last sortiert, ganz oben die Auswahl der geringsten Last mit einem
-Klick; bei gleicher Last wird nach Namen sortiert, numerisch, sodass `NL#5` vor
-`NL#27` steht.
+ist nach Last sortiert, ganz oben die Schaltfläche **Lowest load** (geringste
+Last) mit einem Klick; bei gleicher Last wird nach Namen sortiert, numerisch,
+sodass `NL#5` vor `NL#27` steht.
 
 ![Server wählen](screenshots/server-picker.png)
 
@@ -184,18 +195,20 @@ Die Zustände:
 - **Degraded**: Die Schnittstelle ist oben, der letzte Handshake aber älter.
 - **Connecting**: Die Schnittstelle ist oben, ein Handshake fehlt noch.
 - **Disconnected**: Die Schnittstelle ist unten. Der Tunnel wurde abgebaut
-  (fehlgeschlagene Verbindung, Abmelden, ein Leak, den der Daemon stoppte)
+  (fehlgeschlagene Verbindung, ein Leak, den der Daemon stoppte)
   oder er wartet auf einen Uplink.
 - **Disabled**: Die Instanz ist ausgeschaltet; ihre Netze sind wieder auf
   normalem Routing, IPv6 eingeschlossen.
 - **Not configured**: Noch kein Schlüssel; die nächste Verbindung registriert
   einen.
 
-**Reconnect** gibt es immer; **Refresh**, **Rotate now** und **Disable** treten
-dazu, sobald die Instanz eingerichtet ist (**Rotate now** entfällt, solange ein
-Server angepinnt ist), und für eine ausgeschaltete Instanz ersetzt sie
-**Enable**. **Renew key** ersetzt sie, wenn die Schlüsselregistrierung
-abgelaufen ist: Er registriert denselben Schlüssel erneut beim Anbieter.
+**Refresh** ist die eine Schaltfläche, die es immer gibt; ohne Schlüssel ist sie
+die einzige. Sobald die Instanz eingerichtet und eingeschaltet ist, kommt
+**Reconnect** dazu, mit **Rotate now** (entfällt, solange ein Server angepinnt
+ist, ausgegraut, solange kein Tunnel lebt) und **Disable**; für eine
+ausgeschaltete Instanz ersetzt **Enable** diese drei. Ist die
+Schlüsselregistrierung abgelaufen, heißt die Aktion **Renew key**: Sie
+registriert denselben Schlüssel erneut beim Anbieter.
 
 Ein Tunnel, der auf einen Uplink wartet, sagt das auf der Karte (kein Uplink
 deckt die Adresse seines Servers ab), und kommt von selbst zurück, wenn einer
@@ -233,9 +246,10 @@ vorherige Liste, die nach einem Tag als *stale* markiert wird.
 
 ## Abmelden
 
-**Sign out** auf einer Kontokarte baut zuerst jede Instanz dieses Anbieters ab
-und vergisst dann Sitzung oder Token. Ihre Schlüssel bleiben registriert: Eine
-spätere Anmeldung verbindet sie erneut, ohne neu zu registrieren. Instanzen
+**Sign out** auf einer Kontokarte schaltet zuerst jede Instanz dieses Anbieters
+aus und vergisst dann Sitzung oder Token. Ihre Schlüssel bleiben registriert:
+Nach einer erneuten Anmeldung drücke auf jeder Instanz **Enable**; ihre
+Registrierung bleibt erhalten. Instanzen
 anderer Anbieter werden nicht berührt. Das Nord-Token und die Mullvad-Kontonummer
 verschwinden nur vom Router; was beim Anbieter bleibt, sagen die Hinweise auf
 ihren Karten.

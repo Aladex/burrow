@@ -59,11 +59,11 @@ package** unless Proton refuses sign-ins with Code 5003
 Create an access token in your Nord Account dashboard under *Manual
 configuration* → **Generate new token** (a non-expiring one is fine), press
 **Sign in** on the **NordVPN account** card and paste it: 64 hexadecimal
-characters, surrounding whitespace from the paste is accepted. The token is
-checked against NordVPN once and then kept in a file only root can read,
-because every new instance and every key refresh needs it. It never expires on
-a schedule; one that NordVPN stops accepting is forgotten and the card asks
-again.
+characters; surrounding whitespace from the paste, line breaks included, is
+removed. The token is checked against NordVPN once and then kept in a file
+only root can read, because every new instance and every key refresh needs
+it. It never expires on a schedule; one that NordVPN stops accepting is
+forgotten and the card asks again.
 
 **Sign out** removes the token from this router only. It stays valid at
 NordVPN until you revoke it in the dashboard.
@@ -84,7 +84,17 @@ hours on its own.
 and imports it: every `[Peer]` of the file becomes a server, the addresses and
 DNS of the file become the instance's, and the imported servers form the list
 the location and server pickers show. Rotation then moves between the
-imported peers like it does between a provider's servers.
+imported peers like it does between a provider's servers. Three things to
+know:
+
+- The import asks for the server's country: a `.conf` does not say where the
+  server is, and the location picker needs it.
+- All imported files must share one `[Interface]`, the same private key and
+  the same addresses. A file with another key is refused until the other
+  imports are removed.
+- The imported servers reach the pickers only after a server-list refresh:
+  press **Refresh server list** under Advanced settings, as the notice after
+  the import says.
 
 ## Instances
 
@@ -173,17 +183,18 @@ The states:
 - **Degraded** — the interface is up but the last handshake is older.
 - **Connecting** — the interface is up, no handshake yet.
 - **Disconnected** — the interface is down: the tunnel was taken down (a
-  failed connect, a sign-out, a leak the daemon stopped) or it is parked
-  waiting for an uplink.
+  failed connect, a leak the daemon stopped) or it is parked waiting for an
+  uplink.
 - **Disabled** — the instance is switched off; its networks are back on normal
   routing, IPv6 included.
 - **Not configured** — no key yet; the next connect registers one.
 
-**Reconnect** is always there; **Refresh**, **Rotate now** and **Disable** join
-it once the instance is configured (**Rotate now** is left out while a server
-is pinned), and **Enable** replaces them for a disabled instance. **Renew key**
-replaces them when the key registration has expired: it registers the same key
-again with the provider.
+**Refresh** is the one button that is always there; without a key it is the
+only one. Once the instance is configured and enabled, **Reconnect** joins it,
+with **Rotate now** (left out while a server is pinned, greyed while no tunnel
+is live) and **Disable**; for a disabled instance **Enable** replaces those
+three. When the key registration has expired, **Renew key** is the action: it
+registers the same key again with the provider.
 
 A tunnel that is waiting for an uplink says so on the card (no uplink covers
 its server's address), and comes back by itself when one does.
@@ -217,9 +228,9 @@ fails keeps the previous list, which is marked *stale* after a day.
 
 ## Signing out
 
-**Sign out** on an account card takes down every instance of that provider
-first, then forgets the session or token. Their keys stay registered: a later
-sign-in connects them again without registering anew. Instances of other
-providers are not touched. The Nord token and the Mullvad account number are
-removed from the router only; see the notes on their cards for what stays at
-the provider.
+**Sign out** on an account card switches every instance of that provider off
+first, then forgets the session or token. Their keys stay registered: after
+signing in again, press **Enable** on each; it reuses its registration.
+Instances of other providers are not touched. The Nord token and the Mullvad
+account number are removed from the router only; see the notes on their cards
+for what stays at the provider.
