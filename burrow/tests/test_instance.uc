@@ -1480,6 +1480,116 @@ function config(sections) {
 	unlink(R.STORE);
 }
 
+// ── an expired registration is renewed before it is used ────────────────
+// An apply that finds the registration expired renews it, under the same
+// lock and with the same activation, instead of reconnecting on a
+// registration that no longer works. One that has not expired is reused as
+// it is; the daemon renews that on its schedule — and does not renew again
+// what an apply has just renewed.
+{
+	const UL = require('burrow.underlay');
+	const CMN = require('burrow.common');
+	let real_dump = RT.netifd_dump;
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+	writefile(STATE + '/ubus-reload-ok', '');
+	writefile(STATE + '/ifup-ok', '');
+	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let setup = function() {
+		unlink(R.STORE);
+		unlink(STATE + '/local.json');
+		UL.unpark('main');
+		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', cache_dir: RUN, country_code: 'nl' } },
+			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } }, firewall: {}, dhcp: {} };
+		let uci = cursor();
+		CACHE.write_cache(CACHE.build_document('local', [ SV.server('NL#1', { country: 'nl', host: '198.51.100.7' }) ]),
+			CMN.cache_file_path(CMN.load_settings(uci, 'main'), 'local'));
+		A.apply(uci, 'main');
+		return uci;
+	};
+	// The stored registration, made to have expired (or to be due) by now.
+	let age_to = function(expires_at, refresh_at) {
+		let rec = R.read('main');
+		let reg = { ...rec.registration, expires_at: expires_at };
+		if (refresh_at != null)
+			reg.refresh_at = refresh_at;
+		R.restore('main', { ...rec, registration: reg });
+	};
+	let agree = function(uci) {
+		let rec = R.read('main');
+		return rec != null && rec.pending == null &&
+			sprintf('%J', rec.registration.addresses) == sprintf('%J', uci.get('network', 'burrow', 'addresses'));
+	};
+
+	let uci = setup();
+	age_to(time() - 60);
+	check('a registration past its expiry is expired', R.expired(R.read('main'), time()) === true);
+	let ap = A.apply(uci, 'main');
+	let rec = R.read('main');
+	check('an apply renews an expired registration before it connects', ap.state == 'success' &&
+		calls().renew == 1 && calls().register == 1 && !R.expired(rec, time()) && rec.registration.expires_at > time(),
+		sprintf('%J', [ ap, calls(), rec ]));
+	check('and connects on the renewed one, with nothing left owed', agree(uci) && !R.owed(rec) &&
+		rec.active_gen === rec.gen, sprintf('%J', rec));
+
+	// An expired one whose renewal fails: the apply fails with it.
+	age_to(time() - 60);
+	let prov = I.resolve(uci, 'main').provider, real_reg = prov.register_key;
+	prov.register_key = function(ctx, key, prev) { return { ok: false, error: { code: 'network', message: 'no route' } }; };
+	unlink(STATE + '/ifup.log');
+	ap = A.apply(uci, 'main');
+	prov.register_key = real_reg;
+	check('an apply whose renewal of an expired registration fails fails with it, and connects nothing',
+		ap.state == 'failure' && ap.code == 'network' && readfile(STATE + '/ifup.log') == null &&
+		R.expired(R.read('main'), time()), sprintf('%J', ap));
+	A.apply(uci, 'main');
+	check('the next apply renews it', calls().renew == 2 && !R.expired(R.read('main'), time()), sprintf('%J', calls()));
+
+	// Not yet due: reused exactly as it is.
+	let before = sprintf('%J', R.read('main').registration);
+	ap = A.apply(uci, 'main');
+	check('a registration that has not expired is reused untouched', ap.state == 'success' && calls().renew == 2 &&
+		sprintf('%J', R.read('main').registration) == before, sprintf('%J', calls()));
+	// Due but still working (the provider asked for it already): the
+	// daemon's, not the apply's.
+	age_to(time() + 86400, time() - 60);
+	check('a due one that still works is due', R.due(R.read('main'), time()) === true);
+	ap = A.apply(uci, 'main');
+	check('and an apply leaves it to the daemon\'s schedule', ap.state == 'success' && calls().renew == 2,
+		sprintf('%J', calls()));
+
+	// The daemon's renewal and the apply's cannot renew twice.
+	uci = setup();
+	age_to(time() - 60);
+	let real_with = R.with_instance, hooked = false, applied = null;
+	R.with_instance = function(inst, fn, wait, held) {
+		if (!hooked && !held) {
+			hooked = true;
+			// The daemon saw it due; an apply gets the lock first.
+			applied = A.apply(uci, 'main');
+		}
+		return real_with(inst, fn, wait, held);
+	};
+	let dr = A.renew_registration(uci, 'main', null, true);
+	R.with_instance = real_with;
+	check('an apply that renewed an expired registration first leaves the daemon\'s renewal nothing to do',
+		applied && applied.state == 'success' && dr.ok === true && dr.skipped != null && calls().renew == 1,
+		sprintf('%J', [ dr, calls() ]));
+	dr = A.renew_registration(uci, 'main', null, true);
+	check('a daemon renewal of a registration that is not due does not happen', dr.skipped != null &&
+		calls().renew == 1);
+	let forced = A.renew_registration(uci, 'main');
+	check('while one asked for (rpc key_renew) still does', forced.ok === true && calls().renew == 2,
+		sprintf('%J', calls()));
+
+	RT.netifd_dump = real_dump;
+	UL.unpark('main');
+	unlink(STATE + '/ubus-reload-ok');
+	unlink(STATE + '/ifup-ok');
+	unlink(STATE + '/ifup.log');
+	unlink(R.STORE);
+}
+
 // ── a first apply uses the resolvers its registration brought ────────────
 {
 	unlink(R.STORE);

@@ -98,7 +98,7 @@ function tick() {
 		let rec = _registration.read(inst);
 		if (rec && should_renew_registration(rec, now)) {
 			uloop.task(function() {
-				let r = _apply.renew_registration(cursor(), inst);
+				let r = _apply.renew_registration(cursor(), inst, null, true);
 				if (!r.ok)
 					log('key renewal failed for ' + inst + ': ' + r.error.message);
 			});

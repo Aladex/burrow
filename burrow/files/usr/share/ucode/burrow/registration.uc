@@ -541,39 +541,6 @@ function register_new(uci, res, iface) {
 	return out;
 }
 
-// The instance's registration: the stored one when the interface still has
-// its key and the registration belongs to the instance's provider, else a
-// new one. Returns { ok, registration } or { ok: false, error }.
-function ensure(uci, res, held) {
-	let iface = _common.validate_interface(res.s.interface);
-	if (!iface)
-		return fail('invalid_input', 'invalid interface name');
-	let bad = store_readable();
-	if (bad)
-		return bad;
-	return with_instance(res.s.name, function() {
-		let rd = read_repaired(uci, res, iface);
-		if (!rd.ok)
-			return rd;
-		let rec = rd.rec;
-		if (rec && rec.provider == res.provider.id &&
-		    _common.validate_wg_key(uci.get('network', iface, 'private_key'))) {
-			// The addresses are the registration's; one edited by hand is put
-			// back here, where the key is written, and not by the peer write.
-			let want = rec.registration.addresses;
-			if (type(want) == 'array' && sprintf('%J', uci.get('network', iface, 'addresses')) != sprintf('%J', want)) {
-				let snap = snapshot_iface(uci, iface);
-				uci.set('network', iface, 'addresses', want);
-				if (!io.commit_network(uci)) {
-					restore_iface(uci, iface, snap);
-					return fail('provider', 'the registered addresses could not be written to the interface');
-				}
-			}
-			return { ok: true, registration: rec.registration, gen: rec.gen };
-		}
-		return register_new(uci, res, iface);
-	}, null, held);
-}
 
 // Renew the instance's registration in place: the same key again (a
 // certificate renewal), a rotated key uploaded to the same device, or the
@@ -722,6 +689,52 @@ function expired(rec, now) {
 	let reg = (type(rec) == 'object') ? rec.registration : null;
 	return type(reg) == 'object' && type(reg.expires_at) == 'int' && reg.expires_at > 0 &&
 		reg.expires_at <= now;
+}
+
+// The instance's registration: the stored one when the interface still has
+// its key and the registration belongs to the instance's provider, else a
+// new one. Returns { ok, registration } or { ok: false, error }.
+// An expired one is renewed first, in place (renew).
+function ensure(uci, res, held) {
+	let iface = _common.validate_interface(res.s.interface);
+	if (!iface)
+		return fail('invalid_input', 'invalid interface name');
+	let bad = store_readable();
+	if (bad)
+		return bad;
+	return with_instance(res.s.name, function() {
+		let rd = read_repaired(uci, res, iface);
+		if (!rd.ok)
+			return rd;
+		let rec = rd.rec;
+		if (rec && rec.provider == res.provider.id &&
+		    _common.validate_wg_key(uci.get('network', iface, 'private_key'))) {
+			// The addresses are the registration's; one edited by hand is put
+			// back here, where the key is written, and not by the peer write.
+			let want = rec.registration.addresses;
+			if (type(want) == 'array' && sprintf('%J', uci.get('network', iface, 'addresses')) != sprintf('%J', want)) {
+				let snap = snapshot_iface(uci, iface);
+				uci.set('network', iface, 'addresses', want);
+				if (!io.commit_network(uci)) {
+					restore_iface(uci, iface, snap);
+					return fail('provider', 'the registered addresses could not be written to the interface');
+				}
+			}
+			// A registration that has stopped working (expires_at passed;
+			// docs/provider-contract.md §8) is renewed here, in this lock and
+			// on the record just read, before anything uses it — an apply
+			// must not reconnect on it. One that is only due is the
+			// daemon's, on its own schedule: it still works.
+			if (expired(rec, time())) {
+				let rn = renew(uci, res, true);
+				if (!rn.ok)
+					return rn;
+				return { ok: true, registration: rn.registration, gen: rn.gen, renewed: true };
+			}
+			return { ok: true, registration: rec.registration, gen: rec.gen };
+		}
+		return register_new(uci, res, iface);
+	}, null, held);
 }
 
 return {

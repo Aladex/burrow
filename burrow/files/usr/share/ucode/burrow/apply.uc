@@ -1253,7 +1253,7 @@ function owes_activation(uci, name) {
 // up when that changed its key, addresses or resolvers — or when an earlier
 // change has still not been brought up (catch_up). A tunnel left running on
 // the old key would stop working the moment the provider dropped it.
-function renew_registration(uci, instance, wait_ms) {
+function renew_registration(uci, instance, wait_ms, due_only) {
 	let name = validate_instance(instance) || 'main';
 	// The renewal and its catch-up are one operation under the instance lock.
 	let out = _registration.with_instance(name, function() {
@@ -1263,6 +1263,12 @@ function renew_registration(uci, instance, wait_ms) {
 		let res = cur.res;
 		if (!res.ok)
 			return { ok: false, error: { code: 'invalid_input', message: res.error } };
+		// The daemon's renewal (`due_only`) decided before it had the lock;
+		// asked again on the record as it is now. An apply that found the
+		// registration expired may have renewed it meanwhile, and a second
+		// renewal right after the first would be for nothing.
+		if (due_only && !_registration.due(_registration.read(name), time()))
+			return { ok: true, skipped: 'not due any more' };
 		let r = _registration.renew(uci, res, true);
 		if (!r.ok)
 			return r;
