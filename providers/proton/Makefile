@@ -30,7 +30,9 @@ define Package/burrow-proton/description
 The Proton VPN provider for burrow, the multi-provider WireGuard client for
 OpenWrt: SRP sign-in relayed from the LuCI page, Ed25519 certificate
 registration with the WireGuard key derived from it, the logical server list
-with its location filters, and the official client version picker.
+with its location filters, and the official client version picker. Ships the
+LuCI plugin for luci-app-burrow (sign-in form, labels, settings); it is unused
+without LuCI.
 Unofficial; not affiliated with Proton AG.
 endef
 
@@ -47,6 +49,19 @@ define Package/burrow-proton/install
 
 	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/provider/proton
 	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/provider/proton/*.uc $(1)/usr/share/ucode/burrow/provider/proton/
+
+	# The LuCI plugin: the sign-in form with its browser-side SRP and bcrypt,
+	# the provider's labels and its settings. Plain files under the web root,
+	# inert without LuCI: luci-app-burrow loads them when it is installed,
+	# and nothing here depends on it.
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/burrow/provider/proton/vendor
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/burrow/provider/proton.js \
+		$(1)/www/luci-static/resources/burrow/provider/
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/burrow/provider/proton/srp.js \
+		$(1)/www/luci-static/resources/burrow/provider/proton/
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/burrow/provider/proton/vendor/bcrypt.js \
+		./htdocs/luci-static/resources/burrow/provider/proton/vendor/bcrypt.LICENSE \
+		$(1)/www/luci-static/resources/burrow/provider/proton/vendor/
 endef
 
 $(eval $(call BuildPackage,burrow-proton))

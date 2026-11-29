@@ -371,6 +371,12 @@ export function loadView(opts) {
 	// builds outside the panel body — the sign-in Continue button lives there.
 	const modals = [];
 
+	// Provider plugins the view may L.require, by module name
+	// ('burrow.provider.<id>'): a spec, or a path to a plugin source file.
+	// A name with no entry rejects, the way LuCI's loader does for a file
+	// that is not there.
+	const plugins = opts.plugins || {};
+
 	const globals = {
 		// `view.extend` returning the spec is the whole trick: the tests get
 		// the real methods, unbound, and call them on a context they control.
@@ -406,6 +412,9 @@ export function loadView(opts) {
 					if (!type || secs[name]['.type'] === type)
 						cb(Object.assign({ '.name': name }, secs[name]), name);
 			},
+			// load/unload model a config already in memory: the tests own
+			// uciData and change it directly.
+			load: () => Promise.resolve(), unload: () => {},
 			add: () => 'new', remove: () => {}, save: () => Promise.resolve(),
 			apply: () => Promise.resolve(), changes: () => Promise.resolve({})
 		},
@@ -437,7 +446,14 @@ export function loadView(opts) {
 			resolveDefault: (p, d) => Promise.resolve(p).catch(() => d),
 			error: (e) => { throw new Error(e); },
 			env: { requestpath: [], token: 'test' },
-			toArray: (v) => Array.isArray(v) ? v : (v == null || v === '' ? [] : [ v ])
+			toArray: (v) => Array.isArray(v) ? v : (v == null || v === '' ? [] : [ v ]),
+			resource: (p) => '/luci-static/resources/' + p,
+			require: (name) => {
+				if (!Object.prototype.hasOwnProperty.call(plugins, name))
+					return Promise.reject(new Error('module not found: ' + name));
+				const p = plugins[name];
+				return Promise.resolve(typeof p === 'string' ? loadPlugin(p) : p);
+			}
 		},
 		_: (s) => s,
 		N_: (_n, s) => s,
@@ -447,16 +463,26 @@ export function loadView(opts) {
 		validation: {}, widgets: {}
 	};
 
-	const src = readFileSync(viewPath(opts), 'utf8');
 	const names = Object.keys(globals);
 	// The 'require x' pragmas are string expressions, harmless here; the
 	// trailing `return` is why this has to be a Function body and not a module.
-	const factory = new Function(...names, src);
-	const spec = factory(...names.map((n) => globals[n]));
+	const evaluate = (file) => {
+		const factory = new Function(...names, readFileSync(file, 'utf8'));
+		return factory(...names.map((n) => globals[n]));
+	};
+	// A provider plugin, evaluated with the same globals as the view, and
+	// instantiated the way LuCI's loader instantiates a class: every call
+	// gets a fresh instance over the plugin's own members.
+	function loadPlugin(file) {
+		return Object.create(evaluate(file));
+	}
+
+	const src = readFileSync(viewPath(opts), 'utf8');
+	const spec = evaluate(viewPath(opts));
 	// The stylesheet is a plain string constant inside the view, injected by
 	// render(); tests that assert on it (theme variables, panel width) read
 	// the source rather than standing up the whole form.
-	return { spec, globals, notices, rpcCalls, uciData, modals, src };
+	return { spec, globals, notices, rpcCalls, uciData, modals, src, loadPlugin };
 }
 
 // A view context with the real methods on its prototype and only the state a
@@ -466,7 +492,7 @@ export function makeCtx(spec, state) {
 	const ctx = Object.create(spec);
 	ctx.instance = 'main';
 	ctx.instances = [ { instance: 'main' } ];
-	ctx.stateEl = El('div', { class: 'pv-state' });
+	ctx.stateEl = El('div', { class: 'bw-state' });
 	ctx.status = {};
 	ctx.locations = { countries: [] };
 	ctx.extIp = null;

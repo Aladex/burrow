@@ -1,0 +1,750 @@
+// SPDX-License-Identifier: MIT
+// Answers that arrive after the page has moved on. Every one of these is a
+// real interleaving: rpcd serves one call at a time, a sign-in or a list
+// refresh takes seconds, an apply tens of seconds, and the user keeps
+// clicking meanwhile. Each test holds an answer back, changes the page, then
+// lets the answer arrive.
+//
+//  * the locations tree has three producers (switching the form, a finished
+//    sign-in, a list refresh); an older answer never replaces a newer tree;
+//  * Discard, Save and Delete act on the form they started from, and on no
+//    other;
+//  * the status poll never hands one instance's status to another.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadView, El, findAllClass } from './luci-harness.mjs';
+import * as F from './fixtures.mjs';
+
+globalThis.window = globalThis.window || { navigator: { language: 'en' }, confirm: () => true };
+globalThis.document = globalThis.document || { addEventListener() {} };
+
+function tree(code, count, tag) {
+	return Object.assign(F.tree([ F.row(code, code.toUpperCase(), { standard: { count, load: 40 } }, 0) ]),
+		{ tag });
+}
+
+// An answer the test releases by hand.
+function deferred() {
+	let release;
+	const p = new Promise((r) => { release = r; });
+	return { p, release };
+}
+
+const flush = () => new Promise((r) => setImmediate(r));
+
+function zetaRecord() {
+	return F.record({ id: 'zeta', name: 'Zeta', plugin: F.plugin({ id: 'zeta', label: 'Zeta' }) });
+}
+
+// Instances: main and spare on Acme, media on Zeta. `locations` answers
+// from the queue the test fills, in the order the requests were made.
+function page(opts) {
+	opts = opts || {};
+	const queue = [];
+	const L = loadView({ uci: { burrow: {
+		main: { '.type': 'instance', provider: 'acme', locations: [ 'nl' ] },
+		spare: { '.type': 'instance', provider: 'acme', locations: [ 'nl' ] },
+		media: { '.type': 'instance', provider: 'zeta', locations: [ 'jp' ] }
+	} }, rpc: Object.assign({
+		locations: (pid) => {
+			const d = deferred();
+			queue.push(Object.assign(d, { pid }));
+			return d.p;
+		},
+		servers: { relays: [], available: true },
+		session_state: { logged_in: true },
+		account: { ok: false, error: 'no' },
+		instances: { instances: [
+			{ instance: 'main', provider: 'acme' }, { instance: 'spare', provider: 'acme' },
+			{ instance: 'media', provider: 'zeta' } ] },
+		status: (inst) => ({ instance: inst, provider: inst === 'media' ? 'zeta' : 'acme' })
+	}, opts.rpc || {}) });
+	const ctx = F.ctxWith(L.spec, Object.assign({
+		providers: { acme: F.record(), zeta: zetaRecord() },
+		providerIds: [ 'acme', 'zeta' ],
+		instances: [ { instance: 'main', provider: 'acme' }, { instance: 'spare', provider: 'acme' },
+			{ instance: 'media', provider: 'zeta' } ],
+		status: { instance: 'main', provider: 'acme' },
+		locations: opts.locations || {}, locationsFor: opts.locationsFor || null
+	}, opts.state || {}));
+	// The real dirty bookkeeping: what these tests are about.
+	ctx.markDirty = L.spec.markDirty;
+	ctx.formNode = El('div', {});
+	ctx.bandEl = El('div', {});
+	ctx.instancesNode = El('div', {});
+	ctx.buildActions();
+	ctx.formNode.children = ctx.buildFormSections();
+	return { L, ctx, queue };
+}
+
+function locationCalls(L) {
+	return L.rpcCalls.filter((c) => c.method === 'locations').length;
+}
+
+// ── the locations tree ────────────────────────────────────────────────────
+
+test('a post-sign-in answer older than a newer tree does not replace it', async () => {
+	const { ctx, queue } = page();
+	const login = ctx.afterLogin('acme');          // asks first
+	await flush();
+	await flush();
+	const sel = ctx.selectInstance('spare');       // asks second
+	await flush();
+	assert.equal(queue.length, 2);
+	queue[1].release(tree('nl', 5, 'newer'));       // the newer answer lands first
+	await sel;
+	queue[0].release(tree('nl', 1, 'older'));
+	await login;
+	assert.equal(ctx.locations.tag, 'newer', 'the older post-sign-in answer replaced the newer tree');
+	assert.deepEqual(ctx.poolEntries.map((e) => e.count), [ 5 ]);
+});
+
+test('a switch answer older than the post-sign-in one does not replace it, and the form is still built', async () => {
+	const { ctx, queue } = page();
+	const sel = ctx.selectInstance('spare');       // asks first
+	await flush();
+	const login = ctx.afterLogin('acme');          // asks second
+	await flush();
+	await flush();
+	assert.equal(queue.length, 2);
+	queue[1].release(tree('nl', 7, 'login'));
+	await login;
+	queue[0].release(tree('nl', 2, 'switch'));
+	await sel;
+	assert.equal(ctx.locations.tag, 'login');
+	assert.equal(ctx.instance, 'spare');
+	assert.deepEqual(ctx.poolEntries.map((e) => e.count), [ 7 ],
+		'the form of the selected instance was not built from the tree in place');
+});
+
+function withInstantTimers(fn) {
+	const real = globalThis.setTimeout;
+	globalThis.setTimeout = (cb) => { Promise.resolve().then(cb); return 0; };
+	return Promise.resolve().then(fn).finally(() => { globalThis.setTimeout = real; });
+}
+
+function refreshRpc() {
+	const before = new Date(Date.now() - 600 * 1000).toISOString();
+	const after = new Date(Date.now() + 1000).toISOString();
+	let n = 0;
+	return {
+		refresh_locations: { started: true },
+		refresh_status: () => (n++ === 0 ? { state: 'done', updated_at: before }
+			: { state: 'done', updated_at: after })
+	};
+}
+
+test('a refreshed list older than a switch answer does not replace it', async () => {
+	const { ctx, queue } = page({ rpc: refreshRpc() });
+	let refresh;
+	await withInstantTimers(async () => {
+		refresh = ctx.handleRefreshLocations('acme');   // its list is asked first
+		for (let i = 0; i < 10 && !queue.length; i++)
+			await flush();
+		const sel = ctx.selectInstance('spare');       // then the switch asks
+		await flush();
+		assert.equal(queue.length, 2);
+		queue[1].release(tree('nl', 9, 'switch'));
+		await sel;
+		queue[0].release(tree('nl', 3, 'refresh'));
+		await refresh;
+	});
+	assert.equal(ctx.locations.tag, 'switch', 'the older refresh answer replaced the newer tree');
+});
+
+test('a switch answer older than a refreshed list does not replace it', async () => {
+	const { ctx, queue } = page({ rpc: refreshRpc() });
+	await withInstantTimers(async () => {
+		const sel = ctx.selectInstance('spare');       // the switch asks first
+		await flush();
+		const refresh = ctx.handleRefreshLocations('acme');
+		for (let i = 0; i < 10 && queue.length < 2; i++)
+			await flush();
+		assert.equal(queue.length, 2);
+		queue[1].release(tree('nl', 4, 'refresh'));
+		await refresh;
+		queue[0].release(tree('nl', 1, 'switch'));
+		await sel;
+	});
+	assert.equal(ctx.locations.tag, 'refresh');
+	assert.deepEqual(ctx.poolEntries.map((e) => e.count), [ 4 ]);
+});
+
+test('a post-sign-in answer for a provider the form has left is not used', async () => {
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const login = ctx.afterLogin('acme');
+	await flush();
+	await flush();
+	const sel = ctx.selectInstance('media');
+	await flush();
+	queue[1].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	queue[0].release(tree('nl', 8, 'acme-late'));
+	await login;
+	assert.equal(ctx.locationsFor, 'zeta');
+	assert.equal(ctx.locations.tag, 'zeta');
+});
+
+// ── Discard ───────────────────────────────────────────────────────────────
+
+test('a Discard that answers after a switch leaves the new form, its edits and its buttons alone', async () => {
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const reload = deferred();
+	L.globals.uci.load = () => reload.p;
+	ctx.markDirty();                                // an edit on Acme's form
+	const discard = ctx.discard();                 // its reload hangs
+	const sel = ctx.selectInstance('media');       // confirmed away from the edit
+	await flush();
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	const zetaForm = ctx.formNode.children;
+	ctx.markDirty();                                // an edit on Zeta's form
+	const asked = locationCalls(L);
+	reload.release();
+	await discard;
+	assert.equal(ctx._dirty, true, 'the late Discard cleared the dirty flag of Zeta\'s edits');
+	assert.equal(ctx.saveBtn.disabled, false, 'Save was disabled under Zeta\'s edits');
+	assert.equal(ctx.discardBtn.disabled, false);
+	assert.equal(ctx.formNode.children, zetaForm, 'the late Discard rebuilt the form');
+	assert.equal(ctx.instance, 'media');
+	assert.equal(locationCalls(L), asked, 'the late Discard asked for locations');
+});
+
+test('a late Discard does not ask for locations and so cannot stall the switch it lost to', async () => {
+	// The reload answers while the switch's own locations request is still
+	// out: a Discard that went on to ask for locations would make that
+	// request look stale, and the new instance's form would never be built.
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const reload = deferred();
+	L.globals.uci.load = () => reload.p;
+	ctx.markDirty();
+	const discard = ctx.discard();
+	const sel = ctx.selectInstance('media');
+	await flush();
+	reload.release();
+	await flush();
+	await flush();
+	assert.equal(queue.length, 1, 'the late Discard asked for locations');
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	await discard;
+	assert.equal(ctx.locationsFor, 'zeta');
+	assert.deepEqual(ctx.poolEntries.map((e) => [ e.code, e.count ]), [ [ 'jp', 2 ] ],
+		'the form of the instance switched to was never built');
+});
+
+test('a Discard whose locations answer after a Save started leaves the form to the Save', async () => {
+	const commit = deferred();
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		apply: () => commit.p, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
+	} });
+	ctx.locationsFor = null;                        // the Discard has to ask
+	ctx.markDirty();
+	const discard = ctx.discard();
+	await flush();
+	assert.equal(queue.length, 1);
+	ctx.markDirty();                                // a new edit, then Save
+	const save = ctx.save();
+	assert.ok(save, 'the Save refused to start');
+	await flush();
+	const form = ctx.formNode.children;
+	queue[0].release(tree('nl', 3, 'acme'));
+	await discard;
+	assert.equal(ctx.formNode.children, form, 'the Discard rebuilt the form under a running Save');
+	commit.release({});
+	await save;
+});
+
+test('a Discard on the form still on screen does its work', async () => {
+	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	ctx.markDirty();
+	const before = ctx.formNode.children;
+	await ctx.discard();
+	assert.equal(ctx._dirty, false);
+	assert.equal(ctx.saveBtn.disabled, true);
+	assert.notEqual(ctx.formNode.children, before);
+});
+
+// ── Save ──────────────────────────────────────────────────────────────────
+
+test('a Save applies the instance it saved, and leaves a form the user moved to alone', async () => {
+	const commit = deferred();
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		apply: () => commit.p,
+		apply_start: { error: 'refused for the test' },
+		apply_status: { state: 'idle' }
+	} });
+	ctx.markDirty();
+	const save = ctx.save();                       // the commit hangs
+	await flush();
+	const sel = ctx.selectInstance('media');
+	await flush();
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	const zetaForm = ctx.formNode.children;
+	ctx.markDirty();
+	commit.release({});
+	await save;
+	assert.deepEqual(L.rpcCalls.find((c) => c.method === 'apply_start').args, [ 'main' ],
+		'the apply ran for the instance selected at the end, not the one saved');
+	assert.equal(ctx._dirty, true, 'the save cleared the dirty flag of the other form');
+	assert.equal(ctx.saveBtn.disabled, false);
+	assert.equal(ctx.formNode.children, zetaForm, 'the save rebuilt the other instance\'s form');
+});
+
+test('a Save on the form still on screen rebuilds it and clears its edits', async () => {
+	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		apply: {}, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
+	} });
+	ctx.markDirty();
+	const before = ctx.formNode.children;
+	await ctx.save();
+	assert.equal(ctx._dirty, false);
+	assert.notEqual(ctx.formNode.children, before);
+});
+
+// ── Delete ────────────────────────────────────────────────────────────────
+
+test('a Delete that answers after a switch leaves the new form and its edits alone', async () => {
+	const gone = deferred();
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme',
+		rpc: { delete_instance: () => gone.p } });
+	const del = ctx.deleteInstance('spare');
+	const sel = ctx.selectInstance('media');
+	await flush();
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	const zetaForm = ctx.formNode.children;
+	ctx.markDirty();
+	gone.release({ ok: true });
+	await del;
+	assert.equal(ctx.instance, 'media');
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.formNode.children, zetaForm);
+});
+
+test('a Delete that answers after a switch does not rebuild the new form either', async () => {
+	const gone = deferred();
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme',
+		rpc: { delete_instance: () => gone.p } });
+	const del = ctx.deleteInstance('spare');
+	const sel = ctx.selectInstance('media');
+	await flush();
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	const zetaForm = ctx.formNode.children;   // no edit this time
+	gone.release({ ok: true });
+	await del;
+	assert.equal(ctx.formNode.children, zetaForm, 'the late Delete rebuilt the form it did not start from');
+});
+
+test('deleting another instance keeps unsaved edits on the selected one', async () => {
+	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme',
+		rpc: { delete_instance: { ok: true } } });
+	ctx.markDirty();
+	const form = ctx.formNode.children;
+	await ctx.deleteInstance('spare');
+	assert.equal(ctx._dirty, true, 'an unrelated delete threw the edits away');
+	assert.equal(ctx.formNode.children, form);
+});
+
+test('deleting the selected instance moves to another and rebuilds', async () => {
+	let deleted = false;
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		delete_instance: () => { deleted = true; return { ok: true }; },
+		instances: () => ({ instances: [ { instance: 'main', provider: 'acme' },
+			...(deleted ? [] : [ { instance: 'spare', provider: 'acme' } ]),
+			{ instance: 'media', provider: 'zeta' } ] })
+	} });
+	ctx.instance = 'spare';
+	ctx.formNode.children = ctx.buildFormSections();
+	ctx.markDirty();
+	const form = ctx.formNode.children;
+	await ctx.deleteInstance('spare');
+	assert.equal(ctx.instance, 'main');
+	assert.equal(ctx._dirty, false);
+	assert.equal(ctx.saveBtn.disabled, true);
+	assert.notEqual(ctx.formNode.children, form, 'the form of the deleted instance stayed on screen');
+	assert.ok(L.rpcCalls.some((c) => c.method === 'delete_instance'));
+});
+
+// ── the status poll ───────────────────────────────────────────────────────
+
+test('a status answer for the instance just left is not shown for the new one', async () => {
+	const held = deferred();
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		status: (inst) => (inst === 'main' ? held.p : { instance: inst, provider: 'zeta' })
+	} });
+	const poll = ctx.refreshStatus();
+	const sel = ctx.selectInstance('media');
+	await flush();
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	held.release({ instance: 'main', provider: 'acme', gateway: 'AC#1', state: 'connected' });
+	await poll;
+	assert.notEqual(ctx.status.instance, 'main', 'the card shows the previous instance\'s status');
+	assert.equal(ctx.status.instance, 'media');
+});
+
+// ── edits made on the same form while a Save or a Discard runs ────────────
+//
+// The inputs stay usable during an apply, so an edit can land after Save was
+// pressed. It is newer than what was saved: the completion reports the
+// apply's result and leaves it on the form, dirty, for the next Save.
+
+function edit(input, value) {
+	input.value = value;
+	(input.listeners.input || []).forEach((fn) => fn());
+}
+
+test('an edit made during the apply survives its completion, and the form stays dirty', async () => {
+	const started = deferred();
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		apply: {},
+		apply_start: () => started.p,
+		apply_status: { state: 'idle' }
+	} });
+	edit(ctx.refs.mtu, '1420');
+	const save = ctx.save();
+	await flush();
+	await flush();
+	assert.equal(L.uciData.burrow.main.mtu, '1420', 'the first value was not saved');
+	const form = ctx.formNode.children;
+	const field = ctx.refs.mtu;
+	edit(field, '1460');                             // while the apply runs
+	started.release({ error: 'the tunnel did not come up' });
+	await save;
+	assert.equal(ctx.formNode.children, form, 'the completion rebuilt the form over the newer edit');
+	assert.equal(ctx.refs.mtu, field);
+	assert.equal(ctx.refs.mtu.value, '1460');
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false, 'Save is not offered for the newer edit');
+	assert.equal(L.uciData.burrow.main.mtu, '1420', 'the newer edit was written without a Save');
+	assert.ok(ctx._notices.some((n) => /Apply failed: the tunnel did not come up/.test(n.text)),
+		'the apply\'s result was not reported');
+	assert.ok(ctx._notices.some((n) => /not saved yet/.test(n.text)));
+});
+
+test('an edit made while the save commits is not marked saved', async () => {
+	const commit = deferred();
+	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		apply: () => commit.p, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
+	} });
+	edit(ctx.refs.mtu, '1420');
+	const save = ctx.save();
+	await flush();
+	edit(ctx.refs.mtu, '1460');
+	commit.release({});
+	await save;
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false);
+	assert.equal(ctx.refs.mtu.value, '1460');
+});
+
+test('without an edit during the apply the completion rebuilds from what was saved', async () => {
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+		apply: {}, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
+	} });
+	edit(ctx.refs.mtu, '1420');
+	const form = ctx.formNode.children;
+	await ctx.save();
+	assert.notEqual(ctx.formNode.children, form);
+	assert.equal(ctx.refs.mtu.value, '1420');
+	assert.equal(ctx._dirty, false);
+	assert.equal(L.uciData.burrow.main.mtu, '1420');
+	assert.ok(!ctx._notices.some((n) => /not saved yet/.test(n.text)));
+});
+
+test('an edit made after Discard was pressed is kept', async () => {
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const reload = deferred();
+	L.globals.uci.load = () => reload.p;
+	edit(ctx.refs.mtu, '1420');
+	const discard = ctx.discard();
+	const field = ctx.refs.mtu;
+	edit(field, '1460');
+	reload.release();
+	await discard;
+	assert.equal(ctx.refs.mtu, field, 'the discard rebuilt the form over a newer edit');
+	assert.equal(field.value, '1460');
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false);
+});
+
+test('while a switch loads, the previous form is gone and a Save is refused', async () => {
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const sel = ctx.selectInstance('media');
+	await flush();
+	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 1,
+		'the previous instance\'s form stayed editable during the switch');
+	ctx.markDirty();                                 // e.g. a provider setting on its card
+	const before = JSON.stringify(L.uciData.burrow.media);
+	ctx.save();
+	assert.equal(JSON.stringify(L.uciData.burrow.media), before, 'a Save during the switch wrote defaults');
+	assert.ok(ctx._notices.some((n) => /still loading/.test(n.text)));
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 0);
+	assert.equal(ctx.saveProblem(), null);
+});
+
+test('an edit made while the Discard waits for its locations is kept too', async () => {
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	ctx.locationsFor = null;                         // the Discard has to ask
+	edit(ctx.refs.mtu, '1420');
+	const discard = ctx.discard();
+	await flush();
+	assert.equal(queue.length, 1);
+	const field = ctx.refs.mtu;
+	edit(field, '1460');                             // after the reload, before the tree
+	queue[0].release(tree('nl', 3, 'acme'));
+	await discard;
+	assert.equal(ctx.refs.mtu, field, 'the discard rebuilt the form over a newer edit');
+	assert.equal(field.value, '1460');
+	assert.equal(ctx._dirty, true);
+});
+
+test('while a picked provider\'s locations load, the previous form is gone', async () => {
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	L.uciData.burrow.fresh = { '.type': 'instance', provider: '' };
+	ctx.instance = 'fresh';
+	ctx.formNode.children = ctx.buildFormSections();
+	const pick = ctx.onProviderPick('zeta');
+	await flush();
+	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 1,
+		'the previous provider\'s form stayed editable while the new one loads');
+	assert.match(ctx.saveProblem(), /still loading/);
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await pick;
+	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 0);
+	assert.equal(ctx.providerId(), 'zeta');
+	assert.equal(ctx._dirty, true, 'the pick itself is an edit and stays one');
+});
+
+// ── provider settings edited while a transition loads ─────────────────────
+//
+// The settings blocks sit on the account cards, outside the form area the
+// loading note replaces, and stay editable while an instance switch, a
+// provider pick or a delete waits. The rebuild that ends the transition
+// reloads every option from uci, instance-scoped ones from the new target,
+// and keeps the user's value only for a globals option whose control was
+// edited since the transition began. The form stays dirty when anything
+// was edited.
+
+// Both providers declare a globals option `region` and an instance option
+// `port`. The plugin's controls report their edits through
+// api.markDirty(<option>), and reset(keep) reloads all but `keep`.
+function mixedCaps() {
+	return F.caps({ options: [
+		{ name: 'region', scope: 'globals', type: 'string', default: '', pattern: '/^[a-z]+$/' },
+		{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 },
+		// A second globals option with no control here: it tells "the
+		// option that was edited" apart from "every globals option".
+		{ name: 'tier', scope: 'globals', type: 'string', default: '' }
+	] });
+}
+
+function mixedPlugin(id, label, log, opts) {
+	opts = opts || {};
+	return F.plugin({ id, label,
+		renderSettings(api) {
+			const ctl = {};
+			for (const name of [ 'region', 'port' ]) {
+				ctl[name] = El('input', { type: 'text', class: id + '-' + name });
+				ctl[name].addEventListener('input', () => api.markDirty(opts.unnamed ? undefined : name));
+			}
+			const load = (keep) => {
+				for (const name of [ 'region', 'port' ])
+					if (!(Array.isArray(keep) && keep.includes(name)))
+						ctl[name].value = api.get(name) || '';
+			};
+			load([]);
+			log[id] = ctl;
+			return {
+				node: El('div', {}, [ ctl.region, ctl.port ]),
+				validate: () => null,
+				collect: () => { api.set('region', ctl.region.value); api.set('port', ctl.port.value); },
+				reset: (keep) => { log.resets = (log.resets || []).concat([ [ id, keep ] ]); load(keep); }
+			};
+		}
+	});
+}
+
+function settingsPage(rpc, opts) {
+	const log = {};
+	const r = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc });
+	Object.assign(r.L.uciData.burrow, {
+		globals: { '.type': 'globals', acme_region: 'north', zeta_region: 'east' },
+		fresh: { '.type': 'instance', provider: '', zeta_port: '2500' }
+	});
+	r.L.uciData.burrow.main.acme_port = '1000';
+	r.L.uciData.burrow.spare.acme_port = '1500';
+	r.L.uciData.burrow.media.zeta_port = '2000';
+	r.ctx.providers.acme.caps = mixedCaps();
+	r.ctx.providers.zeta.caps = mixedCaps();
+	r.ctx.providers.acme.plugin = mixedPlugin('acme', 'Acme VPN', log, opts);
+	r.ctx.providers.zeta.plugin = mixedPlugin('zeta', 'Zeta', log, opts);
+	r.ctx.renderBand();
+	r.ctx.formNode.children = r.ctx.buildFormSections();
+	return Object.assign(r, { log });
+}
+
+// The provider options in uci, and what a collect changed among them.
+function optionValues(L) {
+	const out = {};
+	for (const [ sec, opts ] of Object.entries(L.uciData.burrow))
+		for (const [ k, v ] of Object.entries(opts || {}))
+			if (/^(acme|zeta)_/.test(k))
+				out[sec + '.' + k] = v;
+	return out;
+}
+
+function collectDiff(L, ctx) {
+	const before = optionValues(L);
+	ctx.collectIntoUci();
+	const after = optionValues(L);
+	const diff = {};
+	for (const k of new Set([ ...Object.keys(before), ...Object.keys(after) ]))
+		if (before[k] !== after[k])
+			diff[k] = after[k];
+	return diff;
+}
+
+test('switching to another provider\'s instance: the edited global stays, the instance option loads the target', async () => {
+	const { L, ctx, queue, log } = settingsPage();
+	const sel = ctx.selectInstance('media');
+	await flush();
+	edit(log.acme.region, 'south');                  // a card control, still enabled
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	assert.equal(log.acme.region.value, 'south', 'the edited global was reset from uci');
+	assert.equal(log.zeta.port.value, '2000', 'media\'s own port was not loaded');
+	assert.equal(log.zeta.region.value, 'east');
+	assert.equal(log.acme.port.value, '', 'Acme\'s instance option shows on a Zeta instance');
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false);
+	assert.deepEqual(collectDiff(L, ctx), { 'globals.acme_region': 'south' },
+		'the save would change more than the edited global');
+	assert.equal(L.uciData.burrow.media.zeta_port, '2000');
+});
+
+test('switching between instances of one provider: the edited global stays, the port is the new instance\'s', async () => {
+	const { L, ctx, log } = settingsPage();
+	const sel = ctx.selectInstance('spare');         // Acme's tree is on hand
+	edit(log.acme.region, 'south');
+	await sel;
+	assert.equal(log.acme.region.value, 'south');
+	assert.equal(log.acme.port.value, '1500', 'the port of the instance just left stayed');
+	assert.deepEqual(collectDiff(L, ctx), { 'globals.acme_region': 'south' });
+	assert.equal(L.uciData.burrow.main.acme_port, '1000');
+});
+
+test('picking a provider: the edited global stays, the instance option loads the instance', async () => {
+	const { L, ctx, queue, log } = settingsPage();
+	ctx.instance = 'fresh';
+	ctx.formNode.children = ctx.buildFormSections();
+	assert.equal(log.zeta.port.value, '', 'no Zeta option before Zeta is the instance\'s provider');
+	const pick = ctx.onProviderPick('zeta');
+	await flush();
+	edit(log.zeta.region, 'west');
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await pick;
+	assert.equal(log.zeta.region.value, 'west', 'the edited global was reset from uci');
+	assert.equal(log.zeta.port.value, '2500', 'the instance option did not load the instance\'s value');
+	assert.equal(ctx._dirty, true);
+	const diff = collectDiff(L, ctx);
+	assert.deepEqual(diff, { 'globals.zeta_region': 'west' });
+	assert.equal(L.uciData.burrow.fresh.zeta_port, '2500');
+});
+
+test('deleting the selected instance: the edited global stays, the port is the next instance\'s', async () => {
+	let deleted = false;
+	const gone = deferred();
+	const { L, ctx, log } = settingsPage({
+		delete_instance: () => gone.p,
+		instances: () => ({ instances: [ { instance: 'main', provider: 'acme' },
+			...(deleted ? [] : [ { instance: 'spare', provider: 'acme' } ]),
+			{ instance: 'media', provider: 'zeta' } ] })
+	});
+	ctx.instance = 'spare';
+	ctx.formNode.children = ctx.buildFormSections();
+	assert.equal(log.acme.port.value, '1500');
+	const del = ctx.deleteInstance('spare');
+	edit(log.acme.region, 'south');
+	deleted = true;
+	gone.release({ ok: true });
+	await del;
+	assert.equal(ctx.instance, 'main');
+	assert.equal(log.acme.region.value, 'south', 'the delete reset the edited global');
+	assert.equal(log.acme.port.value, '1000', 'the deleted instance\'s port stayed on the form');
+	assert.equal(ctx._dirty, true);
+	assert.equal(ctx.saveBtn.disabled, false);
+	assert.equal(ctx.discardBtn.disabled, false, 'the kept edit cannot be discarded');
+	assert.deepEqual(collectDiff(L, ctx), { 'globals.acme_region': 'south' });
+});
+
+test('an edited instance option is not carried to the new instance', async () => {
+	const { L, ctx, log } = settingsPage();
+	const sel = ctx.selectInstance('spare');
+	edit(log.acme.port, '9999');                     // typed while the switch loads
+	await sel;
+	assert.equal(log.acme.port.value, '1500', 'main\'s edited port landed on spare');
+	assert.deepEqual(collectDiff(L, ctx), {});
+	assert.equal(L.uciData.burrow.spare.acme_port, '1500');
+});
+
+test('only the global that was edited is kept; the others reload', async () => {
+	const { L, ctx, log } = settingsPage();
+	const sel = ctx.selectInstance('spare');
+	edit(log.acme.region, 'south');
+	L.uciData.burrow.globals.zeta_region = 'west';   // changed elsewhere meanwhile
+	await sel;
+	assert.equal(log.zeta.region.value, 'west', 'an unedited global kept a stale value');
+	assert.deepEqual(log.resets.slice(-2), [ [ 'acme', [ 'region' ] ], [ 'zeta', [] ] ]);
+});
+
+test('an edit the plugin does not name keeps that provider\'s globals, never its instance options', async () => {
+	const { L, ctx, log } = settingsPage(undefined, { unnamed: true });
+	const sel = ctx.selectInstance('spare');
+	edit(log.acme.region, 'south');
+	await sel;
+	assert.equal(log.acme.region.value, 'south');
+	assert.equal(log.acme.port.value, '1500');
+	assert.deepEqual(log.resets.slice(-2), [ [ 'acme', [ 'region', 'tier' ] ], [ 'zeta', [] ] ]);
+	assert.deepEqual(collectDiff(L, ctx), { 'globals.acme_region': 'south' });
+});
+
+test('without an edit during the switch every option is put back on uci', async () => {
+	const { L, ctx, queue, log } = settingsPage();
+	const sel = ctx.selectInstance('media');
+	await flush();
+	L.uciData.burrow.globals.acme_region = 'west';   // changed elsewhere meanwhile
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	assert.equal(log.acme.region.value, 'west');
+	assert.equal(log.zeta.port.value, '2000');
+	assert.equal(ctx._dirty, false);
+	assert.equal(ctx.saveBtn.disabled, true);
+});
+
+test('a rebuild that is not a transition reloads everything, edits included', async () => {
+	const { ctx, log } = settingsPage();
+	edit(log.acme.region, 'south');
+	await ctx.discard();
+	assert.equal(log.acme.region.value, 'north', 'Discard kept an edit');
+	assert.deepEqual(log.resets.slice(-2), [ [ 'acme', [] ], [ 'zeta', [] ] ]);
+});
+
+test('a global edited before the switch is dropped with the form it was edited on', async () => {
+	// Leaving a dirty form is confirmed (window.confirm) and drops its edits;
+	// only an edit made while the new form loads is newer than uci.
+	const { ctx, queue, log } = settingsPage();
+	edit(log.acme.region, 'south');
+	const sel = ctx.selectInstance('media');
+	await flush();
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel;
+	assert.equal(log.acme.region.value, 'north', 'an edit the user left behind was kept');
+	assert.equal(ctx._dirty, false);
+});

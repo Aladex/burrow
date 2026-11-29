@@ -40,8 +40,9 @@
 #
 #   ucode  — everything shipped under usr/bin or ending in .uc.
 #
-# Both read the PAYLOAD TREES — burrow/files, luci-app-burrow/root and
-# luci-app-burrow/htdocs — and not the Makefiles.
+# Both read the PAYLOAD TREES — burrow/files, luci-app-burrow/root,
+# luci-app-burrow/htdocs, and each provider's files/ and htdocs/ — and not
+# the Makefiles.
 #
 # That is deliberate, and it is the second thing this file got wrong. The floor
 # used to come from a sed pattern over $(INSTALL_*) lines, which is a second
@@ -78,9 +79,11 @@ for p in providers/*; do
 done
 
 # The payload trees: a file is installed because it sits in one of these.
-# burrow/files is copied by that package's Makefile; root/ and htdocs/ are
-# copied by luci.mk, which is why neither has install lines to
-# read. Listing the directories is the whole manifest.
+# burrow/files is copied by that package's Makefile; the app's root/ and
+# htdocs/ are copied by luci.mk, which is why neither has install lines to
+# read. A provider's files/ and htdocs/ (its LuCI plugin, installed under
+# /www by the provider's Makefile) are payload in the same sense. Listing the
+# directories is the whole manifest.
 payload() {
 	find $roots -type f \
 		\( -path '*/files/*' -o -path '*/root/*' -o -path '*/htdocs/*' \) \
@@ -162,7 +165,7 @@ classify() {
 			*/etc/hotplug.d/*)    continue ;;   # floor_shell, `sh -n`
 			*/usr/bin/*|*.uc)     continue ;;   # floor_ucode, `ucode -c`
 			*.json)               continue ;;   # the "Validate all JSON" step
-			*.js)                 continue ;;   # eslint
+			*.js)                 continue ;;   # eslint (app and provider plugins)
 			*.LICENSE)            continue ;;   # a bundled dependency's licence
 		esac
 		echo "$f"
