@@ -95,7 +95,29 @@ test('an account without time left says so, and Check again asks Mullvad before 
 	assert.equal(after[0], 'refresh_session');
 	assert.ok(after.includes('status'), 'the page did not reload the status');
 	assert.deepEqual(L.rpcCalls.find((c) => c.method === 'refresh_session').args, [ 'mullvad' ]);
+	assert.deepEqual(ctx._notices.filter((n) => n.kind === 'error'), [], 'a check that worked reported a failure');
+	const out = findAllClass(card, 'cbi-button-remove').map(text);
+	assert.deepEqual(out, [ 'Sign out' ], 'the expired account cannot be left for another one');
 });
+
+for (const [ name, answer, said ] of [
+	[ 'a check Mullvad refuses', { ok: false, error: 'Mullvad answered HTTP 503', code: 'network' }, /HTTP 503/ ],
+	[ 'a refused check without a reason', { ok: false }, /no response/ ],
+	[ 'a check that never reaches the router', () => Promise.reject(new Error('XHR request timed out')), /timed out/ ]
+]) {
+	test(name + ' says so, and the page still reloads the status', async () => {
+		const { ctx, L } = await mullvadPage({ session: { logged_in: false, action: 'account_expired' },
+			rpc: { refresh_session: answer } });
+		const card = findAllClass(ctx.bandEl, 'bw-acct').find((c) => c.attrs['data-provider'] === 'mullvad');
+		const before = L.rpcCalls.length;
+		await findAllClass(card, 'cbi-button-apply')[0].attrs.click();
+		const errs = ctx._notices.filter((n) => n.kind === 'error');
+		assert.equal(errs.length, 1, JSON.stringify(ctx._notices));
+		assert.match(errs[0].text, /The account could not be checked: /);
+		assert.match(errs[0].text, said);
+		assert.ok(L.rpcCalls.slice(before).some((c) => c.method === 'status'), 'the status was not reloaded');
+	});
+}
 
 test('the sign-out note is on the signed-in card and in the notice after signing out', async () => {
 	const { ctx } = await mullvadPage({ rpc: { logout: { ok: true } } });
@@ -217,4 +239,58 @@ test('a device list Mullvad refuses is said in place', async () => {
 	const { ctx } = await devicesPage({ devices: { ok: false, error: 'Mullvad is rate limiting requests', code: 'rate_limited' } });
 	const el = await openDevices(ctx);
 	assert.match(text(el), /could not be listed: Mullvad is rate limiting requests/);
+});
+
+// Which devices are this router's comes from the instances' registrations.
+// When that cannot be read the list is still shown, but nothing in it can be
+// removed: any row could be the device a tunnel here runs on.
+const OWNED = { instances: [ { instance: 'main', provider: 'mullvad', state: 'connected', configured: true,
+	enabled: true, registration: { present: true, provider: 'mullvad', id: 'dev-main' } } ] };
+
+// The instances answer: the page's own load gets `first`, later lookups `later`.
+function instancesThen(first, later) {
+	let n = 0;
+	return () => (n++ === 0 ? first : (typeof later === 'function' ? later() : later));
+}
+
+for (const [ name, later ] of [
+	[ 'fails', () => Promise.reject(new Error('XHR request timed out')) ],
+	[ 'answers an error', { error: 'Access denied' } ],
+	[ 'answers no list', { instances: 'main' } ],
+	[ 'answers an instance without a name', { instances: [ { provider: 'mullvad',
+		registration: { present: true, provider: 'mullvad', id: 'dev-main' } } ] } ]
+]) {
+	test('when the ownership lookup ' + name + ', the devices are shown without Remove, with the reason', async () => {
+		const { ctx, L } = await devicesPage({ instances: instancesThen(OWNED, later) });
+		const el = await openDevices(ctx);
+		const rows = findAllClass(el, 'bw-mullvad-device');
+		assert.equal(rows.length, 2, text(el));
+		assert.equal(findAllClass(el, 'cbi-button-remove').length, 0, 'a device was offered for removal: ' + text(el));
+		assert.match(text(el), /Which of these devices this router uses could not be read \(.+\), so none can be removed here/);
+		assert.equal(L.rpcCalls.filter((c) => c.method === 'remove_device').length, 0);
+	});
+}
+
+test('right before removing, the ownership is asked again: a device an instance took meanwhile stays', async () => {
+	const NOW_OWNED = { instances: OWNED.instances.concat([ { instance: 'media', provider: 'mullvad',
+		registration: { present: true, provider: 'mullvad', id: 'dev-phone' } } ]) };
+	let n = 0;
+	const { ctx, L } = await devicesPage({ instances: () => (n++ < 2 ? OWNED : NOW_OWNED),
+		remove_device: { ok: true } });
+	const el = await openDevices(ctx);
+	await findAllClass(findAllClass(el, 'bw-mullvad-device')[1], 'cbi-button-remove')[0].attrs.click({});
+	assert.equal(L.rpcCalls.filter((c) => c.method === 'remove_device').length, 0, 'a device in use here was removed');
+	assert.ok(ctx._notices.some((n) => n.kind === 'error' && /"happy seagull" was not removed: instance media/.test(n.text)),
+		JSON.stringify(ctx._notices));
+});
+
+test('a removal whose ownership re-check fails is not sent', async () => {
+	let n = 0;
+	const { ctx, L } = await devicesPage({ instances: () => (n++ < 2 ? OWNED : Promise.reject(new Error('gone'))),
+		remove_device: { ok: true } });
+	const el = await openDevices(ctx);
+	await findAllClass(findAllClass(el, 'bw-mullvad-device')[1], 'cbi-button-remove')[0].attrs.click({});
+	assert.equal(L.rpcCalls.filter((c) => c.method === 'remove_device').length, 0);
+	assert.ok(ctx._notices.some((n) => n.kind === 'error' && /was not removed: which devices this router uses could not be read \(gone\)/.test(n.text)),
+		JSON.stringify(ctx._notices));
 });

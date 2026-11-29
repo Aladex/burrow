@@ -105,7 +105,8 @@ return baseclass.extend({
 
 	// An account without time left: the sign-in still holds, the tunnels
 	// stop connecting. The page shows this instead of a sign-in prompt.
-	statusAction: function (action) {
+	// The page adds Sign out next to it, for using another account.
+	statusAction: function (action, api) {
 		if (action !== 'account_expired')
 			return null;
 		return {
@@ -114,7 +115,15 @@ return baseclass.extend({
 			explain: _('Add time to the account at mullvad.net; until then the tunnels cannot connect. burrow checks the account again every few hours, or now with Check again.'),
 			handler: function () {
 				var page = this;
-				return callRefreshSession('mullvad').catch(function () {}).then(function () {
+				var say = function (why) {
+					api.notice(_('The account could not be checked: %s').format(why), 'error');
+				};
+				return callRefreshSession('mullvad').then(function (res) {
+					if (!res || res.ok === false || res.error)
+						say((res && res.error) || _('no response'));
+				}, function (e) {
+					say((e && e.message) || e);
+				}).then(function () {
 					return page.refreshStatus();
 				});
 			}
@@ -188,14 +197,17 @@ return baseclass.extend({
 	// The account's devices, with the instance of this router each one
 	// belongs to. A device of another router or phone can be removed here to
 	// free its slot; one an instance here uses is removed by deleting that
-	// instance, which takes its tunnel down first.
+	// instance, which takes its tunnel down first. Which devices are this
+	// router's comes from the instances' registrations: when they cannot be
+	// read, the list is shown without Remove, since any row could be one a
+	// tunnel here runs on.
 	loadDevices: function () {
 		var self = this;
 		var nodes = this.api.nodes;
 		dom.content(this.devicesEl, nodes(E('p', { class: 'cbi-value-description' }, nodes(_('Asking Mullvad…')))));
 		return Promise.all([
 			callDevices('mullvad'),
-			callInstances().catch(function () { return null; })
+			this.owners()
 		]).then(function (r) {
 			var res = r[0] || {};
 			if (res.ok !== true || !Array.isArray(res.devices)) {
@@ -203,31 +215,47 @@ return baseclass.extend({
 					nodes(_('The devices could not be listed: %s').format(res.error || _('no response'))))));
 				return;
 			}
-			var owner = {};
-			((r[1] && r[1].instances) || []).forEach(function (st) {
-				var reg = st && st.registration;
-				if (reg && reg.present && reg.provider === 'mullvad' && reg.id)
-					owner[reg.id] = st.instance;
-			});
-			self.renderDevices(res.devices, owner);
+			self.renderDevices(res.devices, r[1]);
 		}).catch(function (e) {
 			dom.content(self.devicesEl, nodes(E('p', { class: 'bw-err' },
 				nodes(_('The devices could not be listed: %s').format((e && e.message) || e)))));
 		});
 	},
 
-	renderDevices: function (devices, owner) {
+	// { owner: { <device id>: <instance> } } from the instances' registrations,
+	// or { error } when they cannot be read.
+	owners: function () {
+		return callInstances().then(function (res) {
+			if (!res || typeof res !== 'object' || res.error || !Array.isArray(res.instances))
+				return { error: (res && res.error) || _('the router sent no list of its instances') };
+			var owner = {};
+			for (var i = 0; i < res.instances.length; i++) {
+				var st = res.instances[i];
+				if (!st || typeof st !== 'object' || typeof st.instance !== 'string')
+					return { error: _('the router sent an instance it could not describe') };
+				var reg = st.registration;
+				if (reg && reg.present && reg.provider === 'mullvad' && reg.id)
+					owner[reg.id] = st.instance;
+			}
+			return { owner: owner };
+		}, function (e) {
+			return { error: (e && e.message) || String(e) };
+		});
+	},
+
+	renderDevices: function (devices, own) {
 		var self = this;
 		var nodes = this.api.nodes;
+		var owner = (own && own.owner) || null;
 		var rows = devices.map(function (d) {
-			var mine = owner[d.id];
+			var mine = owner ? owner[d.id] : null;
 			return E('div', { class: 'cbi-value bw-mullvad-device' }, nodes([
 				E('span', { class: 'cbi-value-title' }, nodes(d.name || d.id)),
 				E('div', { class: 'cbi-value-field' }, nodes([
 					E('span', {}, nodes(mine
 						? _('instance %s on this router').format(mine)
 						: (d.created_at ? _('added %s').format(fmtDate(d.created_at)) : ''))),
-					mine ? '' : E('button', { type: 'button', class: 'cbi-button cbi-button-remove',
+					(mine || !owner) ? '' : E('button', { type: 'button', class: 'cbi-button cbi-button-remove',
 						'data-bw-focus': 'mullvad-rm:' + d.id,
 						click: function (ev) {
 							if (ev && ev.preventDefault)
@@ -237,22 +265,37 @@ return baseclass.extend({
 				]))
 			]));
 		});
-		dom.content(this.devicesEl, nodes([
-			E('p', { class: 'cbi-value-description' }, nodes(
-				_('%d of 5 devices in use. Deleting an instance removes its device.').format(devices.length)))
-		].concat(rows)));
+		var head = [ E('p', { class: 'cbi-value-description' }, nodes(
+			_('%d of 5 devices in use. Deleting an instance removes its device.').format(devices.length))) ];
+		if (!owner)
+			head.push(E('p', { class: 'bw-err' }, nodes(
+				_('Which of these devices this router uses could not be read (%s), so none can be removed here. Try again, or remove a device in your Mullvad account.').format(own && own.error))));
+		dom.content(this.devicesEl, nodes(head.concat(rows)));
 	},
 
+	// Asked again right before removing: an instance may have registered
+	// this very device since the list was drawn.
 	removeDevice: function (d) {
 		var self = this;
-		if (!window.confirm(_('Remove the device "%s" from the Mullvad account? Whatever uses it stops connecting.').format(d.name || d.id)))
+		var name = d.name || d.id;
+		if (!window.confirm(_('Remove the device "%s" from the Mullvad account? Whatever uses it stops connecting.').format(name)))
 			return Promise.resolve();
-		return callRemoveDevice('mullvad', d.id).then(function (res) {
-			if (!res || res.ok !== true)
-				self.api.notice(_('The device could not be removed: %s').format((res && res.error) || _('no response')), 'error');
-			else
-				self.api.notice(_('The device "%s" was removed from the account.').format(d.name || d.id), 'info', 5000);
-			return self.loadDevices();
+		return this.owners().then(function (own) {
+			if (own.error) {
+				self.api.notice(_('The device was not removed: which devices this router uses could not be read (%s).').format(own.error), 'error');
+				return self.loadDevices();
+			}
+			if (own.owner[d.id]) {
+				self.api.notice(_('The device "%s" was not removed: instance %s on this router uses it. Delete that instance instead.').format(name, own.owner[d.id]), 'error');
+				return self.loadDevices();
+			}
+			return callRemoveDevice('mullvad', d.id).then(function (res) {
+				if (!res || res.ok !== true)
+					self.api.notice(_('The device could not be removed: %s').format((res && res.error) || _('no response')), 'error');
+				else
+					self.api.notice(_('The device "%s" was removed from the account.').format(name), 'info', 5000);
+				return self.loadDevices();
+			});
 		}).catch(function (e) {
 			self.api.notice(_('The device could not be removed: %s').format((e && e.message) || e), 'error');
 		});

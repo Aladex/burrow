@@ -4,8 +4,8 @@
 // production context (burrow.ctx, curl through the suite's stub answering as
 // the Mullvad API from the real relay samples), sign-in, the core's cache
 // refresh, apply in both hop modes with a key the core makes, a renewal that
-// keeps the device, a full account, deleting an instance (its device goes)
-// and sign-out. Nothing here is Mullvad code in the core: the device, the
+// keeps the device, a full account, deleting an instance (its device goes),
+// sign-out, and a token refresh racing a sign-in on the real lock and store. Nothing here is Mullvad code in the core: the device, the
 // multihop peer and the blocking resolver are reached through the provider
 // alone.
 // Run via tests/run.sh.
@@ -189,6 +189,64 @@ let rpc = loadfile(RPCD)().burrow;
 let lo = rpc.logout.call({ args: { provider: 'mullvad' } });
 ok('signing out works', lo.ok === true, sprintf('%J', lo));
 ok('and leaves no account number behind', index(readfile(sfile) || '', W.ACCOUNT) < 0);
+
+// ── a refresh and a sign-in in two contexts, on the real lock and store ──
+// The production context: the lock is a file, the store the root-only one.
+// While context A refreshes the token of account A and waits for Mullvad,
+// context B signs in with account B. B must wait (here: busy, after a short
+// wait); A then stores A's token for A. Then the lock is taken from A as a
+// dead holder's would be, B's sign-in goes through, and A, coming back, must
+// leave B's session alone.
+{
+	const CTX = require('burrow.ctx');
+	const MV = require('burrow.provider.mullvad');
+	const API = require('burrow.provider.mullvad.api');
+	let mk = () => CTX.make({ provider: MV, options: {}, lock_wait_ms: 300, sink: function() {} });
+	let token_answer = (t) => answer('auth', 200, { access_token: t, expiry: W.rfc3339(time() + 3600) });
+	let stored = () => (json(readfile(sfile) || '{}').provider || {});
+	token_answer('mva_core_a_1f2e3d4c5b6a7980');
+	ok('(setup) context A signs in with account A', MV.login(mk(), { account_number: W.ACCOUNT }).ok === true);
+
+	let a = mk(), b = null;
+	let real_http = a.http;
+	a.http = function(req) {
+		if (b == null && match(req.url, /auth\/v1\/token/)) {
+			token_answer('mva_core_b_0a9b8c7d6e5f4a3b');
+			b = MV.login(mk(), { account_number: W.OTHER_ACCOUNT });
+			token_answer('mva_core_a_2b3c4d5e6f7a8b9c');
+		}
+		return real_http(req);
+	};
+	let t = API.token(a, true);
+	ok('B\'s sign-in waits for A\'s refresh and gives up as busy', b != null && b.ok === false && b.error.code == 'busy',
+		sprintf('%J', b));
+	ok('A stores its own token for its own account', t.ok === true &&
+		stored().account_number == W.ACCOUNT && stored().access_token == 'mva_core_a_2b3c4d5e6f7a8b9c',
+		sprintf('%J', t));
+
+	let lockfile = RUN + '/burrow_mullvad.session.lock';
+	a = mk();
+	b = null;
+	real_http = a.http;
+	a.http = function(req) {
+		if (b == null && match(req.url, /auth\/v1\/token/)) {
+			ok('(setup) A holds the session lock file while it waits for Mullvad', stat(lockfile) != null);
+			// A taken for dead: its lock file is reclaimed.
+			unlink(lockfile);
+			token_answer('mva_core_b_0a9b8c7d6e5f4a3b');
+			b = MV.login(mk(), { account_number: W.OTHER_ACCOUNT });
+			token_answer('mva_core_a_3c4d5e6f7a8b9c0d');
+		}
+		return real_http(req);
+	};
+	t = API.token(a, true);
+	ok('B signs in once the lock is taken over', b != null && b.ok === true, sprintf('%J', b));
+	ok('A, coming back, does not commit', t.ok === false && t.error.code == 'busy', sprintf('%J', t));
+	eq('the session is B\'s, with B\'s token', [ stored().account_number, stored().access_token ],
+		[ W.OTHER_ACCOUNT, 'mva_core_b_0a9b8c7d6e5f4a3b' ]);
+	MV.logout(mk());
+	eq('(cleanup) signed out', stored().account_number, null);
+}
 
 RT.netifd_dump = real_dump;
 system([ 'rm', '-rf', RESPONSES ]);

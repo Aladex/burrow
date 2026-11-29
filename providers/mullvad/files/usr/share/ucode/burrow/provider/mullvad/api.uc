@@ -121,14 +121,54 @@ function epoch(s) {
 // Everything the provider keeps, in the provider scope of ctx.secrets:
 // account_number, access_token, token_expires_at, account_expires_at,
 // account_checked_at.
+//
+// Who the session is and which token belongs to it change together: login
+// replaces the account, logout clears it, a refresh writes a new token for
+// the account it read. All three run under one lock, `session`, so a
+// refresh that is waiting for Mullvad cannot store the token of an account
+// that a sign-in has just replaced, nor forget the new one. None of them
+// calls another while holding it (the lock is not reentrant).
+const SESSION_KEYS = [ 'account_number', 'access_token', 'token_expires_at', 'account_expires_at', 'account_checked_at' ];
+const LOCK_AGE = 90;
+const STORE_FAILED = 'the secret store refused the change (see the system log)';
+
 function session(ctx) {
 	let n = ctx.secrets.get('account_number');
 	return (type(n) == 'string' && match(n, ACCOUNT_RE)) ? n : null;
 }
 
+// Deletes every key of the session; true only when every delete held.
 function forget(ctx) {
-	for (let k in [ 'account_number', 'access_token', 'token_expires_at', 'account_expires_at', 'account_checked_at' ])
-		ctx.secrets.delete(k);
+	let ok = true;
+	for (let k in SESSION_KEYS)
+		if (!ctx.secrets.delete(k))
+			ok = false;
+	return ok;
+}
+
+// Signs out: { ok } or a failure when the store kept any of it.
+function clear_session(ctx) {
+	return ctx.lock('session', LOCK_AGE, function() {
+		if (!forget(ctx))
+			return fail('provider', 'signing out did not complete: ' + STORE_FAILED);
+		return { ok: true };
+	});
+}
+
+// Makes `number` the session, with its token `t`. Nothing of the previous
+// session survives, also when storing the new one fails.
+function replace_session(ctx, number, t) {
+	return ctx.lock('session', LOCK_AGE, function() {
+		if (!forget(ctx))
+			return fail('provider', 'the previous session could not be cleared: ' + STORE_FAILED);
+		if (!ctx.secrets.set('account_number', number) || !ctx.secrets.set('access_token', t.token) ||
+		    !ctx.secrets.set('token_expires_at', t.expires_at)) {
+			let cleared = forget(ctx);
+			return fail('provider', 'the account number was accepted but could not be stored' +
+				(cleared ? '' : ', and what was stored could not be removed again') + ': ' + STORE_FAILED);
+		}
+		return { ok: true };
+	});
 }
 
 // A new access token for `number`: { ok, token, expires_at } or a failure.
@@ -159,10 +199,12 @@ function new_token(ctx, number, refused) {
 
 // The access token to call the account API with, fetched again when it is
 // about to run out or `force` asks for a new one. A read-modify-write of the
-// secret store across an HTTP call, so it runs under the provider's lock.
-// An account the API no longer knows ends the session.
+// secret store across an HTTP call, so it runs under the session lock, and
+// it commits only for the account it started with: should the lock have
+// been taken over as stale meanwhile, a replaced session is left alone. An
+// account the API no longer knows ends the session.
 function token(ctx, force) {
-	return ctx.lock('token', 90, function() {
+	return ctx.lock('session', LOCK_AGE, function() {
 		let number = session(ctx);
 		if (!number)
 			return fail('not_logged_in', 'sign in to Mullvad first');
@@ -171,13 +213,16 @@ function token(ctx, force) {
 		if (!force && type(t) == 'string' && length(t) && type(exp) == 'int' && exp - TOKEN_MARGIN > ctx.now())
 			return { ok: true, token: t };
 		let r = new_token(ctx, number, 'session_expired');
+		if (session(ctx) != number)
+			return fail('busy', 'the Mullvad session changed while its token was being refreshed; try again');
 		if (!r.ok) {
-			if (r.error.code == 'session_expired')
-				forget(ctx);
+			if (r.error.code == 'session_expired' && !forget(ctx))
+				return fail('provider', 'Mullvad no longer accepts the stored account number, and the stored ' +
+					'session could not be removed: ' + STORE_FAILED);
 			return r;
 		}
 		if (!ctx.secrets.set('access_token', r.token) || !ctx.secrets.set('token_expires_at', r.expires_at))
-			return fail('provider', 'the access token could not be stored');
+			return fail('provider', 'the access token could not be stored: ' + STORE_FAILED);
 		return { ok: true, token: r.token };
 	});
 }
@@ -214,5 +259,5 @@ function authed(ctx, req) {
 return {
 	BASE, TOKEN_URL, ACCOUNT_URL, DEVICES_URL, TOKEN_MARGIN, ACCOUNT_RE,
 	fail, failure, code_of, account_number, epoch, days_from_civil,
-	session, forget, new_token, token, authed
+	session, forget, clear_session, replace_session, new_token, token, authed, STORE_FAILED
 };

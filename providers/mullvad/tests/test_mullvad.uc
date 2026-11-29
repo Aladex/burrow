@@ -46,15 +46,53 @@ function env(opts, options) {
 	let holder = {};
 	let t0 = time();
 	let world = W.make({ now: function() { return holder.b ? holder.b.journal.now : t0; } }, opts);
+	// `hook`, when set, sees each request first: it can act as another
+	// process would while this one waits for the API.
 	holder.b = CTXD.make({ provider: 'mullvad', settings: function(i) { return { name: i, hop_mode: 'standard' }; },
-		options: options || { port: 51820 }, respond: world.respond, now: t0 });
-	return { b: holder.b, world: world, j: holder.b.journal };
+		options: options || { port: 51820 }, now: t0,
+		respond: function(req) {
+			if (holder.hook)
+				holder.hook(req);
+			return world.respond(req);
+		} });
+	return { b: holder.b, world: world, j: holder.b.journal, hook: function(fn) { holder.hook = fn; } };
 }
 function signed_in(opts, options) {
 	let e = env(opts, options);
 	let r = MV.login(e.b.account(), { account_number: W.ACCOUNT });
 	ok('(setup) the sign-in works', r.ok === true, sprintf('%J', r));
 	return e;
+}
+// A context whose secret store refuses: `refuse` maps an operation
+// ('set', 'delete') to the keys it refuses, which then stay as they were.
+function refusing(ctx, refuse) {
+	let inner = ctx.secrets;
+	let says_no = (op, k) => (type(refuse[op]) == 'array' && index(refuse[op], k) >= 0);
+	ctx.secrets = {
+		get: (k) => inner.get(k),
+		set: (k, v) => says_no('set', k) ? false : inner.set(k, v),
+		delete: (k) => says_no('delete', k) ? false : inner.delete(k)
+	};
+	return ctx;
+}
+// Contexts over one backing whose lock is exclusive, as the core's is: a
+// lock already held answers busy, unless `stale` says the waiter took it
+// over as a dead holder's (what the core does after max_age).
+function exclusive(e, stale) {
+	let held = {};
+	let wrap = function(ctx) {
+		ctx.lock = function(name, max_age, fn) {
+			push(e.j.locks, name);
+			if (held[name] && !stale[name])
+				return { ok: false, error: { code: 'busy', message: 'another process holds the ' + name + ' lock' } };
+			held[name] = true;
+			let r = fn();
+			delete held[name];
+			return r;
+		};
+		return ctx;
+	};
+	return { account: () => wrap(e.b.account()), instance: (i) => wrap(e.b.instance(i)) };
 }
 function requests(e, re) {
 	return filter(e.j.requests, (r) => match(r.method + ' ' + r.url, re));
@@ -155,6 +193,109 @@ function servers_of(e) {
 	ok('and reads as signed out', MV.session_status(e.b.account()).logged_in === false);
 }
 
+// ── a secret store that refuses ──────────────────────────────────────────
+{
+	let e = signed_in();
+	let lo = MV.logout(refusing(e.b.account(), { delete: [ 'access_token' ] }));
+	ok('a sign-out the store refuses is a failure, not a success', lo.ok === false && lo.error.code == 'provider',
+		sprintf('%J', lo));
+	ok('and does not say it signed out', index(lo.error.message, 'did not complete') >= 0, lo.error.message);
+	eq('what the store kept is still there', e.j.secrets.access_token != null, true);
+	ok('a sign-out the store accepts then completes', MV.logout(e.b.account()).ok === true && !length(keys(e.j.secrets)));
+
+	e = signed_in();
+	e.world.scenario = 'session_expired';
+	let r = MV.list_devices(refusing(e.b.account(), { delete: [ 'account_number' ] }));
+	ok('an account Mullvad refuses, whose session the store keeps, is not reported as signed out',
+		r.ok === false && r.error.code == 'provider' && index(r.error.message, 'could not be removed') >= 0,
+		sprintf('%J', r));
+
+	e = signed_in();
+	e.b.set_now(e.world.account_expiry + 1);
+	e.world.account_expiry = e.j.now + 30 * 86400;
+	for (let k in [ 'account_expires_at', 'account_checked_at' ]) {
+		let m = MV.maintain(refusing(e.b.account(), { set: [ k ] }), { force: true });
+		ok(sprintf('a forced refresh whose %s the store refuses is a failure', k), m.ok === false &&
+			m.error.code == 'provider' && index(m.error.message, 'paid time could not be stored') >= 0, sprintf('%J', m));
+	}
+	ok('account_info() says the same', MV.account_info(refusing(e.b.account(), { set: [ 'account_expires_at' ] })).ok === false);
+
+	e = signed_in();
+	let l2 = MV.login(refusing(e.b.account(), { delete: [ 'access_token' ] }), { account_number: W.ACCOUNT });
+	ok('a sign-in that cannot clear the previous session fails', l2.ok === false && l2.error.code == 'provider' &&
+		index(l2.error.message, 'previous session') >= 0, sprintf('%J', l2));
+	e = env();
+	let l3 = MV.login(refusing(e.b.account(), { set: [ 'token_expires_at' ] }), { account_number: W.ACCOUNT });
+	ok('a sign-in the store cannot keep fails and keeps nothing', l3.ok === false && l3.error.code == 'provider' &&
+		!length(keys(e.j.secrets)), sprintf('%J / %J', l3, e.j.secrets));
+}
+
+// ── a refresh and a sign-in at the same time ─────────────────────────────
+{
+	// While the refresh for the signed-in account waits for Mullvad, another
+	// process signs in.
+	let e = signed_in();
+	let x = exclusive(e, {});
+	let other = null, once = false;
+	e.hook(function(req) {
+		if (!once && match(req.url, /auth\/v1\/token/)) {
+			once = true;
+			other = MV.login(x.account(), { account_number: W.ACCOUNT });
+		}
+	});
+	let t = API.token(x.account(), true);
+	ok('a sign-in while a refresh holds the session waits its turn (busy)', other != null && other.ok === false &&
+		other.error.code == 'busy', sprintf('%J', other));
+	ok('and the refresh stores the token of the account it refreshed', t.ok === true &&
+		e.j.secrets.access_token == t.token && e.j.secrets.account_number == W.ACCOUNT, sprintf('%J', t));
+	let lo = null;
+	once = false;
+	e.hook(function(req) {
+		if (!once && match(req.url, /auth\/v1\/token/)) {
+			once = true;
+			lo = MV.logout(x.account());
+		}
+	});
+	API.token(x.account(), true);
+	ok('a sign-out during a refresh waits its turn too', lo != null && lo.ok === false && lo.error.code == 'busy',
+		sprintf('%J', lo));
+	eq('the session stays', e.j.secrets.account_number, W.ACCOUNT);
+	eq('login, logout and the refresh share one lock', uniq(e.j.locks), [ 'session' ]);
+
+	// The lock taken over as a dead holder's while the refresh waits: it
+	// must still not write the old account's token over the new session.
+	e = signed_in();
+	x = exclusive(e, { session: true });
+	let swapped = false;
+	e.hook(function(req) {
+		if (!swapped && match(req.url, /auth\/v1\/token/)) {
+			swapped = true;
+			e.j.secrets.account_number = W.OTHER_ACCOUNT;
+			e.j.secrets.access_token = 'mva_other_session';
+		}
+	});
+	t = API.token(x.account(), true);
+	ok('a refresh whose session was replaced meanwhile does not commit', t.ok === false && t.error.code == 'busy',
+		sprintf('%J', t));
+	eq('the new session keeps its own token', [ e.j.secrets.account_number, e.j.secrets.access_token ],
+		[ W.OTHER_ACCOUNT, 'mva_other_session' ]);
+
+	// Nor does a refresh Mullvad refuses forget the replacement.
+	e = signed_in();
+	x = exclusive(e, { session: true });
+	swapped = false;
+	e.hook(function(req) {
+		if (!swapped && match(req.url, /auth\/v1\/token/)) {
+			swapped = true;
+			e.j.secrets.account_number = W.OTHER_ACCOUNT;
+			e.world.scenario = 'session_expired';
+		}
+	});
+	t = API.token(x.account(), true);
+	ok('a refused refresh of a replaced session leaves the new one alone', t.ok === false &&
+		e.j.secrets.account_number == W.OTHER_ACCOUNT, sprintf('%J / %J', t, e.j.secrets));
+}
+
 // ── the account's paid time ──────────────────────────────────────────────
 {
 	let e = signed_in();
@@ -233,6 +374,12 @@ function servers_of(e) {
 	let s2 = servers_of(e2);
 	eq('a relay with a host name for an address, without IPv6, without a key or an unknown location is dropped',
 		map(s2, (x) => x.id), [ 'se-mma-wg-001' ]);
+
+	// A well-formed location the list does not describe.
+	let e5 = env();
+	e5.world.relays.wireguard.relays[0].location = 'zz-mis';
+	eq('a relay whose location the list does not describe is dropped', map(servers_of(e5), (x) => x.id),
+		[ 'de-dus-wg-101', 'fr-par-wg-001', 'se-got-wg-001', 'se-mma-wg-001' ]);
 
 	let e3 = env();
 	e3.world.scenario = 'no_www';
@@ -321,6 +468,23 @@ function servers_of(e) {
 	eq('and only looks the device up', map(slice(e.j.requests, n), (q) => q.method + ' ' +
 		replace(q.url, /devices\/.*/, 'devices/<id>')), [ 'GET https://api.mullvad.net/accounts/v1/devices/<id>' ]);
 	eq('the account still holds one device', length(e.world.devices), 1);
+
+	// The device holds another key: replaced elsewhere, or this router came
+	// back from an old backup. Its key here is not authorized any more.
+	e.world.devices[0].pubkey = KEYS[2];
+	n = length(e.j.requests);
+	let rb = MV.register_key(e.b.instance('main'), { public_key: KEYS[0] }, reg);
+	ok('a renewal finds the device holding another key and puts this key back', rb.ok === true &&
+		rb.registration.id == reg.id && e.world.devices[0].pubkey == KEYS[0] && length(e.world.devices) == 1,
+		sprintf('%J / %J', rb, e.world.devices));
+	eq('on the same device, through PUT …/pubkey', map(slice(e.j.requests, n), (q) => q.method + ' ' +
+		replace(q.url, /devices\/[^\/]+/, 'devices/<id>')), [ 'GET https://api.mullvad.net/accounts/v1/devices/<id>',
+		'PUT https://api.mullvad.net/accounts/v1/devices/<id>/pubkey' ]);
+	eq('and the log says why', length(filter(e.j.logs, (l) => index(l, 'holds another key') >= 0)), 1);
+	n = length(e.j.requests);
+	MV.register_key(e.b.instance('main'), { public_key: KEYS[0] }, rb.registration);
+	eq('after that the same key is only looked up again', length(e.j.requests) - n, 1);
+	reg = rb.registration;
 
 	// A rotated key goes to the same device.
 	let rk = MV.register_key(e.b.instance('main'), { public_key: KEYS[1] }, reg);

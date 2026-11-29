@@ -16,8 +16,9 @@
 // a device of the account (POST /accounts/v1/devices) and answers the
 // device's tunnel addresses. An account holds five devices; a full one is
 // device_limit. A renewal keeps the device: the same key is only checked to
-// be still registered, a rotated key replaces the device's key (PUT
-// …/pubkey). Deleting an instance deletes its device.
+// be still the device's (and put back with PUT …/pubkey when the device
+// holds another), a rotated key replaces the device's key (PUT …/pubkey).
+// Deleting an instance deletes its device.
 //
 // Two hop modes over one fleet (every relay serves both):
 //   standard  one relay: its IPv4 ingress, the port of the `port` option
@@ -29,9 +30,10 @@
 // IPv6 on every relay and in both modes (capabilities.ipv6 'all').
 //
 // Not supported: DAITA, quantum-resistant tunnels and the obfuscation modes
-// (Shadowsocks, QUIC, LWO) need Mullvad's own client. Mullvad's app also
-// rotates device keys every 30 days by its own policy; the core renews a
-// registration with the key it already has, so the key is kept.
+// (Shadowsocks, QUIC, LWO) need Mullvad's own client. Device keys are not
+// rotated (out of scope for now): Mullvad's app rotates them every 30 days
+// by its own policy, the core renews a registration with the key it already
+// has, and this provider never makes a key of its own.
 
 'use strict';
 
@@ -108,8 +110,10 @@ function account_data(ctx) {
 	let exp = (type(a.res.json) == 'object') ? API.epoch(a.res.json.expiry) : null;
 	if (exp == null)
 		return fail('provider', 'Mullvad sent an account without an expiry');
-	ctx.secrets.set('account_expires_at', exp);
-	ctx.secrets.set('account_checked_at', ctx.now());
+	// Stored for session_status; a paid time that cannot be stored would
+	// leave it telling an old story (an account topped up still "expired").
+	if (!ctx.secrets.set('account_expires_at', exp) || !ctx.secrets.set('account_checked_at', ctx.now()))
+		return fail('provider', 'the account\'s paid time could not be stored: ' + API.STORE_FAILED);
 	return { ok: true, expires_at: exp };
 }
 
@@ -120,12 +124,9 @@ function login(ctx, payload) {
 	let r = API.new_token(ctx, number, 'bad_credentials');
 	if (!r.ok)
 		return r;
-	API.forget(ctx);
-	if (!ctx.secrets.set('account_number', number) || !ctx.secrets.set('access_token', r.token) ||
-	    !ctx.secrets.set('token_expires_at', r.expires_at)) {
-		API.forget(ctx);
-		return fail('provider', 'the account number was accepted but could not be stored');
-	}
+	let st = API.replace_session(ctx, number, r);
+	if (!st.ok)
+		return st;
 	// The paid time, for the status; a failure here does not undo a sign-in.
 	let a = account_data(ctx);
 	if (!a.ok)
@@ -137,8 +138,7 @@ function login(ctx, payload) {
 // this router registered stay on the account; deleting their instances
 // removes them.
 function logout(ctx) {
-	API.forget(ctx);
-	return { ok: true };
+	return API.clear_session(ctx);
 }
 
 // The token is refreshed by token() whenever a call needs it; here it is
@@ -265,18 +265,29 @@ function register_key(ctx, key, prev) {
 	let id = (type(prev) == 'object' && type(prev.id) == 'string') ? prev.id : null;
 	if (id) {
 		let url = API.DEVICES_URL + '/' + id;
-		if (prev.public_key == pub) {
-			// The same key: nothing to upload, only that the device is still
-			// there. The registration stands as it was.
+		let upload = (prev.public_key != pub);
+		if (!upload) {
+			// The same key: nothing to upload while the device is still there
+			// and still holds it. The registration then stands as it was.
 			let a = API.authed(ctx, { method: 'GET', url: url });
 			if (a.failed)
 				return a.failed;
-			if (a.res.status == 200)
-				return { ok: true, registration: prev };
-			if (a.res.status != 404 && API.code_of(a.res) != 'DEVICE_NOT_FOUND')
+			if (a.res.status == 200) {
+				let held = (type(a.res.json) == 'object') ? a.res.json.pubkey : null;
+				if (held == pub)
+					return { ok: true, registration: prev };
+				// The device holds another key (replaced elsewhere, or this
+				// router came back from an old backup): the key here is not
+				// authorized. It is put back on the same device.
+				ctx.log(sprintf('the device of instance %s holds another key; putting this router\'s key back',
+					ctx.instance));
+				upload = true;
+			} else if (a.res.status != 404 && API.code_of(a.res) != 'DEVICE_NOT_FOUND')
 				return API.failure(a.res, 'checking the device failed');
-		} else {
-			// A rotated key, on the same device: the slot stays the same.
+		}
+		if (upload) {
+			// A new key (rotated, or put back) on the same device: the slot
+			// stays the same.
 			let a = API.authed(ctx, { method: 'PUT', url: url + '/pubkey', body: { pubkey: pub } });
 			if (a.failed)
 				return a.failed;

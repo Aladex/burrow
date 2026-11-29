@@ -1042,23 +1042,47 @@ Decisions the implementation made:
   access token and its expiry in the secret store; the token is fetched
   again a minute before it runs out, and once more when the API refuses it
   (`INVALID_ACCESS_TOKEN`), as the app does. An account the API refuses
-  (`INVALID_ACCOUNT`) ends the session (`session_expired`).
+  (`INVALID_ACCOUNT`) ends the session (`session_expired`). Login, logout and
+  the token refresh run under one lock (`session`), none of them inside
+  another; a refresh also commits only while the account it read is still
+  the session, so a sign-in that took the lock over from a dead holder is
+  never overwritten with the old account's token or forgotten.
+- **The store's answers count.** Every write and delete of the session is
+  checked: a sign-out, a sign-in, a token refresh or a read of the paid time
+  that the store refuses is a `provider` failure saying so, never a success
+  that durable state contradicts. When the store keeps a session the API
+  refused, the result says the session could not be removed instead of
+  `session_expired`.
 - **Paid time.** Read at sign-in and by `maintain()` every six hours (and on
   a forced refresh). Once it has passed, `session_status` answers
   `{ logged_in: false, action: 'account_expired' }`; the plugin offers to
-  check again. `account_info` answers `expires_at`, `devices_used` and
+  check again (and says why when the check fails), and the page adds Sign
+  out (§13.3). `account_info` answers `expires_at`, `devices_used` and
   `devices_max: 5`.
 - **Renewal keeps the device.** The core renews with the key it holds, so a
   renewal with an unchanged key only checks that the device is still there
-  (`GET …/devices/{id}`); a different key replaces the key of the same device
-  (`PUT …/pubkey`). A device removed elsewhere (`404`/`DEVICE_NOT_FOUND`) is
-  registered anew, taking the slot it had freed. The core does not rotate
-  keys of `key_source: 'core'` providers (Mullvad's app rotates every 30 days
-  by its own policy); the key is kept until the instance is cleared.
+  and still holds that key (`GET …/devices/{id}`, its `pubkey`); a device
+  that holds another key (replaced elsewhere, or the router restored from an
+  old backup) gets this key back on the same device (`PUT …/pubkey`), as
+  does a different key. A device removed elsewhere (`404`/`DEVICE_NOT_FOUND`)
+  is registered anew, taking the slot it had freed.
+- **Device keys are not rotated (out of scope for now).** The core renews a
+  `key_source: 'core'` registration with the key it already holds, and the
+  provider never generates a key of its own: the key is kept until the
+  instance is cleared. Mullvad's app rotates its key every 30 days by its own
+  policy; doing the same needs the core to make a new keypair on renewal,
+  which is a separate change.
+- **Devices on the page.** The plugin lists the account's devices on demand
+  and marks the ones this router's instances use (from their
+  registrations). Only another device can be removed there, and only while
+  that is known: when the instances cannot be read the list is shown without
+  Remove, with the reason, and ownership is asked again right before a
+  removal is sent.
 - **Device limit.** `MAX_DEVICES_REACHED` is `device_limit`, whatever HTTP
   status carries it; the message is Mullvad's, followed by what to do.
 - **Relays.** A relay without an IPv4 and an IPv6 address literal, without a
-  key, or with an unknown location is dropped (`capabilities.ipv6` is
+  key, or with a location that is malformed or missing from the list's
+  `locations` is dropped (`capabilities.ipv6` is
   `'all'`). Without the www list the relays still come, for the standard
   mode only, and the log says multihop is unavailable until the next
   refresh.

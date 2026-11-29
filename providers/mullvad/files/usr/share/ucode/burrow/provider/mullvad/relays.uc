@@ -80,7 +80,11 @@ function normalize(relay, locations, ports) {
 	if (!C.is_ip(relay.ipv4_addr_in) || index(relay.ipv4_addr_in, ':') >= 0 ||
 	    !C.is_ip(relay.ipv6_addr_in) || index(relay.ipv6_addr_in, ':') < 0 || !C.is_wg_key(relay.public_key))
 		return null;
-	let place = (type(locations) == 'object' && type(locations[loc]) == 'object') ? locations[loc] : {};
+	// A location the list does not describe is not a place the page can
+	// show or the selection can match: the relay is dropped.
+	let place = (type(locations) == 'object') ? locations[loc] : null;
+	if (type(place) != 'object')
+		return null;
 	let ep = { host: relay.ipv4_addr_in, host6: relay.ipv6_addr_in, port: PORT, public_key: relay.public_key };
 	let modes = [ 'standard' ];
 	if (ports[id] != null) {
