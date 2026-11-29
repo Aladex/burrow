@@ -24,7 +24,7 @@
 
 'use strict';
 
-import { readfile, writefile, unlink, stat, popen } from 'fs';
+import { readfile, writefile, unlink, stat, popen, chmod } from 'fs';
 import { cursor } from 'uci';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
@@ -279,6 +279,71 @@ function section(cfg, name) {
 // A cursor that records which configs were committed: the uci mock applies a
 // staged change at once, so "committed" is the only thing that tells a change
 // that reached the disk from one that only ever existed on the cursor.
+// The removal copies the config files before it changes them and leaves a
+// script for the boot that puts them back (apply.uc, "The removal's
+// journal"); run.sh points both places into this run's own directory, and
+// nothing here may run against the host's.
+const CONFIG_DIR = getenv('BURROW_CONFIG_DIR');
+const UCI_DEFAULTS = getenv('BURROW_UCI_DEFAULTS');
+if (!CONFIG_DIR || !UCI_DEFAULTS)
+	die('BURROW_CONFIG_DIR and BURROW_UCI_DEFAULTS must be set (run.sh sets them)\n');
+const CONFS = [ 'network', 'firewall', 'dhcp' ];
+
+// The mock applies a change at once; on a router it is only staged until its
+// config is committed. A durable cursor writes each config it commits to its
+// file under CONFIG_DIR, as the router's /etc/config holds it, starting from
+// the configuration as it is now; `reboot` reads the files back, so only what
+// was committed survives. `refuse` names a config whose commit fails (after
+// calling `during`), `crash` one whose commit the power is lost in.
+function config_write(c) {
+	writefile(CONFIG_DIR + '/' + c, sprintf('%J', global.MOCK_UCI[c] || {}));
+}
+function durable_cursor(opts) {
+	opts = opts || {};
+	for (let c in CONFS)
+		config_write(c);
+	let uci = cursor();
+	let commit = uci.commit;
+	uci.commit = function(conf) {
+		if (conf == opts.crash)
+			die('the power is lost\n');
+		if (conf == opts.refuse) {
+			if (opts.during)
+				opts.during();
+			return null;
+		}
+		let r = commit(conf);
+		if (r)
+			config_write(conf);
+		return r;
+	};
+	// libuci drops the loaded config, and the next read loads the file.
+	uci.unload = function(conf) {
+		let t = readfile(CONFIG_DIR + '/' + conf);
+		global.MOCK_UCI[conf] = (t != null) ? json(t) : {};
+		return true;
+	};
+	return uci;
+}
+function reboot() {
+	for (let c in CONFS) {
+		let t = readfile(CONFIG_DIR + '/' + c);
+		global.MOCK_UCI[c] = (t != null) ? json(t) : {};
+	}
+}
+// A reboot that empties tmpfs as well.
+function power_cycle() {
+	reboot();
+	system([ 'sh', '-c', 'rm -rf "$BURROW_RUN_DIR"/* "$BURROW_RUN_DIR"/.[!.]*' ]);
+}
+// What /etc/init.d/boot does with /etc/uci-defaults (OpenWrt 24.10.8,
+// uci_apply_defaults): each file sourced in a subshell from that directory,
+// and removed when it exits 0.
+function boot_defaults() {
+	return system([ 'sh', '-c', 'cd "$BURROW_UCI_DEFAULTS" || exit 0; files="$(ls)"; [ -z "$files" ] && exit 0; ' +
+		'for file in $files; do ( . "./$(basename $file)" ) && rm -f "$file"; done; exit 0' ]);
+}
+
 let COMMITS = [];
 function recording_cursor() {
 	let uci = cursor();
@@ -411,18 +476,18 @@ function recording_cursor() {
 	eq('and no second netifd reload', RELOADS, 1);
 	eq('the router is still as it was', router_shape(), shape(pristine()));
 
-	// A commit that fails is a removal that did not happen: on the disk the
-	// objects are all still there, and the answer says which config.
+	// A commit that fails is a removal that did not happen: every file is
+	// put back, nothing is reloaded, and the answer says which config.
 	populate();
-	let uci = cursor();
-	let commit = uci.commit;
-	uci.commit = function(conf) { return (conf == 'firewall') ? null : commit(conf); };
-	res = A.uninstall(uci);
-	ok('a commit that fails fails the removal', res.ok === false, sprintf('%J', res));
+	let before = router_shape();
+	RELOADS = 0;
+	unlink(FW_LOG);
+	res = A.uninstall(durable_cursor({ refuse: 'firewall' }));
+	ok('a commit that fails fails the removal', res.ok === false && res.undone === true, sprintf('%J', res));
 	eq('naming the config', res.failed, [ 'firewall' ]);
-	// The rest went through, and was loaded.
-	eq('netifd was reloaded', RELOADS, 1);
-	eq('the firewall was not, with nothing committed for it', lines(FW_LOG), [ ]);
+	eq('nothing was reloaded', [ RELOADS, lines(FW_LOG) ], [ 0, [] ]);
+	reboot();
+	eq('and on the disk the objects are all still there', router_shape(), before);
 }
 
 // ── 4. ownership is the stamp, whatever the configuration says ────────────
@@ -557,28 +622,6 @@ function recording_cursor() {
 // fails the removal with nothing committed, and the retry does it all again.
 // The rt_tables lines and odhcpd's reload are held to the same rule.
 const ODHCPD_FAILS = STATE + '/odhcpd-reload-fails';
-// The mock applies a change at once; on a router it is only staged until its
-// config is committed. A durable cursor keeps what was last committed, and
-// `reboot` drops whatever was only staged, so "nothing was committed" can be
-// seen at all.
-let DURABLE = null;
-function durable_cursor() {
-	DURABLE = json(sprintf('%J', { network: global.MOCK_UCI.network, firewall: global.MOCK_UCI.firewall,
-		dhcp: global.MOCK_UCI.dhcp }));
-	let uci = cursor();
-	let commit = uci.commit;
-	uci.commit = function(conf) {
-		let r = commit(conf);
-		if (r && DURABLE[conf] != null)
-			DURABLE[conf] = json(sprintf('%J', global.MOCK_UCI[conf]));
-		return r;
-	};
-	return uci;
-}
-function reboot() {
-	for (let c in [ 'network', 'firewall', 'dhcp' ])
-		global.MOCK_UCI[c] = json(sprintf('%J', DURABLE[c]));
-}
 function refusing_writes(path, fn) {
 	let real = C.atomic_write;
 	C.atomic_write = function(p, data, perm) { return (p == path) ? false : real(p, data, perm); };
@@ -630,8 +673,11 @@ for (let c in [ [ 'firewall', RT.FIREWALL_PENDING, function(on) { on ? writefile
 	unlink(RT_TABLES);
 	system([ 'mkdir', RT_TABLES ]);
 	res = A.uninstall(cursor());
-	ok('rt_tables that cannot be read fail the removal too', res.ok === false && res.rt_tables == 'failed',
-		sprintf('%J', res));
+	// The journal reads it first, so the removal fails there, before any
+	// change; the walk on its own tells it from "nothing owned" as well.
+	ok('rt_tables that cannot be read fail the removal too, with nothing changed', res.ok === false &&
+		index(res.failed, 'journal') >= 0, sprintf('%J', res));
+	eq('the walk calls such a file a failure, not nothing owned', RT.drop_all_rt_tables(), 'failed');
 	system([ 'rmdir', RT_TABLES ]);
 	writefile(RT_TABLES, saved);
 	unlink(RT_TABLES);
@@ -970,6 +1016,166 @@ $action "$@"
 		sprintf('%J', q));
 	ok('after its bound, not the bound plus the step', mono - 1000 <= 2.5 && polls <= 12,
 		sprintf('waited %.1f s in %d polls', mono - 1000, polls));
+}
+
+// ── 13. a removal that stops between two commits ──────────────────────────
+// Four files change: the firewall, network and dhcp configs and the routing
+// tables. Whatever fails before the last commit puts all four back as they
+// were, so a router is never left with the kill switch committed and its
+// tunnel gone (the LAN blocked, with the service held and nothing of this
+// package left to repair it); a removal cut short by a power loss is put back
+// by the boot, before the firewall and the network start.
+const J = A.REMOVAL_JOURNAL;
+function journal_gone() {
+	return stat(J) == null && stat(A.REMOVAL_RECOVERY) == null;
+}
+function killswitch_committed() {
+	return index(join('\n', router_shape()), '"burrow_role": "killswitch"') >= 0;
+}
+for (let conf in CONFS) {
+	populate();
+	C.hold_for_uninstall();
+	RELOADS = 0;
+	unlink(FW_LOG);
+	unlink(RA_LOG);
+	let uci = durable_cursor({ refuse: conf });
+	chmod(CONFIG_DIR + '/network', 0o640);
+	let before = router_shape();
+	let rt_before = readfile(RT_TABLES);
+	let res = A.uninstall(uci);
+	eq(conf + ': a commit that fails fails the removal, naming it', [ res.ok, res.failed, res.undone ],
+		[ false, [ conf ], true ]);
+	eq(conf + ': nothing was reloaded', [ RELOADS, lines(FW_LOG), lines(RA_LOG) ], [ 0, [], [] ]);
+	ok(conf + ': and nothing is owed', !RT.network_pending() && stat(RT.FIREWALL_PENDING) == null &&
+		!RT.odhcpd_owed());
+	ok(conf + ': the journal and its boot script are gone', journal_gone());
+	power_cycle();
+	eq(conf + ': after a reboot the configuration is what it was before the removal', router_shape(), before);
+	ok(conf + ': the kill switch with its tunnels', killswitch_committed() && global.MOCK_UCI.network.burrow != null &&
+		global.MOCK_UCI.network.pv_media != null);
+	ok(conf + ': the routing tables as they were', readfile(RT_TABLES) == rt_before);
+	eq(conf + ': each file with its mode', stat(CONFIG_DIR + '/network').mode & 0o777, 0o640);
+	ok(conf + ': the hold stays', C.uninstall_held());
+	res = A.uninstall(durable_cursor());
+	power_cycle();
+	ok(conf + ': the retry takes everything back', res.ok === true && as_pristine() && journal_gone(),
+		sprintf('%J', res));
+}
+{
+	// The power is lost between the firewall's commit and the network's.
+	populate();
+	C.hold_for_uninstall();
+	let before = router_shape();
+	let rt_before = readfile(RT_TABLES);
+	let crashed = false;
+	try {
+		A.uninstall(durable_cursor({ crash: 'network' }));
+	} catch (e) {
+		crashed = true;
+	}
+	ok('the power is lost between two commits', crashed);
+	power_cycle();
+	ok('what is on the disk then is half of each: the kill switch gone, the tunnels not',
+		!killswitch_committed() && global.MOCK_UCI.network.burrow != null);
+	ok('with the script for the boot in place', stat(A.REMOVAL_RECOVERY) != null);
+	eq('the boot runs it', boot_defaults(), 0);
+	reboot();
+	eq('and the configuration is what it was before the removal', router_shape(), before);
+	ok('the routing tables too', readfile(RT_TABLES) == rt_before);
+	ok('the script and the journal are gone', journal_gone());
+	let res = A.uninstall(durable_cursor());
+	power_cycle();
+	ok('the retry then takes everything back', res.ok === true && as_pristine(), sprintf('%J', res));
+
+	// Cut short again, and retried before any reboot: the retry puts the
+	// files back first, and then takes everything back.
+	populate();
+	try {
+		A.uninstall(durable_cursor({ crash: 'dhcp' }));
+	} catch (e) {
+	}
+	reboot();
+	ok('a removal cut short leaves its journal', stat(J + '/manifest') != null);
+	res = A.uninstall(durable_cursor());
+	power_cycle();
+	ok('a retry before any reboot finishes from it', res.ok === true && as_pristine() && journal_gone(),
+		sprintf('%J', res));
+	ok('the boot then finds nothing to do', boot_defaults() == 0 && as_pristine());
+
+	// The journal a cut-short removal left is the one that counts: a retry
+	// that fails a commit itself puts back the configuration from before the
+	// first removal, not the half one it found.
+	populate();
+	before = router_shape();
+	rt_before = readfile(RT_TABLES);
+	try {
+		A.uninstall(durable_cursor({ crash: 'network' }));
+	} catch (e) {
+	}
+	reboot();
+	res = A.uninstall(durable_cursor({ refuse: 'dhcp' }));
+	ok('a retry that fails as well', res.ok === false && res.undone === true, sprintf('%J', res));
+	power_cycle();
+	eq('puts back what was there before the first removal', router_shape(), before);
+	ok('the routing tables too', readfile(RT_TABLES) == rt_before);
+	ok('and clears the journal', journal_gone());
+
+	// A file that was not there when the removal began is not there once the
+	// files are put back, whatever appeared at its place in the meantime.
+	populate();
+	let uci = durable_cursor({ refuse: 'network', during: function() {
+		writefile(CONFIG_DIR + '/dhcp', '{}');
+	} });
+	unlink(CONFIG_DIR + '/dhcp');
+	res = A.uninstall(uci);
+	ok('a removal put back with a file that was not there before', res.undone === true, sprintf('%J', res));
+	ok('leaves no such file', stat(CONFIG_DIR + '/dhcp') == null);
+}
+{
+	// No copy, no change: a journal that cannot be written fails the
+	// removal before anything is touched.
+	populate();
+	let before = router_shape();
+	let rt_before = readfile(RT_TABLES);
+	RELOADS = 0;
+	unlink(FW_LOG);
+	let real = C.atomic_write;
+	C.atomic_write = function(p, data, perm) { return (index(p, J + '/') == 0) ? false : real(p, data, perm); };
+	let res = A.uninstall(durable_cursor());
+	C.atomic_write = real;
+	eq('a journal that cannot be written fails the removal', [ res.ok, res.failed ], [ false, [ 'journal' ] ]);
+	power_cycle();
+	eq('with nothing changed', router_shape(), before);
+	ok('the routing tables neither', readfile(RT_TABLES) == rt_before);
+	eq('and nothing reloaded', [ RELOADS, lines(FW_LOG) ], [ 0, [] ]);
+	ok('no manifest, so the boot does nothing', stat(J + '/manifest') == null && boot_defaults() == 0);
+	reboot();
+	eq('the configuration still as it was', router_shape(), before);
+	ok('the routing tables too', readfile(RT_TABLES) == rt_before);
+	system([ 'rm', '-rf', J ]);
+	unlink(A.REMOVAL_RECOVERY);
+}
+{
+	// Files that cannot be put back at once are put back by the boot.
+	populate();
+	let before = router_shape();
+	let res = A.uninstall(durable_cursor({ refuse: 'network', during: function() {
+		system([ 'mv', J + '/firewall', J + '/firewall.aside' ]);
+		system([ 'mkdir', J + '/firewall' ]);
+	} }));
+	ok('a removal whose files cannot be put back says so', res.ok === false && index(res.failed, 'network') >= 0 &&
+		index(res.failed, 'restore') >= 0, sprintf('%J', res));
+	ok('and leaves its journal and the boot script', stat(J + '/manifest') != null && stat(A.REMOVAL_RECOVERY) != null);
+	system([ 'rmdir', J + '/firewall' ]);
+	system([ 'mv', J + '/firewall.aside', J + '/firewall' ]);
+	power_cycle();
+	ok('what is on the disk until the boot: the firewall taken back, the tunnels not', !killswitch_committed() &&
+		global.MOCK_UCI.network.burrow != null);
+	eq('the boot puts it back', boot_defaults(), 0);
+	reboot();
+	eq('as it was before the removal', router_shape(), before);
+	ok('and clears the journal', journal_gone());
+	unlink(ROT.UNINSTALL_MARK);
 }
 
 unlink(FW_LOG);

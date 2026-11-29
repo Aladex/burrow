@@ -1018,5 +1018,5 @@ return {
 	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
-	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall
+	STATE_DIR, UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall
 };

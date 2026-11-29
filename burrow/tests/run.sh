@@ -59,6 +59,15 @@ export PATH
 BURROW_RT_TABLES="${BURROW_RT_TABLES:-$BURROW_STATE_DIR/rt_tables}"
 export BURROW_RT_TABLES
 
+# The removal copies the router's config files before it changes them and
+# leaves a recovery script for the boot (apply.uc, "The removal's journal").
+# Both places are relocated so no test reads or writes the host's /etc/config
+# or /etc/uci-defaults.
+BURROW_CONFIG_DIR="${BURROW_CONFIG_DIR:-$BURROW_STATE_DIR/config}"
+BURROW_UCI_DEFAULTS="${BURROW_UCI_DEFAULTS:-$BURROW_STATE_DIR/uci-defaults}"
+mkdir -p "$BURROW_CONFIG_DIR" "$BURROW_UCI_DEFAULTS"
+export BURROW_CONFIG_DIR BURROW_UCI_DEFAULTS
+
 # odhcpd's init script: an absolute path on a router, so PATH cannot shadow it
 # the way it shadows ifup/ifdown. Pointed at a stub that records the calls, so
 # a test can assert that a fresh router advertisement was actually asked for.
