@@ -20,7 +20,10 @@ concurrency:
   group: appversion-watch
   cancel-in-progress: false
 
+# An unspecified permission is none: issues: write alone leaves the checkout
+# without a token that can read the repository.
 permissions:
+  contents: read
   issues: write
 
 jobs:
@@ -69,8 +72,10 @@ jobs:
           ("this version of the app is no longer supported").
 
           Action: bump the constant, and the value pinned in
-          `providers/proton/tests/test_proton_api.uc` and
-          `providers/proton/tests/test_proton.uc`, to the upstream value shown
+          `providers/proton/tests/test_proton_api.uc`,
+          `providers/proton/tests/test_proton.uc`,
+          `providers/proton/tests/test_proton_versions.uc` and
+          `providers/proton/tests/test_stamp.sh`, to the upstream value shown
           in the issue title. Package builds already stamp the upstream value
           automatically; this issue tracks the committed fallback.
 
