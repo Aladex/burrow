@@ -38,7 +38,8 @@ const DEFAULT_CACHE_DIR = RUN_DIR;
 const APPLY_STATUS_FILE = RUN_DIR + '/burrow_apply_status.json';
 const APPLY_LOCK_FILE = RUN_DIR + '/burrow_apply.lock';
 const CACHE_MAX_AGE = 86400;          // 24h staleness threshold
-const CACHE_SCHEMA_VERSION = 2;
+// 3: one JSON object per line (burrow.cachefile).
+const CACHE_SCHEMA_VERSION = 3;
 
 const MIN_ROTATION_INTERVAL = 5;      // minutes
 const MAX_ROTATION_INTERVAL = 44640;  // 31 days
@@ -217,6 +218,46 @@ function validate_dns_mode(m) {
 // Provider id: the shape of `option provider` (contract §2).
 function validate_provider_id(p) {
 	return (one_line(p) && match(p, /^[a-z][a-z0-9]{1,15}$/)) ? p : null;
+}
+
+// An account id: the provider's id and a number (`wireguard1`).
+function validate_account_id(id) {
+	return (one_line(id) && match(id, /^[a-z][a-z0-9]{1,15}[0-9]{1,5}$/)) ? id : null;
+}
+
+// ── Lists, and whose they are ──────────────────────────────────────────
+//
+// A server list, its refresh lock and its fetch status — and a provider
+// context's secret store and locks (burrow.ctx) — belong either to a provider
+// or to one account. `key` is a provider id (a string), or
+// { kind: 'provider'|'account', id } (an account key may also carry its
+// `provider`). Their files are named by list_stem(): a provider's id, as
+// they always were, or 'acct_' and an account's id. A provider id never
+// contains '_', so the two kinds never share a name, even where the ids are
+// the same text: provider `wireguard1` and account `wireguard1`.
+function list_stem(key) {
+	if (type(key) == 'object') {
+		if (key.kind == 'account') {
+			let id = validate_account_id(key.id);
+			return id ? 'acct_' + id : null;
+		}
+		return (key.kind == 'provider') ? validate_provider_id(key.id) : null;
+	}
+	return validate_provider_id(key);
+}
+
+// The list a command-line argument names: `account:<id>`, `provider:<id>`
+// or a bare provider id. Null for anything else; nothing is guessed from
+// the shape of an id.
+function parse_list_arg(arg) {
+	arg = '' + (arg || '');
+	if (substr(arg, 0, 8) == 'account:') {
+		let id = validate_account_id(substr(arg, 8));
+		return id ? { kind: 'account', id: id } : null;
+	}
+	if (substr(arg, 0, 9) == 'provider:')
+		arg = substr(arg, 9);
+	return validate_provider_id(arg);
 }
 
 // IPv6 handling for an instance: 'block' (prohibit IPv6 on the steered
@@ -600,26 +641,38 @@ function load_settings(uci, instance) {
 // there is no list to name, and the answer is null. Callers reach for this
 // on paths where the settings may not have been loaded (an unknown instance,
 // a failed load), so a missing object must not throw.
+//
+// `provider` is a list key (list_stem): a provider id, or an account key.
 function cache_file_path(settings, provider) {
-	let id = validate_provider_id(provider || (settings ? settings.provider : null));
-	if (!id)
+	let stem = list_stem(provider || (settings ? settings.provider : null));
+	if (!stem)
 		return null;
 	let dir = validate_dir(settings ? settings.cache_dir : '');
 	if (!dir)
 		dir = DEFAULT_CACHE_DIR;
-	return dir + '/burrow_servers_' + id + '.json';
+	return dir + '/burrow_servers_' + stem + '.json';
 }
 
-// The refresh progress the UI polls, per provider. burrow.ctx writes the
-// provider's ctx.progress() into the same file.
-function fetch_status_path(id) {
-	return RUN_DIR + '/burrow_' + id + '_fetch_status.json';
+// The refresh progress the UI polls, per list (a list key). burrow.ctx
+// writes the provider's ctx.progress() into the same file. Null for a key
+// that names no list.
+function fetch_status_path(key) {
+	let stem = list_stem(key);
+	return stem ? RUN_DIR + '/burrow_' + stem + '_fetch_status.json' : null;
 }
 
-// The single-writer lock of one provider's cache refresh.
-function cache_lock_path(id) {
-	return RUN_DIR + '/burrow_' + id + '_cache.lock';
+// The single-writer lock of one list's refresh (a list key), held by the
+// refreshing process for the whole refresh (owner-aware).
+function cache_lock_path(key) {
+	let stem = list_stem(key);
+	return stem ? RUN_DIR + '/burrow_' + stem + '_cache.lock' : null;
 }
+
+// Held by whichever refresh is downloading and publishing a list: one at a
+// time on the router (burrow.cache fetch_and_build).
+const REFRESH_SLOT = RUN_DIR + '/burrow_refresh_slot.lock';
+// How long a refresh waits for the slot before it gives up.
+const REFRESH_SLOT_WAIT_S = 600;
 
 // ── Logging ──────────────────────────────────────────────────────────────
 
@@ -966,7 +1019,8 @@ return {
 	VERSION,
 	RUN_DIR,
 	DEFAULT_INTERFACE, DEFAULT_KEEPALIVE,
-	DEFAULT_CACHE_DIR, fetch_status_path, cache_lock_path,
+	DEFAULT_CACHE_DIR, fetch_status_path, cache_lock_path, REFRESH_SLOT, REFRESH_SLOT_WAIT_S,
+	validate_account_id, list_stem, parse_list_arg,
 	APPLY_STATUS_FILE, APPLY_LOCK_FILE, APPLY_MAX_RUNTIME,
 	CACHE_MAX_AGE, CACHE_SCHEMA_VERSION,
 	MIN_ROTATION_INTERVAL, MAX_ROTATION_INTERVAL, MIN_CACHE_REFRESH, MAX_CACHE_REFRESH,
@@ -982,6 +1036,7 @@ return {
 	ip_words, ip_in_prefix,
 	load_settings, list_instances, globals_section, cache_file_path, iso_ts, redact, log,
 	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
+	process_identity,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout
 };

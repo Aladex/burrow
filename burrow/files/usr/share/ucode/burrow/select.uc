@@ -14,58 +14,100 @@
 
 import { rand } from 'math';
 const _common = require('burrow.common');
+const _file = require('burrow.cachefile');
 const require_ipv6_active = _common.require_ipv6_active;
+
+// `cache` everywhere below is a document in memory ({ countries }) or a list
+// on disk ({ path, wait_ms? }). A list on disk is walked one country at a
+// time (burrow.cachefile), reading only the countries a selection names, and
+// a failed walk leaves its reason in `cache.error`.
+
+// How many candidates a rotation plan keeps when no retry limit is set.
+const PLAN_MAX = 32;
 
 function carries(r, hop_mode) {
 	return type(r) == 'object' && type(r.hop_modes) == 'array' && index(r.hop_modes, hop_mode) >= 0;
 }
 
+// fn(relay, country, city) for every server, in file order; fn returning
+// false stops. `codes` limits the countries read. True when the walk ran.
+function each_relay(cache, fn, codes) {
+	let stop = false;
+	return _file.each_country(cache, function(country) {
+		for (let city in country.cities)
+			for (let relay in city.relays)
+				if (fn(relay, country, city) === false) {
+					stop = true;
+					return false;
+				}
+	}, codes);
+}
+
+// What a selection asks of a server, before IPv6: { codes, test(relay,
+// country, city) }. The location set wins when non-empty; otherwise the
+// legacy country_code/city_code selection applies. `codes` names the
+// countries to read (null: all).
+function matcher(settings) {
+	let hop = settings ? settings.hop_mode : null;
+	let loc = settings ? settings.locations : null;
+	if (type(loc) == 'array' && length(loc) > 0) {
+		let whole = {}, cities = {}, codes = {};
+		for (let e in loc) {
+			if (type(e) != 'string')
+				continue;
+			if (match(e, /^[A-Za-z]{2}$/)) {
+				whole[lc(e)] = true;
+				codes[lc(e)] = true;
+			} else if (index(e, '-') > 0) {
+				cities[lc(e)] = true;
+				codes[lc(split(e, '-')[0])] = true;
+			}
+		}
+		return { codes: codes, test: function(r, country, city) {
+			return (whole[lc('' + country.code)] || cities[city.code]) && carries(r, hop);
+		} };
+	}
+	let cc = (settings && settings.country_code && settings.country_code != '') ? lc(settings.country_code) : null;
+	let cityc = (settings && settings.city_code && settings.city_code != '') ? settings.city_code : null;
+	let codes = null;
+	if (cc) {
+		codes = {};
+		codes[cc] = true;
+	}
+	return { codes: codes, test: function(r, country, city) {
+		return (!cc || lc('' + country.code) == cc) && (!cityc || city.code == cityc) && carries(r, hop);
+	} };
+}
+
 // All servers matching country/city/hop_mode. city_code '' = any city.
 function candidates(cache, country_code, city_code, hop_mode) {
 	let out = [];
-	if (!cache || type(cache.countries) != 'array')
-		return out;
-	let cc = (country_code && country_code != '') ? lc(country_code) : null;
-
-	for (let country in cache.countries) {
-		if (cc && lc(country.code) != cc)
-			continue;
-		for (let city in country.cities) {
-			if (city_code && city_code != '' && city.code != city_code)
-				continue;
-			for (let relay in city.relays)
-				if (carries(relay, hop_mode))
-					push(out, relay);
-		}
-	}
+	let m = matcher({ country_code: country_code, city_code: city_code, hop_mode: hop_mode });
+	each_relay(cache, function(r, country, city) {
+		if (m.test(r, country, city))
+			push(out, r);
+	}, m.codes);
 	return out;
 }
 
 // Union of candidates() over a location set (country codes 'ch' or city
-// codes 'ch-zurich'), deduplicated on Server.id.
+// codes 'ch-zurich'), each server once.
 function location_candidates(cache, locations, hop_mode) {
 	let out = [], seen = {};
-	if (type(locations) != 'array')
+	if (type(locations) != 'array' || !length(locations))
 		return out;
-	for (let entry in locations) {
-		let list = [];
-		if (type(entry) == 'string' && match(entry, /^[A-Za-z]{2}$/))
-			list = candidates(cache, entry, '', hop_mode);
-		else if (type(entry) == 'string' && index(entry, '-') > 0)
-			list = candidates(cache, split(entry, '-')[0], lc(entry), hop_mode);
-		for (let r in list) {
-			if (seen[r.id])
-				continue;
-			seen[r.id] = true;
-			push(out, r);
-		}
-	}
+	let m = matcher({ locations: locations, hop_mode: hop_mode });
+	each_relay(cache, function(r, country, city) {
+		if (!m.test(r, country, city) || seen[r.id])
+			return;
+		seen[r.id] = true;
+		push(out, r);
+	}, m.codes);
 	return out;
 }
 
 // Everything geography and hop mode allow, before the IPv6 requirement gets a
-// say. The location set wins when non-empty; otherwise the legacy
-// country_code/city_code selection applies.
+// say.
 function geographic_candidates(cache, settings) {
 	if (!settings)
 		return [];
@@ -98,10 +140,7 @@ function selection_report(cache, settings) {
 }
 
 // The servers this instance may connect to, narrowed to servers that forward
-// IPv6 when the instance requires it. Every selection path — the initial
-// apply, scheduled rotation and the watchdog's recovery rotation — goes
-// through here, so the requirement cannot be honoured on one and forgotten on
-// another.
+// IPv6 when the instance requires it.
 function selection_candidates(cache, settings) {
 	return selection_report(cache, settings).list;
 }
@@ -114,21 +153,80 @@ function names(r, id) {
 	return r.id == id || (type(r.aliases) == 'array' && index(r.aliases, id) >= 0);
 }
 
+// Fisher-Yates, in place.
+function shuffle_in_place(a) {
+	for (let i = length(a) - 1; i > 0; i--) {
+		let j = rand() % (i + 1);
+		let t = a[i]; a[i] = a[j]; a[j] = t;
+	}
+	return a;
+}
+
+// What every selection path takes from the list, in one walk that keeps at
+// most `k` servers whatever the list's size: up to `k` distinct candidates
+// drawn uniformly at random (a reservoir sample, in random order) from the
+// servers the instance may connect to — the location set or the legacy
+// country/city, the hop mode, and IPv6 when it is required, exactly as
+// selection_report() decides — leaving out the server `exclude` names (by id
+// or alias). Drawing `k` this way is the same as shuffling the whole list and
+// taking its first `k`, which is what the callers did before.
+//
+// { ok, list, matched, eligible, ipv6_filtered, error? }: `matched` and
+// `ipv6_filtered` as in selection_report(); `eligible` counts the candidates
+// before the exclusion. ok false: the walk failed (`error` 'busy',
+// 'invalid' or 'missing').
+function sample(cache, settings, k, exclude) {
+	let out = { ok: true, list: [], matched: 0, eligible: 0,
+		ipv6_filtered: require_ipv6_active(settings) ? true : false };
+	if (!settings)
+		return out;
+	if (type(k) != 'int' || k < 1)
+		k = PLAN_MAX;
+	let m = matcher(settings);
+	let drawn = 0;
+	let walked = each_relay(cache, function(r, country, city) {
+		if (!m.test(r, country, city))
+			return;
+		out.matched++;
+		if (out.ipv6_filtered && !forwards_ipv6(r))
+			return;
+		out.eligible++;
+		if (exclude && names(r, exclude))
+			return;
+		drawn++;
+		if (length(out.list) < k) {
+			push(out.list, r);
+		} else {
+			let j = rand() % drawn;
+			if (j < k)
+				out.list[j] = r;
+		}
+	}, m.codes);
+	if (!walked) {
+		out.ok = false;
+		out.error = cache ? (cache.error || 'missing') : 'missing';
+		out.list = [];
+		return out;
+	}
+	shuffle_in_place(out.list);
+	return out;
+}
+
 // One server by id or alias, or null. An id wins over another server's
-// alias.
+// alias. The walk stops at an exact id.
 function by_id(cache, id) {
-	if (!cache || type(cache.countries) != 'array' || !id)
+	if (!id)
 		return null;
-	let alias_hit = null;
-	for (let country in cache.countries)
-		for (let city in country.cities)
-			for (let relay in city.relays) {
-				if (relay.id == id)
-					return relay;
-				if (!alias_hit && names(relay, id))
-					alias_hit = relay;
-			}
-	return alias_hit;
+	let hit = null, alias_hit = null;
+	each_relay(cache, function(relay) {
+		if (relay.id == id) {
+			hit = relay;
+			return false;
+		}
+		if (!alias_hit && names(relay, id))
+			alias_hit = relay;
+	});
+	return hit || alias_hit;
 }
 
 // Random pick, optionally excluding one server (by id or alias; falls back
@@ -148,20 +246,25 @@ function pick(list, exclude) {
 // The entry server for a hop mode whose entry the core selects
 // (capabilities.hop_modes[].entry 'select', a multi-hop through two relays): a
 // DIFFERENT server that carries the same mode, in the instance's entry
-// locations when it has any. Null when there is none — the exit cannot be
-// reached in that mode then, and the caller says so rather than connecting
-// single-hop.
+// locations when it has any, drawn uniformly at random in one walk that
+// keeps one server. Null when there is none — the exit cannot be reached in
+// that mode then, and the caller says so rather than connecting single-hop.
 function pick_entry(cache, settings, exit) {
 	if (!settings || !exit)
 		return null;
-	let pool = (type(settings.entry_locations) == 'array' && length(settings.entry_locations))
-		? location_candidates(cache, settings.entry_locations, settings.hop_mode)
-		: candidates(cache, '', '', settings.hop_mode);
-	pool = filter(pool, function(r) { return r.id != exit.id; });
-	if (!length(pool))
-		return null;
-	return pool[rand() % length(pool)];
+	let m = (type(settings.entry_locations) == 'array' && length(settings.entry_locations))
+		? matcher({ locations: settings.entry_locations, hop_mode: settings.hop_mode })
+		: matcher({ hop_mode: settings.hop_mode });
+	let chosen = null, n = 0;
+	each_relay(cache, function(r, country, city) {
+		if (!m.test(r, country, city) || r.id == exit.id)
+			return;
+		n++;
+		if (rand() % n == 0)
+			chosen = r;
+	}, m.codes);
+	return chosen;
 }
 
-return { candidates, location_candidates, geographic_candidates, forwards_ipv6,
-	selection_report, selection_candidates, names, by_id, pick, pick_entry };
+return { PLAN_MAX, candidates, location_candidates, geographic_candidates, forwards_ipv6,
+	selection_report, selection_candidates, names, by_id, pick, pick_entry, sample, each_relay };

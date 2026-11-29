@@ -109,29 +109,53 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	let path = RUN + '/burrow_servers_refreshtest.json';
 	let file = function(text) {
 		writefile(path, text);
-		return cache_refresh_due({}, 'refreshtest', s, NOW, function() { return _cache.read_cache(path); });
+		return cache_refresh_due({}, 'refreshtest', s, NOW, function() { return _cache.cache_head(path); });
 	};
+	// The list's header line, as burrow.cachefile writes it: all the daemon
+	// reads of a list is that one line.
 	let cache = function(at) {
-		return sprintf('%J', { schema_version: _cmn.CACHE_SCHEMA_VERSION, countries: [], cached_at_epoch: at });
+		return sprintf('%J', { schema_version: _cmn.CACHE_SCHEMA_VERSION, cached_at_epoch: at }) + '\n';
 	};
 	ok('a list file built an hour ago: no refresh after a restart', file(cache(NOW - 3600)) == false);
 	ok('one older than the interval: refresh', file(cache(NOW - 21601)) == true);
 	ok('one that is not JSON: refresh', file('{"countries": [') == true);
-	ok('one of another schema: refresh', file(sprintf('%J', { schema_version: -1, countries: [],
-		cached_at_epoch: NOW - 60 })) == true);
+	ok('one of another schema: refresh', file(sprintf('%J', { schema_version: -1,
+		cached_at_epoch: NOW - 60 }) + '\n') == true);
+	ok('one in the whole-document format of schema 2: refresh', file(sprintf('%J', { schema_version: 2,
+		countries: [], cached_at_epoch: NOW - 60 })) == true);
 	ok('one dated in the future: refresh', file(cache(NOW + 3600)) == true);
 	unlink(path);
 	ok('no file at all: refresh', cache_refresh_due({}, 'refreshtest', s, NOW,
-		function() { return _cache.read_cache(path); }) == true);
+		function() { return _cache.cache_head(path); }) == true);
 
 	// The daemon decides with exactly this, per provider and from the list
 	// file. It is not run here (its event loop is not modelled; see
 	// compile-mocks/uloop.uc), so its source is held to it.
 	let daemon = readfile(replace(sourcepath(), /\/[^\/]+$/, '') + '/../files/usr/bin/burrow-service') || '';
-	ok('the daemon decides each refresh with cache_refresh_due, seeded from the list file',
-		index(daemon, 'cache_refresh_due(last_cache, pid, shared, now, function() { return read_cache(path); })') >= 0);
+	ok('the daemon decides the refreshes with due_lists, seeded from each list\'s header',
+		index(daemon, 'let due = due_lists(last_cache, ids, shared, now,\n\t\tfunction(pid) { return cache_head(cache_file_path(shared, pid)); }, running(refresh_task));') >= 0);
 	ok('and nothing else in it starts a refresh', length(split(daemon, '_cache.refresh(')) == 2 &&
-		index(daemon, 'should_refresh(') < 0);
+		index(daemon, 'should_refresh(') < 0 && index(daemon, 'cache_refresh_due(') < 0);
+	ok('it keeps one refresh worker and one upkeep worker, each started only when the last one ended',
+		length(split(daemon, 'refresh_task = uloop.task(')) == 2 &&
+		length(split(daemon, 'maintain_task = uloop.task(')) == 2 &&
+		length(split(daemon, "'maintain'")) == 2 &&
+		index(daemon, 'if (!running(maintain_task))') >= 0);
+
+	// due_lists: the lists due on one tick, and none beside a running worker.
+	let marks = {};
+	let heads = { a: { cached_at_epoch: NOW - 60 }, b: { cached_at_epoch: NOW - 99999 }, c: null };
+	let read_head = function(id) { return heads[id]; };
+	eq('the lists due, in order: the old and the missing one', _service.due_lists(marks, [ 'a', 'b', 'c' ], s, NOW,
+		read_head, false), [ 'b', 'c' ]);
+	eq('a tick with the worker still running starts none', _service.due_lists({}, [ 'a', 'b', 'c' ], s, NOW,
+		read_head, true), []);
+	let fresh = {};
+	_service.due_lists(fresh, [ 'b' ], s, NOW, read_head, true);
+	eq('and records nothing, so they are still due on the next tick',
+		_service.due_lists(fresh, [ 'b' ], s, NOW, read_head, false), [ 'b' ]);
+	eq('a list refreshed on this tick is not due again on the next', _service.due_lists(fresh, [ 'b' ], s, NOW + 30,
+		read_head, false), []);
 }
 
 // 2. rotation trigger. Three independent gates (master switch, rotation

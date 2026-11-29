@@ -37,11 +37,17 @@ const DEFAULT_KEEPALIVE = _common.DEFAULT_KEEPALIVE,
       log = _common.log,
       run = _common.run,
       run_ip = _common.run_ip;
-const read_cache = require('burrow.cache').read_cache;
+const cache_head = require('burrow.cache').cache_head;
 const C = require('burrow.contract');
 const _select = require('burrow.select');
-const selection_report = _select.selection_report,
+const sample = _select.sample,
       by_id = _select.by_id;
+
+// Why a list that is there could not be read for a selection.
+function list_unreadable(cache) {
+	return (cache.error == 'busy') ? 'the server list is being read by other work; try again shortly'
+		: 'server list not available; refresh the cache first';
+}
 const _instance = require('burrow.instance');
 const _registration = require('burrow.registration');
 const _routing = require('burrow.routing');
@@ -309,17 +315,6 @@ function verify_handshake(iface, seconds) {
 			return true;
 	}
 	return false;
-}
-
-function shuffle(list) {
-	let a = [];
-	for (let x in list)
-		push(a, x);
-	for (let i = length(a) - 1; i > 0; i--) {
-		let j = rand() % (i + 1);
-		let t = a[i]; a[i] = a[j]; a[j] = t;
-	}
-	return a;
 }
 
 // Peer + write_relay + commit + bring_up for one candidate. Bool. The peer
@@ -984,8 +979,10 @@ function apply_inner(uci, instance) {
 	let kr = ensure_registration(uci, res, true);
 	if (!kr.ok)
 		return { state: 'failure', error: kr.error.message, code: kr.error.code };
-	let cache = read_cache(cache_file_path(s));
-	if (!cache)
+	// The list is walked, never held whole (burrow.cachefile): the pin, the
+	// candidates and an entry server each come from one walk.
+	let cache = { path: cache_file_path(s) };
+	if (!cache_head(cache.path))
 		return { state: 'failure', error: 'server list not available; refresh the cache first' };
 	let env = { res: res, cache: cache, reg: kr.registration, uci: uci, peer: null };
 
@@ -1021,7 +1018,8 @@ function apply_inner(uci, instance) {
 	if (s.fixed_server && s.fixed_server != '') {
 		let relay = by_id(cache, s.fixed_server);
 		if (!relay)
-			return { state: 'failure', error: 'configured server not found in cache' };
+			return { state: 'failure', error: cache.error ? list_unreadable(cache)
+				: 'configured server not found in cache' };
 		// A pin never moves an instance into another fleet: the pinned server
 		// has to serve the instance's hop mode.
 		if (index(relay.hop_modes || [], s.hop_mode) < 0)
@@ -1067,7 +1065,16 @@ function apply_inner(uci, instance) {
 		};
 	}
 
-	let sel = selection_report(cache, s);
+	// Honour max_retries like rotation does, but keep a hard ceiling: apply is
+	// called from an rpc handler and each attempt costs verify_timeout seconds,
+	// so a large setting must not blow the request timeout. The candidates
+	// are a random draw of at most that many from the whole selection.
+	let budget = s.max_retries || 4;
+	if (budget > 4)
+		budget = 4;
+	let sel = sample(cache, s, budget);
+	if (!sel.ok)
+		return { state: 'failure', error: list_unreadable(cache) };
 	let list = sel.list;
 	if (length(list) == 0) {
 		// Never fall back to a gateway without IPv6: the user asked for it
@@ -1085,17 +1092,7 @@ function apply_inner(uci, instance) {
 		}
 		return { state: 'failure', error: 'no matching server found for the current selection' };
 	}
-	list = shuffle(list);
-
-	// Honour max_retries like rotation does, but keep a hard ceiling: apply is
-	// called from an rpc handler and each attempt costs verify_timeout seconds,
-	// so a large setting must not blow the request timeout.
-	let budget = s.max_retries || 4;
-	if (budget > 4)
-		budget = 4;
 	let tries = length(list);
-	if (tries > budget)
-		tries = budget;
 	for (let i = 0; i < tries; i++) {
 		let relay = list[i];
 		if (!connect_one(uci, iface, relay, env)) {

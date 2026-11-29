@@ -34,15 +34,14 @@ const load_settings = _common.load_settings,
       validate_wg_key = _common.validate_wg_key,
       require_ipv6_active = _common.require_ipv6_active,
       validate_instance = _common.validate_instance;
-const read_cache = require('burrow.cache').read_cache;
+const cache_head = require('burrow.cache').cache_head;
 const _routing = require('burrow.routing');
 const reconcile_ipv6 = _routing.reconcile_ipv6;
 const _underlay = require('burrow.underlay');
 const _select = require('burrow.select');
 const _instance = require('burrow.instance');
 const _registration = require('burrow.registration');
-const selection_candidates = _select.selection_candidates,
-      selection_report = _select.selection_report;
+const sample = _select.sample;
 const _apply = require('burrow.apply');
 const bring_up = _apply.bring_up,
       current_peer = _apply.current_peer,
@@ -118,20 +117,15 @@ function current_key(saved) {
 	return saved ? (saved.gateway || saved.endpoint_host || null) : null;
 }
 
-// Selection minus the current gateway, shuffled, capped at `limit`. Drawn
-// from the instance's location set (or the legacy country/city selection).
-// Pure/testable.
+// Selection minus the current gateway, in random order, at most `limit` of
+// them (select.PLAN_MAX without one). Drawn from the instance's location set
+// (or the legacy country/city selection) in one walk that keeps no more than
+// that (burrow.select sample). The stamp holds the server id, but an older
+// stamp or a hand-made peer may carry one of its aliases: the exclusion
+// covers both, or rotation could pick the server it is already on and report
+// a change. Pure/testable.
 function plan_candidates(cache, settings, current_gateway, limit) {
-	let list = selection_candidates(cache, settings);
-	// The stamp holds the server id, but an older stamp or a hand-made peer
-	// may carry one of its aliases — exclude on either, or rotation could pick
-	// the server it is already on and report a change.
-	if (current_gateway)
-		list = filter(list, function(r) { return !_select.names(r, current_gateway); });
-	list = shuffle(list);
-	if (limit && length(list) > limit)
-		list = slice(list, 0, limit);
-	return list;
+	return sample(cache, settings, limit, current_gateway).list;
 }
 
 // Persisted { last_attempt, last_success, server, updated_at } or null.
@@ -216,18 +210,28 @@ function rotate_inner(uci, instance) {
 		return { error: 'the key registration expired; renew it before rotating',
 			registration_expired: true };
 
-	let cache = read_cache(cache_file_path(s));
-	if (!cache)
+	// The list is walked once for the plan, never held whole
+	// (burrow.cachefile, burrow.select sample).
+	let cache = { path: cache_file_path(s) };
+	if (!cache_head(cache.path))
 		return { error: 'server list not available; refresh the cache first' };
 
-	// Checked before the plan is built, so the reason survives: once the
-	// current gateway is excluded an empty plan is indistinguishable from
-	// "nothing else to move to", and rotation would report a routine no-op
-	// while the instance is in fact pinned to a configuration that can never
-	// satisfy the IPv6 requirement. The watchdog rotates through here too, so
-	// this is also what stops it recovering onto a gateway without IPv6.
-	let sel = selection_report(cache, s);
-	if (length(sel.list) == 0 && sel.ipv6_filtered && sel.matched > 0) {
+	srand(time());
+	let saved = current_peer(uci, iface);
+	let current_gw = current_key(saved);
+	let sel = sample(cache, s, s.max_retries, current_gw);
+	if (!sel.ok)
+		return { error: (sel.error == 'busy') ? 'the server list is being read by other work; try again shortly'
+			: 'server list not available; refresh the cache first' };
+
+	// Checked on what the selection allows before the current gateway is
+	// left out, so the reason survives: an empty plan alone is
+	// indistinguishable from "nothing else to move to", and rotation would
+	// report a routine no-op while the instance is in fact pinned to a
+	// configuration that can never satisfy the IPv6 requirement. The watchdog
+	// rotates through here too, so this is also what stops it recovering onto
+	// a gateway without IPv6.
+	if (sel.eligible == 0 && sel.ipv6_filtered && sel.matched > 0) {
 		// And if the tunnel is currently on a gateway without the bit, it goes
 		// too: reporting the requirement as failed while continuing to carry
 		// the user on a gateway that violates it is the worst of both worlds.
@@ -242,9 +246,6 @@ function rotate_inner(uci, instance) {
 				(down ? teardown_note(s) : ''),
 			ipv6_required: true, tunnel_down: down || null };
 	}
-
-	srand(time());
-	let saved = current_peer(uci, iface);
 
 	// Asked before a single candidate is written. With no uplink to carry the
 	// current endpoint there is none for the next one either, and walking the
@@ -261,8 +262,7 @@ function rotate_inner(uci, instance) {
 				waiting_for_uplink: true, held: gate.hold || null, detail: gate.reason };
 	}
 
-	let current_gw = current_key(saved);
-	let plan = plan_candidates(cache, s, current_gw, s.max_retries);
+	let plan = sel.list;
 	if (length(plan) == 0)
 		// Only the current server matches the selection — nothing to rotate to.
 		// Keep the working tunnel; this is a no-op, not a failure.

@@ -22,6 +22,8 @@
 //     after each stage.
 //   -D out=<path>: also write the built document (sans the volatile
 //     generated_at stamp) so two builds can be diffed byte for byte.
+//   -D keep=<path>: keep the published list file there instead of removing
+//     it (measure_reader.uc reads it).
 //
 // The provider's modules must be on the search path next to the core's.
 //
@@ -34,7 +36,7 @@
 
 'use strict';
 
-import { readfile, writefile, unlink, stat } from 'fs';
+import { readfile, writefile, unlink, stat, rename } from 'fs';
 const _cache = require('burrow.cache');
 
 const mode = getenv('MODE') || global.mode || 'measure';
@@ -193,7 +195,12 @@ if (!_cache.write_cache(doc, cache_out))
 	die('write_cache failed\n');
 probe('after_serialize');
 printf('serialized_bytes %d\n', (stat(cache_out) || {}).size || 0);
-unlink(cache_out);
+// -D keep=<path>: leave the published list there, for the reader
+// measurements (measure_reader.uc).
+if (global.keep)
+	rename(cache_out, global.keep);
+else
+	unlink(cache_out);
 gc();
 probe('after_release');
 

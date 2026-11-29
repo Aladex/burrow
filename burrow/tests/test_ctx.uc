@@ -11,6 +11,7 @@ import { readfile, writefile, unlink, stat, lsdir, popen, mkdir, open } from 'fs
 import { cursor } from 'uci';
 
 const CTX = require('burrow.ctx');
+const _common = require('burrow.common');
 
 let fails = 0;
 function check(label, cond, detail) {
@@ -776,5 +777,62 @@ function make(extra) {
 unlink(RUN + '/curl-argv');
 unlink(RUN + '/curl-config');
 no_response();
+// ── Whose files: a provider's, or one account's ──────────────────────────
+// A context's secret store, its locks and its progress file go by its scope.
+// A provider and an account never share any of them, not even when their
+// ids are the same text: provider `wireguard1` and account `wireguard1`.
+{
+	let dir = RUN + '/scopes';
+	let wg = { id: 'wireguard1', capabilities: { options: [] } };
+	let progress = [];
+	let as_provider = CTX.make({ provider: wg, state_dir: dir, run_dir: RUN, options: {},
+		sink: function() {} });
+	let as_account = CTX.make({ provider: wg, scope: { kind: 'account', id: 'wireguard1' }, state_dir: dir,
+		run_dir: RUN, options: {}, sink: function(line) { push(progress, line); } });
+	check('the provider keeps its store where it always did', CTX.store_path('wireguard1', { state_dir: dir }) ==
+		dir + '/wireguard1.json');
+	check('an account keeps its own, apart', CTX.store_path({ kind: 'account', id: 'wireguard1' }, { state_dir: dir }) ==
+		dir + '/accounts/wireguard1.json');
+	as_provider.secrets.set('token', 'provider-token-Qw81');
+	as_account.secrets.set('token', 'account-token-Zx27');
+	check('each reads its own secret', as_provider.secrets.get('token') == 'provider-token-Qw81' &&
+		as_account.secrets.get('token') == 'account-token-Zx27');
+	check('in two files', stat(dir + '/wireguard1.json') != null && stat(dir + '/accounts/wireguard1.json') != null);
+	check('the account\'s directory and file are private',
+		(stat(dir + '/accounts').mode & 0o777) == 0o700 && (stat(dir + '/accounts/wireguard1.json').mode & 0o777) == 0o600);
+	let held = [];
+	as_provider.lock('session', 30, function() {
+		held = filter(lsdir(RUN), (n) => match(n, /^burrow_.*wireguard1\.session\.lock$/));
+		// The account's lock of the same name is another lock: free here.
+		let r = as_account.lock('session', 30, function() { return 'inner'; });
+		check('the account takes its own lock of the same name while the provider holds its', r == 'inner');
+	});
+	check('the provider\'s lock keeps its old name', length(held) == 1 && held[0] == 'burrow_wireguard1.session.lock');
+	as_provider.progress({ stage: 'p' });
+	as_account.progress({ stage: 'a' });
+	let pp = json(readfile(RUN + '/burrow_wireguard1_fetch_status.json') || 'null');
+	let ap = json(readfile(RUN + '/burrow_acct_wireguard1_fetch_status.json') || 'null');
+	check('and their progress files are two', pp && ap && pp.stage == 'p' && ap.stage == 'a');
+	check('the progress file of an account is the one its list reports', _common.fetch_status_path(
+		{ kind: 'account', id: 'wireguard1' }) == RUN + '/burrow_acct_wireguard1_fetch_status.json');
+	as_account.log('hello');
+	check('an account\'s log lines name the account', length(progress) == 1 &&
+		index(progress[0], 'burrow: wireguard1: hello') == 0, progress[0]);
+	as_account.log('the token is account-token-Zx27');
+	check('and redact its secrets', index(progress[1], 'account-token-Zx27') < 0, progress[1]);
+	check('an instance scope inside the account\'s file is dropped there',
+		CTX.drop_instance_secrets({ kind: 'account', id: 'wireguard1' }, 'main', { state_dir: dir }) === true);
+	let bad = false;
+	try {
+		CTX.make({ provider: wg, scope: { kind: 'account', id: '../x1' }, state_dir: dir, options: {} });
+	} catch (e) {
+		bad = true;
+	}
+	check('a scope that is no account id is refused', bad);
+	unlink(RUN + '/burrow_wireguard1_fetch_status.json');
+	unlink(RUN + '/burrow_acct_wireguard1_fetch_status.json');
+	system([ 'rm', '-rf', dir ]);
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL CTX TESTS PASSED');
 exit(fails ? 1 : 0);
