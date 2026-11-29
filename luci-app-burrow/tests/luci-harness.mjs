@@ -383,6 +383,34 @@ export function loadView(opts) {
 	// that is not there.
 	const plugins = opts.plugins || {};
 
+	// rpcd's uci object, for the calls the view makes without LuCI's model
+	// (a provider's own settings): set and delete are staged in the session,
+	// apply commits them to the config, revert drops them. A test that names
+	// one of these methods in opts.rpc answers it instead.
+	const uciStaged = [];
+	const uciRpc = {
+		set: (config, section, values) => { uciStaged.push([ 'set', config, section, values ]); return {}; },
+		delete: (config, section, options) => { uciStaged.push([ 'delete', config, section, options ]); return {}; },
+		revert: (config) => {
+			for (let i = uciStaged.length - 1; i >= 0; i--)
+				if (uciStaged[i][1] === config)
+					uciStaged.splice(i, 1);
+			return {};
+		},
+		apply: () => {
+			for (const [ op, config, section, arg ] of uciStaged.splice(0)) {
+				uciData[config] = uciData[config] || {};
+				uciData[config][section] = uciData[config][section] || {};
+				if (op === 'set')
+					Object.assign(uciData[config][section], arg);
+				else
+					for (const o of arg)
+						delete uciData[config][section][o];
+			}
+			return {};
+		}
+	};
+
 	const globals = {
 		// `view.extend` returning the spec is the whole trick: the tests get
 		// the real methods, unbound, and call them on a context they control.
@@ -391,6 +419,9 @@ export function loadView(opts) {
 		rpc: {
 			declare: (decl) => function (...args) {
 				rpcCalls.push({ method: decl.method, args });
+				if (decl.object === 'uci' && !Object.prototype.hasOwnProperty.call(opts.rpc || {}, decl.method) &&
+				    uciRpc[decl.method])
+					return Promise.resolve(uciRpc[decl.method](...args));
 				const canned = (opts.rpc || {})[decl.method];
 				return Promise.resolve(
 					typeof canned === 'function' ? canned(...args) : canned);
@@ -488,7 +519,7 @@ export function loadView(opts) {
 	// The stylesheet is a plain string constant inside the view, injected by
 	// render(); tests that assert on it (theme variables, panel width) read
 	// the source rather than standing up the whole form.
-	return { spec, globals, notices, rpcCalls, uciData, modals, src, loadPlugin };
+	return { spec, globals, notices, rpcCalls, uciData, uciStaged, uciRpc, modals, src, loadPlugin };
 }
 
 // A view context with the real methods on its prototype and only the state a

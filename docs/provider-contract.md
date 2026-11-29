@@ -779,10 +779,17 @@ scopes of a provider's options (§11):
   with `api.markDirty(name)`. Save calls `validate()` (a message refuses
   the save and is shown in the row) and `collect()`, then commits: it writes
   this provider's options only, validates and reconnects no instance, and
-  the option takes effect when the backend next reads it. Discard calls
-  `reset([])`. The instance form neither collects nor resets this block.
-  Its `api` reaches the `globals` options; an `instance` option is out of
-  its reach (`get` answers nothing, `set` does nothing).
+  the option takes effect when the backend next reads it. Here `set()`
+  fills a draft of the row's own, never LuCI's uci model, whose save sends
+  everything staged in it: the draft is sent by this Save alone, option by
+  option, and a failed save takes back whatever it sent, so a refused value
+  cannot ride along with a later save of anything else. `get()` reads the
+  saved values. While a save runs the row's buttons are out of reach. When it
+  succeeds the page calls `reset(keep)`, `keep` naming the options edited
+  while it ran: those keep their newer value and the row stays unsaved.
+  Discard calls `reset([])`. The instance form neither collects nor resets
+  this block. Its `api` reaches the `globals` options; an `instance` option
+  is out of its reach (`get` answers nothing, `set` does nothing).
 - `renderInstanceSettings(api)` is called whenever the instance form is
   built, while the selected instance uses the provider. `node` is shown in
   that form in a section named after the provider. `validate()` runs with
@@ -792,7 +799,8 @@ scopes of a provider's options (§11):
   and `markDirty()` marks the form.
 
 `reset(keep)` puts every option's control back on uci except the options
-named in `keep`, an array; the page passes an empty one. A plugin written
+named in `keep`, an array, and takes what uci holds as the saved value from
+then on (a control that offers the saved value keeps offering it). A plugin written
 for the earlier single block keeps working for its `globals` options; its
 `instance` options have to move to `renderInstanceSettings`. `api` (both
 blocks):

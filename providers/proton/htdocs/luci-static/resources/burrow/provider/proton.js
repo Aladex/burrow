@@ -255,10 +255,14 @@ return baseclass.extend({
 	},
 
 	// Back on uci, except an option the page says holds a newer edit (the
-	// user changed it while the form was loading another instance).
+	// user changed it while a save of the previous one ran). The saved value
+	// is read again either way: it is what the list keeps offering.
 	resetSettings: function (keep) {
-		if (Array.isArray(keep) && keep.indexOf('app_version') >= 0)
+		if (Array.isArray(keep) && keep.indexOf('app_version') >= 0) {
+			this.appVerSaved = this.api.get('app_version') || '';
+			this.fillClientVersions(this.appVerSel.value);
 			return;
+		}
 		this.syncClientVersion();
 	},
 
@@ -292,12 +296,13 @@ return baseclass.extend({
 		this.fillClientVersions(this.appVerSaved);
 	},
 
-	// The options: the built-in version, whatever uci holds and whatever the
-	// last fetch returned, in that order and de-duplicated. The first two are
-	// unconditional, so the control stays a real choice without a fetch, and
-	// the stored value is offered whatever it looks like: dropping it would
-	// mean saving something unrelated silently changed this setting. A Set
-	// and a Map, not plain objects, because a value can be "toString".
+	// The options: the built-in version, whatever uci holds, the choice on
+	// the control (`keep`) and whatever the last fetch returned, in that
+	// order and de-duplicated. The first three are unconditional, so the
+	// control stays a real choice without a fetch, and neither the stored
+	// value nor an unsaved choice is ever dropped because a fetched list
+	// does not name it: the control would silently show something else. A
+	// Set and a Map, not plain objects, because a value can be "toString".
 	fillClientVersions: function (keep) {
 		var self = this;
 		var opts = [], seen = new Set();
@@ -315,6 +320,8 @@ return baseclass.extend({
 		add('', this.builtInLabel());
 		if (this.appVerSaved)
 			add(this.appVerSaved);
+		if (keep)
+			add(keep);
 		(this.appVerList || []).forEach(function (v) { add(v); });
 		dom.content(this.appVerSel, this.api.nodes(opts));
 		this.appVerSel.value = seen.has(keep) ? keep : '';

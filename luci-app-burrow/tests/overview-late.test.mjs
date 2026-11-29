@@ -553,7 +553,11 @@ function splitPlugin(id, label, log) {
 				node: El('div', {}, [ region ]),
 				validate: () => (api.valid('region', region.value) ? null : 'The region is not valid.'),
 				collect: () => api.set('region', region.value),
-				reset: () => { log.resets = (log.resets || 0) + 1; load(); }
+				reset: (keep) => {
+					log.resets = (log.resets || 0) + 1;
+					if (!(keep || []).includes('region'))
+						load();
+				}
 			};
 		},
 		renderInstanceSettings(api) {
@@ -627,6 +631,23 @@ test('a provider setting saves on its own: no instance validation, no reconnect,
 	assert.ok(saveRow(ctx, 'zeta').classList.contains('hidden'), 'Save stays offered after saving');
 	assert.ok(notes.some((n) => /settings of Zeta are saved/.test(n.t)));
 	assert.ok(!ctx._dirty);
+});
+
+test('an edit the plugin does not name, made while a save runs, keeps the row unsaved', async () => {
+	let hold;
+	const gate = new Promise((r) => { hold = r; });
+	const r = settingsPage({ rpc: { set: (...a) => gate.then(() => r.L.uciRpc.set(...a)) } });
+	const { L, ctx, log } = r;
+	edit(log.zeta.region, 'west');
+	const saving = ctx.saveProviderSettings('zeta');
+	await flush();
+	log.zeta.region.value = 'south';
+	log.zeta.api.markDirty();                       // no option named
+	hold();
+	await saving;
+	assert.equal(L.uciData.burrow.globals.zeta_region, 'west');
+	assert.equal(log.zeta.region.value, 'south', 'the newer edit was reset to the saved value');
+	assert.ok(!saveRow(ctx, 'zeta').classList.contains('hidden'), 'the newer edit looks saved');
 });
 
 test('a provider setting the plugin refuses is not saved, and the row says why', async () => {

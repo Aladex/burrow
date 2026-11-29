@@ -64,6 +64,19 @@ var callKeyRenew = rpc.declare({ object: 'burrow', method: 'key_renew', params: 
 var callUciApply = rpc.declare({
 	object: 'uci', method: 'apply', params: [ 'timeout', 'rollback' ]
 });
+// A provider's own settings are written with these, option by option, and
+// not through LuCI's uci model: its save() sends every change staged in the
+// model, so a provider's draft staged there would ride along with the next
+// save of anything else, and a refused one could not be taken back.
+var callUciSet = rpc.declare({
+	object: 'uci', method: 'set', params: [ 'config', 'section', 'values' ]
+});
+var callUciDelete = rpc.declare({
+	object: 'uci', method: 'delete', params: [ 'config', 'section', 'options' ]
+});
+var callUciRevert = rpc.declare({
+	object: 'uci', method: 'revert', params: [ 'config' ]
+});
 var callCreateInstance = rpc.declare({
 	object: 'burrow', method: 'create_instance', params: [ 'instance', 'provider' ]
 });
@@ -3363,22 +3376,20 @@ return view.extend({
 			// The settings' own Save and Discard: they write this provider's
 			// options only, and are there only while something is edited.
 			r.saveErr = E('div', { class: 'bw-err hidden', role: 'alert' });
-			r.saveEl = E('div', { class: 'bw-prov-save hidden' }, nodes([
-				r.saveErr,
-				E('button', { class: 'cbi-button cbi-button-save', 'data-bw-focus': 'prov-save',
-					click: L.bind(function (ev) {
-						if (ev && ev.preventDefault)
-							ev.preventDefault();
-						return this.saveProviderSettings(pid);
-					}, this) }, nodes(_('Save settings of %s').format(this.providerLabel(pid)))),
-				' ',
-				E('button', { class: 'cbi-button', 'data-bw-focus': 'prov-discard',
-					click: L.bind(function (ev) {
-						if (ev && ev.preventDefault)
-							ev.preventDefault();
-						this.discardProviderSettings(pid);
-					}, this) }, nodes(_('Discard')))
-			]));
+			var save = E('button', { class: 'cbi-button cbi-button-save', 'data-bw-focus': 'prov-save',
+				click: L.bind(function (ev) {
+					if (ev && ev.preventDefault)
+						ev.preventDefault();
+					return this.saveProviderSettings(pid);
+				}, this) }, nodes(_('Save settings of %s').format(this.providerLabel(pid))));
+			var discard = E('button', { class: 'cbi-button', 'data-bw-focus': 'prov-discard',
+				click: L.bind(function (ev) {
+					if (ev && ev.preventDefault)
+						ev.preventDefault();
+					this.discardProviderSettings(pid);
+				}, this) }, nodes(_('Discard')));
+			r.saveBtns = [ save, discard ];
+			r.saveEl = E('div', { class: 'bw-prov-save hidden' }, nodes([ r.saveErr, save, ' ', discard ]));
 			kids.push(r.saveEl);
 		}
 		r.detail = E('div', { class: 'bw-prov-detail hidden', id: 'bw-prov-detail-' + pid,
@@ -3577,7 +3588,16 @@ return view.extend({
 		return this.pluginApi(pid, function (name) {
 			var d = self.optionDecl(pid, name);
 			return (!d || d.scope !== 'instance') ? self.globalsSection() : null;
-		}, function (name) { self.markProviderDirty(pid, name); });
+		}, function (name) { self.markProviderDirty(pid, name); },
+		// set() fills the draft the row's Save sends; uci keeps the
+		// confirmed values, which is what get() reads.
+		function (sec, opt, v) {
+			var d = self._provDraft && self._provDraft[pid];
+			if (!d)
+				return;
+			d[sec] = d[sec] || {};
+			d[sec][opt] = (v == null) ? '' : String(v);
+		});
 	},
 
 	// The same for the provider's options of the selected instance: only
@@ -3594,7 +3614,9 @@ return view.extend({
 
 	// `section(name)`: where option `name` is read and written, or null when
 	// it is out of reach. `dirty(name)`: what an edit marks.
-	pluginApi: function (pid, section, dirty) {
+	// `write(section, option, value)`: where set() puts a value, uci when
+	// absent.
+	pluginApi: function (pid, section, dirty, write) {
 		var self = this;
 		return {
 			provider: pid,
@@ -3611,7 +3633,9 @@ return view.extend({
 				var sec = section(name);
 				if (!sec)
 					return;
-				if (v == null || v === '')
+				if (write)
+					write(sec, pid + '_' + name, v);
+				else if (v == null || v === '')
 					uci.unset('burrow', sec, pid + '_' + name);
 				else
 					uci.set('burrow', sec, pid + '_' + name, String(v));
@@ -3660,64 +3684,149 @@ return view.extend({
 
 	// An edit in a provider's settings block. It concerns that provider
 	// only: the instance form is not marked, and the row offers a Save and a
-	// Discard of its own.
-	markProviderDirty: function (pid) {
+	// Discard of its own. Each edit takes a revision, per option, so a save
+	// can tell the edits it sent from the ones made while it ran.
+	markProviderDirty: function (pid, name) {
 		this._provDirty = this._provDirty || {};
+		this._provRev = this._provRev || {};
+		this._provEdits = this._provEdits || {};
+		var rev = this._provRev[pid] = (this._provRev[pid] || 0) + 1;
+		var edits = this._provEdits[pid] = this._provEdits[pid] || {};
+		edits[(typeof name === 'string' && name) ? name : '*'] = rev;
 		this._provDirty[pid] = true;
 		this.paintProviderSave(pid);
 	},
 
+	// The provider's globals options edited after revision `since`; an edit
+	// the plugin did not name counts for all of them.
+	providerEditsSince: function (pid, since) {
+		var edits = (this._provEdits || {})[pid] || {};
+		var all = (this.caps(pid).options || []).filter(function (o) {
+			return o && o.name && o.scope !== 'instance';
+		}).map(function (o) { return o.name; });
+		if ((edits['*'] || 0) > since)
+			return all;
+		return all.filter(function (name) { return (edits[name] || 0) > since; });
+	},
+
 	// The row's Save and Discard, shown while its settings have unsaved
-	// edits, with the reason a save was refused.
+	// edits, with the reason a save was refused; both are out of reach while
+	// a save runs.
 	paintProviderSave: function (pid, problem) {
 		var r = (this._provRows || {})[pid];
 		if (!r || !r.saveEl)
 			return;
 		var dirty = !!(this._provDirty || {})[pid];
-		r.saveEl.classList.toggle('hidden', !dirty);
-		dom.content(r.saveErr, nodes(problem || ''));
-		r.saveErr.classList.toggle('hidden', !problem);
+		var busy = !!(this._provSaving || {})[pid];
+		r.saveEl.classList.toggle('hidden', !dirty && !busy);
+		(r.saveBtns || []).forEach(function (b) { b.disabled = busy; });
+		if (problem !== undefined) {
+			dom.content(r.saveErr, nodes(problem || ''));
+			r.saveErr.classList.toggle('hidden', !problem);
+		}
 	},
 
 	// Writes this provider's settings, and only them: no instance is
-	// validated, collected or reconnected. Its options take effect when the
-	// backend next reads them (Proton's client version: the next request).
+	// validated, collected or reconnected. The block's collect() fills a
+	// draft of the row's own, which is sent option by option and committed;
+	// nothing is staged in LuCI's uci model, so no other save can carry it
+	// and a refused save leaves nothing behind. Its options take effect when
+	// the backend next reads them (Proton's client version: the next
+	// request).
 	saveProviderSettings: function (pid) {
 		var block = (this._settings || {})[pid];
-		if (!block)
+		this._provSaving = this._provSaving || {};
+		if (!block || this._provSaving[pid])
 			return Promise.resolve();
 		var problem = (typeof block.validate === 'function') ? (block.validate() || null) : null;
 		if (problem) {
 			this.paintProviderSave(pid, problem);
 			return Promise.resolve();
 		}
-		if (typeof block.collect === 'function')
-			block.collect();
+		// The edits up to here are what this save sends.
+		var rev = (this._provRev || {})[pid] || 0;
+		this._provDraft = this._provDraft || {};
+		this._provDraft[pid] = {};
+		var draft = this._provDraft[pid];
+		try {
+			if (typeof block.collect === 'function')
+				block.collect();
+		} finally {
+			delete this._provDraft[pid];
+		}
+		var calls = [];
+		Object.keys(draft).forEach(function (sec) {
+			var values = {}, gone = [];
+			Object.keys(draft[sec]).forEach(function (opt) {
+				if (draft[sec][opt] === '')
+					gone.push(opt);
+				else
+					values[opt] = draft[sec][opt];
+			});
+			if (Object.keys(values).length)
+				calls.push(function () { return callUciSet('burrow', sec, values); });
+			if (gone.length)
+				calls.push(function () { return callUciDelete('burrow', sec, gone); });
+		});
 		var label = this.providerLabel(pid);
-		return uci.save().then(function () {
+		// Whether a call may have reached rpcd: from then on a failure has
+		// something to take back.
+		var staged = false;
+		this._provSaving[pid] = true;
+		this.paintProviderSave(pid, null);
+		var self = this;
+		return calls.reduce(function (p, call) {
+			return p.then(function () { staged = true; return call(); });
+		}, Promise.resolve()).then(function () {
 			return callUciApply(0, false);
-		}).then(L.bind(function () {
-			this.clearChangeIndicator();
-			delete (this._provDirty || {})[pid];
-			this.paintProviderSave(pid);
-			this.notice(_('The settings of %s are saved.').format(label), 'info', 4000);
-		}, this)).catch(L.bind(function (e) {
-			this.paintProviderSave(pid, _('Save failed: %s').format(e));
-		}, this));
+		}).then(function () {
+			staged = false;
+			// The model reads the committed values again: they are the new
+			// baseline the block goes back to.
+			uci.unload('burrow');
+			return uci.load('burrow');
+		}).then(function () {
+			self.clearChangeIndicator();
+			delete self._provSaving[pid];
+			// An edit made while this save ran is newer than what was sent:
+			// it stays on its control, and the row stays unsaved.
+			var newer = self.providerEditsSince(pid, rev);
+			self.resetProviderBlock(pid, newer);
+			if (!newer.length)
+				delete (self._provDirty || {})[pid];
+			self.paintProviderSave(pid, null);
+			self.notice(_('The settings of %s are saved.').format(label), 'info', 4000);
+		}).catch(function (e) {
+			// A change sent but not committed would be committed by the next
+			// apply of anything; it is taken back.
+			var undo = staged ? Promise.resolve(callUciRevert('burrow')).catch(function () {}) : Promise.resolve();
+			return undo.then(function () {
+				delete self._provSaving[pid];
+				self.paintProviderSave(pid, _('Save failed: %s').format(e));
+			});
+		});
 	},
 
-	// Puts the provider's settings back on what is saved.
-	discardProviderSettings: function (pid) {
+	// The block back on uci, except the options in `keep`.
+	resetProviderBlock: function (pid, keep) {
 		var block = (this._settings || {})[pid];
 		this._building = true;
 		try {
 			if (block && typeof block.reset === 'function')
-				block.reset([]);
+				block.reset(keep || []);
 		} finally {
 			this._building = false;
 		}
+	},
+
+	// Puts the provider's settings back on what is saved. Nothing of theirs
+	// is staged anywhere, so there is nothing else to take back.
+	discardProviderSettings: function (pid) {
+		if ((this._provSaving || {})[pid])
+			return;
+		this.resetProviderBlock(pid, []);
 		delete (this._provDirty || {})[pid];
-		this.paintProviderSave(pid);
+		this.paintProviderSave(pid, null);
 	},
 
 	// ── connection status ────────────────────────────────────────────────

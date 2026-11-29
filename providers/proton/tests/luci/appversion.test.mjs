@@ -686,9 +686,9 @@ test('the instance\'s Discard leaves the control alone; the row\'s Discard puts 
 	assert.ok(options(sel).includes('linux-vpn-gtk@4.17.0'), 'a discard threw away the fetched list');
 });
 
-// The review's probe, on the real page: the selected instance is another
-// provider's, with no location that has servers. A Proton client version
-// changed on Providers is saved, alone, and nothing reconnects.
+// On the real page, the selected instance is another provider's, with no
+// location that has servers. A Proton client version changed on Providers is
+// saved, alone, and nothing reconnects.
 test('a Proton setting saves while an unrelated instance could not be', async () => {
 	const acme = F.plugin();
 	const view = loadView({
@@ -760,4 +760,110 @@ test('reset keeps the choice when the page keeps app_version, and reloads it oth
 	sel.value = 'linux-vpn-gtk@4.18.2';
 	block.reset();
 	assert.equal(sel.value, 'linux-vpn-gtk@4.17.0', 'a reset without a list must reload too');
+});
+
+// ── the row's Save and Discard against what is saved ─────────────────────
+//
+// The row's Save sends what the control held when it was pressed. An edit
+// made while it runs is newer: it stays on the control and the row stays
+// unsaved. A save that fails leaves nothing behind, so the row's Discard
+// really goes back to what is saved and no other save can send the refused
+// value later. A save that succeeds is the new saved value, which the list
+// keeps offering whatever a later fetch returns.
+
+function pending() {
+	let release, fail;
+	const p = new Promise((res, rej) => { release = res; fail = rej; });
+	return { p, release, fail };
+}
+
+const G417 = { uci: { burrow: { main: { '.type': 'instance', provider: 'proton' },
+	globals: { '.type': 'globals', proton_app_version: 'linux-vpn-gtk@4.17.0' } } } };
+
+function pick(sel, v) {
+	sel.value = v;
+	fire(sel, 'change');
+}
+
+test('an edit made while the row\'s Save runs stays on the control, unsaved', async () => {
+	const gate = pending();
+	// rpcd's set, held until the test lets it through.
+	const c = await card(Object.assign({}, G417, { rpc: {
+		set: (...a) => gate.p.then(() => c.view.uciRpc.set(...a)) } }));
+	pick(c.sel, 'linux-vpn-gtk@4.18.0');
+	const saving = c.ctx.saveProviderSettings('proton');
+	await tick();
+	// While it runs, the row's buttons are out of reach and a second press
+	// sends nothing.
+	assert.ok(c.ctx._provRows.proton.saveBtns.every((b) => b.disabled), 'Save and Discard stay pressable');
+	await c.ctx.saveProviderSettings('proton');
+	c.ctx.discardProviderSettings('proton');
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.18.0', 'Discard acted while the save ran');
+	pick(c.sel, 'linux-vpn-gtk@4.19.1');
+	gate.release();
+	await saving;
+	assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.18.0');
+	assert.equal(c.plugin.appVerSaved, 'linux-vpn-gtk@4.18.0', 'the saved value is not the new baseline');
+	assert.ok(options(c.sel).includes('linux-vpn-gtk@4.18.0'), 'the saved value is no longer offered');
+	assert.equal(c.view.rpcCalls.filter((x) => x.method === 'set').length, 1, 'the second press sent again');
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.19.1', 'the newer edit was put back on the saved value');
+	assert.ok(!c.ctx._provRows.proton.saveEl.classList.contains('hidden'), 'the newer edit looks saved');
+	assert.ok(c.ctx._provRows.proton.saveBtns.every((b) => !b.disabled));
+	await c.ctx.saveProviderSettings('proton');
+	assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.19.1');
+	assert.ok(c.ctx._provRows.proton.saveEl.classList.contains('hidden'));
+});
+
+for (const [ name, rpc ] of [
+	[ 'sending it', { set: () => Promise.reject(new Error('offline')) } ],
+	[ 'committing it', { apply: () => Promise.reject(new Error('offline')) } ]
+]) {
+	test('a Save that fails in ' + name + ' leaves nothing behind: Discard goes back, no other save sends it', async () => {
+		const c = await card(Object.assign({}, G417, { rpc }));
+		// LuCI's uci model is never written: everything staged there goes
+		// out with the next save of anything else.
+		const model = [];
+		const uciApi = c.view.globals.uci;
+		const origSet = uciApi.set, origUnset = uciApi.unset;
+		uciApi.set = (...a) => { model.push(a); return origSet(...a); };
+		uciApi.unset = (...a) => { model.push(a); return origUnset(...a); };
+		pick(c.sel, 'linux-vpn-gtk@4.18.0');
+		await c.ctx.saveProviderSettings('proton');
+		assert.deepEqual(model, [], 'the provider save staged its draft in the uci model');
+		assert.match(text(c.ctx._provRows.proton.saveErr), /Save failed: .*offline/);
+		assert.ok(!c.ctx._provRows.proton.saveEl.classList.contains('hidden'), 'a failed save looks done');
+		assert.deepEqual(c.view.uciStaged, [], 'the refused value is still staged in the session');
+		c.ctx.discardProviderSettings('proton');
+		assert.equal(c.sel.value, 'linux-vpn-gtk@4.17.0', 'Discard kept the refused value');
+		assert.ok(c.ctx._provRows.proton.saveEl.classList.contains('hidden'));
+		// The next save of the instance commits whatever the session holds.
+		uciApi.set = origSet;
+		uciApi.unset = origUnset;
+		c.ctx.collectIntoUci();
+		await c.view.globals.uci.save();
+		assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.17.0');
+		assert.deepEqual(c.view.uciStaged, []);
+	});
+}
+
+test('a saved version stays offered after a fetch that does not list it', async () => {
+	const c = await card(Object.assign({}, G417, { versions: { ok: true, versions: [ 'linux-vpn-gtk@4.19.1' ],
+		current: 'linux-vpn-gtk@4.19.1' } }));
+	pick(c.sel, 'linux-vpn-gtk@4.18.0');
+	await c.ctx.saveProviderSettings('proton');
+	assert.equal(c.plugin.appVerSaved, 'linux-vpn-gtk@4.18.0', 'the saved value is not the new baseline');
+	await fetchBtn(c.band).attrs.click(EV);
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.18.0', 'the control silently fell back to the built-in');
+	assert.ok(options(c.sel).includes('linux-vpn-gtk@4.18.0'));
+	assert.ok(c.ctx._provRows.proton.saveEl.classList.contains('hidden'), 'the saved value reads as unsaved');
+});
+
+test('an unsaved choice stays on the control after a fetch that does not list it', async () => {
+	const c = await card(Object.assign({}, G417, { versions: () => Promise.resolve(answers.shift()) }));
+	const answers = [ LIST, { ok: true, versions: [ 'linux-vpn-gtk@4.19.1' ], current: '' } ];
+	await fetchBtn(c.band).attrs.click(EV);
+	pick(c.sel, 'linux-vpn-gtk@4.9.0');
+	await fetchBtn(c.band).attrs.click(EV);
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.9.0', 'a refetch dropped the unsaved choice');
+	assert.ok(options(c.sel).includes('linux-vpn-gtk@4.17.0'), 'the saved value is no longer offered');
 });
