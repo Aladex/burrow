@@ -96,9 +96,8 @@ function core_settings(which) {
 	let caps = function(id) { return I.provider(id).provider.capabilities; };
 	let out = [];
 	if (which.proton && which.auto) {
-		// Automatic routing for the whole LAN: one instance on the router.
-		// (Its kill switch and IPv6 block are firewall rules no instance
-		// owns, so a second instance's enforcement would take them away.)
+		// Automatic routing for the whole LAN, with its kill switch and IPv6
+		// leak block, beside the steered instances.
 		push(out, { pkg: 'protonvpn', name: 'main', s: { name: 'main', interface: 'protonvpn', routing_table: '',
 			auto_routing: true, killswitch: true, ipv6_mode: 'block', vpn_dns: 'standard', enabled: true,
 			dns_servers: I.dns_addresses(caps('proton'), 'standard', null) } });
@@ -106,6 +105,8 @@ function core_settings(which) {
 		push(out, { pkg: 'protonvpn', name: 'main', s: { name: 'main', interface: 'protonvpn', routing_table: 'pv_main',
 			auto_routing: false, killswitch: true, ipv6_mode: 'block', vpn_dns: 'standard', enabled: true,
 			source_networks: [ 'guest' ], dns_servers: I.dns_addresses(caps('proton'), 'standard', null) } });
+	}
+	if (which.proton) {
 		push(out, { pkg: 'protonvpn', name: 'media', s: { name: 'media', interface: 'pv_media', routing_table: 'pv_media',
 			auto_routing: false, killswitch: true, ipv6_mode: 'auto', vpn_dns: 'off', enabled: true,
 			source_networks: [ 'iot' ] } });
@@ -142,11 +143,9 @@ function burrow_router(which) {
 		net.peer_p = { '.type': 'wireguard_protonvpn', interface: 'protonvpn', public_key: K.peer,
 			endpoint_host: '185.159.157.10', endpoint_port: '51820', persistent_keepalive: '25',
 			allowed_ips: [ '0.0.0.0/0', '::/0' ], burrow_gateway: 'CH#10' };
-		if (!which.auto)
 		net.pv_media = { '.type': 'interface', proto: 'wireguard', vpn_type: 'burrow', private_key: K.media,
 			addresses: [ '10.2.0.2/32', 'fd54:20a4:d33b:b10c:0:2:0:2/128' ], ip4table: 'pv_media', ip6table: 'pv_media',
 			burrow_ipv6: '0' };
-		if (!which.auto)
 		net.peer_m = { '.type': 'wireguard_pv_media', interface: 'pv_media', public_key: K.peer,
 			endpoint_host: '185.159.157.20', endpoint_port: '51820', allowed_ips: [ '0.0.0.0/0', '::/0' ],
 			burrow_gateway: 'NL#85' };
@@ -175,11 +174,8 @@ function burrow_router(which) {
 	};
 	writefile(RT_TABLES, '255\tlocal\n254\tmain\n200\tusertbl\n');
 	let uci = cursor();
-	// Twice: one instance's enforcement can touch what another's set up (the
-	// LAN zone's forwardings), so the router settles on the second pass.
-	for (let pass = 0; pass < 2; pass++)
-		for (let i in core_settings(which))
-			RT.enforce(uci, i.s);
+	for (let i in core_settings(which))
+		RT.enforce(uci, i.s);
 	return clone(global.MOCK_UCI);
 }
 
@@ -188,16 +184,12 @@ function burrow_router(which) {
 const LABEL = { protonvpn: 'ProtonVPN', nordvpn: 'NordVPN' };
 const DNS_NAME = {};
 
-// Which old package owned a section, by the interface it belongs to. The
-// kill switch and IPv6 block of automatic routing name no interface: they
-// are the automatic instance's.
-function owner_of(sname, sec, owners, auto_pkg) {
+// Which old package owned a section, by the interface it belongs to.
+function owner_of(sname, sec, owners) {
 	for (let k in [ 'burrow_iface', 'burrow_managed_v6', 'interface' ])
 		if (sec[k] != null && owners[sec[k]])
 			return owners[sec[k]];
-	if (owners[sname])
-		return owners[sname];
-	return (sec.burrow_managed != null) ? auto_pkg : null;
+	return owners[sname];
 }
 
 function to_legacy(snap, which) {
@@ -209,9 +201,13 @@ function to_legacy(snap, which) {
 	let out = clone(snap);
 	for (let config in [ 'network', 'firewall', 'dhcp' ])
 		for (let sname, sec in out[config]) {
-			let pkg = owner_of(sname, sec, owners, which.auto ? 'protonvpn' : null);
+			let pkg = owner_of(sname, sec, owners);
 			if (!pkg)
 				continue;
+			// The old packages' kill switch and IPv6 leak block were one global
+			// rule each, naming no interface.
+			if (sec.burrow_role == 'killswitch' || sec.burrow_role == 'ipv6block')
+				delete sec.burrow_iface;
 			for (let k, v in clone(sec)) {
 				if (substr(k, 0, 7) != 'burrow_')
 					continue;
@@ -281,7 +277,7 @@ function proton_config(version, auto) {
 	} else if (version == 2) {
 		main.config_version = '2';
 	}
-	return auto ? { main: main } : { main: main, media: media };
+	return { main: main, media: media };
 }
 
 function nord_config() {
@@ -327,11 +323,10 @@ function router(which, opts) {
 		writefile(WORK + '/protonvpn/session.json', sprintf('%J', K.session));
 		let certs = {
 			main: { serial: '4096', expires_at: NOW + 300 * 86400, refresh_at: NOW + 200 * 86400,
-				key_seed: K.seed_main, created_at: NOW - 86400 }
+				key_seed: K.seed_main, created_at: NOW - 86400 },
+			media: { serial: '4097', expires_at: NOW + 300 * 86400, refresh_at: NOW + 200 * 86400,
+				key_seed: K.seed_media, created_at: NOW - 86400 }
 		};
-		if (!which.auto)
-			certs.media = { serial: '4097', expires_at: NOW + 300 * 86400, refresh_at: NOW + 200 * 86400,
-				key_seed: K.seed_media, created_at: NOW - 86400 };
 		if (opts.legacy_seed) {
 			// The oldest installs: the seed itself on the interface, none kept.
 			delete certs.main.key_seed;
@@ -401,7 +396,7 @@ for (let id in [ 'proton', 'nord' ])
 
 // ── Both packages, side by side, Proton at config_version 3 ──────────────
 {
-	let w = router({ proton: true, nord: true });
+	let w = router({ proton: true, nord: true, auto: true });
 	let uci = cursor();
 
 	let r = M.run(uci);
@@ -438,7 +433,7 @@ for (let id in [ 'proton', 'nord' ])
 
 	// The core owns it all: nothing to change, nothing to duplicate.
 	uci = cursor();
-	for (let i in core_settings({ proton: true, nord: true })) {
+	for (let i in core_settings({ proton: true, nord: true, auto: true })) {
 		let det = RT.detect(uci, i.s, false);
 		ok(i.s.name + ': the core sees its routing as its own', det.mode != 'manual' && det.mode != 'none', det.mode);
 		let res = RT.enforce(uci, i.s);
@@ -507,20 +502,20 @@ for (let id in [ 'proton', 'nord' ])
 
 // ── Crash at every step: the next run finishes the job ───────────────────
 {
-	let w = router({ proton: true, nord: true });
+	let w = router({ proton: true, nord: true, auto: true });
 	M.run(cursor());
 	delete global.MOCK_UCI.protonvpn;
 	delete global.MOCK_UCI.nordvpn;
 	let reference = snapshot();
 	let commits = 0;
 	// Count the commits of a whole run.
-	w = router({ proton: true, nord: true });
+	w = router({ proton: true, nord: true, auto: true });
 	let c0 = cursor();
 	let counting = { ...c0, commit: function(cfg) { commits++; return c0.commit(cfg); } };
 	M.run(counting);
 	let survived = 0;
 	for (let k = 1; k <= commits; k++) {
-		router({ proton: true, nord: true });
+		router({ proton: true, nord: true, auto: true });
 		let c = cursor(), n = 0;
 		let crashing = { ...c, commit: function(cfg) {
 			if (++n == k)
@@ -590,12 +585,51 @@ for (let v in [ 0, 1, 2, 3 ]) {
 		'or builds its own beside them)', det0.mode == 'manual' || ks >= 2, sprintf('%J', [ det0.mode, ks ]));
 	global.MOCK_UCI = probe;
 	r = M.run(cursor());
-	ok('Proton alone, with automatic routing for the whole LAN, migrates', r.ok === true &&
-		r.results.nordvpn.skipped != null && sprintf('%J', keys(global.MOCK_UCI.burrow)) == '[ "main" ]', sprintf('%J', r));
-	let res = RT.enforce(cursor(), main_s);
-	ok('and the core sees its zone, kill switch and IPv6 block as its own', !res.changed_network &&
-		!res.changed_firewall && RT.detect(cursor(), main_s, false).killswitch, sprintf('%J', res));
+	ok('Proton alone, with automatic routing for the whole LAN beside a steered instance, migrates', r.ok === true &&
+		r.results.nordvpn.skipped != null && sprintf('%J', sort(keys(global.MOCK_UCI.burrow))) == '[ "main", "media" ]',
+		sprintf('%J', r));
+	let auto_rules = function() {
+		let out = [];
+		for (let n, sec in global.MOCK_UCI.firewall)
+			if (sec.burrow_role == 'killswitch' || sec.burrow_role == 'ipv6block')
+				push(out, sec.burrow_role + '@' + sec.burrow_iface);
+		return sort(out);
+	};
+	eq('the global kill switch and IPv6 block go to the automatic instance', auto_rules(),
+		[ 'ipv6block@protonvpn', 'killswitch@protonvpn' ]);
+	// The steered instance first: it must leave them be.
+	let settings = core_settings({ proton: true, auto: true });
+	let changed = false;
+	for (let i in [ settings[1], settings[0], settings[1] ]) {
+		let res = RT.enforce(cursor(), i.s);
+		if (res.changed_network || res.changed_firewall)
+			changed = true;
+	}
+	ok('and the core sees them as the automatic instance\'s: enforcement in any order changes nothing', !changed &&
+		RT.detect(cursor(), main_s, false).killswitch);
 	same('and its routing is what burrow would have written', routing_of(global.MOCK_UCI), routing_of(w.expected));
+
+	// An old package's rule no instance of it wants any more (its automatic
+	// instance switched the kill switch off and the rule outlived it): left
+	// without an owner, and the core's next enforcement removes it.
+	router({ proton: true, auto: true });
+	global.MOCK_UCI.protonvpn.main.killswitch = '0';
+	r = M.run(cursor());
+	eq('a rule no old instance wants is left unattributed', auto_rules(), [ 'ipv6block@protonvpn', 'killswitch@null' ]);
+	let off = { ...main_s, killswitch: false };
+	RT.enforce(cursor(), settings[1].s);
+	eq('and the next enforcement removes it, as the old package would have', auto_rules(),
+		[ 'ipv6block@protonvpn' ]);
+	RT.enforce(cursor(), off);
+	eq('while the automatic instance keeps the IPv6 block it still wants', auto_rules(), [ 'ipv6block@protonvpn' ]);
+
+	// A disabled automatic instance wants neither.
+	router({ proton: true, auto: true });
+	global.MOCK_UCI.protonvpn.main.enabled = '0';
+	M.run(cursor());
+	eq('a disabled old instance is given neither rule', auto_rules(), [ 'ipv6block@null', 'killswitch@null' ]);
+	RT.enforce(cursor(), settings[1].s);
+	eq('and the next enforcement removes both', auto_rules(), []);
 }
 
 // ── burrow already configured: the old main gets the suffix ──────────────
@@ -615,7 +649,7 @@ for (let v in [ 0, 1, 2, 3 ]) {
 
 // ── An old package still installed is left for a later run ───────────────
 {
-	router({ proton: true, nord: true });
+	router({ proton: true, nord: true, auto: true });
 	writefile(WORK + '/init.d/protonvpn', '#!/bin/sh\n');
 	let before = snapshot();
 	let r = M.run(cursor());

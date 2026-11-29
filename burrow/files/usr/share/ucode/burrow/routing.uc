@@ -236,18 +236,38 @@ function count_user_routes(uci, iface, table) {
 	return n;
 }
 
-// Stamped firewall section (rule/forwarding/zone) with the given role, or
-// null. Zone/forwarding objects are per-interface (pass `iface`); the kill
-// switch and IPv6 block are global (leave `iface` null).
+// Stamped firewall section (rule/forwarding/zone) of instance `iface` with
+// the given role, or null. Every managed object names the instance it belongs
+// to, the kill switch and IPv6 leak block of automatic routing included.
 function find_managed(uci, sectype, role, iface) {
 	let found = null;
 	uci.foreach('firewall', sectype, function(sec) {
-		if (sec[MARK] == '1' && sec[ROLE] == role && (iface == null || sec.burrow_iface == iface)) {
+		if (sec[MARK] == '1' && sec[ROLE] == role && sec.burrow_iface == iface) {
 			found = sec['.name'];
 			return false;
 		}
 	});
 	return found;
+}
+
+// The kill switch and the IPv6 leak block of automatic routing: one REJECT
+// rule each from the LAN zone to the WAN zone. Versions before these were
+// stamped with their instance wrote them with no burrow_iface, as a single
+// global rule that every instance's enforcement judged by its own settings —
+// so a steered instance took away the kill switch an automatic one had just
+// put in, and the next enforcement of the automatic one put it back. Those
+// unstamped rules are taken over in place by the instance they protect (see
+// reconcile_auto_rule), never removed and recreated.
+const AUTO_RULES = [ 'killswitch', 'ipv6block' ];
+
+// Rules of `role` that name no instance: written before the stamp existed.
+function unowned_rules(uci, role) {
+	let out = [];
+	uci.foreach('firewall', 'rule', function(sec) {
+		if (sec[MARK] == '1' && sec[ROLE] == role && (sec.burrow_iface == null || sec.burrow_iface == ''))
+			push(out, sec['.name']);
+	});
+	return out;
 }
 
 // ── Local subnets (steering bypass) ──────────────────────────────────
@@ -2136,6 +2156,7 @@ function detect(uci, s, runtime) {
 	// this still detects it; but merely naming a table no longer collapses the
 	// panel into the hands-off view, so the table can be used for steered mode.
 	let manual = user_routes > 0;
+	let auto_mode = !manual && !!s.auto_routing;
 
 	let wanmtu = runtime ? wan_l3_mtu(uci) : null;
 	return {
@@ -2145,9 +2166,14 @@ function detect(uci, s, runtime) {
 		user_routes: user_routes,
 		source_networks: s.source_networks || [],
 		route_allowed_ips: peer ? (uci.get('network', peer, 'route_allowed_ips') == '1') : false,
-		killswitch: find_managed(uci, 'rule', 'killswitch') != null ||
+		// This instance's own kill switch and IPv6 block. In automatic mode an
+		// unstamped one counts too: it is the one this instance's next
+		// enforcement takes over.
+		killswitch: find_managed(uci, 'rule', 'killswitch', iface) != null ||
+			(auto_mode && length(unowned_rules(uci, 'killswitch')) > 0) ||
 			length(find_managed_rules(uci, 'rule', 'steer_ks', iface)) > 0,
-		ipv6_block: find_managed(uci, 'rule', 'ipv6block') != null ||
+		ipv6_block: find_managed(uci, 'rule', 'ipv6block', iface) != null ||
+			(auto_mode && length(unowned_rules(uci, 'ipv6block')) > 0) ||
 			length(find_managed_rules(uci, 'rule6', 'steer_v6', iface)) > 0,
 		ipv6_mode: s.ipv6_mode || 'block',
 		// Whether the gateway on the interface right now forwards IPv6, and
@@ -2168,6 +2194,105 @@ function detect(uci, s, runtime) {
 // Missing `enabled` (test fixtures) counts as on, like enforce().
 function is_active(s) {
 	return (s.enabled == null) ? true : !!s.enabled;
+}
+
+// Whether instance `s`, in automatic mode, wants the rule of `role`. 'auto'
+// IPv6 is treated as 'block' here: routing everything through the tunnel
+// leaves no per-network rule to hang an adaptive lookup on.
+function auto_wants(s, role) {
+	return (role == 'killswitch') ? !!s.killswitch : ((s.ipv6_mode || 'block') != 'off');
+}
+
+// The interfaces of the configured instances, or null when the configuration
+// does not show the instance being enforced (`iface`). Deleting another
+// instance's rule on the grounds that nobody owns it is only safe against the
+// configuration that instance itself was loaded from: "the instance list could
+// not be read" and "no instance has this interface" must never be the same
+// answer.
+function configured_instances(uci, iface) {
+	let out = {}, seen = false;
+	for (let n in _common.list_instances(uci)) {
+		let o = _common.load_settings(uci, n);
+		if (!o.interface)
+			continue;
+		out[o.interface] = o;
+		if (o.interface == iface)
+			seen = true;
+	}
+	return seen ? out : null;
+}
+
+// Reconcile instance `iface`'s kill switch or IPv6 leak block (`role`) and
+// the rules of that role nobody owns.
+//
+//   - Its own rule (burrow_iface = iface) exists exactly while it wants one.
+//   - An unstamped rule from before the stamp is taken over in place by an
+//     instance that wants one and has none: stamped, not replaced, so there is
+//     no moment without it.
+//   - Unstamped rules no configured instance would take over, and stamped
+//     rules of an interface no instance has any more, are removed — what the
+//     global rule's enforcement by any instance used to do. Never when the
+//     configuration could not be read (configured_instances).
+//
+// Other instances' rules are left alone: each instance has its own, so a
+// steered instance no longer removes the kill switch of an automatic one.
+function reconcile_auto_rule(uci, iface, role, want, det, notes) {
+	let changed = false;
+	let own = find_managed(uci, 'rule', role, iface);
+	let loose = unowned_rules(uci, role);
+	if (want && !own && length(loose)) {
+		own = shift(loose);
+		uci.set('firewall', own, 'burrow_iface', iface);
+		changed = true;
+	}
+	if (want && !own) {
+		if (det.lan_zone && det.wan_zone) {
+			let r = uci.add('firewall', 'rule');
+			if (role == 'killswitch') {
+				uci.set('firewall', r, 'name', 'burrow kill switch');
+			} else {
+				uci.set('firewall', r, 'name', 'burrow IPv6 leak block');
+				uci.set('firewall', r, 'family', 'ipv6');
+			}
+			uci.set('firewall', r, 'src', det.lan_zone);
+			uci.set('firewall', r, 'dest', det.wan_zone);
+			uci.set('firewall', r, 'proto', 'all');
+			uci.set('firewall', r, 'target', 'REJECT');
+			uci.set('firewall', r, MARK, '1');
+			uci.set('firewall', r, ROLE, role);
+			uci.set('firewall', r, 'burrow_iface', iface);
+			changed = true;
+		} else {
+			push(notes, (role == 'killswitch') ?
+				'could not determine the LAN/WAN zones; kill switch not installed' :
+				'could not determine the LAN/WAN zones; IPv6 block not installed');
+		}
+	} else if (!want && own) {
+		uci.delete('firewall', own);
+		changed = true;
+	}
+
+	let live = configured_instances(uci, iface);
+	if (live == null)
+		return changed;
+	// Would another configured instance take an unstamped rule over?
+	let heir = false;
+	for (let other, o in live)
+		if (other != iface && is_active(o) && auto_wants(o, role) && detect(uci, o, false).mode == 'auto')
+			heir = true;
+	let gone = [];
+	if (!heir)
+		gone = loose;
+	uci.foreach('firewall', 'rule', function(sec) {
+		if (sec[MARK] == '1' && sec[ROLE] == role && sec.burrow_iface != null && sec.burrow_iface != '' &&
+		    live[sec.burrow_iface] == null)
+			push(gone, sec['.name']);
+	});
+	for (let r in gone) {
+		uci.delete('firewall', r);
+		changed = true;
+	}
+	return changed;
 }
 
 // True when the instance is SET UP for steering: the detected mode is
@@ -2771,54 +2896,16 @@ function enforce(uci, s) {
 	if (reconcile_icmpv6(uci, iface, nd_want))
 		cf = true;
 
-	// 3. Kill switch: our own REJECT rule LAN->WAN. fw4 evaluates traffic rules
-	//    before zone forwardings, so the user's forwardings stay untouched.
-	let want_ks = auto && s.killswitch;
-	let ks = find_managed(uci, 'rule', 'killswitch');
-	if (want_ks && !ks) {
-		if (det.lan_zone && det.wan_zone) {
-			let r = uci.add('firewall', 'rule');
-			uci.set('firewall', r, 'name', 'burrow kill switch');
-			uci.set('firewall', r, 'src', det.lan_zone);
-			uci.set('firewall', r, 'dest', det.wan_zone);
-			uci.set('firewall', r, 'proto', 'all');
-			uci.set('firewall', r, 'target', 'REJECT');
-			uci.set('firewall', r, MARK, '1');
-			uci.set('firewall', r, ROLE, 'killswitch');
-			cf = true;
-		} else {
-			push(notes, 'could not determine the LAN/WAN zones; kill switch not installed');
-		}
-	} else if (!want_ks && ks) {
-		uci.delete('firewall', ks);
+	// 3. Kill switch: this instance's own REJECT rule LAN->WAN. fw4 evaluates
+	//    traffic rules before zone forwardings, so the user's forwardings stay
+	//    untouched.
+	if (reconcile_auto_rule(uci, iface, 'killswitch', auto && auto_wants(s, 'killswitch'), det, notes))
 		cf = true;
-	}
 
-	// 4. IPv6 leak block: same shape, family ipv6 only. Routing everything
-	//    through the tunnel leaves no per-network rule to hang an adaptive
-	//    lookup on, so 'auto' is treated as 'block' here — only 'off' takes
-	//    the rule away.
-	let want_v6 = auto && (s.ipv6_mode || 'block') != 'off';
-	let v6 = find_managed(uci, 'rule', 'ipv6block');
-	if (want_v6 && !v6) {
-		if (det.lan_zone && det.wan_zone) {
-			let r = uci.add('firewall', 'rule');
-			uci.set('firewall', r, 'name', 'burrow IPv6 leak block');
-			uci.set('firewall', r, 'family', 'ipv6');
-			uci.set('firewall', r, 'src', det.lan_zone);
-			uci.set('firewall', r, 'dest', det.wan_zone);
-			uci.set('firewall', r, 'proto', 'all');
-			uci.set('firewall', r, 'target', 'REJECT');
-			uci.set('firewall', r, MARK, '1');
-			uci.set('firewall', r, ROLE, 'ipv6block');
-			cf = true;
-		} else {
-			push(notes, 'could not determine the LAN/WAN zones; IPv6 block not installed');
-		}
-	} else if (!want_v6 && v6) {
-		uci.delete('firewall', v6);
+	// 4. IPv6 leak block: same shape, family ipv6 only ('auto' counts as
+	//    'block', see auto_wants).
+	if (reconcile_auto_rule(uci, iface, 'ipv6block', auto && auto_wants(s, 'ipv6block'), det, notes))
 		cf = true;
-	}
 
 	// 5. DNS override on the interface (stamped, netifd-managed lifecycle). The
 	// stamp records the addresses, not just the variant id, so a change of

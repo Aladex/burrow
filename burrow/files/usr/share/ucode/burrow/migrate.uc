@@ -19,8 +19,11 @@
 //      _saved_<option>, _gateway, _country_code, _city_code, _last_applied,
 //      _ipv6_unmet, _v6_ra_at, _tunlink; vpn_type <pkg> -> burrow; the
 //      no-uplink tunlink value; the firewall rule display names; Proton's
-//      feature bitmask -> burrow_ipv6. An option nobody stamped is never
-//      touched. Names (interfaces, zones, routing tables) stay as they are.
+//      feature bitmask -> burrow_ipv6. The kill switch and IPv6 leak block
+//      of automatic routing, which named no interface there, get the
+//      interface of the instance they protect. An option nobody stamped is
+//      never touched. Names (interfaces, zones, routing tables) stay as they
+//      are.
 //   3. Copy its instances into /etc/config/burrow with `option provider` and
 //      a `migrated_from` marker, the interface pointing at the old name.
 //   4. Move its state: Proton's session and Ed25519 seeds into the provider's
@@ -217,7 +220,31 @@ function dns_stamp(L, v) {
 }
 
 // Convert one section's stamps in place. Returns whether anything changed.
-function convert_section(uci, config, name, s, L) {
+// The old packages' kill switch and IPv6 leak block of automatic routing
+// named no interface: one global rule each. burrow stamps them with the
+// instance they protect, so they go to the package's instance in automatic
+// mode that wants them — the one whose enforcement put them there. `main`
+// first, then by name, as burrow lists instances. With no such instance the
+// rule stays unattributed and the core removes it on its next enforcement
+// (burrow.routing reconcile_auto_rule).
+function auto_owners(uci, L) {
+	let olds = sections(uci, L.pkg, 'instance');
+	olds = [ ...filter(olds, (o) => o[0] == 'main'), ...sort(filter(olds, (o) => o[0] != 'main'),
+		(a, b) => (a[0] < b[0]) ? -1 : (a[0] > b[0]) ? 1 : 0) ];
+	let out = {};
+	for (let o in olds) {
+		let s = o[1];
+		if (s.auto_routing != '1' || s.enabled != '1')
+			continue;
+		if (out.killswitch == null && s.killswitch == '1')
+			out.killswitch = old_iface(L, s);
+		if (out.ipv6block == null && (ipv6_mode_of(s) || 'block') != 'off')
+			out.ipv6block = old_iface(L, s);
+	}
+	return out;
+}
+
+function convert_section(uci, config, name, s, L, owners) {
 	let p = L.pkg + '_';
 	let changed = false;
 	// A copy: the section is changed while it is walked.
@@ -266,15 +293,22 @@ function convert_section(uci, config, name, s, L) {
 		uci.set(config, name, 'name', 'burrow ' + substr(s.name, length(L.label) + 1));
 		changed = true;
 	}
+	let role = s[p + 'role'];
+	if (config == 'firewall' && s[p + 'managed'] == '1' && (role == 'killswitch' || role == 'ipv6block') &&
+	    !s[p + 'iface'] && !s.burrow_iface && type(owners) == 'object' && owners[role]) {
+		uci.set(config, name, 'burrow_iface', owners[role]);
+		changed = true;
+	}
 	return changed;
 }
 
 function convert_stamps(uci, L) {
 	let n = 0;
+	let owners = auto_owners(uci, L);
 	for (let config in [ 'network', 'firewall', 'dhcp' ]) {
 		let touched = false;
 		for (let p in sections(uci, config))
-			if (convert_section(uci, config, p[0], p[1], L)) {
+			if (convert_section(uci, config, p[0], p[1], L, owners)) {
 				touched = true;
 				n++;
 			}
