@@ -851,7 +851,9 @@ for (let name in [ 'via', 'metric', 'proto', 'dev', 'src', 'onlink' ]) {
 {
 	let SRC = getenv('PVT_TESTS') + '/../files/usr/share/ucode/burrow/';
 	let RELOADS = [ 'commit_routing(', 'settle_ipv6(', 'apply_inner(', 'rotate_inner(',
-		"'network', 'reload'", "'ifdown'", "'ifup'", 'tear_down_peer(', 'bring_up(' ];
+		"'network', 'reload'", "'ifdown'", "'ifup'", 'tear_down_peer(', 'bring_up(',
+		// The removal (uninstall) reloads through routing's helpers.
+		'settle_network(', 'activate_network(', 'activate_firewall(' ];
 	let sites = 0;
 	for (let f in [ 'apply.uc', 'rotate.uc' ]) {
 		let src = readfile(SRC + f) || '';
@@ -878,7 +880,7 @@ for (let name in [ 'via', 'metric', 'proto', 'dev', 'src', 'onlink' ]) {
 				length(match(body, /restore_wan_default\(/g)), name);
 		}
 	}
-	eq('callers: every heal site was checked (apply, disconnect, delete, rotate, catch-up)', sites, 5);
+	eq('callers: every heal site was checked (apply, disconnect, delete, rotate, catch-up, uninstall)', sites, 6);
 }
 
 // ── Against the real kernel ──────────────────────────────────────────────

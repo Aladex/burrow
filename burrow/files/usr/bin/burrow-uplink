@@ -4,28 +4,59 @@
 // burrow.rotate uplink_reconcile). Run by the hotplug hook on interface
 // events and safe to run by hand; prints what it did per instance.
 //
-// `--uninstall` instead takes back what the underlay wrote into
-// /etc/config/network (burrow.underlay uninstall_cleanup) and has netifd
-// load the result. Run by the package's prerm on a real removal only. It
-// exits non-zero unless netifd accepted the reload — including one an earlier
-// run still owed — so the prerm can fail the removal while the modules that
-// can retry it are still installed. The reconcile is held off from the first
-// moment (rotate.hold_for_uninstall) so that neither a hotplug event nor a
-// manual run can write back what this removed; starting the service lifts it.
+// `--uninstall` instead takes back everything the package wrote into the
+// router's configuration (burrow.apply uninstall): the firewall zone, rules
+// and forwardings, the steering rules and routes, the WireGuard interfaces
+// with their keys, the DNS override, the tunlinks and endpoint guards, the
+// rt_tables lines and the IPv6 addressing claimed on the user's networks —
+// and has the firewall and netifd load the result. Run by the package's prerm
+// on a real removal only. It exits non-zero unless both accepted the reload —
+// including one an earlier run still owed — so the prerm can fail the removal
+// while the modules that can retry it are still installed. Why it failed is
+// said on stderr (burrow.common log, as apply.uninstall says its own) as well
+// as in the JSON on stdout: the prerm keeps the log and passes it on, and
+// prints nothing when the removal succeeds.
+//
+// The removal is a barrier. The hold comes first (burrow.common
+// hold_for_uninstall): from then on no apply, rotation, renewal or teardown of
+// an instance starts, no rpc write is accepted and the reconcile does nothing,
+// so neither a hotplug event, the page nor a manual run can write back what
+// this removes. Then the rpc write lock and every instance's locks are taken
+// (rotate quiesce_for_uninstall), which waits for work that was already
+// running — an apply the page started a moment earlier, an import through the
+// page — to finish first; they are held until the cleanup is done. Work that
+// does not finish within its own bound fails the removal, to be retried. The
+// hold stays, across a reboot too: the package is going away, and only
+// starting the service again lifts it.
 
 'use strict';
 
 import { cursor } from 'uci';
 
+const _common = require('burrow.common');
 const _rotate = require('burrow.rotate');
+const _apply = require('burrow.apply');
 
 if (length(ARGV) > 0 && ARGV[0] == '--uninstall') {
-	const _routing = require('burrow.routing');
-	_rotate.hold_for_uninstall();
-	let ok = require('burrow.underlay').uninstall_cleanup(cursor())
-		? _routing.settle_network() : _routing.activate_network();
-	printf('%J\n', { uninstalled: true, reloaded: ok });
-	exit(ok ? 0 : 1);
+	// Both places, so the reason reaches whoever reads either: the prerm
+	// keeps stderr only, a reader of the output sees the JSON only.
+	let fail = function(error) {
+		_common.log(error);
+		printf('%J\n', { uninstalled: false, error: error });
+		exit(1);
+	};
+	if (!_common.hold_for_uninstall())
+		fail('the removal could not be marked in ' + _common.UNINSTALL_MARK);
+	// How long work already running may take to finish: its own bound and a
+	// margin. BURROW_UNINSTALL_WAIT_S shortens it for the offline suite.
+	let wait = int(getenv('BURROW_UNINSTALL_WAIT_S') || '0');
+	let q = _rotate.quiesce_for_uninstall(cursor(), (wait > 0) ? wait : _common.APPLY_MAX_RUNTIME + 60);
+	if (!q.ok)
+		fail(q.error);
+	let res = _apply.uninstall(cursor());
+	q.release();
+	printf('%J\n', { uninstalled: true, reloaded: res.ok, failed: res.failed, removed: res.removed });
+	exit(res.ok ? 0 : 1);
 }
 
 const uplink_reconcile = _rotate.uplink_reconcile;

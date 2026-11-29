@@ -65,6 +65,12 @@ export BURROW_RT_TABLES
 BURROW_ODHCPD_INIT="${BURROW_ODHCPD_INIT:-$here/stubs/odhcpd-init}"
 export BURROW_ODHCPD_INIT
 
+# The firewall's init script, relocated the same way: the enforcement and the
+# removal reload it by absolute path, and a test asserts that the removal
+# really asked (stubs/firewall-init).
+BURROW_FIREWALL_INIT="${BURROW_FIREWALL_INIT:-$here/stubs/firewall-init}"
+export BURROW_FIREWALL_INIT
+
 # The readiness budget the router-advertisement wait spends before giving up
 # (routing.uc ra_budget_ms). In production it is five seconds, and several
 # tests drive a wait all the way to its timeout — at the production value that

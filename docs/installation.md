@@ -122,9 +122,32 @@ DNS override — and firewall and network are reloaded once. Objects you made
 yourself are never touched, and a `tunlink` you set yourself stays.
 `/etc/config/burrow` stays as well (it is a conffile; delete it by hand for a
 clean slate), while `/etc/burrow` goes with the package, so a reinstall means
-signing in again. If netifd does not accept the reload, the removal fails
-with the service stopped and can simply be run again while the package is
-still there.
+signing in again.
+
+If the removal fails, it says why — which file could not be saved, which
+daemon did not accept the reload — and it can be run again while the package
+is still there. A failure does not undo what the removal already saved or
+loaded; the retry does what is left. What a failure means depends on where
+it happened.
+
+A configuration file that could not be saved (`/etc/config/firewall`,
+`network` or `dhcp`) stops the removal right there. Nothing after it is saved
+and nothing is reloaded, so the running router is exactly as before: the
+tunnels and the kill switch stay up together. If the router restarts before
+the retry and the firewall was saved but the network was not, LAN may have no
+internet until the removal is run again — or, with an instance that routes
+all LAN traffic, may reach the internet through the WAN rather than the
+tunnel, since it is the kill switch that was already removed. The router
+itself stays reachable from the LAN.
+
+A daemon that did not accept the reload (the firewall, netifd or odhcpd) is
+the other case. By then every file was saved, so the cleanup is on disk and
+the other daemons may already have loaded their part of it: the running
+router is already partly cleaned up, not as before, and LAN may lose its
+internet until the removal is run again and the refused reload goes through.
+An `rt_tables` entry that could not be removed fails the removal the same
+way: everything else was saved and reloaded, and the retry takes the entry
+out.
 
 ## Coming from protonvpn-wireguard or nordvpn-wireguard
 

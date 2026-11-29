@@ -193,7 +193,7 @@ ok('commands: no entry is still marked unverified' +
 // because PATH does not shadow an absolute path — those are relocated through
 // an environment variable instead, and the stub file is named for the thing
 // it stands in for.
-const STUB_ALIAS = { 'odhcpd-init': '/etc/init.d/odhcpd' };
+const STUB_ALIAS = { 'odhcpd-init': '/etc/init.d/odhcpd', 'firewall-init': '/etc/init.d/firewall' };
 
 let stubs = lsdir(HERE + '/stubs') || [];
 let stray = [];

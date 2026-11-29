@@ -620,4 +620,39 @@ methods.refresh_status = {
 	}
 };
 
+// The methods that change something (the ACL's write half). While the package
+// is being removed none of them runs: nothing may be set up again under the
+// removal (burrow.common, "Removal of the package"). Each holds
+// RPC_WRITE_LOCK for its whole run and looks at the hold once it has it, so
+// a write that got in before the hold finishes before the removal takes
+// anything back; the removal waits for that lock. The reads are untouched.
+const WRITE_METHODS = [ 'login', 'refresh_session', 'logout', 'remove_device', 'provider_rpc_write', 'key_renew',
+	'apply', 'apply_start', 'disconnect', 'clear_credentials', 'refresh_locations', 'rotate_now', 'create_instance',
+	'delete_instance' ];
+for (let name in WRITE_METHODS) {
+	let inner = methods[name].call;
+	methods[name].call = function(request) {
+		let removing = { error: 'burrow is being removed; nothing more is changed', code: 'busy' };
+		if (_common.uninstall_held())
+			return removing;
+		let l = _common.acquire_owned_lock(_common.RPC_WRITE_LOCK);
+		if (!l)
+			return { error: 'another change is still being made; try again', code: 'busy' };
+		if (_common.uninstall_held()) {
+			_common.release_owned_lock(l);
+			return removing;
+		}
+		let res, failure;
+		try {
+			res = inner(request);
+		} catch (e) {
+			failure = e;
+		}
+		_common.release_owned_lock(l);
+		if (failure)
+			die(failure.message);
+		return res;
+	};
+}
+
 return { burrow: methods };
