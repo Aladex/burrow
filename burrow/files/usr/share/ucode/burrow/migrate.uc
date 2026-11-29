@@ -19,15 +19,15 @@
 //      _saved_<option>, _gateway, _country_code, _city_code, _last_applied,
 //      _ipv6_unmet, _v6_ra_at, _tunlink; vpn_type <pkg> -> burrow; the
 //      no-uplink tunlink value; the firewall rule display names; Proton's
-//      feature bitmask -> burrow_ipv6. The kill switch and IPv6 leak block
-//      of automatic routing, which named no interface there, get the
-//      interface of the instance they protect. An option nobody stamped is
-//      never touched. Names (interfaces, zones, routing tables) stay as they
-//      are.
+//      feature bitmask -> burrow_ipv6. An option nobody stamped is never
+//      touched. Names (interfaces, zones, routing tables) stay as they are.
 //   3. Copy its instances into /etc/config/burrow with `option provider` and
 //      a `migrated_from` marker, the interface pointing at the old name. The
 //      shared cache options come from the section the old package read them
 //      from ('globals' when it has one, else 'main'), never from an instance.
+//      The kill switch and IPv6 leak block of automatic routing, which named
+//      no interface there, go to the migrated instance the core proves owns
+//      them, or to none (attribute_auto_rules).
 //   4. Move its state: Proton's session and Ed25519 seeds into the provider's
 //      secret store, its certificates into the core's registration store
 //      (marked as already in force, so nothing is owed for a tunnel that is
@@ -71,6 +71,7 @@ const _common = require('burrow.common');
 const _registration = require('burrow.registration');
 const CTX = require('burrow.ctx');
 const _instance = require('burrow.instance');
+const _routing = require('burrow.routing');
 
 // Where the old packages kept their files. The environment relocates them
 // for the offline suite, which may also point them elsewhere directly.
@@ -275,31 +276,7 @@ function dns_stamp(L, v) {
 }
 
 // Convert one section's stamps in place. Returns whether anything changed.
-// The old packages' kill switch and IPv6 leak block of automatic routing
-// named no interface: one global rule each. burrow stamps them with the
-// instance they protect, so they go to the package's instance in automatic
-// mode that wants them — the one whose enforcement put them there. `main`
-// first, then by name, as burrow lists instances. With no such instance the
-// rule stays unattributed and the core removes it on its next enforcement
-// (burrow.routing reconcile_auto_rule).
-function auto_owners(uci, L) {
-	let olds = sections(uci, L.pkg, 'instance');
-	olds = [ ...filter(olds, (o) => o[0] == 'main'), ...sort(filter(olds, (o) => o[0] != 'main'),
-		(a, b) => (a[0] < b[0]) ? -1 : (a[0] > b[0]) ? 1 : 0) ];
-	let out = {};
-	for (let o in olds) {
-		let s = o[1];
-		if (s.auto_routing != '1' || s.enabled != '1')
-			continue;
-		if (out.killswitch == null && s.killswitch == '1')
-			out.killswitch = old_iface(L, s);
-		if (out.ipv6block == null && (ipv6_mode_of(s) || 'block') != 'off')
-			out.ipv6block = old_iface(L, s);
-	}
-	return out;
-}
-
-function convert_section(uci, config, name, s, L, owners) {
+function convert_section(uci, config, name, s, L) {
 	let p = L.pkg + '_';
 	let changed = false;
 	// A copy: the section is changed while it is walked.
@@ -348,22 +325,15 @@ function convert_section(uci, config, name, s, L, owners) {
 		put(uci, config, name, 'name', 'burrow ' + substr(s.name, length(L.label) + 1));
 		changed = true;
 	}
-	let role = s[p + 'role'];
-	if (config == 'firewall' && s[p + 'managed'] == '1' && (role == 'killswitch' || role == 'ipv6block') &&
-	    !s[p + 'iface'] && !s.burrow_iface && type(owners) == 'object' && owners[role]) {
-		put(uci, config, name, 'burrow_iface', owners[role]);
-		changed = true;
-	}
 	return changed;
 }
 
 function convert_stamps(uci, L) {
 	let n = 0;
-	let owners = auto_owners(uci, L);
 	for (let config in [ 'network', 'firewall', 'dhcp' ]) {
 		let touched = false;
 		for (let p in sections(uci, config))
-			if (convert_section(uci, config, p[0], p[1], L, owners)) {
+			if (convert_section(uci, config, p[0], p[1], L)) {
 				touched = true;
 				n++;
 			}
@@ -542,6 +512,42 @@ function import_instances(uci, L, map) {
 			log(sprintf('%s.%s -> burrow.%s (provider %s)', L.pkg, p[0], map[p[0]], L.provider));
 	merge_shared(uci, L, old_shared(uci, L), origin);
 	save(uci, 'burrow');
+}
+
+// The old packages' kill switch and IPv6 leak block of automatic routing
+// named no interface: one global rule each, converted in step 2 without an
+// owner. One goes to the instance the core itself would give it — on, its
+// routing effectively automatic (an instance with a user route of its own is
+// manual whatever `auto_routing` says), wanting the rule: decided by
+// burrow.routing's own test, on the instance as migrated. `main` first, then
+// by name, as burrow lists instances. When no migrated instance is that owner
+// the rule stays without one, and the core's enforcement settles it: taken
+// over in place by the instance that turns out to own it, or removed when no
+// instance does (burrow.routing reconcile_auto_rule). Never an owner that
+// cannot be proven: one that is not would remove the rule on its first
+// enforcement, and the LAN would be without it until the real owner's.
+function attribute_auto_rules(uci, L, map) {
+	let mine = {};
+	for (let old, target in map)
+		mine[target] = true;
+	let changed = false;
+	for (let role in [ 'killswitch', 'ipv6block' ]) {
+		let loose = _routing.unowned_rules(uci, role);
+		if (!length(loose))
+			continue;
+		for (let n in _common.list_instances(uci)) {
+			if (!mine[n])
+				continue;
+			let s = _common.load_settings(uci, n);
+			if (s.interface && _routing.owns_auto_rule(uci, s, role)) {
+				put(uci, 'firewall', loose[0], 'burrow_iface', s.interface);
+				changed = true;
+				break;
+			}
+		}
+	}
+	if (changed)
+		save(uci, 'firewall');
 }
 
 // ── 4. State ─────────────────────────────────────────────────────────────
@@ -790,6 +796,7 @@ function migrate_one(uci, L) {
 		let map = plan_targets(uci, L);
 		let stamps = convert_stamps(uci, L);
 		import_instances(uci, L, map);
+		attribute_auto_rules(uci, L, map);
 		if (L.provider == 'proton')
 			move_proton_state(uci, L, map, session, certs);
 		else

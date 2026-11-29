@@ -417,9 +417,11 @@ function norm(cfgs) {
 		let named = {}, anon = [];
 		for (let n, sec in secs) {
 			if (sec['.anonymous']) {
-				let x = clone(sec);
-				delete x['.name'];
-				delete x['.index'];
+				// By content, whatever order the options were written in.
+				let x = {};
+				for (let k in sort(keys(sec)))
+					if (k != '.name' && k != '.index')
+						x[k] = sec[k];
 				push(anon, sprintf('%J', x));
 			} else {
 				named[n] = sec;
@@ -575,12 +577,15 @@ for (let id in [ 'proton', 'nord' ])
 // the next run, nothing staged survives the reboot, and the run after the
 // reboot ends exactly where an uninterrupted one does.
 function fault_sweep(label, which, opts, ops) {
-	router(which, opts);
+	let w = router(which, opts);
 	boot();
 	let calls = {};
 	M.run(tracked(null, calls));
 	reboot();
 	let reference = snapshot();
+	if (!(opts || {}).legacy_seed)
+		same(label + ': after a reboot, network, firewall and dhcp are what burrow itself would have written',
+			routing_of(norm(global.MOCK_UCI)), routing_of(norm(w.expected)));
 	let bad = [], total = 0;
 	for (let op in ops)
 		for (let kind in [ 'die', 'fail' ])
@@ -990,6 +995,61 @@ for (let v in [ 0, 1, 2, 3 ]) {
 	eq('a disabled old instance is given neither rule', auto_rules(), [ 'ipv6block@null', 'killswitch@null' ]);
 	RT.enforce(cursor(), settings[1].s);
 	eq('and the next enforcement removes both', auto_rules(), []);
+
+	// `auto_routing` set is not automatic routing: an instance with a route
+	// of its own is manual (as the core decides it). Here Proton's main has
+	// one, and media is the instance in effective automatic mode that wants
+	// both rules. Given to main, they would go on main's first enforcement
+	// and the LAN would be without them until media's.
+	let lan_blocked = function() {
+		let v4 = false, v6 = false;
+		for (let n, sec in global.MOCK_UCI.firewall)
+			if (sec['.type'] == 'rule' && sec.src == 'lan' && sec.dest == 'wan' && sec.target == 'REJECT') {
+				if (sec.family == 'ipv6')
+					v6 = true;
+				else
+					v4 = true;
+			}
+		return v4 && v6;
+	};
+	let manual_main = function(media_auto) {
+		router({ proton: true, auto: true });
+		global.MOCK_UCI.network.pv_userroute = { '.type': 'route', interface: 'protonvpn', target: '10.99.0.0/16' };
+		if (media_auto)
+			global.MOCK_UCI.protonvpn.media.auto_routing = '1';
+		return M.run(cursor());
+	};
+	let modes = function() {
+		let c = cursor();
+		return map([ 'main', 'media' ], (n) => RT.detect(c, CMN.load_settings(c, n), false).mode);
+	};
+	r = manual_main(true);
+	eq('a manual main beside an automatic media migrates, the modes as the core sees them', [ r.ok, ...modes() ],
+		[ true, 'manual', 'auto' ]);
+	eq('and the rules go to the instance that is provably automatic', auto_rules(),
+		[ 'ipv6block@pv_media', 'killswitch@pv_media' ]);
+	let gaps = [];
+	for (let order in [ [ 'main' ], [ 'main', 'media', 'main' ], [ 'media', 'main', 'media' ],
+	                    [ 'main', 'main', 'media', 'media' ] ]) {
+		manual_main(true);
+		for (let i = 0; i < length(order); i++) {
+			RT.enforce(cursor(), CMN.load_settings(cursor(), order[i]));
+			if (!lan_blocked())
+				push(gaps, join(',', slice(order, 0, i + 1)));
+		}
+		if (sprintf('%J', auto_rules()) != '[ "ipv6block@pv_media", "killswitch@pv_media" ]')
+			push(gaps, join(',', order) + ': ' + sprintf('%J', auto_rules()));
+	}
+	ok('in any enforcement order the LAN is never without its kill switch and IPv6 block', !length(gaps),
+		join('; ', gaps));
+
+	// No migrated instance is provably the owner: the rules stay without one,
+	// and the core removes them, as no instance in automatic mode wants them.
+	r = manual_main(false);
+	eq('with no provable owner the rules are left unattributed', [ r.ok, ...modes(), ...auto_rules() ],
+		[ true, 'manual', 'steered', 'ipv6block@null', 'killswitch@null' ]);
+	RT.enforce(cursor(), CMN.load_settings(cursor(), 'main'));
+	eq('and the first enforcement removes them', auto_rules(), []);
 }
 
 // ── burrow already configured: the old main gets the suffix ──────────────

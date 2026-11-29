@@ -259,6 +259,36 @@ for (let seq in [ 'ab', 'ba', 'abab', 'baab', 'abba', 'bbaabb', 'aabbba' ]) {
 		[ 'ipv6block@-', 'killswitch@-' ]);
 }
 
+// ── Owner means effectively automatic and on ─────────────────────────────
+{
+	// auto_routing set, but a route of its own: the core treats main as
+	// manual, so it neither puts the rules in nor takes over loose ones.
+	router();
+	global.MOCK_UCI.network.userroute = { '.type': 'route', interface: 'wga', target: '10.99.0.0/16' };
+	eq('an instance made manual by a route of its own is not automatic', RT.detect(cursor(), settings('main'), false).mode,
+		'manual');
+	enforce('main');
+	eq('so its enforcement puts no LAN-wide kill switch in', auto_rules(), []);
+
+	router();
+	enforce('main');
+	unstamp();
+	global.MOCK_UCI.network.userroute = { '.type': 'route', interface: 'wga', target: '10.99.0.0/16' };
+	enforce('media');
+	eq('and unstamped rules it would not own are not kept for it', auto_rules(), []);
+
+	router();
+	enforce('main');
+	unstamp();
+	global.MOCK_UCI.burrow.main.enabled = '0';
+	enforce('media');
+	eq('nor for a disabled automatic instance', auto_rules(), []);
+	router();
+	global.MOCK_UCI.burrow.main.enabled = '0';
+	enforce('main');
+	eq('which puts none in either', auto_rules(), []);
+}
+
 // ── Rules of an instance that no longer exists ───────────────────────────
 {
 	router();
