@@ -332,10 +332,16 @@ function all() {
 // waited. Lock order: a caller holding the rotation lock may take this one
 // (rotation, the reconcile); nothing that holds this one takes the rotation
 // lock.
+// The file of one instance's lock; the package's removal takes it too
+// (burrow.rotate quiesce_for_uninstall).
+function instance_lock_path(instance) {
+	return _common.RUN_DIR + '/burrow_registration_' + instance + '.lock';
+}
+
 function with_instance(instance, fn, wait_ms, held) {
 	if (held)
 		return fn();
-	let path = _common.RUN_DIR + '/burrow_registration_' + instance + '.lock';
+	let path = instance_lock_path(instance);
 	let limit = (type(wait_ms) == 'int') ? wait_ms : io.lock_wait_ms;
 	let l = null;
 	for (let waited = 0; !l; waited += 200) {
@@ -348,6 +354,13 @@ function with_instance(instance, fn, wait_ms, held) {
 	}
 	if (!l)
 		return fail('busy', 'another operation of ' + instance + ' is still running; try again shortly');
+	// The package is being removed. Checked with the lock held, so it is a
+	// barrier: what already had the lock finishes before the removal (which
+	// waits for this lock) takes anything back, and nothing starts after.
+	if (_common.uninstall_held()) {
+		_common.release_owned_lock(l);
+		return fail('busy', 'burrow is being removed; nothing more is done for ' + instance);
+	}
 	let res = null;
 	try {
 		res = fn();
@@ -741,5 +754,5 @@ return {
 	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, read, record, settle, mark_active, owe_routing, routing_done,
 	owed, restore, forget, all,
 	core_keypair,
-	with_instance, ensure, renew, unregister, renew_at, due, expired
+	with_instance, instance_lock_path, ensure, renew, unregister, renew_at, due, expired
 };

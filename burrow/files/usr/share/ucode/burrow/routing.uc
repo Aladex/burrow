@@ -6,7 +6,8 @@
 // kill-switch and IPv6 rules and the DNS override. Every object this module
 // creates is stamped with `burrow_managed`/`burrow_role`, and only
 // stamped objects are ever modified or removed — user configuration is
-// never touched.
+// never touched. A removal of the package takes every stamped object back
+// (uninstall, at the end of this module), and nothing else with it.
 //
 // The one exception is the ULA addressing of a steered network under
 // `ipv6_mode=auto` (see reconcile_v6_lan): those sections belong to the user,
@@ -116,6 +117,9 @@ const V6_DHCP_OPTS = { ra: 'server', ra_slaac: '1', ra_default: '1',
 // it shadows ifup/ifdown; relocated for the offline suite the same way the
 // table registry and the state dir are.
 const ODHCPD_INIT = getenv('BURROW_ODHCPD_INIT') || '/etc/init.d/odhcpd';
+// The firewall's init script, for the reload every enforcement and a removal
+// ask for; relocated for the offline suite the same way.
+const FIREWALL_INIT = getenv('BURROW_FIREWALL_INIT') || '/etc/init.d/firewall';
 // How long to wait for netifd to put the new addressing on a bridge before
 // nudging odhcpd anyway, and how often to look.
 //
@@ -563,7 +567,14 @@ function ensure_rt_table(name) {
 	return false;
 }
 
-// Remove ONLY a stamped rt_tables line for `name`; user entries are kept.
+// The table name of a line this package registered (ensure_rt_table), or
+// null for any other line of the file.
+function rt_table_ours(line) {
+	let m = match(line, /^[ \t]*[0-9]+[ \t]+([^ \t#]+)[ \t]*#[ ]*burrow_managed/);
+	return m ? m[1] : null;
+}
+
+// Remove ONLY the stamped rt_tables line for `name`; user entries are kept.
 function drop_rt_table(name) {
 	// A name this module could not have written is not one it goes looking
 	// for: the same validator, so teardown and setup agree on what a name is.
@@ -576,8 +587,7 @@ function drop_rt_table(name) {
 	let kept = [];
 	let changed = false;
 	for (let line in split(data, '\n')) {
-		let m = match(line, /^[ \t]*[0-9]+[ \t]+([^ \t#]+)[ \t]*#[ ]*burrow_managed/);
-		if (m && m[1] == name) {
+		if (rt_table_ours(line) == name) {
 			changed = true;
 			continue;
 		}
@@ -585,6 +595,35 @@ function drop_rt_table(name) {
 	}
 	if (changed)
 		atomic_write(RT_TABLES, join('\n', kept));
+}
+
+// Remove every line this package registered, for a removal: no instance is
+// left to name a table, and the stamped line is what says whose it is.
+// 'none' when there was nothing of ours (no file, or no stamped line),
+// 'removed' when the lines are gone, 'failed' when the file is there but could
+// not be read or written back — a removal that has to fail and be retried,
+// with the lines still in place: "could not tell" is not "nothing owned".
+function drop_all_rt_tables() {
+	if (!stat(RT_TABLES))
+		return 'none';
+	let data = readfile(RT_TABLES);
+	if (data == null)
+		return 'failed';
+	if (index(data, MARK) < 0)
+		return 'none';
+	let kept = [];
+	let changed = false;
+	for (let line in split(data, '\n')) {
+		if (rt_table_ours(line) != null) {
+			changed = true;
+			continue;
+		}
+		push(kept, line);
+	}
+	if (!changed)
+		return 'none';
+	// Looked up at call time, so the suite can refuse this one write.
+	return _common.atomic_write(RT_TABLES, join('\n', kept)) ? 'removed' : 'failed';
 }
 
 // True when the WAN has a default IPv6 route (potential leak path).
@@ -1195,6 +1234,69 @@ function settle_network() {
 	return owe_network() && activate_network();
 }
 
+// ── The firewall's reload debt ─────────────────────────────────────────
+//
+// The same shape as the netifd record, for the one path that reloads the
+// firewall and has to know on a LATER run whether that worked: a removal. The
+// enforcement (burrow.apply commit_routing) reloads the firewall after every
+// change and the next one reloads it again, so a refusal there is caught up
+// by itself. A removal has no next enforcement, and a prerm that runs a
+// second time — the retry opkg allows once a prerm failed — finds the
+// configuration already committed and nothing left to change, hence no
+// reason to reload. Without a record a kill switch removed from the file but
+// refused by fw4 would stay in the running ruleset, blocking LAN→WAN with no
+// package left to take it out.
+//
+// Anything at the record's path counts as owed, like pending_token: "cannot
+// tell" must not read as "nothing to do". Cleared only by a reload the
+// firewall accepted; one it refused leaves it, and the removal fails so that
+// it is tried again while the modules still are installed.
+const FIREWALL_PENDING = _common.RUN_DIR + '/burrow_firewall_pending';
+
+function owe_firewall() {
+	if (!stat(_common.RUN_DIR))
+		mkdir(_common.RUN_DIR, 0o755);
+	return _common.atomic_write(FIREWALL_PENDING, sprintf('%d.%d\n', time(), clock()[1]));
+}
+
+// Reload the firewall when the record says one is owed, and keep the record
+// while it is refused. The removal writes the record before it commits
+// anything (burrow.apply uninstall), and a record it cannot write fails the
+// removal before anything is committed: so whatever is committed is owed on
+// disk, and a retry that finds nothing left to change still pays it. True
+// when the firewall has everything committed so far (or nothing was owed).
+function activate_firewall() {
+	if (!stat(FIREWALL_PENDING))
+		return true;
+	let r = run([ FIREWALL_INIT, 'reload' ]);
+	if (r.code != 0) {
+		_common.log('the firewall did not accept the reload (exit ' + r.code + '); the rules ' +
+			'removed for the uninstall are not unloaded yet — the removal is retried');
+		return false;
+	}
+	unlink(FIREWALL_PENDING);
+	return true;
+}
+
+// odhcpd's reload after a removal gave claimed networks back, recorded like
+// the firewall's: written before the dhcp change is committed, cleared only by
+// a reload odhcpd accepted, so a refused one is retried by the next run.
+const ODHCPD_PENDING = _common.RUN_DIR + '/burrow_odhcpd_pending';
+
+function owe_odhcpd() {
+	if (!stat(_common.RUN_DIR))
+		mkdir(_common.RUN_DIR, 0o755);
+	return _common.atomic_write(ODHCPD_PENDING, sprintf('%d.%d\n', time(), clock()[1]));
+}
+
+function odhcpd_owed() {
+	return stat(ODHCPD_PENDING) != null;
+}
+
+function odhcpd_paid() {
+	unlink(ODHCPD_PENDING);
+}
+
 // The current peer endpoint of `iface` as { addr, v6 }, or null when there is
 // no peer or its endpoint is not an IP literal (a name cannot be a rule).
 function endpoint_literal(uci, iface) {
@@ -1509,7 +1611,7 @@ function net_has_prefix(net, want, secs) {
 // The tail every exit of ra_refresh takes: say what did not settle, ask odhcpd
 // for a fresh advertisement, and stamp when that happened. Declared ahead of
 // its caller because ucode resolves names at parse time.
-function finish_ra(uci, iface, plan, pending, spent, unchecked) {
+function finish_ra(uci, iface, plan, pending, spent, unchecked, out) {
 	// Logged directly rather than pushed into `notes`: only apply() ever logs
 	// that array, so on both release paths — disconnect and delete_instance —
 	// a timeout used to pass in complete silence, and a silent timeout is
@@ -1538,7 +1640,11 @@ function finish_ra(uci, iface, plan, pending, spent, unchecked) {
 		_common.log('routing: network ' + p.net + ': readiness could not be checked ' +
 			'— the ubus probe did not answer within ' + (spent || 0) + 'ms, ' +
 			'advertised anyway. Something is holding up ubus on this router.');
-	run([ ODHCPD_INIT, 'reload' ]);
+	let reload = run([ ODHCPD_INIT, 'reload' ]);
+	// Whether odhcpd took it, for the caller that has to know (the removal):
+	// the readiness wait above is best-effort, the reload is not.
+	if (type(out) == 'object')
+		out.reloaded = (reload.code == 0);
 	// Stamped only when something was CLAIMED. The stamp exists for one
 	// reader — the page saying "clients are moving to the tunnel address" —
 	// and that line is only ever shown while IPv6 is active on the tunnel, so
@@ -1558,7 +1664,7 @@ function finish_ra(uci, iface, plan, pending, spent, unchecked) {
 // claim (wait for the ULA to appear), false after a release (wait for it to
 // go). `iface` is stamped with the moment the nudge went out, so the page can
 // say the clients are moving over while that is still true.
-function ra_refresh(uci, iface, plan, notes) {
+function ra_refresh(uci, iface, plan, notes, out) {
 	if (!length(plan))
 		return false;
 	// `notes` is accepted for the callers that still pass it; what this
@@ -1622,7 +1728,7 @@ function ra_refresh(uci, iface, plan, notes) {
 			// claim nothing about readiness.
 			if (r.has == null)
 				return finish_ra(uci, iface, plan, [], ms_now() - started,
-					r.wedged ? [ p ] : []);
+					r.wedged ? [ p ] : [], out);
 			// `want` is the direction: a claim waits for our prefix to
 			// appear, a release for it to go. Testing only for presence makes
 			// every release time out.
@@ -1650,7 +1756,7 @@ function ra_refresh(uci, iface, plan, notes) {
 		if (ms_now() >= deadline)
 			break;
 	}
-	return finish_ra(uci, iface, plan, pending, ms_now() - started, []);
+	return finish_ra(uci, iface, plan, pending, ms_now() - started, [], out);
 }
 
 // Reconcile the ULA addressing this module writes onto the steered networks
@@ -2945,13 +3051,171 @@ function enforce(uci, s) {
 		v6_ra: v6ra, notes: notes };
 }
 
+// ── Removal ────────────────────────────────────────────────────────────
+//
+// Take back everything the package wrote into the router's configuration, for
+// a real removal (the prerm, through burrow-uplink --uninstall). Ownership is
+// the stamp and nothing else — the same test every enforcement above makes —
+// so what the user made by hand stays byte for byte: a rule, a zone, a route
+// or an interface of their own, a tunlink they set, a table they registered.
+//
+//   firewall   every stamped section, whatever its role: the zone, the
+//              forwardings into it, the kill switch, the IPv6 leak block and
+//              the neighbour-discovery opening. The kill switch and the block
+//              written before the instance stamp existed carry no interface
+//              and go the same way — the stamp is what says whose they are.
+//   network    every stamped rule, rule6 and route (steering lookups and
+//              prohibits, the bypass routes, the endpoint guards); the
+//              WireGuard interfaces the package made (vpn_type 'burrow', as
+//              delete_instance judges it) with their peers, keys included —
+//              a key must not outlive the package, any more than the secret
+//              store the postrm takes; and on an interface that stays, the
+//              options written on it: the routing stamp with the peer's
+//              route_allowed_ips it brought, the DNS override (a `dns` the
+//              user changed since is theirs and stays), and the ULA addressing
+//              claimed on it.
+//   dhcp       the router-advertisement options claimed on the user's
+//              networks, put back as they were found (release_section).
+//   rt_tables  every line the package registered.
+//   underlay   the endpoint guards and the tunlinks it wrote
+//              (burrow.underlay uninstall_cleanup).
+//
+// The claimed sections are released, not handed on: there is no other
+// instance to succeed them once the package is gone, and the saved values
+// next to the stamp are the user's own configuration, back exactly as it was.
+//
+// Everything is collected first and deleted after: a deletion during a foreach
+// hides the section that follows it from the walk, and a commit of deletions
+// leaves a cursor's iteration state unreliable (commit_routing starts a fresh
+// one for that reason). Nothing is committed here — the caller owns the
+// transaction (burrow.apply uninstall): it checks each commit, has the daemons
+// load the result, and fails the removal on anything they refuse.
+//
+// Returns { changed_network, changed_firewall, changed_dhcp, rt_tables,
+// v6_ra, notes, removed }: the change flags say which config has to be
+// committed and which daemon reloaded; v6_ra is the ra_refresh plan for the
+// networks whose announcement was given back.
+function uninstall(uci) {
+	let out = { changed_network: false, changed_firewall: false, changed_dhcp: false,
+		rt_tables: false, v6_ra: [], notes: [],
+		removed: { interfaces: [], peers: 0, network: 0, firewall: 0, dhcp: 0 } };
+
+	// The underlay's own: the endpoint guards and the pins it wrote, on every
+	// interface, the package's included.
+	if (require('burrow.underlay').uninstall_cleanup(uci))
+		out.changed_network = true;
+
+	let ifaces = [], peers = [], stamped = [], claimed = [], strip = [];
+	uci.foreach('network', null, function(sec) {
+		let t = sec['.type'];
+		if (t == 'interface') {
+			if (sec.vpn_type == 'burrow') {
+				push(ifaces, sec['.name']);
+				return;
+			}
+			// A section that stays: the options this package wrote on it go.
+			let opts = [];
+			if (sec[MARK + '_routing'] == '1')
+				push(opts, MARK + '_routing');
+			if (sec[MARK + '_dns'] != null)
+				push(opts, MARK + '_dns');
+			if (length(opts))
+				push(strip, { section: sec['.name'], opts: opts,
+					peer: (index(opts, MARK + '_routing') >= 0) ? find_peer(uci, sec['.name']) : null,
+					dns: uci.get('network', sec['.name'], 'dns'), stamp: sec[MARK + '_dns'] });
+			if (sec[V6_MARK] != null)
+				push(claimed, { section: sec['.name'], net: sec['.name'] });
+			return;
+		}
+		if (t == 'device') {
+			if (sec[V6_MARK] != null)
+				push(claimed, { section: sec['.name'], device: true });
+			return;
+		}
+		if (type(t) == 'string' && index(t, 'wireguard_') == 0)
+			return;
+		if (sec[MARK] == '1')
+			push(stamped, sec['.name']);
+	});
+	// The peers of the interfaces that go. Resolved apart from the walk
+	// above: a peer section can be listed before its interface. A peer that
+	// carries the core's own stamps but names no interface any more is an
+	// orphan of this package and goes too.
+	uci.foreach('network', null, function(sec) {
+		let t = sec['.type'];
+		if (type(t) != 'string' || index(t, 'wireguard_') != 0)
+			return;
+		if (index(ifaces, sec.interface) >= 0 || sec.burrow_gateway != null || sec.burrow_entry != null)
+			push(peers, sec['.name']);
+	});
+	for (let p in peers)
+		uci.delete('network', p);
+	for (let i in ifaces)
+		uci.delete('network', i);
+	for (let s in stamped)
+		uci.delete('network', s);
+	for (let st in strip) {
+		for (let o in st.opts)
+			uci.delete('network', st.section, o);
+		// route_allowed_ips went onto the peer along with the routing stamp;
+		// it goes with it, as the enforcement's own teardown takes it.
+		if (st.peer != null && uci.get('network', st.peer, 'route_allowed_ips') != null)
+			uci.delete('network', st.peer, 'route_allowed_ips');
+		// The resolvers are the user's if they changed them since; the stamp
+		// records what was written, so the comparison is exact.
+		if (st.stamp != null && join(' ', as_list(st.dns)) == st.stamp)
+			uci.delete('network', st.section, 'dns');
+	}
+	// The ULA addressing on the steered networks and the IPv6 switched on for
+	// it on their bridge.
+	for (let c in claimed) {
+		if (c.device)
+			release_section(uci, 'network', c.section, V6_DEV_OPTS);
+		else
+			release_section(uci, 'network', c.section, v6_lan_opts(c.net));
+	}
+	let held_dhcp = [];
+	uci.foreach('dhcp', 'dhcp', function(sec) {
+		if (sec[V6_MARK] != null)
+			push(held_dhcp, { section: sec['.name'], net: sec.interface });
+	});
+	for (let d in held_dhcp) {
+		release_section(uci, 'dhcp', d.section, V6_DHCP_OPTS);
+		// The clients of that network are told now rather than at the next
+		// scheduled advertisement (ra_refresh, run by the caller after the
+		// reloads), exactly as a release on a disconnect does.
+		if (d.net != null && uci.get('network', d.net) != null)
+			push(out.v6_ra, { net: d.net, want: false });
+	}
+	if (length(peers) || length(ifaces) || length(stamped) || length(strip) || length(claimed))
+		out.changed_network = true;
+	if (length(held_dhcp))
+		out.changed_dhcp = true;
+
+	let fw = [];
+	uci.foreach('firewall', null, function(sec) {
+		if (sec[MARK] == '1')
+			push(fw, sec['.name']);
+	});
+	for (let s in fw)
+		uci.delete('firewall', s);
+	out.changed_firewall = length(fw) > 0;
+
+	out.rt_tables = drop_all_rt_tables();
+	out.removed = { interfaces: ifaces, peers: length(peers), network: length(stamped),
+		firewall: length(fw), dhcp: length(held_dhcp) };
+	return out;
+}
+
 return { detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
 	ra_budget_ms,
 	is_lan_side, v6_decline_reason, net_is_way_out, way_out_reason,
 	device_is_lan_side, device_way_out_reason, networks_on_device,
 	has_default_route, zones_of, zone_is_uplink, net_device, device_path,
 	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu,
-	ensure_rt_table, drop_rt_table, netifd_dump, wan_verdicts, wan_uplinks,
+	ensure_rt_table, drop_rt_table, drop_all_rt_tables, netifd_dump, wan_verdicts, wan_uplinks,
 	stack_refusal, route_device, reconcile_endpoint_guard, endpoint_literal,
-	GUARD_PRIORITY, mark_network_pending, network_pending, activate_network,
-	owe_network, settle_network, local_subnets, tunnel_networks };
+	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
+	owe_network, settle_network, local_subnets, tunnel_networks,
+	FIREWALL_INIT, FIREWALL_PENDING, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
+	odhcpd_owed, odhcpd_paid, uninstall };

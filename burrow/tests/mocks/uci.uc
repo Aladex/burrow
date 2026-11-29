@@ -72,6 +72,19 @@ function store() {
 	return global.MOCK_UCI;
 }
 
+// The configs whose commit fails, as libuci's does on a full or read-only
+// flash. An in-process test wraps its cursor's commit; a spawned interpreter
+// cannot be handed one, so BURROW_MOCK_UCI_REFUSE_COMMIT (comma-separated)
+// names them instead: the same transport as BURROW_MOCK_UCI, handing a child
+// the fault the test wants.
+function refused_commits() {
+	if (global.MOCK_UCI_REFUSE == null) {
+		let r = getenv('BURROW_MOCK_UCI_REFUSE_COMMIT');
+		global.MOCK_UCI_REFUSE = r ? filter(split(r, ','), (c) => c != '') : [];
+	}
+	return global.MOCK_UCI_REFUSE;
+}
+
 // Names for sections created by add(). libuci derives them from a hash of the
 // file, so they are opaque and stable; a counter is opaque and stable too, and
 // keeps a failing test reproducible.
@@ -193,7 +206,13 @@ export function cursor() {
 			return done(true);
 		},
 		save: function() { return done(true); },
-		commit: function() { return done(true); },
+		commit: function(conf) {
+			if (index(refused_commits(), conf) >= 0) {
+				err = 'I/O error';
+				return null;
+			}
+			return done(true);
+		},
 		changes: function() { return done([]); },
 		revert: function() { return done(true); },
 		error: function() { return err; }
