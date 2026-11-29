@@ -64,7 +64,7 @@ _apply.connect_one = function(uci, iface, server, env) {
 	env.peer = b.peer || null;
 	if (b.error)
 		return false;
-	_apply.write_relay(uci, iface, server, b.peer, env.res.s, env.reg, b.entry);
+	_apply.write_relay(uci, iface, server, b.peer, env.res.s, b.entry);
 	uci.commit('network');
 	return true;
 };

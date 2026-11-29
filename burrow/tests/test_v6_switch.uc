@@ -464,10 +464,13 @@ const WEDGE_S = 10;
 		public_key: server.endpoints[0].public_key, allowed_ips: [ '0.0.0.0/0', '::/0' ] };
 	const SHARED6 = 'fd00:2::2/128';
 	let reg = { addresses: [ '10.2.0.2/32', SHARED6 ] };
+	// The registration's addresses, as burrow.registration writes them.
+	uci.set('network', 'pv_media', 'addresses', reg.addresses);
+	uci.set('network', 'pv_other', 'addresses', reg.addresses);
 	_apply.write_relay(uci, 'pv_media', server, peer,
-		ssteer({ routing_table: 'pv_media' }), reg, null);
+		ssteer({ routing_table: 'pv_media' }), null);
 	_apply.write_relay(uci, 'pv_other', server, peer,
-		ssteer({ name: 'other', interface: 'pv_other', routing_table: 'pv_other' }), reg, null);
+		ssteer({ name: 'other', interface: 'pv_other', routing_table: 'pv_other' }), null);
 
 	eq('shared /128: both instances carry the very same tunnel addresses',
 		global.MOCK_UCI.network.pv_media.addresses,

@@ -401,6 +401,9 @@ function reconcile_one(uci, s, by, data) {
 	let nohost = uci.get('network', iface, 'nohostroute') == '1';
 	let owner = _underlay.pin_owner(uci, iface);
 	let st = by[iface];
+	// A registration generation the interface has not been brought up on:
+	// owed whether the interface is down or still up on its previous one.
+	let owed = _registration.owed(_registration.read(name));
 
 	if (st && st.up) {
 		let why = _underlay.leak(data, ep.addr);
@@ -419,12 +422,14 @@ function reconcile_one(uci, s, by, data) {
 				_common.log(name + ': endpoint pinned to uplink ' + res.iface);
 			}
 		}
-		_underlay.unpark(name, 'connected');
-		_underlay.forget_leaks(name);
-		return 'up';
-	}
-	if (st && st.pending)
+		if (!owed) {
+			_underlay.unpark(name, 'connected');
+			_underlay.forget_leaks(name);
+			return 'up';
+		}
+	} else if (st && st.pending) {
 		return 'pending';
+	}
 
 	// Ours to bring back: what is waiting (parked by the gate, held after a
 	// leak, a failed reload) and, for an instance we pin, a pin whose
@@ -435,7 +440,7 @@ function reconcile_one(uci, s, by, data) {
 	let pin = uci.get('network', iface, 'tunlink');
 	let gone = !nohost && owner == 'managed' &&
 		(pin == _underlay.NO_UPLINK || !(by[pin] && by[pin].up));
-	if (!waiting && !gone)
+	if (!waiting && !gone && !owed)
 		return 'down';
 	let d = _underlay.decide(uci, s, data);
 	if (!d.go) {
@@ -451,7 +456,7 @@ function reconcile_one(uci, s, by, data) {
 		return 'busy';
 	let up = false;
 	try {
-		up = bring_up(iface, uci);
+		up = owed ? _apply.catch_up(uci, name).caught_up : bring_up(iface, uci);
 	} catch (e) {
 		_common.log(name + ': bringing the tunnel up failed: ' + e);
 	}

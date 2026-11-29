@@ -482,17 +482,21 @@ function config(sections) {
 	let uci = cursor();
 	R.ensure(uci, I.resolve(uci, 'main'));
 	uci.set('network', 'burrow', 'auto', '1');
+	// Through the gate without an uplink check, and with netifd accepting
+	// the reload and the ifup (stubs/ubus, stubs/ifup): the activation
+	// completes, so nothing is owed afterwards.
+	uci.set('network', 'burrow', 'nohostroute', '1');
 	uci.set('network', 'burrow', 'addresses', [ '10.99.9.9/32' ]);
 	uci.commit('network');
+	writefile(STATE + '/ubus-reload-ok', '');
+	writefile(STATE + '/ifup-ok', '');
 	let r = A.renew_registration(uci, 'main');
 	check('a renewal with new addresses reports key_changed', r.ok === true && r.key_changed === true, sprintf('%J', r));
-	// The activation goes through the same gate as an apply: without an
-	// uplink in this test it is parked there, and says so.
 	let activated = function(x) {
-		return index(readfile(STATE + '/ifup.log') || '', 'ifup burrow') >= 0 ||
-			(x.restarted === false && type(x.waiting_for_uplink) == 'string');
+		return index(readfile(STATE + '/ifup.log') || '', 'ifup burrow') >= 0 && x.restarted === true &&
+			!R.owed(R.read('main'));
 	};
-	check('and brings the interface up on them (or parks it at the uplink gate)', activated(r), sprintf('%J', r));
+	check('and brings the interface up on them', activated(r), sprintf('%J', r));
 	unlink(STATE + '/ifup.log');
 	r = A.renew_registration(uci, 'main');
 	check('a renewal that changes nothing leaves the interface alone', r.ok === true && r.key_changed === false &&
@@ -517,6 +521,8 @@ function config(sections) {
 		sprintf('%J', uci.get('network', 'burrow', 'dns')));
 	unlink(R.STORE);
 	unlink(STATE + '/ifup.log');
+	unlink(STATE + '/ifup-ok');
+	unlink(STATE + '/ubus-reload-ok');
 }
 
 // ── an activation that fails stays owed until it succeeds ───────────────
@@ -567,6 +573,166 @@ function config(sections) {
 	unlink(R.STORE);
 }
 
+// ── the interface catches up with every registration generation ─────────
+// The record's generation moves with the key, the addresses and the
+// resolvers; the interface's catches up only once it was brought up on them.
+// Whatever stopped in between — a process that died, an ifup that failed
+// while the old tunnel kept running, a renewal that failed after a repair, an
+// apply that interleaved with a renewal — leaves that difference, and the
+// next tick acts on it.
+{
+	const UL = require('burrow.underlay');
+	const ROT = require('burrow.rotate');
+	const CMN = require('burrow.common');
+	let real_write = R.io.write_store, real_commit = R.io.commit_network;
+	let real_dump = RT.netifd_dump;
+	let up_now = false;
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: up_now, proto: 'wireguard' } ] }; };
+	writefile(STATE + '/ubus-reload-ok', '');
+	let ifups = function() { return length(match(readfile(STATE + '/ifup.log') || '', /ifup burrow/g)); };
+	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let agree = function(uci) {
+		let rec = R.read('main');
+		return rec != null && rec.pending == null &&
+			sprintf('%J', rec.registration.addresses) == sprintf('%J', uci.get('network', 'burrow', 'addresses'));
+	};
+	// A registered, running instance; the interface then made to disagree
+	// with the next renewal's addresses.
+	let running = function() {
+		unlink(R.STORE);
+		unlink(STATE + '/local.json');
+		unlink(STATE + '/ifup.log');
+		unlink(STATE + '/ifup-ok');
+		UL.unpark('main');
+		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', cache_dir: RUN, country_code: 'nl' } },
+			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' },
+				peer_burrow: { '.type': 'wireguard_burrow', interface: 'burrow', endpoint_host: '198.51.100.7',
+					endpoint_port: '51820', public_key: KEY } }, firewall: {}, dhcp: {} };
+		let uci = cursor();
+		let res = I.resolve(uci, 'main');
+		let kr = R.ensure(uci, res);
+		R.mark_active('main', kr.gen);
+		uci.set('network', 'burrow', 'addresses', [ '10.99.9.9/32' ]);
+		uci.commit('network');
+		return { uci: uci, res: res };
+	};
+
+	// A renewal that died right after the interface commit: settled, but
+	// never brought up. Not due — and yet the next tick brings it up.
+	let f = running();
+	let r = R.renew(f.uci, f.res);
+	let rec = R.read('main');
+	check('a renewal that stopped after its interface commit leaves the activation owed', r.ok === true &&
+		R.owed(rec) === true && R.due(rec, time()) === false, sprintf('%J', rec));
+	writefile(STATE + '/ifup-ok', '');
+	up_now = true;
+	let out = ROT.uplink_reconcile(f.uci);
+	check('the next tick brings the interface up on it, though the old one is up', out.main == 'brought up' &&
+		ifups() == 1 && R.owed(R.read('main')) === false, sprintf('%J', [ out, R.read('main') ]));
+	out = ROT.uplink_reconcile(f.uci);
+	check('and the tick after has nothing left to do', out.main == 'up' && ifups() == 1, sprintf('%J', out));
+
+	// The same, with the mark still set (it is cleared after the commit).
+	f = running();
+	let writes = 0;
+	R.io.write_store = function(all) { return (writes++ == 0) ? real_write(all) : false; };
+	r = R.renew(f.uci, f.res);
+	R.io.write_store = real_write;
+	check('a renewal whose mark stays after the interface commit is due', r.repair_pending === true &&
+		R.due(R.read('main'), time()) === true);
+	writefile(STATE + '/ifup-ok', '');
+	r = A.renew_registration(f.uci, 'main');
+	check('the next tick keeps it and brings the interface up on it', r.ok === true && r.repaired == 'kept' &&
+		r.restarted === true && ifups() == 1 && !R.owed(R.read('main')) && agree(f.uci) &&
+		calls().renew == 1, sprintf('%J', [ r, calls() ]));
+
+	// A repair whose renewal then fails: still due, and done once the
+	// provider answers.
+	f = running();
+	let first = R.read('main');
+	writes = 0;
+	R.io.write_store = function(all) { return (writes++ == 0) ? real_write(all) : false; };
+	R.io.commit_network = function(uci) { return false; };
+	r = R.renew(f.uci, f.res);
+	R.io.write_store = real_write;
+	R.io.commit_network = real_commit;
+	check('a renewal that left a repair behind says so', r.needs_repair === true, sprintf('%J', r));
+	let prov = f.res.provider;
+	let real_register = prov.register_key;
+	prov.register_key = function(ctx, key, prev) { return { ok: false, error: { code: 'network', message: 'no route' } }; };
+	r = A.renew_registration(f.uci, 'main');
+	prov.register_key = real_register;
+	rec = R.read('main');
+	check('a tick whose repair is followed by a failed renewal fails', r.ok === false && r.repaired == 'reverted' &&
+		r.error.code == 'network', sprintf('%J', r));
+	check('and puts the previous registration back, still due although its own time is far', rec.pending == null &&
+		sprintf('%J', rec.registration) == sprintf('%J', first.registration) && R.renew_at(rec) > time() + 86400 &&
+		R.due(rec, time()) === true, sprintf('%J', rec));
+	writefile(STATE + '/ifup-ok', '');
+	r = A.renew_registration(f.uci, 'main');
+	rec = R.read('main');
+	check('the tick after renews it, and it is not due any more', r.ok === true && r.key_changed === true &&
+		R.due(rec, time()) === false && agree(f.uci) && !R.owed(rec), sprintf('%J', [ r, rec ]));
+
+	// An activation that failed while the old tunnel kept running.
+	f = running();
+	r = A.renew_registration(f.uci, 'main');
+	check('a renewal whose ifup fails stays owed', r.ok === false && r.activation_pending === true &&
+		R.owed(R.read('main')) === true && UL.waiting('main') == A.ACTIVATION_FAILED, sprintf('%J', r));
+	up_now = true;
+	out = ROT.uplink_reconcile(f.uci);
+	check('the tick retries it although netifd reports the old interface up', out.main == 'waiting' &&
+		ifups() == 2 && R.owed(R.read('main')) === true, sprintf('%J', [ out, ifups() ]));
+	writefile(STATE + '/ifup-ok', '');
+	out = ROT.uplink_reconcile(f.uci);
+	check('and brings it up once ifup works, owing nothing after', out.main == 'brought up' && ifups() == 3 &&
+		R.owed(R.read('main')) === false && UL.waiting('main') == null, sprintf('%J', [ out, UL.waiting('main') ]));
+	out = ROT.uplink_reconcile(f.uci);
+	check('so the tick after leaves the running tunnel alone', out.main == 'up' && ifups() == 3, sprintf('%J', out));
+
+	// An apply with a renewal in between its registration and its peer
+	// write: the renewal's key and addresses stay together, and the
+	// generation the apply did not bring up stays owed.
+	f = running();
+	up_now = false;
+	writefile(STATE + '/ifup-ok', '');
+	CACHE.write_cache(CACHE.build_document('local', [ SV.server('NL#1', { country: 'nl', host: '198.51.100.7' }) ]),
+		CMN.cache_file_path(CMN.load_settings(f.uci, 'main'), 'local'));
+	let ap = A.apply(f.uci, 'main');
+	check('an apply brings the interface up and owes nothing', ap.state == 'success' && agree(f.uci) &&
+		!R.owed(R.read('main')), sprintf('%J', ap));
+	let applied_rec = R.read('main');
+	// The renewal's addresses differ from what this apply registered.
+	let moved = { ...applied_rec, registration: { ...applied_rec.registration, id: 'dev-main-7' } };
+	R.restore('main', moved);
+	let real_peer = prov.peer, renewed = null;
+	prov.peer = function(ctx, server, hop_mode, entry) {
+		if (renewed == null)
+			renewed = R.renew(f.uci, I.resolve(f.uci, 'main'));
+		return real_peer(ctx, server, hop_mode, entry);
+	};
+	ap = A.apply(f.uci, 'main');
+	prov.peer = real_peer;
+	rec = R.read('main');
+	check('a renewal between an apply\'s registration and its peer write goes through', renewed && renewed.ok === true &&
+		renewed.addresses_changed === true, sprintf('%J', renewed));
+	check('and the interface carries that renewal\'s addresses, as the store does', ap.state == 'success' &&
+		agree(f.uci) && index(rec.registration.addresses[0], '10.64.7.') == 0,
+		sprintf('%J', [ ap.state, rec.registration.addresses, f.uci.get('network', 'burrow', 'addresses') ]));
+	check('and its generation, which the apply did not bring up, is still owed', R.owed(rec) === true);
+	out = ROT.uplink_reconcile(f.uci);
+	check('until the next tick catches up on it', out.main == 'brought up' && !R.owed(R.read('main')) &&
+		agree(f.uci), sprintf('%J', out));
+
+	RT.netifd_dump = real_dump;
+	UL.unpark('main');
+	unlink(STATE + '/ubus-reload-ok');
+	unlink(STATE + '/ifup-ok');
+	unlink(STATE + '/ifup.log');
+	unlink(R.STORE);
+}
+
 // ── a first apply uses the resolvers its registration brought ────────────
 {
 	unlink(R.STORE);
@@ -592,11 +758,11 @@ function config(sections) {
 	let s = { name: 'main', mode_ipv6: true };
 	let srv = SV.server('NL#1');
 	let base = { endpoint_host: '192.0.2.1', endpoint_port: 51820, public_key: SV.KEY, allowed_ips: [ '0.0.0.0/0' ] };
-	A.write_relay(uci, 'burrow', srv, { ...base, persistent_keepalive: 0 }, s, null, null);
+	A.write_relay(uci, 'burrow', srv, { ...base, persistent_keepalive: 0 }, s, null);
 	let ka = null;
 	uci.foreach('network', 'wireguard_burrow', function(sec) { ka = sec.persistent_keepalive; });
 	check('a peer with keepalive 0 keeps it off', ka == '0', ka);
-	A.write_relay(uci, 'burrow', srv, base, s, null, null);
+	A.write_relay(uci, 'burrow', srv, base, s, null);
 	uci.foreach('network', 'wireguard_burrow', function(sec) { ka = sec.persistent_keepalive; });
 	check('a peer without one gets the default', ka == '25', ka);
 }

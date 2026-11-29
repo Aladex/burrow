@@ -183,14 +183,14 @@ SV.write(SV.doc(SERVERS), cpath);
 	unlink(RUN + '/burrow_rotate_state_media.json');
 }
 
-// ── 5. write_relay: the provider's peer, the registration's addresses and
-//       the core's stamps ─────────────────────────────────────────────────
+// ── 5. write_relay: the provider's peer and the core's stamps; the
+//       interface's addresses stay the registration's ───────────────────
 {
 	global.MOCK_UCI = {
 		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local',
 			country_code: 'nl', city_code: '', cache_dir: cdir } },
 		network: { burrow: { '.type': 'interface', proto: 'wireguard',
-			private_key: KEY, vpn_type: 'burrow' } }
+			private_key: KEY, vpn_type: 'burrow', addresses: [ '10.64.1.2/32', 'fd64::1:2/128' ] } }
 	};
 	let uci = cursor();
 	let res = _instance.resolve(uci, 'main');
@@ -200,7 +200,7 @@ SV.write(SV.doc(SERVERS), cpath);
 		aliases: [ 'node-nl-47.example.net' ] });
 	let b = build_peer(env, relay);
 	ok('the provider built a peer', b.peer != null && b.error == null);
-	write_relay(uci, 'burrow', relay, b.peer, res.s, reg, b.entry);
+	write_relay(uci, 'burrow', relay, b.peer, res.s, b.entry);
 
 	let net = global.MOCK_UCI.network;
 	let peerkey = null;
@@ -218,8 +218,9 @@ SV.write(SV.doc(SERVERS), cpath);
 	// aliases, so status and the picker speak the same identity.
 	eq('peer stamped with the server id', peer.burrow_gateway, 'NL#85');
 	eq('a one-hop peer carries no entry stamp', peer.burrow_entry, null);
-	eq('iface addresses come from the registration',
-		net.burrow.addresses, [ '10.64.7.2/32', 'fd64::7:2/128' ]);
+	// The registration writes those, under the instance lock, with the key.
+	eq('the peer write leaves the interface\'s addresses alone',
+		net.burrow.addresses, [ '10.64.1.2/32', 'fd64::1:2/128' ]);
 	eq('iface vpn_type', net.burrow.vpn_type, 'burrow');
 	eq('iface city stamp', net.burrow.burrow_city_code, 'nl-amsterdam');
 	eq('iface country stamp', net.burrow.burrow_country_code, 'nl');
@@ -231,7 +232,7 @@ SV.write(SV.doc(SERVERS), cpath);
 	eq('current_peer snapshots the gateway', saved.gateway, 'NL#85');
 	eq('current_peer snapshots the endpoint', saved.endpoint_host, '138.199.7.129');
 	let other = SV.server('NL#86', { ...NL, host: '138.199.7.130' });
-	write_relay(uci, 'burrow', other, build_peer(env, other).peer, res.s, reg, null);
+	write_relay(uci, 'burrow', other, build_peer(env, other).peer, res.s, null);
 	eq('iface ipv6 stamp follows a server without IPv6', net.burrow.burrow_ipv6, '0');
 	restore_peer(uci, 'burrow', saved);
 	let back = current_peer(uci, 'burrow');
@@ -249,7 +250,7 @@ SV.write(SV.doc(SERVERS), cpath);
 		hop_port: 3003, key: KEY }) ]);
 	let mb = build_peer({ res: mres, cache: mcache, reg: reg, uci: uci }, exit);
 	ok('a multi-hop peer picks an entry server', mb.entry != null && mb.entry.id == 'DE#1');
-	write_relay(uci, 'burrow', exit, mb.peer, mres.s, reg, mb.entry);
+	write_relay(uci, 'burrow', exit, mb.peer, mres.s, mb.entry);
 	let mp = current_peer(uci, 'burrow');
 	ok('and enters there on the exit\'s hop port',
 		mp.endpoint_host == '192.0.2.200' && mp.endpoint_port == '3002' && mp.gateway == 'SE#1');

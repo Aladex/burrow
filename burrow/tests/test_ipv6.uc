@@ -45,7 +45,7 @@ _apply.connect_one = function(uci, iface, server, env) {
 		[ server, s.hop_mode, null ]);
 	if (!r.ok)
 		return false;
-	_apply.write_relay(uci, iface, server, r.peer, s, env.reg, null);
+	_apply.write_relay(uci, iface, server, r.peer, s, null);
 	uci.commit('network');
 	return true;
 };
@@ -251,7 +251,7 @@ function shape() {
 			allowed_ips: [ '0.0.0.0/0', '::/0' ] };
 	};
 	let write = function(server, settings) {
-		_apply.write_relay(uci, 'pv_media', server, peer(server), settings || s, null, null);
+		_apply.write_relay(uci, 'pv_media', server, peer(server), settings || s, null);
 	};
 	write(SV.server('NL#1', { country: 'nl', city: 'Amsterdam', ipv6: true }));
 	eq('write_relay stamps 1 for a server that forwards IPv6',
@@ -1303,7 +1303,9 @@ function shape() {
 // The addresses a tunnel answers on are the ones the provider registered for
 // this key. An interface still carrying an address from an older
 // registration (or written by an older version) can send and never receive,
-// so a re-apply has to move it across rather than leave it behind.
+// so a re-apply has to move it across rather than leave it behind. That is
+// the registration's own write (burrow.registration ensure), made with the
+// key under the instance lock — never the peer write's.
 {
 	global.MOCK_UCI = {
 		burrow: { main: { '.type': 'instance', interface: 'pv_media', provider: 'local' } },
@@ -1312,20 +1314,19 @@ function shape() {
 			addresses: [ '10.2.0.2/32', '2001:db8:2::2/128' ] } }
 	};
 	let uci = cursor();
-	let s = _cmn.load_settings(uci);
-	let server = SV.server('NL#1', { country: 'nl', city: 'Amsterdam', ipv6: true });
-	let ep = server.endpoints[0];
-	let reg = { addresses: [ '10.64.1.2/32', 'fd64::1:2/128' ] };
-	_apply.write_relay(uci, 'pv_media', server, { endpoint_host: ep.host,
-		endpoint_port: ep.port, public_key: ep.public_key,
-		allowed_ips: [ '0.0.0.0/0', '::/0' ] }, s, reg, null);
-	eq('address: a re-apply writes the registration\'s addresses onto the interface',
+	let reg = { addresses: [ '10.64.1.2/32', 'fd64::1:2/128' ], id: 'dev-main-1', expires_at: time() + 86400 };
+	const _reg = require('burrow.registration');
+	_reg.record('main', 'local', reg, KEY, null, 1);
+	let kr = _reg.ensure(uci, require('burrow.instance').resolve(uci, 'main'));
+	ok('address: a re-apply keeps the registration', kr.ok === true && kr.registration.id == 'dev-main-1');
+	eq('address: and writes the registration\'s addresses onto the interface',
 		global.MOCK_UCI.network.pv_media.addresses, reg.addresses);
 	let carried = false;
 	for (let a in global.MOCK_UCI.network.pv_media.addresses)
 		if (index(a, '2001:db8:2::') >= 0)
 			carried = true;
 	ok('address: and does not leave the old one behind', carried == false);
+	_reg.forget('main');
 }
 
 // ── 22. neighbour discovery on the steered zone ──────────────────────────

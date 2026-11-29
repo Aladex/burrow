@@ -111,18 +111,19 @@ function restore_peer(uci, iface, saved) {
 		uci.delete('network', iface, 'burrow_ipv6');
 }
 
-// Write one server's peer onto the managed interface: the registration's
-// addresses, the provider's Peer, and the core's normalized stamps —
-// burrow_gateway (Server.id), burrow_entry (the entry server of a 'select'
-// mode), country and city codes, and burrow_ipv6 ('1' when the server
-// forwards IPv6 in the instance's hop mode). Never a provider's raw data.
-function write_relay(uci, iface, server, peer, s, reg, entry) {
+// Write one server's peer onto the managed interface: the provider's Peer,
+// and the core's normalized stamps — burrow_gateway (Server.id),
+// burrow_entry (the entry server of a 'select' mode), country and city
+// codes, and burrow_ipv6 ('1' when the server forwards IPv6 in the
+// instance's hop mode). Never a provider's raw data. The key and addresses
+// are not written here: burrow.registration writes them, under the
+// instance's lock, so a renewal in between cannot leave the interface with
+// the addresses of one registration and the key of another.
+function write_relay(uci, iface, server, peer, s, entry) {
 	uci.set('network', iface, 'proto', 'wireguard');
 	uci.set('network', iface, 'vpn_type', 'burrow');
 	uci.set('network', iface, 'auto', '1');
 	uci.delete('network', iface, 'burrow_ipv6_unmet');
-	if (type(reg) == 'object' && type(reg.addresses) == 'array' && length(reg.addresses))
-		uci.set('network', iface, 'addresses', reg.addresses);
 
 	if (s.routing_table && s.routing_table != '') {
 		uci.set('network', iface, 'ip4table', s.routing_table);
@@ -209,6 +210,9 @@ function instance_of(uci, iface) {
 // waiting for an uplink" from "ifup failed" — the first must stop a candidate
 // loop, the second moves on to the next server.
 let last_park = null;
+// The instance and registration generation the running apply registered or
+// found (apply_inner), marked active once the apply succeeded.
+let applied = null;
 const RELOAD_FAILED = 'netifd has not loaded the endpoint guard (network reload failed); ' +
 	'not bringing the tunnel up until it has';
 // The park reason of an activation the gate let through but ifup did not
@@ -321,7 +325,7 @@ function connect_one(uci, iface, server, env) {
 		log(sprintf('%s: %s: %s', env.res.s.name, server.id, b.error));
 		return false;
 	}
-	write_relay(uci, iface, server, b.peer, env.res.s, env.reg, b.entry);
+	write_relay(uci, iface, server, b.peer, env.res.s, b.entry);
 	uci.commit('network');
 	return bring_up(iface, uci);
 }
@@ -867,6 +871,7 @@ function apply_inner(uci, instance) {
 	let kr = ensure_registration(uci, res);
 	if (!kr.ok)
 		return { state: 'failure', error: kr.error.message, code: kr.error.code };
+	applied = { name: s.name, gen: kr.gen };
 	// A DNS variant bound to the registration has its resolvers only now:
 	// the settings were resolved before a first registration existed.
 	s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, kr.registration);
@@ -1042,18 +1047,60 @@ function apply_inner(uci, instance) {
 		error: 'could not reach any server for the current selection; restored the previous connection' };
 }
 
+// Bring the running interface up to its registration's generation
+// (burrow.registration owed): the resolvers through the routing enforcement
+// (they are part of the DNS override), then the interface up again on its key
+// and addresses. Both reload netifd, so both run between a WAN snapshot and
+// its heal, as in apply and rotation. The generation is marked active only
+// once both went through; until then the reconcile retries it on every tick
+// (rotate.uplink_reconcile), whether or not the registration is due and
+// whether or not the interface is up on its previous configuration. An
+// activation the gate let through but ifup did not complete is reported as a
+// failure, and parked so status and the log say why.
+// Returns { ok, caught_up, dns_applied?, restarted?, waiting_for_uplink?,
+// activation_pending?, error? }; caught_up is false when nothing was owed.
+function catch_up(uci, instance, res) {
+	res = res || _instance.resolve(uci, instance);
+	if (!res.ok)
+		return { ok: false, caught_up: false, error: { code: 'invalid_input', message: res.error } };
+	let s = res.s;
+	let iface = validate_interface(s.interface);
+	let rec = _registration.read(s.name);
+	if (!iface || !s.enabled || !_registration.owed(rec))
+		return { ok: true, caught_up: false };
+	// Before anything below reloads netifd: what the heal puts back.
+	let snap = wan_default_snapshot();
+	let out = { ok: true, caught_up: false };
+	s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, rec.registration);
+	let routing = enforce_routing(uci, s);
+	uci = commit_routing(uci, routing, iface);
+	out.dns_applied = true;
+	let up = true;
+	if (uci.get('network', iface, 'auto') != '0') {
+		up = out.restarted = bring_up(iface, uci);
+		if (!up && last_park) {
+			// Parked by the underlay gate: the interface comes up on the new
+			// configuration as soon as an uplink covers it, and the caller
+			// says so.
+			out.waiting_for_uplink = last_park;
+		} else if (!up) {
+			_underlay.park(s.name, ACTIVATION_FAILED);
+			out.ok = false;
+			out.activation_pending = true;
+			out.error = { code: 'provider', message: 'the registration is stored, but ' + ACTIVATION_FAILED };
+		}
+	}
+	if (up)
+		out.caught_up = _registration.mark_active(s.name, rec.gen);
+	restore_wan_default(snap);
+	return out;
+}
+
 // Renew one instance's registration in place (the daemon schedules it from
-// refresh_at/expires_at; rpcd offers it on demand), and make a change take
-// effect: new resolvers go through the routing enforcement (they are part of
-// the DNS override), and a new key or new addresses bring the interface up
-// again on its new configuration — a tunnel left running on the old key
-// would stop working the moment the provider dropped it.
-//
-// Both reload netifd, so both run between a WAN snapshot and its heal, as in
-// apply and rotation. An activation the gate let through but ifup did not
-// complete is reported as a failure and parked: the reconcile retries it on
-// every tick (rotate.uplink_reconcile) whether or not the registration is
-// due again, and the park is gone once the tunnel comes up.
+// refresh_at/expires_at; rpcd offers it on demand), and catch the interface
+// up when that changed its key, addresses or resolvers — or when an earlier
+// change has still not been brought up (catch_up). A tunnel left running on
+// the old key would stop working the moment the provider dropped it.
 function renew_registration(uci, instance) {
 	let res = _instance.resolve(uci, instance);
 	if (!res.ok)
@@ -1061,40 +1108,24 @@ function renew_registration(uci, instance) {
 	let r = _registration.renew(uci, res);
 	if (!r.ok)
 		return r;
-	let s = res.s;
-	let iface = validate_interface(s.interface);
-	if (!iface || !s.enabled || !(r.dns_changed || r.key_changed))
-		return r;
-	// Before anything below reloads netifd: what the heal puts back.
-	let snap = wan_default_snapshot();
-	if (r.dns_changed) {
-		s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, r.registration);
-		let routing = enforce_routing(uci, s);
-		uci = commit_routing(uci, routing, iface);
-		r.dns_applied = true;
-	}
-	if (r.key_changed && uci.get('network', iface, 'auto') != '0') {
-		r.restarted = bring_up(iface, uci);
-		if (!r.restarted && last_park) {
-			// Parked by the underlay gate: the interface comes up on the new
-			// configuration as soon as an uplink covers it, and the caller
-			// says so.
-			r.waiting_for_uplink = last_park;
-		} else if (!r.restarted) {
-			_underlay.park(s.name, ACTIVATION_FAILED);
-			r.ok = false;
-			r.activation_pending = true;
-			r.error = { code: 'provider', message: 'the renewed registration is stored, but ' + ACTIVATION_FAILED };
-		}
-	}
-	restore_wan_default(snap);
+	let a = catch_up(uci, instance, res);
+	for (let k in [ 'dns_applied', 'restarted', 'waiting_for_uplink', 'activation_pending', 'error' ])
+		if (a[k] != null)
+			r[k] = a[k];
+	if (!a.ok)
+		r.ok = false;
 	return r;
 }
 
 function apply(uci, instance) {
 	// Before anything here reloads netifd: what the heal puts back.
 	let snap = wan_default_snapshot();
+	applied = null;
 	let res = apply_inner(uci, instance);
+	// The interface is up on the generation this apply used, its resolvers
+	// enforced. One that moved on since (a renewal in between) stays owed.
+	if (type(res) == 'object' && res.state == 'success' && applied)
+		_registration.mark_active(applied.name, applied.gen);
 	restore_wan_default(snap);
 	return res;
 }
@@ -1456,7 +1487,7 @@ function delete_instance(uci, name) {
 }
 
 return {
-	ensure_registration, renew_registration, current_peer, restore_peer, write_relay,
+	ensure_registration, renew_registration, catch_up, current_peer, restore_peer, write_relay,
 	build_peer, endpoint_text, bring_up, parked, WAITING, ACTIVATION_FAILED,
 	instance_of,
 	verify_handshake, connect_one, apply, disconnect, clear_credentials,
