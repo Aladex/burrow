@@ -764,6 +764,214 @@ function removal(cfgfile, wait_s) {
 	unlink(ROT.UNINSTALL_MARK);
 }
 
+// ── 10. a write through the page that is already running ─────────────────
+// A provider's own rpc write (an import, a sign-in) holds no instance lock.
+// It holds the rpc write lock for its whole run instead, and the removal
+// waits for that too: an import paused inside the provider when the removal
+// starts finishes first, and nothing is written after the cleanup.
+push(REQUIRE_SEARCH_PATH, HERE + '/../../providers/wireguard/files/usr/share/ucode/*.uc');
+const WGC = loadfile(HERE + '/../../providers/wireguard/tests/fixtures/wg_confs.uc')();
+{
+	populate();
+	unlink(FW_LOG);
+	writefile(UBUS_OK, '');
+	let cfgfile = STATE + '/barrier-uci.json';
+	let out = STATE + '/barrier-out';
+	writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+	unlink(out);
+	let wg = I.provider('wireguard');
+	ok('the WireGuard provider loads', wg.ok === true, sprintf('%J', wg.problems));
+	let imp = wg.provider.rpc['import'];
+	let real = imp.call;
+	let during = {};
+	imp.call = function(ctx, args) {
+		system([ 'sh', '-c', '(' + removal(cfgfile, 600) + '; echo "rc=$?") > ' + out + ' 2>&1 &' ]);
+		for (let i = 0; i < 100 && !C.uninstall_held(); i++)
+			sleep(100);
+		sleep(800);
+		during = { held: C.uninstall_held(), reloads: lines(FW_LOG), out: readfile(out) || '' };
+		return real(ctx, args);
+	};
+	let rpc = loadfile(RPCD)().burrow;
+	let w = rpc.provider_rpc_write.call({ args: { provider: 'wireguard', method: 'import',
+		args: { name: 'home', country: 'de', text: WGC.HOME } } });
+	imp.call = real;
+	for (let i = 0; i < 600 && index(readfile(out) || '', 'rc=') < 0; i++)
+		sleep(100);
+	let o = readfile(out) || '';
+	ok('an import already under way when the removal starts completes', w.ok === true, sprintf('%J', w));
+	ok('the removal held at once and took nothing back while the import ran', during.held === true &&
+		length(during.reloads) == 0 && index(during.out, 'rc=') < 0, sprintf('%J', during));
+	ok('it finished once the import was done', match(o, /"uninstalled": true/) && match(o, /rc=0/), o);
+	ok('and let the rpc write lock go', stat(C.RPC_WRITE_LOCK) == null);
+	let again = rpc.provider_rpc_write.call({ args: { provider: 'wireguard', method: 'import',
+		args: { name: 'late', country: 'nl', text: WGC.HOME } } });
+	ok('a later import is refused', again.code == 'busy' && index(again.error, 'being removed') >= 0,
+		sprintf('%J', again));
+	let list = rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list', args: {} } });
+	ok('while the provider\'s reads still answer', list.code != 'busy' && list.error == null, sprintf('%J', list));
+	// A write that holds the lock when the removal's wait runs out fails it.
+	writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+	unlink(ROT.UNINSTALL_MARK);
+	let l = C.acquire_owned_lock(C.RPC_WRITE_LOCK);
+	let p = popen(removal(cfgfile, 1) + ' 2>/dev/null; echo "rc=$?"', 'r');
+	o = p ? trim(p.read('all') || '') : '';
+	if (p)
+		p.close();
+	C.release_owned_lock(l);
+	ok('a write that outlasts the wait fails the removal', match(o, /"uninstalled": false/) &&
+		match(o, /web interface is still running/) && match(o, /rc=1$/), o);
+	// A write that got past the first look before the hold, and then did
+	// not get to the lock until the whole removal was over: once it has the
+	// lock it finds the hold, and writes nothing.
+	unlink(ROT.UNINSTALL_MARK);
+	populate();
+	writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+	let real_acquire = C.acquire_owned_lock;
+	let removed = '';
+	C.acquire_owned_lock = function(path) {
+		if (path == C.RPC_WRITE_LOCK && removed == '') {
+			let q = popen(removal(cfgfile, 5) + ' 2>/dev/null; echo "rc=$?"', 'r');
+			removed = q ? trim(q.read('all') || '') : 'none';
+			if (q)
+				q.close();
+		}
+		return real_acquire(path);
+	};
+	// An import: nothing in the provider looks at the hold.
+	let late = rpc.provider_rpc_write.call({ args: { provider: 'wireguard', method: 'import',
+		args: { name: 'stalled', country: 'nl', text: WGC.HOME } } });
+	C.acquire_owned_lock = real_acquire;
+	ok('the removal ran in between, to the end', match(removed, /"uninstalled": true/), removed);
+	ok('a write that reaches the lock after the removal finds the hold and writes nothing', late.code == 'busy' &&
+		index(late.error, 'being removed') >= 0 && index(readfile(STATE + '/wireguard.json') || '', 'stalled') < 0,
+		sprintf('%J', late));
+	ok('and lets the lock go', stat(C.RPC_WRITE_LOCK) == null);
+	unlink(cfgfile);
+	unlink(out);
+	unlink(UBUS_OK);
+	unlink(ROT.UNINSTALL_MARK);
+	unlink(STATE + '/wireguard.json');
+}
+
+// ── 11. a reboot before the retry ─────────────────────────────────────────
+// A removal that failed leaves the package installed, and the hold with its
+// state, not on tmpfs: a reboot does not end it. At boot the service is not
+// started while it is there; a configuration reload does not lift it
+// either. Starting the service by hand, or a reinstall (whose postinst
+// enables and starts it), does.
+{
+	populate();
+	writefile(FW_FAILS, '1');
+	writefile(UBUS_OK, '');
+	let cfgfile = STATE + '/barrier-uci.json';
+	writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+	let p = popen(removal(cfgfile, 5) + ' 2>/dev/null; echo "rc=$?"', 'r');
+	let o = p ? trim(p.read('all') || '') : '';
+	if (p)
+		p.close();
+	unlink(FW_FAILS);
+	ok('a removal whose firewall reload is refused fails', match(o, /rc=1$/), o);
+	// The reboot: tmpfs is empty again.
+	system([ 'sh', '-c', 'rm -rf "$BURROW_RUN_DIR"/* "$BURROW_RUN_DIR"/.[!.]*' ]);
+	ok('after a reboot the removal is still held', C.uninstall_held());
+	let rpc = loadfile(RPCD)().burrow;
+	let w = rpc.apply_start.call({ args: { instance: 'main' } });
+	let c = rpc.create_instance.call({ args: { instance: 'late', provider: 'local' } });
+	ok('and the page\'s writes are still refused', w.code == 'busy' && c.code == 'busy' &&
+		global.MOCK_UCI.burrow.late == null, sprintf('%J', [ w, c ]));
+	ok('so is a registration', R.ensure(cursor(), I.resolve(cursor(), 'main'), false).ok === false);
+
+	// The init script under a stand-in for /etc/rc.common, in the order the
+	// real one uses: its own defaults, then the script, then procd's start,
+	// stop and reload; procd's calls are recorded.
+	let log = STATE + '/init.log';
+	let rc = STATE + '/rc.common';
+	writefile(rc, `#!/bin/sh
+initscript=$1; action=$2; shift 2
+start() { return 0; }
+stop() { return 0; }
+restart() { stop "$@"; start "$@"; }
+boot() { start "$@"; }
+enable() { echo enable >> "$LOG"; }
+. "$initscript"
+procd_open_instance() { echo "instance $1" >> "$LOG"; }
+procd_set_param() { :; }
+procd_close_instance() { :; }
+procd_add_reload_trigger() { :; }
+start() { start_service "$@"; }
+stop() { echo stop >> "$LOG"; }
+reload() { if type reload_service >/dev/null 2>&1; then reload_service "$@"; else start "$@"; fi; }
+$action "$@"
+`);
+	let init = function(...actions) {
+		unlink(log);
+		for (let a in actions)
+			system([ 'sh', '-c', 'LOG=' + log + ' sh ' + rc + ' ' + getenv('PVT_TESTS') +
+				'/../files/etc/init.d/burrow ' + a + ' 2>/dev/null' ]);
+		return split(trim(readfile(log) || ''), '\n');
+	};
+	eq('at boot the service is not started while the removal is held', init('boot'), [ '' ]);
+	ok('and the hold stays', C.uninstall_held());
+	eq('a configuration reload does not start it either', init('reload'), [ '' ]);
+	ok('nor lift the hold', C.uninstall_held());
+	eq('starting it by hand starts it', init('start'), [ 'instance burrow' ]);
+	ok('and lifts the hold', !C.uninstall_held());
+	eq('with no hold, the boot starts it', init('boot'), [ 'instance burrow' ]);
+	C.hold_for_uninstall();
+	eq('a reinstall (the postinst enables, then starts) starts it', init('enable', 'start'),
+		[ 'enable', 'instance burrow' ]);
+	ok('and lifts the hold', !C.uninstall_held());
+	unlink(rc);
+	unlink(log);
+	unlink(cfgfile);
+	unlink(UBUS_OK);
+	unlink(RT.FIREWALL_PENDING);
+	unlink(ROT.UNINSTALL_MARK);
+}
+
+// ── 12. the wait is on the monotonic clock ────────────────────────────────
+// NTP stepping the wall clock back while the removal waits does not add the
+// step to the wait. The clock, the wall time and sleep are simulated: a
+// lock held by a live owner, a 2 s wait, and the wall clock stepped back a
+// minute on the third poll.
+{
+	populate();
+	let l = C.acquire_owned_lock(R.instance_lock_path('main'));
+	let mono = 1000.0, wall = time(), polls = 0;
+	let real = { clock: global.clock, time: global.time, sleep: global.sleep };
+	global.clock = function(m) {
+		let v = m ? mono : wall;
+		return [ int(v), int((v - int(v)) * 1e9) ];
+	};
+	global.time = function() { return int(wall); };
+	global.sleep = function(ms) {
+		polls++;
+		// A runaway wait ends here rather than hanging the suite.
+		if (polls > 400)
+			die('the removal kept waiting');
+		mono += ms / 1000.0;
+		wall += ms / 1000.0;
+		if (polls == 3)
+			wall -= 60;
+		return true;
+	};
+	let q;
+	try {
+		q = ROT.quiesce_for_uninstall(cursor(), 2);
+	} catch (e) {
+		q = { ok: null, error: e.message };
+	}
+	global.clock = real.clock;
+	global.time = real.time;
+	global.sleep = real.sleep;
+	C.release_owned_lock(l);
+	ok('a live owner past the wait fails the removal', q.ok === false && index(q.error, 'main is still busy') >= 0,
+		sprintf('%J', q));
+	ok('after its bound, not the bound plus the step', mono - 1000 <= 2.5 && polls <= 12,
+		sprintf('waited %.1f s in %d polls', mono - 1000, polls));
+}
+
 unlink(FW_LOG);
 unlink(RA_LOG);
 unlink(FW_FAILS);

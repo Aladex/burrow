@@ -454,8 +454,15 @@ const hold_for_uninstall = _common.hold_for_uninstall;
 // `wait_s` beyond that bound means something is wrong: the removal then fails
 // and is retried, the hold staying in force.
 // { ok: true, release } or { ok: false, error }.
+// The wait runs on the monotonic clock: NTP stepping the wall clock back
+// while the removal waits would otherwise add the whole step to it.
+function monotonic() {
+	let c = clock(true);
+	return c ? c[0] + c[1] / 1e9 : time();
+}
+
 function quiesce_for_uninstall(uci, wait_s) {
-	let deadline = time() + wait_s;
+	let deadline = monotonic() + wait_s;
 	let held = [];
 	let release = function() {
 		for (let h in reverse(held))
@@ -469,11 +476,18 @@ function quiesce_for_uninstall(uci, wait_s) {
 				push(held, { owned: !aged, token: t });
 				return true;
 			}
-			if (time() >= deadline)
+			if (monotonic() >= deadline)
 				return false;
 			sleep(200);
 		}
 	};
+	// An rpc write first: one may hold an instance's locks after this one
+	// (an apply, a rotation), never in the opposite order.
+	if (!take(_common.RPC_WRITE_LOCK)) {
+		release();
+		return { ok: false, error: 'a change made through the web interface is still running after ' + wait_s +
+			' s; the removal is retried' };
+	}
 	for (let n in _common.list_instances(uci))
 		if (!take(lock_path(n)) || !take(_registration.instance_lock_path(n))) {
 			release();

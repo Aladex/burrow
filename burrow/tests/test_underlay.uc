@@ -1046,8 +1046,6 @@ function env_of(uci, name) {
 	ok('S2: the retry pays the earlier debt and succeeds', match(out, /"reloaded": true/) && match(out, /rc=0$/), out);
 	ok('S2: nothing owed afterwards', !_routing.network_pending());
 	unlink(STATE + '/ubus-reload-ok');
-	ok('S2: starting the service lifts the hold', index(readfile(getenv('PVT_TESTS') +
-		'/../files/etc/init.d/burrow') || '', 'rm -f /tmp/burrow_uninstalling') >= 0);
 	unlink(_rotate.UNINSTALL_MARK);
 
 	// The maintainer script: run the Makefile's prerm with the two commands

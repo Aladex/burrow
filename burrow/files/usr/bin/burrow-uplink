@@ -18,12 +18,13 @@
 // hold_for_uninstall): from then on no apply, rotation, renewal or teardown of
 // an instance starts, no rpc write is accepted and the reconcile does nothing,
 // so neither a hotplug event, the page nor a manual run can write back what
-// this removes. Then every instance's locks are taken (rotate
-// quiesce_for_uninstall), which waits for work that was already running — an
-// apply the page started a moment earlier — to finish first; they are held
-// until the cleanup is done. Work that does not finish within its own bound
-// fails the removal, to be retried. The hold stays: the package is going away,
-// and only starting the service again lifts it.
+// this removes. Then the rpc write lock and every instance's locks are taken
+// (rotate quiesce_for_uninstall), which waits for work that was already
+// running — an apply the page started a moment earlier, an import through the
+// page — to finish first; they are held until the cleanup is done. Work that
+// does not finish within its own bound fails the removal, to be retried. The
+// hold stays, across a reboot too: the package is going away, and only
+// starting the service again lifts it.
 
 'use strict';
 
@@ -35,7 +36,7 @@ const _apply = require('burrow.apply');
 
 if (length(ARGV) > 0 && ARGV[0] == '--uninstall') {
 	if (!_common.hold_for_uninstall()) {
-		printf('%J\n', { uninstalled: false, error: 'the removal could not be marked in ' + _common.RUN_DIR });
+		printf('%J\n', { uninstalled: false, error: 'the removal could not be marked in ' + _common.UNINSTALL_MARK });
 		exit(1);
 	}
 	// How long work already running may take to finish: its own bound and a
