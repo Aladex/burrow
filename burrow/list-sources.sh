@@ -55,10 +55,10 @@
 # A payload tree needs no parser: every file under it is installed because it
 # is there. Membership, not syntax.
 #
-# No installed path lacks a source file yet: the keep.d entry the package
-# Makefile will one day generate with `echo` does not exist today. When it
-# arrives it is a one-line generated file with nothing to syntax-check, so it
-# will simply sit outside every tree and every floor.
+# The one installed path with no source file is lib/upgrade/keep.d/burrow,
+# which the package Makefile generates with `echo`. There is nothing to
+# syntax-check about a one-line generated file, so it is simply not in any
+# tree and not in any floor.
 #
 # Every payload file must fall into a known category (see `classify`), so a
 # file of some new kind fails the run instead of slipping past both predicates.

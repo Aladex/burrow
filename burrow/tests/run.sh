@@ -11,6 +11,10 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 lib="$here/../files/usr/share/ucode"
 mocks="$here/mocks"
+fixture="$here/fixtures/logicals_sample.json"
+rpcd="$here/../files/usr/share/rpcd/ucode/burrow.uc"
+migrate="$here/../files/etc/uci-defaults/90-burrow-migrate"
+key="$(printf '00000000000000000000000000000001' | base64)"
 UCODE="${UCODE:-ucode}"
 
 # Every run gets its own state and scratch directories, and removes them again.
@@ -45,10 +49,36 @@ BURROW_RUN_DIR="${BURROW_RUN_DIR:-$own_tmp/run}"
 mkdir -p "$BURROW_RUN_DIR"
 export BURROW_RUN_DIR
 
+# Stub commands that only exist on a router (see stubs/ for what each one does
+# and how a test opts into the non-default behaviour). First on PATH, so a test
+# can drive a code path that shells out without a device.
+PATH="$here/stubs:$PATH"
+export PATH
+
 # Routing-table registry: the same relocation, so allocation can be tested
 # without writing to the host's /etc/iproute2/rt_tables.
 BURROW_RT_TABLES="${BURROW_RT_TABLES:-$BURROW_STATE_DIR/rt_tables}"
 export BURROW_RT_TABLES
+
+# odhcpd's init script: an absolute path on a router, so PATH cannot shadow it
+# the way it shadows ifup/ifdown. Pointed at a stub that records the calls, so
+# a test can assert that a fresh router advertisement was actually asked for.
+BURROW_ODHCPD_INIT="${BURROW_ODHCPD_INIT:-$here/stubs/odhcpd-init}"
+export BURROW_ODHCPD_INIT
+
+# The readiness budget the router-advertisement wait spends before giving up
+# (routing.uc ra_budget_ms). In production it is five seconds, and several
+# tests drive a wait all the way to its timeout — at the production value that
+# one file took 48 seconds, which is most of the cost of a mutation round.
+#
+# Shortened here rather than stubbed: this is the real knob, set the way an
+# owner with a slow router would set it, so the tests still exercise the real
+# code path. The one test that has to prove the PRODUCTION default works end
+# to end unsets this again in a child process (helpers/real-budget.uc) — a
+# fast suite that no longer tests the timeout would be a worse trade than a
+# slow one.
+BURROW_RA_SETTLE_MS="${BURROW_RA_SETTLE_MS:-300}"
+export BURROW_RA_SETTLE_MS
 
 if ! command -v "$UCODE" >/dev/null 2>&1; then
 	echo "ucode not found (set \$UCODE to a built interpreter); skipping" >&2
@@ -56,12 +86,22 @@ if ! command -v "$UCODE" >/dev/null 2>&1; then
 fi
 
 # A spawned child needs the interpreter and the same module search path this
-# suite runs with: test_mocks.uc asks a child ucode whether a suite's -L flags
-# resolve 'uloop', which a running test cannot ask of itself.
+# suite runs with: the peak-RSS guard in test_cache.uc spawns a fresh child
+# process so the number is the child's own VmHWM, and test_mocks.uc asks a
+# child ucode whether a suite's -L flags resolve 'uloop', which a running test
+# cannot ask of itself.
 export UCODE
 PVT_UCODE_L="-L '$mocks/*.uc' -L '$lib/*.uc'"
 [ -n "$UCODE_EXTRA_L" ] && PVT_UCODE_L="$PVT_UCODE_L -L '$UCODE_EXTRA_L'"
 export PVT_UCODE_L
+PVT_MEASURE="$here/measure_peak.uc"
+export PVT_MEASURE
+# Helpers a test invokes as a child process (see helpers/real-budget.uc).
+PVT_HELPERS="$here/helpers"
+export PVT_HELPERS
+# The tests directory itself, for the test that reads the package sources.
+PVT_TESTS="$here"
+export PVT_TESTS
 
 # With no match a POSIX glob stays literal, so an empty suite would otherwise
 # try to run a file named test_*.uc; a suite with no tests is a state to
@@ -74,9 +114,11 @@ for t in "$here"/test_*.uc; do
 	echo "== ${t##*/} =="
 	if [ -n "$UCODE_EXTRA_L" ]; then
 		"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$UCODE_EXTRA_L" \
+			-D fixture="$fixture" -D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 			-S "$t" || status=1
 	else
 		"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" \
+			-D fixture="$fixture" -D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 			-S "$t" || status=1
 	fi
 done

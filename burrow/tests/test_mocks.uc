@@ -244,9 +244,15 @@ function seed() {
 	// interpreter is asked, with the very -L flags run.sh hands every suite:
 	// if `import ... from 'uloop'` compiles there, a test could have imported
 	// it after all.
+	//
+	// `-c` before `-o`, and not the other way round: the interpreter sets its
+	// default output `./uc.out` WHEN it sees -c, so an -o that came first is
+	// overwritten and the compile leaves an empty uc.out in whatever directory
+	// the suite was started from. With -o after -c the flag is the one that
+	// stands, and whatever bytecode there might be goes to /dev/null.
 	let probe = (getenv('BURROW_RUN_DIR') || '/tmp') + '/uloop_probe.uc';
 	writefile(probe, "import * as uloop from 'uloop';\n");
-	let pr = popen(sprintf('%s %s -o /dev/null -c %s 2>&1',
+	let pr = popen(sprintf('%s %s -c -o /dev/null %s 2>&1',
 		getenv('UCODE') || 'ucode', getenv('PVT_UCODE_L') || '', probe), 'r');
 	let out = pr ? pr.read('all') : '';
 	let code = pr ? pr.close() : -1;

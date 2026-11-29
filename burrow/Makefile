@@ -18,22 +18,85 @@ define Package/burrow
   TITLE:=burrow multi-provider WireGuard client (core)
   URL:=https://github.com/Aladex/burrow
   PKGARCH:=all
-# Placeholder dependency: the full list (curl, ip, kmod-wireguard, the ucode
-# modules, rpcd, wireguard-tools) moves in with the core code, when there is
-# code to need it. Until then `+ucode` is what common.uc runs on.
-  DEPENDS:=+ucode
+# Every external command this package runs has to come from somewhere the
+# router is guaranteed to have; tests/test_target_commands.uc checks that list
+# against this one. `+ip` is here for a measured reason rather than a guess:
+# OpenWrt disables busybox's ip applet by default (netifd uses libnl instead),
+# and on the router this was found on, busybox indeed has no ip applet while
+# /usr/bin/ip comes from iproute2 installed for unrelated reasons. Without the
+# declaration the package installs happily onto a build that has neither, and
+# then five call sites fail silently — including the one that puts the WAN
+# default route back. `ip` is the virtual that ip-tiny and ip-full provide, so
+# an image carrying either satisfies it and nothing is pulled in twice.
+  DEPENDS:= \
+	+ca-bundle \
+	+curl \
+	+ip \
+	+kmod-wireguard \
+	+openssl-util \
+	+rpcd \
+	+rpcd-mod-ucode \
+	+ucode \
+	+ucode-mod-fs \
+	+ucode-mod-math \
+	+ucode-mod-ubus \
+	+ucode-mod-uci \
+	+ucode-mod-uloop \
+	+wireguard-tools
 endef
 
 define Package/burrow/description
 The provider-independent core of burrow, a multi-provider WireGuard client
 for OpenWrt: instances, interface generation, routing, kill switch, IPv6,
 server rotation and the server cache. Provider support arrives in separate
-packages on a fixed contract; this package is the skeleton those parts
-move into, and does nothing on its own yet.
+packages on a fixed contract.
 endef
 
 define Package/burrow/conffiles
 /etc/config/burrow
+endef
+
+# Removal takes back what the endpoint underlay wrote into /etc/config/network
+# (burrow.underlay uninstall_cleanup): the endpoint guards and the tunlinks
+# the package set, the sentinel included. Left behind, a sentinel tunlink
+# keeps its interface down forever with nothing left to replace it, and a
+# guard keeps refusing that address. In the prerm, while the ucode modules are
+# still installed, and with the service stopped first so its next tick cannot
+# put a guard back. Never on upgrade — the new version keeps them — and never
+# into a staging root. default_prerm hands this script its own path first, so
+# the upgrade word is looked for in every argument. If netifd does not accept
+# the reload, the removal fails (opkg: "prerm script failed") and can be
+# retried: the modules are still there, and the service stays stopped and the
+# hotplug hook inert meanwhile.
+define Package/burrow/prerm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ "$${PKG_UPGRADE}" = "1" ] && exit 0
+for a in "$$@"; do
+	[ "$$a" = upgrade ] && exit 0
+done
+/etc/init.d/burrow stop >/dev/null 2>&1
+/usr/bin/burrow-uplink --uninstall >/dev/null 2>&1 || exit 1
+exit 0
+endef
+
+# /etc/burrow holds runtime secrets that are not conffiles and cannot be
+# regenerated locally: session.json (Proton UID + access/refresh tokens) and
+# certificate.json (the key_seed of every instance's Ed25519 identity). Losing
+# them forces a full SRP re-login, so they must survive a firmware upgrade —
+# but they must not linger on disk once the package is gone.
+define Package/burrow/postrm
+#!/bin/sh
+# Only clean the live system, never a staging root, and never on upgrade
+# (opkg passes "upgrade <ver>" as $$1; apk exports PKG_UPGRADE and runs
+# pre-/post-upgrade instead of post-deinstall).
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ "$${PKG_UPGRADE}" = "1" ] && exit 0
+case "$$1" in
+	upgrade) exit 0 ;;
+esac
+rm -rf /etc/burrow
+exit 0
 endef
 
 # Script-only package: nothing to compile.
@@ -47,10 +110,37 @@ define Package/burrow/install
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/etc/config/burrow $(1)/etc/config/burrow
 
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/etc/init.d/burrow $(1)/etc/init.d/burrow
+
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_BIN) ./files/etc/uci-defaults/90-burrow-migrate $(1)/etc/uci-defaults/90-burrow-migrate
+
+	# Interface events into the endpoint-underlay reconcile; hotplug-call
+	# sources it, so data rather than an executable, like the stock hooks.
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
+	$(INSTALL_DATA) ./files/etc/hotplug.d/iface/95-burrow $(1)/etc/hotplug.d/iface/95-burrow
+
+	# Keep the runtime secret store (session + WireGuard certificates) across
+	# sysupgrade; without this the user has to re-run the SRP login by hand.
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	echo "/etc/burrow/" > $(1)/lib/upgrade/keep.d/burrow
+
 	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow
 	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/*.uc $(1)/usr/share/ucode/burrow/
 	$(SED) "s|^const VERSION = .*|const VERSION = '$(PKG_VERSION)-r$(PKG_RELEASE)';|" \
 		$(1)/usr/share/ucode/burrow/common.uc
+
+	$(INSTALL_DIR) $(1)/usr/share/rpcd/ucode
+	$(INSTALL_DATA) ./files/usr/share/rpcd/ucode/burrow.uc $(1)/usr/share/rpcd/ucode/burrow.uc
+
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN) ./files/usr/bin/burrow-apply $(1)/usr/bin/burrow-apply
+	$(INSTALL_BIN) ./files/usr/bin/burrow-cache-update $(1)/usr/bin/burrow-cache-update
+	$(INSTALL_BIN) ./files/usr/bin/burrow-instance-owners $(1)/usr/bin/burrow-instance-owners
+	$(INSTALL_BIN) ./files/usr/bin/burrow-rotate $(1)/usr/bin/burrow-rotate
+	$(INSTALL_BIN) ./files/usr/bin/burrow-service $(1)/usr/bin/burrow-service
+	$(INSTALL_BIN) ./files/usr/bin/burrow-uplink $(1)/usr/bin/burrow-uplink
 endef
 
 $(eval $(call BuildPackage,burrow))

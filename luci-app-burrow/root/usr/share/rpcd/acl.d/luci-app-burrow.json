@@ -2,11 +2,43 @@
 	"luci-app-burrow": {
 		"description": "Grant access to burrow status, configuration and control",
 		"read": {
+			"ubus": {
+				"burrow": [
+					"status",
+					"instances",
+					"auth_info",
+					"session_state",
+					"locations",
+					"servers",
+					"external_ip",
+					"refresh_status",
+					"client_versions",
+					"apply_status",
+					"account"
+				]
+			},
 			"uci": [
 				"burrow"
 			]
 		},
 		"write": {
+			"ubus": {
+				"burrow": [
+					"auth_finish",
+					"set_totp",
+					"refresh_session",
+					"logout",
+					"certificate_renew",
+					"apply",
+					"apply_start",
+					"disconnect",
+					"clear_credentials",
+					"refresh_locations",
+					"rotate_now",
+					"create_instance",
+					"delete_instance"
+				]
+			},
 			"uci": [
 				"burrow"
 			]
