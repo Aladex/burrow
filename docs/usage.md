@@ -90,14 +90,18 @@ know:
 - The import asks for the server's country: a `.conf` does not say where the
   server is, and the location picker needs it.
 - All imported files must share one `[Interface]`: the same `PrivateKey`, the
-  same `Address` lines and the same `DNS`. A file with another identity is
-  refused while any file of the current one is imported: remove those first.
-  It is refused too while an instance still holds a registration of the old
-  identity, and the refusal names them: press **Reset settings** (on `main`)
-  or **Delete** on each and set it up again, or press **Replace the identity**
-  on the refusal and confirm. The record is then forgotten, the file is
-  imported, and the instances named get the new key, addresses and DNS at
-  their next key renewal (within a day).
+  same `Address` lines and the same `DNS`. Two identities are never kept side
+  by side: a file with another identity is refused while any other file is
+  imported; remove those first. Replacing the only imported file, under its
+  own name, is how a new identity comes in — and so is importing into an
+  empty list — but only while no instance holds a registration of the old
+  identity. Removing the last file does not free the identity: a
+  registration keeps it, and the instance keeps its key and addresses. The
+  refusal names the instances: press **Reset settings** (on `main`) or
+  **Delete** on each and set it up again, or press **Replace the identity** on
+  the refusal and confirm. The record is then forgotten, the file is imported,
+  and the instances named get the new key, addresses and DNS at their next key
+  renewal (within a day).
 - The imported servers reach the pickers only after a server-list refresh:
   press **Update server list** under Advanced settings, as the notice after
   the import says.

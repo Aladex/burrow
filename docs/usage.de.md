@@ -92,16 +92,20 @@ Servern eines Anbieters. Drei Dinge sind zu wissen:
 - Der Import fragt nach dem Land des Servers: Eine `.conf` sagt nicht, wo der
   Server steht, die Standortwahl braucht es aber.
 - Alle importierten Dateien müssen ein und denselben `[Interface]` haben:
-  denselben `PrivateKey`, dieselben `Address`-Zeilen und denselben `DNS`. Eine
-  Datei mit anderer Identität wird abgelehnt, solange eine Datei der aktuellen
-  importiert ist: Entferne diese zuerst. Abgelehnt wird sie auch, solange eine
-  Instanz noch eine Registrierung der alten Identität hält, und die Ablehnung
-  nennt diese Instanzen: Drücke bei jeder **Reset settings** (bei `main`) oder
-  **Delete** und richte sie neu ein — oder drücke **Replace the identity** in
-  der Ablehnung und bestätige. Die Notiz wird dann vergessen, die Datei
-  importiert, und die genannten Instanzen bekommen bei ihrer nächsten
-  Schlüsselerneuerung (innerhalb eines Tages) den neuen Schlüssel, die Adressen
-  und den DNS.
+  denselben `PrivateKey`, dieselben `Address`-Zeilen und denselben `DNS`. Zwei
+  Identitäten werden nie nebeneinander gehalten: Eine Datei mit anderer
+  Identität wird abgelehnt, solange eine andere Datei importiert ist;
+  entferne diese zuerst. Die einzige importierte Datei darf unter ihrem
+  eigenen Namen ersetzt werden, und in eine leere Liste darf importiert
+  werden — beides nur, solange keine Instanz eine Registrierung der alten
+  Identität hält. Das Entfernen der letzten Datei gibt die Identität nicht
+  frei: Die Registrierung hält sie, und die Instanz behält ihren Schlüssel
+  und ihre Adressen. Die Ablehnung nennt diese Instanzen: Drücke bei jeder
+  **Reset settings** (bei `main`) oder **Delete** und richte sie neu ein —
+  oder drücke **Replace the identity** in der Ablehnung und bestätige. Die
+  Notiz wird dann vergessen, die Datei importiert, und die genannten
+  Instanzen bekommen bei ihrer nächsten Schlüsselerneuerung (innerhalb eines
+  Tages) den neuen Schlüssel, die Adressen und den DNS.
 - Die importierten Server erreichen die Auswahlen erst nach einer
   Aktualisierung der Serverliste: Drücke **Update server list** unter Advanced
   settings, wie der Hinweis nach dem Import sagt.

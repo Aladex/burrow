@@ -110,6 +110,22 @@ Dinge liegen außerhalb der Grenze:
   Schnittstellen ohnehin asynchron hoch; die Instanzsperre ordnet die
   Entscheidungen von burrow, nicht die Arbeit von netifd.
 
+## Screenshots
+
+`docs/screenshots/*.png` stammen von der echten Seite mit dem
+LuCI-Bootstrap-Theme von OpenWrt v24.10.8, aufgenommen vom Screenshot-Rig in
+`luci-app-burrow/tests/browser` (sein README sagt, was es tut und warum):
+
+```sh
+cd luci-app-burrow/tests/browser
+sh fetch-theme.sh && node render.mjs && node shoot.mjs
+```
+
+Es braucht Chrome oder Chromium (`google-chrome-stable`, oder die Binärdatei
+als Argument: `node shoot.mjs /path/to/chrome`), node 22 oder neuer und
+optional ImageMagick, um die PNGs zu optimieren. Die Stylesheets des Themes
+und die gerenderten Seiten werden nicht committet.
+
 ## Paketbau
 
 Die Pakete sind ganz normale OpenWrt-Pakete: `burrow`, `luci-app-burrow` und je

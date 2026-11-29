@@ -108,6 +108,22 @@ Node-тесты плагина провайдера загружают плаг�
   асинхронно; блокировка инстанса упорядочивает решения самого burrow, а не
   работу netifd.
 
+## Скриншоты
+
+`docs/screenshots/*.png` сняты с настоящей страницы с темой LuCI bootstrap из
+OpenWrt v24.10.8; снимает стенд в `luci-app-burrow/tests/browser` (его README
+рассказывает, что и зачем он делает):
+
+```sh
+cd luci-app-burrow/tests/browser
+sh fetch-theme.sh && node render.mjs && node shoot.mjs
+```
+
+Нужны Chrome или Chromium (`google-chrome-stable`, либо бинарник как
+аргумент: `node shoot.mjs /path/to/chrome`), node 22 или новее и, по желанию,
+ImageMagick для оптимизации PNG. Таблицы стилей темы и отрисованные страницы
+в репозиторий не попадают.
+
 ## Сборка пакетов
 
 Пакеты — обычные пакеты OpenWrt: `burrow`, `luci-app-burrow` и по одному
