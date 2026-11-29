@@ -51,6 +51,9 @@ var callApplyStart = rpc.declare({ object: 'burrow', method: 'apply_start', para
 var callApplyStatus = rpc.declare({ object: 'burrow', method: 'apply_status' });
 var callDisconnect = rpc.declare({ object: 'burrow', method: 'disconnect', params: [ 'instance' ] });
 var callRotateNow = rpc.declare({ object: 'burrow', method: 'rotate_now', params: [ 'instance' ] });
+// Renews the instance's key registration at the provider now. A reconnect
+// would not: it reuses the registration it has.
+var callKeyRenew = rpc.declare({ object: 'burrow', method: 'key_renew', params: [ 'instance' ] });
 // LuCI's uci.apply() arms a rollback and confirms it from a timer the
 // returned promise does not wait for. The long backend apply that follows
 // keeps rpcd busy, the confirmation never lands, and the router restores
@@ -359,6 +362,16 @@ return view.extend({
 		}, this)).then(L.bind(function (data) {
 			var first = data.instances.length ? data.instances[0] : null;
 			var pid = first ? (first.provider || '') : '';
+			// An instance without a provider (a fresh install's 'main') with
+			// exactly one usable provider installed: that one is the form's
+			// choice from the start, as the provider select shows it.
+			if (!pid) {
+				var usable = data.providers.filter(function (p) {
+					return !p.unavailable && p.caps && p.plugin;
+				});
+				if (usable.length === 1)
+					pid = data.formProvider = usable[0].id;
+			}
 			if (!pid)
 				return data;
 			return callLocations(pid).catch(function () { return { available: false }; })
@@ -413,6 +426,19 @@ return view.extend({
 		if (p)
 			return p;
 		return ((this.status || {}).provider) || '';
+	},
+
+	// The form's provider choice for the selected instance when the form is
+	// built from uci: none for an instance that has one saved, and for one
+	// that has none, the only usable provider when exactly one is
+	// installed. A select with a single option has nothing to change, so
+	// the choice it shows has to be the form's state from the start, or
+	// the shipped providerless 'main' could never be configured.
+	defaultFormProvider: function () {
+		if (uci.get('burrow', this.instance, 'provider'))
+			return '';
+		var ids = this.creatableProviders();
+		return (ids.length === 1) ? ids[0] : '';
 	},
 
 	prov: function (id) {
@@ -665,7 +691,7 @@ return view.extend({
 		if (this._dirty && !window.confirm(_('Discard unsaved changes?')))
 			return Promise.resolve();
 		this.instance = name;
-		this.formProvider = '';
+		this.formProvider = this.defaultFormProvider();
 		this._dirty = false;
 		if (this.saveBtn)
 			this.saveBtn.disabled = true;
@@ -676,21 +702,34 @@ return view.extend({
 		this.forgetExternalIp();
 		this.updateInstancesTable();
 		this.updateStatusBand();
-		return this.ensureLocations().then(L.bind(function () {
-			dom.content(this.formNode, nodes(this.buildFormSections()));
+		return this.ensureLocations().then(L.bind(function (current) {
+			if (current)
+				dom.content(this.formNode, nodes(this.buildFormSections()));
 		}, this));
 	},
 
 	// Load the server tree of the form's provider when the one on hand is
-	// another provider's.
+	// another provider's. Resolves to whether the caller is still the latest
+	// one to ask: every call is stamped, and an answer that arrives after
+	// the user has moved on (to another instance, provider or form) is
+	// dropped, together with the rebuild the caller would make from it. A
+	// slow answer for provider B must not land in provider A's form.
 	ensureLocations: function () {
 		var pid = this.providerId();
+		var inst = this.instance;
+		var req = this._locReq = (this._locReq || 0) + 1;
+		var current = L.bind(function () {
+			return req === this._locReq && inst === this.instance && pid === this.providerId();
+		}, this);
 		if (!pid || pid === this.locationsFor)
-			return Promise.resolve();
+			return Promise.resolve().then(current);
 		return callLocations(pid).catch(function () { return { available: false }; })
 			.then(L.bind(function (loc) {
+				if (!current())
+					return false;
 				this.locations = loc || {};
 				this.locationsFor = pid;
+				return true;
 			}, this));
 	},
 
@@ -809,14 +848,15 @@ return view.extend({
 					this.instance = (this.instances && this.instances.length)
 						? this.instances[0].instance : 'main';
 				this._dirty = false;
-				this.formProvider = '';
+				this.formProvider = this.defaultFormProvider();
 				this.status = this.statusOf(this.instance) || {};
 				this.forgetExternalIp();
-				return this.ensureLocations();
-			}, this)).then(L.bind(function () {
 				this.updateInstancesTable();
 				this.updateStatusBand();
-				dom.content(this.formNode, nodes(this.buildFormSections()));
+				return this.ensureLocations();
+			}, this)).then(L.bind(function (current) {
+				if (current)
+					dom.content(this.formNode, nodes(this.buildFormSections()));
 			}, this));
 		}, this)).catch(L.bind(function (e) {
 			this.dismiss(n);
@@ -1487,6 +1527,9 @@ return view.extend({
 			if (pid !== self.providerId())
 				return;
 			return callLocations(pid).then(function (loc) {
+				// The form may have moved to another provider meanwhile.
+				if (pid !== self.providerId())
+					return;
 				self.locations = loc || {};
 				self.locationsFor = pid;
 				if (!loc || !loc.available)
@@ -2203,12 +2246,26 @@ return view.extend({
 	srvOffered: function (r) {
 		if (this.requireV6Active() && !this.relayHasV6(r))
 			return false;
-		var want = this._srvFeatures || {};
+		var want = this.featureFilters();
 		var feats = Array.isArray(r.features) ? r.features : [];
-		for (var k in want)
-			if (want[k] && feats.indexOf(k) < 0)
+		var declared = this.declaredFeatures();
+		for (var i = 0; i < declared.length; i++)
+			if (want[declared[i]] && feats.indexOf(declared[i]) < 0)
 				return false;
 		return true;
+	},
+
+	// The feature filters of the form's provider. They are kept per
+	// provider, so a filter ticked for one provider neither follows the user
+	// to another one's instance nor is lost on the way back; and only
+	// features the provider declares are ever evaluated, so a filter can
+	// never narrow the list without its checkbox on screen.
+	featureFilters: function () {
+		var pid = this.providerId();
+		this._srvFeatures = this._srvFeatures || {};
+		if (!Object.prototype.hasOwnProperty.call(this._srvFeatures, pid))
+			this._srvFeatures[pid] = {};
+		return this._srvFeatures[pid];
 	},
 
 	// The trigger shows the current pin (load dot, city, name) or "Automatic
@@ -2323,15 +2380,15 @@ return view.extend({
 		filt.addEventListener('click', function (ev) { ev.stopPropagation(); });
 		// The provider's declared features, as view filters. Undeclared tags
 		// get none: nothing says what they mean.
-		this._srvFeatures = this._srvFeatures || {};
+		var filters = this.featureFilters();
 		var row = [ filt ];
 		this.declaredFeatures().forEach(L.bind(function (id) {
 			var box = E('input', { type: 'checkbox', 'data-bw-focus': 'srv-feat:' + id,
 				change: L.bind(function () {
-					this._srvFeatures[id] = box.checked;
+					filters[id] = box.checked;
 					this.srvRenderList();
 				}, this) });
-			box.checked = !!this._srvFeatures[id];
+			box.checked = !!filters[id];
 			row.push(E('label', { class: 'bw-check bw-feat',
 				title: _('Show only servers with this feature') }, nodes([ box, this.featureInfo(id).label ])));
 		}, this));
@@ -2561,14 +2618,21 @@ return view.extend({
 		if (!this.bandEl)
 			return;
 		this._acctCards = this._acctCards || {};
+		this._setCards = this._setCards || {};
 		var cards = [];
 		var ids = this.providerOrder();
 		ids.forEach(L.bind(function (pid) {
 			var p = this.prov(pid);
 			if (!p)
 				return;
-			if (!p.unavailable && p.caps && p.caps.login === 'none')
+			if (!p.unavailable && p.caps && p.caps.login === 'none') {
+				// No account to show, but the plugin may still have settings:
+				// they get a section of their own.
+				var sec = this.settingsSection(pid);
+				if (sec)
+					cards.push(sec);
 				return;
+			}
 			var card = this._acctCards[pid];
 			if (!card)
 				card = this._acctCards[pid] = E('div', { class: 'bw-acct', 'data-provider': pid });
@@ -2590,6 +2654,21 @@ return view.extend({
 		this._bandCards = cards;
 		if (!same)
 			dom.content(this.bandEl, nodes(cards));
+	},
+
+	// The settings of a provider without a sign-in, as a plain LuCI section.
+	// Built once, like the block inside it, so a poll never rebuilds it.
+	settingsSection: function (pid) {
+		if (Object.prototype.hasOwnProperty.call(this._setCards, pid))
+			return this._setCards[pid];
+		var block = this.usable(pid) ? this.providerSettings(pid) : null;
+		var sec = (block && block.node) ? E('fieldset', { class: 'cbi-section bw-prov-settings',
+			'data-provider': pid }, nodes([
+			E('legend', {}, nodes(_('%s settings').format(this.providerLabel(pid)))),
+			E('div', { class: 'cbi-section-node' }, nodes([ block.node ]))
+		])) : null;
+		this._setCards[pid] = sec;
+		return sec;
 	},
 
 	renderAccountCard: function (pid, card) {
@@ -2748,9 +2827,16 @@ return view.extend({
 	// What a plugin gets to reach the backend and the configuration with.
 	providerApi: function (pid) {
 		var self = this;
+		// An instance-scoped option lives in the selected instance's section,
+		// and only while that instance uses this provider: another
+		// provider's instance has no such option, and a write there would
+		// put this provider's setting on an instance that never reads it.
+		// null then, and get/set do nothing.
 		var section = function (name) {
 			var d = self.optionDecl(pid, name);
-			return (d && d.scope === 'instance') ? self.instance : self.globalsSection();
+			if (!d || d.scope !== 'instance')
+				return self.globalsSection();
+			return (self.providerId() === pid) ? self.instance : null;
 		};
 		return {
 			provider: pid,
@@ -2760,13 +2846,17 @@ return view.extend({
 			option: function (name) { return pid + '_' + name; },
 			section: section,
 			get: function (name) {
-				return uci.get('burrow', section(name), pid + '_' + name);
+				var sec = section(name);
+				return sec ? uci.get('burrow', sec, pid + '_' + name) : undefined;
 			},
 			set: function (name, v) {
+				var sec = section(name);
+				if (!sec)
+					return;
 				if (v == null || v === '')
-					uci.unset('burrow', section(name), pid + '_' + name);
+					uci.unset('burrow', sec, pid + '_' + name);
 				else
-					uci.set('burrow', section(name), pid + '_' + name, String(v));
+					uci.set('burrow', sec, pid + '_' + name, String(v));
 			},
 			valid: function (name, v) { return self.optionValid(pid, name, v); },
 			declaration: function (name) { return self.optionDecl(pid, name); },
@@ -2819,6 +2909,16 @@ return view.extend({
 	actionButtons: function (st, disp) {
 		var refresh = E('button', { class: 'cbi-button', 'data-bw-focus': 'refresh',
 			click: ui.createHandlerFn(this, 'refreshStatus') }, nodes(_('Refresh')));
+
+		// An expired key registration stops the tunnel until it is renewed,
+		// so renewing it is the action, whatever else the state offers.
+		if (st.action_required === 'renew_key')
+			return {
+				primary: [ E('button', { class: 'cbi-button cbi-button-apply',
+					'data-bw-focus': 'renew',
+					click: ui.createHandlerFn(this, 'handleRenewKey') }, nodes(_('Renew key'))) ],
+				secondary: [ refresh ]
+			};
 
 		if (!st.configured)
 			return { primary: [ refresh ], secondary: [] };
@@ -2968,7 +3068,7 @@ return view.extend({
 		if (st.action_required === 'set_provider')
 			notes.push(_('This instance has no usable provider. Choose one below and save.'));
 		else if (st.action_required === 'renew_key')
-			notes.push(_('The key registration of this instance has expired. Reconnect to renew it.'));
+			notes.push(_('The key registration of this instance has expired, so the tunnel cannot come up. Renew key registers it again with the provider.'));
 		// A hop mode with its own caveat says so (Proton: Tor).
 		var hopNote = st.hop_mode && this.plugin(pid) && this.plugin(pid).hopModes &&
 			this.plugin(pid).hopModes[st.hop_mode] && this.plugin(pid).hopModes[st.hop_mode].statusNote;
@@ -3208,6 +3308,28 @@ return view.extend({
 		});
 	},
 
+	// Renew the instance's key registration with its provider, then show
+	// what the status says about it now.
+	handleRenewKey: function () {
+		var self = this;
+		var inst = this.instance;
+		var n = this.notice(_('Renewing the key registration…'), 'info');
+		return callKeyRenew(inst).then(function (res) {
+			self.dismiss(n);
+			var err = (!res || typeof res !== 'object') ? _('no response')
+				: (res.ok === true ? null
+					: ((res.error && typeof res.error === 'object') ? res.error.message : res.error) || _('the renewal failed'));
+			if (err)
+				self.notice(_('The key could not be renewed: %s').format(err), 'error');
+			else
+				self.notice(_('The key registration of "%s" was renewed.').format(inst), 'info', 6000);
+			return self.refreshStatus();
+		}).catch(function (e) {
+			self.dismiss(n);
+			self.notice(_('The key could not be renewed: %s').format(e), 'error');
+		});
+	},
+
 	handleRotateNow: function () {
 		var self = this;
 		var n = this.notice(_('Rotating…'), 'info');
@@ -3261,7 +3383,9 @@ return view.extend({
 		this._building = false;
 		this.markDirty();
 		var dirty = this._dirty;
-		return this.ensureLocations().then(L.bind(function () {
+		return this.ensureLocations().then(L.bind(function (current) {
+			if (!current)
+				return;
 			dom.content(this.formNode, nodes(this.buildFormSections()));
 			this._dirty = dirty;
 			this.markDirty();
@@ -3958,10 +4082,11 @@ return view.extend({
 		// the very changes being discarded.
 		uci.unload('burrow');
 		return uci.load('burrow').then(L.bind(function () {
-			this.formProvider = '';
+			this.formProvider = this.defaultFormProvider();
 			return this.ensureLocations();
-		}, this)).then(L.bind(function () {
-			dom.content(this.formNode, nodes(this.buildFormSections()));
+		}, this)).then(L.bind(function (current) {
+			if (current)
+				dom.content(this.formNode, nodes(this.buildFormSections()));
 			this._dirty = false;
 			if (this.saveBtn) this.saveBtn.disabled = true;
 			if (this.discardBtn) this.discardBtn.disabled = true;
@@ -4114,7 +4239,7 @@ return view.extend({
 			return callUciApply(0, false);
 		}).then(function () {
 			self._dirty = false;
-			self.formProvider = '';
+			self.formProvider = self.defaultFormProvider();
 			self.clearChangeIndicator();
 			self.dismiss(p);
 			p = self.notice(_('Applying and reconnecting…'), 'info');
@@ -4157,10 +4282,11 @@ return view.extend({
 		this.accounts = {};
 		this._settings = {};
 		this._acctCards = {};
+		this._setCards = {};
 		// The first instance is the one the page opens on.
 		this.instance = this.instances.length ? this.instances[0].instance : 'main';
 		this.status = this.statusOf(this.instance) || {};
-		this.formProvider = '';
+		this.formProvider = data.formProvider || '';
 		this.locations = data.locations || {};
 		this.locationsFor = data.locationsFor || null;
 		this.forgetExternalIp();

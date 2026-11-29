@@ -685,7 +685,9 @@ offered as a filter.
 
 - **Instances:** creating one asks for its provider, from the providers that
   are loaded and have a plugin. Instances of different providers are listed
-  side by side.
+  side by side. An instance without a provider (a fresh install's `main`)
+  chooses it in its form; with exactly one usable provider installed, that
+  one is the form's choice from the start.
 - **Account cards:** one per installed provider whose `login` is not
   `'none'`, driven by `session_state` (`logged_in`, `expires_at`, `action`).
   `second_factor` resumes the sign-in at that step.
@@ -697,7 +699,8 @@ offered as a filter.
   is false disables the filter and the requirement with the mode's label in
   the reason.
 - **Features:** a filter checkbox per declared feature in the server picker,
-  and a badge per declared feature on a server row.
+  and a badge per declared feature on a server row. The filters are kept per
+  provider, and only declared features are evaluated.
 - **DNS:** `off` plus every declared variant, with its addresses.
 - Everything else (locations, servers, routing, kill switch, rotation,
   watchdog, status, MTU, server-list refresh) is the page's.
@@ -735,14 +738,15 @@ the browser: the plugin turns it into a proof and relays only that.
 
 `renderSettings(api)` is called once per page and returns
 `{ node, validate?, collect?, reset? }`. `node` is shown on the provider's
-account card and kept across its repaints. The page calls `validate()` before
+account card, or, for a provider whose `login` is `'none'`, in a settings
+section of its own; either way it is kept across repaints. The page calls `validate()` before
 a save (a message refuses the save and is shown), `collect()` when it writes
 the form into uci, and `reset()` whenever it rebuilds the form from uci
 (first render, discard, save). `api`:
 
 | field | meaning |
 |---|---|
-| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names (`globals`, or the selected instance). An empty value removes the option. |
+| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: `globals`, or the selected instance. An instance-scoped option exists only while the selected instance uses this provider; otherwise `get` answers nothing and `set` does nothing, so `reset()` and `collect()` follow the instance the form is on. An empty value removes the option. |
 | `valid(name, value)` | The option's declaration applied to `value`: type, `values`, `min`/`max`, `pattern` (§11). |
 | `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for this provider (§12). |
 | `markDirty()` | Enables Save and Discard. |
