@@ -297,6 +297,20 @@ jobs:
           pattern: burrow-*
           merge-multiple: true
           path: dist
+      # A tag names the version every package carries: v0.1.0 releases only
+      # packages whose Makefiles say PKG_VERSION:=0.1.0.
+      - name: Check the tag against the package versions
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          bad=0
+          for mk in burrow/Makefile providers/*/Makefile luci-app-burrow/Makefile; do
+            have=$(sed -n 's/^PKG_VERSION:=//p' "$mk")
+            if [ "$have" != "$want" ]; then
+              echo "$mk has PKG_VERSION $have, the tag says $want" >&2
+              bad=1
+            fi
+          done
+          exit "$bad"
       - name: Create the release with package artifacts
         env:
           GH_TOKEN: ${{ github.token }}
