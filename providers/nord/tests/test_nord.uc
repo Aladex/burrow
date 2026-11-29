@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 // The NordVPN provider's own behaviour, on the scripted API
 // (fixtures/nord_world.uc) and the ctx test double: what the contract suite
-// cannot know about Nord — the token sign-in and where the token goes, the
-// assigned key and its address, the server list (paging, the WireGuard
-// filter, what is dropped, the three hop-mode fleets, the IP-literal
-// endpoints), the peer, and the capabilities Nord does not have.
+// cannot know about Nord — the token sign-in and where the token goes, a
+// sign-out the secret store refuses, the assigned key and its address, the
+// server list (paging, the WireGuard filter, what is dropped, the three
+// hop-mode fleets, the hostname's country aliases, a refused public list,
+// the IP-literal endpoints), the peer, and the capabilities Nord does not
+// have.
 
 'use strict';
 
@@ -80,8 +82,8 @@ function by_id(list, id) {
 		sprintf('%J', r));
 	ok('without asking the API', length(e.b.journal.requests) == 0);
 	r = NORD.login(e.b.account(), { token: W.OTHER_TOKEN });
-	ok('a token the API refuses is bad credentials', r.ok === false && r.error.code == 'bad_credentials',
-		sprintf('%J', r));
+	ok('a token the API refuses is bad credentials', r.ok === false && r.error.code == 'bad_credentials' &&
+		index(r.error.message, 'refused the access token') >= 0, sprintf('%J', r));
 	ok('and nothing is stored', e.b.journal.secrets.token == null);
 	ok('so there is no session', NORD.session_status(e.b.account()).logged_in === false);
 	r = NORD.login(e.b.account(), { token: '  ' + W.TOKEN + '\n' });
@@ -133,7 +135,8 @@ function by_id(list, id) {
 	// A token the dashboard revoked: no session any more.
 	delete e.world.tokens[W.TOKEN];
 	r = NORD.register_key(e.b.instance('main'), null, null);
-	ok('a revoked token is an expired session', r.ok === false && r.error.code == 'session_expired', sprintf('%J', r));
+	ok('a revoked token is an expired session', r.ok === false && r.error.code == 'session_expired' &&
+		index(r.error.message, 'no longer accepts the stored access token') >= 0, sprintf('%J', r));
 	ok('and is forgotten, so the user is asked again', e.b.journal.secrets.token == null &&
 		NORD.session_status(e.b.account()).logged_in === false);
 
@@ -171,6 +174,45 @@ function by_id(list, id) {
 	}
 }
 
+// ── a secret store that refuses deletes ──────────────────────────────────
+// On the router the store answers false when its file cannot be read or
+// written, or is locked by another process (burrow/ctx.uc). The shared
+// double always deletes, so the refusal is put in front of it here.
+function refusing_deletes(ctx) {
+	let real = ctx.secrets;
+	ctx.secrets = { get: real.get, set: real.set, delete: function(key) { return false; } };
+	return ctx;
+}
+{
+	let e = signed_in();
+	let before = length(e.b.journal.requests);
+	let r = NORD.logout(refusing_deletes(e.b.account()));
+	ok('a logout whose token the store would not delete is no sign-out',
+		r.ok === false && r.error.code == 'provider', sprintf('%J', r));
+	eq('and a valid result', C.validate_result(r), []);
+	ok('it says the token is still stored', type(r.error) == 'object' && index(r.error.message, 'still stored') >= 0,
+		sprintf('%J', r));
+	ok('the token is still there, so the session is too', e.b.journal.secrets.token == W.TOKEN &&
+		NORD.session_status(e.b.account()).logged_in === true);
+	ok('and nothing was asked of the API', length(e.b.journal.requests) == before);
+	ok('with a store that deletes, the same sign-out works', NORD.logout(e.b.account()).ok === true &&
+		NORD.session_status(e.b.account()).logged_in === false);
+
+	// The expiry cleanup: the API refuses the token, and the store keeps it.
+	let e2 = signed_in();
+	delete e2.world.tokens[W.TOKEN];
+	r = NORD.register_key(refusing_deletes(e2.b.instance('main')), null, null);
+	ok('a refused token is still an expired session when the store will not forget it',
+		r.ok === false && r.error.code == 'session_expired', sprintf('%J', r));
+	eq('and a valid result', C.validate_result(r), []);
+	ok('its message says the token could not be deleted',
+		type(r.error) == 'object' && index(r.error.message, 'could not be deleted') >= 0, sprintf('%J', r));
+	ok('and so does the log', length(filter(e2.b.journal.logs, (l) => index(l, 'could not be deleted') >= 0)) > 0,
+		join('\n', e2.b.journal.logs));
+	ok('and it is still there', e2.b.journal.secrets.token == W.TOKEN &&
+		NORD.session_status(e2.b.account()).logged_in === true);
+}
+
 // ── the server list ───────────────────────────────────────────────────────
 {
 	let e = env();
@@ -178,7 +220,8 @@ function by_id(list, id) {
 	ok('the list is fetched without a session', r.ok === true, sprintf('%J', r));
 	let list = r.servers;
 	eq('the WireGuard servers of the sample, the one without WireGuard dropped', map(list, (s) => s.id),
-		[ 'ee70.nordvpn.com', 'us9999.nordvpn.com', 'de-nl12.nordvpn.com', 'nl-onion1.nordvpn.com' ]);
+		[ 'ee70.nordvpn.com', 'us9999.nordvpn.com', 'de-nl12.nordvpn.com', 'uk-fr11.nordvpn.com', 'nl-onion1.nordvpn.com' ]);
+	eq('six records seen, five kept', [ e.b.journal.progress[0].loaded, length(list) ], [ 6, 5 ]);
 	eq('every server is valid for the contract', C.validate_servers(list, NORD.capabilities), []);
 	let req = e.b.journal.requests[0];
 	ok('the list is asked for filtered to WireGuard, in large mode', req.large === true &&
@@ -187,7 +230,8 @@ function by_id(list, id) {
 	ok('one short page is the whole list', length(e.b.journal.requests) == 1);
 
 	let ee = by_id(list, 'ee70.nordvpn.com'), dv = by_id(list, 'de-nl12.nordvpn.com'),
-	    onion = by_id(list, 'nl-onion1.nordvpn.com'), us = by_id(list, 'us9999.nordvpn.com');
+	    uk = by_id(list, 'uk-fr11.nordvpn.com'), onion = by_id(list, 'nl-onion1.nordvpn.com'),
+	    us = by_id(list, 'us9999.nordvpn.com');
 	eq('a server is its hostname, named as Nord names it', [ ee.id, ee.name ], [ 'ee70.nordvpn.com', 'Estonia #70' ]);
 	eq('its endpoint is the station address, not the hostname, on 51820, with its key',
 		ee.endpoints, [ { host: '192.0.2.10', port: 51820, public_key: 'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=' } ]);
@@ -199,6 +243,9 @@ function by_id(list, id) {
 	eq('ordinary servers are single hop', [ ee.hop_modes, us.hop_modes ], [ [ 'single' ], [ 'single' ] ]);
 	eq('a Double VPN server is that mode only, entering in the first country', [ dv.hop_modes, dv.entry_country,
 		dv.country ], [ [ 'multihop' ], 'de', 'nl' ]);
+	eq('one entering in the United Kingdom enters in gb, the ISO code, though its hostname says uk',
+		[ uk.hop_modes, uk.entry_country, uk.country, uk.city_code ], [ [ 'multihop' ], 'gb', 'fr', 'fr-paris' ]);
+	ok('two Double VPN servers, each that mode only', length(filter(list, (s) => s.hop_modes[0] == 'multihop')) == 2);
 	eq('an onion server is that mode only', onion.hop_modes, [ 'onion' ]);
 	ok('only onion servers carry the onion mode', length(filter(list, (s) => index(s.hop_modes, 'onion') >= 0)) == 1);
 	ok('and no ordinary server has an entry country', ee.entry_country == null && onion.entry_country == null);
@@ -233,6 +280,23 @@ function by_id(list, id) {
 	r = NORD.fetch_servers(b4.account());
 	ok('a failed page fails the refresh', r.ok === false && r.error.code == 'network', sprintf('%J', r));
 
+	// The list is public and fetched without a token: a refusal of it says
+	// nothing about the session, and must not read as if it did.
+	function list_refused(status) {
+		return CTXD.make({ provider: 'nord', options: {}, respond: function(req) {
+			return { status: status, body: { errors: { message: 'Forbidden' } }, headers: {} };
+		} });
+	}
+	for (let status in [ 401, 403 ]) {
+		let x = NORD.fetch_servers(list_refused(status).account());
+		ok('a public list answered with ' + status + ' is a provider error, not an expired session',
+			x.ok === false && x.error.code == 'provider', sprintf('%J', x));
+		ok('its message names the status and sends nobody to sign in again',
+			index(x.error.message, 'HTTP ' + status) >= 0 && index(x.error.message, 'stored access token') < 0 &&
+			index(x.error.message, 'sign in again') < 0, x.error.message);
+		eq('and a valid result', C.validate_result(x), []);
+	}
+
 	// What is dropped, and what is classified how.
 	let base = json(sprintf('%J', W.sample()[0]));
 	let variant = function(changes) {
@@ -242,6 +306,8 @@ function by_id(list, id) {
 		return SERVERS.normalize(s);
 	};
 	ok('a server that is not online is dropped', variant({ status: 'offline' }) == null);
+	ok('one with no status is kept, as the sample\'s records are', variant({ status: null }) != null &&
+		variant({ status: 'online' }) != null);
 	ok('a server without an IPv4 station is dropped', variant({ station: 'ee70.nordvpn.com' }) == null &&
 		variant({ station: '2001:db8::1' }) == null && variant({ station: null }) == null);
 	ok('a server without a usable key is dropped', variant({ technologies: [ { identifier: 'wireguard_udp',
@@ -253,8 +319,21 @@ function by_id(list, id) {
 			{ germany: 'de', estonia: 'ee' })[0].entry_country, 'de');
 	eq('and is a Double VPN server', variant({ hostname: 'xx7.nordvpn.com', name: 'Germany - Estonia #7' }).hop_modes,
 		[ 'multihop' ]);
+	eq('one whose name says the United Kingdom enters in gb as well',
+		SERVERS.resolve_entries([ variant({ hostname: 'xx9.nordvpn.com', name: 'United Kingdom - Estonia #9' }) ],
+			{ 'united kingdom': 'gb', estonia: 'ee' })[0].entry_country, 'gb');
 	eq('a pattern that names the exit country twice is an ordinary server',
 		variant({ hostname: 'ee-ee3.nordvpn.com' }).hop_modes, [ 'single' ]);
+	let britain = { name: 'United Kingdom', code: 'GB', city: { name: 'London' } };
+	eq('also when both say uk: the entry is gb before it is compared',
+		variant({ hostname: 'uk-uk3.nordvpn.com', name: 'United Kingdom #3', locations: [ { country: britain } ] }).hop_modes,
+		[ 'single' ]);
+	eq('and a location code the list gives as uk is exported as gb',
+		variant({ hostname: 'uk1234.nordvpn.com', name: 'United Kingdom #1234',
+			locations: [ { country: { name: 'United Kingdom', code: 'UK', city: { name: 'London' } } } ] }).country, 'gb');
+	let names = {};
+	SERVERS.note_country(names, { locations: [ { country: { name: 'United Kingdom', code: 'UK' } } ] });
+	eq('and noted as gb under its name, for the servers known only by name', names, { 'united kingdom': 'gb' });
 	eq('an onion server known by its name', variant({ hostname: 'ee99.nordvpn.com', name: 'Estonia Onion #2' }).hop_modes,
 		[ 'onion' ]);
 }

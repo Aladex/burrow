@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 // The NordVPN provider driven by the core, as it runs on a router: the
 // production context (burrow.ctx, curl through the suite's stub answering as
-// the NordVPN API), the core's cache refresh, apply, rotation, renewal,
-// sign-out and teardown. Nothing here is Nord-specific code in the core —
+// the NordVPN API), sign-in, the core's cache refresh, apply in each hop
+// mode, rotation within a mode, renewal, a revoked token, sign-out and
+// teardown of one instance. Nothing here is Nord-specific code in the core —
 // that is the point: what Nord's own package did (its hop modes, its DNS
-// presets, its assigned key, rotation within a mode, steering and the kill
-// switch through the routing enforcement) is reached through the provider
-// alone. Run via tests/run.sh.
+// presets, its assigned key, rotation within a mode) is reached through the
+// provider alone. Multiple instances, steering and the kill switch are the
+// core's too, but this file does not exercise them: the core's own tests do.
+// Run via tests/run.sh.
 
 'use strict';
 
@@ -101,10 +103,13 @@ ok('the session shows as signed in', I.call(res.provider, 'session_status', { uc
 let rf = CACHE.refresh(uci, 'nord');
 ok('the core refreshes the NordVPN list into its own cache', rf.ok === true && rf.path == RUN + '/burrow_servers_nord.json',
 	sprintf('%J', rf));
-eq('four WireGuard servers in three countries', [ rf.stats.gateways, rf.stats.countries ], [ 4, 3 ]);
+eq('five WireGuard servers in four countries and four cities',
+	[ rf.stats.gateways, rf.stats.countries, rf.stats.cities ], [ 5, 4, 4 ]);
 let doc = CACHE.read_cache(rf.path);
 let tree = CACHE.locations_tree(doc, res.caps);
-ok('the location tree counts each country\'s servers per hop mode', length(tree) == 3, sprintf('%J', tree));
+eq('the location tree counts each country\'s servers per hop mode',
+	map(tree, (c) => [ c.code, c.gateway_count, c.modes.single.count, c.modes.multihop.count, c.modes.onion.count ]),
+	[ [ 'ee', 1, 1, 0, 0 ], [ 'fr', 1, 0, 1, 0 ], [ 'nl', 2, 0, 1, 1 ], [ 'us', 1, 1, 0, 0 ] ]);
 
 // ── apply: the assigned key, the station endpoint, Threat Protection ─────
 let ap = A.apply(uci, 'main');

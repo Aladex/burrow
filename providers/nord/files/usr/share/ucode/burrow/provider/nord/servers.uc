@@ -8,17 +8,23 @@
 //   endpoint   `station`, the server's IP: the core's underlay gate and
 //              endpoint guard key on an address, never on a name
 //   hop mode   Double VPN by its hostname (de-nl12.nordvpn.com: enters in
-//              de, leaves in nl) or, failing that, its name ("Germany -
-//              Netherlands #12"); Onion over VPN by hostname (nl-onion1) or
-//              name ("Netherlands Onion #1"); anything else single hop. A
-//              server serves exactly one mode, so an onion or Double VPN
-//              server is never chosen for an ordinary connection.
+//              de, leaves in nl; the entry is entry_country) or, failing
+//              that, its name ("Germany - Netherlands #12"); Onion over VPN
+//              by hostname (nl-onion1) or name ("Netherlands Onion #1");
+//              anything else single hop. A server serves exactly one mode,
+//              so an onion or Double VPN server is never chosen for an
+//              ordinary connection.
+//   country    ISO 3166 alpha-2. The list's location codes already are;
+//              hostnames are too, except that they name the United Kingdom
+//              "uk" (uk-fr11 enters there, fr-uk3 leaves there), so every
+//              code goes through country_code(), which maps that one.
 //   location   the exit: the country and city of its location record, the
 //              city code built the way it always was (cc-<city, letters and
 //              digits only>), so saved location choices keep matching
 //
 // A server without a WireGuard key, an IPv4 address, a hostname or a country
-// is dropped, and so is one whose status is anything but online.
+// is dropped, and so is one whose `status`, when the record carries one, is
+// anything but online. A record without a status is kept.
 
 'use strict';
 
@@ -27,7 +33,17 @@ const HOSTNAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const IPV4_RE = /^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$/;
 const KEY_RE = /^[A-Za-z0-9+\/]{42}[AEIMQUYcgkosw048]=$/;
 const COUNTRY_RE = /^[a-z][a-z]$/;
+// A country code that is not ISO 3166 alpha-2, and the code that is. The
+// live list's Double VPN hostnames enter from ca ch dk fr hk nl se tw uk us:
+// all ISO but the United Kingdom, which hostnames call uk and ISO calls gb.
+const COUNTRY_ALIASES = { uk: 'gb' };
 const TEXT_MAX = 128;
+
+// A country code as the contract has it: ISO 3166 alpha-2, lower case.
+function country_code(cc) {
+	let c = lc(type(cc) == 'string' ? cc : '');
+	return COUNTRY_ALIASES[c] || c;
+}
 
 function text(v) {
 	if (type(v) != 'string')
@@ -62,8 +78,10 @@ function classify(hostname, name, cc, country_name) {
 	if (match(hostname, /^[a-z][a-z]-onion[0-9]+[.]/) || match(name, / Onion #/))
 		return { mode: 'onion' };
 	let hm = match(hostname, /^([a-z][a-z])-([a-z][a-z])[0-9]+[.]/);
-	if (hm)
-		return (hm[1] != cc) ? { mode: 'multihop', entry_country: hm[1] } : { mode: 'single' };
+	if (hm) {
+		let entry = country_code(hm[1]);
+		return (entry != cc) ? { mode: 'multihop', entry_country: entry } : { mode: 'single' };
+	}
 	let nm = match(name, /^ *([A-Za-z0-9 ]+)-([A-Za-z0-9 ]+)#/);
 	if (nm && lc(trim(nm[1])) != lc(country_name))
 		return { mode: 'multihop', entry_name: trim(nm[1]) };
@@ -91,7 +109,7 @@ function normalize(raw) {
 	let country = (type(loc) == 'object') ? loc.country : null;
 	if (type(country) != 'object')
 		return null;
-	let cc = lc(type(country.code) == 'string' ? country.code : '');
+	let cc = country_code(country.code);
 	if (!match(cc, COUNTRY_RE))
 		return null;
 	let country_name = text(country.name);
@@ -122,9 +140,9 @@ function normalize(raw) {
 function note_country(names, raw) {
 	let c = (type(raw) == 'object' && type(raw.locations) == 'array' && type(raw.locations[0]) == 'object')
 		? raw.locations[0].country : null;
-	if (type(c) == 'object' && type(c.name) == 'string' && type(c.code) == 'string' &&
-	    match(lc(c.code), COUNTRY_RE))
-		names[lc(trim(c.name))] = lc(c.code);
+	let cc = (type(c) == 'object') ? country_code(c.code) : '';
+	if (type(c) == 'object' && type(c.name) == 'string' && match(cc, COUNTRY_RE))
+		names[lc(trim(c.name))] = cc;
 }
 
 // Double VPN servers known only by name get their entry country from the
@@ -141,4 +159,4 @@ function resolve_entries(servers, names) {
 	return servers;
 }
 
-return { PORT, normalize, note_country, resolve_entries, classify, city_code, public_key };
+return { PORT, normalize, note_country, resolve_entries, classify, city_code, country_code, public_key };

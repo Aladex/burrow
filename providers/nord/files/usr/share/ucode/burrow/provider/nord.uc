@@ -83,9 +83,13 @@ function login(ctx, payload) {
 }
 
 // Nothing to revoke on the service: the token is the dashboard's, and it
-// stays valid until the user revokes it there.
+// stays valid until the user revokes it there. The sign-out is the delete:
+// a token the store keeps (its file cannot be read or written, or it is
+// locked) is a session that is not over, and saying so is better than a
+// sign-out session_status() contradicts.
 function logout(ctx) {
-	ctx.secrets.delete('token');
+	if (!ctx.secrets.delete('token'))
+		return fail('provider', 'the access token could not be deleted from the secret store; it is still stored, so the session is not over');
 	return { ok: true };
 }
 
@@ -123,9 +127,13 @@ function register_key(ctx, key, prev) {
 		return fail('not_logged_in', 'sign in to NordVPN first');
 	let r = API.credentials(ctx, token, 'session_expired');
 	if (!r.ok) {
-		// A token the API no longer accepts is no session any more.
-		if (r.error.code == 'session_expired')
-			ctx.secrets.delete('token');
+		// A token the API no longer accepts is no session any more. When the
+		// store keeps it all the same, the expiry stands and the message says
+		// what is left behind: session_status() goes on saying signed in.
+		if (r.error.code == 'session_expired' && !ctx.secrets.delete('token')) {
+			ctx.log('the refused token could not be deleted from the secret store; it is still stored');
+			r.error.message += '; the stored token could not be deleted, so the session still shows as signed in';
+		}
 		return r;
 	}
 	return { ok: true, registration: { private_key: r.private_key, addresses: [ ADDRESS ] } };
