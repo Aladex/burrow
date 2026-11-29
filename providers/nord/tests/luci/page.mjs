@@ -71,4 +71,3 @@ export async function nordPage(opts) {
 	await new Promise((r) => setTimeout(r, 0));
 	return { L, ctx, page };
 }
-
