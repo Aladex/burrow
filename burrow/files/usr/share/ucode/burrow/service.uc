@@ -10,9 +10,16 @@ const WATCHDOG_GRACE = _common.WATCHDOG_GRACE,
       WATCHDOG_COOLDOWN_MAX = _common.WATCHDOG_COOLDOWN_MAX;
 const _registration = require('burrow.registration');
 
-// Refresh when the interval has elapsed since `last_cache`, the last refresh
-// (0: none known, which makes the very first tick refresh).
+// Refresh when the interval has elapsed since `last_cache`, the last refresh.
 function should_refresh(settings, last_cache, now) {
+	// Nothing known (0): refresh, whatever the clock says. A router's clock
+	// sits near zero until NTP sets it, and `now - 0` would then look recent.
+	if (type(last_cache) != 'int' || last_cache <= 0)
+		return true;
+	// Remembered from a clock that was ahead and has since been set back:
+	// stale, rather than waiting for the clock to catch up with it.
+	if (last_cache > now)
+		return true;
 	return (now - last_cache) >= settings.cache_refresh_interval;
 }
 

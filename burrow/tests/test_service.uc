@@ -85,6 +85,26 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	ok('each provider has its own clock', cache_refresh_due(two, 'b', s, NOW, function() { return null; }) == true &&
 		cache_refresh_due(two, 'a', s, NOW + 30, function() { return null; }) == false);
 
+	// The clock's edges. Before NTP a router's clock is near zero: below the
+	// interval, `now - 0` looks recent, yet nothing is known. A clock that was
+	// ahead and is set back leaves a remembered time in the future. A forward
+	// jump makes every remembered time old.
+	let early = s.cache_refresh_interval - 1;
+	ok('an early clock below the interval with nothing known still refreshes', should_refresh(s, 0, early) == true);
+	ok('an early clock with a missing list refreshes at once', cache_refresh_due({}, 'p', s, early,
+		function() { return null; }) == true);
+	ok('and with a list from a clock that was later', cache_refresh_due({}, 'p', s, early,
+		function() { return { cached_at_epoch: NOW - 60 }; }) == true);
+	ok('a refresh in this very second is not repeated', should_refresh(s, NOW, NOW) == false);
+	let ahead = { p: NOW + 30 * 86400 };
+	ok('a refresh remembered 30 days ahead, the clock since set back: refreshed on the next tick',
+		cache_refresh_due(ahead, 'p', s, NOW, read) == true);
+	ok('and from then on the corrected clock counts', ahead.p == NOW && cache_refresh_due(ahead, 'p', s, NOW + 30, read) == false);
+	ok('a remembered time just one second ahead is stale too', should_refresh(s, NOW + 1, NOW) == true);
+	let jump = { p: early - 60 };
+	ok('a forward jump of the clock (NTP after an early boot) makes the last refresh old',
+		cache_refresh_due(jump, 'p', s, NOW, read) == true && jump.p == NOW);
+
 	// Through the real cache file and its reader.
 	let path = RUN + '/burrow_servers_refreshtest.json';
 	let file = function(text) {
