@@ -702,18 +702,51 @@ return view.extend({
 		this.forgetExternalIp();
 		this.updateInstancesTable();
 		this.updateStatusBand();
+		// The form is retargeted: a Discard, Save or Delete still pending for
+		// the previous one must not act on this one. The rebuild below needs
+		// no ticket of its own: ensureLocations() answers whether it is
+		// still current.
+		this.formTicket();
 		return this.ensureLocations().then(L.bind(function (current) {
 			if (current)
 				dom.content(this.formNode, nodes(this.buildFormSections()));
 		}, this));
 	},
 
+	// ── the locations tree ───────────────────────────────────────────────
+	//
+	// Three paths ask rpcd for a provider's tree and put it on the page:
+	// ensureLocations() (switching instance or provider, discard, delete),
+	// afterLogin() and handleRefreshLocations(). They share one ordering:
+	// every request takes a number when it is sent, and an answer is put in
+	// place only when no later request's answer is already there and the
+	// form is still on that provider. An older answer never overwrites a
+	// newer tree, whichever path either came from.
+
+	locRequest: function (pid) {
+		this._locSeq = (this._locSeq || 0) + 1;
+		return { seq: this._locSeq, pid: pid };
+	},
+
+	// Put an answer in place, or refuse it. True when it was put in place.
+	locAccept: function (ticket, loc) {
+		if (ticket.seq <= (this._locAccepted || 0))
+			return false;
+		if (ticket.pid !== this.providerId())
+			return false;
+		this._locAccepted = ticket.seq;
+		this.locations = loc || {};
+		this.locationsFor = ticket.pid;
+		return true;
+	},
+
 	// Load the server tree of the form's provider when the one on hand is
 	// another provider's. Resolves to whether the caller is still the latest
-	// one to ask: every call is stamped, and an answer that arrives after
-	// the user has moved on (to another instance, provider or form) is
-	// dropped, together with the rebuild the caller would make from it. A
-	// slow answer for provider B must not land in provider A's form.
+	// to ask for this form and the form's provider's tree is in place: an
+	// answer that arrives after the user has moved on (to another instance,
+	// provider or form) is dropped, together with the rebuild the caller
+	// would make from it. A newer tree of the same provider that another
+	// path put in place meanwhile is just as good.
 	ensureLocations: function () {
 		var pid = this.providerId();
 		var inst = this.instance;
@@ -723,14 +756,27 @@ return view.extend({
 		}, this);
 		if (!pid || pid === this.locationsFor)
 			return Promise.resolve().then(current);
+		var ticket = this.locRequest(pid);
 		return callLocations(pid).catch(function () { return { available: false }; })
 			.then(L.bind(function (loc) {
 				if (!current())
 					return false;
-				this.locations = loc || {};
-				this.locationsFor = pid;
-				return true;
+				this.locAccept(ticket, loc);
+				return this.locationsFor === pid;
 			}, this));
+	},
+
+	// A ticket for a callback that will act on the form after an await: it
+	// is current while nothing has retargeted the form since (another
+	// instance selected, the form rebuilt from uci by a discard, a save or a
+	// delete, another provider picked). Every such retargeting takes a new
+	// ticket, which makes the older ones stale.
+	formTicket: function () {
+		var gen = this._formGen = (this._formGen || 0) + 1;
+		var inst = this.instance;
+		return L.bind(function () {
+			return gen === this._formGen && inst === this.instance;
+		}, this);
 	},
 
 	// The providers an instance can be created for: loaded, with a plugin.
@@ -829,6 +875,11 @@ return view.extend({
 
 	deleteInstance: function (name) {
 		ui.hideModal();
+		// The form the user is on when the delete starts. A delete takes a
+		// while (the tunnel goes down, the registration is removed), and the
+		// user may select another instance or edit meanwhile: then the answer
+		// updates the instance list and the status, and leaves that form alone.
+		var still = this.formTicket();
 		var n = this.notice(_('Deleting instance "%s"…').format(name), 'info');
 		return callDeleteInstance(name).then(L.bind(function (res) {
 			this.dismiss(n);
@@ -843,11 +894,22 @@ return view.extend({
 			return uci.load('burrow').then(L.bind(function () {
 				return this.refreshStatus();
 			}, this)).then(L.bind(function () {
-				// The selected instance may be the one that just went away.
-				if (!this.statusOf(this.instance))
+				if (!still())
+					return false;
+				// The form is rebuilt when its instance went away or was the
+				// one reset, and otherwise only when it holds no edits: the
+				// steered-network locks it shows may have changed, but an
+				// unrelated delete must not throw away unsaved changes.
+				var gone = !this.statusOf(this.instance);
+				if (!gone && this.instance !== name && this._dirty)
+					return false;
+				if (gone)
 					this.instance = (this.instances && this.instances.length)
 						? this.instances[0].instance : 'main';
+				still = this.formTicket();
 				this._dirty = false;
+				if (this.saveBtn) this.saveBtn.disabled = true;
+				if (this.discardBtn) this.discardBtn.disabled = true;
 				this.formProvider = this.defaultFormProvider();
 				this.status = this.statusOf(this.instance) || {};
 				this.forgetExternalIp();
@@ -855,7 +917,7 @@ return view.extend({
 				this.updateStatusBand();
 				return this.ensureLocations();
 			}, this)).then(L.bind(function (current) {
-				if (current)
+				if (current && still())
 					dom.content(this.formNode, nodes(this.buildFormSections()));
 			}, this));
 		}, this)).catch(L.bind(function (e) {
@@ -1526,12 +1588,11 @@ return view.extend({
 			self.renderBand();
 			if (pid !== self.providerId())
 				return;
+			var ticket = self.locRequest(pid);
 			return callLocations(pid).then(function (loc) {
-				// The form may have moved to another provider meanwhile.
-				if (pid !== self.providerId())
+				// A later answer, or a form on another provider, wins.
+				if (!self.locAccept(ticket, loc))
 					return;
-				self.locations = loc || {};
-				self.locationsFor = pid;
 				if (!loc || !loc.available)
 					return self.handleRefreshLocations(pid);
 				self.rebuildPoolWidget();
@@ -1601,12 +1662,11 @@ return view.extend({
 						self.notice(_('The server list could not be updated: %s').format(st.error || '?'), 'warning');
 						return;
 					}
-					if (fresh && st.state === 'done')
+					if (fresh && st.state === 'done') {
+						var ticket = self.locRequest(pid);
 						return callLocations(pid).then(function (res) {
 							self.dismiss(n);
-							if (pid === self.providerId()) {
-								self.locations = res || {};
-								self.locationsFor = pid;
+							if (self.locAccept(ticket, res)) {
 								self.rebuildPoolWidget();
 								self.refreshServerList();
 								if (self.cacheRow)
@@ -1615,6 +1675,7 @@ return view.extend({
 							self.notice(_('Server list updated: %d servers.')
 								.format(((res || {}).stats || {}).gateways || 0), 'info', 4000);
 						});
+					}
 					if (++tries > REFRESH_TRIES) {
 						self.dismiss(n);
 						return self.notice(_('The server list did not arrive in time.'), 'warning');
@@ -3166,17 +3227,25 @@ return view.extend({
 	refreshStatus: function () {
 		var self = this;
 		var ids = this.providerOrder();
+		var inst = this.instance;
 		return Promise.all([
-			callStatus(this.instance).catch(function () { return null; }),
+			callStatus(inst).catch(function () { return null; }),
 			callInstances().catch(function () { return null; }),
 			Promise.all(ids.map(function (id) {
 				return self.usable(id) ? callSessionState(id).catch(function () { return null; }) : null;
 			}))
 		]).then(function (res) {
-			if (res[0] && !res[0].error)
-				self.status = res[0];
 			if (res[1] && res[1].instances)
 				self.instances = res[1].instances;
+			// The status of the instance that was selected when the poll
+			// started; another one selected meanwhile takes its row of the
+			// fresh instance list instead, never the previous one's status.
+			if (inst === self.instance) {
+				if (res[0] && !res[0].error)
+					self.status = res[0];
+			} else {
+				self.status = self.statusOf(self.instance) || self.status;
+			}
 			ids.forEach(function (id, i) {
 				if (res[2][i])
 					self.setSession(id, res[2][i]);
@@ -3383,6 +3452,8 @@ return view.extend({
 		this._building = false;
 		this.markDirty();
 		var dirty = this._dirty;
+		// Retargeted like a switch of instance; see selectInstance().
+		this.formTicket();
 		return this.ensureLocations().then(L.bind(function (current) {
 			if (!current)
 				return;
@@ -4078,15 +4149,24 @@ return view.extend({
 	},
 
 	discard: function () {
+		// A discard that answers after the user has moved on (another
+		// instance selected, another provider picked, the form rebuilt) is
+		// over before it touches anything: not the form, not its dirty flag,
+		// not the Save and Discard buttons, and it asks for no locations,
+		// which would make the newer form's own request look stale.
+		var still = this.formTicket();
 		// uci.load() is cached, so unload first or the rebuild would render
 		// the very changes being discarded.
 		uci.unload('burrow');
 		return uci.load('burrow').then(L.bind(function () {
+			if (!still())
+				return false;
 			this.formProvider = this.defaultFormProvider();
 			return this.ensureLocations();
 		}, this)).then(L.bind(function (current) {
-			if (current)
-				dom.content(this.formNode, nodes(this.buildFormSections()));
+			if (!current || !still())
+				return;
+			dom.content(this.formNode, nodes(this.buildFormSections()));
 			this._dirty = false;
 			if (this.saveBtn) this.saveBtn.disabled = true;
 			if (this.discardBtn) this.discardBtn.disabled = true;
@@ -4234,17 +4314,27 @@ return view.extend({
 		if (this.discardBtn)
 			this.discardBtn.disabled = true;
 		var p = this.notice(_('Saving configuration…'), 'info');
+		// The instance being saved, and the form it was saved from. The apply
+		// runs for that instance whatever is selected by then, and the form
+		// is only touched again while it is still the one on screen: a user
+		// who moved to another instance during a long apply keeps the edits
+		// made there.
+		var inst = this.instance;
+		var still = this.formTicket();
 
 		return uci.save().then(function () {
 			return callUciApply(0, false);
 		}).then(function () {
-			self._dirty = false;
-			self.formProvider = self.defaultFormProvider();
+			if (still()) {
+				self._dirty = false;
+				self.formProvider = self.defaultFormProvider();
+			}
 			self.clearChangeIndicator();
 			self.dismiss(p);
 			p = self.notice(_('Applying and reconnecting…'), 'info');
-			self.forgetExternalIp();
-			return self.applyAsync(self.instance);
+			if (inst === self.instance)
+				self.forgetExternalIp();
+			return self.applyAsync(inst);
 		}).then(function (res) {
 			self.dismiss(p);
 			if (res && res.error)
@@ -4261,7 +4351,8 @@ return view.extend({
 			// Rebuild the whole form: a saved change can flip the detected
 			// routing mode, and the panel's shape follows it.
 			return self.refreshStatus().then(function () {
-				dom.content(self.formNode, nodes(self.buildFormSections()));
+				if (still())
+					dom.content(self.formNode, nodes(self.buildFormSections()));
 			});
 		}).catch(function (e) {
 			self.dismiss(p);
@@ -4291,6 +4382,8 @@ return view.extend({
 		this.locationsFor = data.locationsFor || null;
 		this.forgetExternalIp();
 		this._serversReq = 0;
+		this._locSeq = 0;
+		this._locAccepted = 0;
 		this._dirty = false;
 
 		this.bandEl = E('div', { class: 'bw-accounts' });
