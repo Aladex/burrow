@@ -439,11 +439,51 @@ function rotate(uci, instance, wait_ms) {
 const UPLINK_LOCK = _common.RUN_DIR + '/burrow_uplink.lock';
 // Written by `burrow-uplink --uninstall` before it cleans up, and removed
 // by the init script's start: while it exists the reconcile does nothing, so
-// a removal that has to be retried is not undone in between.
-const UNINSTALL_MARK = _common.RUN_DIR + '/burrow_uninstalling';
+// a removal that has to be retried is not undone in between (burrow.common,
+// "Removal of the package").
+const UNINSTALL_MARK = _common.UNINSTALL_MARK;
+const hold_for_uninstall = _common.hold_for_uninstall;
 
-function hold_for_uninstall() {
-	return _common.atomic_write(UNINSTALL_MARK, sprintf('%d\n', time()));
+// The removal's barrier, after the hold is set: every instance's rotation
+// lock and then its instance lock (the one order every operation takes them
+// in), and the uplink pass's lock, all held for the whole removal. Once the
+// hold is set nothing new gets past burrow.registration with_instance, so
+// waiting for these locks is waiting for the work that was already inside —
+// an apply, a rotation, a renewal — to finish before anything is taken back.
+// Each such operation is bounded (APPLY_MAX_RUNTIME, rotation included), so
+// `wait_s` beyond that bound means something is wrong: the removal then fails
+// and is retried, the hold staying in force.
+// { ok: true, release } or { ok: false, error }.
+function quiesce_for_uninstall(uci, wait_s) {
+	let deadline = time() + wait_s;
+	let held = [];
+	let release = function() {
+		for (let h in reverse(held))
+			h.owned ? _common.release_owned_lock(h.token) : _common.release_lock(h.token);
+		held = [];
+	};
+	let take = function(path, aged) {
+		for (;;) {
+			let t = aged ? _common.acquire_lock(path, aged) : _common.acquire_owned_lock(path);
+			if (t) {
+				push(held, { owned: !aged, token: t });
+				return true;
+			}
+			if (time() >= deadline)
+				return false;
+			sleep(200);
+		}
+	};
+	for (let n in _common.list_instances(uci))
+		if (!take(lock_path(n)) || !take(_registration.instance_lock_path(n))) {
+			release();
+			return { ok: false, error: n + ' is still busy after ' + wait_s + ' s; the removal is retried' };
+		}
+	if (!take(UPLINK_LOCK, 60)) {
+		release();
+		return { ok: false, error: 'the uplink pass is still running after ' + wait_s + ' s; the removal is retried' };
+	}
+	return { ok: true, release: release };
 }
 
 function commit_pending(uci) {
@@ -591,7 +631,7 @@ function reconcile_one(uci, name, by, data) {
 
 // Returns { <instance>: what was done } or { skipped: why }.
 function uplink_reconcile(uci) {
-	if (readfile(UNINSTALL_MARK) != null)
+	if (_common.uninstall_held())
 		return { skipped: 'the package is being removed' };
 	let lock = acquire_lock(UPLINK_LOCK, 60);
 	if (!lock)
@@ -636,4 +676,4 @@ function uplink_reconcile(uci) {
 }
 
 return { ROTATE_MAX_RUNTIME, ROLLBACK_RESERVE, shuffle, current_key, plan_candidates, read_state, record, last_attempt_ts, mark_attempt, rotate,
-	uplink_reconcile, hold_for_uninstall, UNINSTALL_MARK };
+	uplink_reconcile, hold_for_uninstall, quiesce_for_uninstall, UNINSTALL_MARK };

@@ -599,11 +599,18 @@ function drop_rt_table(name) {
 
 // Remove every line this package registered, for a removal: no instance is
 // left to name a table, and the stamped line is what says whose it is.
-// Returns true when the file changed.
+// 'none' when there was nothing of ours (no file, or no stamped line),
+// 'removed' when the lines are gone, 'failed' when the file is there but could
+// not be read or written back — a removal that has to fail and be retried,
+// with the lines still in place: "could not tell" is not "nothing owned".
 function drop_all_rt_tables() {
+	if (!stat(RT_TABLES))
+		return 'none';
 	let data = readfile(RT_TABLES);
-	if (!data || index(data, MARK) < 0)
-		return false;
+	if (data == null)
+		return 'failed';
+	if (index(data, MARK) < 0)
+		return 'none';
 	let kept = [];
 	let changed = false;
 	for (let line in split(data, '\n')) {
@@ -613,9 +620,10 @@ function drop_all_rt_tables() {
 		}
 		push(kept, line);
 	}
-	if (changed)
-		atomic_write(RT_TABLES, join('\n', kept));
-	return changed;
+	if (!changed)
+		return 'none';
+	// Looked up at call time, so the suite can refuse this one write.
+	return _common.atomic_write(RT_TABLES, join('\n', kept)) ? 'removed' : 'failed';
 }
 
 // True when the WAN has a default IPv6 route (potential leak path).
@@ -1251,16 +1259,14 @@ function owe_firewall() {
 	return _common.atomic_write(FIREWALL_PENDING, sprintf('%d.%d\n', time(), clock()[1]));
 }
 
-// Reload the firewall when `owe` (a removal committed something) or a record
-// says so, and keep the record while it is refused. True when the firewall
-// has everything committed so far (or nothing was owed).
-function activate_firewall(owe) {
-	// Recorded first, so a reload that fails is owed to the next run. What is
-	// owed right now is reloaded whatever became of the record (owe_network's
-	// rule): a record that could not be written must not skip the reload too.
-	if (owe)
-		owe_firewall();
-	if (!owe && !stat(FIREWALL_PENDING))
+// Reload the firewall when the record says one is owed, and keep the record
+// while it is refused. The removal writes the record before it commits
+// anything (burrow.apply uninstall), and a record it cannot write fails the
+// removal before anything is committed: so whatever is committed is owed on
+// disk, and a retry that finds nothing left to change still pays it. True
+// when the firewall has everything committed so far (or nothing was owed).
+function activate_firewall() {
+	if (!stat(FIREWALL_PENDING))
 		return true;
 	let r = run([ FIREWALL_INIT, 'reload' ]);
 	if (r.code != 0) {
@@ -1270,6 +1276,25 @@ function activate_firewall(owe) {
 	}
 	unlink(FIREWALL_PENDING);
 	return true;
+}
+
+// odhcpd's reload after a removal gave claimed networks back, recorded like
+// the firewall's: written before the dhcp change is committed, cleared only by
+// a reload odhcpd accepted, so a refused one is retried by the next run.
+const ODHCPD_PENDING = _common.RUN_DIR + '/burrow_odhcpd_pending';
+
+function owe_odhcpd() {
+	if (!stat(_common.RUN_DIR))
+		mkdir(_common.RUN_DIR, 0o755);
+	return _common.atomic_write(ODHCPD_PENDING, sprintf('%d.%d\n', time(), clock()[1]));
+}
+
+function odhcpd_owed() {
+	return stat(ODHCPD_PENDING) != null;
+}
+
+function odhcpd_paid() {
+	unlink(ODHCPD_PENDING);
 }
 
 // The current peer endpoint of `iface` as { addr, v6 }, or null when there is
@@ -1586,7 +1611,7 @@ function net_has_prefix(net, want, secs) {
 // The tail every exit of ra_refresh takes: say what did not settle, ask odhcpd
 // for a fresh advertisement, and stamp when that happened. Declared ahead of
 // its caller because ucode resolves names at parse time.
-function finish_ra(uci, iface, plan, pending, spent, unchecked) {
+function finish_ra(uci, iface, plan, pending, spent, unchecked, out) {
 	// Logged directly rather than pushed into `notes`: only apply() ever logs
 	// that array, so on both release paths — disconnect and delete_instance —
 	// a timeout used to pass in complete silence, and a silent timeout is
@@ -1615,7 +1640,11 @@ function finish_ra(uci, iface, plan, pending, spent, unchecked) {
 		_common.log('routing: network ' + p.net + ': readiness could not be checked ' +
 			'— the ubus probe did not answer within ' + (spent || 0) + 'ms, ' +
 			'advertised anyway. Something is holding up ubus on this router.');
-	run([ ODHCPD_INIT, 'reload' ]);
+	let reload = run([ ODHCPD_INIT, 'reload' ]);
+	// Whether odhcpd took it, for the caller that has to know (the removal):
+	// the readiness wait above is best-effort, the reload is not.
+	if (type(out) == 'object')
+		out.reloaded = (reload.code == 0);
 	// Stamped only when something was CLAIMED. The stamp exists for one
 	// reader — the page saying "clients are moving to the tunnel address" —
 	// and that line is only ever shown while IPv6 is active on the tunnel, so
@@ -1635,7 +1664,7 @@ function finish_ra(uci, iface, plan, pending, spent, unchecked) {
 // claim (wait for the ULA to appear), false after a release (wait for it to
 // go). `iface` is stamped with the moment the nudge went out, so the page can
 // say the clients are moving over while that is still true.
-function ra_refresh(uci, iface, plan, notes) {
+function ra_refresh(uci, iface, plan, notes, out) {
 	if (!length(plan))
 		return false;
 	// `notes` is accepted for the callers that still pass it; what this
@@ -1699,7 +1728,7 @@ function ra_refresh(uci, iface, plan, notes) {
 			// claim nothing about readiness.
 			if (r.has == null)
 				return finish_ra(uci, iface, plan, [], ms_now() - started,
-					r.wedged ? [ p ] : []);
+					r.wedged ? [ p ] : [], out);
 			// `want` is the direction: a claim waits for our prefix to
 			// appear, a release for it to go. Testing only for presence makes
 			// every release time out.
@@ -1727,7 +1756,7 @@ function ra_refresh(uci, iface, plan, notes) {
 		if (ms_now() >= deadline)
 			break;
 	}
-	return finish_ra(uci, iface, plan, pending, ms_now() - started, []);
+	return finish_ra(uci, iface, plan, pending, ms_now() - started, [], out);
 }
 
 // Reconcile the ULA addressing this module writes onto the steered networks
@@ -3188,4 +3217,5 @@ return { detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_
 	stack_refusal, route_device, reconcile_endpoint_guard, endpoint_literal,
 	GUARD_PRIORITY, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
-	FIREWALL_INIT, FIREWALL_PENDING, activate_firewall, ODHCPD_INIT, uninstall };
+	FIREWALL_INIT, FIREWALL_PENDING, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
+	odhcpd_owed, odhcpd_paid, uninstall };

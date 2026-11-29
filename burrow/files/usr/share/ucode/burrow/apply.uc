@@ -1748,54 +1748,98 @@ function delete_instance(uci, name, wait_ms) {
 // Here that is committed, each config once, and loaded: the firewall and
 // netifd are reloaded once each, odhcpd when an announcement was given back
 // to the user's networks (ra_refresh, after netifd has had time to put the old
-// addressing back). A reload either daemon refuses fails the removal and
-// stays owed — the network through routing's pending record, the firewall
-// through its own — so the retry opkg allows once a prerm has failed pays it
-// while the modules are still installed; a second run with nothing left to
-// take changes nothing and reloads nothing. A netifd reload has been seen to
-// take the main default route with it (restore_wan_default), so this takes
-// the same snapshot every other reload in this module does.
+// addressing back). Each reload is recorded as owed BEFORE its config is
+// committed — the network in routing's pending record, the firewall and
+// odhcpd in their own — and a record that cannot be written fails the removal
+// with nothing committed: so a change on disk is always owed on disk too, and
+// the retry opkg allows once a prerm has failed pays a refused reload while
+// the modules are still installed, even when it finds nothing left to take.
+// A commit that fails takes its record back (nothing changed, nothing owed).
+// odhcpd's readiness wait stays best-effort; its reload does not. A netifd
+// reload has been seen to take the main default route with it
+// (restore_wan_default), so this takes the same snapshot every other reload
+// in this module does.
 //
-// No lock: the service is stopped, the hotplug hook is held off, and nothing
-// else of this package runs against these instances again.
+// Called with every instance's locks held and the hold set (burrow-uplink
+// --uninstall, rotate quiesce_for_uninstall): nothing else of this package
+// runs against these instances while this does, nor afterwards.
 function uninstall(uci) {
 	uci = uci || cursor();
 	let snap = wan_default_snapshot();
 	let res = _routing.uninstall(uci);
 	let failed = [];
-	let committed = function(conf) {
+	let r = res.removed;
+	let summary = function(ok) {
+		_common.log(sprintf('uninstall: took back %d firewall section(s), %d rule(s)/route(s), ' +
+			'interface(s) %s with %d peer(s), %d claimed dhcp section(s)%s%s',
+			r.firewall, r.network, length(r.interfaces) ? join(', ', r.interfaces) : 'none', r.peers, r.dhcp,
+			(res.rt_tables == 'removed') ? ', the rt_tables lines' : '', ok ? '' : '; the removal failed and is retried'));
+		return { ok: ok, failed: failed, removed: r, rt_tables: res.rt_tables,
+			changed_network: res.changed_network, changed_firewall: res.changed_firewall,
+			changed_dhcp: res.changed_dhcp };
+	};
+	// The routing tables file is written by the walk itself; one it could not
+	// rewrite still holds the lines, and the retry takes them.
+	if (res.rt_tables == 'failed') {
+		_common.log('could not take the routing table lines out of /etc/iproute2/rt_tables; the removal is retried');
+		push(failed, 'rt_tables');
+	}
+
+	// Owed before committed. Nothing is committed when a record cannot be
+	// written: the objects stay on disk, and the retry takes them then.
+	let owe = [ [ res.changed_firewall, 'firewall', _routing.owe_firewall ],
+		[ res.changed_network, 'network', _routing.mark_network_pending ],
+		[ res.changed_dhcp, 'dhcp', _routing.owe_odhcpd ] ];
+	for (let o in owe)
+		if (o[0] && !o[2]()) {
+			_common.log('could not record the ' + o[1] + ' reload this removal owes in ' + _common.RUN_DIR +
+				'; nothing was committed, the removal is retried');
+			push(failed, o[1] + ' (reload record)');
+		}
+	if (length(filter(failed, (f) => index(f, 'reload record') >= 0)))
+		return summary(false);
+
+	let committed = function(conf, untake) {
 		if (uci.commit(conf))
 			return true;
 		_common.log('could not commit ' + conf + ' for the uninstall; the removal is retried');
 		push(failed, conf);
+		untake();
 		return false;
 	};
-	let fw = res.changed_firewall && committed('firewall');
+	if (res.changed_firewall)
+		committed('firewall', function() { unlink(_routing.FIREWALL_PENDING); });
 	if (res.changed_network)
-		committed('network');
+		committed('network', function() {});
 	if (res.changed_dhcp)
-		committed('dhcp');
+		committed('dhcp', _routing.odhcpd_paid);
+
 	let ok = !length(failed);
-	if (!_routing.activate_firewall(fw))
+	// Each daemon is reloaded when its record says so: what this run
+	// committed, or what an earlier run could not get loaded.
+	if (!_routing.activate_firewall())
 		ok = false;
-	// What this run changed is owed now; a debt an earlier run left is paid
-	// either way.
-	if (!(res.changed_network ? _routing.settle_network() : _routing.activate_network()))
+	if (!_routing.activate_network())
 		ok = false;
-	// A dhcp change with no network left to announce through is loaded by a
-	// plain reload; otherwise ra_refresh asks for the fresh advertisement.
-	if (res.changed_dhcp && !length(res.v6_ra))
-		run([ _routing.ODHCPD_INIT, 'reload' ]);
-	_routing.ra_refresh(uci, null, res.v6_ra, res.notes);
+	if (_routing.odhcpd_owed()) {
+		// The fresh advertisement after netifd has had time to put the old
+		// addressing back; with no network to announce through (or on a retry),
+		// a plain reload. The wait is best-effort, the reload's answer is not.
+		let out = { reloaded: false };
+		if (res.changed_dhcp && length(res.v6_ra))
+			_routing.ra_refresh(uci, null, res.v6_ra, res.notes, out);
+		else
+			out.reloaded = (run([ _routing.ODHCPD_INIT, 'reload' ]).code == 0);
+		if (out.reloaded) {
+			_routing.odhcpd_paid();
+		} else {
+			_common.log('odhcpd did not accept the reload; the announcements given back are not loaded yet — ' +
+				'the removal is retried');
+			ok = false;
+		}
+	}
 	restore_wan_default(snap);
-	let r = res.removed;
-	_common.log(sprintf('uninstall: took back %d firewall section(s), %d rule(s)/route(s), ' +
-		'interface(s) %s with %d peer(s), %d claimed dhcp section(s)%s%s',
-		r.firewall, r.network, length(r.interfaces) ? join(', ', r.interfaces) : 'none', r.peers, r.dhcp,
-		res.rt_tables ? ', the rt_tables lines' : '', ok ? '' : '; the removal failed and is retried'));
-	return { ok: ok, failed: failed, removed: r, rt_tables: res.rt_tables,
-		changed_network: res.changed_network, changed_firewall: res.changed_firewall,
-		changed_dhcp: res.changed_dhcp };
+	return summary(ok);
 }
 
 return {

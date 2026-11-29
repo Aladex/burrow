@@ -367,7 +367,7 @@ function recording_cursor() {
 {
 	let res = A.uninstall(cursor());
 	ok('a second run succeeds', res.ok === true, sprintf('%J', res));
-	ok('and finds nothing to take', !res.changed_network && !res.changed_firewall && !res.changed_dhcp && !res.rt_tables);
+	ok('and finds nothing to take', !res.changed_network && !res.changed_firewall && !res.changed_dhcp && res.rt_tables == 'none');
 	eq('netifd is not asked again', RELOADS, 1);
 	eq('nor the firewall', lines(FW_LOG), [ 'reload' ]);
 	eq('nor odhcpd', lines(RA_LOG), [ 'reload' ]);
@@ -551,9 +551,224 @@ function recording_cursor() {
 	unlink(ROT.UNINSTALL_MARK);
 }
 
+// ── 9. a debt that cannot be recorded, a file that cannot be rewritten ────
+// What a removal is about to owe is recorded before anything is committed, so
+// a reload that fails is never forgotten: a record that cannot be written
+// fails the removal with nothing committed, and the retry does it all again.
+// The rt_tables lines and odhcpd's reload are held to the same rule.
+const ODHCPD_FAILS = STATE + '/odhcpd-reload-fails';
+// The mock applies a change at once; on a router it is only staged until its
+// config is committed. A durable cursor keeps what was last committed, and
+// `reboot` drops whatever was only staged, so "nothing was committed" can be
+// seen at all.
+let DURABLE = null;
+function durable_cursor() {
+	DURABLE = json(sprintf('%J', { network: global.MOCK_UCI.network, firewall: global.MOCK_UCI.firewall,
+		dhcp: global.MOCK_UCI.dhcp }));
+	let uci = cursor();
+	let commit = uci.commit;
+	uci.commit = function(conf) {
+		let r = commit(conf);
+		if (r && DURABLE[conf] != null)
+			DURABLE[conf] = json(sprintf('%J', global.MOCK_UCI[conf]));
+		return r;
+	};
+	return uci;
+}
+function reboot() {
+	for (let c in [ 'network', 'firewall', 'dhcp' ])
+		global.MOCK_UCI[c] = json(sprintf('%J', DURABLE[c]));
+}
+function refusing_writes(path, fn) {
+	let real = C.atomic_write;
+	C.atomic_write = function(p, data, perm) { return (p == path) ? false : real(p, data, perm); };
+	let r = fn();
+	C.atomic_write = real;
+	return r;
+}
+for (let c in [ [ 'firewall', RT.FIREWALL_PENDING, function(on) { on ? writefile(FW_FAILS, '1') : unlink(FW_FAILS); },
+                  function() { return length(lines(FW_LOG)); } ],
+                [ 'network', PENDING, function(on) { RELOAD_FAIL = on ? 1 : 0; }, function() { return RELOADS; } ] ]) {
+	let what = c[0];
+	populate();
+	unlink(FW_LOG);
+	RELOADS = 0;
+	let before = router_shape();
+	c[2](true);
+	let res = refusing_writes(c[1], function() { return A.uninstall(durable_cursor()); });
+	ok(sprintf('%s: a reload record that cannot be written fails the removal', what), res.ok === false &&
+		index(join(' ', res.failed), what + ' (reload record)') >= 0, sprintf('%J', res));
+	reboot();
+	eq(sprintf('%s: and nothing was committed: the objects are all still there', what), router_shape(), before);
+	eq(sprintf('%s: and no reload was asked for', what), c[3](), 0);
+	// The retry, with the record writable and the reload refused.
+	res = A.uninstall(cursor());
+	ok(sprintf('%s: the retry takes everything back, and its refused reload fails it', what), res.ok === false &&
+		res['changed_' + what] === true, sprintf('%J', res));
+	ok(sprintf('%s: and stays owed', what), stat(c[1]) != null);
+	eq(sprintf('%s: the configuration is taken back', what), router_shape(), shape(pristine()));
+	c[2](false);
+	let n = c[3]();
+	res = A.uninstall(cursor());
+	ok(sprintf('%s: the next retry finds nothing to take and still pays the reload', what), res.ok === true &&
+		!res['changed_' + what] && c[3]() == n + 1 && stat(c[1]) == null, sprintf('%J', [ res, n, c[3]() ]));
+}
+{
+	// rt_tables: a rewrite that fails is a failed removal, the lines kept.
+	populate();
+	let res = refusing_writes(RT_TABLES, function() { return A.uninstall(cursor()); });
+	ok('rt_tables that cannot be rewritten fail the removal, naming it', res.ok === false &&
+		index(res.failed, 'rt_tables') >= 0 && res.rt_tables == 'failed', sprintf('%J', res));
+	ok('with the stamped lines still in place', length(rt_ours()) > 0);
+	res = A.uninstall(cursor());
+	ok('the retry takes them out', res.ok === true && res.rt_tables == 'removed' && length(rt_ours()) == 0,
+		sprintf('%J', res));
+	res = A.uninstall(cursor());
+	eq('and after that there is nothing of ours: none, not a failure', [ res.ok, res.rt_tables ], [ true, 'none' ]);
+	// A file that is there but cannot be read is no "nothing owned".
+	let saved = readfile(RT_TABLES);
+	unlink(RT_TABLES);
+	system([ 'mkdir', RT_TABLES ]);
+	res = A.uninstall(cursor());
+	ok('rt_tables that cannot be read fail the removal too', res.ok === false && res.rt_tables == 'failed',
+		sprintf('%J', res));
+	system([ 'rmdir', RT_TABLES ]);
+	writefile(RT_TABLES, saved);
+	unlink(RT_TABLES);
+	res = A.uninstall(cursor());
+	eq('while no rt_tables at all is nothing owned', [ res.ok, res.rt_tables ], [ true, 'none' ]);
+	writefile(RT_TABLES, saved);
+}
+{
+	// odhcpd: a refused reload fails the removal and is retried, even when
+	// the retry has nothing left to take.
+	populate();
+	unlink(RA_LOG);
+	writefile(ODHCPD_FAILS, '1');
+	let res = A.uninstall(cursor());
+	ok('a reload odhcpd refuses fails the removal', res.ok === false && res.changed_dhcp === true, sprintf('%J', res));
+	ok('and says so', length(filter(LOG, (l) => match(l, /odhcpd did not accept the reload/))) >= 1);
+	ok('and stays owed', RT.odhcpd_owed());
+	res = A.uninstall(cursor());
+	ok('a retry while odhcpd still refuses fails again, still owed', res.ok === false && !res.changed_dhcp &&
+		RT.odhcpd_owed(), sprintf('%J', res));
+	unlink(ODHCPD_FAILS);
+	let n = length(lines(RA_LOG));
+	res = A.uninstall(cursor());
+	ok('the retry has nothing to take and still asks odhcpd again', res.ok === true && !res.changed_dhcp &&
+		length(lines(RA_LOG)) == n + 1 && !RT.odhcpd_owed(), sprintf('%J', [ res, lines(RA_LOG) ]));
+	// A record odhcpd's reload cannot be written for: nothing committed.
+	populate();
+	let before = router_shape();
+	res = refusing_writes(RT.ODHCPD_PENDING, function() { return A.uninstall(durable_cursor()); });
+	ok('a reload record odhcpd cannot be given fails the removal before anything is committed', res.ok === false &&
+		index(join(' ', res.failed), 'dhcp (reload record)') >= 0, sprintf('%J', res));
+	reboot();
+	eq('the objects are all still there', router_shape(), before);
+	ok('and the retry takes them', A.uninstall(cursor()).ok === true);
+	eq('the router is as it was', router_shape(), shape(pristine()));
+}
+
+// ── 8. the removal is a barrier ───────────────────────────────────────────
+// Stopping the service does not stop an apply the page started a moment
+// earlier, nor a detached burrow-apply. The removal sets its hold first, so
+// nothing new starts, and then waits for every instance's locks, so what was
+// already running finishes before anything is taken back; nothing starts
+// after it either. Here a registration is paused inside the provider with
+// main's real lock held, and the removal runs as the prerm runs it, in its own
+// process.
+const I = require('burrow.instance');
+const R = require('burrow.registration');
+function removal(cfgfile, wait_s) {
+	return sprintf('BURROW_MOCK_UCI=%s BURROW_UNINSTALL_WAIT_S=%d %s %s %s/../files/usr/bin/burrow-uplink --uninstall',
+		cfgfile, wait_s, getenv('UCODE') || 'ucode', getenv('PVT_UCODE_L') || '', getenv('PVT_TESTS'));
+}
+{
+	populate();
+	unlink(R.STORE);
+	unlink(FW_LOG);
+	writefile(UBUS_OK, '');
+	let cfgfile = STATE + '/barrier-uci.json';
+	let out = STATE + '/barrier-out';
+	writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+	unlink(out);
+	let P = I.provider('local').provider;
+	let real = P.register_key;
+	let during = {};
+	P.register_key = function(ctx, key, prev) {
+		system([ 'sh', '-c', '(' + removal(cfgfile, 600) + '; echo "rc=$?") > ' + out + ' 2>&1 &' ]);
+		// The removal sets its hold and reaches main's lock, held here.
+		for (let i = 0; i < 100 && !C.uninstall_held(); i++)
+			sleep(100);
+		sleep(800);
+		during = { held: C.uninstall_held(), reloads: lines(FW_LOG), out: readfile(out) || '' };
+		return real(ctx, key, prev);
+	};
+	let uci = cursor();
+	let reg = R.ensure(uci, I.resolve(uci, 'main'), false);
+	P.register_key = real;
+	for (let i = 0; i < 600 && index(readfile(out) || '', 'rc=') < 0; i++)
+		sleep(100);
+	let o = readfile(out) || '';
+	ok('a registration already under way when the removal starts completes', reg.ok === true, sprintf('%J', reg));
+	ok('the removal set its hold at once', during.held === true);
+	ok('and took nothing back while that work held the lock', length(during.reloads) == 0 && index(during.out, 'rc=') < 0,
+		sprintf('%J', during));
+	ok('it finished once the lock was let go: everything taken back and reloaded', match(o, /"uninstalled": true/) &&
+		match(o, /"reloaded": true/) && match(o, /rc=0/), o);
+	eq('the firewall was reloaded once, after the registration', lines(FW_LOG), [ 'reload' ]);
+
+	// From then on nothing starts again, whoever asks.
+	uci = cursor();
+	let again = R.ensure(uci, I.resolve(uci, 'main'), false);
+	ok('a registration is refused', again.ok === false && index(again.error.message, 'being removed') >= 0,
+		sprintf('%J', again));
+	let ap = A.apply(cursor(), 'main');
+	ok('so is an apply', ap.state == 'failure' && index('' + ap.error, 'being removed') >= 0, sprintf('%J', ap));
+	let rot = ROT.rotate(cursor(), 'main');
+	ok('and a rotation', rot.skipped === true && index('' + rot.reason, 'being removed') >= 0, sprintf('%J', rot));
+	let rpc = loadfile(RPCD)().burrow;
+	let w = rpc.apply_start.call({ args: { instance: 'main' } });
+	let c = rpc.create_instance.call({ args: { instance: 'late', provider: 'local' } });
+	ok('the rpc writes refuse it', w.code == 'busy' && index(w.error, 'being removed') >= 0 && c.code == 'busy' &&
+		global.MOCK_UCI.burrow.late == null, sprintf('%J', [ w, c ]));
+	ok('while the reads still answer', rpc.status.call({ args: { instance: 'main' } }).instance == 'main');
+	ok('and the reconcile does nothing', ROT.uplink_reconcile(cursor()).skipped == 'the package is being removed');
+	unlink(cfgfile);
+	unlink(out);
+	unlink(UBUS_OK);
+	unlink(ROT.UNINSTALL_MARK);
+	unlink(R.STORE);
+}
+{
+	// Work that does not finish within the removal's wait fails the removal,
+	// with nothing taken back; the hold stays for the retry.
+	populate();
+	unlink(FW_LOG);
+	writefile(UBUS_OK, '');
+	let cfgfile = STATE + '/barrier-uci.json';
+	writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+	let o = R.with_instance('media', function() {
+		let p = popen(removal(cfgfile, 1) + ' 2>/dev/null; echo "rc=$?"', 'r');
+		let text = p ? trim(p.read('all') || '') : '';
+		if (p)
+			p.close();
+		return text;
+	});
+	ok('work that outlasts the wait fails the removal, naming the instance', match(o, /"uninstalled": false/) &&
+		match(o, /media is still busy/) && match(o, /rc=1$/), o);
+	eq('and nothing was taken back or reloaded', lines(FW_LOG), []);
+	ok('the hold stays for the retry', C.uninstall_held());
+	unlink(cfgfile);
+	unlink(UBUS_OK);
+	unlink(ROT.UNINSTALL_MARK);
+}
+
 unlink(FW_LOG);
 unlink(RA_LOG);
 unlink(FW_FAILS);
+unlink(ODHCPD_FAILS);
+unlink(RT.ODHCPD_PENDING);
 unlink(UBUS_OK);
 unlink(RT.FIREWALL_PENDING);
 unlink(PENDING);

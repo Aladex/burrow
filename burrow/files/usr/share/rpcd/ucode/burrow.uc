@@ -603,4 +603,19 @@ methods.refresh_status = {
 	}
 };
 
+// The methods that change something (the ACL's write half). While the package
+// is being removed none of them runs: nothing may be set up again under the
+// removal (burrow.common, "Removal of the package").
+const WRITE_METHODS = [ 'login', 'refresh_session', 'logout', 'remove_device', 'provider_rpc_write', 'key_renew',
+	'apply', 'apply_start', 'disconnect', 'clear_credentials', 'refresh_locations', 'rotate_now', 'create_instance',
+	'delete_instance' ];
+for (let name in WRITE_METHODS) {
+	let inner = methods[name].call;
+	methods[name].call = function(request) {
+		if (_common.uninstall_held())
+			return { error: 'burrow is being removed; nothing more is changed', code: 'busy' };
+		return inner(request);
+	};
+}
+
 return { burrow: methods };
