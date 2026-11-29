@@ -31,8 +31,14 @@ erscheint hier nach dem Neuladen der Seite.
 - das Formular der gewählten Instanz: **Connection**, **Traffic routing**,
   **Automatic rotation** und **Advanced settings**.
 
-**Save and reconnect** und **Discard changes** stehen unter beiden Reitern: Die
-Einstellungen eines Anbieters werden mit dem Formular gespeichert.
+**Save and reconnect** und **Discard changes** stehen unter **Instances** und
+gehören zur gewählten Instanz. Die Einstellungen eines Anbieters unter
+**Providers** (Protons Client-Version) haben in den Details des Anbieters ein
+eigenes **Save settings of …** und **Discard**, sobald dort etwas geändert ist:
+Sie speichern nur die Einstellungen dieses Anbieters, prüfen nichts an einer
+Instanz und verbinden nichts neu. Die Optionen eines Anbieters für eine einzelne
+Instanz (der Mullvad-Port) stehen im Formular dieser Instanz, in einem Abschnitt
+mit dem Namen des Anbieters.
 
 Gespeichert wird das Formular nur mit **Save and reconnect** (Speichern und neu
 verbinden): Es schreibt die Einstellungen, registriert den Schlüssel der

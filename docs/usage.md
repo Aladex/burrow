@@ -31,8 +31,14 @@ ones ready to use, then the rest. Other providers are packages
 - the form of the selected instance: **Connection**, **Traffic routing**,
   **Automatic rotation** and **Advanced settings**.
 
-**Save and reconnect** and **Discard changes** are at the bottom of both tabs:
-a provider's settings are saved with the form.
+**Save and reconnect** and **Discard changes** are at the bottom of
+**Instances** and belong to the selected instance. A provider's settings on
+**Providers** (Proton's client version) have their own **Save settings of …**
+and **Discard** in the provider's detail, shown once something there is
+changed: they save that provider's settings only, check nothing of any
+instance and reconnect nothing. A provider's options of one instance (the
+Mullvad port) are in that instance's form, in a section named after the
+provider.
 
 The form is saved only by **Save and reconnect**: it writes the settings,
 registers the instance's key with its provider if it has none yet, and

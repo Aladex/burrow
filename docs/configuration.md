@@ -80,8 +80,10 @@ Provider options with the scope `globals` live in the same section.
 ## Provider options
 
 A provider package declares its own options; in UCI they are written as
-`<provider>_<option>` and the page shows them in the detail of the provider's
-row on the **Providers** tab. The core checks each value
+`<provider>_<option>`. The page shows those with the scope `globals` in the
+detail of the provider's row on the **Providers** tab, saved there on their
+own, and those with the scope `instance` in the instance's form, saved with
+it. The core checks each value
 against the declaration (type, range, pattern) and falls back to the declared
 default, with a log line, when it does not fit.
 

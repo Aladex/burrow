@@ -82,8 +82,10 @@ Anbieteroptionen mit dem Geltungsbereich `globals` leben im selben Abschnitt.
 ## Optionen der Anbieter
 
 Ein Anbieterpaket erklärt seine eigenen Optionen; in UCI werden sie als
-`<provider>_<option>` geschrieben, und die Seite zeigt sie in den Details der
-Zeile des Anbieters unter dem Reiter **Providers**.
+`<provider>_<option>` geschrieben. Die Seite zeigt die mit dem Geltungsbereich
+`globals` in den Details der Zeile des Anbieters unter dem Reiter
+**Providers**, wo sie für sich gespeichert werden, und die mit `instance` im
+Formular der Instanz, mit dem sie gespeichert werden.
 Der Kern prüft jeden Wert gegen die Erklärung (Art, Bereich, Muster) und fällt
 bei Nichtpassung auf den erklärten Standard zurück, mit einer Logzeile.
 
