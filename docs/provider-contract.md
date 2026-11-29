@@ -44,7 +44,7 @@ are unofficial.
 10. [Error model](#10-error-model)
 11. [Provider options in UCI](#11-provider-options-in-uci)
 12. [Provider rpc methods](#12-provider-rpc-methods)
-13. [The LuCI plugin (draft)](#13-the-luci-plugin-draft)
+13. [The LuCI plugin](#13-the-luci-plugin)
 14. [Versioning](#14-versioning)
 15. [What the core guarantees](#15-what-the-core-guarantees)
 16. [Fit check](#16-fit-check)
@@ -637,36 +637,133 @@ picker. A provider can export
 Anything the core must *act* on cannot be an rpc method. It needs a contract
 function, and therefore a contract change.
 
-## 13. The LuCI plugin (draft)
+## 13. The LuCI plugin
 
-The LuCI app finalizes this section. The shape is fixed now so that the
-backend does not assume a UI it cannot get.
+A provider's web interface is a plugin of `luci-app-burrow`. The app's one
+page (`view/burrow/overview.js`) owns everything that is the same for every
+provider; the plugin owns what only the provider knows how to say or do in
+the browser.
 
-- **Location.** Each provider ships
-  `htdocs/luci-static/resources/burrow/provider/<id>.js` in its own package.
-  The core view loads it with `L.require('burrow.provider.<id>')`.
-- **Contents.** The plugin is a `baseclass.extend({ … })` with:
+### 13.1 Location and loading
 
-  | member | purpose |
-  |---|---|
-  | `contract_version` | Must equal the backend's. The view refuses a mismatched plugin. |
-  | `id`, `label` | Provider id and the translated service name. |
-  | `hopModes` | `{ <id>: { label, description } }` for every declared hop mode. |
-  | `features` | `{ <id>: { label, badge } }` for every declared feature. |
-  | `dns` | `{ <id>: label }` for every dns variant. |
-  | `renderLogin(api)` | Returns the login form node. `api.login(payload)` relays to rpcd and resolves with the result. The plugin handles `next` steps, including browser-side crypto. Proton's `srp.js` and `vendor/bcrypt.js` move into the plugin. |
-  | `describeServer(server)` | Optional extra nodes for a server row: badges, `entry_country → country`. |
-  | `renderSettings(api)` | The provider-settings block for the `<id>_*` options. `api.uci` is LuCI's uci model and `api.rpc(method, args)` calls `provider_rpc`. |
-  | `statusAction(action, api)` | Optional. Label and handler for `session_status.action` ids the core does not know. |
-  | `describeError(error)` | Optional. Advice appended after the provider's message, e.g. Proton 5003. |
-  | `renderAccount(info)` | Optional. The account card from `account_info`. |
-- **What the core view owns.** Everything else: instances, the server picker
-  built from the normalized tree, filters from `capabilities`, routing, IPv6,
-  DNS, rotation, apply/status, paging.
-- **What the plugin never sees.** Endpoints, keys, `raw`. The server rows sent
-  to the UI omit them.
-- **Translations.** Provider strings live in the provider package's po
-  files. Shared strings stay in `burrow.pot`.
+- Each provider ships its plugin in its own package, under
+  `providers/<id>/htdocs/luci-static/resources/burrow/provider/<id>.js`,
+  installed as `/www/luci-static/resources/burrow/provider/<id>.js`. Helper
+  files go under `burrow/provider/<id>/` next to it (Proton: `srp.js` and
+  `vendor/bcrypt.js`). The files are inert without LuCI, so the provider
+  package does not depend on it.
+- The page asks rpcd `providers` for the installed providers and loads each
+  plugin with `L.require('burrow.provider.<id>')`. A plugin that is missing,
+  or whose `contract_version` differs from the provider module's (and the
+  page's), is not used: the provider's account card says why, and the
+  provider is not offered when an instance is created.
+
+### 13.2 Members
+
+The plugin is a `baseclass.extend({ … })`. LuCI's loader makes one instance
+per page, so a plugin may keep state on itself (form fields, a fetched list).
+
+| member | required | purpose |
+|---|---|---|
+| `contract_version` | yes | Must equal the provider module's `contract_version` and the page's. |
+| `id`, `label` | yes | The provider id and the translated service name. The name appears where a provider must be named: its account card, the provider choice, the instance list. |
+| `hopModes` | yes | `{ <id>: { label, description?, statusNote? } }` for every declared hop mode. `description` is shown under the hop-mode selector; `statusNote` on the status card of an instance in that mode. |
+| `features` | yes | `{ <id>: { label, badge? } }` for every declared feature. `label` names the feature's filter in the server picker, `badge` its tag on a server row. |
+| `dns` | yes | `{ <id>: label }` for every DNS variant. The page appends the variant's addresses. |
+| `renderLogin(api)` | when `login` is not `'none'` | Returns the form for the current step (below). |
+| `submitLogin(api)` | when `login` is not `'none'` | Runs the steps that need no input from the user and answers with one outcome (below). |
+| `renderSettings(api)` | no | The provider-settings block (below). |
+| `describeServer(server, api)` | no | Extra text or nodes for a server row (Proton: the entry country of a Secure Core server). `api.countryLabel(code)` gives the localized country name. |
+| `renderAccount(info, api)` | no | The account line of the status card from `account_info` (a string or a node). Without it the page shows the plan and `devices_max`. |
+| `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. |
+
+Labels a plugin leaves out fall back to the id, so a forgotten one leaves a
+usable page. Server features a provider did not declare are never shown or
+offered as a filter.
+
+### 13.3 What the page builds from capabilities
+
+- **Instances:** creating one asks for its provider, from the providers that
+  are loaded and have a plugin. Instances of different providers are listed
+  side by side.
+- **Account cards:** one per installed provider whose `login` is not
+  `'none'`, driven by `session_state` (`logged_in`, `expires_at`, `action`).
+  `second_factor` resumes the sign-in at that step.
+- **Hop modes:** a select of the declared modes, the first being the default.
+  An `entry: 'select'` mode adds an entry-location choice.
+- **IPv6:** `'none'` offers `ipv6_mode` Block and Off only; `'per_server'`
+  adds Automatic, the per-server badge, the "IPv6 only" picker filter and the
+  `require_ipv6` option; `'all'` adds Automatic only. A hop mode whose `ipv6`
+  is false disables the filter and the requirement with the mode's label in
+  the reason.
+- **Features:** a filter checkbox per declared feature in the server picker,
+  and a badge per declared feature on a server row.
+- **DNS:** `off` plus every declared variant, with its addresses.
+- Everything else (locations, servers, routing, kill switch, rotation,
+  watchdog, status, MTU, server-list refresh) is the page's.
+
+### 13.4 Sign-in
+
+The page owns the dialog and the pacing of attempts; the plugin owns the
+form and the steps. `api` for both calls:
+
+| field | meaning |
+|---|---|
+| `provider` | The provider id. |
+| `step` | `''` at the start, the `next.step` the plugin last answered, or `'second_factor'` when a pending sign-in is resumed from the account card. |
+| `data` | That step's `data`, if any. |
+| `state` | A scratch object of the plugin's that survives closing and reopening the dialog (Proton keeps the username there). It is cleared after a successful sign-in. |
+| `login(payload)` | Relays `payload` to rpcd `login` unchanged and resolves with its answer: `{ ok, data? }`, `{ ok: false, next }` or `{ ok: false, error, code, retry_after? }`. It rejects only when the call itself fails. |
+| `submit()` | What Enter in a field should call. |
+| `nodes(v)` | Wraps a child so that text is never parsed as markup. |
+
+`submitLogin(api)` resolves with one outcome:
+
+| outcome | the page |
+|---|---|
+| `{ ok: true }` | closes the dialog, reloads the session, the account and the server list |
+| `{ next: { step, data? } }` | redraws the dialog with `renderLogin` at that step |
+| `{ error, local?, retry_after? }` | shows `error` and keeps the step. Unless `local` (nothing left the browser), Continue pauses for 5 seconds, or `retry_after` seconds when that is longer. |
+
+A rejection or a throw is a failure, and an attempt that ends without an
+outcome is settled by the page with a generic failure, so Continue can never
+stay disabled. The page ignores an answer that belongs to an attempt the user
+has already moved past. The password of a `browser_srp` provider never leaves
+the browser: the plugin turns it into a proof and relays only that.
+
+### 13.5 Provider settings
+
+`renderSettings(api)` is called once per page and returns
+`{ node, validate?, collect?, reset? }`. `node` is shown on the provider's
+account card and kept across its repaints. The page calls `validate()` before
+a save (a message refuses the save and is shown), `collect()` when it writes
+the form into uci, and `reset()` whenever it rebuilds the form from uci
+(first render, discard, save). `api`:
+
+| field | meaning |
+|---|---|
+| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names (`globals`, or the selected instance). An empty value removes the option. |
+| `valid(name, value)` | The option's declaration applied to `value`: type, `values`, `min`/`max`, `pattern` (§11). |
+| `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for this provider (§12). |
+| `markDirty()` | Enables Save and Discard. |
+| `uci`, `option(name)`, `section(name)`, `declaration(name)`, `notice(…)`, `nodes(v)` | LuCI's uci model and small helpers. |
+
+### 13.6 What the plugin never sees
+
+Endpoints, keys and `raw`: server rows sent to the page omit them, and the
+plugin gets the same rows.
+
+### 13.7 Translations
+
+The page's strings are in `luci-app-burrow/po/templates/burrow.pot`. A
+plugin's strings stay with the plugin, in its provider package:
+`providers/<id>/po/templates/burrow-<id>.pot`, scanned from the provider's
+`htdocs`. LuCI's catalog loader reads every `*.<lang>.lmo` in
+`/usr/lib/lua/luci/i18n`, whichever package installed it, so a provider
+package that ships `burrow-<id>.<lang>.lmo` translates its plugin on the
+app's page. No translation exists yet, so no catalog is built; the first one
+adds the `po2lmo` step to the provider's Makefile, with luci-base's host tools
+as a build-only dependency.
 
 ## 14. Versioning
 

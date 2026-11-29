@@ -1,0 +1,190 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8"
+
+# The strings of the Proton plugin of luci-app-burrow. Regenerated with
+# LuCI's scanner, run from the root of this repository:
+#   /path/to/luci/build/i18n-scan.pl providers/proton/htdocs \
+#       > providers/proton/po/templates/burrow-proton.pot
+# The vendored bcrypt is left out of the scan. Do not hand-edit it.
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:303
+msgid "%s (current release)"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:197
+msgid "%s, %s configurations, up to %s devices"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:96
+msgid ""
+"A wrong code can simply be typed again; the password step is not repeated."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:332
+msgid "Asking the official client's repository…"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:276
+msgid "Built into the package"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:275
+msgid "Built into the package (%s)"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:205
+msgid ""
+"Change this only when Proton answers a sign-in with Code 5003, \"this "
+"version of the app is no longer supported\". Code 2028 and Code 8002 are not "
+"fixed here."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:221
+msgid "Client version"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:266
+msgid "Client version: %s"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:372
+msgid "Could not retrieve the version list."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:371
+msgid "Could not retrieve the version list: %s"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:170
+msgid "Enter the 6-digit code from your authenticator."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:130
+msgid "Enter the username and password."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:229
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:337
+msgid "Fetch versions"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:330
+msgid "Fetching…"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:52
+msgid "Free"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:50
+msgid "P2P"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:379
+msgid "Part of the list could not be retrieved: %s"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:107
+msgid "Password"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:92
+msgid "Password accepted for %s. This account has two-factor authentication."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:377
+msgid "Pick a version and press Save; nothing changes until you do."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:34
+msgid "Proton VPN"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:56
+msgid "Proton resolver inside the tunnel"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:106
+msgid "Proton username"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:39
+msgid "Secure Core"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:37
+msgid "Standard"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:51
+msgid "Streaming"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:393
+msgid ""
+"The Proton client version must look like linux-vpn-gtk@4.18.2, or be empty "
+"to use the version built into the package. The router would ignore \"%s\" "
+"and keep sending the built-in version, so it was not saved."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:376
+msgid ""
+"The official client currently ships %s. Pick a version and press Save; "
+"nothing changes until you do."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:109
+msgid ""
+"The password is turned into a proof in this page and never reaches the "
+"router."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:157
+msgid "The server proof did not verify, so the sign-in was stopped."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:93
+msgid "This account has two-factor authentication."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:45
+msgid "This tunnel sends its traffic on through the Tor network."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:43
+msgid "Tor"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:40
+msgid ""
+"Traffic enters through a Proton-owned server in a privacy-friendly country "
+"before it leaves in the country you pick. It is slower, and there are fewer "
+"servers."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:44
+msgid ""
+"Traffic leaves the VPN server through the Tor network. This is noticeably "
+"slower, and some sites block Tor exits."
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:94
+msgid "Two-factor code"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:52
+msgid "free"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:27
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:347
+msgid "no response"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:51
+msgid "streaming"
+msgstr ""
+
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:185
+msgid "via %s"
+msgstr ""
