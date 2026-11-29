@@ -223,19 +223,38 @@ return baseclass.extend({
 	},
 
 	// { owner: { <device id>: <instance> } } from the instances' registrations,
-	// or { error } when they cannot be read.
+	// or { error } when they cannot be read. Which devices are this router's
+	// is known only from whole records: a named instance whose registration
+	// says plainly that it has none, or that it holds a device (another
+	// provider's device is never on this account). Anything else — no
+	// registration state, a device without an id, an unnamed instance —
+	// leaves it unknown, and the caller shows the list without Remove.
 	owners: function () {
 		return callInstances().then(function (res) {
 			if (!res || typeof res !== 'object' || res.error || !Array.isArray(res.instances))
 				return { error: (res && res.error) || _('the router sent no list of its instances') };
 			var owner = {};
+			var unusable = function (name) {
+				return { error: _('the router sent no usable registration for instance "%s"').format(name) };
+			};
 			for (var i = 0; i < res.instances.length; i++) {
 				var st = res.instances[i];
-				if (!st || typeof st !== 'object' || typeof st.instance !== 'string')
+				if (!st || typeof st !== 'object' || typeof st.instance !== 'string' || st.instance === '')
 					return { error: _('the router sent an instance it could not describe') };
 				var reg = st.registration;
-				if (reg && reg.present && reg.provider === 'mullvad' && reg.id)
-					owner[reg.id] = st.instance;
+				if (!reg || typeof reg !== 'object' || typeof reg.present !== 'boolean')
+					return unusable(st.instance);
+				// Said plainly to hold no registration: the instance has no device.
+				if (!reg.present)
+					continue;
+				if (typeof reg.provider !== 'string' || reg.provider === '')
+					return unusable(st.instance);
+				// Another provider's device is never on this account.
+				if (reg.provider !== 'mullvad')
+					continue;
+				if (typeof reg.id !== 'string' || reg.id === '')
+					return unusable(st.instance);
+				owner[reg.id] = st.instance;
 			}
 			return { owner: owner };
 		}, function (e) {

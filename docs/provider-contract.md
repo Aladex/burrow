@@ -1078,9 +1078,12 @@ Decisions the implementation made:
 - **Devices on the page.** The plugin lists the account's devices on demand
   and marks the ones this router's instances use (from their
   registrations). Only another device can be removed there, and only while
-  that is known: when the instances cannot be read the list is shown without
-  Remove, with the reason, and ownership is asked again right before a
-  removal is sent.
+  that is known for every instance: a record counts only when it is whole —
+  a named instance whose registration says it holds none, or names a device.
+  A record without registration state, a Mullvad registration without an id,
+  or an unnamed instance is a failed lookup, like a refused or missing list:
+  the list is shown without Remove, with the reason, and ownership is asked
+  again right before a removal is sent, by the same rule.
 - **Device limit.** `MAX_DEVICES_REACHED` is `device_limit`, whatever HTTP
   status carries it; the message is Mullvad's, followed by what to do.
 - **Relays.** A relay without an IPv4 and an IPv6 address literal, without a

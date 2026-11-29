@@ -7,7 +7,7 @@ msgstr "Content-Type: text/plain; charset=UTF-8"
 #       > providers/mullvad/po/templates/burrow-mullvad.pot
 # Do not hand-edit it.
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:269
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:288
 msgid "%d of 5 devices in use. Deleting an instance removes its device."
 msgstr ""
 
@@ -106,11 +106,11 @@ msgstr ""
 msgid "Port of a standard connection"
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:264
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:283
 msgid "Remove"
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:281
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:300
 msgid ""
 "Remove the device \"%s\" from the Mullvad account? Whatever uses it stops "
 "connecting."
@@ -144,22 +144,22 @@ msgid ""
 "devices."
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:289
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:308
 msgid ""
 "The device \"%s\" was not removed: instance %s on this router uses it. "
 "Delete that instance instead."
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:296
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:315
 msgid "The device \"%s\" was removed from the account."
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:294
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:300
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:313
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:319
 msgid "The device could not be removed: %s"
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:285
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:304
 msgid ""
 "The device was not removed: which devices this router uses could not be read "
 "(%s)."
@@ -183,24 +183,24 @@ msgid ""
 "where it leaves; Entry locations below are where it may enter."
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:272
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:291
 msgid ""
 "Which of these devices this router uses could not be read (%s), so none can "
 "be removed here. Try again, or remove a device in your Mullvad account."
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:257
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:276
 msgid "added %s"
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:256
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:275
 msgid "instance %s on this router"
 msgstr ""
 
 #: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:101
 #: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:123
 #: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:215
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:294
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:313
 msgid "no response"
 msgstr ""
 
@@ -216,10 +216,14 @@ msgstr ""
 msgid "paid until %s"
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:235
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:243
 msgid "the router sent an instance it could not describe"
 msgstr ""
 
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:230
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:235
 msgid "the router sent no list of its instances"
+msgstr ""
+
+#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:238
+msgid "the router sent no usable registration for instance \"%s\""
 msgstr ""

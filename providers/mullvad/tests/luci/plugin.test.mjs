@@ -253,12 +253,39 @@ function instancesThen(first, later) {
 	return () => (n++ === 0 ? first : (typeof later === 'function' ? later() : later));
 }
 
+// Records that do not say plainly which device an instance holds. None of
+// them may pass for "this instance has no device": the list is read-only.
+const MALFORMED = [
+	[ 'an instance without a registration', { instances: [ { instance: 'main' } ] } ],
+	[ 'a registration without a present flag', { instances: [ { instance: 'main',
+		registration: { provider: 'mullvad', id: 'dev-main' } } ] } ],
+	[ 'a present flag that is 0', { instances: [ { instance: 'main',
+		registration: { present: 0, provider: 'mullvad', id: 'dev-main' } } ] } ],
+	[ 'a present flag that is "true"', { instances: [ { instance: 'main',
+		registration: { present: 'true', provider: 'mullvad', id: 'dev-main' } } ] } ],
+	[ 'a registration that is not an object', { instances: [ { instance: 'main', registration: 'none' } ] } ],
+	[ 'a registration without an id', { instances: [ { instance: 'main',
+		registration: { present: true, provider: 'mullvad' } } ] } ],
+	[ 'a registration whose id is not a string', { instances: [ { instance: 'main',
+		registration: { present: true, provider: 'mullvad', id: 7 } } ] } ],
+	[ 'a registration whose id is empty', { instances: [ { instance: 'main',
+		registration: { present: true, provider: 'mullvad', id: '' } } ] } ],
+	[ 'a registration without a provider', { instances: [ { instance: 'main',
+		registration: { present: true, id: 'dev-main' } } ] } ],
+	[ 'a registration whose provider is not a string', { instances: [ { instance: 'main',
+		registration: { present: true, provider: 7, id: 'dev-main' } } ] } ],
+	[ 'an instance named ""', { instances: [ { instance: '',
+		registration: { present: true, provider: 'mullvad', id: 'dev-main' } } ] } ],
+	[ 'an instance that is not an object', { instances: [ 'main' ] } ]
+];
+
 for (const [ name, later ] of [
 	[ 'fails', () => Promise.reject(new Error('XHR request timed out')) ],
 	[ 'answers an error', { error: 'Access denied' } ],
 	[ 'answers no list', { instances: 'main' } ],
 	[ 'answers an instance without a name', { instances: [ { provider: 'mullvad',
-		registration: { present: true, provider: 'mullvad', id: 'dev-main' } } ] } ]
+		registration: { present: true, provider: 'mullvad', id: 'dev-main' } } ] } ],
+	...MALFORMED.map(([ what, answer ]) => [ 'answers ' + what, answer ])
 ]) {
 	test('when the ownership lookup ' + name + ', the devices are shown without Remove, with the reason', async () => {
 		const { ctx, L } = await devicesPage({ instances: instancesThen(OWNED, later) });
@@ -270,6 +297,31 @@ for (const [ name, later ] of [
 		assert.equal(L.rpcCalls.filter((c) => c.method === 'remove_device').length, 0);
 	});
 }
+
+test('an instance without a registration, and one of another provider, hold no device here', async () => {
+	const OTHER = { instances: OWNED.instances.concat([
+		{ instance: 'spare', provider: 'mullvad', registration: { present: false, expires_at: 0, expired: false, days_left: null } },
+		{ instance: 'proton', provider: 'proton', registration: { present: true, provider: 'proton', id: 'cert-1' } }
+	]) };
+	const { ctx, L } = await devicesPage({ instances: OTHER, remove_device: { ok: true } });
+	const el = await openDevices(ctx);
+	const rows = findAllClass(el, 'bw-mullvad-device');
+	assert.equal(findAllClass(rows[0], 'cbi-button-remove').length, 0, 'this router\'s own device was offered');
+	assert.equal(findAllClass(rows[1], 'cbi-button-remove').length, 1, 'another device was not offered: ' + text(el));
+	assert.doesNotMatch(text(el), /could not be read/, 'whole records were taken for a failed lookup');
+	await findAllClass(rows[1], 'cbi-button-remove')[0].attrs.click({});
+	assert.deepEqual(L.rpcCalls.find((c) => c.method === 'remove_device').args, [ 'mullvad', 'dev-phone' ]);
+});
+
+test('the reason names the instance whose record cannot be read', async () => {
+	const malformed = (what) => MALFORMED.find(([ w ]) => w === what)[1];
+	const named = await devicesPage({ instances: instancesThen(OWNED, malformed('a registration without an id')) });
+	const el = await openDevices(named.ctx);
+	assert.match(text(el), /could not be read \(the router sent no usable registration for instance "main"\)/);
+	const unnamed = await devicesPage({ instances: instancesThen(OWNED, malformed('an instance named ""')) });
+	const el2 = await openDevices(unnamed.ctx);
+	assert.match(text(el2), /could not be read \(the router sent an instance it could not describe\)/);
+});
 
 test('right before removing, the ownership is asked again: a device an instance took meanwhile stays', async () => {
 	const NOW_OWNED = { instances: OWNED.instances.concat([ { instance: 'media', provider: 'mullvad',
@@ -294,3 +346,20 @@ test('a removal whose ownership re-check fails is not sent', async () => {
 	assert.ok(ctx._notices.some((n) => n.kind === 'error' && /was not removed: which devices this router uses could not be read \(gone\)/.test(n.text)),
 		JSON.stringify(ctx._notices));
 });
+
+// The same records, this time arriving at the re-check after a good listing
+// had offered Remove: the confirmation is not enough, nothing is sent.
+for (const [ what, answer ] of MALFORMED) {
+	test('when the ownership re-check answers ' + what + ', the removal is not sent', async () => {
+		let n = 0;
+		const { ctx, L } = await devicesPage({ instances: () => (n++ < 2 ? OWNED : answer), remove_device: { ok: true } });
+		const el = await openDevices(ctx);
+		const btn = findAllClass(findAllClass(el, 'bw-mullvad-device')[1], 'cbi-button-remove')[0];
+		assert.ok(btn, 'the device was not offered on a whole record');
+		await btn.attrs.click({});
+		assert.equal(L.rpcCalls.filter((c) => c.method === 'remove_device').length, 0, 'a removal was sent on an unknown ownership');
+		assert.ok(ctx._notices.some((n) => n.kind === 'error' &&
+			/was not removed: which devices this router uses could not be read \(.+\)/.test(n.text)), JSON.stringify(ctx._notices));
+		assert.equal(findAllClass(el, 'cbi-button-remove').length, 0, 'the list still offers Remove: ' + text(el));
+	});
+}
