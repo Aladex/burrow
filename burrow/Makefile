@@ -56,18 +56,24 @@ define Package/burrow/conffiles
 /etc/config/burrow
 endef
 
-# Removal takes back what the endpoint underlay wrote into /etc/config/network
-# (burrow.underlay uninstall_cleanup): the endpoint guards and the tunlinks
-# the package set, the sentinel included. Left behind, a sentinel tunlink
-# keeps its interface down forever with nothing left to replace it, and a
-# guard keeps refusing that address. In the prerm, while the ucode modules are
-# still installed, and with the service stopped first so its next tick cannot
-# put a guard back. Never on upgrade — the new version keeps them — and never
-# into a staging root. default_prerm hands this script its own path first, so
-# the upgrade word is looked for in every argument. If netifd does not accept
-# the reload, the removal fails (opkg: "prerm script failed") and can be
-# retried: the modules are still there, and the service stays stopped and the
-# hotplug hook inert meanwhile.
+# Removal takes back everything the package wrote into the router's
+# configuration (burrow.apply uninstall, through burrow-uplink --uninstall):
+# the firewall zone, forwardings and rules (kill switch, IPv6 block, neighbour
+# discovery), the steering rules, bypass routes and endpoint guards, the
+# WireGuard interfaces with their peers and private keys, the DNS override, the
+# tunlinks, the rt_tables lines and the IPv6 addressing claimed on the user's
+# networks — found by the package's stamps only, so nothing made by hand goes.
+# Left behind, a whole-LAN kill switch with no tunnel to go on blocking it
+# cuts the LAN off from the WAN, and a key on the interface outlives the
+# package like /etc/burrow would. Then the firewall and netifd are reloaded
+# once each. In the prerm, while the ucode modules are still installed, and
+# with the service stopped first so its next tick cannot put anything back.
+# Never on upgrade — the new version keeps every object — and never into a
+# staging root. default_prerm hands this script its own path first, so the
+# upgrade word is looked for in every argument. If netifd or the firewall does
+# not accept the reload, the removal fails (opkg: "prerm script failed") and
+# can be retried: the modules are still there, the reload is still owed, and
+# the service stays stopped and the hotplug hook inert meanwhile.
 define Package/burrow/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0

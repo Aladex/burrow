@@ -4,28 +4,31 @@
 // burrow.rotate uplink_reconcile). Run by the hotplug hook on interface
 // events and safe to run by hand; prints what it did per instance.
 //
-// `--uninstall` instead takes back what the underlay wrote into
-// /etc/config/network (burrow.underlay uninstall_cleanup) and has netifd
-// load the result. Run by the package's prerm on a real removal only. It
-// exits non-zero unless netifd accepted the reload — including one an earlier
-// run still owed — so the prerm can fail the removal while the modules that
-// can retry it are still installed. The reconcile is held off from the first
-// moment (rotate.hold_for_uninstall) so that neither a hotplug event nor a
-// manual run can write back what this removed; starting the service lifts it.
+// `--uninstall` instead takes back everything the package wrote into the
+// router's configuration (burrow.apply uninstall): the firewall zone, rules
+// and forwardings, the steering rules and routes, the WireGuard interfaces
+// with their keys, the DNS override, the tunlinks and endpoint guards, the
+// rt_tables lines and the IPv6 addressing claimed on the user's networks —
+// and has the firewall and netifd load the result. Run by the package's prerm
+// on a real removal only. It exits non-zero unless both accepted the reload —
+// including one an earlier run still owed — so the prerm can fail the removal
+// while the modules that can retry it are still installed. The reconcile is
+// held off from the first moment (rotate.hold_for_uninstall) so that neither a
+// hotplug event nor a manual run can write back what this removed; starting
+// the service lifts it.
 
 'use strict';
 
 import { cursor } from 'uci';
 
 const _rotate = require('burrow.rotate');
+const _apply = require('burrow.apply');
 
 if (length(ARGV) > 0 && ARGV[0] == '--uninstall') {
-	const _routing = require('burrow.routing');
 	_rotate.hold_for_uninstall();
-	let ok = require('burrow.underlay').uninstall_cleanup(cursor())
-		? _routing.settle_network() : _routing.activate_network();
-	printf('%J\n', { uninstalled: true, reloaded: ok });
-	exit(ok ? 0 : 1);
+	let res = _apply.uninstall(cursor());
+	printf('%J\n', { uninstalled: true, reloaded: res.ok, failed: res.failed, removed: res.removed });
+	exit(res.ok ? 0 : 1);
 }
 
 const uplink_reconcile = _rotate.uplink_reconcile;

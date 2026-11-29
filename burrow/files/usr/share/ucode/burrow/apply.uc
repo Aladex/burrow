@@ -384,7 +384,7 @@ function commit_routing(uci, routing, iface, status) {
 	};
 	if (routing.changed_firewall) {
 		committed('firewall');
-		run([ '/etc/init.d/firewall', 'reload' ]);
+		run([ _routing.FIREWALL_INIT, 'reload' ]);
 	}
 	if (routing.changed_network) {
 		committed('network');
@@ -1737,6 +1737,67 @@ function delete_instance(uci, name, wait_ms) {
 	return out;
 }
 
+// Take back everything the package wrote into the router's configuration, for
+// a real removal: the prerm runs `burrow-uplink --uninstall`, which comes here
+// with the service stopped and the reconcile held off (rotate
+// hold_for_uninstall, its first step — so that neither a hotplug event nor a
+// manual run writes back what this removes). burrow.routing uninstall finds
+// every stamped object and nothing else; /etc/config/burrow stays, a conffile
+// is the package manager's to keep.
+//
+// Here that is committed, each config once, and loaded: the firewall and
+// netifd are reloaded once each, odhcpd when an announcement was given back
+// to the user's networks (ra_refresh, after netifd has had time to put the old
+// addressing back). A reload either daemon refuses fails the removal and
+// stays owed — the network through routing's pending record, the firewall
+// through its own — so the retry opkg allows once a prerm has failed pays it
+// while the modules are still installed; a second run with nothing left to
+// take changes nothing and reloads nothing. A netifd reload has been seen to
+// take the main default route with it (restore_wan_default), so this takes
+// the same snapshot every other reload in this module does.
+//
+// No lock: the service is stopped, the hotplug hook is held off, and nothing
+// else of this package runs against these instances again.
+function uninstall(uci) {
+	uci = uci || cursor();
+	let snap = wan_default_snapshot();
+	let res = _routing.uninstall(uci);
+	let failed = [];
+	let committed = function(conf) {
+		if (uci.commit(conf))
+			return true;
+		_common.log('could not commit ' + conf + ' for the uninstall; the removal is retried');
+		push(failed, conf);
+		return false;
+	};
+	let fw = res.changed_firewall && committed('firewall');
+	if (res.changed_network)
+		committed('network');
+	if (res.changed_dhcp)
+		committed('dhcp');
+	let ok = !length(failed);
+	if (!_routing.activate_firewall(fw))
+		ok = false;
+	// What this run changed is owed now; a debt an earlier run left is paid
+	// either way.
+	if (!(res.changed_network ? _routing.settle_network() : _routing.activate_network()))
+		ok = false;
+	// A dhcp change with no network left to announce through is loaded by a
+	// plain reload; otherwise ra_refresh asks for the fresh advertisement.
+	if (res.changed_dhcp && !length(res.v6_ra))
+		run([ _routing.ODHCPD_INIT, 'reload' ]);
+	_routing.ra_refresh(uci, null, res.v6_ra, res.notes);
+	restore_wan_default(snap);
+	let r = res.removed;
+	_common.log(sprintf('uninstall: took back %d firewall section(s), %d rule(s)/route(s), ' +
+		'interface(s) %s with %d peer(s), %d claimed dhcp section(s)%s%s',
+		r.firewall, r.network, length(r.interfaces) ? join(', ', r.interfaces) : 'none', r.peers, r.dhcp,
+		res.rt_tables ? ', the rt_tables lines' : '', ok ? '' : '; the removal failed and is retried'));
+	return { ok: ok, failed: failed, removed: r, rt_tables: res.rt_tables,
+		changed_network: res.changed_network, changed_firewall: res.changed_firewall,
+		changed_dhcp: res.changed_dhcp };
+}
+
 return {
 	ensure_registration, renew_registration, catch_up, owes_activation, reread, current_peer, restore_peer, write_relay,
 	build_peer, endpoint_text, bring_up, parked, WAITING, ACTIVATION_FAILED,
@@ -1747,4 +1808,5 @@ return {
 	write_apply_status, read_apply_status, apply_running, apply_status_report,
 	run_apply, start_apply,
 	create_instance, delete_instance, restore_wan_default, wan_default_snapshot,
+	uninstall,
 };

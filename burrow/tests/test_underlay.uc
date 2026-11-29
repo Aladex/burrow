@@ -982,7 +982,9 @@ function env_of(uci, name) {
 }
 
 // ════════════════════════════════════════════════════════════════════════
-// S2 — uninstall takes back what the package wrote, and only that
+// S2 — uninstall: the underlay's part (guards and pins), the program the
+// prerm runs, and the maintainer script's guards. The removal as a whole —
+// every stamped object, and only those — is test_uninstall.uc.
 // ════════════════════════════════════════════════════════════════════════
 {
 	let cfg = config({

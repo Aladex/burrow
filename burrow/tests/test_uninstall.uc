@@ -1,0 +1,562 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// Removing the package leaves the router as it was before burrow.
+//
+// The prerm's `burrow-uplink --uninstall` used to take back only the endpoint
+// guards and the tunlinks. Everything else the package had written stayed: the
+// firewall zone and its forwardings, the kill switch and the IPv6 block (REJECT
+// rules LAN→WAN — with the tunnel gone, a whole-LAN kill switch with nothing
+// left to put traffic into), the steering rules and bypass routes, the
+// WireGuard interfaces with their private keys, the DNS override, the rt_tables
+// lines and the ULA addressing claimed on the steered networks.
+//
+// A populated router is built here with the real enforcement code — an
+// automatic instance with the kill switch and the IPv6 block, a steered one
+// with IPv6 through the tunnel, one on a custom table, an orphaned interface,
+// and the hand-made objects beside them, look-alikes included — then removed
+// and compared with what it was before burrow touched it. Only the hand-made
+// objects may remain; a second run changes nothing; a reload either daemon
+// refuses, or a commit that fails, fails the removal and a retry pays it. The
+// maintainer script's own guards (never on upgrade, never into a staging root)
+// are test_underlay.uc's.
+//
+// Run: part of tests/run.sh.
+
+'use strict';
+
+import { readfile, writefile, unlink, stat, popen } from 'fs';
+import { cursor } from 'uci';
+
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
+push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
+
+const C = require('burrow.common');
+const RT = require('burrow.routing');
+const A = require('burrow.apply');
+const U = require('burrow.underlay');
+const ROT = require('burrow.rotate');
+
+const STATE = getenv('BURROW_STATE_DIR') || '/tmp/burrow-test-state';
+const RUN = getenv('BURROW_RUN_DIR') || '/tmp';
+const RT_TABLES = getenv('BURROW_RT_TABLES');
+const FW_LOG = STATE + '/firewall.log';
+const RA_LOG = STATE + '/odhcpd.log';
+const FW_FAILS = STATE + '/firewall-reload-fails';
+const UBUS_OK = STATE + '/ubus-reload-ok';
+const PENDING = RUN + '/burrow_network_pending';
+
+let fails = 0;
+function ok(l, c, extra) {
+	if (c) printf('ok   %s\n', l);
+	else { fails++; printf('FAIL %s%s\n', l, extra ? ' (' + extra + ')' : ''); }
+}
+function eq(l, got, want) {
+	let g = sprintf('%J', got), w = sprintf('%J', want);
+	ok(l, g == w, 'got ' + g + ', want ' + w);
+}
+
+let LOG = [];
+C.log = function(m) { push(LOG, '' + m); };
+
+// ── What the router reports ───────────────────────────────────────────────
+// netifd's `network reload`, modelled as in test_underlay: reached through
+// burrow.common's run(), which activate_network looks up at call time. The
+// firewall's reload goes to the stub at BURROW_FIREWALL_INIT and is counted in
+// its log; it refuses while firewall-reload-fails exists. The WAN-default heal
+// asks netifd what it still claims before putting a route back, and there is
+// nothing to ask off-device, so nothing is ever put back.
+let RELOADS = 0, RELOAD_FAIL = 0;
+const real_run = C.run;
+C.run = function(argv) {
+	if (argv[0] == 'ubus' && join(' ', slice(argv, -3)) == 'call network reload') {
+		RELOADS++;
+		if (RELOAD_FAIL > 0) {
+			RELOAD_FAIL--;
+			return { code: 4, stdout: '' };
+		}
+		return { code: 0, stdout: '' };
+	}
+	return real_run(argv);
+};
+RT.netifd_dump = function() { return null; };
+
+// ── Fixtures ──────────────────────────────────────────────────────────────
+
+// The router as its owner set it up, before burrow: LAN, WAN, a guest network
+// and an IoT network whose IPv6 was never used (the state the old block-IPv6
+// policy left behind: no announcement, IPv6 off on the bridge), the owner's
+// own WireGuard tunnels wg0 — with its peer, a route into it, a tunlink and
+// resolvers set by hand — and wg1, a routing table registered by hand and a
+// route in a table burrow will use, and in the firewall a hand-made rule that
+// looks exactly like the kill switch (LAN→WAN REJECT), one named like it, a
+// zone named like an instance's interface, and the ordinary LAN→WAN
+// forwarding.
+function pristine() {
+	return { network: {
+		globals: { '.type': 'globals', ula_prefix: 'fd7a:1b2c:3d4e::/48' },
+		lan: { '.type': 'interface', proto: 'static', ipaddr: '192.168.1.1/24', device: 'br-lan' },
+		wan: { '.type': 'interface', proto: 'dhcp', device: 'eth1' },
+		guest: { '.type': 'interface', proto: 'static', ipaddr: '10.9.2.1/24', device: 'br-guest' },
+		iot: { '.type': 'interface', proto: 'static', ipaddr: '10.9.3.1/24', device: 'br-iot' },
+		dev_guest: { '.type': 'device', name: 'br-guest', type: 'bridge', ipv6: '0' },
+		wg0: { '.type': 'interface', proto: 'wireguard', private_key: KEY, addresses: [ '10.28.0.2/32' ],
+			tunlink: 'wan', dns: [ '192.168.1.1' ] },
+		wg1: { '.type': 'interface', proto: 'wireguard', private_key: KEY, addresses: [ '10.29.0.2/32' ] },
+		peer_wg0: { '.type': 'wireguard_wg0', interface: 'wg0', public_key: KEY,
+			endpoint_host: '192.0.2.9', endpoint_port: '51820', allowed_ips: [ '10.28.0.0/24' ] },
+		usr_route: { '.type': 'route', interface: 'wg0', target: '10.50.0.0/16' },
+		usr_tb: { '.type': 'route', interface: 'wg0', target: '10.60.0.0/16', table: 'tb' }
+	}, firewall: {
+		zlan: { '.type': 'zone', name: 'lan', network: [ 'lan' ], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+		zwan: { '.type': 'zone', name: 'wan', network: [ 'wan' ], masq: '1', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+		zguest: { '.type': 'zone', name: 'guest', network: [ 'guest' ], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+		ziot: { '.type': 'zone', name: 'iot', network: [ 'iot' ], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+		zlook: { '.type': 'zone', name: 'pv_table', network: [ 'wg0' ], input: 'ACCEPT', output: 'ACCEPT', forward: 'REJECT' },
+		ssh: { '.type': 'rule', name: 'Allow-SSH', src: 'lan', dest_port: '22', proto: 'tcp', target: 'ACCEPT' },
+		lookalike: { '.type': 'rule', name: 'burrow kill switch', src: 'lan', dest: 'wan', proto: 'all', target: 'REJECT' },
+		l2w: { '.type': 'forwarding', src: 'lan', dest: 'wan' }
+	}, dhcp: {
+		lan: { '.type': 'dhcp', interface: 'lan', start: '100', limit: '150', leasetime: '12h' },
+		guest: { '.type': 'dhcp', interface: 'guest', ra: 'disabled', dhcpv6: 'disabled' },
+		iot: { '.type': 'dhcp', interface: 'iot', ra: 'disabled', dhcpv6: 'disabled' }
+	} };
+}
+
+// /etc/config/burrow, which stays: a conffile is the package manager's. The
+// automatic instance with the kill switch and the IPv6 block, a steered one
+// with IPv6 through the tunnel on the owner's table, and one steered through
+// a table of its own.
+function instances() {
+	return { globals: { '.type': 'globals' },
+		main: { '.type': 'instance', provider: 'local', enabled: '1', interface: 'burrow',
+			auto_routing: '1', killswitch: '1', ipv6_mode: 'block' },
+		media: { '.type': 'instance', provider: 'local', enabled: '1', interface: 'pv_media',
+			routing_table: 'tb', source_network: [ 'guest' ], ipv6_mode: 'auto', killswitch: '1' },
+		table: { '.type': 'instance', provider: 'local', enabled: '1', interface: 'pv_table',
+			routing_table: 'tcustom', source_network: [ 'iot' ], ipv6_mode: 'block', killswitch: '1' } };
+}
+
+// The instances' tunnels: interface and table, whether the gateway forwards
+// IPv6 (burrow_ipv6, as write_relay stamps it), and the endpoint.
+const TUNNELS = [
+	{ iface: 'burrow', table: '', v6: '0', ep: '192.0.2.1' },
+	{ iface: 'pv_media', table: 'tb', v6: '1', ep: '192.0.2.2' },
+	{ iface: 'pv_table', table: 'tcustom', v6: '0', ep: '192.0.2.3' }
+];
+
+// The owner's router after burrow ran on it for a while: everything the
+// package writes, written by the code that writes it. `extra` changes the
+// configuration last — an instance deleted by hand, say.
+function populate(extra) {
+	let base = pristine();
+	global.MOCK_UCI = { burrow: instances(), network: base.network, firewall: base.firewall, dhcp: base.dhcp };
+	let uci = cursor();
+	for (let t in TUNNELS) {
+		let s = { '.type': 'interface', proto: 'wireguard', vpn_type: 'burrow', private_key: KEY,
+			addresses: [ '10.64.0.2/32' ], auto: '1', burrow_registration: 'tag-' + t.iface,
+			burrow_ipv6: t.v6, burrow_country_code: 'nl', burrow_last_applied: 'then' };
+		if (t.table != '') {
+			s.ip4table = t.table;
+			s.ip6table = t.table;
+		}
+		global.MOCK_UCI.network[t.iface] = s;
+		global.MOCK_UCI.network['peer_' + t.iface] = { '.type': 'wireguard_' + t.iface, interface: t.iface,
+			public_key: KEY, endpoint_host: t.ep, endpoint_port: '51820', allowed_ips: [ '0.0.0.0/0', '::/0' ],
+			burrow_gateway: 'NL#1' };
+	}
+	// An instance deleted from the configuration by hand, its tunnel left
+	// behind: an orphan no enforcement reaches any more.
+	global.MOCK_UCI.network.pv_old = { '.type': 'interface', proto: 'wireguard', vpn_type: 'burrow',
+		private_key: KEY, addresses: [ '10.64.0.3/32' ], auto: '0' };
+	global.MOCK_UCI.network.peer_pv_old = { '.type': 'wireguard_pv_old', interface: 'pv_old', public_key: KEY,
+		endpoint_host: '192.0.2.4', endpoint_port: '51820', burrow_gateway: 'DE#1' };
+	// A peer whose interface section was deleted by hand: nothing names its
+	// interface any more, only the core's stamps say whose it is.
+	global.MOCK_UCI.network.peer_ghost = { '.type': 'wireguard_ghost', interface: 'ghost', public_key: KEY,
+		endpoint_host: '192.0.2.5', endpoint_port: '51820', burrow_gateway: 'SE#1' };
+	// The owner's second tunnel, an instance's while the uplink was gone: the
+	// sentinel the gate parks with stayed on it, and would keep it down for
+	// good with nothing left to replace it.
+	global.MOCK_UCI.network.wg1.tunlink = U.NO_UPLINK;
+	global.MOCK_UCI.network.wg1.burrow_tunlink = U.NO_UPLINK;
+	// The owner's own interface, once an instance's: the routing stamp and the
+	// DNS override on it; the DNS was edited back since, so that value is theirs.
+	global.MOCK_UCI.network.wg0.burrow_managed_routing = '1';
+	global.MOCK_UCI.network.wg0.burrow_managed_dns = '10.64.0.1';
+	global.MOCK_UCI.network.peer_wg0.route_allowed_ips = '1';
+	// The owner's table, registered by hand; burrow's lines go beside it.
+	writefile(RT_TABLES, '100\tmytable\n');
+	for (let t in [ 'tb', 'tcustom' ])
+		RT.ensure_rt_table(t);
+	let s = C.load_settings(uci, 'main');
+	s.vpn_dns = 'standard';
+	s.dns_servers = { v4: [ '10.64.0.1' ], v6: [ 'fd64::1' ] };
+	RT.enforce(uci, s);
+	RT.enforce(uci, C.load_settings(uci, 'media'));
+	RT.enforce(uci, C.load_settings(uci, 'table'));
+	for (let t in TUNNELS) {
+		RT.reconcile_endpoint_guard(uci, { interface: t.iface, enabled: true });
+		U.set_pin(uci, t.iface, 'wan');
+	}
+	// The IPv6 block as a version before the instance stamp wrote it: stamped
+	// as the package's, naming no instance.
+	for (let k, sec in global.MOCK_UCI.firewall)
+		if (sec.burrow_role == 'ipv6block')
+			delete sec.burrow_iface;
+	if (type(extra) == 'function')
+		extra();
+	RELOADS = 0;
+	RELOAD_FAIL = 0;
+	LOG = [];
+	for (let f in [ FW_LOG, RA_LOG, FW_FAILS, UBUS_OK, RT.FIREWALL_PENDING, PENDING, ROT.UNINSTALL_MARK ])
+		unlink(f);
+}
+
+// The whole configuration with the auto-generated names of ANONYMOUS sections
+// dropped (as test_ipv6's shape): uci hands out a fresh cfgNNNN per section,
+// so what is compared is every section by name and content.
+function shape(cfg) {
+	let out = [];
+	for (let c in [ 'network', 'firewall', 'dhcp' ])
+		for (let k in cfg[c]) {
+			let sec = {};
+			for (let o in cfg[c][k])
+				if (o != '.name')
+					sec[o] = cfg[c][k][o];
+			push(out, c + '/' + k + ' ' + sprintf('%J', sec));
+		}
+	return sort(out);
+}
+function router_shape() {
+	return shape({ network: global.MOCK_UCI.network, firewall: global.MOCK_UCI.firewall, dhcp: global.MOCK_UCI.dhcp });
+}
+// Whether the router's configuration is, section for section, what it was
+// before burrow (arrays compare by reference in ucode, so through %J).
+function as_pristine() {
+	return sprintf('%J', router_shape()) == sprintf('%J', shape(pristine()));
+}
+// The first stamp of the package left anywhere: a burrow_* option, or an
+// interface still marked as the package's own.
+function any_stamp() {
+	for (let c in [ 'network', 'firewall', 'dhcp' ])
+		for (let k, sec in global.MOCK_UCI[c])
+			for (let o in sec)
+				if (index(o, 'burrow_') == 0 || (o == 'vpn_type' && sec[o] == 'burrow'))
+					return c + '.' + k + '.' + o;
+	return null;
+}
+function stamped(cfg, sectype) {
+	let out = [];
+	for (let k, sec in cfg)
+		if (sec.burrow_managed == '1' && (sectype == null || sec['.type'] == sectype))
+			push(out, (sec.burrow_role || '-') + (sec.burrow_iface ? '@' + sec.burrow_iface : ''));
+	return sort(out);
+}
+function lines(file) {
+	return filter(split(readfile(file) || '', '\n'), (l) => l != '');
+}
+function rt_ours() {
+	let out = [];
+	for (let l in split(readfile(RT_TABLES) || '', '\n'))
+		if (index(l, 'burrow_managed') >= 0)
+			push(out, l);
+	return out;
+}
+function private_keys() {
+	let out = [];
+	for (let k, sec in global.MOCK_UCI.network)
+		if (sec.private_key != null)
+			push(out, k);
+	return sort(out);
+}
+function section(cfg, name) {
+	for (let k in cfg)
+		if (k == name)
+			return cfg[k];
+	return null;
+}
+// A cursor that records which configs were committed: the uci mock applies a
+// staged change at once, so "committed" is the only thing that tells a change
+// that reached the disk from one that only ever existed on the cursor.
+let COMMITS = [];
+function recording_cursor() {
+	let uci = cursor();
+	let commit = uci.commit;
+	COMMITS = [];
+	uci.commit = function(conf) {
+		push(COMMITS, conf);
+		return commit(conf);
+	};
+	return uci;
+}
+
+// ── 1. a populated router: only the hand-made objects remain ──────────────
+{
+	populate();
+	// What is there to take: the whole of it, so that the comparison below
+	// cannot pass on a router that never held the objects.
+	let net = global.MOCK_UCI.network, fw = global.MOCK_UCI.firewall, dhcp = global.MOCK_UCI.dhcp;
+	eq('setup: the firewall holds the zones, forwardings, the kill switch and the IPv6 block',
+		stamped(fw, null), [ 'forwarding@burrow', 'forwarding@pv_media', 'icmpv6_nd@pv_media', 'ipv6block',
+			'killswitch@burrow', 'zone@burrow', 'zone@pv_media' ]);
+	ok('setup: the LAN is cut off from the WAN outside the tunnel',
+		length(filter(stamped(fw, 'rule'), (r) => r == 'killswitch@burrow')) == 1);
+	// Both steered instances mirror every local subnet (LAN, guest, IoT, the
+	// owner's route and the user tunnel's allowed IPs) as bypass routes.
+	eq('setup: the network holds the guards, the steering rules and the bypass routes',
+		stamped(net, null), [ 'endpoint_guard@burrow', 'endpoint_guard@pv_media', 'endpoint_guard@pv_table',
+			'steer_ks@pv_media', 'steer_ks@pv_table',
+			'steer_local@pv_media', 'steer_local@pv_media', 'steer_local@pv_media', 'steer_local@pv_media', 'steer_local@pv_media',
+			'steer_local@pv_table', 'steer_local@pv_table', 'steer_local@pv_table', 'steer_local@pv_table', 'steer_local@pv_table',
+			'steer_lookup@pv_media', 'steer_lookup@pv_table', 'steer_v6@pv_media', 'steer_v6@pv_table',
+			'steer_v6_lookup@pv_media' ]);
+	eq('setup: the instances\' tunnels with their keys, the orphan and the owner\'s',
+		private_keys(), [ 'burrow', 'pv_media', 'pv_old', 'pv_table', 'wg0', 'wg1' ]);
+	eq('setup: the DNS override on the automatic instance', net.burrow.dns, [ '10.64.0.1', 'fd64::1' ]);
+	ok('setup: route_allowed_ips on the peers', net.peer_burrow.route_allowed_ips == '1' && net.peer_wg0.route_allowed_ips == '1');
+	eq('setup: the guest network carries the ULA addressing', [ net.guest.ip6assign, net.guest.ip6class, net.guest.burrow_managed_v6 ],
+		[ '64', 'local', 'pv_media' ]);
+	eq('setup: its bridge has IPv6 switched on', net.dev_guest.ipv6, '1');
+	eq('setup: and its announcement says so', [ dhcp.guest.ra, dhcp.guest.ra_slaac, dhcp.guest.burrow_saved_ra ], [ 'server', '1', 'disabled' ]);
+	eq('setup: the pins', [ net.burrow.tunlink, net.burrow.burrow_tunlink ], [ 'wan', 'wan' ]);
+	eq('setup: the sentinel the gate left on the owner\'s second tunnel', [ net.wg1.tunlink, net.wg1.burrow_tunlink ],
+		[ U.NO_UPLINK, U.NO_UPLINK ]);
+	ok('setup: the peer orphaned by hand', net.peer_ghost != null && net.ghost == null);
+	eq('setup: the routing tables', length(rt_ours()), 2);
+	eq('setup: the user\'s zone named like an instance kept burrow\'s own zone off that instance',
+		[ fw.zlook.network, fw.zlook.burrow_managed, stamped(fw, 'zone') ],
+		[ [ 'wg0' ], null, [ 'zone@burrow', 'zone@pv_media' ] ]);
+
+	let res = A.uninstall(recording_cursor());
+	ok('the removal succeeds', res.ok === true, sprintf('%J', res));
+	eq('and commits each changed config, once', sort(COMMITS), [ 'dhcp', 'firewall', 'network' ]);
+	eq('and the router is as it was before burrow', router_shape(), shape(pristine()));
+	ok('no stamp of the package is left anywhere', any_stamp() == null, any_stamp());
+	eq('every tunnel and its key went, the orphan included', private_keys(), [ 'wg0', 'wg1' ]);
+	eq('the sentinel on the owner\'s second tunnel went with them',
+		[ global.MOCK_UCI.network.wg1.tunlink, global.MOCK_UCI.network.wg1.burrow_tunlink ], [ null, null ]);
+	ok('and the peer orphaned by hand', section(global.MOCK_UCI.network, 'peer_ghost') == null);
+	eq('the routing tables file holds the owner\'s line only', readfile(RT_TABLES), '100\tmytable\n');
+	// The look-alikes, by name.
+	ok('the hand-made LAN→WAN REJECT stays', section(global.MOCK_UCI.firewall, 'lookalike') != null);
+	ok('and the hand-made zone named like an instance', section(global.MOCK_UCI.firewall, 'zlook') != null);
+	ok('and the user\'s route in a table burrow used', section(global.MOCK_UCI.network, 'usr_tb') != null);
+	// The user's interface: its tunlink, its edited DNS; not the package's options.
+	let w = global.MOCK_UCI.network;
+	eq('the user\'s tunlink and DNS stay on wg0', [ w.wg0.tunlink, w.wg0.dns ], [ 'wan', [ '192.168.1.1' ] ]);
+	ok('while the package\'s options on it go', w.wg0.burrow_managed_routing == null && w.wg0.burrow_managed_dns == null);
+	ok('and route_allowed_ips on its peer', w.peer_wg0.route_allowed_ips == null);
+	// Given back as found.
+	eq('the guest network\'s own addressing is back with nothing added', section(global.MOCK_UCI.network, 'guest'),
+		pristine().network.guest);
+	eq('its bridge has IPv6 off again', global.MOCK_UCI.network.dev_guest.ipv6, '0');
+	eq('and its announcement is the owner\'s again', section(global.MOCK_UCI.dhcp, 'guest'), pristine().dhcp.guest);
+	// /etc/config/burrow is a conffile: untouched.
+	eq('/etc/config/burrow is left alone', sprintf('%J', global.MOCK_UCI.burrow), sprintf('%J', instances()));
+	// Loaded once each.
+	eq('netifd was asked to reload once', RELOADS, 1);
+	eq('the firewall was asked to reload once', lines(FW_LOG), [ 'reload' ]);
+	eq('and odhcpd once, for the announcement given back', lines(RA_LOG), [ 'reload' ]);
+	ok('nothing is left owed', !RT.network_pending() && stat(RT.FIREWALL_PENDING) == null);
+	eq('and the removal names what it took', [ sort(res.removed.interfaces), res.removed.peers, res.removed.firewall ],
+		[ [ 'burrow', 'pv_media', 'pv_old', 'pv_table' ], 5, 7 ]);
+}
+
+// ── 2. a second run changes nothing ───────────────────────────────────────
+{
+	let res = A.uninstall(cursor());
+	ok('a second run succeeds', res.ok === true, sprintf('%J', res));
+	ok('and finds nothing to take', !res.changed_network && !res.changed_firewall && !res.changed_dhcp && !res.rt_tables);
+	eq('netifd is not asked again', RELOADS, 1);
+	eq('nor the firewall', lines(FW_LOG), [ 'reload' ]);
+	eq('nor odhcpd', lines(RA_LOG), [ 'reload' ]);
+	eq('and the router is as it was', router_shape(), shape(pristine()));
+	eq('the routing tables file too', readfile(RT_TABLES), '100\tmytable\n');
+}
+
+// ── 3. a reload refused fails the removal, and a retry pays it ────────────
+{
+	// netifd.
+	populate();
+	RELOAD_FAIL = 1;
+	let res = A.uninstall(cursor());
+	ok('a reload netifd refuses fails the removal', res.ok === false, sprintf('%J', res));
+	ok('and stays owed', RT.network_pending());
+	ok('and says so', length(filter(LOG, (l) => match(l, /removal failed and is retried/))) == 1, join('; ', LOG));
+	eq('the firewall was reloaded all the same', lines(FW_LOG), [ 'reload' ]);
+	eq('the configuration is taken back regardless', router_shape(), shape(pristine()));
+	// The retry, as opkg runs the prerm again: nothing left to take, the debt
+	// is what is paid.
+	res = A.uninstall(cursor());
+	ok('the retry pays it and succeeds', res.ok === true && !RT.network_pending(), sprintf('%J', res));
+	ok('with nothing to take', !res.changed_network && !res.changed_firewall && !res.changed_dhcp);
+	eq('by one more reload', RELOADS, 2);
+	eq('and no second firewall reload', lines(FW_LOG), [ 'reload' ]);
+	eq('the router is still as it was', router_shape(), shape(pristine()));
+
+	// The firewall.
+	populate();
+	writefile(FW_FAILS, '1');
+	res = A.uninstall(cursor());
+	ok('a reload the firewall refuses fails the removal', res.ok === false, sprintf('%J', res));
+	ok('and stays owed', stat(RT.FIREWALL_PENDING) != null);
+	ok('and says so', length(filter(LOG, (l) => match(l, /firewall did not accept/))) == 1, join('; ', LOG));
+	eq('netifd was reloaded all the same', RELOADS, 1);
+	ok('the network debt is paid', !RT.network_pending());
+	unlink(FW_FAILS);
+	res = A.uninstall(cursor());
+	ok('the retry pays it and succeeds', res.ok === true && stat(RT.FIREWALL_PENDING) == null, sprintf('%J', res));
+	eq('by one more firewall reload', lines(FW_LOG), [ 'reload', 'reload' ]);
+	eq('and no second netifd reload', RELOADS, 1);
+	eq('the router is still as it was', router_shape(), shape(pristine()));
+
+	// A commit that fails is a removal that did not happen: on the disk the
+	// objects are all still there, and the answer says which config.
+	populate();
+	let uci = cursor();
+	let commit = uci.commit;
+	uci.commit = function(conf) { return (conf == 'firewall') ? null : commit(conf); };
+	res = A.uninstall(uci);
+	ok('a commit that fails fails the removal', res.ok === false, sprintf('%J', res));
+	eq('naming the config', res.failed, [ 'firewall' ]);
+	// The rest went through, and was loaded.
+	eq('netifd was reloaded', RELOADS, 1);
+	eq('the firewall was not, with nothing committed for it', lines(FW_LOG), [ ]);
+}
+
+// ── 4. ownership is the stamp, whatever the configuration says ────────────
+{
+	// The instance deleted from /etc/config/burrow by hand: its objects are
+	// still the package's, and still go.
+	populate(function() { delete global.MOCK_UCI.burrow.media; });
+	eq('setup: the steered instance\'s objects are still there',
+		length(filter(stamped(global.MOCK_UCI.network, null), (r) => index(r, 'pv_media') >= 0)), 10);
+	let res = A.uninstall(cursor());
+	ok('they go with the package', res.ok === true && as_pristine() && any_stamp() == null, sprintf('%J', res));
+
+	// Nothing of the package's at all: installed, never applied — only the
+	// configuration exists. Nothing changes and nothing is reloaded, and the
+	// look-alikes are not mistaken for the package's.
+	let base = pristine();
+	global.MOCK_UCI = { burrow: instances(), network: base.network, firewall: base.firewall, dhcp: base.dhcp };
+	writefile(RT_TABLES, '100\tmytable\n');
+	RELOADS = 0;
+	unlink(FW_LOG);
+	unlink(RA_LOG);
+	res = A.uninstall(cursor());
+	ok('a router with nothing of the package\'s is left alone',
+		res.ok === true && !res.changed_network && !res.changed_firewall && !res.changed_dhcp, sprintf('%J', res));
+	eq('nothing reloaded', [ RELOADS, lines(FW_LOG), lines(RA_LOG) ], [ 0, [], [] ]);
+	eq('and nothing changed', router_shape(), shape(pristine()));
+	eq('the routing tables file too', readfile(RT_TABLES), '100\tmytable\n');
+}
+
+// ── 5. each step's findings reach the disk and the daemons on their own ────
+// On the populated router every step finds something, so a step whose
+// findings were dropped from the report would still see the others commit and
+// reload. On a router where one step alone has something, its flag is the
+// only thing that gets its change committed and loaded.
+{
+	// The router with nothing of the package's, plus the gate's sentinel on
+	// the owner's second tunnel: the underlay's alone.
+	let base = pristine();
+	global.MOCK_UCI = { burrow: instances(), network: base.network, firewall: base.firewall, dhcp: base.dhcp };
+	global.MOCK_UCI.network.wg1.tunlink = U.NO_UPLINK;
+	global.MOCK_UCI.network.wg1.burrow_tunlink = U.NO_UPLINK;
+	writefile(RT_TABLES, '100\tmytable\n');
+	RELOADS = 0;
+	unlink(FW_LOG);
+	unlink(RA_LOG);
+	let res = A.uninstall(recording_cursor());
+	ok('the gate\'s sentinel alone is taken back', res.ok === true &&
+		global.MOCK_UCI.network.wg1.tunlink == null && global.MOCK_UCI.network.wg1.burrow_tunlink == null, sprintf('%J', res));
+	ok('and counts as a network change', res.changed_network === true && !res.changed_firewall && !res.changed_dhcp);
+	eq('committed, and netifd told once', [ sort(COMMITS), RELOADS, lines(FW_LOG), lines(RA_LOG) ], [ [ 'network' ], 1, [], [] ]);
+	eq('and the router is as it was', router_shape(), shape(pristine()));
+
+	// An orphaned tunnel alone — no guard, no pin, nothing but the interface
+	// the package made and its key.
+	base = pristine();
+	global.MOCK_UCI = { burrow: instances(), network: base.network, firewall: base.firewall, dhcp: base.dhcp };
+	global.MOCK_UCI.network.pv_old = { '.type': 'interface', proto: 'wireguard', vpn_type: 'burrow',
+		private_key: KEY, addresses: [ '10.64.0.3/32' ], auto: '0' };
+	writefile(RT_TABLES, '100\tmytable\n');
+	RELOADS = 0;
+	res = A.uninstall(recording_cursor());
+	ok('an orphaned tunnel alone is taken back with its key', res.ok === true && global.MOCK_UCI.network.pv_old == null, sprintf('%J', res));
+	ok('and counts as a network change', res.changed_network === true && !res.changed_firewall && !res.changed_dhcp);
+	eq('committed, and netifd told once', [ sort(COMMITS), RELOADS ], [ [ 'network' ], 1 ]);
+	eq('and the router is as it was', router_shape(), shape(pristine()));
+
+	// The DHCP release alone: a claimed announcement on a network whose
+	// instance left nothing else behind.
+	base = pristine();
+	global.MOCK_UCI = { burrow: instances(), network: base.network, firewall: base.firewall, dhcp: base.dhcp };
+	global.MOCK_UCI.dhcp.guest.ra = 'server';
+	global.MOCK_UCI.dhcp.guest.ra_slaac = '1';
+	global.MOCK_UCI.dhcp.guest.burrow_saved_ra = 'disabled';
+	global.MOCK_UCI.dhcp.guest.burrow_managed_v6 = 'pv_media';
+	writefile(RT_TABLES, '100\tmytable\n');
+	RELOADS = 0;
+	unlink(RA_LOG);
+	LOG = [];
+	res = A.uninstall(recording_cursor());
+	ok('a claimed announcement alone is given back', res.ok === true && section(global.MOCK_UCI.dhcp, 'guest') != null &&
+		global.MOCK_UCI.dhcp.guest.ra == 'disabled' && global.MOCK_UCI.dhcp.guest.ra_slaac == null, sprintf('%J', res));
+	ok('and counts as a dhcp change', res.changed_dhcp === true && !res.changed_network && !res.changed_firewall);
+	eq('committed, and odhcpd told once', [ sort(COMMITS), RELOADS, lines(RA_LOG) ], [ [ 'dhcp' ], 0, [ 'reload' ] ]);
+	eq('and the router is as it was', router_shape(), shape(pristine()));
+}
+
+// ── 6. the release waits for netifd before it asks odhcpd ──────────────────
+// The ULA claimed on a steered network is netifd's to take back; odhcpd asked
+// before that re-initialises against the old prefix and the corrected
+// advertisement waits for its next scheduled one (routing.ra_refresh). With
+// netifd still reporting the ULA, the removal waits out its budget, says so,
+// and asks anyway — as a disconnect does.
+{
+	populate();
+	// What netifd says about the guest bridge: the hinted ULA, still there.
+	writefile(STATE + '/ubus-netifd.json', sprintf('{"guest": ["fd7a:1b2c:3d4e:%s::1"]}', RT.v6_hint('guest')));
+	let res = A.uninstall(cursor());
+	ok('the removal succeeds all the same', res.ok === true, sprintf('%J', res));
+	eq('and the router is as it was', router_shape(), shape(pristine()));
+	ok('the wait for the ULA to go is reported', length(filter(LOG, (l) => match(l, /network guest: its IPv6 addressing did not settle within/))) == 1,
+		join('; ', LOG));
+	eq('and the advertisement is still asked for', lines(RA_LOG), [ 'reload' ]);
+	unlink(STATE + '/ubus-netifd.json');
+}
+
+// ── 7. the program the prerm runs ─────────────────────────────────────────
+{
+	populate();
+	writefile(UBUS_OK, '');
+	let cfgfile = STATE + '/uninstall-uci.json';
+	writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+	let p = popen('BURROW_MOCK_UCI=' + cfgfile + ' ' + (getenv('UCODE') || 'ucode') + ' ' +
+		(getenv('PVT_UCODE_L') || '') + ' ' + getenv('PVT_TESTS') +
+		'/../files/usr/bin/burrow-uplink --uninstall 2>/dev/null; echo "rc=$?"', 'r');
+	let out = p ? trim(p.read('all') || '') : '';
+	if (p)
+		p.close();
+	unlink(cfgfile);
+	ok('`burrow-uplink --uninstall` takes everything back and reloads',
+		match(out, /"uninstalled": true/) && match(out, /"reloaded": true/) && match(out, /rc=0$/), out);
+	ok('naming the interfaces', match(out, /"pv_old"/) && match(out, /"pv_media"/), out);
+	eq('the routing tables file, in its own process', readfile(RT_TABLES), '100\tmytable\n');
+	ok('the reconcile is held off meanwhile', ROT.uplink_reconcile(cursor()).skipped == 'the package is being removed');
+	eq('the firewall was asked once, in its own process', lines(FW_LOG), [ 'reload' ]);
+	unlink(UBUS_OK);
+	unlink(ROT.UNINSTALL_MARK);
+}
+
+unlink(FW_LOG);
+unlink(RA_LOG);
+unlink(FW_FAILS);
+unlink(UBUS_OK);
+unlink(RT.FIREWALL_PENDING);
+unlink(PENDING);
+unlink(ROT.UNINSTALL_MARK);
+printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL UNINSTALL TESTS PASSED');
+exit(fails ? 1 : 0);
