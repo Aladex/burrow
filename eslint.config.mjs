@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // ESLint flat config for this repo's CI. Mirrors the subset of openwrt/luci's
-// eslint.config.mjs relevant to a LuCI JS view: js/recommended + the LuCI
-// runtime globals, script sourceType with global return. When the luci-app is
-// submitted to openwrt/luci, that repo's own config applies instead.
+// eslint.config.mjs relevant to LuCI JS: js/recommended + the LuCI runtime
+// globals, script sourceType with global return. It covers the app
+// (luci-app-burrow) and every provider's LuCI plugin (providers/*/htdocs).
+// When the luci-app is submitted to openwrt/luci, that repo's own config
+// applies instead.
 
 import globals from 'globals';
 import js from '@eslint/js';
@@ -38,6 +40,15 @@ export default [
 			'no-unused-vars': ['off', { caughtErrors: 'none' }],
 			'no-regex-spaces': 0,
 			'no-control-regex': 0
+		}
+	},
+	// The Proton SRP client is deliberately dual-environment: the LuCI page
+	// loads it as a script, and the offline test suite requires it under
+	// node, so it sees CommonJS and node globals too.
+	{
+		files: ['providers/proton/htdocs/**/proton/srp.js'],
+		languageOptions: {
+			globals: { ...globals.node, ...globals.commonjs }
 		}
 	}
 ];

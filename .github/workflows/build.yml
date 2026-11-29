@@ -51,7 +51,7 @@ jobs:
         run: git diff --check "$(git hash-object -t tree /dev/null)"
 
   eslint:
-    name: ESLint (LuCI JS view)
+    name: ESLint and node tests (LuCI app and provider plugins)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -61,11 +61,15 @@ jobs:
       - run: npm install --no-save --no-audit --no-fund --legacy-peer-deps eslint@9 @eslint/js@9 globals@15
       # --max-warnings 0: the config keeps no-undef as a warning, and a
       # warning must fail the gate rather than annotate and pass.
-      - run: npx eslint --max-warnings 0 luci-app-burrow
+      # The app and every provider's LuCI plugin (providers/<id>/htdocs).
+      - run: npx eslint --max-warnings 0 luci-app-burrow providers/*/htdocs
       # Node's test runner needs the files globbed — a bare directory argument
       # is not expanded.
       - name: Node unit tests (view harness)
         run: node --test luci-app-burrow/tests/*.test.mjs
+      # Each provider's plugin tests run the plugin inside the real view.
+      - name: Node unit tests (provider plugins)
+        run: node --test providers/*/tests/luci/*.test.mjs
 
   ucode:
     name: ucode syntax + offline tests
