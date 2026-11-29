@@ -85,6 +85,9 @@ function provider(id, opts) {
 // or whose provider is missing or broken, is not runnable and says why.
 function resolve(uci, name, opts) {
 	let s = _common.load_settings(uci, name);
+	if (s.migrating)
+		return { ok: false, runnable: false, s: s,
+			error: 'still being moved from the package it came from; the move completes at the next boot' };
 	let r = P.for_instance(s.name, s.provider, opts);
 	if (!r.ok)
 		return { ok: false, runnable: false, s: s, error: join('; ', r.problems) };

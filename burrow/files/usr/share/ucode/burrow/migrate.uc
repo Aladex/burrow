@@ -7,12 +7,22 @@
 //
 // What it does, per old package whose /etc/config/<package> is still there:
 //
-//   1. Bring the old config up to date with that package's own migrations,
-//      ported: Proton's config_version 1..3 (the stamp, block_ipv6 ->
-//      ipv6_mode, the sweep of stamped rules whose instance is gone) and
-//      Nord's version 1 (settings kept on the interface by its oldest
-//      releases). The sweep runs for Nord's rules too: same stamps, same
-//      reason.
+//   0. Decide everything that can refuse the migration, before anything of
+//      burrow's is written: read and check the old state files, run the old
+//      package's own migrations — Proton's config_version 1..3 (the stamp,
+//      block_ipv6 -> ipv6_mode, the sweep of stamped rules whose instance
+//      is gone) and Nord's version 1 (settings kept on the interface by its
+//      oldest releases); the sweep runs for Nord's rules too — and resolve
+//      every instance's section name in burrow.
+//   1. Copy its instances into /etc/config/burrow with `option provider`, a
+//      `migrated_from` marker and `migrating`, the interface pointing at the
+//      old name; committed before any stamp is converted, so every object
+//      that becomes burrow's has a configured instance behind it from the
+//      first moment and no other instance's enforcement takes it for an
+//      orphan. While `migrating` is set the core leaves the instance alone.
+//      The shared cache options come from the section the old package read
+//      them from ('globals' when it has one, else 'main'), never from an
+//      instance.
 //   2. Convert its stamps in network, firewall and dhcp to burrow's, so the
 //      core recognizes everything the old package owned: <pkg>_managed,
 //      _role, _iface, _managed_v6, _managed_routing, _managed_dns,
@@ -21,32 +31,30 @@
 //      no-uplink tunlink value; the firewall rule display names; Proton's
 //      feature bitmask -> burrow_ipv6. An option nobody stamped is never
 //      touched. Names (interfaces, zones, routing tables) stay as they are.
-//   3. Copy its instances into /etc/config/burrow with `option provider` and
-//      a `migrated_from` marker, the interface pointing at the old name. The
-//      shared cache options come from the section the old package read them
-//      from ('globals' when it has one, else 'main'), never from an instance.
 //      The kill switch and IPv6 leak block of automatic routing, which named
 //      no interface there, go to the migrated instance the core proves owns
 //      them, or to none (attribute_auto_rules).
-//   4. Move its state: Proton's session and Ed25519 seeds into the provider's
+//   3. Move its state: Proton's session and Ed25519 seeds into the provider's
 //      secret store, its certificates into the core's registration store
 //      (marked as already in force, so nothing is owed for a tunnel that is
 //      up), with the repair of the oldest installs that kept the seed itself
 //      on the interface; Nord's assigned key is already on the interface, and
 //      a record is made from it. Nord never stored its token: the user signs
 //      in once, for new instances and key refreshes only.
-//   5. Re-stamp its lines in /etc/iproute2/rt_tables.
-//   6. Rename /etc/config/<package> to <package>.migrated.
+//   4. Re-stamp its lines in /etc/iproute2/rt_tables.
+//   5. Clear `migrating`: the core takes the instances over.
+//   6. Rename the old state files, then /etc/config/<package>, to
+//      <name>.migrated.
 //
 // The rule every step keeps: nothing is retired, overwritten or converted
 // until everything that depends on it is durably in place, and every step
 // can be run again from any point.
 //
-//   - Everything that can refuse the migration is decided before anything is
-//     converted: the old state files are read and checked, and every
-//     instance's section name in burrow is resolved (step 0). A state file
-//     that is there but cannot be used, or a name that cannot be found,
+//   - Everything that can refuse the migration is decided in step 0. A state
+//     file that is there but cannot be used, or a name that cannot be found,
 //     converts nothing.
+//   - Ownership moves only to a durable owner: the instances are committed
+//     (step 1) before any stamp names them (step 2).
 //   - Every uci write and commit, and every write to the secret and
 //     registration stores, is checked. The first one that fails ends the
 //     package's migration with a diagnostic that names what failed (never a
@@ -97,7 +105,7 @@ const STAMPS = [ 'managed', 'role', 'iface', 'managed_v6', 'managed_routing', 'm
 // Shared between instances: read from burrow's globals section.
 const SHARED = [ 'cache_dir', 'cache_refresh_interval' ];
 // Not copied into an instance: the old package's own bookkeeping,
-// converted on the way, or shared (step 3 takes those from the old package's
+// converted on the way, or shared (step 1 takes those from the old package's
 // shared section only).
 const NOT_COPIED = [ 'config_version', 'block_ipv6', 'use_vpn_dns', 'app_version', 'cache_dir',
 	'cache_refresh_interval' ];
@@ -162,7 +170,7 @@ function old_iface(L, s) {
 	return _common.validate_interface(s.interface) || L.iface;
 }
 
-// ── 1. The old package's own migrations ──────────────────────────────────
+// ── 0. The old package's own migrations ──────────────────────────────────
 
 // Nord's version 1: its oldest releases kept everything on the interface.
 function nord_v1(uci, L) {
@@ -343,7 +351,7 @@ function convert_stamps(uci, L) {
 	return n;
 }
 
-// ── 3. Instances ─────────────────────────────────────────────────────────
+// ── 1. Instances ─────────────────────────────────────────────────────────
 
 // Whether burrow's section `name` may be taken over: the shipped `main` that
 // nobody has given a provider yet.
@@ -434,6 +442,9 @@ function copy_instance(uci, L, name, s, target) {
 			put(uci, 'burrow', target, 'vpn_dns', 'standard');
 		put(uci, 'burrow', target, 'migrated_from', marker);
 	}
+	// Owned by burrow from here on, acted on only once the move completes.
+	if (uci.get('burrow', target, 'migrating') != L.pkg)
+		put(uci, 'burrow', target, 'migrating', L.pkg);
 	return fresh;
 }
 
@@ -504,7 +515,12 @@ function merge_shared(uci, L, old, origin) {
 }
 
 // Every instance, copied into the section planned for it, and the shared
-// options; one commit.
+// options; one commit. Before any stamp is converted: every object that
+// becomes burrow's has a configured instance behind it from the first
+// moment, so no other instance's enforcement takes it for an orphan, even
+// while a move that failed part way waits for the next run. The instances
+// carry `migrating` until finish_instances: the core leaves them alone until
+// their stamps and state are in place.
 function import_instances(uci, L, map) {
 	let origin = shared_origin(uci, L);
 	for (let p in sections(uci, L.pkg, 'instance'))
@@ -550,7 +566,19 @@ function attribute_auto_rules(uci, L, map) {
 		save(uci, 'firewall');
 }
 
-// ── 4. State ─────────────────────────────────────────────────────────────
+// The move of these instances is complete: the core may act on them.
+function finish_instances(uci, map) {
+	let changed = false;
+	for (let old, target in map)
+		if (uci.get('burrow', target, 'migrating') != null) {
+			drop(uci, 'burrow', target, 'migrating');
+			changed = true;
+		}
+	if (changed)
+		save(uci, 'burrow');
+}
+
+// ── 3. State ─────────────────────────────────────────────────────────────
 
 // A file of the old state directory, or its renamed copy when an earlier run
 // got as far as renaming it: { data }, { absent: true } or { error }. A file
@@ -595,7 +623,12 @@ function proton_session() {
 }
 
 // Proton's certificate.json: { instance: entry }, empty when absent; aborts
-// when it is there but is not one.
+// when it is there but is not one. Proton wrote two shapes: a certificate
+// ({ serial, expires_at, refresh_at, key_seed, created_at }; serial null and
+// times 0 when the API left them out), and — repairing an install that kept
+// the seed on the interface — only { key_seed } for an instance it had no
+// certificate metadata of. Both are entries; one that carries neither a
+// serial nor a seed, or a field of the wrong kind, is not.
 function proton_certificates() {
 	let r = read_state('certificate.json');
 	if (r.error)
@@ -605,9 +638,11 @@ function proton_certificates() {
 	if (type(r.data) != 'object')
 		abort('certificate.json does not hold certificates');
 	for (let name, cs in r.data) {
-		if (type(cs) != 'object' || !(type(cs.serial) == 'string' || type(cs.serial) == 'int') ||
-		    !opt_int(cs.expires_at) || !opt_int(cs.refresh_at) ||
-		    (cs.key_seed != null && !is_key(cs.key_seed)))
+		let serial = (type(cs) == 'object') ? cs.serial : null;
+		let serial_ok = serial == null || (type(serial) == 'string' && serial != '') || type(serial) == 'int';
+		if (type(cs) != 'object' || !serial_ok || !opt_int(cs.expires_at) || !opt_int(cs.refresh_at) ||
+		    !opt_int(cs.created_at) || (cs.key_seed != null && !is_key(cs.key_seed)) ||
+		    (serial == null && cs.key_seed == null))
 			abort('certificate.json: the entry of ' + (_common.validate_instance(name) || 'an instance') +
 				' is not a certificate');
 	}
@@ -731,18 +766,24 @@ function move_proton_state(uci, L, map, session, certs) {
 				log(t.target + ': moved to the correct WireGuard key derivation');
 	}
 
+	// The registration records. A certificate Proton knew nothing about —
+	// the seed-only entries, or one whose serial and times it never got — is
+	// still registered on the account (the key is in use), but when it ends
+	// is unknown: its record is due for renewal at once, and the daemon's
+	// next tick re-registers the same seed (a renewal keeps the key), so the
+	// tunnel never changes key and the certificate's life is known again.
 	for (let t in todo) {
 		let reg = { addresses: addresses_of(uci, t.iface) };
-		reg.id = '' + t.cs.serial;
+		if (t.cs.serial != null)
+			reg.id = '' + t.cs.serial;
 		if (type(t.cs.expires_at) == 'int' && t.cs.expires_at > 0)
 			reg.expires_at = t.cs.expires_at;
 		if (type(t.cs.refresh_at) == 'int' && t.cs.refresh_at > 0)
 			reg.refresh_at = t.cs.refresh_at;
+		if (reg.expires_at == null && reg.refresh_at == null)
+			reg.refresh_at = time();
 		record_in_force(t.target, L.provider, reg);
 	}
-
-	retire_state('session.json');
-	retire_state('certificate.json');
 }
 
 // Nord's key is the account's, assigned and already on the interface; the
@@ -759,7 +800,7 @@ function move_nord_state(uci, L, map) {
 	}
 }
 
-// ── 5. rt_tables ─────────────────────────────────────────────────────────
+// ── 4. rt_tables ─────────────────────────────────────────────────────────
 
 function restamp_rt_tables(L) {
 	let data = readfile(paths.rt_tables);
@@ -794,8 +835,8 @@ function migrate_one(uci, L) {
 		}
 		bring_up_to_date(uci, L);
 		let map = plan_targets(uci, L);
-		let stamps = convert_stamps(uci, L);
 		import_instances(uci, L, map);
+		let stamps = convert_stamps(uci, L);
 		attribute_auto_rules(uci, L, map);
 		if (L.provider == 'proton')
 			move_proton_state(uci, L, map, session, certs);
@@ -803,6 +844,11 @@ function migrate_one(uci, L) {
 			move_nord_state(uci, L, map);
 		if (!restamp_rt_tables(L))
 			abort('rt_tables could not be re-stamped');
+		finish_instances(uci, map);
+		if (L.provider == 'proton') {
+			retire_state('session.json');
+			retire_state('certificate.json');
+		}
 		if (!rename(conf, conf + '.migrated'))
 			abort('could not rename ' + conf);
 		log(sprintf('%s migrated: %d instance(s), %d stamped section(s)', L.pkg, length(keys(map)), stamps));

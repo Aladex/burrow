@@ -622,6 +622,102 @@ function fault_sweep(label, which, opts, ops) {
 fault_sweep('both packages', { proton: true, nord: true, auto: true }, null, [ 'commit', 'set', 'delete' ]);
 fault_sweep('the oldest Proton install', { proton: true }, { legacy_seed: true }, [ 'commit', 'set' ]);
 
+// Between a move that failed part way and its retry, the router runs: the
+// instances burrow already had are enforced as usual. Whatever the move made
+// burrow's must have an instance behind it by then, or that enforcement
+// takes it for an orphan — the kill switch of the old automatic instance
+// first. Here burrow already has a Nord instance (steered, so it puts no
+// LAN-wide rule of its own in), and every commit of the move fails or is cut
+// short in turn.
+function lan_rejects() {
+	let v4 = false, v6 = false;
+	for (let n, sec in global.MOCK_UCI.firewall)
+		if (sec['.type'] == 'rule' && sec.src == 'lan' && sec.dest == 'wan' && sec.target == 'REJECT') {
+			if (sec.family == 'ipv6')
+				v6 = true;
+			else
+				v4 = true;
+		}
+	return v4 && v6;
+}
+function with_nord_instance() {
+	let mine = burrow_default();
+	mine.main = { '.type': 'instance', provider: 'nord', enabled: '1', interface: 'wgn', auto_routing: '0',
+		routing_table: 'tn', source_network: [ 'guest' ], killswitch: '1', ipv6_mode: 'block', config_version: '3' };
+	router({ proton: true, auto: true }, { burrow: mine });
+	global.MOCK_UCI.network.wgn = { '.type': 'interface', proto: 'wireguard', vpn_type: 'burrow', private_key: K.nord,
+		addresses: [ '10.5.0.2/16' ] };
+	global.MOCK_UCI.network.peer_wgn = { '.type': 'wireguard_wgn', interface: 'wgn', public_key: K.peer,
+		endpoint_host: '192.0.2.7', endpoint_port: '51820', allowed_ips: [ '0.0.0.0/0', '::/0' ] };
+	// The burrow instance as it already runs on the router.
+	RT.enforce(cursor(), CMN.load_settings(cursor(), 'main'));
+}
+{
+	with_nord_instance();
+	boot();
+	let calls = {};
+	M.run(tracked(null, calls));
+	let bad = [], total = 0;
+	for (let kind in [ 'fail', 'die' ])
+		for (let k = 1; k <= calls.commit; k++) {
+			total++;
+			with_nord_instance();
+			boot();
+			let r = M.run(tracked({ kind: kind, on: 'commit', at: k }));
+			reboot();
+			let pending = global.MOCK_UCI.burrow.main_proton;
+			if (pending && pending.migrating == null && stat(WORK + '/config/protonvpn'))
+				push(bad, sprintf('%s #%d: an instance not yet moved is not marked as moving', kind, k));
+			if (pending && I.resolve(cursor(), 'main_proton').ok)
+				push(bad, sprintf('%s #%d: an instance still moving is runnable', kind, k));
+			// The router runs meanwhile.
+			RT.enforce(cursor(), CMN.load_settings(cursor(), 'main'));
+			if (pending)
+				RT.enforce(cursor(), CMN.load_settings(cursor(), 'main_proton'));
+			if (!lan_rejects())
+				push(bad, sprintf('%s #%d: the LAN lost its kill switch before the retry', kind, k));
+			let again = M.run(tracked());
+			reboot();
+			RT.enforce(cursor(), CMN.load_settings(cursor(), 'main'));
+			RT.enforce(cursor(), CMN.load_settings(cursor(), 'main_proton'));
+			let rules = [];
+			for (let n, sec in global.MOCK_UCI.firewall)
+				if (sec.burrow_role == 'killswitch' || sec.burrow_role == 'ipv6block')
+					push(rules, sec.burrow_role + '@' + sec.burrow_iface);
+			if (!again.ok || sprintf('%J', sort(rules)) != '[ "ipv6block@protonvpn", "killswitch@protonvpn" ]' ||
+			    global.MOCK_UCI.burrow.main_proton.migrating != null || !lan_rejects())
+				push(bad, sprintf('%s #%d: the retry ended with %J %J', kind, k, again.results, rules));
+		}
+	ok(sprintf('a move failing or cut short at any of its %d commits leaves the LAN protected while burrow ' +
+		'runs until the retry, which completes it', calls.commit), total >= 10 && !length(bad),
+		join('\n         ', slice(bad, 0, 6)));
+
+	// The instance being moved: configured, owning its objects, left alone.
+	with_nord_instance();
+	boot();
+	let t = tracked();
+	let imported = false;
+	let real_commit = t.commit;
+	t.commit = function(cfg) {
+		// Refuse everything after the instances were committed.
+		if (imported)
+			return null;
+		let r = real_commit(cfg);
+		if (cfg == 'burrow')
+			imported = true;
+		return r;
+	};
+	M.run(t);
+	reboot();
+	let p = global.MOCK_UCI.burrow.main_proton || {};
+	eq('an instance the move has not finished is configured and marked as moving', [ p.migrated_from, p.migrating ],
+		[ 'protonvpn.main', 'protonvpn' ]);
+	let res = I.resolve(cursor(), 'main_proton');
+	ok('the core does not run it', res.ok === false && index(res.error, 'being moved') >= 0, res.error);
+	let e = RT.enforce(cursor(), CMN.load_settings(cursor(), 'main_proton'));
+	ok('nor enforce its routing', !e.changed_network && !e.changed_firewall && !e.changed_dhcp);
+}
+
 {
 	// Commits that all fail: nothing of the migration is durable.
 	router({ proton: true, nord: true, auto: true });
@@ -757,7 +853,9 @@ function stored_seed(inst) {
 		[ 'certificate.json', 'not JSON', '{"main":' ],
 		[ 'certificate.json', 'not an object', '[ 1 ]' ],
 		[ 'certificate.json', 'an entry that is no object', '{ "main": "4096" }' ],
-		[ 'certificate.json', 'an entry without a serial', sprintf('{ "main": { "key_seed": "%s" } }', K.seed_main) ],
+		[ 'certificate.json', 'an entry with neither a serial nor a seed', '{ "main": { "expires_at": 1 } }' ],
+		[ 'certificate.json', 'a serial that is no serial', sprintf('{ "main": { "serial": true, "key_seed": "%s" } }',
+			K.seed_main) ],
 		[ 'certificate.json', 'a seed that is no seed', '{ "main": { "serial": "4096", "key_seed": "short" } }' ],
 		[ 'certificate.json', 'an expiry that is no time', '{ "main": { "serial": "4096", "expires_at": "soon" } }' ],
 		[ 'certificate.json', 'a directory', null ],
@@ -801,6 +899,38 @@ function stored_seed(inst) {
 		sprintf('%J', r.results));
 	ok('with no registration and no session to move', R.read('main') == null && stored_seed('main') == null &&
 		(json(readfile(STATE + '/proton.json') || '{}').provider || {}).session == null);
+}
+
+// ── Certificates Proton knew no metadata of ──────────────────────────────
+// Proton's repair of the oldest installs wrote only { key_seed } for an
+// instance, and a certificate whose serial and times the API left out was
+// written as serial null, times 0. Both migrate: the seed to the instance's
+// secrets, and a record in force that is due for renewal at once, so the
+// daemon re-registers the same seed and the key never changes.
+for (let shape in [ 'seed only', 'serial and times unknown' ]) {
+	router({ proton: true });
+	let certs = json(readfile(WORK + '/protonvpn/certificate.json'));
+	certs.main = (shape == 'seed only') ? { key_seed: K.seed_main } :
+		{ serial: null, expires_at: 0, refresh_at: 0, key_seed: K.seed_main, created_at: NOW - 86400 };
+	writefile(WORK + '/protonvpn/certificate.json', sprintf('%J', certs));
+	let r = M.run(tracked());
+	let rec = R.read('main');
+	ok(sprintf('a certificate entry with %s migrates', shape), r.ok === true, sprintf('%J', r.results));
+	eq(sprintf('%s: the seed is the instance\'s, the key on the interface unchanged', shape),
+		[ stored_seed('main'), global.MOCK_UCI.network.protonvpn.private_key ], [ K.seed_main, K.proton ]);
+	ok(sprintf('%s: its record is in force, without a certificate id', shape), rec != null && rec.provider == 'proton' &&
+		rec.registration.id == null && rec.gen === 1 && rec.active_gen === 1 && !R.owed(rec), sprintf('%J', rec));
+	ok(sprintf('%s: and due for renewal at once, which re-registers the same seed', shape), R.due(rec, time()) &&
+		!R.due(R.read('media'), time()));
+	// A repeated run over it changes nothing.
+	delete global.MOCK_UCI.protonvpn;
+	let before = snapshot();
+	rename(WORK + '/config/protonvpn.migrated', WORK + '/config/protonvpn');
+	global.MOCK_UCI.protonvpn = proton_config(3);
+	r = M.run(tracked());
+	delete global.MOCK_UCI.protonvpn;
+	let d = diff(snapshot(), before);
+	ok(sprintf('%s: a repeated run ends where the first one did', shape), r.ok === true && !length(d), join('; ', d));
 }
 
 // ── Section names: decided before anything is converted ──────────────────

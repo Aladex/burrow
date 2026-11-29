@@ -2672,6 +2672,12 @@ function dns_in_force(uci, s) {
 }
 
 function enforce(uci, s) {
+	// An instance still being moved from an old package owns its objects
+	// already (so no other instance's enforcement takes them for orphans),
+	// but its own enforcement waits until the move completes.
+	if (s.migrating)
+		return { changed_network: false, changed_firewall: false, changed_dhcp: false, v6_ra: [],
+			notes: [ 'still being moved from the package it came from; its routing is left as it is' ] };
 	let notes = [];
 	let cn = false, cf = false, cd = false;
 	let iface = s.interface;

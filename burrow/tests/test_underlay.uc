@@ -488,6 +488,26 @@ function env_of(uci, name) {
 	ok('P3 reconcile: no longer waiting', _underlay.waiting('media') == null);
 	eq('P3 reconcile: and the log says the uplink is back', said(/media: uplink dslite covers the endpoint again/), 1);
 
+	// An instance still being moved from an old package is left alone: the
+	// same parked instance, the cable back, and nothing is done for it.
+	uci = reset(config(), outage());
+	_apply.bring_up('pv_media', uci);
+	global.MOCK_UCI.network.pv_media.auto = '1';
+	global.MOCK_UCI.burrow.media.migrating = 'protonvpn';
+	DUMP = router({ pv_media: ifc('pv_media', 'wireguard', null, [], { up: false }) });
+	// Its own objects: the interface, its peer, and any guard naming it.
+	let its = function() {
+		let out = [];
+		for (let n, sec in global.MOCK_UCI.network)
+			if (n == 'pv_media' || sec.interface == 'pv_media' || sec.burrow_iface == 'pv_media')
+				push(out, [ n, sec ]);
+		return sprintf('%J', out);
+	};
+	let before = its();
+	out = _rotate.uplink_reconcile(cursor());
+	ok('P3 reconcile: an instance still being moved is not reconciled', out.media == null &&
+		index(ifups(), 'ifup pv_media') < 0 && its() == before, sprintf('%J', [ out, ifups() ]));
+
 	// Pinned to an uplink that went away, another one covering it: re-pinned.
 	uci = reset(config({ pv_media: { tunlink: 'dslite', burrow_tunlink: 'dslite' } }),
 		router({ dslite: ifc('dslite', 'dslite', null, [], { up: false }),
