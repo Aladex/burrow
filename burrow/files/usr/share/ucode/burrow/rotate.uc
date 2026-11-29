@@ -454,9 +454,14 @@ function reconcile_one(uci, s, by, data) {
 	let lock = acquire_lock(lock_path(name), 300);
 	if (!lock)
 		return 'busy';
-	let up = false;
+	let up = false, cu = null;
 	try {
-		up = owed ? _apply.catch_up(uci, name).caught_up : bring_up(iface, uci);
+		if (owed) {
+			cu = _apply.catch_up(uci, name);
+			up = cu.caught_up;
+		} else {
+			up = bring_up(iface, uci);
+		}
 	} catch (e) {
 		_common.log(name + ': bringing the tunnel up failed: ' + e);
 	}
@@ -465,9 +470,12 @@ function reconcile_one(uci, s, by, data) {
 		_common.log(name + ': bringing the tunnel up' + (via ? ' through uplink ' + via : ''));
 	// The gate let it through (and so cleared its park) but ifup failed: what
 	// was owed stays owed, or the next tick would find nothing waiting and
-	// never try again.
-	else if (!_apply.parked())
+	// never try again. A catch-up parks its own ifup failure, and the
+	// generation it still owes brings it back here on its own.
+	else if (!owed && !_apply.parked())
 		_underlay.park(name, _apply.ACTIVATION_FAILED);
+	if (!up && cu && cu.error && cu.error.code == 'busy')
+		return 'busy';
 	return up ? 'brought up' : 'waiting';
 }
 

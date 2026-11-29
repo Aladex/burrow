@@ -363,13 +363,23 @@ function wait_error(reason) {
 // away. ra_refresh() waits (bounded) for netifd to actually report the new
 // addressing before asking odhcpd to advertise, in both directions: without
 // it on release, clients keep a ULA that no longer routes anywhere.
-function commit_routing(uci, routing, iface) {
+function commit_routing(uci, routing, iface, status) {
+	// A commit that fails is recorded in status.failed when the caller asks
+	// (catch_up: resolvers that were never committed are not reconciled).
+	let committed = function(conf) {
+		if (uci.commit(conf))
+			return true;
+		_common.log('could not commit ' + conf + ' (routing enforcement)');
+		if (type(status) == 'object')
+			push(status.failed, conf);
+		return false;
+	};
 	if (routing.changed_firewall) {
-		uci.commit('firewall');
+		committed('firewall');
 		run([ '/etc/init.d/firewall', 'reload' ]);
 	}
 	if (routing.changed_network) {
-		uci.commit('network');
+		committed('network');
 		// Steering/prohibit rules are plain netifd config; a reload makes
 		// netifd apply the delta (unchanged interfaces are left alone).
 		// Recorded first, so a reload that fails is retried by the daemon
@@ -377,7 +387,7 @@ function commit_routing(uci, routing, iface) {
 		_routing.settle_network();
 	}
 	if (routing.changed_dhcp) {
-		uci.commit('dhcp');
+		committed('dhcp');
 		// Only odhcpd's router-advertisement options are ever touched here, so
 		// reload that rather than restart dnsmasq and drop its DNS cache.
 		run([ '/etc/init.d/odhcpd', 'reload' ]);
@@ -1047,6 +1057,49 @@ function apply_inner(uci, instance) {
 		error: 'could not reach any server for the current selection; restored the previous connection' };
 }
 
+// catch_up's body, under the instance lock.
+function catch_up_locked(uci, res, iface) {
+	let s = res.s;
+	let rec = _registration.read(s.name);
+	if (!_registration.owed(rec))
+		return { ok: true, caught_up: false };
+	// Before anything below reloads netifd: what the heal puts back.
+	let snap = wan_default_snapshot();
+	let out = { ok: true, caught_up: false };
+	s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, rec.registration);
+	let routing = enforce_routing(uci, s);
+	let committed = { failed: [] };
+	uci = commit_routing(uci, routing, iface, committed);
+	if (length(committed.failed)) {
+		// The resolvers are not in force; the interface is still brought up
+		// on its key and addresses below, and the generation stays owed.
+		out.ok = false;
+		out.error = { code: 'provider', message: 'the routing enforcement could not be committed (' +
+			join(', ', committed.failed) + '); the registration\'s resolvers are tried again on the next tick' };
+	} else {
+		out.dns_applied = true;
+	}
+	let up = true;
+	if (uci.get('network', iface, 'auto') != '0') {
+		up = out.restarted = bring_up(iface, uci);
+		if (!up && last_park) {
+			// Parked by the underlay gate: the interface comes up on the new
+			// configuration as soon as an uplink covers it, and the caller
+			// says so.
+			out.waiting_for_uplink = last_park;
+		} else if (!up) {
+			_underlay.park(s.name, ACTIVATION_FAILED);
+			out.ok = false;
+			out.activation_pending = true;
+			out.error = out.error || { code: 'provider', message: 'the registration is stored, but ' + ACTIVATION_FAILED };
+		}
+	}
+	if (up && out.dns_applied)
+		out.caught_up = _registration.mark_active(s.name, rec.gen);
+	restore_wan_default(snap);
+	return out;
+}
+
 // Bring the running interface up to its registration's generation
 // (burrow.registration owed): the resolvers through the routing enforcement
 // (they are part of the DNS override), then the interface up again on its key
@@ -1065,34 +1118,17 @@ function catch_up(uci, instance, res) {
 		return { ok: false, caught_up: false, error: { code: 'invalid_input', message: res.error } };
 	let s = res.s;
 	let iface = validate_interface(s.interface);
-	let rec = _registration.read(s.name);
-	if (!iface || !s.enabled || !_registration.owed(rec))
+	if (!iface || !s.enabled || !_registration.owed(_registration.read(s.name)))
 		return { ok: true, caught_up: false };
-	// Before anything below reloads netifd: what the heal puts back.
-	let snap = wan_default_snapshot();
-	let out = { ok: true, caught_up: false };
-	s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, rec.registration);
-	let routing = enforce_routing(uci, s);
-	uci = commit_routing(uci, routing, iface);
-	out.dns_applied = true;
-	let up = true;
-	if (uci.get('network', iface, 'auto') != '0') {
-		up = out.restarted = bring_up(iface, uci);
-		if (!up && last_park) {
-			// Parked by the underlay gate: the interface comes up on the new
-			// configuration as soon as an uplink covers it, and the caller
-			// says so.
-			out.waiting_for_uplink = last_park;
-		} else if (!up) {
-			_underlay.park(s.name, ACTIVATION_FAILED);
-			out.ok = false;
-			out.activation_pending = true;
-			out.error = { code: 'provider', message: 'the registration is stored, but ' + ACTIVATION_FAILED };
-		}
-	}
-	if (up)
-		out.caught_up = _registration.mark_active(s.name, rec.gen);
-	restore_wan_default(snap);
+	// One catch-up of an instance at a time, and none while a key operation
+	// of it runs: under the instance's registration lock, with the record
+	// re-read inside it, so a caller that waited works on the generation
+	// that is current by then and never writes an older one's resolvers.
+	let out = _registration.with_instance(s.name, function() {
+		return catch_up_locked(uci, res, iface);
+	}, _registration.io.catch_up_wait_ms);
+	if (out.caught_up == null)
+		out.caught_up = false;
 	return out;
 }
 

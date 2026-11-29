@@ -97,7 +97,12 @@ const io = {
 		return uci.commit('network') ? true : false;
 	},
 	// How long a second operation on the same instance waits for the first.
-	lock_wait_ms: INSTANCE_LOCK_WAIT_MS
+	lock_wait_ms: INSTANCE_LOCK_WAIT_MS,
+	// How long an activation catch-up waits for it (burrow.apply catch_up):
+	// less than the reconcile's own lock lives, since the reconcile is one
+	// of its callers; a catch-up that gives up is tried again on the next
+	// tick.
+	catch_up_wait_ms: 20000
 };
 
 function fail(code, message) {
@@ -263,12 +268,17 @@ function all() {
 
 // ── The instance lock ────────────────────────────────────────────────────
 
-function with_instance(instance, fn) {
+// Run `fn` under the instance's lock, waiting `wait_ms` (default
+// io.lock_wait_ms) for it. Not reentrant. Lock order: a caller holding the
+// rotation lock may take this one (the reconcile's catch-up); nothing that
+// holds this one takes the rotation lock.
+function with_instance(instance, fn, wait_ms) {
 	let path = _common.RUN_DIR + '/burrow_registration_' + instance + '.lock';
+	let limit = (type(wait_ms) == 'int') ? wait_ms : io.lock_wait_ms;
 	let l = null;
 	for (let waited = 0; !l; waited += 200) {
 		l = _common.acquire_lock(path, INSTANCE_LOCK_AGE);
-		if (l || waited >= io.lock_wait_ms)
+		if (l || waited >= limit)
 			break;
 		sleep(200);
 	}

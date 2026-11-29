@@ -733,6 +733,113 @@ function config(sections) {
 	unlink(R.STORE);
 }
 
+// ── one catch-up at a time, on the current generation ───────────────────
+// Two catch-ups of the same instance, with a renewal in between, must not
+// leave the older one's resolvers on the interface while the record says
+// the newer generation is in force. And a routing enforcement whose commit
+// failed has not reconciled anything: the generation stays owed.
+{
+	const UL = require('burrow.underlay');
+	let real_dump = RT.netifd_dump;
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+	writefile(STATE + '/ubus-reload-ok', '');
+	writefile(STATE + '/ifup-ok', '');
+	let setup = function() {
+		unlink(R.STORE);
+		unlink(STATE + '/local.json');
+		UL.unpark('main');
+		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', auto_routing: '1', vpn_dns: 'assigned' } },
+			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' },
+				peer_burrow: { '.type': 'wireguard_burrow', interface: 'burrow', endpoint_host: '198.51.100.7',
+					endpoint_port: '51820', public_key: KEY } }, firewall: {}, dhcp: {} };
+		let uci = cursor();
+		R.ensure(uci, I.resolve(uci, 'main'));
+		return uci;
+	};
+	let dns = function(uci) { return sprintf('%J', uci.get('network', 'burrow', 'dns')); };
+	// The next renewal moves to other addresses and other resolvers.
+	let move = function() {
+		let rec = R.read('main');
+		R.restore('main', { ...rec, registration: { ...rec.registration, id: 'dev-main-7' } });
+	};
+
+	// An older catch-up that reaches the lock only after a renewal and the
+	// newer catch-up went through.
+	let uci = setup();
+	let real_with = R.with_instance, hooked = false, renewed = null, newer = null;
+	R.with_instance = function(inst, fn, wait) {
+		if (!hooked) {
+			hooked = true;
+			move();
+			renewed = R.renew(uci, I.resolve(uci, 'main'));
+			newer = A.catch_up(uci, 'main');
+		}
+		return real_with(inst, fn, wait);
+	};
+	let older = A.catch_up(uci, 'main');
+	R.with_instance = real_with;
+	let rec = R.read('main');
+	check('a renewal and its catch-up go through while an older catch-up waits', renewed && renewed.dns_changed === true &&
+		newer && newer.caught_up === true, sprintf('%J', [ renewed, newer ]));
+	check('the older one, inside the lock, finds nothing owed and writes nothing', older.ok === true &&
+		older.caught_up === false && older.dns_applied == null, sprintf('%J', older));
+	check('the interface keeps the newer generation\'s resolvers, as the record says', dns(uci) ==
+		sprintf('%J', rec.registration.dns.v4) && index(rec.registration.dns.v4[0], '10.64.7.') == 0 &&
+		rec.gen === 2 && rec.active_gen === 2, sprintf('%J', [ dns(uci), rec ]));
+
+	// While one catch-up holds the lock, neither a second one nor a renewal
+	// of the same instance runs.
+	uci = setup();
+	R.io.lock_wait_ms = 300;
+	R.io.catch_up_wait_ms = 300;
+	let real_dns = I.dns_addresses, armed = false, inner_cu = null, inner_renew = null;
+	I.dns_addresses = function(caps, variant, reg) {
+		if (armed) {
+			armed = false;
+			inner_cu = A.catch_up(uci, 'main', I.resolve(uci, 'main'));
+			inner_renew = R.renew(uci, I.resolve(uci, 'main'));
+		}
+		return real_dns(caps, variant, reg);
+	};
+	let res = I.resolve(uci, 'main');
+	armed = true;
+	let outer = A.catch_up(uci, 'main', res);
+	I.dns_addresses = real_dns;
+	R.io.lock_wait_ms = 90000;
+	R.io.catch_up_wait_ms = 20000;
+	check('a second catch-up of the instance waits for the first', inner_cu && inner_cu.ok === false &&
+		inner_cu.error.code == 'busy' && inner_cu.caught_up === false, sprintf('%J', inner_cu));
+	check('and so does a renewal', inner_renew && inner_renew.ok === false && inner_renew.error.code == 'busy',
+		sprintf('%J', inner_renew));
+	check('while the first one completes', outer.ok === true && outer.caught_up === true &&
+		!R.owed(R.read('main')), sprintf('%J', outer));
+
+	// A routing enforcement whose network commit fails, with ifup working.
+	uci = setup();
+	let real_commit = uci.commit;
+	uci.commit = function(conf) { return (conf == 'network') ? false : real_commit(conf); };
+	let r = A.catch_up(uci, 'main');
+	uci.commit = real_commit;
+	check('a catch-up whose resolvers cannot be committed fails and says so', r.ok === false &&
+		r.caught_up === false && r.dns_applied == null && index(r.error.message, 'network') >= 0,
+		sprintf('%J', r));
+	check('though it still brought the interface up on its key', r.restarted === true);
+	check('and the generation stays owed', R.owed(R.read('main')) === true);
+	uci = cursor();
+	r = A.catch_up(uci, 'main');
+	check('once the commit works, the next one reconciles it', r.ok === true && r.caught_up === true &&
+		r.dns_applied === true && !R.owed(R.read('main')) &&
+		dns(uci) == sprintf('%J', R.read('main').registration.dns.v4), sprintf('%J', [ r, dns(uci) ]));
+
+	RT.netifd_dump = real_dump;
+	UL.unpark('main');
+	unlink(STATE + '/ubus-reload-ok');
+	unlink(STATE + '/ifup-ok');
+	unlink(STATE + '/ifup.log');
+	unlink(R.STORE);
+}
+
 // ── a first apply uses the resolvers its registration brought ────────────
 {
 	unlink(R.STORE);
