@@ -33,14 +33,14 @@ AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 15
 `;
 
-// A service's file: CRLF line ends, lower-case keys, two peers, the second
-// one IPv4 only, an IPv6 endpoint.
+// A service's file of the same identity: CRLF line ends, lower-case keys, two
+// peers, the second one IPv4 only, an IPv6 endpoint.
 const SERVICE = join('\r\n', [
 	'[Interface]',
 	'privatekey = ' + K.PRIVATE,
 	'address = 10.66.66.2/32',
 	'address = fd42:42:42::2/128',
-	'dns = 10.66.66.1',
+	'dns = 10.66.66.1, fd42:42:42::1',
 	'',
 	'[Peer]',
 	'publickey = ' + K.AMS_PUB,

@@ -24,6 +24,7 @@ const R = require('burrow.registration');
 const CACHE = require('burrow.cache');
 const RT = require('burrow.routing');
 const ROT = require('burrow.rotate');
+const CTXP = require('burrow.ctx');
 
 const RUN = getenv('BURROW_RUN_DIR');
 const STATE = getenv('BURROW_STATE_DIR');
@@ -101,6 +102,9 @@ ok('the read relay refuses the import', r.ok === false && r.code == 'invalid_inp
 r = rpc_write('import', { name: 'bad', country: 'de', text: replace(W.HOME, '198.51.100.20', 'vpn.example.com') });
 ok('a refused file comes back with the reason, for the plugin to show', r.ok === false && r.code == 'invalid_input' &&
 	index(r.error, 'host name') >= 0, sprintf('%J', r));
+r = rpc_write('import', { name: 'bad', country: 'de', text: replace(W.HOME, 'Address = 10.66.66.2/32', 'Address = ' + K.PSK) });
+ok('a key in the wrong field is refused through rpcd without a piece of it', r.ok === false &&
+	index(r.error, substr(K.PSK, 0, 8)) < 0 && index(r.error, substr(K.PSK, 20, 8)) < 0, sprintf('%J', r));
 let l = rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list', args: {} } });
 eq('the read relay lists what is imported', map(l.configs, (c) => c.name), [ 'home', 'service' ]);
 let sfile = STATE + '/wireguard.json';
@@ -161,10 +165,86 @@ ok('deleting the instance works with nothing to unregister', del.ok === true, sp
 ok('and leaves no registration', R.read('main') == null);
 ok('the imported file stays for the next instance', index(readfile(sfile) || '', K.PRIVATE) >= 0);
 
+// ── a sign-out and a removal at the same time ────────────────────────────
+// Two production contexts over the real secret file, the sign-out slipped in
+// just before the removal writes its remainder back. Both take the imports
+// lock, so the sign-out cannot report success and then see the removal put
+// a file — and its private key — back.
+{
+	let P = I.provider('wireguard').provider;
+	rpc_write('import', { name: 'service', country: 'nl', text: W.SERVICE });
+	let A = CTXP.make({ provider: P, options: {} });
+	let B = CTXP.make({ provider: P, options: {}, lock_wait_ms: 300 });
+	let real_set = A.secrets.set;
+	let lo = null;
+	A.secrets = { get: A.secrets.get, delete: A.secrets.delete, set: function(k, v) {
+		lo = P.logout(B);
+		return real_set(k, v);
+	} };
+	let rm = P.rpc.remove.call(A, { name: 'service' });
+	ok('the removal completes', rm.ok === true, sprintf('%J', rm));
+	let left = index(readfile(sfile) || '', K.PRIVATE) >= 0;
+	ok('a sign-out during it does not report success while a key stays behind', lo != null && !(lo.ok === true && left),
+		sprintf('%J', [ lo, left ]));
+	ok('it waits for the lock and says so', lo != null && lo.ok === false && lo.error.code == 'busy', sprintf('%J', lo));
+	let again = P.logout(CTXP.make({ provider: P, options: {} }));
+	ok('the next sign-out forgets everything', again.ok === true && index(readfile(sfile) || '', K.PRIVATE) < 0,
+		sprintf('%J', again));
+	rpc_write('import', { name: 'home', country: 'de', city: 'Berlin', text: W.HOME });
+}
+
 // ── sign-out forgets the imports ──────────────────────────────────────────
 let lo = rpc.logout.call({ args: { provider: 'wireguard' } });
 ok('signing out works', lo.ok === true, sprintf('%J', lo));
 ok('and leaves no file behind', index(readfile(sfile) || '', K.PRIVATE) < 0 && index(readfile(sfile) || '', K.PSK) < 0);
+
+// ── a record that outlived its instance, cleared by the override ─────────
+// Two ways the core deletes or resets an instance without the provider
+// hearing of it: the provider package could not be loaded at the time, or
+// its unregister answered busy. The identity the instance held stays
+// recorded as in use; the explicit override in the import clears it.
+function other_identity() {
+	return replace(W.HOME, K.PRIVATE, K.OTHER_PRIVATE);
+}
+function stuck_then_replaced(label, lose_unregister) {
+	rpc.logout.call({ args: { provider: 'wireguard' } });
+	let u = config();
+	rpc_write('import', { name: 'home', country: 'de', city: 'Berlin', text: W.HOME });
+	CACHE.refresh(u, 'wireguard');
+	let a = A.apply(cursor(), 'main');
+	ok(label + ': the instance connects and holds the identity', a.state == 'success' &&
+		sprintf('%J', rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list', args: {} } }).instances) ==
+		'[ "main" ]', sprintf('%J', a));
+	let restore = lose_unregister();
+	let d = A.delete_instance(cursor(), 'main');
+	restore();
+	ok(label + ': the reset goes through', d.ok === true, sprintf('%J', d));
+	eq(label + ': and the record of main is left behind', rpc.provider_rpc.call({ args: { provider: 'wireguard',
+		method: 'list', args: {} } }).instances, [ 'main' ]);
+	rpc_write('remove', { name: 'home' });
+	let r = rpc_write('import', { name: 'new', country: 'de', text: other_identity() });
+	ok(label + ': another identity is refused, naming the instance', r.ok === false &&
+		index(r.error, '(in use by: main)') >= 0, sprintf('%J', r));
+	r = rpc_write('import', { name: 'new', country: 'de', text: other_identity(), replace_identity: true });
+	ok(label + ': the override imports it', r.ok === true, sprintf('%J', r));
+	eq(label + ': and no record is left', rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list',
+		args: {} } }).instances, []);
+}
+stuck_then_replaced('provider absent during the reset', function() {
+	// The instance names a provider that cannot be loaded when it is reset.
+	let c = cursor();
+	c.set('burrow', 'main', 'provider', 'gone');
+	c.commit('burrow');
+	return function() {};
+});
+stuck_then_replaced('unregister busy during the reset', function() {
+	let P = I.provider('wireguard').provider;
+	let real = P.unregister_key;
+	P.unregister_key = function() {
+		return { ok: false, error: { code: 'busy', message: 'another process holds the imports lock; try again shortly' } };
+	};
+	return function() { P.unregister_key = real; };
+});
 
 RT.netifd_dump = real_dump;
 unlink(STATE + '/ifup-ok');

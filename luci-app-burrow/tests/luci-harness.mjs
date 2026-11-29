@@ -194,6 +194,12 @@ export function El(tag, attrs, children) {
 	// rendered a field with, the same way the view's own code does.
 	if (el.attrs.value !== undefined && el.value === undefined)
 		el.value = el.attrs.value;
+	// A real input's .checked is a boolean from the start, false unless the
+	// checked attribute says otherwise. Left undefined it would read as "no
+	// opinion" where the view passes it on, e.g. as classList.toggle()'s
+	// force argument, which then toggles instead of forcing.
+	if (tag === 'input')
+		el.checked = !!el.attrs.checked;
 	// A real element's .className IS the class attribute; the view assigns it
 	// wholesale on every repaint (`this.stateEl.className = cls`). Without
 	// this reflection the record kept its original attrs.class, so classList

@@ -114,15 +114,15 @@ test('the facts are labelled pairs, not a run-on line', () => {
 	const facts = findAllClass(ctx.stateEl, 'bw-fact');
 	const labels = facts.map((f) => text(f.children[0]));
 	assert.deepEqual(labels,
-		[ 'Handshake', 'IPv6', 'Rotation', 'Key', 'External IP', 'Plan' ],
+		[ 'Networks', 'Handshake', 'IPv6', 'Rotation', 'Key', 'External IP', 'Plan' ],
 		'every fact must carry its own label');
 	// The label is the only place the word appears.
-	assert.ok(!text(facts[0].children[1]).includes('Handshake'),
+	assert.ok(!text(facts[1].children[1]).includes('Handshake'),
 		'the value must not repeat its own label');
 	// Each value in its own element is what lets it ellipsise on its own.
 	for (const f of facts)
 		assert.equal(f.children.length, 2, 'a fact is exactly a label and a value');
-	assert.equal(text(facts[3].children[1]), '311 days left');
+	assert.equal(text(facts[4].children[1]), 'expires in 311 days');
 });
 
 test('the header detail is joined with commas, not middots', () => {
@@ -257,7 +257,9 @@ test('a long city list stays inside the name column', () => {
 	const row = findAllClass(ctx.poolChips, 'bw-selrow')[0];
 	assert.match(text(findOneClass(row, 'bw-selname')), /Atlanta.*New York City/,
 		'the cities are still named');
-	assert.match(text(findOneClass(row, 'bw-seldetail')), /5 cities/,
+	// Servers, the unit a whole country shows too: "5 cities" beside
+	// "231 servers" was two units in one column.
+	assert.match(text(findOneClass(row, 'bw-seldetail')), /^\d+ servers$/,
 		'the count is its own column so the name can be cut instead');
 	assert.ok(src.includes('.bw-selrow .bw-selname{min-width:0;overflow:hidden;' +
 		'text-overflow:ellipsis;white-space:nowrap}'),
@@ -312,9 +314,12 @@ test('the header line is a grid with exactly one flexing column', () => {
 	const cols = /\.bw-line\{display:grid;grid-template-columns:([^;]*);/.exec(src)[1];
 	assert.equal(cols.split(' ').length, 5,
 		'the template must have a column per header item, got ' + cols);
-	assert.ok(src.includes('.bw-line .bw-grow{min-width:0;overflow:hidden;' +
-		'text-overflow:ellipsis;white-space:nowrap}'),
-	'the flexing column is the one that ellipsises');
+	// It wraps instead of cutting: on a phone the cut part was the
+	// tunnel's location and the session's date.
+	assert.ok(src.includes('.bw-line .bw-grow{min-width:0;overflow-wrap:break-word}'),
+		'the flexing column wraps, and nothing in it is cut');
+	assert.ok(!/\.bw-line \.bw-grow\{[^}]*(ellipsis|nowrap)/.test(src),
+		'the header detail must not be ellipsised');
 });
 
 test('the select-and-button row is a grid, so the select shrinks and the button cannot wrap', () => {
@@ -326,4 +331,92 @@ test('the select-and-button row is a grid, so the select shrinks and the button 
 		'a select will not shrink below its longest option without min-width:0');
 	assert.ok(src.includes('.bw-verrow button{white-space:nowrap'),
 		'the button is the column that must never wrap');
+});
+
+// ── a session the provider keeps but cannot use ──────────────────────────
+// An action other than the sign-in form or a pending second factor (Mullvad:
+// account_expired) means the provider still holds the session. Whatever the
+// plugin offers for it, the card always offers Sign out as well: otherwise a
+// user with another account is stuck with the one that no longer works.
+
+// The buttons of a card, by their focus key.
+function buttons(node) {
+	const out = {};
+	const walk = (n) => {
+		if (!n || typeof n !== 'object')
+			return;
+		if (Array.isArray(n))
+			return n.forEach(walk);
+		if (n.tag === 'button' && n.attrs && n.attrs['data-bw-focus'])
+			out[n.attrs['data-bw-focus']] = n;
+		walk(n.children);
+	};
+	walk(node);
+	return out;
+}
+
+// The made-up provider with a plugin that renders `expired_plan`.
+function bandWithAction(session, render) {
+	const plug = F.plugin();
+	if (render)
+		plug.statusAction = (action) => (action === 'expired_plan'
+			? { label: 'Check again', detail: 'no time left', handler: () => {} } : null);
+	const ctx = F.ctxWith(spec, {}, F.record({ session, plugin: plug }));
+	ctx.bandEl = El('div', { class: 'bw-accounts' });
+	ctx.renderBand();
+	ctx.card = ctx._acctCards[F.PID];
+	return ctx;
+}
+
+test('a kept session the plugin renders offers the plugin\'s action and Sign out', () => {
+	const ctx = bandWithAction({ logged_in: false, action: 'expired_plan' }, true);
+	const b = buttons(ctx.card);
+	assert.ok(b.login && text(b.login).includes('Check again'), 'the plugin\'s action: ' + text(ctx.card));
+	assert.ok(b['sign-out'] && text(b['sign-out']) === 'Sign out', 'no way out of the session: ' + text(ctx.card));
+});
+
+test('a kept session the plugin does not render still offers Sign out next to Sign in', () => {
+	const ctx = bandWithAction({ logged_in: false, action: 'expired_plan' }, false);
+	const b = buttons(ctx.card);
+	assert.ok(b.login && text(b.login) === 'Sign in', text(ctx.card));
+	assert.ok(b['sign-out'], 'no way out of the session: ' + text(ctx.card));
+});
+
+for (const [ name, session ] of [
+	[ 'no session', { logged_in: false, action: 'login' } ],
+	[ 'a pending second factor', { logged_in: false, action: 'second_factor' } ],
+	[ 'an expired session', { logged_in: false, action: 'login', expires_at: inDays(-1) } ]
+]) {
+	test('with ' + name + ' there is nothing to sign out of', () => {
+		const ctx = bandWithAction(session, true);
+		assert.equal(buttons(ctx.card)['sign-out'], undefined, text(ctx.card));
+	});
+}
+
+test('Sign out on a kept session signs out of that provider, and a failure says so', async () => {
+	for (const [ answer, kind ] of [ [ { ok: true }, 'info' ], [ { error: 'the store refused' }, 'error' ] ]) {
+		const view = loadView({ rpc: { logout: answer, session_state: { logged_in: false, action: 'login' } } });
+		view.globals.ui.createHandlerFn = (c, fn, ...args) => (ev) => c[fn](...args, ev);
+		const plug = F.plugin();
+		plug.statusAction = () => ({ label: 'Check again', handler: () => {} });
+		const ctx = F.ctxWith(view.spec, {}, F.record({ session: { logged_in: false, action: 'expired_plan' },
+			plugin: plug }));
+		const notes = [];
+		ctx.notice = (t, k) => { notes.push({ t: String(t), k }); return {}; };
+		ctx.dismiss = () => {};
+		ctx.refreshStatus = () => Promise.resolve();
+		ctx.bandEl = El('div', { class: 'bw-accounts' });
+		ctx.renderBand();
+		await buttons(ctx._acctCards[F.PID])['sign-out'].attrs.click(EV);
+		// It asks first, like the Sign out of a usable session.
+		assert.equal(view.rpcCalls.filter((c) => c.method === 'logout').length, 0, 'signed out before confirming');
+		const walk = (n) => (n && typeof n === 'object')
+			? [ n ].concat(...[].concat(n.children || []).map(walk)) : [];
+		const modal = view.modals[view.modals.length - 1];
+		const confirm = walk({ children: modal.children })
+			.find((e) => e.attrs && e.attrs['data-bw-focus'] === 'sign-out-confirm');
+		await confirm.attrs.click(EV);
+		assert.deepEqual(view.rpcCalls.filter((c) => c.method === 'logout').map((c) => c.args), [ [ F.PID ] ]);
+		assert.ok(notes.some((n) => n.k === kind), JSON.stringify(notes));
+	}
 });

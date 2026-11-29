@@ -188,7 +188,8 @@ test('the panel filter, its close control and its view filter are real controls'
 	assert.ok(filt.attrs['aria-label'], 'a filter with only a placeholder has no name');
 	const close = findOneClass(ctx.poolPanel, 'bw-pool-x');
 	assertOperable(close, 'the close control');
-	assert.equal(text(close), 'Close', 'the close control says what it does in words');
+	// Done, not Close: the choices made in the panel stay in the form.
+	assert.equal(text(close), 'Done', 'the close control says what it does in words');
 	const v6 = findOneClass(ctx.poolPanel, 'bw-pool-v6only');
 	assert.equal(v6.tag, 'label');
 	assertOperable((v6.children || []).find((c) => c && c.tag === 'input'), 'IPv6 only');

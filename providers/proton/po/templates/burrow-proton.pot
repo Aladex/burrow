@@ -44,7 +44,7 @@ msgid "Client version"
 msgstr ""
 
 #: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:274
-msgid "Client version: %s"
+msgid "Client version reported to Proton: %s"
 msgstr ""
 
 #: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:380
@@ -135,8 +135,8 @@ msgstr ""
 
 #: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:109
 msgid ""
-"The password is turned into a proof in this page and never reaches the "
-"router."
+"The password stays in this browser: the sign-in is worked out here, and the "
+"password never reaches the router."
 msgstr ""
 
 #: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:157

@@ -176,6 +176,160 @@ test('a picked file fills the text, and its name the name field', async () => {
 	assert.equal(plugin.nameEl.value, 'mine', 'a name the user typed is kept');
 });
 
+// A file read that can be finished by the test, in any order.
+function slowFile(name, text) {
+	let done;
+	const p = new Promise((r) => { done = r; });
+	return { file: { name, size: text.length, text: () => p }, finish: () => done(text) };
+}
+const FIRST = CONF.replace('10.66.66.2/32', '10.66.66.3/32');
+
+test('an older read that finishes last does not replace the newer selection', async () => {
+	const { plugin } = await wgPage();
+	const first = slowFile('first.conf', FIRST);
+	const second = slowFile('second.conf', CONF);
+	const p1 = plugin.fileEl.attrs.change({ target: { files: [ first.file ] } });
+	const p2 = plugin.fileEl.attrs.change({ target: { files: [ second.file ] } });
+	second.finish();
+	await p2;
+	assert.equal(plugin.textEl.value, CONF);
+	assert.equal(plugin.nameEl.value, 'second');
+	first.finish();
+	await p1;
+	assert.equal(plugin.textEl.value, CONF, 'the older file replaced the newer one');
+	assert.equal(plugin.nameEl.value, 'second');
+});
+
+test('a read that finishes after an import does not put key text back into the emptied form', async () => {
+	const { plugin, be } = await wgPage();
+	const first = slowFile('first.conf', FIRST);
+	const second = slowFile('second.conf', CONF);
+	const p1 = plugin.fileEl.attrs.change({ target: { files: [ first.file ] } });
+	const p2 = plugin.fileEl.attrs.change({ target: { files: [ second.file ] } });
+	second.finish();
+	await p2;
+	plugin.countryEl.value = 'de';
+	await plugin.importBtn.attrs.click(EV);
+	await settle();
+	assert.deepEqual(writes(be, 'import').map((w) => w.args.text), [ CONF ]);
+	assert.equal(plugin.textEl.value, '');
+	first.finish();
+	await p1;
+	assert.equal(plugin.textEl.value, '', 'a finished read put a file back into the emptied form');
+	assert.equal(plugin.nameEl.value, '');
+});
+
+test('a read still running when an import starts is dropped too', async () => {
+	const { plugin, be } = await wgPage();
+	const late = slowFile('late.conf', FIRST);
+	plugin.textEl.value = CONF;
+	plugin.nameEl.value = 'home';
+	plugin.countryEl.value = 'de';
+	const p = plugin.fileEl.attrs.change({ target: { files: [ late.file ] } });
+	await plugin.importBtn.attrs.click(EV);
+	await settle();
+	late.finish();
+	await p;
+	assert.deepEqual(writes(be, 'import').map((w) => w.args.text), [ CONF ]);
+	assert.equal(plugin.textEl.value, '');
+});
+
+test('while an import runs the file and the text are locked, and a pick then is not read', async () => {
+	// The ordering that put key text back: an import is under way, a file is
+	// picked, the import succeeds and empties the form, the read finishes.
+	let finishImport;
+	const be = backend([], { import: () => new Promise((r) => { finishImport = r; }) });
+	const { plugin } = await wgPage({ backend: be });
+	plugin.textEl.value = CONF;
+	plugin.nameEl.value = 'home';
+	plugin.countryEl.value = 'de';
+	const importing = plugin.importBtn.attrs.click(EV);
+	assert.deepEqual([ plugin.importBtn.disabled, plugin.fileEl.disabled, plugin.textEl.disabled ], [ true, true, true ]);
+	const late = slowFile('late.conf', FIRST);
+	let read = false;
+	const picked = plugin.fileEl.attrs.change({ target: { files: [ Object.assign({}, late.file,
+		{ text: () => { read = true; return late.file.text(); } }) ] } });
+	await settle();
+	finishImport({ ok: true, name: 'home', peers: 1, ignored: [] });
+	await importing;
+	await settle();
+	late.finish();
+	await picked;
+	assert.equal(read, false, 'a file picked during the import was read');
+	assert.equal(plugin.textEl.value, '', 'key text came back into the emptied form');
+	assert.deepEqual([ plugin.importBtn.disabled, plugin.fileEl.disabled, plugin.textEl.disabled ], [ false, false, false ]);
+});
+
+// ── an identity still recorded for instances: the explicit override ───────
+const IN_USE = 'this file has another [Interface] (PrivateKey, Address or DNS) than the identity instances still ' +
+	'hold, and burrow holds one WireGuard identity at a time. Reset or delete them first, or replace the identity: ' +
+	'they then get the new one at their next key renewal (in use by: main, gone)';
+function refusingOnce(message) {
+	let n = 0;
+	return backend([], { import: (args) => (n++ === 0 || !args.replace_identity)
+		? { ok: false, code: 'invalid_input', error: message }
+		: { ok: true, name: args.name, peers: 1, ignored: [] } });
+}
+const replaceBtn = (plugin) => findAllClass(plugin.msgEl, 'bw-wg-replace')[0];
+
+test('a missing instance named like an object property is still said to exist no longer', async () => {
+	const { plugin } = await wgPage({ backend: refusingOnce(IN_USE.replace('main, gone', 'main, constructor')) });
+	await fill(plugin, {});
+	assert.match(text(plugin.msgEl), /Still recorded as using the current identity: main, constructor \(no longer exists\)\./);
+});
+
+test('an import refused only for instances holding the identity offers to replace it', async () => {
+	const be = refusingOnce(IN_USE);
+	const { plugin } = await wgPage({ backend: be });
+	await fill(plugin, {});
+	assert.match(text(plugin.msgEl), /in use by: main, gone/);
+	assert.match(text(plugin.msgEl), /Still recorded as using the current identity: main, gone \(no longer exists\)\./,
+		'an instance the page does not know is said to exist no longer');
+	assert.ok(replaceBtn(plugin), 'no Replace the identity button');
+	assert.equal(text(replaceBtn(plugin)), 'Replace the identity');
+	assert.equal(plugin.textEl.value, CONF, 'the file stays for the retry');
+});
+
+test('replacing asks first, then sends the same form with the override', async () => {
+	const be = refusingOnce(IN_USE);
+	const { ctx, plugin } = await wgPage({ backend: be });
+	await fill(plugin, {});
+	const asked = [];
+	globalThis.window.confirm = (q) => { asked.push(q); return false; };
+	await replaceBtn(plugin).attrs.click(EV);
+	assert.equal(writes(be, 'import').length, 1, 'replaced without consent');
+	assert.match(asked[0], /get the new one at their next renewal \(within a day\), or immediately after Reset settings or Delete/);
+	assert.match(asked[0], /\(main, gone\)/);
+	globalThis.window.confirm = () => true;
+	await replaceBtn(plugin).attrs.click(EV);
+	await settle();
+	const sent = writes(be, 'import').map((w) => w.args);
+	assert.equal(sent.length, 2);
+	assert.deepEqual(sent[1], Object.assign({}, sent[0], { replace_identity: true }));
+	assert.equal(sent[0].replace_identity, undefined, 'the first import carried the override');
+	assert.equal(plugin.textEl.value, '');
+	assert.ok(ctx._notices.some((n) => /Imported home with 1 server\./.test(n.text)));
+});
+
+test('no override is offered where it cannot help', async () => {
+	for (const msg of [ 'this file has another [Interface] (PrivateKey, Address or DNS) than the configurations ' +
+		'already imported, and burrow holds one WireGuard identity at a time. Remove the existing imported ' +
+		'configurations first; instances using them must be reset or deleted', 'line 3: an Address value is not an address' ]) {
+		const { plugin } = await wgPage({ backend: refusingOnce(msg) });
+		await fill(plugin, {});
+		assert.equal(replaceBtn(plugin), undefined, 'offered for: ' + msg);
+	}
+	// A refused override is shown as it is, not offered again.
+	const be = backend([], { import: () => ({ ok: false, code: 'invalid_input', error: IN_USE }) });
+	const { plugin } = await wgPage({ backend: be });
+	await fill(plugin, {});
+	globalThis.window.confirm = () => true;
+	await replaceBtn(plugin).attrs.click(EV);
+	await settle();
+	assert.equal(replaceBtn(plugin), undefined, 'the override was offered again after it was refused');
+	assert.match(text(plugin.msgEl), /in use by: main, gone/);
+});
+
 test('a picked file that is too large is not read', async () => {
 	const { plugin } = await wgPage();
 	let read = false;
