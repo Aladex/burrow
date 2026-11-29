@@ -66,7 +66,7 @@ The node tests of a provider's plugin load the plugin into the real page
 through the app's harness (`luci-app-burrow/tests/luci-harness.mjs`), so a
 change to the page that breaks a plugin fails there.
 
-The translation templates are generated with LuCI's own scanner,
+The translation templates come from LuCI's own scanner,
 `build/i18n-scan.pl` from a LuCI checkout: the page's from a LuCI tree with
 the app at `applications/luci-app-burrow`, a plugin's from the root of this
 repository over `providers/<id>/htdocs` (vendored code left out). The

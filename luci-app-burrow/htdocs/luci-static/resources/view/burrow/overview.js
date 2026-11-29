@@ -317,12 +317,17 @@ function fmtDay(epoch) {
 
 // An option's `pattern` arrives as the source text of a ucode regexp
 // ("/^...$/" with optional flags). null when it is absent or unusable.
+// ucode writes that source escaped the way it escapes a string (a backslash
+// doubled, a quote escaped: /a\.b/ arrives as "/a\\.b/"), so it is read back
+// the same way before it becomes a pattern; taken as it is, every escape in
+// it would mean something else.
 function patternOf(src) {
 	if (typeof src !== 'string')
 		return null;
 	var m = /^\/(.*)\/([a-z]*)$/.exec(src);
 	try {
-		return m ? new RegExp(m[1], m[2].replace(/[^ims]/g, '')) : new RegExp(src);
+		return m ? new RegExp(JSON.parse('"' + m[1] + '"'), m[2].replace(/[^ims]/g, ''))
+			: new RegExp(src);
 	} catch (e) {
 		return null;
 	}
@@ -2575,7 +2580,16 @@ return view.extend({
 				this.cardLine(null, 'bw-led-bad', _('No provider'), _('no provider package is installed'), [], []),
 				E('div', { class: 'bw-acct-sub' }, nodes(_('Install a provider package (burrow-<provider>) to connect to a VPN service.')))
 			])));
-		dom.content(this.bandEl, nodes(cards));
+		// The cards are kept across repaints and each one repaints itself
+		// keeping focus; putting the same cards back would take them out of
+		// the page and blur whatever is focused in them. Only a changed set
+		// of cards is written.
+		var prev = this._bandCards || [];
+		var same = prev.length === cards.length &&
+			cards.every(function (c, i) { return c === prev[i]; });
+		this._bandCards = cards;
+		if (!same)
+			dom.content(this.bandEl, nodes(cards));
 	},
 
 	renderAccountCard: function (pid, card) {

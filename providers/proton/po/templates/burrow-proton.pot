@@ -1,8 +1,8 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8"
 
-# The strings of the Proton plugin of luci-app-burrow. Regenerated with
-# LuCI's scanner, run from the root of this repository:
+# The strings of the Proton plugin of luci-app-burrow, as LuCI's scanner
+# finds them when it is run from the root of this repository:
 #   /path/to/luci/build/i18n-scan.pl providers/proton/htdocs \
 #       > providers/proton/po/templates/burrow-proton.pot
 # The vendored bcrypt is left out of the scan. Do not hand-edit it.
