@@ -79,6 +79,12 @@ cp -r providers/proton "$SDK/package/burrow-proton"
 providers/proton/stamp-appversion.sh "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
 cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"   # after scripts/feeds update -a
 (cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
+# Every apk package is signed with private-key.pem in the SDK root, and the
+# rule that generates it is one NO_DEPS drops below — so make a throwaway
+# first, the same two commands build.yml runs (harmless in an opkg SDK,
+# which never reads the key).
+(cd "$SDK" && openssl ecparam -name prime256v1 -genkey -noout -out private-key.pem \
+    && openssl ec -in private-key.pem -pubout -out public-key.pem)
 # jsmin for the LuCI app (luci.mk minifies its JavaScript with it); about a second.
 (cd "$SDK" && make package/feeds/luci/luci-base/host/compile NO_DEPS=1)
 # NO_DEPS: build the packages without compiling their runtime dependencies.
@@ -114,9 +120,9 @@ compiles the dependencies exactly as before.
 
 On apk, the SDK signs every package with `private-key.pem` in its root, and
 its rule that generates that file is one of the prerequisites `NO_DEPS`
-drops — so the CI job creates a throwaway key first (`openssl ecparam -name
-prime256v1 -genkey -noout -out private-key.pem` and the matching public key).
-The feed workflow installs the feed's own keypair instead, from secrets.
+drops — hence the throwaway key the recipe creates before compiling, the
+same two commands `build.yml` runs. The feed workflow installs the feed's
+own keypair instead, from secrets.
 
 `appversion-check.yml` runs weekly: it compares the committed
 `PM_APPVERSION` with upstream through the stamper's own parser
