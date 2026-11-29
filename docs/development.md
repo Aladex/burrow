@@ -13,12 +13,17 @@ burrow/                         # core package
 luci-app-burrow/                # the LuCI app
   htdocs/, root/                # view, menu, ACL
   tests/                        # node tests: view harness and rendering
-providers/<id>/                 # one provider package per service
+providers/<id>/                 # one provider package per service, built as burrow-<id>
+  Makefile                      # PKGARCH all, DEPENDS +burrow, installs provider/<id>.uc and <id>/*.uc
+  stamp-appversion.sh           # stamps the provider's client version from upstream, at package time
   files/usr/share/ucode/burrow/provider/<id>.uc   # the provider module
   files/usr/share/ucode/burrow/provider/<id>/     # its helper modules
-  tests/                        # the contract suite with the provider's fixtures, and its own tests
+  tests/                        # the contract suite with the provider's fixtures, its own tests,
+                                # test_stamp.sh (the stamper's parser) and test_target_commands.uc
+scripts/check-packages.sh       # the built packages, by name and Depends, from their own metadata
 docs/provider-contract.md       # the provider contract
-.github/workflows/              # build.yml (checks + packages), feed.yml (signed feed)
+.github/workflows/              # build.yml (checks + packages), feed.yml (signed feed),
+                                # appversion-check.yml (weekly drift check of the stamped version)
 ```
 
 `burrow/tests/run.sh` also runs every `providers/<id>/tests/test_*.uc`, with
@@ -42,11 +47,86 @@ for f in $(sh burrow/list-sources.sh shell); do sh -n "$f"; done
 for f in $(sh burrow/list-sources.sh ucode); do $UC/ucode -L "burrow/tests/mocks/*.uc" -L "burrow/tests/compile-mocks/*.uc" -L "burrow/files/usr/share/ucode/*.uc" -L "$UC/*.so" -c "$f"; done; rm -f uc.out
 UCODE=$UC/ucode UCODE_EXTRA_L="$UC/*.so" sh burrow/tests/run.sh
 sh providers/proton/tests/test_stamp.sh
+sh -n scripts/check-packages.sh
 node --test luci-app-burrow/tests/*.test.mjs
 npm install --no-save eslint@9 @eslint/js@9 globals@15 && npx eslint --max-warnings 0 luci-app-burrow
 for f in $(find . -path ./node_modules -prune -o -path ./.git -prune -o -name '*.json' -print); do jq -e . "$f" >/dev/null || echo "BAD $f"; done
 git add -N . && git diff --check; git reset -q
 ```
+
+`sh burrow/tests/run.sh` covers the provider packages too: every
+`providers/<id>/tests/test_*.uc` runs with the core's mocks and stubs and that
+provider's modules on the path. Two of them are worth knowing by name:
+`test_target_commands.uc` in a provider package checks every argv the provider
+hands to `ctx.exec` against `burrow.contract`'s allow-list and against what
+the package's dependency chain declares (the same check the core runs on its
+own sources in `burrow/tests/test_target_commands.uc`), and
+`test_stamp.sh` is the parser regression suite for `stamp-appversion.sh`.
+
+## Packaging
+
+The packages are plain OpenWrt packages: `burrow`, `luci-app-burrow` and one
+`burrow-<id>` per directory under `providers/`. They contain scripts and data
+only, and build in any x86/64 SDK. CI does it the way described here, for the
+24.10 SDK (opkg) and the snapshot SDK (apk):
+
+```sh
+SDK=/path/to/openwrt-sdk-...
+cp -r burrow "$SDK/package/burrow"
+cp -r providers/proton "$SDK/package/burrow-proton"
+# The client version constant comes from upstream at package time, into the
+# copy being packaged — never the checkout. Falls back to the committed value.
+providers/proton/stamp-appversion.sh "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
+cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"   # after scripts/feeds update -a
+(cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
+# Every apk package is signed with private-key.pem in the SDK root, and the
+# rule that generates it is one NO_DEPS drops below — so make a throwaway
+# first, the same two commands build.yml runs (harmless in an opkg SDK,
+# which never reads the key).
+(cd "$SDK" && openssl ecparam -name prime256v1 -genkey -noout -out private-key.pem \
+    && openssl ec -in private-key.pem -pubout -out public-key.pem)
+# jsmin for the LuCI app (luci.mk minifies its JavaScript with it); about a second.
+(cd "$SDK" && make package/feeds/luci/luci-base/host/compile NO_DEPS=1)
+# NO_DEPS: build the packages without compiling their runtime dependencies.
+(cd "$SDK" && make package/burrow/compile package/burrow-proton/compile \
+    package/luci-app-burrow/compile NO_DEPS=1 V=s)
+# The package set and what each package declares, read back from the packages
+# themselves: one "<name>=<depends>" line per package on stdin. "opkg" for ipk.
+APK="$SDK/staging_dir/host/bin/apk" sh scripts/check-packages.sh "$SDK/bin/packages" apk <<'EOF'
+burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
+burrow-proton=libc burrow
+luci-app-burrow=libc luci-base burrow
+EOF
+```
+
+`NO_DEPS` is the SDK's own switch (`include/subdir.mk`) that drops the
+build-order edges between packages, which the SDK derives from `DEPENDS`
+(and from `PKG_BUILD_DEPENDS`). Those edges are what makes an image build
+compile a package's dependencies ahead of it — necessary for a package that
+links against them, and for a script-only package nothing but compiling
+curl, openssl, ucode, rpcd, luci-base and all these pull in from source:
+minutes to an hour per run, for nothing the build uses. Without them the
+`.ipk`/`.apk` carries exactly the same `Depends`: that field is written from
+`DEPENDS` at packaging time and is not affected by the switch.
+`scripts/check-packages.sh` reads it back and compares it with the expected
+set, so a change in how dependencies are declared cannot silently drop one.
+
+The alternative, declaring the dependencies as `EXTRA_DEPENDS`, would keep
+the `Depends` field but keep them out of Kconfig as well: image builds
+`select` a package's `DEPENDS`, and an image built from source with such a
+package would no longer build what it needs. `NO_DEPS` leaves the Makefiles
+alone and only affects the invocation that passes it; an image build
+compiles the dependencies exactly as before.
+
+On apk, the SDK signs every package with `private-key.pem` in its root, and
+its rule that generates that file is one of the prerequisites `NO_DEPS`
+drops — hence the throwaway key the recipe creates before compiling, the
+same two commands `build.yml` runs. The feed workflow installs the feed's
+own keypair instead, from secrets.
+
+`appversion-check.yml` runs weekly: it compares the committed
+`PM_APPVERSION` with upstream through the stamper's own parser
+(`--print-upstream`) and opens one issue while the two differ.
 
 `$UC` is a build of ucode with the modules the offline suite needs, at the
 commit CI pins (`.github/workflows/build.yml`, `ucode` job):

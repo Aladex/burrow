@@ -35,6 +35,11 @@ jobs:
           for f in $files; do
             echo "sh -n $f"; sh -n "$f"
           done
+      - name: Stamper parser regression tests
+        run: sh providers/proton/tests/test_stamp.sh
+      # Outside the payload trees list-sources.sh reads, so checked by name.
+      - name: sh -n on the package check
+        run: sh -n scripts/check-packages.sh
       - name: Validate all JSON
         run: |
           fail=0
@@ -125,13 +130,20 @@ jobs:
 
   build-packages:
     name: Build packages (${{ matrix.flavor }})
-    # GitHub-hosted, with the Actions cache standing in for the warm on-disk
-    # SDK a self-hosted runner would have.
     runs-on: ubuntu-24.04
     env:
-      # The package set this repository ships, stated once: a provider package
-      # is added by adding its name here.
-      PACKAGES: burrow luci-app-burrow
+      # The package set this repository ships and what each package must
+      # declare at runtime, stated once: a package is added by adding a line
+      # here (and its build target to the build step). Read back out of the
+      # built packages by scripts/check-packages.sh, and not derived from the
+      # Makefiles: the build step compiles no dependencies, so a dependency
+      # that stopped being declared would still build fine and install
+      # without what it runs. These are the sets the packages declared when
+      # their dependencies were still built.
+      EXPECTED_DEPENDS: |
+        burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
+        burrow-proton=libc burrow
+        luci-app-burrow=libc luci-base burrow
     strategy:
       # One flavour failing must not cancel the other: each is its own verdict.
       fail-fast: false
@@ -144,15 +156,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Prepare host tools and the SDK working dir
+      - name: Prepare host tools and the SDK
         run: |
           sudo apt-get update
           sudo apt-get install -y zstd build-essential clang flex bison g++ gawk \
             gettext git libncurses-dev libssl-dev python3 python3-setuptools \
             rsync unzip zlib1g-dev file wget jq curl ca-certificates \
             gcc-multilib g++-multilib
-          # The ephemeral workspace on GitHub-hosted runners; the Actions
-          # cache below stands in for a warm SDK.
           ROOT="$GITHUB_WORKSPACE/.sdk"
           mkdir -p "$ROOT"
           if [ "${{ matrix.release }}" = "snapshots" ]; then
@@ -164,10 +174,8 @@ jobs:
             echo "release version: $VER"
             BASE=https://downloads.openwrt.org/releases/$VER/targets/x86/64
           fi
-          # The sha256 comes off the very sha256sums line the SDK name is taken
-          # from: the build-state cache below needs it, because a new snapshot
-          # reuses the SDK's filename and a name-only key would restore old
-          # build state over a new toolchain.
+          # The archive name and its hash come off the same sha256sums line,
+          # and the download is checked against it.
           SUMS=$(curl -sSL "$BASE/sha256sums")
           SDK=$(printf '%s\n' "$SUMS" | grep -o 'openwrt-sdk-[^ ]*x86-64[^ ]*\.tar\.\(zst\|xz\)' | head -1)
           # sha256sums lines are "<hash> *<file>" (binary-mode marker), so the
@@ -180,56 +188,35 @@ jobs:
             *.tar.xz)  SDKDIR="$ROOT/${SDK%.tar.xz}" ;;
             *) echo "unrecognised SDK archive: $SDK" >&2; exit 1 ;;
           esac
-          echo "SDK=$SDK" >> "$GITHUB_ENV"
-          echo "SDK_SHA256=$SDK_SHA256" >> "$GITHUB_ENV"
           echo "SDKDIR=$SDKDIR" >> "$GITHUB_ENV"
-          if [ -x "$SDKDIR/scripts/feeds" ]; then
-            echo "Reusing warm SDK: $SDKDIR"
-          else
-            echo "Fetching SDK: $SDK"
-            curl -fSL -o "$ROOT/sdk.tar" "$BASE/$SDK"
-            case "$SDK" in
-              *.zst) tar -I zstd -xf "$ROOT/sdk.tar" -C "$ROOT" ;;
-              *)     tar -xf "$ROOT/sdk.tar" -C "$ROOT" ;;
-            esac
-            rm -f "$ROOT/sdk.tar"
-          fi
+          echo "Fetching SDK: $SDK"
+          curl -fSL -o "$ROOT/sdk.tar" "$BASE/$SDK"
+          echo "$SDK_SHA256  $ROOT/sdk.tar" | sha256sum -c -
+          case "$SDK" in
+            *.tar.zst) tar -I zstd -xf "$ROOT/sdk.tar" -C "$ROOT" ;;
+            *.tar.xz)  tar -xf "$ROOT/sdk.tar" -C "$ROOT" ;;
+          esac
+          rm -f "$ROOT/sdk.tar"
+      # No build cache: with the dependencies not compiled (see the build
+      # step) there is no build state worth carrying between runs, and the
+      # feeds are cloned fresh every time anyway. Measured, the two restore
+      # steps cost about 40 s per run and replaced an SDK download that
+      # takes 30-50 s.
 
-      # No warm disk on a GitHub-hosted runner — the Actions cache stands in.
-      # dl/ is content-addressed (prefix restore-key survives SDK bumps);
-      # build state is exact-key only — SDK name AND sha256, because a new
-      # snapshot reuses the filename — so a bump never mixes toolchains.
-      - name: Cache downloaded sources (dl)
-        uses: actions/cache@v6
-        with:
-          path: ${{ env.SDKDIR }}/dl
-          key: openwrt-dl-burrow-${{ matrix.flavor }}-${{ env.SDK }}
-          restore-keys: |
-            openwrt-dl-burrow-
-      # feeds/ and tmp/ are deliberately NOT cached. On 24.10 the base feed is
-      # pinned to a release tag, so a restored feeds/ checkout sits on a
-      # detached HEAD and `feeds update` dies on its `git pull` (measured on
-      # the first warm run). tmp/ holds the package index derived from feeds/,
-      # so it goes with it. Both are cheap to rebuild; the toolchain is not.
-      - name: Cache build state (staging_dir, build_dir)
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.SDKDIR }}/staging_dir
-            ${{ env.SDKDIR }}/build_dir
-          key: openwrt-build-burrow-${{ matrix.flavor }}-${{ env.SDK }}-${{ env.SDK_SHA256 }}
-
-      - name: Build both packages
+      - name: Build the packages
         run: |
           cd "$SDKDIR"
-          # Drop any package built by a previous run so the artifact glob only
-          # picks up freshly built files (a warm SDK keeps old ones around).
-          rm -f bin/packages/*/*/*burrow*.apk bin/packages/*/*/*burrow*.ipk 2>/dev/null || true
-          # Install every feed: luci-app-burrow pulls luci-base -> lucihttp,
-          # whose Lua binding needs headers a narrowed install does not provide.
+          # Install every feed: luci-app-burrow is built through luci.mk,
+          # which lives in the luci feed.
           ./scripts/feeds update -a
-          rm -rf package/burrow
+          rm -rf package/burrow package/burrow-proton
           cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
+          cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton
+          # Stamp the current upstream client version into the copy being
+          # packaged (never the checkout). The script always exits 0 and
+          # falls back to the committed constant; its log line says which.
+          "$GITHUB_WORKSPACE/providers/proton/stamp-appversion.sh" \
+            package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc
           rm -rf feeds/luci/applications/luci-app-burrow
           cp -r "$GITHUB_WORKSPACE/luci-app-burrow" feeds/luci/applications/luci-app-burrow
           # Reindex the luci feed (-i, no fetch) so the just-copied app is
@@ -238,35 +225,43 @@ jobs:
           ./scripts/feeds update -i luci
           ./scripts/feeds install -a
           make defconfig
-          make package/burrow/compile package/luci-app-burrow/compile V=s
-      # `if-no-files-found: error` on the upload below is satisfied by a
-      # single file, so a build that emitted burrow but not luci-app-burrow
-      # would upload and release an incomplete set. Exactly one of each
-      # package in $PACKAGES, or fail naming what is missing or duplicated.
-      - name: Assert the complete package set
-        run: |
-          cd "$SDKDIR"
-          if [ "${{ matrix.flavor }}" = "opkg" ]; then
-            ext=ipk; pat='_*_all.ipk'
-          else
-            ext=apk; pat='-*.apk'
+          if [ "${{ matrix.flavor }}" = "apk" ]; then
+            # The key apk packages are signed with. The SDK's own rule for
+            # this file is a prerequisite NO_DEPS drops below, so it is made
+            # here: a throwaway for this run, never the feed's key.
+            openssl ecparam -name prime256v1 -genkey -noout -out private-key.pem
+            openssl ec -in private-key.pem -pubout -out public-key.pem
           fi
-          fail=0
-          for p in $PACKAGES; do
-            n=0; list=''
-            for f in bin/packages/*/*/"$p"$pat; do
-              [ -f "$f" ] || continue
-              n=$((n + 1)); list="$list $f"
-            done
-            if [ "$n" -eq 0 ]; then
-              echo "missing: no $p package ($ext) under bin/packages/*/*/$p$pat" >&2
-              fail=1
-            elif [ "$n" -gt 1 ]; then
-              echo "duplicated: $n $p packages ($ext):$list" >&2
-              fail=1
-            fi
-          done
-          exit $fail
+          # The one build-time tool the LuCI app needs: luci-base's host build
+          # installs jsmin (and po2lmo), which luci.mk runs over the app's
+          # JavaScript. Without it that step leaves an empty .o behind and
+          # ships the view unminified. About a second.
+          make package/feeds/luci/luci-base/host/compile NO_DEPS=1 V=s
+          # NO_DEPS: compile these packages without their runtime
+          # dependencies. The SDK orders package/X/compile after the compile
+          # of every +dep in DEPENDS (tmp/.packagedeps), which for
+          # script-only packages means building curl, openssl, wireguard-
+          # tools, ucode, rpcd, luci-base and all they pull in from source:
+          # 16 minutes (opkg) and 45+ (apk) per run, for nothing used at
+          # build time. NO_DEPS drops exactly those edges (include/subdir.mk
+          # in the SDK). The package still declares the full Depends — that
+          # comes from DEPENDS at packaging time, and the next step reads it
+          # back — so an image build and a feed consumer resolve the same
+          # dependencies as before. Image builds are untouched: NO_DEPS is a
+          # switch on this invocation, not a property of the Makefiles.
+          make package/burrow/compile package/burrow-proton/compile \
+            package/luci-app-burrow/compile NO_DEPS=1 V=s
+      # Exactly one package per name, the name read from the package itself
+      # (the apk file name pattern burrow-*.apk also matches
+      # burrow-proton-*.apk), and a Depends field equal to EXPECTED_DEPENDS.
+      # `if-no-files-found: error` on the upload below is satisfied by a
+      # single file, so a build that emitted one package would upload and
+      # release an incomplete set.
+      - name: Check the package set and its Depends
+        run: |
+          export APK="$SDKDIR/staging_dir/host/bin/apk"
+          printf '%s\n' "$EXPECTED_DEPENDS" | sh "$GITHUB_WORKSPACE/scripts/check-packages.sh" \
+            "$SDKDIR/bin/packages" "${{ matrix.flavor }}"
       # An apk build produces .apk files, an opkg build .ipk — one of the two
       # patterns matches nothing in each flavour, so the pair is checked as a
       # whole: an empty total is the error, not one empty half.

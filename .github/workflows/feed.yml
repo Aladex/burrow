@@ -37,9 +37,18 @@ jobs:
     # keys never linger. GitHub-hosted for now.
     runs-on: ubuntu-24.04
     env:
-      # The package set this repository ships, stated once: a provider package
-      # is added by adding its name here.
-      PACKAGES: burrow luci-app-burrow
+      # The package set this repository ships and what each package must
+      # declare at runtime, stated once (the same statement as build.yml):
+      # a package is added by adding a line here and its build target to the
+      # build step. Read back out of the built packages by
+      # scripts/check-packages.sh, and not derived from the Makefiles: the
+      # build step compiles no dependencies, so a dependency that stopped
+      # being declared would still build, sign and publish, and install
+      # without what it runs.
+      EXPECTED_DEPENDS: |
+        burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
+        burrow-proton=libc burrow
+        luci-app-burrow=libc luci-base burrow
     strategy:
       # One flavour failing must not cancel the other: each is its own verdict.
       fail-fast: false
@@ -67,9 +76,15 @@ jobs:
             echo "release version: $VER"
             BASE=https://downloads.openwrt.org/releases/$VER/targets/x86/64
           fi
-          SDK=$(curl -sSL "$BASE/sha256sums" | grep -o 'openwrt-sdk-[^ ]*x86-64[^ ]*\.tar\.\(zst\|xz\)' | head -1)
+          # The archive name and its hash come off the same sha256sums line,
+          # and the download is checked against it.
+          SUMS=$(curl -sSL "$BASE/sha256sums")
+          SDK=$(printf '%s\n' "$SUMS" | grep -o 'openwrt-sdk-[^ ]*x86-64[^ ]*\.tar\.\(zst\|xz\)' | head -1)
+          SDK_SHA256=$(printf '%s\n' "$SUMS" | awk -v f="$SDK" '{n=$2; sub(/^\*/, "", n)} n == f {print $1; exit}')
+          [ -n "$SDK_SHA256" ] || { echo "no sha256 for $SDK in $BASE/sha256sums" >&2; exit 1; }
           echo "SDK=$SDK"
           curl -fSL -o sdk.tar "$BASE/$SDK"
+          echo "$SDK_SHA256  sdk.tar" | sha256sum -c -
           case "$SDK" in
             *.zst) tar -I zstd -xf sdk.tar ;;
             *) tar -xf sdk.tar ;;
@@ -117,47 +132,48 @@ jobs:
 
       - name: Build the packages
         run: |
-          cp -r burrow "$SDKDIR/package/burrow"
           cd "$SDKDIR"
+          # Install every feed: luci-app-burrow is built through luci.mk,
+          # which lives in the luci feed.
           ./scripts/feeds update -a
+          rm -rf package/burrow package/burrow-proton
+          cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
+          cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton
+          # Stamp the current upstream client version into the copy being
+          # packaged (never the checkout). The script always exits 0 and
+          # falls back to the committed constant; its log line says which.
+          "$GITHUB_WORKSPACE/providers/proton/stamp-appversion.sh" \
+            package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc
+          rm -rf feeds/luci/applications/luci-app-burrow
           cp -r "$GITHUB_WORKSPACE/luci-app-burrow" feeds/luci/applications/luci-app-burrow
+          # Reindex the luci feed (-i, no fetch) so the just-copied app is
+          # registered; feeds install reads the index, so without this the
+          # compile target does not exist.
           ./scripts/feeds update -i luci
           ./scripts/feeds install -a
-          ./scripts/feeds install luci-app-burrow
           make defconfig
-          # V=s on purpose: without it a failure inside the SDK prints only
-          # "package/<name> failed to build" and the real cause is invisible.
-          make package/burrow/compile V=s
-          make package/luci-app-burrow/compile V=s
+          # The one build-time tool the LuCI app needs: luci-base's host build
+          # installs jsmin (and po2lmo), which luci.mk runs over the app's
+          # JavaScript. Without it that step leaves an empty .o behind and
+          # ships the view unminified. About a second.
+          make package/feeds/luci/luci-base/host/compile NO_DEPS=1 V=s
+          # NO_DEPS: compile without the runtime dependencies, as build.yml
+          # does — the same reasoning, and the same Depends read-back below.
+          # The apk signing key is the feed's own, installed by the step above.
+          make package/burrow/compile package/burrow-proton/compile \
+            package/luci-app-burrow/compile NO_DEPS=1 V=s
 
-      # The feed is indexed and signed from whatever was built: a set missing
-      # one of $PACKAGES would sign and publish incomplete, which is worse
-      # than a failing build. Exactly one of each, or fail naming what is
-      # missing or duplicated.
-      - name: Assert the complete package set
+      # Exactly one package per name, the name read from the package itself
+      # (the apk file name pattern burrow-*.apk also matches
+      # burrow-proton-*.apk), and a Depends field equal to EXPECTED_DEPENDS.
+      # A feed indexed and signed from a set missing one of them, or carrying
+      # a package that silently lost a dependency, is worse than a failing
+      # build: it publishes.
+      - name: Check the package set and its Depends
         run: |
-          cd "$SDKDIR"
-          if [ "${{ matrix.flavor }}" = "opkg" ]; then
-            ext=ipk; pat='_*_all.ipk'
-          else
-            ext=apk; pat='-*.apk'
-          fi
-          fail=0
-          for p in $PACKAGES; do
-            n=0; list=''
-            for f in bin/packages/*/*/"$p"$pat; do
-              [ -f "$f" ] || continue
-              n=$((n + 1)); list="$list $f"
-            done
-            if [ "$n" -eq 0 ]; then
-              echo "missing: no $p package ($ext) under bin/packages/*/*/$p$pat" >&2
-              fail=1
-            elif [ "$n" -gt 1 ]; then
-              echo "duplicated: $n $p packages ($ext):$list" >&2
-              fail=1
-            fi
-          done
-          exit $fail
+          export APK="$SDKDIR/staging_dir/host/bin/apk"
+          printf '%s\n' "$EXPECTED_DEPENDS" | sh "$GITHUB_WORKSPACE/scripts/check-packages.sh" \
+            "$SDKDIR/bin/packages" "${{ matrix.flavor }}"
 
       - name: Collect and sign the feed
         run: |

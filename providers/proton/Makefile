@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+# Copyright 2026 Andrey Aleksandrov <aladex@gmail.com>
+
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=burrow-proton
+PKG_VERSION:=0.0.0
+PKG_RELEASE:=1
+PKG_MAINTAINER:=Andrey Aleksandrov <aladex@gmail.com>
+PKG_LICENSE:=MIT
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/burrow-proton
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=VPN
+  TITLE:=Proton VPN provider for burrow (unofficial)
+  URL:=https://github.com/Aladex/burrow
+  PKGARCH:=all
+# The core only. Every command this provider runs (openssl, wg) goes through
+# ctx.exec, which admits exactly the forms in burrow.contract EXEC_ALLOW, and
+# each of those is shipped by a package the core declares (openssl-util,
+# wireguard-tools; tests/test_target_commands.uc checks both sides). Nothing
+# here needs a package the core does not already bring.
+  DEPENDS:=+burrow
+endef
+
+define Package/burrow-proton/description
+The Proton VPN provider for burrow, the multi-provider WireGuard client for
+OpenWrt: SRP sign-in relayed from the LuCI page, Ed25519 certificate
+registration with the WireGuard key derived from it, the logical server list
+with its location filters, and the official client version picker.
+Unofficial; not affiliated with Proton AG.
+endef
+
+# Script-only package: nothing to compile.
+define Build/Configure
+endef
+
+define Build/Compile
+endef
+
+define Package/burrow-proton/install
+	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/provider
+	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/provider/proton.uc $(1)/usr/share/ucode/burrow/provider/
+
+	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/provider/proton
+	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/provider/proton/*.uc $(1)/usr/share/ucode/burrow/provider/proton/
+endef
+
+$(eval $(call BuildPackage,burrow-proton))

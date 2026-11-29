@@ -90,7 +90,7 @@ run_case() { # <content-as-printf-%b>
 # --print-upstream refuses (exit 1, no value).
 expect_fallback() { # <label> <content>
 	run_case "$2"
-	[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gtk@4.18.2" ] && [ "$print_rc" = 1 ] && [ -z "$print_out" ]
+	[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gtk@4.19.1" ] && [ "$print_rc" = 1 ] && [ -z "$print_out" ]
 	report $? "$1"
 }
 
@@ -155,8 +155,9 @@ expect_stamp 'history documents behind a proper separator are ignored' \
 	"version: 9.9.9\ntime: $t0\n---\nversion: 4.18.2\n" '9.9.9'
 
 # The genuine upstream shape must stamp. The copy starts one version
-# behind, the situation the stamper exists for.
-sed "s/linux-vpn-gtk@4.18.2/linux-vpn-gtk@4.18.1/" "$API_UC" > "$tmp/t.uc"
+# behind, the situation the stamper exists for. Set regardless of what the
+# checkout commits, so a bump of the constant cannot turn this into a no-op.
+sed "s/^const PM_APPVERSION = '[^']*';/const PM_APPVERSION = 'linux-vpn-gtk@4.18.1';/" "$API_UC" > "$tmp/t.uc"
 stamp_out=$(BURROW_VERSIONS_YML="$tmp/genuine.yml" sh "$STAMP" "$tmp/t.uc" 2>&1)
 stamp_rc=$?
 left=$(sed -n "s/^const PM_APPVERSION = '\([^']*\)';.*/\1/p" "$tmp/t.uc" | head -1)
