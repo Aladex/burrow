@@ -1,0 +1,364 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// The validators of burrow.contract, one property at a time. The contract
+// suite (tests/contract/suite.uc) leans on these to judge a provider, so a
+// validator that accepts what the contract forbids would let every provider
+// past that rule at once; each rule gets a value that keeps it and one that
+// breaks it.
+
+'use strict';
+
+const C = require('burrow.contract');
+
+let fails = 0;
+function ok(l, c, extra) {
+	if (c)
+		printf('ok   %s\n', l);
+	else {
+		fails++;
+		printf('FAIL %s%s\n', l, extra ? sprintf(' %J', extra) : '');
+	}
+}
+// `problems` must be empty / must mention `needle`.
+function clean(l, problems) { ok(l, length(problems) == 0, problems); }
+function caught(l, problems, needle) {
+	let hit = false;
+	for (let p in problems)
+		if (index(p, needle) >= 0)
+			hit = true;
+	ok(l, hit, problems);
+}
+function copy(v) { return json(sprintf('%J', v)); }
+
+const KEY = 'ob440AM9nH/BuSfHlw1oYERHCrwyquxBL4LFwEI6RGk=';
+
+const CAPS = {
+	login: 'token',
+	hop_modes: [ { id: 'standard', entry: 'none', ipv6: true }, { id: 'multi', entry: 'select', ipv6: true } ],
+	ipv6: 'per_server',
+	dns: [ { id: 'standard', v4: [ '10.0.0.1' ], v6: [ 'fd00::1' ] } ],
+	device_limit: null,
+	key_source: 'core',
+	servers_need_login: false,
+	features: [ 'p2p' ],
+	options: [ { name: 'app_version', scope: 'globals', type: 'string', default: '' } ]
+};
+
+const SERVER = {
+	id: 'NL#85', name: 'NL#85', country: 'nl', city: 'Amsterdam', city_code: 'nl-amsterdam',
+	load: 40, score: 1.5, hop_modes: [ 'standard' ], ipv6: true, features: [ 'p2p' ],
+	aliases: [ 'node-nl-85.example.net' ],
+	endpoints: [ { host: '192.0.2.1', port: 51820, public_key: KEY } ]
+};
+
+const PEER = { endpoint_host: '192.0.2.1', endpoint_port: 51820, public_key: KEY,
+	allowed_ips: [ '0.0.0.0/0', '::/0' ], persistent_keepalive: 25 };
+
+const REG = { addresses: [ '10.2.0.2/32', 'fd00::2/128' ], id: 'serial-1',
+	expires_at: time() + 86400, refresh_at: time() + 3600 };
+
+function provider() {
+	let f = function() {};
+	return { contract_version: C.CONTRACT_VERSION, id: 'demo', name: 'Demo',
+		capabilities: copy(CAPS), session_status: f, login: f, logout: f, fetch_servers: f,
+		register_key: f, unregister_key: f, peer: f };
+}
+
+// ── provider ─────────────────────────────────────────────────────────────
+clean('a complete provider is valid', C.validate_provider(provider()));
+// copy() would turn a regexp into its source text, so patterns are added here.
+{
+	let p = provider();
+	p.capabilities.options[0].pattern = /^v[0-9]+$/;
+	clean('a string option with a regexp pattern is valid', C.validate_provider(p));
+	p.capabilities.options[0].pattern = '^v[0-9]+$';
+	caught('a pattern given as text is caught', C.validate_provider(p), 'pattern');
+}
+for (let fname in C.REQUIRED_FUNCTIONS) {
+	let p = provider();
+	delete p[fname];
+	caught('a provider without ' + fname + '() is caught', C.validate_provider(p), fname + '()');
+}
+{
+	let p = provider();
+	p.contract_version = C.CONTRACT_VERSION + 1;
+	caught('a provider written for another contract version is refused', C.validate_provider(p), 'contract_version');
+	p = provider();
+	p.id = 'my_vpn';
+	caught('a provider id with an underscore is refused (it prefixes options)', C.validate_provider(p), 'id must match');
+	p = provider();
+	p.capabilities.device_limit = 5;
+	caught('a device limit without list_devices() is caught', C.validate_provider(p), 'list_devices()');
+	p = provider();
+	p.rpc = { client_versions: { access: 'read', call: function() {} } };
+	clean('a provider rpc table is valid', C.validate_provider(p));
+	p.rpc.client_versions.access = 'admin';
+	caught('an rpc method of unknown access is caught', C.validate_provider(p), 'rpc.client_versions');
+	p = provider();
+	p.maintain = 'yes';
+	caught('an optional function that is not a function is caught', C.validate_provider(p), 'maintain');
+	caught('a module that is not an object is caught', C.validate_provider(null), 'must return an object');
+}
+
+// ── capabilities ─────────────────────────────────────────────────────────
+for (let f in C.CAPABILITY_FIELDS) {
+	let c = copy(CAPS);
+	delete c[f];
+	caught('capabilities without ' + f + ' are caught', C.validate_capabilities(c), 'capabilities.' + f);
+}
+{
+	let c = copy(CAPS);
+	c.hop_modes = [];
+	caught('an empty hop mode list is caught', C.validate_capabilities(c), 'hop_modes');
+	c = copy(CAPS);
+	c.hop_modes = [ 'standard' ];
+	caught('a hop mode given as a bare string is caught', C.validate_capabilities(c), 'must be an object');
+	c = copy(CAPS);
+	push(c.hop_modes, { id: 'standard', entry: 'none', ipv6: true });
+	caught('a duplicate hop mode is caught', C.validate_capabilities(c), 'declared twice');
+	c = copy(CAPS);
+	c.hop_modes[0].entry = 'both';
+	caught('an unknown entry kind is caught', C.validate_capabilities(c), '.entry');
+	c = copy(CAPS);
+	c.ipv6 = 'none';
+	c.dns[0].v6 = [];
+	caught('a hop mode claiming IPv6 under ipv6 "none" is caught', C.validate_capabilities(c), 'claims IPv6');
+	c = copy(CAPS);
+	c.dns[0].id = 'off';
+	caught('a dns variant named "off" is caught', C.validate_capabilities(c), 'must not be "off"');
+	c = copy(CAPS);
+	c.dns[0].v4 = [ 'fd00::1' ];
+	caught('an IPv6 address among v4 resolvers is caught', C.validate_capabilities(c), 'not an IPv4');
+	c = copy(CAPS);
+	c.dns = [ { id: 'device', from_registration: true } ];
+	clean('a dns variant taken from the registration is valid', C.validate_capabilities(c));
+	c.dns[0].v4 = [ '10.0.0.1' ];
+	caught('one that also lists resolvers is caught', C.validate_capabilities(c), 'must not list');
+	c = copy(CAPS);
+	c.options[0].secret = true;
+	caught('a secret UCI option is refused', C.validate_capabilities(c), 'secret');
+	c = copy(CAPS);
+	c.options[0].name = 'proton_app_version';
+	clean('an option name is any id (the prefix rule is the core\'s to apply)', C.validate_capabilities(c));
+	c = copy(CAPS);
+	c.options = [ { name: 'mode', scope: 'instance', type: 'enum', values: [ 'a', 'b' ], default: 'c' } ];
+	caught('an enum default outside its values is caught', C.validate_capabilities(c), 'default');
+	c = copy(CAPS);
+	c.login = 'none';
+	c.servers_need_login = true;
+	caught('a list that needs a login nobody can give is caught', C.validate_capabilities(c), 'servers_need_login');
+	c = copy(CAPS);
+	c.options = [ { name: 'port', scope: 'instance', type: 'int', min: 1, max: 65535, default: 70000 } ];
+	caught('an int default outside its own min/max is caught', C.validate_capabilities(c), 'outside its own min/max');
+	c.options[0].default = 51820;
+	clean('an int default inside min/max is valid', C.validate_capabilities(c));
+	c.options[0].min = 70000;
+	caught('min above max is caught', C.validate_capabilities(c), 'min lies above');
+	c = copy(CAPS);
+	delete c.options[0].default;
+	caught('an option without a default is caught', C.validate_capabilities(c), 'default is required');
+	c = copy(CAPS);
+	c.options = [ { name: 'mode', scope: 'instance', type: 'enum', values: [ 'a', 1 ], default: 'a' } ];
+	caught('an enum value that is not a string is caught', C.validate_capabilities(c), 'single-line strings');
+	c = copy(CAPS);
+	c.options[0].default = 'linux';
+	c.options[0].pattern = /^v[0-9]+$/;
+	caught('a string default that fails its own pattern is caught', C.validate_capabilities(c), 'does not match its own pattern');
+	c.options[0].default = 'v1';
+	clean('a string default that matches its pattern is valid', C.validate_capabilities(c));
+	c = copy(CAPS);
+	c.dns[0].v6 = 'fd00::1';
+	caught('capabilities dns v6 given as a string is caught', C.validate_capabilities(c), 'v6 must be an array');
+	c = copy(CAPS);
+	c.device_limit = 0;
+	caught('a zero device limit is caught', C.validate_capabilities(c), 'device_limit');
+	c = copy(CAPS);
+	c.key_source = 'server';
+	caught('an unknown key source is caught', C.validate_capabilities(c), 'key_source');
+}
+
+// ── server ───────────────────────────────────────────────────────────────
+clean('a normalized server is valid', C.validate_server(SERVER, CAPS));
+for (let f in [ 'id', 'name', 'country', 'city', 'city_code', 'hop_modes', 'ipv6', 'endpoints' ]) {
+	let s = copy(SERVER);
+	delete s[f];
+	caught('a server without ' + f + ' is caught', C.validate_server(s, CAPS), f);
+}
+{
+	let bad = [
+		[ 'an upper-case country', 'country', 'NL', 'country' ],
+		[ 'a city code of another country', 'city_code', 'de-berlin', 'does not start with' ],
+		[ 'a city code without a country prefix', 'city_code', 'amsterdam', 'city_code' ],
+		[ 'a load above 100', 'load', 140, 'load' ],
+		[ 'a load given as text', 'load', '40', 'load' ],
+		[ 'ipv6 given as text', 'ipv6', '1', 'ipv6' ],
+		[ 'an id with a space', 'id', 'NL 85', 'id must match' ],
+		[ 'a multi-line name', 'name', 'NL#85\nforged', 'name' ],
+		[ 'an undeclared hop mode', 'hop_modes', [ 'tor' ], 'not declared' ],
+		[ 'an undeclared feature', 'features', [ 'streaming' ], 'not declared' ],
+		[ 'an oversized raw', 'raw', { blob: sprintf('%1100s', 'x') }, 'raw takes' ]
+	];
+	for (let b in bad) {
+		let s = copy(SERVER);
+		s[b[1]] = b[2];
+		caught('a server with ' + b[0] + ' is caught', C.validate_server(s, CAPS), b[3]);
+	}
+	let s = copy(SERVER);
+	s.endpoints[0].host = 'nl-85.example.net';
+	caught('an endpoint given as a host name is caught', C.validate_server(s), 'not a name');
+	s = copy(SERVER);
+	s.endpoints[0].public_key = 'not-a-key';
+	caught('an endpoint without a WireGuard key is caught', C.validate_server(s), 'public_key');
+	s = copy(SERVER);
+	s.endpoints[0].port = 0;
+	caught('an endpoint on port 0 is caught', C.validate_server(s), 'port');
+	s = copy(SERVER);
+	s.endpoints = [];
+	caught('a server without endpoints is caught', C.validate_server(s), 'endpoints');
+	s = copy(SERVER);
+	s.endpoints[0].hop_port = 3004;
+	clean('an endpoint with a hop port is valid', C.validate_server(s, CAPS));
+	s.endpoints[0].hop_port = 70000;
+	caught('an endpoint with a hop port out of range is caught', C.validate_server(s), 'hop_port');
+	s = copy(SERVER);
+	s.hop_modes = [ 'standard', 'standard' ];
+	caught('a hop mode listed twice is caught', C.validate_server(s, CAPS), 'twice');
+	s = copy(SERVER);
+	s.features = [ 'P2P!' ];
+	caught('a feature that is not an id is caught even without capabilities', C.validate_server(s), 'not a feature id');
+	let c = copy(CAPS);
+	c.ipv6 = 'all';
+	s = copy(SERVER);
+	s.ipv6 = false;
+	caught('ipv6 false under ipv6 "all" is caught', C.validate_server(s, c), 'ipv6');
+	c.ipv6 = 'none';
+	caught('ipv6 true under ipv6 "none" is caught', C.validate_server(SERVER, c), 'ipv6');
+	s = copy(SERVER);
+	s.load = null;
+	delete s.score;
+	clean('load and score are optional', C.validate_server(s, CAPS));
+}
+{
+	let a = copy(SERVER), b = copy(SERVER);
+	caught('two servers with one id are caught', C.validate_servers([ a, b ], CAPS), 'more than once');
+	b.id = 'NL#86';
+	b.aliases = [ 'NL#85' ];
+	caught('an alias that is another server\'s id is caught', C.validate_servers([ a, b ], CAPS), 'alias');
+	b.aliases = [];
+	clean('distinct servers are valid', C.validate_servers([ a, b ], CAPS));
+	let many = [];
+	for (let i = 0; i < 200; i++)
+		push(many, { id: 'x' + i });
+	ok('a broken list reports a bounded number of problems',
+		length(C.validate_servers(many, CAPS)) <= 51);
+}
+
+// ── peer ─────────────────────────────────────────────────────────────────
+clean('a peer is valid', C.validate_peer(PEER));
+{
+	let p = copy(PEER);
+	delete p.public_key;
+	caught('a peer without a public key is caught', C.validate_peer(p), 'public_key');
+	p = copy(PEER);
+	p.endpoint_host = '192.0.2.1:51820';
+	caught('an endpoint with the port glued on is caught', C.validate_peer(p), 'endpoint_host');
+	p = copy(PEER);
+	p.endpoint_host = 'nl-85.example.net';
+	caught('an endpoint given as a name is caught', C.validate_peer(p), 'endpoint_host');
+	p = copy(PEER);
+	p.endpoint_port = '51820';
+	caught('a port given as text is caught', C.validate_peer(p), 'endpoint_port');
+	p = copy(PEER);
+	p.allowed_ips = [ '0.0.0.0' ];
+	caught('an allowed ip without a prefix is caught', C.validate_peer(p), 'allowed_ips');
+	p = copy(PEER);
+	p.allowed_ips = [ '::/129' ];
+	caught('an IPv6 prefix above 128 is caught', C.validate_peer(p), 'allowed_ips');
+	p = copy(PEER);
+	p.private_key = KEY;
+	caught('a peer carrying an extra field (a private key) is caught', C.validate_peer(p), 'not a peer field');
+	p = copy(PEER);
+	p.endpoint_host = '2001:db8::1';
+	clean('an IPv6 endpoint literal is valid', C.validate_peer(p));
+}
+
+// ── registration ─────────────────────────────────────────────────────────
+clean('a registration is valid', C.validate_registration(REG, CAPS));
+{
+	let r = copy(REG);
+	r.addresses = [];
+	caught('a registration without addresses is caught', C.validate_registration(r), 'addresses');
+	r.addresses = [ 'fd00::2/128' ];
+	caught('a registration with only IPv6 is caught', C.validate_registration(r), 'no IPv4');
+	r = copy(REG);
+	r.refresh_at = r.expires_at + 1;
+	caught('a refresh after the expiry is caught', C.validate_registration(r), 'refresh_at');
+	r = copy(REG);
+	r.private_key = KEY;
+	caught('a private key from a provider that is not the key source is caught',
+		C.validate_registration(r, CAPS), 'must not carry');
+	let c = copy(CAPS);
+	c.key_source = 'provider';
+	caught('a provider key source without a private key is caught', C.validate_registration(REG, c), 'must carry');
+	r.private_key = 'short';
+	caught('a malformed private key is caught', C.validate_registration(r), 'private_key');
+	c = copy(CAPS);
+	c.ipv6 = 'none';
+	caught('an IPv6 address under ipv6 "none" is caught', C.validate_registration(REG, c), 'IPv6');
+	r = copy(REG);
+	r.dns = { v4: [ '10.64.0.1' ], v6: [ 'fc00::1' ] };
+	clean('a registration with dns is valid', C.validate_registration(r));
+	r.dns = [ '10.64.0.1' ];
+	caught('dns given as a bare list is caught', C.validate_registration(r), 'dns');
+	r.dns = { v4: [ '10.64.0.1' ], v6: 'fc00::1' };
+	caught('dns.v6 given as a string is caught', C.validate_registration(r), 'v6 must be an array');
+	r.dns = { v4: [] };
+	caught('dns without an IPv4 resolver is caught', C.validate_registration(r), 'at least one IPv4');
+	let c2 = copy(CAPS);
+	c2.dns = [ { id: 'device', from_registration: true } ];
+	caught('a registration without dns where the capabilities take it from there is caught',
+		C.validate_registration(REG, c2), 'registration.dns is required');
+	r = copy(REG);
+	r.dns = { v4: [ '10.64.0.1' ] };
+	clean('and one that carries it is valid', C.validate_registration(r, c2));
+	c2.ipv6 = 'none';
+	r.addresses = [ '10.2.0.2/32' ];
+	r.dns.v6 = [ 'fc00::1' ];
+	caught('an IPv6 resolver in a registration under ipv6 "none" is caught', C.validate_registration(r, c2), 'dns.v6');
+}
+
+// ── results, errors, status, devices ─────────────────────────────────────
+clean('an ok result is valid', C.validate_result({ ok: true }));
+caught('a result without ok is caught', C.validate_result({ servers: [] }), 'boolean "ok"');
+for (let code in C.ERROR_CODES)
+	clean('error code ' + code + ' is valid', C.validate_result({ ok: false, error: { code: code, message: 'm' } }));
+caught('an unknown error code is caught',
+	C.validate_result({ ok: false, error: { code: 'oops', message: 'm' } }), 'not one of');
+caught('an error without a message is caught',
+	C.validate_result({ ok: false, error: { code: 'network' } }), 'message');
+caught('a negative retry_after is caught',
+	C.validate_result({ ok: false, error: { code: 'rate_limited', message: 'm', retry_after: -1 } }), 'retry_after');
+caught('a failed result without an error is caught', C.validate_result({ ok: false }), 'must be an object');
+clean('a login result asking for a next step is valid', C.validate_result({ ok: false, next: { step: 'totp' } }, true));
+caught('a next step outside login is caught', C.validate_result({ ok: false, next: { step: 'totp' } }), 'error');
+caught('a next step without a step id is caught', C.validate_result({ ok: false, next: {} }, true), 'step');
+caught('a next step whose data is not an object is caught',
+	C.validate_result({ ok: false, next: { step: 'proof', data: 'x' } }, true), 'next.data');
+clean('a status is valid', C.validate_status({ logged_in: true, account: 'a', expires_at: time() + 60 }));
+caught('a status with logged_in as text is caught', C.validate_status({ logged_in: 'yes' }), 'logged_in');
+clean('a device is valid', C.validate_device({ id: 'd1', name: 'router', created_at: time() - 60 }));
+caught('a device without an id is caught', C.validate_device({ name: 'router' }), 'device.id');
+
+// ── primitives ───────────────────────────────────────────────────────────
+ok('is_ip accepts IPv4', C.is_ip('10.2.0.1'));
+ok('is_ip accepts IPv6', C.is_ip('fd54:20a4:d33b:b10c:0:2:0:1'));
+ok('is_ip refuses a name', !C.is_ip('example.net'));
+ok('is_ip refuses a value with a second line', !C.is_ip('10.2.0.1\n10.2.0.2'));
+ok('is_ip refuses a zone index', !C.is_ip('fe80::1%eth0'));
+ok('is_cidr refuses /33', !C.is_cidr('10.0.0.0/33'));
+ok('is_wg_key refuses a key whose last character cannot end 32 bytes',
+	!C.is_wg_key('ob440AM9nH/BuSfHlw1oYERHCrwyquxBL4LFwEI6RGl='));
+ok('is_wg_key refuses a multi-line value with a valid line', !C.is_wg_key('x\n' + KEY));
+
+printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL CONTRACT VALIDATOR TESTS PASSED');
+exit(fails ? 1 : 0);

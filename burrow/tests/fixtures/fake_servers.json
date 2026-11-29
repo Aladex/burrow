@@ -1,0 +1,52 @@
+{
+	"servers": [
+		{
+			"name": "Fakeland #1",
+			"host": "xf-one-01",
+			"cc": "XF",
+			"city": "One City",
+			"load": 23,
+			"ipv6": true,
+			"p2p": true,
+			"ip": "192.0.2.10",
+			"ip6": "2001:db8::10",
+			"key": "ob440AM9nH/BuSfHlw1oYERHCrwyquxBL4LFwEI6RGk=",
+			"modes": [
+				"standard",
+				"multi"
+			],
+			"hop_port": 3101
+		},
+		{
+			"name": "Fakeland #2",
+			"host": "xf-two-01",
+			"cc": "XF",
+			"city": "Two Town",
+			"load": 71,
+			"ipv6": false,
+			"p2p": false,
+			"ip": "192.0.2.20",
+			"key": "oTAdMZi4u4qPFmW+qekZMVampAHGOLFCF3It4zo+f8M=",
+			"modes": [
+				"standard",
+				"multi"
+			],
+			"hop_port": 3102
+		},
+		{
+			"name": "Fakeland via Elsewhere #1",
+			"host": "xe-xf-01",
+			"cc": "XF",
+			"entry_cc": "XE",
+			"city": "One City",
+			"load": 40,
+			"ipv6": false,
+			"p2p": false,
+			"ip": "198.51.100.30",
+			"key": "N4vFuohkehPg5pTYPwJtTYVIugsP0i1r/W+vSaHF+Ns=",
+			"modes": [
+				"double"
+			]
+		}
+	]
+}

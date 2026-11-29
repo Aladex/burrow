@@ -1,0 +1,709 @@
+// SPDX-License-Identifier: MIT
+// The contract suite: every check a provider module must pass, written once
+// and run against every provider with that provider's own fixtures. The fake
+// provider runs it here; the proton, nord and mullvad providers run the
+// very same function. Nothing here may know any one provider:
+// whatever a check needs about a provider comes from its capabilities or from
+// its fixture, never from an id or a literal.
+//
+// Usage:
+//   let suite = loadfile(<dir>/suite.uc)();
+//   let res = suite.run('<path to the provider module>', fixture);  // prints ok/FAIL lines
+//   exit(res.fails ? 1 : 0);
+// Passing the path rather than the loaded module lets the suite watch the
+// load itself (a provider that opens UCI at load time is caught too).
+//
+// The fixture is an object:
+//   settings   function(instance) -> the core settings of that instance, as the
+//              core would hand them over (an object is accepted for all)
+//   options    validated provider options (names without the provider prefix)
+//   world(env) returns a fresh scripted API: { scenario, respond(req) }.
+//              env.now() is the test's clock, for any timestamp the API
+//              issues. The suite sets `scenario` to one of
+//                'ok', 'network_down' (no response), 'server_error' (5xx),
+//                'rate_limited' (429, with Retry-After), 'session_expired'
+//                (authenticated calls refused), 'device_limit' (only when
+//                capabilities.device_limit is set)
+//              and the world must answer the way the real API does in that
+//              situation. When capabilities.device_limit is set, the world
+//              must also enforce that limit by itself in 'ok', so the suite
+//              can fill the account. A fresh world per section keeps
+//              sections independent.
+//   login      { start, answer(next), invalid, wrong? }:
+//              `start` is the first login payload; answer() produces the
+//              correct payload for a `next` step the provider asked for;
+//              `invalid` is a first payload the API refuses (bad_credentials);
+//              `wrong` lists wrong answers to named steps:
+//                [ { step, payload(next), code } ]
+//              — the suite walks the login to the `next` whose step is
+//              `step`, sends payload(next) and expects error `code`
+//              (e.g. a wrong TOTP is second_factor, a wrong SRP proof is
+//              bad_credentials). Unused when login is 'none'.
+//   keys       keypairs as the core would generate them ({ private_key,
+//              public_key }), at least capabilities.device_limit + 1 of them
+//              (2 without a limit); used when key_source is 'core'
+//   shared_key true when the service hands every instance the same assigned
+//              key (key_source 'provider'); otherwise two instances must get
+//              different keys
+//   exec       optional function(argv, stdin) -> { code, stdout } for ctx.exec
+//   secrets    strings that must never reach UCI or the log (passwords,
+//              tokens, account numbers); everything the provider ever puts in
+//              its secret stores is treated as secret as well
+//
+// Calling contexts follow the document: session_status, login, logout,
+// maintain, account_info, fetch_servers, list_devices, remove_device and rpc
+// methods get an account-wide context (instance null); register_key,
+// unregister_key and peer get the context of one instance. Every call gets a
+// fresh context over shared storage, as in production.
+//
+// UCI is watched, not just inspected afterwards: before each provider call
+// the uci mock's backing store is unset, and any cursor the provider opens
+// brings it back into being — so a write followed by a delete is seen as
+// clearly as one that stays. The contract says a provider does not touch UCI
+// at all, so opening a cursor is the violation.
+
+'use strict';
+
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+const C = require('burrow.contract');
+const CTX = loadfile(HERE + '/ctx.uc')();
+
+function run(module_or_path, fixture) {
+	let fails = 0, checks = 0;
+	let pid = '?';
+
+	let ok = function(label, cond, problems) {
+		checks++;
+		if (cond) {
+			printf('ok   [%s] %s\n', pid, label);
+			return true;
+		}
+		fails++;
+		printf('FAIL [%s] %s\n', pid, label);
+		for (let p in (problems || []))
+			printf('       - %s\n', p);
+		return false;
+	};
+	let valid = function(label, problems) {
+		return ok(label, length(problems) == 0, problems);
+	};
+	let section = function(name) {
+		printf('-- %s\n', name);
+	};
+
+	// What the provider did to UCI, and every message it returned, across
+	// all calls; judged in the last section.
+	let uci_touches = [];
+	let messages = [];
+
+	// The tripwire: the uci mock creates its store on the first cursor().
+	let uci_watch = function(label) {
+		if (global.MOCK_UCI != null)
+			push(uci_touches, { label: label, data: sprintf('%J', global.MOCK_UCI) });
+		global.MOCK_UCI = null;
+	};
+
+	// Calls into the provider never take the suite down with them: a throw is
+	// a contract failure of that check, reported like any other.
+	let call = function(label, f) {
+		global.MOCK_UCI = null;
+		let res = null;
+		try {
+			res = f();
+		} catch (e) {
+			ok(label + ' (did not throw)', false, [ '' + e ]);
+			res = null;
+		}
+		uci_watch(label);
+		if (type(res) == 'object' && type(res.error) == 'object' && type(res.error.message) == 'string')
+			push(messages, res.error.message);
+		return res;
+	};
+
+	section('module');
+	global.MOCK_UCI = null;
+	let provider = module_or_path;
+	if (type(module_or_path) == 'string') {
+		try {
+			provider = loadfile(module_or_path)();
+		} catch (e) {
+			provider = null;
+			ok('the provider module loads', false, [ '' + e ]);
+		}
+	}
+	uci_watch('loading the module');
+	if (type(provider) == 'object' && type(provider.id) == 'string')
+		pid = provider.id;
+	let problems = C.validate_provider(provider);
+	if (!valid('the module satisfies validate_provider()', problems)) {
+		// Nothing below can be driven safely without the required functions.
+		printf('[%s] stopping: the module is not a provider\n', pid);
+		return { fails, checks };
+	}
+	let caps = provider.capabilities;
+	let needs_login = (caps.login != 'none');
+	let keypairs = fixture.keys || [];
+	let secrets = [];
+	for (let s in (fixture.secrets || []))
+		push(secrets, s);
+	if (caps.key_source == 'core')
+		for (let k in keypairs)
+			push(secrets, k.private_key);
+	ok('the fixture brings enough keypairs', caps.key_source != 'core' ||
+		length(keypairs) >= (caps.device_limit ? caps.device_limit + 1 : 2));
+
+	// The options a router runs with when nobody changed them.
+	let defaults = {};
+	for (let o in caps.options)
+		defaults[o.name] = o.default;
+
+	// A fresh scripted API and provider backing for one section. Every call
+	// below gets its own context from it.
+	let envs = [];
+	let fresh = function(options) {
+		let e = { world: null, b: null };
+		e.b = CTX.make({
+			provider: provider.id,
+			settings: function(inst) {
+				return (type(fixture.settings) == 'function') ? fixture.settings(inst)
+					: (fixture.settings || {});
+			},
+			options: (options != null) ? options : fixture.options,
+			respond: function(req) { return e.world.respond(req); },
+			exec: fixture.exec
+		});
+		e.world = fixture.world({ now: function() { return e.b.journal.now; } });
+		e.j = e.b.journal;
+		e.A = function() { return e.b.account(); };
+		e.I = function(name) { return e.b.instance(name || 'main'); };
+		push(envs, e);
+		return e;
+	};
+
+	// Drive a full login through every step the provider asks for, each step
+	// with a fresh account-wide context.
+	let login_ok = function(e) {
+		if (!needs_login)
+			return { ok: true };
+		let res = call('login', function() { return provider.login(e.A(), fixture.login.start); });
+		for (let i = 0; i < 8 && res && !res.ok && res.next; i++) {
+			let next = res.next;
+			res = call('login step', function() { return provider.login(e.A(), fixture.login.answer(next)); });
+		}
+		return res;
+	};
+	let status_of = function(e) {
+		let before = length(e.j.requests);
+		let st = call('session_status', function() { return provider.session_status(e.A()); });
+		valid('session_status() returns a valid status', C.validate_status(st));
+		// The UI polls this every few seconds: it has to be local.
+		ok('session_status() makes no network request', length(e.j.requests) == before,
+			[ sprintf('%d request(s)', length(e.j.requests) - before) ]);
+		return st || {};
+	};
+	// The core keeps the private half of a key it made: the provider only
+	// ever sees the public key it has to register.
+	let key_arg = function(i) {
+		return (caps.key_source == 'core') ? { public_key: (keypairs[i || 0] || {}).public_key } : null;
+	};
+	let register = function(e, inst, i, prev) {
+		return call('register_key', function() { return provider.register_key(e.I(inst), key_arg(i), prev); });
+	};
+	let device_ids = function(e) {
+		let l = call('list_devices', function() { return provider.list_devices(e.A()); });
+		if (!l || !l.ok || type(l.devices) != 'array')
+			return null;
+		return sort(map(l.devices, function(d) { return '' + d.id; }));
+	};
+	let reg_secret = function(r) {
+		if (r && r.ok && r.registration && r.registration.private_key)
+			push(secrets, r.registration.private_key);
+	};
+
+	// ── options ──────────────────────────────────────────────────────────
+	if (provider.validate_options) {
+		section('options');
+		let p = call('validate_options', function() { return provider.validate_options(fixture.options || {}); });
+		ok('validate_options() accepts the fixture options', type(p) == 'array' && length(p) == 0, p);
+		let p2 = call('validate_options', function() { return provider.validate_options(defaults); });
+		ok('validate_options() accepts the declared defaults', type(p2) == 'array' && length(p2) == 0, p2);
+	}
+
+	// ── session before any login ─────────────────────────────────────────
+	section('session');
+	{
+		let e = fresh();
+		let st = status_of(e);
+		if (needs_login)
+			ok('a fresh install is not logged in', st.logged_in === false);
+		else
+			ok('a provider without login always reports logged in', st.logged_in === true);
+	}
+
+	// ── login ────────────────────────────────────────────────────────────
+	if (needs_login) {
+		section('login');
+		let e = fresh();
+		let bad = call('login', function() { return provider.login(e.A(), fixture.login.invalid); });
+		valid('a refused login returns a valid result', C.validate_result(bad, true));
+		ok('a refused login is not ok', bad && bad.ok === false && bad.next == null);
+		ok('and says bad_credentials', bad && bad.error && bad.error.code == 'bad_credentials',
+			[ sprintf('got %J', bad ? bad.error : null) ]);
+		ok('and leaves the router logged out', status_of(e).logged_in === false);
+
+		let e2 = fresh();
+		let res = call('login', function() { return provider.login(e2.A(), fixture.login.start); });
+		let steps = 0;
+		while (res && !res.ok && res.next && steps < 8) {
+			valid('a next step is a valid result', C.validate_result(res, true));
+			ok('a pending step is not logged in yet', status_of(e2).logged_in === false);
+			let next = res.next;
+			res = call('login step', function() { return provider.login(e2.A(), fixture.login.answer(next)); });
+			steps++;
+		}
+		valid('the final login result is valid', C.validate_result(res, true));
+		ok('a good login succeeds', res && res.ok === true, [ sprintf('got %J', res) ]);
+		let st = status_of(e2);
+		ok('and session_status() says logged in', st.logged_in === true);
+
+		// Expiry by the clock: a session that says when it ends must stop
+		// saying it is alive once that moment has passed.
+		if (st.expires_at != null) {
+			let was = e2.j.now;
+			e2.b.set_now(st.expires_at + 1);
+			ok('a session past its expires_at is not reported as logged in',
+				status_of(e2).logged_in === false);
+			e2.b.set_now(was);
+		}
+
+		let lo = call('logout', function() { return provider.logout(e2.A()); });
+		valid('logout() returns a valid result', C.validate_result(lo));
+		ok('logout() succeeds', lo && lo.ok === true);
+		ok('and the router is logged out', status_of(e2).logged_in === false);
+		ok('logout() forgets every provider-scope secret',
+			length(keys(e2.j.secrets)) == 0, [ sprintf('left %J', keys(e2.j.secrets)) ]);
+
+		// Wrong answers to named steps, from the fixture: the suite does not
+		// guess which step is the second factor.
+		for (let w in (fixture.login.wrong || [])) {
+			let e3 = fresh();
+			let r = call('login', function() { return provider.login(e3.A(), fixture.login.start); });
+			for (let i = 0; i < 8 && r && !r.ok && r.next && r.next.step != w.step; i++) {
+				let next = r.next;
+				r = call('login step', function() { return provider.login(e3.A(), fixture.login.answer(next)); });
+			}
+			if (!ok(sprintf('the login reaches step "%s"', w.step), r && r.next && r.next.step == w.step,
+					[ sprintf('got %J', r) ]))
+				continue;
+			let next = r.next;
+			let bad2 = call('login step', function() { return provider.login(e3.A(), w.payload(next)); });
+			valid(sprintf('a wrong "%s" returns a valid result', w.step), C.validate_result(bad2, true));
+			ok(sprintf('a wrong "%s" is refused with %s', w.step, w.code),
+				bad2 && bad2.ok === false && bad2.error && bad2.error.code == w.code,
+				[ sprintf('got %J', bad2) ]);
+			if (w.code == 'second_factor') {
+				// The pending login survives a mistyped code.
+				ok(sprintf('after a wrong "%s" the router is still not logged in', w.step),
+					status_of(e3).logged_in === false);
+				let again = call('login step', function() { return provider.login(e3.A(), fixture.login.answer(next)); });
+				for (let i = 0; i < 8 && again && !again.ok && again.next; i++) {
+					let n2 = again.next;
+					again = call('login step', function() { return provider.login(e3.A(), fixture.login.answer(n2)); });
+				}
+				ok(sprintf('and the right "%s" still completes the login', w.step), again && again.ok === true,
+					[ sprintf('got %J', again) ]);
+			} else {
+				ok(sprintf('after a refused "%s" the router is logged out', w.step),
+					status_of(e3).logged_in === false);
+			}
+		}
+	}
+
+	// ── servers ──────────────────────────────────────────────────────────
+	section('servers');
+	let servers = [];
+	{
+		let e = fresh();
+		if (caps.servers_need_login) {
+			let r0 = call('fetch_servers', function() { return provider.fetch_servers(e.A()); });
+			ok('fetch_servers() without a session is refused with not_logged_in',
+				r0 && r0.ok === false && r0.error && r0.error.code == 'not_logged_in',
+				[ sprintf('got %J', r0 ? r0.error : null) ]);
+			login_ok(e);
+		}
+		let r = call('fetch_servers', function() { return provider.fetch_servers(e.A()); });
+		valid('fetch_servers() returns a valid result', C.validate_result(r));
+		ok('fetch_servers() succeeds', r && r.ok === true, [ sprintf('got %J', r ? r.error : null) ]);
+		servers = (r && type(r.servers) == 'array') ? r.servers : [];
+		ok('and returns servers', length(servers) > 0);
+		valid('every server is normalized', C.validate_servers(servers, caps));
+		ok('fetch_servers() goes through ctx.http', length(e.j.requests) > 0);
+	}
+
+	// ── capability consistency ───────────────────────────────────────────
+	section('capabilities vs servers and peer()');
+	let by_mode = {};
+	for (let s in servers)
+		for (let m in (type(s.hop_modes) == 'array' ? s.hop_modes : [])) {
+			if (!by_mode[m])
+				by_mode[m] = [];
+			push(by_mode[m], s);
+		}
+	if (caps.ipv6 == 'per_server') {
+		let v6 = filter(servers, function(s) { return s.ipv6 === true; });
+		ok('ipv6 "per_server": the fixture holds servers with and without IPv6',
+			length(v6) > 0 && length(v6) < length(servers));
+	}
+	{
+		// Declared defaults: with nothing overridden, the peer must be one of
+		// the endpoints the server record lists, host, port and key together.
+		let e = fresh(defaults);
+		let hosts_of = function(x) { return (x.host6 != null) ? [ x.host, x.host6 ] : [ x.host ]; };
+		for (let m in caps.hop_modes) {
+			let carriers = by_mode[m.id] || [];
+			if (!ok(sprintf('hop mode "%s" is carried by at least one server', m.id), length(carriers) > 0))
+				continue;
+			let exit = carriers[0];
+			let entry = null;
+			if (m.entry == 'select') {
+				entry = (length(carriers) > 1) ? carriers[1] : null;
+				if (!ok(sprintf('hop mode "%s" (entry select) has a second server to enter through', m.id),
+						entry != null))
+					continue;
+				let r0 = call('peer', function() { return provider.peer(e.I(), exit, m.id, null); });
+				ok(sprintf('peer() refuses hop mode "%s" without an entry server', m.id),
+					r0 && r0.ok === false && r0.error && r0.error.code == 'invalid_input', [ sprintf('got %J', r0) ]);
+			} else if (length(servers) > 1) {
+				let other = filter(servers, function(s) { return s.id != exit.id; })[0];
+				let r0 = call('peer', function() { return provider.peer(e.I(), exit, m.id, other); });
+				ok(sprintf('peer() refuses an entry server for hop mode "%s" (entry %s)', m.id, m.entry),
+					r0 && r0.ok === false && r0.error && r0.error.code == 'invalid_input', [ sprintf('got %J', r0) ]);
+			}
+			let before = length(e.j.requests);
+			let r = call('peer', function() { return provider.peer(e.I(), exit, m.id, entry); });
+			valid(sprintf('peer() for "%s" returns a valid result', m.id), C.validate_result(r));
+			ok(sprintf('peer() accepts hop mode "%s" on a server that carries it', m.id),
+				r && r.ok === true, [ sprintf('got %J', r ? r.error : null) ]);
+			if (!r || !r.ok)
+				continue;
+			let p = r.peer;
+			valid(sprintf('peer() for "%s" is a valid peer', m.id), C.validate_peer(p));
+			// Rotation calls peer() for every candidate: it has to be offline.
+			ok(sprintf('peer() for "%s" makes no network request', m.id),
+				length(e.j.requests) == before);
+			if (m.entry == 'select') {
+				// Entered at the entry server, forwarded on the exit's hop port
+				// to the exit, whose key the peer carries.
+				ok(sprintf('peer() for "%s" enters at an address the entry server lists', m.id),
+					length(filter(entry.endpoints, function(x) {
+						return index(hosts_of(x), p.endpoint_host) >= 0; })) > 0,
+					[ sprintf('%s', p.endpoint_host) ]);
+				ok(sprintf('peer() for "%s" uses the key and hop port of one exit endpoint', m.id),
+					length(filter(exit.endpoints, function(x) {
+						return x.public_key == p.public_key && x.hop_port == p.endpoint_port; })) > 0,
+					[ sprintf('%s:%d key %s', p.endpoint_host, p.endpoint_port, p.public_key) ]);
+			} else {
+				ok(sprintf('peer() for "%s" is host, port and key of one endpoint the server lists', m.id),
+					length(filter(exit.endpoints, function(x) {
+						return index(hosts_of(x), p.endpoint_host) >= 0 &&
+							x.port == p.endpoint_port && x.public_key == p.public_key; })) > 0,
+					[ sprintf('%s:%d key %s not in %J', p.endpoint_host, p.endpoint_port, p.public_key,
+						exit.endpoints) ]);
+			}
+		}
+
+		// A mode the server does not carry: refused, never silently mapped to
+		// another fleet (a Tor exit or a Secure Core server must never be
+		// picked by accident, nor a standard one passed off as either).
+		let declared = map(caps.hop_modes, function(m) { return m.id; });
+		let tried = false;
+		for (let s in servers) {
+			for (let mid in declared) {
+				if (index(s.hop_modes, mid) >= 0)
+					continue;
+				let mode = filter(caps.hop_modes, function(m) { return m.id == mid; })[0];
+				let others = filter(servers, function(o) { return o.id != s.id; });
+				let entry = (mode.entry == 'select' && length(others)) ? others[0] : null;
+				let r = call('peer', function() { return provider.peer(e.I(), s, mid, entry); });
+				ok(sprintf('peer() refuses hop mode "%s" on server "%s", which does not carry it', mid, s.id),
+					r && r.ok === false && r.error && r.error.code == 'invalid_input',
+					[ sprintf('got %J', r) ]);
+				tried = true;
+				break;
+			}
+			if (tried)
+				break;
+		}
+		let r = call('peer', function() { return provider.peer(e.I(), servers[0], 'no_such_mode', null); });
+		ok('peer() refuses an undeclared hop mode with invalid_input',
+			r && r.ok === false && r.error && r.error.code == 'invalid_input', [ sprintf('got %J', r) ]);
+	}
+
+	// ── keys ─────────────────────────────────────────────────────────────
+	section('keys');
+	{
+		let e = fresh();
+		if (needs_login) {
+			let r0 = register(e, 'main', 0, null);
+			ok('register_key() without a session is refused with not_logged_in',
+				r0 && r0.ok === false && r0.error && r0.error.code == 'not_logged_in',
+				[ sprintf('got %J', r0 ? r0.error : null) ]);
+		}
+		login_ok(e);
+		let r = register(e, 'main', 0, null);
+		valid('register_key() returns a valid result', C.validate_result(r));
+		ok('register_key() succeeds', r && r.ok === true, [ sprintf('got %J', r ? r.error : null) ]);
+		reg_secret(r);
+		let registration = (r && r.ok) ? r.registration : null;
+		valid('and returns a valid registration', C.validate_registration(registration, caps));
+
+		// The same key again, with the previous registration: renewal of a
+		// certificate, re-upload of a rotated device key. Must not cost a slot.
+		let before = caps.device_limit ? device_ids(e) : null;
+		let r2 = register(e, 'main', 0, registration);
+		ok('register_key() with the previous registration succeeds (renewal)',
+			r2 && r2.ok === true, [ sprintf('got %J', r2 ? r2.error : null) ]);
+		reg_secret(r2);
+		if (r2 && r2.ok)
+			valid('and returns a valid registration', C.validate_registration(r2.registration, caps));
+		if (caps.device_limit) {
+			let after = device_ids(e);
+			ok('list_devices() answers before and after a renewal', before != null && after != null);
+			ok('a renewal leaves the account\'s devices exactly as they were',
+				sprintf('%J', before) == sprintf('%J', after), [ sprintf('before %J, after %J', before, after) ]);
+			if (r2 && r2.ok)
+				ok('a renewal keeps the same device', registration && r2.registration.id == registration.id);
+			let l = call('list_devices', function() { return provider.list_devices(e.A()); });
+			valid('list_devices() returns a valid result', C.validate_result(l));
+			let devs = (l && l.ok && type(l.devices) == 'array') ? l.devices : [];
+			let dp = [];
+			for (let d in devs)
+				for (let p in C.validate_device(d))
+					push(dp, p);
+			valid('every listed device is valid', dp);
+			ok('the registered device is listed',
+				registration && length(filter(devs, function(d) { return d.id == registration.id; })) == 1,
+				[ sprintf('%J', devs) ]);
+			ok('the list stays within capabilities.device_limit', length(devs) <= caps.device_limit);
+		}
+		if (r2 && r2.ok)
+			registration = r2.registration;
+
+		// A second instance on the same account has a registration of its own.
+		let s1 = register(e, 'second', 1, null);
+		ok('a second instance registers its own key', s1 && s1.ok === true, [ sprintf('got %J', s1) ]);
+		reg_secret(s1);
+		let second = (s1 && s1.ok) ? s1.registration : null;
+		if (registration && second) {
+			if (registration.id != null || second.id != null)
+				ok('the two instances hold different registrations', registration.id != second.id,
+					[ sprintf('%J / %J', registration.id, second.id) ]);
+			if (caps.key_source == 'provider' && !fixture.shared_key)
+				ok('the two instances got different keys', registration.private_key != second.private_key);
+			if (registration.public_key != null && second.public_key != null && !fixture.shared_key)
+				ok('the two registrations carry different public keys', registration.public_key != second.public_key);
+		}
+
+		let u = call('unregister_key', function() { return provider.unregister_key(e.I('main'), registration); });
+		valid('unregister_key() returns a valid result', C.validate_result(u));
+		ok('unregister_key() succeeds', u && u.ok === true, [ sprintf('got %J', u ? u.error : null) ]);
+		if (caps.device_limit && u && u.ok && !u.retained && registration && second) {
+			let ids = device_ids(e) || [];
+			ok('the unregistered device is gone from the account', index(ids, '' + registration.id) < 0, ids);
+			ok('and the other instance\'s device is still there', index(ids, '' + second.id) >= 0, ids);
+		}
+		if (second) {
+			let s2 = register(e, 'second', 1, second);
+			ok('the other instance\'s registration still renews', s2 && s2.ok === true, [ sprintf('got %J', s2) ]);
+		}
+		let u2 = call('unregister_key', function() { return provider.unregister_key(e.I('main'), registration); });
+		ok('unregistering a key that is already gone is not an error', u2 && u2.ok === true,
+			[ sprintf('got %J', u2) ]);
+		for (let d in caps.dns)
+			if (d.from_registration)
+				ok(sprintf('dns "%s" takes its resolvers from the registration, which carries them', d.id),
+					registration && registration.dns != null);
+	}
+
+	// ── device limit ─────────────────────────────────────────────────────
+	if (caps.device_limit) {
+		section('device limit');
+		let e = fresh();
+		login_ok(e);
+		e.world.scenario = 'device_limit';
+		let r = register(e, 'main', 0, null);
+		valid('a full account returns a valid result', C.validate_result(r));
+		ok('a full account is reported as device_limit',
+			r && r.ok === false && r.error && r.error.code == 'device_limit',
+			[ sprintf('got %J', r ? r.error : null) ]);
+		e.world.scenario = 'ok';
+
+		// Fill the account for real, one instance per slot.
+		let regs = [];
+		for (let i = 0; i < caps.device_limit; i++) {
+			let ri = register(e, 'fill' + i, i, null);
+			reg_secret(ri);
+			if (!ok(sprintf('slot %d of %d registers', i + 1, caps.device_limit), ri && ri.ok === true,
+					[ sprintf('got %J', ri) ]))
+				break;
+			push(regs, ri.registration);
+		}
+		if (length(regs) == caps.device_limit) {
+			let over = register(e, 'over', caps.device_limit, null);
+			ok('one more registration than the limit is refused with device_limit',
+				over && over.ok === false && over.error && over.error.code == 'device_limit',
+				[ sprintf('got %J', over) ]);
+			// Renewal on a full account: the slot it holds is its own.
+			let before = device_ids(e);
+			let rn = register(e, 'fill0', 0, regs[0]);
+			ok('a renewal still succeeds on a full account', rn && rn.ok === true, [ sprintf('got %J', rn) ]);
+			reg_secret(rn);
+			let after = device_ids(e);
+			ok('and leaves the full account\'s devices exactly as they were',
+				before != null && sprintf('%J', before) == sprintf('%J', after),
+				[ sprintf('before %J, after %J', before, after) ]);
+
+			let rm = call('remove_device', function() { return provider.remove_device(e.A(), regs[1].id); });
+			valid('remove_device() returns a valid result', C.validate_result(rm));
+			ok('remove_device() succeeds', rm && rm.ok === true, [ sprintf('got %J', rm) ]);
+			let ids = device_ids(e) || [];
+			ok('and the device is gone from the account', index(ids, '' + regs[1].id) < 0, ids);
+			let again = register(e, 'over', caps.device_limit, null);
+			ok('and its slot can be registered again', again && again.ok === true, [ sprintf('got %J', again) ]);
+			reg_secret(again);
+		}
+	}
+
+	// ── error model ──────────────────────────────────────────────────────
+	section('error model');
+	let fallible = needs_login ? function(e) { return provider.register_key(e.I(), key_arg(0), null); }
+		: function(e) { return provider.fetch_servers(e.A()); };
+	// A 5xx is the provider's trouble, not the user's: transient like a dead
+	// link, so it must never read as a refused session or a bad credential.
+	for (let pair in [ [ 'network_down', 'network' ], [ 'server_error', 'network' ],
+	                   [ 'rate_limited', 'rate_limited' ] ]) {
+		let e = fresh();
+		login_ok(e);
+		e.world.scenario = pair[0];
+		let r = call(pair[0], function() { return provider.fetch_servers(e.A()); });
+		valid(sprintf('fetch_servers() under %s returns a valid result', pair[0]), C.validate_result(r));
+		ok(sprintf('fetch_servers() under %s reports %s', pair[0], pair[1]),
+			r && r.ok === false && r.error && r.error.code == pair[1], [ sprintf('got %J', r ? r.error : null) ]);
+		let r2 = call(pair[0], function() { return fallible(e); });
+		ok(sprintf('%s under %s reports %s', needs_login ? 'register_key()' : 'fetch_servers()', pair[0], pair[1]),
+			r2 && r2.ok === false && r2.error && r2.error.code == pair[1], [ sprintf('got %J', r2 ? r2.error : null) ]);
+		if (pair[1] == 'rate_limited')
+			ok('rate_limited carries retry_after when the API said how long',
+				r && r.error && type(r.error.retry_after) == 'int' && r.error.retry_after > 0);
+		if (needs_login) {
+			e.world.scenario = 'ok';
+			// A dead WAN is not a dead credential.
+			ok(sprintf('the session survives %s', pair[0]), status_of(e).logged_in === true);
+		}
+		if (provider.maintain) {
+			e.world.scenario = pair[0];
+			let mres = call('maintain', function() { return provider.maintain(e.A()); });
+			valid(sprintf('maintain() under %s returns a valid result', pair[0]), C.validate_result(mres));
+			e.world.scenario = 'ok';
+			if (needs_login)
+				ok(sprintf('and maintain() under %s does not log out', pair[0]), status_of(e).logged_in === true);
+		}
+	}
+
+	// ── expired session ──────────────────────────────────────────────────
+	if (needs_login) {
+		section('expired session');
+		let e = fresh();
+		login_ok(e);
+		e.world.scenario = 'session_expired';
+		let r = register(e, 'main', 0, null);
+		valid('a refused session returns a valid result', C.validate_result(r));
+		ok('a session the provider refuses is reported as session_expired',
+			r && r.ok === false && r.error && r.error.code == 'session_expired',
+			[ sprintf('got %J', r ? r.error : null) ]);
+		e.world.scenario = 'ok';
+		ok('and is no longer reported as logged in', status_of(e).logged_in === false);
+		if (provider.maintain) {
+			let e2 = fresh();
+			login_ok(e2);
+			e2.world.scenario = 'session_expired';
+			let m = call('maintain', function() { return provider.maintain(e2.A()); });
+			valid('maintain() on a refused session returns a valid result', C.validate_result(m));
+		}
+	}
+
+	// ── account info ─────────────────────────────────────────────────────
+	if (provider.account_info) {
+		section('account info');
+		let e = fresh();
+		login_ok(e);
+		let a = call('account_info', function() { return provider.account_info(e.A()); });
+		valid('account_info() returns a valid result', C.validate_result(a));
+		ok('account_info() succeeds when logged in', a && a.ok === true && type(a.account) == 'object');
+	}
+
+	// ── provider rpc ─────────────────────────────────────────────────────
+	// The contract cannot know what these return; it only checks they answer
+	// in the common envelope and stay off UCI (checked below with the rest).
+	if (provider.rpc) {
+		section('provider rpc');
+		for (let name, r in provider.rpc) {
+			let e = fresh();
+			login_ok(e);
+			let res = call('rpc ' + name, function() { return r.call(e.A(), {}); });
+			valid(sprintf('rpc.%s returns a valid result', name), C.validate_result(res));
+		}
+	}
+
+	// ── secrets ──────────────────────────────────────────────────────────
+	section('no secrets in UCI or the log');
+	{
+		// Everything any section's provider ever kept in its secret stores is
+		// a secret too, even if it was deleted again (a logout, a refused
+		// session).
+		for (let e in envs)
+			for (let s in e.j.ever_secrets)
+				if (length(s) >= 12)
+					push(secrets, s);
+
+		let touched = [];
+		let in_uci = [];
+		for (let t in uci_touches) {
+			push(touched, t.label);
+			for (let s in secrets)
+				if (index(t.data, s) >= 0)
+					push(in_uci, sprintf('%s… during %s', substr(s, 0, 6), t.label));
+		}
+		ok('no token, password or private key reaches UCI', length(in_uci) == 0, in_uci);
+		// Stronger than any scan, and what the contract actually says: the
+		// provider does not touch UCI at all, not even to read it.
+		ok('no provider call and not the module load opened a UCI cursor', length(touched) == 0, touched);
+
+		// Every context of every section logs into its backing's log, error
+		// paths included.
+		let leaked = [];
+		let lines = 0;
+		for (let e in envs)
+			for (let line in e.j.logs) {
+				lines++;
+				for (let s in secrets)
+					if (index(line, s) >= 0)
+						// Name the secret by its first characters only: the
+						// whole line would print it into the test output.
+						push(leaked, sprintf('%s… (in a %d-character log line)', substr(s, 0, 6), length(line)));
+			}
+		ok(sprintf('no secret reaches the log (%d lines from %d sections)', lines, length(envs)),
+			length(leaked) == 0, leaked);
+		let in_msg = [];
+		for (let m in messages)
+			for (let s in secrets)
+				if (index(m, s) >= 0)
+					push(in_msg, sprintf('%s… (in an error message)', substr(s, 0, 6)));
+		ok('no secret reaches an error message', length(in_msg) == 0, in_msg);
+	}
+
+	printf('[%s] %d checks, %d failed\n', pid, checks, fails);
+	return { fails, checks };
+}
+
+return { run };

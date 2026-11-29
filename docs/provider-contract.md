@@ -1,0 +1,958 @@
+# The burrow provider contract
+
+Contract version **1**.
+
+burrow has two parts. The **core** (`burrow` package) is everything that is
+not specific to a VPN service. A **provider** (`burrow-<id>` package) is the
+part that talks to one service. This document is the contract between them:
+what a provider module must export, what the core hands it, what it must
+return, and what each side is responsible for.
+
+The contract also exists as code:
+
+- `burrow/files/usr/share/ucode/burrow/contract.uc` holds the version
+  number, the required functions and capability fields, and one validator
+  per value that crosses the boundary. The core's loader runs
+  `validate_provider()` before it uses a provider.
+- `burrow/tests/contract/suite.uc` is the contract test suite. Every provider
+  must pass it with its own fixtures. `burrow/tests/test_contract_fake.uc`
+  runs it against a small fake provider.
+
+Where this document and `contract.uc` disagree, that is a bug: fix both in the
+same change.
+
+Provider names in this document (Proton VPN, NordVPN, Mullvad) are trademarks
+of their owners. burrow is not affiliated with any of them. Provider packages
+are unofficial.
+
+## Contents
+
+1. [Who owns what](#1-who-owns-what)
+2. [The module](#2-the-module)
+3. [Calling conventions and results](#3-calling-conventions-and-results)
+4. [Capabilities](#4-capabilities)
+5. [The context object (`ctx`)](#5-the-context-object-ctx)
+6. [Authentication](#6-authentication)
+7. [Servers](#7-servers)
+8. [Keys](#8-keys)
+9. [Peer](#9-peer)
+10. [Error model](#10-error-model)
+11. [Provider options in UCI](#11-provider-options-in-uci)
+12. [Provider rpc methods](#12-provider-rpc-methods)
+13. [The LuCI plugin (draft)](#13-the-luci-plugin-draft)
+14. [Versioning](#14-versioning)
+15. [What the core guarantees](#15-what-the-core-guarantees)
+16. [Fit check](#16-fit-check)
+17. [Feature mapping](#17-feature-mapping)
+18. [Contract tests](#18-contract-tests)
+19. [Changes from the initial design](#19-changes-from-the-initial-design)
+
+## 1. Who owns what
+
+| | core | provider | LuCI plugin |
+|---|---|---|---|
+| UCI (`burrow`, `network`, `firewall`, `dhcp`) | reads and writes all of it | **never touches UCI** | edits `<id>_*` options through LuCI's uci model |
+| Files, curl, sockets | owns all of them | **only** through `ctx` | — |
+| Instances, the WireGuard interface, the peer section | yes | no | — |
+| Routing (auto/steered/custom table), kill switch, IPv6 policy, firewall, DNS override | yes | **knows nothing about them** | — |
+| Server selection, filters, rotation, watchdog, handshake check | yes, on normalized `Server` records | no | — |
+| Server-list cache: storage, schedule, locking, paging to the UI | yes | fetches and normalizes the list | — |
+| Login, session, token refresh | stores secrets for the provider (`ctx.secrets`) | runs the protocol | the form and any browser-side crypto |
+| WireGuard key | generates it (`key_source: 'core'`) or receives it, then writes it to the interface | registers it, or derives or obtains it (`key_source: 'provider'`) | — |
+| When keys are renewed or removed | decides, from the registration's dates and the user's actions | performs it | — |
+| Provider-specific facts (feature flags, API codes, hop-mode semantics) | sees only the normalized forms | owns them | labels, badges, help text |
+
+A provider is a translator. It turns its service's API into the normalized
+shapes below and turns the core's requests into API calls. It has no side
+effects except through `ctx`.
+
+## 2. The module
+
+A provider ships one ucode module: `burrow/provider/<id>.uc`. It is
+installed as `/usr/share/ucode/burrow/provider/<id>.uc` and loaded with
+`require('burrow.provider.<id>')`. Like `common.uc`, it ends with a CommonJS
+`return { … }`. ES `export` cannot be used because the CI compile check
+compiles each file as a program. The module may `require` its own helper
+modules under `burrow/provider/<id>/`. It must not import `uci`, `ubus` or
+`fs`, and must not run commands except through `ctx.exec` (§5).
+
+| export | type | required | meaning |
+|---|---|---|---|
+| `contract_version` | int | yes | The contract version the provider was written for. The core refuses any value but its own `CONTRACT_VERSION` (§14). |
+| `id` | string `^[a-z][a-z0-9]{1,15}$` | yes | Stable identifier: `option provider` in UCI, the `<id>_` option prefix, the package suffix. No underscore, so `<id>_<option>` splits unambiguously. |
+| `name` | string | yes | Human-readable service name, used in logs and as a fallback label. |
+| `capabilities` | object | yes | §4. |
+| `session_status(ctx)` | function | yes | §6.1 |
+| `login(ctx, payload)` | function | yes | §6.2 |
+| `logout(ctx)` | function | yes | §6.3 |
+| `maintain(ctx)` | function | no | §6.4 |
+| `account_info(ctx)` | function | no | §6.5 |
+| `fetch_servers(ctx)` | function | yes | §7 |
+| `register_key(ctx, key, prev)` | function | yes | §8.2 |
+| `unregister_key(ctx, registration)` | function | yes | §8.3 |
+| `list_devices(ctx)` | function | when `device_limit` is set | §8.4 |
+| `remove_device(ctx, id)` | function | when `device_limit` is set | §8.4 |
+| `peer(ctx, server, hop_mode, entry)` | function | yes | §9 |
+| `validate_options(opts)` | function | no | §11 |
+| `rpc` | object | no | §12 |
+
+## 3. Calling conventions and results
+
+- Every function takes `ctx` as its first argument (§5).
+- Every function except `session_status` and `validate_options` returns a
+  **result**:
+  - success: `{ ok: true, …payload }`
+  - failure: `{ ok: false, error: { code, message, retry_after? } }` (§10)
+  - `login` only: `{ ok: false, next: { step, data? } }`, which asks for
+    another step.
+- A provider does not throw. The core catches a throw anyway, logs it, and
+  treats it as `error.code = 'provider'`. A throw is still a provider bug.
+- Values crossing the boundary are JSON-shaped: strings, numbers, booleans,
+  arrays and objects. No functions, regexps or file handles. The only
+  exception is the `pattern` of an option declaration (§11).
+- Timestamps are epoch seconds (`int`). Durations are seconds.
+- Calls are bounded in time (§5 `ctx.http`). One `register_key` call must
+  finish in under 60 seconds, because the core's apply worker budgets for it.
+- The core may call `fetch_servers` and the key functions from different
+  processes at the same time (rpcd, the daemon, the apply worker). Use
+  `ctx.lock` for any read-modify-write of state that must not race (§5).
+
+## 4. Capabilities
+
+`capabilities` is a plain object. The provider states every field. None of
+them has a default, so a missing field is a defect, not an implied "no".
+`validate_capabilities()` checks all of them.
+
+| field | type | meaning | what the core and UI do with it |
+|---|---|---|---|
+| `login` | `'browser_srp' \| 'token' \| 'account_number' \| 'none'` | How the user signs in (§6.2). | The UI picks the plugin's login form. rpcd relays the payload unchanged. With `'none'`, no login card is shown and `session_status` always reports logged in. |
+| `hop_modes` | array of `{ id, entry, ipv6 }`, non-empty | The connection kinds the service offers. **The first entry is the default.** `id` matches `^[a-z][a-z0-9_]{0,31}$` and is the value of the instance's `option hop_mode`. `entry` is one of `'none'` (one server, one hop), `'fixed'` (the server record already encodes its entry, e.g. a Secure Core or Double VPN server) or `'select'` (the core picks a second server as the entry, §9). `ipv6` is a boolean: whether IPv6 can be routed into the tunnel in this mode at all. | The UI builds the hop-mode selector from it and the plugin labels it. Selection only ever considers servers whose `Server.hop_modes` lists the instance's mode. A Tor exit or a Secure Core server is never chosen by accident, and no mode falls back to another. For `'select'` modes the core also selects an entry server (§9). A server forwards IPv6 only if `Server.ipv6 && hop_mode.ipv6`. |
+| `ipv6` | `'none' \| 'per_server' \| 'all'` | Where tunnel IPv6 is decided: never, per server (`Server.ipv6` varies), or on every server (`Server.ipv6` always true). | `'none'`: the UI offers only `ipv6_mode` `block` and `off`. `'per_server'`: `auto`, the per-server badge and the `require_ipv6` option. `'all'`: `auto` without `require_ipv6`, because it would filter nothing. |
+| `dns` | array of `{ id, v4: [..], v6?: [..] }` or `{ id, from_registration: true }` | In-tunnel or provider resolver variants. `id` is the value of `option vpn_dns`; `'off'` is reserved by the core for "do not override DNS". `from_registration` means the resolvers come from the key registration (§8.2). | The DNS selector lists `off` plus these variants. The routing layer pushes the chosen addresses. The DNS stamp records the addresses, not just the variant id, so a change of addresses under the same id is applied too. |
+| `device_limit` | `null` or positive int | How many keys or devices the account may hold, when the service enforces a limit. | The UI shows used/free slots (`list_devices`) and warns that every instance takes one. Deleting an instance unregisters its key. A `device_limit` error leads the UI to the device list. Requires `list_devices` and `remove_device`. |
+| `key_source` | `'core' \| 'provider'` | Who makes the WireGuard keypair (§8.1). | `'core'`: the core runs `wg genkey`, keeps the private key and passes only the public key to `register_key`. `'provider'`: `register_key` gets `null` and returns the private key in the registration. |
+| `servers_need_login` | bool | Whether `fetch_servers` needs a session. | If true, the core refreshes the cache only while logged in, and again after a login, because the list may depend on the account. If false, the server picker works before sign-in. |
+| `features` | array of ids | Server feature tags this provider may put in `Server.features` (`p2p`, `streaming`, `free`, `owned`, …). | Filter chips and badges in the server list, labelled by the plugin. The core never acts on a feature. Anything that changes behaviour must be a hop mode or a capability. |
+| `options` | array of option declarations | Provider-specific UCI options (§11). | The core reads, type-checks and passes them as `ctx.options`. The plugin renders them in "provider settings". |
+
+## 5. The context object (`ctx`)
+
+The core builds a **fresh `ctx` for every call**. It is the provider's only
+channel to the outside. rpcd, the daemon and the apply worker each build their
+own, so nothing a provider leaves on a `ctx` object survives to the next call:
+what must persist goes into the secret stores. The test double
+`burrow/tests/contract/ctx.uc` builds contexts the same way, fresh per call
+over one shared backing (stores, clock, log).
+
+**Which calls get which context.**
+
+| context | `ctx.instance` | calls |
+|---|---|---|
+| account-wide | `null` | `session_status`, `login`, `logout`, `maintain`, `account_info`, `fetch_servers`, `list_devices`, `remove_device`, every `rpc` method |
+| instance | the instance name | `register_key`, `unregister_key`, `peer` |
+
+A provider may refuse a call in the wrong context with `invalid_input` (the
+fake provider does, so the suite has to get this right).
+
+| member | type | meaning |
+|---|---|---|
+| `ctx.contract_version` | int | The core's contract version. |
+| `ctx.provider` | string | The provider id. |
+| `ctx.instance` | string or null | The instance this call is about, or `null` for an account-wide call (table above). |
+| `ctx.settings` | object or null, read-only | The core's settings of that instance (`name`, `hop_mode`, `locations`, …), null in an account-wide context. Informational only. The provider must not make the core's policy decisions with them. |
+| `ctx.options` | object, read-only | The validated provider options (§11), keyed by name **without** the `<id>_` prefix and already typed (bool, int or string). |
+| `ctx.http(req)` | function → response | The only network access (below). |
+| `ctx.secrets` | store | Root-only secret storage, provider scope (below). |
+| `ctx.instance_secrets` | store or null | The same, scoped to `ctx.instance`. Null when `ctx.instance` is null. |
+| `ctx.lock(name, max_age, fn)` | function | Runs `fn()` under an exclusive cross-process lock named `<id>.<name>`. A holder older than `max_age` seconds is treated as dead. Waits up to 30 s, then returns `{ ok: false, error: { code: 'busy', … } }` instead of calling `fn`. |
+| `ctx.log(msg)` | function | One syslog line, tagged `burrow` and the provider id. The core strips control characters, caps the length and **redacts every string held in the secret store and every value of the last login payload**. Even so, never log secrets. |
+| `ctx.progress(info)` | function | Optional progress of a long `fetch_servers`, e.g. `{ stage: 'download', loaded: 1250, total: 7000 }`. It lands in the fetch-status file the UI polls. |
+| `ctx.now()` | function → int | The clock in epoch seconds. Use it instead of `time()`, so tests can move it. |
+| `ctx.exec(argv, stdin)` | function → `{ code, stdout }` | Runs a **local** tool, without a shell, for computation the core does not provide (e.g. `openssl` for key derivation). It must never be used for networking or for `uci`, `ubus`, `ip` or `wg set`. Secrets go through `stdin`, never through `argv` (argv is visible in `ps`). |
+
+**`ctx.http(req)`**
+
+- Request: `{ method, url, headers?, body?, timeout?, large?, max_size? }`.
+  - `url` must be `https://`.
+  - `body` is an object, sent as JSON with `Content-Type: application/json`.
+  - `timeout` is in seconds: default 60, capped at 180.
+  - `large` selects the response mode (below). `max_size` (bytes) lowers the
+    cap of a large response; it cannot raise it above 32 MiB.
+- Response: `{ status, headers, body, json, error? }`.
+  - `status` is the HTTP status, or **0 when no response arrived** (DNS,
+    connect, TLS, timeout, size cap). `error` then says which.
+  - `headers` names are lower-case.
+  - `body` is the response text.
+  - `json`: see the two modes.
+- **Normal mode** (`large` absent or false): the body is read through a pipe,
+  capped at **1 MiB** (a longer response is status 0, "ask for it with
+  `large`"), and parsed: `json` is the parsed body, or null when it is not
+  JSON.
+- **Large mode** (`large: true`), for bodies that are big or that must not be
+  parsed whole: curl streams the body to a file on tmpfs, refusing more than
+  `max_size` (default and ceiling 32 MiB) itself, so an oversized download
+  never lands. The core then reads the file **once** into `body` (one
+  allocation, no pipe concatenation), deletes it, and hands the text over
+  **raw: `json` is always `null`** and the core never calls `json()` on it.
+  The provider parses `body` itself, incrementally when the size calls for it.
+  Error bodies arrive the same way. They are small, so the provider may
+  `json()` them.
+
+  This is Proton's `/vpn/logicals` path, carried over unchanged. Today
+  `api_call({ out_file, max_filesize })` streams the 13 MB body to a tmpfs
+  file, `cache.uc` reads it back with one `readfile()`, and `normalize_body()`
+  splits the text on the `"Name"` key and parses one logical at a time. The
+  peak is the body plus one logical plus the growing normalized list, instead
+  of about 14 times the body for a whole parse, which is what got the service
+  OOM-killed on small routers. With `large: true` the provider gets the same
+  text and runs the same walk. A core that parsed the body first would bring
+  the peak back before the provider could avoid it, which is why large mode
+  has no `json`. The ctx test double behaves the same way, so a provider that
+  reads `json` in large mode fails the suite.
+- What the core guarantees:
+  - Secrets (headers, body) never appear in a command line.
+  - A header value containing CR, LF or `"` is refused (status 0), so a
+    stored value cannot inject curl options.
+  - TLS is always verified, and redirects are not followed.
+  - The core adds only a neutral `User-Agent: burrow/<version>` unless the
+    request sets its own.
+
+**Secret stores (`ctx.secrets`, `ctx.instance_secrets`)**
+
+- Interface: `get(key)`, `set(key, value)`, `delete(key)`. Values are
+  JSON-shaped.
+- The core keeps them in `/etc/burrow/<id>.json`, mode 0600, directory 0700
+  (`BURROW_STATE_DIR` relocates it for tests). It is never stored in UCI and
+  never shown in LuCI.
+- Each `set`/`delete` is an atomic write under the core's own lock.
+  Read-modify-write sequences that span an HTTP call (refresh-token rotation)
+  need `ctx.lock`.
+- Provider scope holds the account: tokens, session, account number.
+  **`logout` must leave the provider scope empty.**
+- Instance scope (`ctx.instance_secrets`, only in an instance context) holds
+  what belongs to one instance's key, e.g. Proton's Ed25519 seed. It survives logout because keys outlive sessions. The core
+  deletes it after `unregister_key` when the instance's key is discarded.
+- The core keeps non-secret registration metadata (§8.2) in its own state.
+  The provider does not have to store it.
+
+## 6. Authentication
+
+Sessions are **account-wide per provider**: one account per provider per
+router, shared by all instances of that provider. This is how Proton and Nord
+work today. Several accounts of one provider would need a contract change.
+
+### 6.1 `session_status(ctx)` → status
+
+`{ logged_in: bool, account?: string, expires_at?: int, action?: id }`
+
+- **Local only: no network request.** The UI polls it every few seconds. The
+  suite checks this.
+- `expires_at`: when the session ends and the user must sign in again. Once
+  `ctx.now()` passes it, `logged_in` must be false. This is the session, not
+  the account's paid time: Mullvad's account expiry belongs in
+  `account_info`.
+- `action`: what the UI should prompt for. The core knows `login` (show the
+  login form) and `second_factor` (resume a pending login). Any other id
+  (e.g. `account_expired`) is rendered by the plugin.
+
+### 6.2 `login(ctx, payload)` → result
+
+The payload is relayed unchanged from the plugin's form. The payload for each
+login type:
+
+| `login` | payload(s) | notes |
+|---|---|---|
+| `token` | `{ token }` | One step (Nord: the access token from the dashboard). |
+| `account_number` | `{ account_number }` | One step (Mullvad: 16 digits). |
+| `browser_srp` | 1. `{ step: 'info', username }` → `next: { step: 'proof', data: { modulus, server_ephemeral, salt, srp_session, version } }` 2. `{ step: 'proof', username, srp_session, client_ephemeral, client_proof }` → `ok` or `next: { step: 'totp' }`, either with `data: { server_proof }` 3. `{ step: 'totp', code }` → `ok` | The password never leaves the browser. The plugin computes the proof and checks `server_proof`. |
+| `none` | — | `login` returns `{ ok: true }` and does nothing. |
+
+- Any type may answer `next` (e.g. a second factor). The plugin then sends
+  `{ step: next.step, … }`.
+- While a step is pending, `session_status` reports `logged_in: false` with
+  `action: 'second_factor'`.
+- A successful result may carry `account` (display string) and `data` (for
+  the plugin).
+- Errors:
+  - `bad_credentials`: the payload was refused.
+  - `second_factor`: a wrong code. The pending session stays, so the user can
+    retype it.
+  - `client_rejected`: version gate, captcha.
+  - `rate_limited`, `network`, `provider`: see §10.
+
+### 6.3 `logout(ctx)` → result
+
+Best-effort server-side revocation, then the local session is forgotten
+**whatever the API said**. Afterwards the provider scope of `ctx.secrets` is
+empty. Before calling it, the core takes down every instance of the provider
+(today's Proton policy). Registrations are not removed: they outlive the
+session.
+
+### 6.4 `maintain(ctx)` → result (optional)
+
+Called by the daemon on its tick (about once a minute) and before
+`fetch_servers` / `register_key`. It refreshes whatever needs refreshing
+(access tokens, rotating refresh tokens) and **must be cheap when nothing is
+due**.
+
+- On a definitive refusal, the provider drops the session and returns
+  `session_expired`.
+- Network trouble returns `network` and leaves the session alone.
+
+### 6.5 `account_info(ctx)` → `{ ok, account }` (optional)
+
+Online, on demand, for the account card:
+`account: { name?, plan?, expires_at?, devices_used?, devices_max? }`. With
+no session it returns `not_logged_in`.
+
+## 7. Servers
+
+### `fetch_servers(ctx)` → `{ ok: true, servers: [Server] }`
+
+- Called by the cache-update worker, never inside an rpcd request. May take
+  up to a few minutes.
+- It may report progress with `ctx.progress`. This is optional and the suite
+  does not require it; without it the UI shows only "running".
+- Returns the **whole** list, normalized. The core validates it
+  (`validate_servers`), groups it into the country/city tree, stores it (one
+  cache file per provider), serves it to the UI and selects from it.
+- On failure, the core keeps the previous cache: a stale list still lets
+  rotation work.
+- The provider drops servers that are offline or unusable for WireGuard.
+- The provider keeps no raw response once it has normalized it. Large bodies
+  (Proton's is about 13 MB) should be parsed incrementally where possible.
+  The provider never holds the parsed body and the normalized list in full at
+  the same time.
+
+### The normalized `Server`
+
+| field | type | required | meaning |
+|---|---|---|---|
+| `id` | string `^[A-Za-z0-9][A-Za-z0-9#._:+-]{0,63}$` | yes | Stable and unique within the list. It is what `option fixed_server` pins and what rotation excludes. Proton: the logical name (`NL#85`). Nord: the hostname. Mullvad: the relay hostname. |
+| `name` | string ≤128 | yes | Display name. |
+| `country` | `^[a-z]{2}$` | yes | ISO 3166 alpha-2, lower case, of the **exit** (the visible IP). The provider maps non-ISO codes (Proton `UK` → `gb`). |
+| `city` | string ≤128 | yes | Display name of the exit city (may be empty). |
+| `city_code` | `<country>-<slug>`, `^[a-z]{2}-[a-z0-9]+(-[a-z0-9]+)*$` | yes | Location code used by `list locations`. It starts with `country`. |
+| `entry_country` | `^[a-z]{2}$` | no | For `'fixed'` multi-hop servers: where the tunnel enters (Secure Core `ch`, Double VPN's first country). |
+| `load` | int 0..100 or null | no | Current load in percent. Null when the service publishes none (Mullvad). |
+| `score` | number | no | Provider ranking hint, lower is better (Proton `Score`). Informational: core selection is uniform random within the filters. |
+| `hop_modes` | array of declared hop-mode ids, non-empty | yes | Which modes this server serves. Proton and Nord servers serve exactly one. A Mullvad relay serves both `standard` and `multihop`. |
+| `ipv6` | bool | yes | Whether the server forwards IPv6 through the tunnel. It must agree with `capabilities.ipv6`. |
+| `features` | array of declared feature ids | no | Tags for the UI (§4). |
+| `aliases` | array of ids | no | Other names that should match a pin, e.g. Proton per-server domains. They must not collide with another server's `id`. |
+| `endpoints` | array of 1..16 `{ host, host6?, port, public_key, hop_port? }` | yes | How to reach the server. `host` is an **IPv4 or IPv6 literal, never a name**: the underlay gate, the endpoint guard and the uplink reconcile all key on the address, and a name would need a DNS lookup outside the tunnel. `host6` is an optional IPv6 entry address. `port` is the port a single-hop peer uses. `public_key` is the server's WireGuard key. `hop_port` is the port on an entry server that forwards to this server when it is the exit of an `entry: 'select'` mode (Mullvad's per-relay `multihop_port`). Proton: one endpoint per physical server of a logical. |
+| `raw` | object, ≤1 KiB as JSON | no | Provider-private data (e.g. Mullvad's selection `weight`). Stored for every server, so keep it small. The core and UI ignore it, and `peer()` must not need it for anything §9 checks. |
+
+All text fields are single-line and at most 128 characters. They travel over
+ubus (1 MiB frames) and into the tmpfs cache.
+
+## 8. Keys
+
+### 8.1 Three ways a key comes to exist
+
+| style | provider | `key_source` | what `register_key` gets and returns |
+|---|---|---|---|
+| **Device registration**: the client makes a key and registers its public half. Limited slots. | Mullvad | `core` | gets `{ public_key }`; returns addresses and a device id |
+| **Certificate registration**: the provider's own key type, from which the WireGuard key is derived. Expires and is renewed. | Proton | `provider` | gets `null`; generates an Ed25519 key (via `ctx.exec` openssl), keeps the seed in `ctx.instance_secrets`, registers it, derives the X25519 key, returns `private_key`, addresses, serial, `expires_at`, `refresh_at` |
+| **Assigned key**: the service hands out the private key. | Nord | `provider` | gets `null`; fetches the account's key; returns `private_key` and the fixed address |
+
+The key is **per instance, not per server**. One registration works on every
+server of the provider. Rotation and the apply loop only change the peer,
+never the key. This is why `peer()` must be offline (§9) and why the core
+never calls `register_key` while choosing a server.
+
+### 8.2 `register_key(ctx, key, prev)` → `{ ok: true, registration }`
+
+- `key`: `{ public_key }` when `key_source` is `core`, otherwise `null`. The
+  core keeps the private half and never passes it to the provider.
+- `prev`: the registration the core stored for this instance, or `null` for a
+  first registration. With `prev`, the call is a **renewal**: re-register the
+  same key (Proton `Renew`), upload a rotated key to the same device
+  (Mullvad `PUT …/pubkey`), or fetch the assigned key again (Nord). It must
+  not take another device slot.
+- `ctx.instance` names the instance. A provider may use it to name the
+  device.
+
+**Registration**:
+
+| field | type | required | meaning |
+|---|---|---|---|
+| `private_key` | WireGuard key | iff `key_source == 'provider'` | The interface's private key. The core writes it to `/etc/config/network` on the interface, as today, and strips it from everything it stores. |
+| `public_key` | WireGuard key | no | Informational. |
+| `addresses` | array of `address/prefix`, non-empty, at least one IPv4 | yes | The tunnel addresses for the interface: Proton's fixed `10.2.0.2/32` + `fd54:…:2/128`, Nord's `10.5.0.2/16`, Mullvad's per-device `/32` + `/128`. **The core persists them.** Mullvad does not return them again when listing devices. |
+| `dns` | `{ v4: [..], v6?: [..] }` | when a `dns` variant has `from_registration` | Resolvers bound to this registration. |
+| `id` | string | no | Provider handle: certificate serial, device id. Used by `unregister_key` and for matching devices to instances. |
+| `name` | string | no | Device name as the service shows it. |
+| `expires_at` | int | no | When the registration stops working. |
+| `refresh_at` | int, ≤ `expires_at` | no | When the provider wants it renewed (Proton `RefreshTime`). |
+
+The core stores the registration (minus `private_key`) per instance in its
+root-only state. It schedules a renewal at `refresh_at`, or a margin before
+`expires_at` when only that is given, and shows the expiry in the status. The
+core decides the order: Proton's rule *register before persisting the key* is
+now core policy for every provider. A failed registration never leaves an
+orphaned key on the interface.
+
+### 8.3 `unregister_key(ctx, registration)` → result
+
+- Called when an instance is deleted or its credentials are cleared, and
+  before the core discards a key.
+- **Idempotent**: an already-removed registration is `ok`.
+- When the service cannot remove it, answer
+  `{ ok: true, retained: true, message }`. The core logs the message and
+  shows it. Example: Proton's token cannot revoke a certificate, so the
+  provider shortens it to minutes.
+- With nothing to remove, it is a no-op (Nord).
+- Failure is logged, but it does not block the deletion.
+
+### 8.4 Device limit
+
+When `capabilities.device_limit` is set:
+
+- `list_devices(ctx)` (account-wide) → `{ ok, devices: [ { id, name, created_at? } ] }`.
+  These are the account's registrations, including other devices (phones,
+  other routers). The core marks which belong to which instance by matching
+  `id` against its stored registrations.
+- `remove_device(ctx, id)` (account-wide) → result. Frees a slot. The UI
+  offers it after a `device_limit` error.
+- `register_key` on a full account → `error.code = 'device_limit'`.
+- The suite checks that a renewal (`prev` given) leaves the account's device
+  set exactly as it was (same ids, same count), on a normal account and on a
+  full one. It also checks that two instances get two registrations and that
+  unregistering one leaves the other in place.
+
+## 9. Peer
+
+### `peer(ctx, server, hop_mode, entry)` → `{ ok: true, peer }`
+
+**Offline and cheap.** Rotation and apply call it for every candidate. It
+makes no network request (the suite checks this), uses only the arguments,
+`ctx.options` and constants, and never registers anything.
+
+- `server`: a `Server` from the cache.
+- `hop_mode`: a declared id that `server.hop_modes` lists. Otherwise the
+  answer is `invalid_input`. It never maps silently onto another mode.
+- `entry`: for `'select'` modes, the entry server the core chose (a different
+  server that also carries the mode, filtered by the instance's entry
+  locations). For other modes it is `null`, and a non-null entry is
+  `invalid_input`.
+
+**Peer** (exactly these fields; anything else is refused):
+
+| field | type | required | meaning |
+|---|---|---|---|
+| `endpoint_host` | IPv4/IPv6 literal | yes | See the correspondence rule below. |
+| `endpoint_port` | int 1..65535 | yes | See below. |
+| `public_key` | WireGuard key | yes | See below. |
+| `allowed_ips` | array of prefixes, non-empty | yes | Normally `0.0.0.0/0` and `::/0`. `::/0` is kept even without tunnel IPv6, so IPv6 cannot leak around the tunnel (Nord today). |
+| `preshared_key` | WireGuard key | no | |
+| `persistent_keepalive` | int | no | Default 25. |
+
+The core writes the peer section and stamps the interface with normalized
+values: `burrow_server` = `server.id`, country and city codes, and
+`burrow_ipv6` = `server.ipv6 && hop_mode.ipv6`. It never stores a provider's
+raw feature bitmask.
+
+**Correspondence rule.** A peer leads to the servers it was asked for, with
+host, port and key taken together from the records, never mixed or invented:
+
+- `entry: 'none'` or `'fixed'`: there is **one endpoint E of `server`** with
+  `endpoint_host` ∈ {E.host, E.host6}, `endpoint_port` = E.port and
+  `public_key` = E.public_key, when every provider option is at its declared
+  default. A provider option may legitimately change the port (Mullvad lets
+  the user pick one from its port ranges). Then only the port differs, and
+  only in the way the option says.
+- `entry: 'select'`: `endpoint_host` is a host of one endpoint of `entry`,
+  and there is **one endpoint X of the exit `server`** with
+  `public_key` = X.public_key and `endpoint_port` = X.hop_port.
+
+The suite checks both forms with the declared option defaults.
+
+Single-peer constructions for every mode we know:
+
+- Proton Secure Core: the server's own entry IP, port and key. The
+  partner-country entry is part of the logical server (`entry: 'fixed'`).
+- Nord Double VPN: the Double VPN server's own IP, port and key (`'fixed'`).
+- Mullvad multihop: the **entry** relay's IP, the **exit** relay's
+  `hop_port` (its `multihop_port`), and the **exit** relay's key
+  (`'select'`).
+
+A construction that needs two peers on one interface (Mullvad's own app
+nests WireGuard) is outside contract version 1.
+
+## 10. Error model
+
+`error = { code, message, retry_after? }`.
+
+- `message` is one line of at most 512 characters, meant for the user. Show
+  the provider's own text verbatim when there is one, and add advice after
+  it, never instead of it. Proton lesson: guessing at codes once cost a
+  locked-out user three days.
+- `retry_after`: seconds, when the service said how long to wait.
+
+| code | meaning | core reaction |
+|---|---|---|
+| `not_logged_in` | No session at all. | UI shows the login form. Nothing is retried. |
+| `session_expired` | The service refused the session (401 after a failed refresh, `INVALID_ACCOUNT`, revoked token). The provider has already dropped it. | Status → logged out with action `login`. The daemon stops refreshing. Instances keep their keys and keep running as long as the tunnel works. |
+| `bad_credentials` | The login payload was refused. | Login form error, no retry. |
+| `second_factor` | A wrong second-factor code. The pending session stays. | Login form asks again. |
+| `rate_limited` | Too many requests (429, Cloudflare page, Proton anti-abuse). | No retry before `retry_after` (or the core's back-off). The UI pauses its login button. |
+| `network` | No response, a timeout, or a 5xx: transient. | **Never logs out, never discards a key.** Retried on the next tick. |
+| `device_limit` | No free device slot. | The UI opens the device list. |
+| `account_inactive` | The account exists but cannot connect (unpaid, expired). | Status shows it. No retry loop. |
+| `client_rejected` | The service refuses this client (Proton version gate 5003, captcha 9001). | Shown verbatim with provider advice, e.g. the `<id>_app_version` option. |
+| `invalid_input` | The core passed something the provider cannot use (wrong hop mode, missing key). | Logged as a core bug. |
+| `unsupported` | The provider does not do this. | Feature hidden. |
+| `busy` | A `ctx.lock` is held elsewhere. | Retried shortly. |
+| `provider` | Anything else. | Shown verbatim. |
+
+The suite checks the mapping for no response (`network`), 5xx (`network`),
+429 (`rate_limited`, with `retry_after`), a refused session
+(`session_expired`, and afterwards logged out), a full account
+(`device_limit`), and refused credentials (`bad_credentials`). It also checks
+that a session survives `network` and `rate_limited`.
+
+## 11. Provider options in UCI
+
+- **Declared, not discovered.** A provider lists its options in
+  `capabilities.options`:
+  `{ name, scope: 'globals'|'instance', type: 'string'|'bool'|'int'|'enum', default, values? (enum), min?/max? (int), pattern? (string, a regexp) }`.
+  `default` is required, because it is the fallback for an invalid value.
+  It must pass the declaration's own rules: inside `min`/`max`, one of
+  `values`, matching `pattern` (an empty string default is allowed for a
+  string). `validate_capabilities()` refuses one that does not, because a
+  fallback that is itself invalid would hand the provider exactly what the
+  check was meant to keep out.
+- **Naming.** In `/etc/config/burrow` the option is `<id>_<name>`:
+  `option proton_app_version 'linux-vpn-gtk@4.18.2'`. Scope `globals` options
+  live in `config globals 'globals'`. Scope `instance` options live in the
+  `config instance` section. The name is declared **without** the prefix, and
+  the core adds it, so a provider can only reach its own options.
+- **Who validates.**
+  1. The core reads the value and checks type, `values`, `min`/`max` and
+     `pattern`. It rejects multi-line values before any pattern test,
+     because of REG_NEWLINE. An invalid value falls back to `default`, with
+     one log line.
+  2. The provider's optional `validate_options(opts)` returns a list of
+     problems for rules the declaration cannot express. Those also fall back
+     and are logged.
+  3. The LuCI plugin validates the same rules in the form.
+- **No secrets.** An option cannot be marked secret. Secrets live in
+  `ctx.secrets` (`validate_capabilities` refuses `secret: true`).
+- **Core options stay core.** `hop_mode` and `vpn_dns` are core options whose
+  value space comes from capabilities. `locations`, `fixed_server`, `mtu`,
+  routing, rotation and similar have no provider prefix and mean the same for
+  every provider.
+
+## 12. Provider rpc methods
+
+Some UI needs have no contract function, such as Proton's client-version
+picker. A provider can export
+`rpc: { <name>: { access: 'read'|'write', call: function(ctx, args) → result } }`.
+
+- The core exposes one rpcd method: `provider_rpc { provider, method, args }`.
+- `access` decides which half of the LuCI ACL may call it.
+- Calls run with an account-wide `ctx` and follow every rule here: the result
+  envelope, no UCI, `ctx` only.
+
+Anything the core must *act* on cannot be an rpc method. It needs a contract
+function, and therefore a contract change.
+
+## 13. The LuCI plugin (draft)
+
+The LuCI app finalizes this section. The shape is fixed now so that the
+backend does not assume a UI it cannot get.
+
+- **Location.** Each provider ships
+  `htdocs/luci-static/resources/burrow/provider/<id>.js` in its own package.
+  The core view loads it with `L.require('burrow.provider.<id>')`.
+- **Contents.** The plugin is a `baseclass.extend({ … })` with:
+
+  | member | purpose |
+  |---|---|
+  | `contract_version` | Must equal the backend's. The view refuses a mismatched plugin. |
+  | `id`, `label` | Provider id and the translated service name. |
+  | `hopModes` | `{ <id>: { label, description } }` for every declared hop mode. |
+  | `features` | `{ <id>: { label, badge } }` for every declared feature. |
+  | `dns` | `{ <id>: label }` for every dns variant. |
+  | `renderLogin(api)` | Returns the login form node. `api.login(payload)` relays to rpcd and resolves with the result. The plugin handles `next` steps, including browser-side crypto. Proton's `srp.js` and `vendor/bcrypt.js` move into the plugin. |
+  | `describeServer(server)` | Optional extra nodes for a server row: badges, `entry_country → country`. |
+  | `renderSettings(api)` | The provider-settings block for the `<id>_*` options. `api.uci` is LuCI's uci model and `api.rpc(method, args)` calls `provider_rpc`. |
+  | `statusAction(action, api)` | Optional. Label and handler for `session_status.action` ids the core does not know. |
+  | `describeError(error)` | Optional. Advice appended after the provider's message, e.g. Proton 5003. |
+  | `renderAccount(info)` | Optional. The account card from `account_info`. |
+- **What the core view owns.** Everything else: instances, the server picker
+  built from the normalized tree, filters from `capabilities`, routing, IPv6,
+  DNS, rotation, apply/status, paging.
+- **What the plugin never sees.** Endpoints, keys, `raw`. The server rows sent
+  to the UI omit them.
+- **Translations.** Provider strings live in the provider package's po
+  files. Shared strings stay in `burrow.pot`.
+
+## 14. Versioning
+
+- `CONTRACT_VERSION` in `contract.uc` is a single integer. Both a provider
+  module and a LuCI plugin declare the version they were written for. The
+  core loads a provider only if it matches exactly. A provider that fails
+  `validate_provider()` is not loaded at all: its instances show "provider
+  unavailable", and the reason goes to the log.
+- **Bump the version** for any change a provider written against the old
+  version could trip over: a new required function or capability, a
+  narrowed value space, a changed meaning or return shape.
+- **Do not bump it** for a purely additive optional field or function. A
+  provider that does not know it does not set it, and the core treats it as
+  absent.
+- **How a change is made:** one pull request changes this document,
+  `contract.uc`, the suite, every provider in the repository and the plugins
+  together, bumps the version when the rules above say so, and adds a line
+  to the changelog below. A change that a provider needs and the core does
+  not yet support is a contract change, not a provider workaround.
+
+| version | change |
+|---|---|
+| 1 | First version. |
+
+## 15. What the core guarantees
+
+These are core obligations, written down so that the core builds them and
+the Nord and Mullvad providers can rely on them without a core change:
+
+- One cache file, fetch status and lock **per provider**. Instances of
+  different providers run side by side.
+- Selection filters on `Server.hop_modes`, `country`/`city_code`, `id`/`aliases`
+  (pins), `Server.ipv6 && hop_mode.ipv6` (IPv6 requirement), and nothing
+  else. Every hop mode is a separate fleet.
+- Entry selection for `'select'` hop modes. The entry is a different server
+  that carries the mode, filtered by the instance's entry locations. This is
+  needed by Mullvad and unused by Proton and Nord. **The core builds it.**
+- The IPv6 policy (`ipv6_mode`, `require_ipv6`) is derived from
+  `capabilities.ipv6` and the hop-mode descriptors. No hop-mode name is
+  hard-coded. The old "only `standard` can carry IPv6" rule becomes the
+  per-mode `ipv6` flag.
+- Tunnel addresses come from the registration. Routing skips the instance's
+  own address prefixes instead of a hard-coded `10.2.0.0/16` / `10.5.0.0/16`.
+- DNS addresses come from `capabilities.dns` / the registration. The UI shows
+  the actual addresses.
+- `peer()` is called per candidate. `register_key` is called once per
+  instance plus renewals, never per server.
+- Register before persisting. Unregister on delete and clear. The private key
+  stays on the interface in `/etc/config/network`, and nowhere else.
+- Redaction of every known secret in logs, and the `ctx.http` sink guards.
+- Brand-free core identifiers: config `burrow`, stamps `burrow_*`, log tag
+  `burrow`, firewall rule names without a service name.
+
+## 16. Fit check
+
+Each provider is walked through every contract function: what it returns or
+does, what does not fit, and the decision. Proton and Nord are checked
+against the code of their current standalone packages (Proton 0.7.8, Nord 1.5.1).
+Mullvad is checked against its live API and its open-source app.
+
+### 16.1 Proton VPN
+
+| function | what Proton does |
+|---|---|
+| identity | `id: 'proton'`, `name: 'Proton VPN'` |
+| capabilities | `login: 'browser_srp'`; `hop_modes: [standard (none, ipv6 true), secure_core (fixed, ipv6 false), tor (none, ipv6 false)]`; `ipv6: 'per_server'` (Features bit 16); `dns: [standard: 10.2.0.1 / fd54:20a4:d33b:b10c:0:2:0:1]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: true`; `features: [p2p, streaming, free]`; `options: [app_version (globals, string, pattern ^linux-vpn-[a-z0-9-]+@N.N.N$)]` |
+| session_status | From the stored session (`session_expires_at`, `twofa`). It replaces the `no_session/needs_2fa/expired/active` states: `logged_in` plus `action` `login` / `second_factor`. |
+| login | The three SRP steps above. 8002 → `bad_credentials`. A wrong TOTP → `second_factor`. 5002/5003/2064 and 9001 → `client_rejected` with Proton's text plus today's advice. |
+| logout | `DELETE /auth` best effort, then forget the session. |
+| maintain | The access-token refresh, under `ctx.lock('session', 90, …)` with a re-read under the lock (single-use refresh token). 400/401/422 → `session_expired`; 0/5xx → `network`. |
+| account_info | `/vpn` → plan, tier, max connections, devices used (today's rpcd `account`). |
+| fetch_servers | `/vpn/logicals` (authenticated, about 13 MB) with `large: true` and `max_size` 24 MiB (today's cap). The raw `body` goes through today's `normalize_body()` walk unchanged (§5). One `Server` per logical: `id` = Name, `aliases` = physical Domains, `endpoints` = `Servers[]` with Status ≠ 0 (EntryIP, X25519PublicKey, 51820), `country` = ExitCountry, `entry_country` = EntryCountry, `hop_modes` from bits 1/2, `ipv6` from bit 16, `features` from bits 4/8 and Tier 0. |
+| register_key | `key = null`. Ed25519 via `ctx.exec(openssl)`, WG key = SHA-512(seed)[0:32], seed → `ctx.instance_secrets`. `POST /vpn/v1/certificate` → `{ private_key, addresses: [10.2.0.2/32, fd54:20a4:d33b:b10c:0:2:0:2/128], id: SerialNumber, expires_at, refresh_at: RefreshTime }`. With `prev`: rebuild the PEM from the seed, `Renew: true`. |
+| unregister_key | Tombstone (renew to 10 minutes) → `{ ok: true, retained: true, message }`. Without a seed, it looks the key up via the certificate listing. |
+| list/remove_device | Not required (no enforced limit known). The certificate listing can back an optional `list_devices` later. |
+| peer | `endpoint_host` = the endpoint's EntryIP, port 51820, X25519 key, `allowed_ips` both families. Unchanged from today. |
+| rpc | `client_versions` (read): today's version picker. |
+| plugin | SRP and bcrypt in the browser, the version picker, Secure Core `entry_country → country`, the `free` badge. |
+
+What did not fit, and the decision:
+
+- **Raw `Features` bitmask in network UCI and in the browser** → normalized
+  `Server.ipv6`/`features`. The core stamps `burrow_ipv6`.
+- **"IPv6 only in Standard"** (a fleet statistic turned into code) → the
+  per-mode `ipv6` flag.
+- **Fixed addresses and DNS in core constants** → registration `addresses`
+  and `capabilities.dns`.
+- **Openssl with the seed in argv** (`sh -c … sh <seed>`) → it must go
+  through `ctx.exec` stdin. This is a small rewrite in the Proton provider.
+- **Legacy seed-in-UCI repair** (`migrate_legacy_key` reads and writes
+  network UCI) → becomes a core migration step. The provider
+  never reads UCI.
+- **NetShield** (DNS filtering bound to the certificate's `Features`, not to
+  the resolver address) is not exposed today. If it is added, it becomes a
+  provider option consumed by `register_key`, with a renewal to apply it. No
+  contract change.
+- **Tier** is shown but not enforced today. It stays a `free` feature tag.
+  The provider does not filter the list.
+
+### 16.2 NordVPN
+
+| function | what Nord does |
+|---|---|
+| identity | `id: 'nord'`, `name: 'NordVPN'` |
+| capabilities | `login: 'token'`; `hop_modes: [single (none, ipv6 false), multihop (fixed, ipv6 false), onion (none, ipv6 false)]`. These ids are today's UCI values, so migration needs no rewrite. `ipv6: 'none'`; `dns: [standard: 103.86.96.100, 103.86.99.100; threat: 103.86.96.96, 103.86.99.99]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `options: []` |
+| session_status | `logged_in` = a token is stored. No expiry. |
+| login | `{ token }` (64 hex). `GET /v1/users/services/credentials` with Basic `token:<t>` verifies it. 401 → `bad_credentials`. **Change:** the token is kept in `ctx.secrets`, root-only (today it is used once and discarded), so new instances and key refreshes work without asking for it again. Migration has nothing to move for Nord. |
+| logout | Forget the token. |
+| fetch_servers | Public, paged (250 per page), `wireguard_udp` filter, `ctx.progress` per page. `id` = hostname (today's pins keep working). **Change:** `endpoints[].host` = `station` (the IP) instead of the hostname, because the core's underlay and guard need an IP. Hop mode from today's hostname/name patterns. `entry_country` for Double VPN. `load`. `ipv6: false`. |
+| register_key | `key = null`. Credentials → `nordlynx_private_key` → `{ private_key, addresses: ['10.5.0.2/16'] }`. 401 → `session_expired`. A Cloudflare 429 page → `rate_limited`. |
+| unregister_key | No-op `{ ok: true }`. |
+| peer | `station:51820`, the technology's public key, `allowed_ips` both families (`::/0` blackholes IPv6 into the tunnel, as today). |
+| plugin | Token field, onion/Double VPN labels, DNS labels. |
+
+What did not fit, and the decision:
+
+- **No session** → a stored token is the session.
+- **Assigned key** → `key_source: 'provider'`.
+- **`10.5.0.0/16` hard-coded in core routing** → derived from the
+  registration.
+- **`block_ipv6`** → the core's `ipv6_mode` (`block`/`off`). `auto` is hidden
+  because `ipv6` is `'none'`.
+- **Groups (P2P, Obfuscated, Dedicated IP)** are not used today. They can
+  become `features` or hop modes later without a contract change.
+- **A token pattern in core redaction** → generic redaction of stored
+  secrets and login payload values.
+
+Nord gains core features it lacked (underlay gate, steering, watchdog) with no
+contract change.
+
+### 16.3 Mullvad
+
+Checked on 2026-11-29. "Verified live" means seen in a real response.
+"Verified in source" means read in `mullvad/mullvadvpn-app` at commit
+`a28986ada17e1bd49220cee4e7807748e550e2f2`. "Documented" means read on
+mullvad.net. Everything else is marked **unverified**. The trimmed relay
+samples are in `burrow/tests/fixtures/mullvad_relays_sample.json` (app API)
+and `mullvad_www_relays_sample.json` (www API).
+`burrow/tests/test_mullvad_sample.uc` asserts every claim of the "verified
+live" kind below and maps the sample onto contract servers, peers and a
+registration with the contract's own validators.
+
+| function | what Mullvad does |
+|---|---|
+| identity | `id: 'mullvad'`, `name: 'Mullvad VPN'` |
+| capabilities | `login: 'account_number'`; `hop_modes: [standard (none, ipv6 true), multihop (select, ipv6 true)]`; `ipv6: 'all'`; `dns: [standard: 10.64.0.1 / fc00:bbbb:bbbb:bb01::1, plus blocking variants 100.64.0.<mask>, IPv4 only]`; `device_limit: 5`; `key_source: 'core'`; `servers_need_login: false`; `features: [owned]`; `options: [port (instance, int)]` |
+| session_status | `logged_in` = an account number is stored. The access token is refreshed by `maintain`. The account's paid expiry is not a session expiry: it goes to `account_info` and `action: 'account_expired'`. |
+| login | `POST https://api.mullvad.net/auth/v1/token { account_number }` → `{ access_token, expiry }` (source). An invalid account → `400 {"code":"INVALID_ACCOUNT","error":"Bad account number"}` (**verified live**, one call) → `bad_credentials`. |
+| maintain | Renew the access token before `expiry`. `INVALID_ACCESS_TOKEN` → fetch a new one and retry once (source). `INVALID_ACCOUNT` → `session_expired`. |
+| account_info | `GET /accounts/v1/accounts/me` → `{ id, expiry }` (source). |
+| fetch_servers | `GET /app/v1/relays` (public: **verified live**: 200, about 680 KB, ETag, 304 on `If-None-Match`) merged by hostname with `GET /www/relays/wireguard/` (public, **verified live**) for `multihop_port`. Inactive relays are dropped. `id` = hostname, `country` = location prefix, `city_code` = location key (already `cc-city`), `city` from `locations`, `load: null`, `ipv6: true`, `endpoints: [{ host: ipv4_addr_in, host6: ipv6_addr_in, port: 51820, public_key, hop_port: multihop_port }]`, `raw: { weight }`, `features` from `owned`. |
+| register_key | `POST /accounts/v1/devices { pubkey, hijack_dns: false }` → 201 `{ id, name, pubkey, ipv4_address, ipv6_address, … }` (source) → `{ id, name, addresses: [ipv4_address, ipv6_address] }`. With `prev`: `PUT /accounts/v1/devices/{id}/pubkey { pubkey }` → 200 (source). `MAX_DEVICES_REACHED` → `device_limit` (code in source). 429 → `rate_limited` (source treats 429 as throttling). |
+| unregister_key | `DELETE /accounts/v1/devices/{id}` → 204. `DEVICE_NOT_FOUND`/404 → `ok` (source). |
+| list/remove_device | `GET /accounts/v1/devices` → `{ id, name, pubkey, created, … }`, **without addresses** (source). That is why the core persists the registration's addresses. `remove_device` = `DELETE`. |
+| peer | standard: `ipv4_addr_in` (or `ipv6_addr_in`), `ctx.options.port` (default 51820; the relay list's `port_ranges` are `[[53,53],[123,123],[4000,33433],[33565,51820],[52001,60000]]`, **verified live**), relay key. multihop: the **entry** relay's IP, the **exit** relay's `hop_port` (= `multihop_port`), the **exit** relay's key (documented in Mullvad's WireGuard guide; the guide's own example matches today's live data). |
+| plugin | Account-number field, device list with free/used slots, entry-location picker for multihop, DNS blocking labels. |
+
+Mullvad facts:
+
+- **Verified live** (relay list fetched on 2026-11-29):
+  - 559 WireGuard relays, 530 active, 50 countries, 91 cities.
+  - Every relay has `ipv6_addr_in`.
+  - No load field.
+  - No per-relay port in the app API. `multihop_port` exists only in the www
+    API: unique per relay, 3002–3622.
+  - Gateways `10.64.0.1` / `fc00:bbbb:bbbb:bb01::1`.
+  - `weight` is present (0–500).
+  - The www and app lists agree on keys, addresses and activity (0
+    differences).
+- **Verified in source:**
+  - The token, device, account and error-code endpoints and shapes above.
+  - The app now downloads the list via `trl/v1` (Sigsum-signed). The body is
+    byte-identical to `app/v1/relays` (**verified live**: the digest is its
+    sha256).
+  - `weight` is a selection weight, not load.
+  - The blocking DNS masks: ads 1, trackers 2, malware 4, adult 8,
+    gambling 16, social 32.
+- **Documented:** five devices per account (mullvad.net pricing and terms of
+  service). A router and everything behind it counts as one device.
+- **Unverified:**
+  - The HTTP status of `MAX_DEVICES_REACHED`.
+  - A successful token response and the token lifetime.
+  - The CIDR prefixes of device addresses (assumed `/32` and `/128`).
+  - Rate limits and `Retry-After`.
+  - That multihop via `multihop_port` forwards traffic today (not tested end
+    to end).
+  - That the resolvers answer.
+  - That `app/v1/relays` and the www API stay available (the app no longer
+    uses them).
+
+The Mullvad provider must verify these with a real account before relying
+on them.
+
+What did not fit, and the decision:
+
+- **Multihop picks two relays.** The draft had no way to express this.
+  Decision: hop-mode `entry: 'select'`, with the entry passed to `peer()`.
+  The core builds entry selection.
+- **Mullvad's app builds multihop as two nested peers.** This does not fit a
+  single-peer `Peer`. Decision: use the documented single-peer
+  `multihop_port` method. Nested multihop is out of scope for version 1.
+- **No load** → `load` is optional.
+- **`weight`** → `raw`. The core's selection is uniform random. Ignoring
+  Mullvad's weights is an accepted deviation (`include_in_country` is true
+  everywhere today).
+- **Per-device addresses, not returned by the list** → registration
+  `addresses`, persisted by the core.
+- **Account expiry vs session expiry** → kept apart (§6.1).
+- **DAITA, quantum-resistant tunnels, obfuscation** (Shadowsocks, QUIC, LWO)
+  need Mullvad's own client. They are not supported, and the README must say
+  so.
+- **Relay-list signatures (Sigsum)** are not verified by burrow. The list
+  comes over TLS from `api.mullvad.net`, as for the other providers.
+
+### 16.4 Generic WireGuard (optional)
+
+`login: 'none'`, `key_source: 'provider'` (the key comes from the imported
+`.conf`), `servers_need_login: false`, one server per imported peer. The
+server list is "fetched" from the provider's own instance secrets, where the
+import put the configurations. `dns: [{ id: 'config', from_registration: true }]`.
+Addresses and DNS come back in the registration. It fits without a contract
+change, as long as the import itself is a provider rpc method (`write`
+access) and a `.conf` endpoint given as a host name is resolved at import
+time.
+
+## 17. Feature mapping
+
+| concept | Proton | Nord | Mullvad | in the contract |
+|---|---|---|---|---|
+| single hop | `standard` | `single` | `standard` | hop mode, `entry: 'none'` |
+| double hop | Secure Core: the logical encodes a partner-country entry (`EntryCountry`) | Double VPN: the server encodes both countries | multihop: the user picks entry and exit; entry IP + exit `multihop_port` | `'fixed'` / `'fixed'` / `'select'`; `Server.entry_country` for fixed |
+| Tor | Tor servers (bit 2) | Onion over VPN | — | its own hop mode, `entry: 'none'`. Never chosen implicitly, because servers carry only their own mode |
+| tunnel IPv6 | per server (bit 16), adaptive `ipv6_mode auto/block/off` + `require_ipv6` | none (`block_ipv6`) | every relay | `capabilities.ipv6` = `per_server` / `none` / `all`, and the per-mode `ipv6` flag |
+| IPv6 in multi-hop modes | none (0/122 Secure Core, 0/7 Tor have bit 16) | — | yes | hop-mode `ipv6` |
+| P2P | bit 4 | group (not used today) | — | feature `p2p` |
+| streaming | bit 8 | — | — | feature `streaming` |
+| free tier | Tier 0 | — | — | feature `free` |
+| owned hardware | — | — | `owned` | feature `owned` |
+| in-tunnel DNS | 10.2.0.1, fd54:20a4:d33b:b10c:0:2:0:1 | standard 103.86.96.100/103.86.99.100, threat protection 103.86.96.96/103.86.99.99 | 10.64.0.1, fc00:bbbb:bbbb:bb01::1; blocking 100.64.0.1–63 (IPv4) | `capabilities.dns` variants |
+| DNS filtering bound to the key | NetShield (certificate `Features`, not exposed) | — | — | a provider option read by `register_key` |
+| tunnel address | fixed 10.2.0.2/32 + fd54:…:2/128 | fixed 10.5.0.2/16 | per device v4 + v6 | `Registration.addresses` |
+| key origin | derived from an Ed25519 seed | assigned by the API | made by the client | `key_source` |
+| key lifetime | certificate up to 365 d, `RefreshTime` | none | until removed (the app rotates every 1–30 days by policy) | `expires_at`, `refresh_at` |
+| device limit | plan `max_connect` (not enforced on WG certificates as far as known) | — | 5 | `device_limit`, `list_devices`, `remove_device` |
+| sign-in | SRP + bcrypt in the browser, TOTP | access token | account number | `login` type + `next` steps |
+| session | 30 d refresh token, rotating, access token refreshed | static token | account number → access token | `session_status`, `maintain` |
+| server list | authenticated, about 13 MB | public, paged | public, about 680 KB + www list | `servers_need_login`, `large`, `ctx.progress` |
+| load | `Load` % | `load` % | — | `Server.load` (nullable) |
+| ranking | `Score` (lower is better) | — | `weight` (selection weight) | `Server.score`; weight in `raw`, ignored |
+| port | 51820 | 51820 | any in `port_ranges`; multihop: per-relay `multihop_port` | `endpoints[].port`, `endpoints[].hop_port`, `Peer.endpoint_port`, provider option |
+| client version gate | `x-pm-appversion` | — | — | option `proton_app_version` + rpc `client_versions` |
+| obfuscation / DAITA / PQ | Stealth (not supported) | Obfuscated servers (not used) | Shadowsocks, QUIC, LWO, DAITA, PQ (not supported) | — (out of scope) |
+| port forwarding | NAT-PMP (`PortForwarding: false` today) | — | — (removed by Mullvad) | — |
+
+## 18. Contract tests
+
+A provider's test file runs the shared suite with its own fixture:
+
+```ucode
+const suite = loadfile(HERE + '/contract/suite.uc')();      // burrow/tests/contract
+let res = suite.run('/path/to/burrow/provider/<id>.uc', fixture);   // a path: the load is watched too
+exit(res.fails ? 1 : 0);
+```
+
+The fixture (its shape is documented at the top of `suite.uc`) provides:
+
+- a scripted API world built from recorded traffic, with the test clock. It
+  answers in the scenarios `ok`, `network_down`, `server_error`,
+  `rate_limited`, `session_expired` and `device_limit`, and it enforces the
+  device limit itself;
+- the login payloads: the start, the correct answer to each `next` step, a
+  refused start, and wrong answers to named steps, each with its expected
+  error code (a wrong TOTP is `second_factor`, a wrong SRP proof is
+  `bad_credentials`);
+- keypairs (one more than the device limit);
+- the strings that must never leak.
+
+Every call gets a fresh context of the documented kind (§5) over shared
+storage.
+
+The suite checks:
+
+- the module (`validate_provider`) and the options;
+- the session before login;
+- a refused login, a full login through every `next` step, expiry by the
+  clock, and logout clearing the provider secrets;
+- each fixture-named wrong step answered with its code, and after a
+  `second_factor` the pending login still completes;
+- that `fetch_servers` goes through `ctx.http`, that every server is
+  normalized, and the login requirement;
+- that every declared hop mode is carried by a server and accepted by an
+  offline `peer()` that obeys the correspondence rule (§9);
+- that undeclared and uncarried modes, a `'select'` mode without an entry,
+  and an entry for a mode that takes none are all refused;
+- registration and renewal with an unchanged device set (also on a full
+  account), two instances with separate registrations, the device list,
+  idempotent unregister, the device limit and freeing a slot;
+- the error model;
+- that a refused session is reported and forgotten;
+- `account_info` and the rpc envelope;
+- that **no provider call and not the module load opens a UCI cursor at
+  all** (a tripwire around every call, so a write that is deleted again is
+  still caught);
+- that no secret appears in the log of any context, error paths included, or
+  in an error message. "Secret" covers the fixture's list plus everything
+  the provider ever put in its secret stores, even if it was deleted later.
+
+The fake provider (`burrow/tests/fixtures/fake_provider.uc`) is the
+reference: small, complete, and broken on purpose in mutation runs to prove
+each check bites.
+
+## 19. Changes from the initial design
+
+Each change from the initial design, and why:
+
+1. **`ctx` first in every function** (the draft passed `inst`). The provider
+   needs HTTP, secret storage, locks, a clock and logging, and these must be
+   the core's, so it can guarantee secrecy and redaction and tests can
+   replace them.
+2. **One result envelope** with a closed error-code list, and `next` for
+   multi-step login. Proton (SRP + TOTP) cannot sign in with a
+   single-call `login`, and the core can only react uniformly to codes it
+   knows.
+3. **`hop_modes` became descriptors** `{ id, entry, ipv6 }`. Mullvad
+   multihop needs a second server (`entry: 'select'`). Proton's "IPv6 only
+   in standard" needed a home that is not a hard-coded name.
+4. **`per_server_ipv6` → `ipv6: none|per_server|all`.** Nord has no IPv6 at
+   all and Mullvad has it everywhere. A boolean cannot tell those apart, and
+   the UI needs to.
+5. **`in_tunnel_dns` → `dns` variants**, with `from_registration`. Nord has
+   two resolver sets and Mullvad several blocking variants, and an imported
+   `.conf` carries its own.
+6. **New capabilities `key_source`, `servers_need_login`, `features`,
+   `options`.** Nord's key is assigned, Proton's is derived; only Proton's
+   list needs a session; the UI needs filter tags without bitmasks; provider
+   settings needed a declared home.
+7. **`register_key(inst, pubkey)` → `register_key(ctx, key|null, prev)`**,
+   and the registration gained `private_key`, `public_key`, `id`, `name`,
+   `refresh_at` (`expires` → `expires_at`). This covers renewal (Proton),
+   key rotation on the same device (Mullvad), assigned keys (Nord) and
+   device handles for removal.
+8. **`unregister_key` returns a result with `retained`.** Proton cannot
+   revoke a certificate, Nord has nothing to revoke, and Mullvad must free a
+   slot.
+9. **`peer(inst, server, hop_mode)` → `peer(ctx, server, hop_mode, entry)`**,
+   with `endpoint_host`/`endpoint_port` instead of `endpoint` and an optional
+   `persistent_keepalive`. The peer must be offline and its endpoint an IP
+   literal. The entry is needed for Mullvad. A `host:port` string is
+   ambiguous for IPv6, and the core's underlay needs the address on its own.
+10. **`Server`:** `city_slug` → `city_code` (`cc-slug`, the form the location
+    set and Mullvad already use); `load` nullable (Mullvad has none); new
+    `entry_country`, `features`, `aliases` (old Proton pins by domain); the
+    endpoint `host` must be an IP, plus optional `host6` and `hop_port` (the
+    exit-side port of a `'select'` hop, so the suite can check the whole
+    peer against the records); `raw` bounded to 1 KiB.
+11. **New functions:** `maintain` (Proton refresh, Mullvad token),
+    `account_info` (today's Proton `account` rpc; Mullvad expiry),
+    `list_devices`/`remove_device` (required with a device limit),
+    `validate_options`, the `rpc` table (Proton's version picker).
+12. **`session_status` → `{ logged_in, account?, expires_at?, action? }`**
+    (`expires` → `expires_at`, plus `action`), and it must be local.
+13. **`contract_version`** on the module and the plugin, checked at load.
+14. **`fetch_servers` returns `{ ok, servers }`** (the draft returned a bare
+    array) so it can fail with a code, and it may report progress.
+15. **`ctx.http` has a raw-only large mode** (`json` always null). The draft
+    had no HTTP helper at all, and a helper that parsed every response
+    would bring back the memory peak Proton's incremental logicals parser
+    exists to avoid.

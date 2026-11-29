@@ -1,0 +1,321 @@
+{
+  "locations": {
+    "de-dus": {
+      "country": "Germany",
+      "city": "Dusseldorf",
+      "latitude": 51.233334,
+      "longitude": 6.783333
+    },
+    "se-got": {
+      "country": "Sweden",
+      "city": "Gothenburg",
+      "latitude": 57.70887,
+      "longitude": 11.97456
+    },
+    "se-mma": {
+      "country": "Sweden",
+      "city": "Malmö",
+      "latitude": 55.607075,
+      "longitude": 13.002716
+    },
+    "fr-par": {
+      "country": "France",
+      "city": "Paris",
+      "latitude": 48.866667,
+      "longitude": 2.333333
+    },
+    "au-per": {
+      "country": "Australia",
+      "city": "Perth",
+      "latitude": -31.953512,
+      "longitude": 115.857048
+    },
+    "al-tia": {
+      "country": "Albania",
+      "city": "Tirana",
+      "latitude": 41.327953,
+      "longitude": 19.819025
+    }
+  },
+  "openvpn": {
+    "relays": [],
+    "ports": [
+      {
+        "port": 1194,
+        "protocol": "udp"
+      },
+      {
+        "port": 1195,
+        "protocol": "udp"
+      },
+      {
+        "port": 1196,
+        "protocol": "udp"
+      },
+      {
+        "port": 1197,
+        "protocol": "udp"
+      },
+      {
+        "port": 1300,
+        "protocol": "udp"
+      },
+      {
+        "port": 1301,
+        "protocol": "udp"
+      },
+      {
+        "port": 1302,
+        "protocol": "udp"
+      },
+      {
+        "port": 443,
+        "protocol": "tcp"
+      },
+      {
+        "port": 80,
+        "protocol": "tcp"
+      }
+    ]
+  },
+  "wireguard": {
+    "relays": [
+      {
+        "hostname": "al-tia-wg-001",
+        "location": "al-tia",
+        "active": true,
+        "owned": false,
+        "provider": "iRegister",
+        "stboot": true,
+        "ipv4_addr_in": "45.142.26.2",
+        "include_in_country": true,
+        "weight": 100,
+        "public_key": "ofyfRvMPB0PPIGGItNL+5tNdvTKXuWye5CfjPgPNvQ8=",
+        "ipv6_addr_in": "2a04:27c0:0:e::f001",
+        "daita": true,
+        "shadowsocks_extra_addr_in": [
+          "45.142.26.12",
+          "45.142.26.13"
+        ],
+        "features": {
+          "daita": {},
+          "lwo": {},
+          "quic": {
+            "addr_in": [
+              "45.142.26.8",
+              "45.142.26.9"
+            ],
+            "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+            "domain": "al-tia-wg-001.blockerad.eu"
+          }
+        }
+      },
+      {
+        "hostname": "au-per-wg-002",
+        "location": "au-per",
+        "active": false,
+        "owned": false,
+        "provider": "hostuniversal",
+        "stboot": true,
+        "ipv4_addr_in": "158.173.123.81",
+        "include_in_country": true,
+        "weight": 100,
+        "public_key": "crTrjN1YwjM+Q6z6KhMZmSNKkuu7JN39tum18sW0rCo=",
+        "ipv6_addr_in": "2406:d501:f:dff::f001",
+        "shadowsocks_extra_addr_in": [
+          "158.173.123.87",
+          "158.173.123.88"
+        ],
+        "features": {
+          "lwo": {},
+          "quic": {
+            "addr_in": [
+              "158.173.123.92",
+              "158.173.123.93"
+            ],
+            "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+            "domain": "au-per-wg-002.blockerad.eu"
+          }
+        }
+      },
+      {
+        "hostname": "de-dus-wg-101",
+        "location": "de-dus",
+        "active": true,
+        "owned": true,
+        "provider": "xtom",
+        "stboot": true,
+        "ipv4_addr_in": "80.66.197.3",
+        "include_in_country": true,
+        "weight": 150,
+        "public_key": "tX1zfo0TPh0pX1ALF9d5S7O1UjMtDWcT4/RXZ6cTJGw=",
+        "ipv6_addr_in": "2a07:d883:703:1::f001",
+        "daita": true,
+        "shadowsocks_extra_addr_in": [
+          "80.66.197.14",
+          "80.66.197.15"
+        ],
+        "features": {
+          "daita": {},
+          "lwo": {},
+          "quic": {
+            "addr_in": [
+              "80.66.197.30",
+              "80.66.197.31"
+            ],
+            "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+            "domain": "de-dus-wg-101.blockerad.eu"
+          }
+        }
+      },
+      {
+        "hostname": "fr-par-wg-001",
+        "location": "fr-par",
+        "active": true,
+        "owned": true,
+        "provider": "31173",
+        "stboot": true,
+        "ipv4_addr_in": "193.32.126.66",
+        "include_in_country": true,
+        "weight": 0,
+        "public_key": "ov323GyDOEHLT0sNRUUPYiE3BkvFDjpmi1a4fzv49hE=",
+        "ipv6_addr_in": "2a03:1b20:9:f011::a01f",
+        "shadowsocks_extra_addr_in": [
+          "193.32.126.91",
+          "193.32.126.92"
+        ],
+        "features": {
+          "lwo": {},
+          "quic": {
+            "addr_in": [
+              "193.32.126.89",
+              "193.32.126.90"
+            ],
+            "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+            "domain": "fr-par-wg-001.blockerad.eu"
+          }
+        }
+      },
+      {
+        "hostname": "se-got-wg-001",
+        "location": "se-got",
+        "active": true,
+        "owned": true,
+        "provider": "31173",
+        "stboot": true,
+        "ipv4_addr_in": "185.213.154.66",
+        "include_in_country": true,
+        "weight": 1,
+        "public_key": "5JMPeO7gXIbR5CnUa/NPNK4L5GqUnreF0/Bozai4pl4=",
+        "ipv6_addr_in": "2a03:1b20:5:f011:31::a03f",
+        "shadowsocks_extra_addr_in": [
+          "185.213.154.238",
+          "2a03:1b20:5:f011:1::b002"
+        ],
+        "features": {
+          "lwo": {},
+          "quic": {
+            "addr_in": [
+              "2a03:1b20:5:f011:1::c002",
+              "2a03:1b20:5:f011:1::c003"
+            ],
+            "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+            "domain": "se-got-wg-001.blockerad.eu"
+          }
+        }
+      },
+      {
+        "hostname": "se-mma-wg-001",
+        "location": "se-mma",
+        "active": true,
+        "owned": true,
+        "provider": "31173",
+        "stboot": true,
+        "ipv4_addr_in": "193.138.218.220",
+        "include_in_country": true,
+        "weight": 100,
+        "public_key": "Qn1QaXYTJJSmJSMw18CGdnFiVM0/Gj/15OdkxbXCSG0=",
+        "ipv6_addr_in": "2a03:1b20:1:f410::fa01",
+        "shadowsocks_extra_addr_in": [
+          "2a03:1b20:1:f410:1::b002",
+          "2a03:1b20:1:f410:1::b003"
+        ],
+        "features": {
+          "quic": {
+            "addr_in": [
+              "2a03:1b20:1:f410:1::c002",
+              "2a03:1b20:1:f410:1::c003"
+            ],
+            "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+            "domain": "se-mma-wg-001.blockerad.eu"
+          }
+        }
+      }
+    ],
+    "port_ranges": [
+      [
+        53,
+        53
+      ],
+      [
+        123,
+        123
+      ],
+      [
+        4000,
+        33433
+      ],
+      [
+        33565,
+        51820
+      ],
+      [
+        52001,
+        60000
+      ]
+    ],
+    "shadowsocks_port_ranges": [
+      [
+        51900,
+        51949
+      ]
+    ],
+    "ipv4_gateway": "10.64.0.1",
+    "ipv6_gateway": "fc00:bbbb:bbbb:bb01::1"
+  },
+  "bridge": {
+    "relays": [
+      {
+        "hostname": "au-syd-br-001",
+        "location": "au-syd",
+        "active": true,
+        "owned": false,
+        "provider": "M247",
+        "stboot": true,
+        "ipv4_addr_in": "146.70.141.154",
+        "include_in_country": true,
+        "weight": 100
+      }
+    ],
+    "shadowsocks": [
+      {
+        "protocol": "tcp",
+        "port": 443,
+        "cipher": "aes-256-gcm",
+        "password": "mullvad"
+      },
+      {
+        "protocol": "udp",
+        "port": 1234,
+        "cipher": "aes-256-cfb",
+        "password": "mullvad"
+      },
+      {
+        "protocol": "udp",
+        "port": 1236,
+        "cipher": "aes-256-gcm",
+        "password": "mullvad"
+      }
+    ]
+  }
+}
