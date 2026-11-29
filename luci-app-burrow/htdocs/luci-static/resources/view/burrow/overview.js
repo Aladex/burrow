@@ -92,15 +92,24 @@ var STYLE = '' +
 	'.bw-radio-group{display:flex;align-items:center;gap:1.25em;flex-wrap:wrap;min-height:1.9em}' +
 	'.bw-radio-group label{display:inline-flex;align-items:center;gap:.4em;margin:0;font-weight:normal}' +
 	'.bw-check{display:inline-flex;align-items:center;gap:.4em;font-weight:normal}' +
+	// The hop modes as one segmented control: every mode the provider
+	// declares is on screen at once, and the active one is filled.
+	'.bw-seg{display:inline-flex;flex-wrap:wrap;max-width:100%;border:1px solid var(--primary-color-medium,#0069d6);border-radius:1.2em;overflow:hidden}' +
+	'.bw-seg button{border:0;background:transparent;margin:0;padding:.3em 1.1em;cursor:pointer;font:inherit;color:inherit;line-height:1.3;white-space:nowrap;flex:1 1 auto}' +
+	'.bw-seg button+button{border-left:1px solid var(--primary-color-medium,#0069d6)}' +
+	'.bw-seg button.active{background:var(--primary-color-medium,#0069d6);color:#fff}' +
 	'.bw-pool{display:flex;flex-direction:column;align-items:flex-start;gap:.4em;margin-top:.45em}' +
 	'.bw-pool-count{color:var(--text-color-medium,#666);font-size:.9em}' +
 	// The pickers open an inline panel; their trigger hides while it is open,
 	// so there is never a second "add" control on screen.
 	'.bw-pool-wrap{display:block;margin-top:.5em}' +
+	// The caret is what makes the trigger read as a dropdown rather than as
+	// an ordinary button.
+	'.bw-pool-trigger::after{content:" \\25be"}' +
 	'.bw-pool-panel{display:block;margin-top:.35em;width:320px;max-width:100%;max-height:340px;overflow:auto;background:var(--background-color-high,#fff);color:var(--text-color-high,inherit);border:1px solid var(--border-color-medium,#ccc);border-radius:.4em;padding:.25em}' +
 	'.bw-pool-panel.hidden{display:none}' +
 	'.bw-pool-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;padding:.1em .3em .3em;font-weight:600}' +
-	'.bw-pool-x{margin:0}' +
+	'.bw-pool-x{border:0;background:transparent;cursor:pointer;font:inherit;font-weight:700;color:inherit;padding:0 .2em;margin:0}' +
 	'.bw-pool-filter{width:100%;box-sizing:border-box;margin:0 0 .3em 0}' +
 	// The filter input and the view filters share one row in the panel head:
 	// the input keeps the width, a toggle never wraps mid-label.
@@ -111,12 +120,14 @@ var STYLE = '' +
 	'.bw-pool-v6only,.bw-feat{flex:none;white-space:nowrap;font-weight:normal}' +
 	'.bw-pool-row{display:flex;align-items:center;gap:.55em;padding:.34em .5em;border-radius:.3em;cursor:pointer;white-space:nowrap;width:100%;box-sizing:border-box}' +
 	'.bw-pool-row:hover{background:rgba(0,105,214,.14)}' +
-	// A note row (no matches, a hidden count) is muted. A chosen row is not:
-	// it carries the selection tint and says so in words.
+	// A location already in the set, and a note row (no matches, a hidden
+	// count), are muted. A chosen server is not: it carries the selection
+	// tint and says so in words.
 	'.bw-pool-row.is-in{opacity:.55}' +
 	'.bw-pool-row.is-chosen{background:rgba(0,105,214,.14)}' +
 	'.bw-chosen{color:var(--primary-color-medium,#0069d6);font-weight:600;flex:none;white-space:nowrap}' +
 	'.bw-pool-row .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}' +
+	'.bw-pool-row .box{font-weight:700;width:1.15em;text-align:center;flex:none}' +
 	'.bw-pool-remove{color:var(--error-color-medium,#c0392b);font-weight:600}' +
 	'.bw-pool-remove:hover{background:rgba(192,57,43,.12)}' +
 	'.bw-pool-sep{border-top:1px solid var(--border-color-medium,#ddd);margin:.25em 0}' +
@@ -130,17 +141,11 @@ var STYLE = '' +
 	'.bw-pool-acc .bw-acc-row.bw-acc-open{background:rgba(0,105,214,.08)}' +
 	'.bw-pool-acc .bw-acc-hit{flex:1;min-width:0;display:flex;align-items:center;gap:.55em;padding:.34em .5em;border-radius:.3em;cursor:pointer;white-space:nowrap;margin:0;font-weight:normal}' +
 	'.bw-pool-acc .bw-acc-hit:hover{background:rgba(0,105,214,.14)}' +
-	'.bw-pool-acc .bw-acc-hit input{flex:none;margin:0}' +
-	// A country with some of its cities picked. The theme draws its own
-	// checkbox (appearance:none, the mark in ::after) and has no mixed
-	// state, so the dash is drawn the way it draws the tick.
-	'.bw-acc-hit input[type="checkbox"]:indeterminate::after{-webkit-mask:none;mask:none;' +
-		'background:var(--fg-color,currentColor);top:6px;left:3px;width:8px;height:2px}' +
 	// The metadata (load dot and figure, server count, IPv6 count) is a
 	// sibling of the name, never inside it: .grow alone flexes and
 	// ellipsises, so a long country name can never eat these.
 	'.bw-pool-acc .bw-acc-meta{flex:none;display:flex;align-items:center;gap:.4em;color:var(--text-color-medium,#888);font-variant-numeric:tabular-nums}' +
-	'.bw-pool-acc .bw-acc-exp{flex:none;width:6.5em;font-size:.92em;padding:0 .3em;align-self:stretch;display:flex;align-items:center;justify-content:center;border-left:1px solid var(--border-color-medium,#ddd);color:var(--text-color-medium,#888);font-size:90%;cursor:pointer}' +
+	'.bw-pool-acc .bw-acc-exp{flex:none;width:34px;padding:0;align-self:stretch;display:flex;align-items:center;justify-content:center;border-left:1px solid var(--border-color-medium,#ddd);color:var(--text-color-medium,#888);font-weight:700;cursor:pointer}' +
 	'.bw-pool-acc .bw-acc-exp:hover{background:rgba(0,105,214,.14)}' +
 	'.bw-acc-city .bw-acc-hit{padding-left:2.1em}' +
 	'.bw-pool-acc .bw-acc-city .bw-acc-exp{cursor:default}' +
@@ -148,30 +153,38 @@ var STYLE = '' +
 	// Server picker: the same panel, plus a load dot, a group header per
 	// country and the quick "Automatic" and "Lowest load" rows at the top.
 	'.bw-srv-trigger{max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left}' +
-	'.bw-srv-x{margin-left:.5em}' +
+	'.bw-srv-x{border:0;background:transparent;cursor:pointer;font:inherit;font-weight:700;color:inherit;padding:0 .2em;margin:0 0 0 .3em}' +
 	'.bw-dot{display:inline-block;width:.7em;height:.7em;border-radius:50%;flex:none}' +
 	'.bw-dot-lo{background:var(--success-color-medium,#3c8c3c)}' +
 	'.bw-dot-mid{background:var(--warn-color-medium,#c79100)}' +
 	'.bw-dot-hi{background:var(--error-color-medium,#c0392b)}' +
 	'.bw-srv-load{color:var(--text-color-medium,#888);font-variant-numeric:tabular-nums;flex:none}' +
 	'.bw-srv-cur{color:var(--success-color-medium,#3c8c3c);font-weight:600;flex:none}' +
-	// A capability, not a state: muted and theme-driven, and it shares a
-	// narrow row with the load figure, which must never be pushed off.
+	// A feature tag: muted and theme-driven.
 	'.bw-badge{flex:none;font-size:85%;color:var(--text-color-medium,#888);white-space:nowrap}' +
-	// A server row is the dot, the name with its tags on a line below it,
-	// and the load. The name wraps rather than being cut: it is what tells
-	// two servers of one city apart.
+	// The IPv6 mark is boxed, unlike the feature tags: it decides what
+	// happens to a client's traffic. Muted all the same, because it marks a
+	// capability, not a state.
+	'.bw-srv-v6{flex:none;font-size:78%;font-weight:600;line-height:1.5;' +
+		'padding:0 .3em;border:1px solid var(--border-color-medium,#ccc);' +
+		'border-radius:3px;color:var(--text-color-medium,#888);white-space:nowrap}' +
+	// A server row is the dot, the name with its tags, and the load. The
+	// tags follow the name on its line while they fit and wrap under it as
+	// a group when they do not; the name itself wraps rather than being
+	// cut, because it is what tells two servers of one city apart.
 	'.bw-srv-panel{width:26em}' +
 	'.bw-pool-row.bw-srv-row{align-items:flex-start;white-space:normal}' +
 	'.bw-srv-row .bw-dot{margin-top:.35em}' +
-	'.bw-srv-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:.1em}' +
-	'.bw-srv-name{overflow-wrap:anywhere}' +
-	'.bw-srv-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:.1em .7em}' +
+	'.bw-srv-main{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:.1em .6em}' +
+	'.bw-srv-name{min-width:0;overflow-wrap:anywhere}' +
+	'.bw-srv-meta{display:flex;flex-wrap:wrap;align-items:center;gap:.1em .6em}' +
 	'.bw-srv-meta:empty{display:none}' +
 	'.bw-feat-row{display:flex;flex-wrap:wrap;gap:.2em 1.1em;margin:0 0 .35em .1em}' +
 	'.bw-tagline{flex:none;color:var(--text-color-medium,#888);white-space:nowrap}' +
 	'.bw-srv-grp{font-weight:600;padding:.35em .5em .15em;color:var(--text-color-medium,#888)}' +
-	'.bw-pool-row.bw-srv-quick{font-weight:600}' +
+	// The quick rows wrap rather than cut their words: on a phone the box,
+	// the label and "selected" do not fit one line.
+	'.bw-pool-row.bw-srv-quick{font-weight:600;white-space:normal}' +
 	// Plain flex rows (no LuCI .table classes), so the theme's responsive
 	// table stacking never applies; wraps naturally down to about 340px.
 	'.bw-inst-row{display:flex;align-items:center;gap:.8em;padding:.55em .3em;border-bottom:1px solid var(--border-color-medium,#ccc);cursor:pointer}' +
@@ -268,33 +281,48 @@ var STYLE = '' +
 	// was built to fix.
 	'.bw-sel{margin-top:.45em;max-width:460px;border-radius:.4em;' +
 		'border:1px solid var(--border-color-medium,#888)}' +
-	'.bw-selrow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;' +
+	'.bw-selrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;' +
 		'gap:.5em;align-items:center;padding:.3em .5em;cursor:pointer;' +
 		'border-bottom:1px solid var(--border-color-medium,#888)}' +
 	'.bw-selrow:last-child{border-bottom:0}' +
 	'.bw-selrow:hover{background:rgba(0,105,214,.14)}' +
 	'.bw-selrow .bw-selname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
 	'.bw-selrow .bw-seldetail{color:var(--text-color-medium,#888);font-size:88%;white-space:nowrap}' +
-	'.bw-selrow .bw-selx{margin:0;color:var(--error-color-medium,#c0392b)}' +
+	'.bw-selrow .bw-selx{border:0;background:transparent;font:inherit;font-weight:700;' +
+		'cursor:pointer;padding:0 .25em;margin:0;color:var(--error-color-medium,#c0392b)}' +
+	'.bw-selrow .bw-selx:hover{background:rgba(192,57,43,.14);border-radius:.25em}' +
 	'@media (min-width:34em){.bw-sel{max-width:640px}}' +
 	// A dashed row is a saved location the server list does not know: it
 	// will never be connected to, and it has to stay visible to be removed.
 	'.bw-selrow.bw-sel-stale{border-style:dashed;border-width:1px;' +
 		'border-color:var(--warn-color-medium,#c79100)}' +
 	'.bw-sel-stale .bw-selname{font-style:italic;color:var(--text-color-medium,#888)}' +
+	'.bw-flag{flex:none}' +
+	// A code with no flag: the code itself, set as a badge, so the flag
+	// column keeps its width and nothing looks like a missing picture.
+	'.bw-flag-code{font-size:76%;font-weight:600;line-height:1.6;' +
+		'padding:0 .28em;border-radius:3px;border:1px solid var(--border-color-medium,#888);' +
+		'color:var(--text-color-medium,#888)}' +
 	// Every row that acts is a real <button> or <label>: Tab reaches it,
 	// Enter or Space activates it, and the browser draws the focus ring. The
 	// theme styles bare buttons heavily, so each is reset to look like the
-	// row it is. The outline is deliberately not reset.
+	// row it is. The outline is deliberately not reset. Nor is the theme's
+	// word-break:break-all on buttons kept: a row that wraps would split its
+	// words anywhere ("locati ons"); a server name that cannot otherwise fit
+	// has overflow-wrap of its own.
 	'.bw-rowbtn{appearance:none;-webkit-appearance:none;border:0;background:transparent;' +
 		'color:inherit;font:inherit;line-height:inherit;text-align:left;margin:0;' +
-		'box-shadow:none;border-radius:inherit;min-width:0}' +
+		'box-shadow:none;border-radius:inherit;min-width:0;word-break:normal}' +
 	// :focus first, then withdrawn for pointer focus. A browser too old for
 	// :focus-visible drops the second rule and keeps the ring on every focus,
 	// the wrong trade-off in the safe direction.
-	'.bw-rowbtn:focus,.bw-more-summary:focus{outline:2px solid var(--primary-color-medium,#0069d6);' +
+	'.bw-rowbtn:focus,.bw-selx:focus,.bw-pool-x:focus,.bw-srv-x:focus,.bw-seg button:focus,' +
+		'.bw-more-summary:focus{outline:2px solid var(--primary-color-medium,#0069d6);' +
 		'outline-offset:-2px}' +
-	'.bw-rowbtn:focus:not(:focus-visible),.bw-more-summary:focus:not(:focus-visible){outline:none}' +
+	'.bw-rowbtn:focus:not(:focus-visible),.bw-selx:focus:not(:focus-visible),' +
+		'.bw-pool-x:focus:not(:focus-visible),.bw-srv-x:focus:not(:focus-visible),' +
+		'.bw-seg button:focus:not(:focus-visible),' +
+		'.bw-more-summary:focus:not(:focus-visible){outline:none}' +
 	'.bw-rowbtn[disabled]{cursor:default}' +
 	// The picked-location name is the keyboard handle for its row, so it is a
 	// button; it still lays out as the one ellipsising grid cell.
@@ -303,6 +331,25 @@ var STYLE = '' +
 
 // Country names come from the browser: providers send ISO codes only.
 var regionNames = null;
+
+// Every officially assigned ISO 3166-1 alpha-2 code, in the lower case the
+// server lists use. Unicode's flag sequences are keyed on exactly this list,
+// so it is also the set of codes that can be drawn as a flag at all; see
+// countryFlag(). Shipped as a string and split once, because 249 array
+// literals cost more source than they save.
+var FLAG_CODES =
+	'ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi ' +
+	'bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn ' +
+	'co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg eh er es et fi fj fk ' +
+	'fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm ' +
+	'hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn ' +
+	'kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mf mg mh mk ' +
+	'ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np ' +
+	'nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw ' +
+	'sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf ' +
+	'tg th tj tk tl tm tn to tr tt tv tw tz ua ug um us uy uz va vc ve vg vi ' +
+	'vn vu wf ws ye yt za zm zw';
+var flagCodes = null;
 
 // ── putting text on the page ─────────────────────────────────────────────
 //
@@ -660,6 +707,42 @@ return view.extend({
 			});
 		});
 		return [ cc ? this.countryLabel(cc) : '', city ];
+	},
+
+	// The flag of a country code, or '' when Unicode has none for it.
+	//
+	// Unicode assigns a regional-indicator sequence only to codes that name
+	// a country; any other pair renders as the white flag with a question
+	// mark, which reads as a broken picture rather than as "unknown". So
+	// only assigned codes become a flag. Providers already map their own
+	// non-ISO codes (Proton's UK is gb by the time it gets here, contract
+	// §7); a code nobody maps, such as Kosovo's XK or whatever a user typed
+	// for a WireGuard server, gets the honest fallback of flagNode().
+	countryFlag: function (code) {
+		if (typeof code !== 'string' || !/^[A-Za-z]{2}$/.test(code))
+			return '';
+		var cc = code.toUpperCase();
+		if (flagCodes === null)
+			flagCodes = new Set(FLAG_CODES.split(' '));
+		if (!flagCodes.has(cc.toLowerCase()))
+			return '';
+		return String.fromCodePoint(
+			0x1F1E6 + (cc.charCodeAt(0) - 65),
+			0x1F1E6 + (cc.charCodeAt(1) - 65));
+	},
+
+	// What goes in a flag column: the flag where Unicode has one, otherwise
+	// the code itself in a small badge. A blank cell in a column of flags
+	// reads as a font that failed to load, and the code is exactly what the
+	// server list said, so nothing is invented.
+	flagNode: function (code) {
+		var f = this.countryFlag(code);
+		if (f)
+			return E('span', { class: 'bw-flag', 'aria-hidden': 'true' }, nodes(f));
+		var raw = String(code == null ? '' : code).toUpperCase();
+		return E('span', { class: 'bw-flag bw-flag-code',
+			title: _('Unicode has no flag for this country code') },
+			nodes(raw || '??'));
 	},
 
 	// Localized country name for an ISO code, falling back to the code.
@@ -1278,8 +1361,11 @@ return view.extend({
 
 	updateHopNote: function () {
 		var mode = this.hopMode();
-		if (this.hopSel && this.hopSel.value !== mode)
-			this.hopSel.value = mode;
+		for (var k in (this.hopButtons || {})) {
+			var on = k === mode;
+			this.hopButtons[k].classList.toggle('active', on);
+			this.hopButtons[k].setAttribute('aria-pressed', on ? 'true' : 'false');
+		}
 		var note = this.hopDescription(mode);
 		if (this.hopNote) {
 			dom.content(this.hopNote, nodes(note));
@@ -2187,16 +2273,17 @@ return view.extend({
 			this.poolTrigger.disabled = !(this.locations || {}).available;
 	},
 
-	// One row of the picked-location list: name, detail, remove. The row
-	// keeps its own click so the mouse gets the whole row as a hit target,
-	// while the name is the button a keyboard reaches; both handlers stop
-	// propagation so a click on the name cannot also fire the row.
+	// One row of the picked-location list: flag, name, detail, remove. The
+	// row keeps its own click so the mouse gets the whole row as a hit
+	// target, while the name is the button a keyboard reaches; both handlers
+	// stop propagation so a click on the name cannot also fire the row.
 	selRow: function (cc, name, detail, dead) {
 		return E('div', {
 			class: 'bw-selrow' + (dead ? ' bw-sel-stale' : ''),
 			title: _('Edit or remove'),
 			click: L.bind(function (ev) { ev.stopPropagation(); this.poolOpenCountry(cc, true); }, this) },
 			nodes([
+				this.flagNode(cc),
 				E('button', { type: 'button', class: 'bw-rowbtn bw-selname',
 					title: name, 'data-bw-focus': 'sel:' + cc,
 					click: L.bind(function (ev) {
@@ -2206,7 +2293,7 @@ return view.extend({
 						this.poolOpenCountry(cc, true);
 					}, this) }, nodes(name)),
 				E('span', { class: 'bw-seldetail' }, nodes(detail)),
-				E('button', { class: 'cbi-button bw-selx', type: 'button',
+				E('button', { class: 'bw-selx', type: 'button',
 					title: _('Remove'), 'data-bw-focus': 'selx:' + cc,
 					'aria-label': _('Remove %s').format(name),
 					click: L.bind(function (ev) {
@@ -2214,7 +2301,7 @@ return view.extend({
 						if (ev.preventDefault)
 							ev.preventDefault();
 						this.poolRemoveCountry(cc);
-					}, this) }, nodes(_('Remove')))
+					}, this) }, nodes('\u00D7'))
 			]));
 	},
 
@@ -2336,14 +2423,19 @@ return view.extend({
 	poolRenderPanelBody: function (panel) {
 		dom.content(panel, nodes([]));
 
-		var title = (this._poolEdit && this._poolCountry)
-			? this.countryLabel(this._poolCountry) : _('Add a location');
+		var title;
+		if (this._poolEdit && this._poolCountry) {
+			var cflag = this.countryFlag(this._poolCountry);
+			title = (cflag ? cflag + ' ' : '') + this.countryLabel(this._poolCountry);
+		} else {
+			title = _('Add a location');
+		}
 		panel.appendChild(E('div', { class: 'bw-pool-head' }, nodes([
 			E('span', {}, nodes(title)),
-			E('button', { type: 'button', class: 'cbi-button bw-pool-x',
-				'data-bw-focus': 'panel-close',
+			E('button', { type: 'button', class: 'bw-pool-x', title: _('Close'),
+				'data-bw-focus': 'panel-close', 'aria-label': _('Close'),
 				click: L.bind(function (ev) { ev.stopPropagation(); this.poolClosePanel(); }, this) },
-				nodes(_('Done')))
+				nodes('\u2715'))
 		])));
 		var filt = E('input', { type: 'text', class: 'cbi-input-text bw-pool-filter',
 			'data-bw-focus': 'panel-filter', 'aria-label': _('Filter'),
@@ -2410,16 +2502,15 @@ return view.extend({
 		}, this));
 	},
 
-	// One row of the accordion's hit cell: a native checkbox and its label.
-	// A country with some of its cities picked is indeterminate, which is
-	// what a browser reports as "mixed".
-	accHit: function (key, checked, mixed, onToggle, kids) {
-		var cb = E('input', { type: 'checkbox', 'data-bw-focus': key });
-		cb.checked = !!checked;
-		cb.indeterminate = !!mixed;
-		cb.addEventListener('change', onToggle);
-		cb.addEventListener('click', function (ev) { ev.stopPropagation(); });
-		return E('label', { class: 'bw-acc-hit' }, nodes([ cb ].concat(kids)));
+	// One row of the accordion's hit cell: a button that toggles, the mark
+	// in its box cell and the rest of the row beside it. aria-pressed carries
+	// what the mark says, which a screen reader never sees; "mixed" is what
+	// ARIA has for a country with some of its cities picked.
+	accHit: function (key, pressed, mark, onToggle, kids) {
+		return E('button', { type: 'button', class: 'bw-rowbtn bw-acc-hit',
+			'data-bw-focus': key, 'aria-pressed': pressed,
+			click: function (ev) { ev.stopPropagation(); onToggle(); } },
+			nodes([ E('span', { class: 'box' }, nodes(mark)) ].concat(kids)));
 	},
 
 	poolRenderCountryRows: function (el) {
@@ -2442,11 +2533,15 @@ return view.extend({
 			var cc = c.code;
 			var st = this.poolCountryHas(cc);
 			var open = !!(this._poolExpanded || {})[cc];
+			// Whole: a ticked box; some cities: a small square; none: blank.
+			// The square (U+25AA) is in the theme font, unlike the half circle
+			// that came out as tofu on the router.
 			el.appendChild(E('div', { class: 'bw-pool-row bw-acc-row' +
-				(open ? ' bw-acc-open' : '') }, nodes([
-				this.accHit('cc:' + cc, st.whole, st.has && !st.whole,
+				(st.has ? ' is-in' : '') + (open ? ' bw-acc-open' : '') }, nodes([
+				this.accHit('cc:' + cc, st.whole ? 'true' : (st.has ? 'mixed' : 'false'),
+					st.whole ? '\u2611' : (st.has ? '\u25AA' : ''),
 					L.bind(function () { this.poolToggleWhole(cc); }, this), [
-						E('span', { class: 'grow' }, nodes(c.name)),
+						E('span', { class: 'grow' }, nodes([ this.flagNode(cc), ' ' + c.name ])),
 						E('span', { class: 'bw-acc-meta' },
 							nodes(this.poolMetaKids(c.gateway_count || 0, this.loadOf(c, hop), c)))
 					]),
@@ -2455,8 +2550,9 @@ return view.extend({
 						'data-bw-focus': 'exp:' + cc,
 						'aria-expanded': open ? 'true' : 'false',
 						'aria-label': (open ? _('Hide the cities of %s') : _('Show the cities of %s')).format(c.name),
+						title: open ? _('Hide cities') : _('Show cities'),
 						click: L.bind(function (ev) { ev.stopPropagation(); this.poolToggleExpand(cc); }, this) },
-						nodes(open ? _('Hide cities') : _('Show cities')))
+						nodes(open ? '\u25BE' : '\u203A'))
 					: E('span', { class: 'bw-acc-exp' })
 			])));
 			if (!open)
@@ -2469,8 +2565,9 @@ return view.extend({
 				var on = st.whole || !!st.cities[city.code];
 				// The city's expand cell is an inert spacer that keeps the
 				// column aligned; a tab stop on it would do nothing.
-				el.appendChild(E('div', { class: 'bw-pool-row bw-acc-row bw-acc-city' }, nodes([
-					this.accHit('city:' + city.code, on, false,
+				el.appendChild(E('div', { class: 'bw-pool-row bw-acc-row bw-acc-city' +
+					(on ? ' is-in' : '') }, nodes([
+					this.accHit('city:' + city.code, on ? 'true' : 'false', on ? '\u2611' : '\u2610',
 						L.bind(function () { this.poolToggleCity(cc, city.code); }, this), [
 							E('span', { class: 'grow' }, nodes(city.name)),
 							E('span', { class: 'bw-acc-meta' },
@@ -2507,6 +2604,7 @@ return view.extend({
 						this.poolRemoveCountry(rmcc);
 						this.poolClosePanel();
 					}, this) }, nodes([
+						E('span', { class: 'box', 'aria-hidden': 'true' }, nodes('\uD83D\uDDD1')),
 						E('span', { class: 'grow' }, nodes(_('Remove this country')))
 					])),
 				E('span', { class: 'bw-acc-exp' })
@@ -2619,9 +2717,11 @@ return view.extend({
 		var r = this.srvRelayByHost(id);
 		var kids;
 		if (r) {
+			var flag = this.countryFlag(r.country);
 			kids = [
 				E('span', { class: 'bw-dot ' + this.srvLoadClass(r.load) }),
-				E('span', {}, nodes(' ' + '%s / %s'.format(r.city || '?', r.name || r.id) +
+				E('span', {}, nodes(' ' + (flag ? flag + ' ' : '') +
+					'%s / %s'.format(r.city || '?', r.name || r.id) +
 					(r.load != null ? ' (%d%%)'.format(r.load) : '')))
 			];
 		} else if (this._serverError) {
@@ -2681,10 +2781,10 @@ return view.extend({
 		dom.content(panel, nodes(''));
 		panel.appendChild(E('div', { class: 'bw-pool-head' }, nodes([
 			E('span', {}, nodes(_('Pick a server'))),
-			E('button', { type: 'button', class: 'cbi-button bw-pool-x',
-				'data-bw-focus': 'srv-panel-close',
+			E('button', { type: 'button', class: 'bw-pool-x', title: _('Close'),
+				'data-bw-focus': 'srv-panel-close', 'aria-label': _('Close'),
 				click: L.bind(function (ev) { ev.stopPropagation(); this.srvClosePanel(); }, this) },
-				nodes(_('Done')))
+				nodes('\u2715'))
 		])));
 		var filt = E('input', { type: 'text', class: 'cbi-input-text bw-pool-filter',
 			'data-bw-focus': 'srv-panel-filter', 'aria-label': _('Filter servers'),
@@ -2758,6 +2858,7 @@ return view.extend({
 			(chosen ? '' : ' is-chosen'),
 			'data-bw-focus': 'srv:auto', 'aria-pressed': chosen ? 'false' : 'true',
 			click: L.bind(function (ev) { ev.stopPropagation(); this.srvSetChosen(''); }, this) }, nodes([
+				E('span', { class: 'box' }, nodes(chosen ? '' : '\u2611')),
 				E('span', { class: 'grow' }, nodes(_('Automatic: picked from the locations'))),
 				chosen ? '' : E('span', { class: 'bw-chosen' }, nodes(_('selected')))
 			])));
@@ -2767,9 +2868,10 @@ return view.extend({
 			el.appendChild(E('button', { type: 'button', class: 'bw-rowbtn bw-pool-row bw-srv-quick',
 				'data-bw-focus': 'srv:lowest',
 				click: L.bind(function (ev) { ev.stopPropagation(); this.srvSetChosen(best.id); }, this) }, nodes([
-					E('span', { class: 'bw-dot ' + this.srvLoadClass(best.load) }),
+					E('span', { class: 'box', 'aria-hidden': 'true' }, nodes('\u26A1')),
 					E('span', { class: 'grow' }, nodes(_('Lowest load: %s').format(best.city || bn) +
-						(best.load != null ? ' (%d%%)'.format(best.load) : '')))
+						(best.load != null ? ' (%d%%)'.format(best.load) : ''))),
+					E('span', { class: 'bw-dot ' + this.srvLoadClass(best.load) })
 				])));
 		}
 		el.appendChild(E('div', { class: 'bw-pool-sep' }));
@@ -2794,7 +2896,7 @@ return view.extend({
 				return;
 			var g = byCode[r.country];
 			if (!g) {
-				g = { name: cname, rows: [] };
+				g = { name: cname, flag: this.countryFlag(r.country), rows: [] };
 				byCode[r.country] = g;
 				groups.push(g);
 			}
@@ -2811,7 +2913,8 @@ return view.extend({
 				return (a.name || a.id || '').localeCompare(
 					b.name || b.id || '', undefined, { numeric: true });
 			});
-			el.appendChild(E('div', { class: 'bw-srv-grp' }, nodes('%s (%d)'.format(g.name, g.rows.length))));
+			el.appendChild(E('div', { class: 'bw-srv-grp' }, nodes((g.flag ? g.flag + ' ' : '') +
+				'%s (%d)'.format(g.name, g.rows.length))));
 			g.rows.forEach(L.bind(function (r) {
 				var isCur = current && this.relayMatches(r, current);
 				var isPin = this.relayMatches(r, chosen);
@@ -2820,8 +2923,8 @@ return view.extend({
 				}).map(L.bind(function (x) {
 					return E('span', { class: 'bw-badge bw-feat-badge' }, nodes(this.featureInfo(x).badge));
 				}, this));
-				// Each tag is its own item of the meta line, so two never run
-				// together, and the line wraps under the name instead of
+				// Each tag is its own item of the meta group, so two never run
+				// together, and the group wraps under the name instead of
 				// squeezing it.
 				var meta = [];
 				var desc = this.describeServer(r);
@@ -2829,10 +2932,10 @@ return view.extend({
 					meta.push(E('span', { class: 'bw-tagline' }, nodes(desc)));
 				meta = meta.concat(badges);
 				if (showV6 && this.relayHasV6(r))
-					meta.push(E('span', { class: 'bw-badge bw-srv-v6',
+					meta.push(E('span', { class: 'bw-srv-v6',
 						title: _('This server forwards IPv6 through the tunnel') }, nodes(_('IPv6'))));
 				if (isCur)
-					meta.push(E('span', { class: 'bw-srv-cur' }, nodes(_('connected now'))));
+					meta.push(E('span', { class: 'bw-srv-cur' }, nodes('\u25CF ' + _('connected now'))));
 				if (isPin)
 					meta.push(E('span', { class: 'bw-chosen' }, nodes(_('selected'))));
 				el.appendChild(E('button', { type: 'button',
@@ -3376,8 +3479,9 @@ return view.extend({
 		if (st.location && st.location.country) {
 			var where = this.locationNames(st.location.country, st.location.city)
 				.filter(Boolean).join(' / ');
+			var flag = this.countryFlag(st.location.country);
 			if (where)
-				head.push(where);
+				head.push((flag ? flag + ' ' : '') + where);
 		}
 		if (st.endpoint)
 			head.push(st.endpoint);
@@ -3776,7 +3880,8 @@ return view.extend({
 		this.hopValue = uci.get('burrow', this.instance, 'hop_mode') || '';
 		this._serverChosen = uci.get('burrow', this.instance, 'fixed_server') || '';
 		this.poolEntries = [];
-		this.hopSel = null;
+		this.hopSeg = null;
+		this.hopButtons = {};
 		this.poolChips = null;
 		this.srvTrigger = null;
 		this.srvClear = null;
@@ -3803,15 +3908,24 @@ return view.extend({
 				this.poolEntries.push(e);
 		}, this));
 
-		// The hop-mode selector, built from what the provider declares and
-		// labelled by its plugin. The first declared mode is the default.
+		// The hop modes as a segmented control, built from what the provider
+		// declares and labelled by its plugin. The first declared mode is the
+		// default. Each mode is a real button, so Tab reaches it and Enter or
+		// Space picks it; aria-pressed says which one is on, which the fill
+		// alone does not tell a screen reader.
 		var modes = this.hopModes();
-		this.hopSel = E('select', { class: 'cbi-input-select', 'data-bw-focus': 'hop-mode',
-			change: L.bind(function () { this.setHopMode(this.hopSel.value); }, this) },
+		this.hopSeg = E('div', { class: 'bw-seg', role: 'group', 'aria-label': _('Hop mode') },
 			nodes(modes.map(L.bind(function (m) {
-				return E('option', { value: m.id }, nodes(this.hopLabel(m.id)));
+				var b = E('button', { type: 'button', 'data-bw-focus': 'hop:' + m.id,
+					'aria-pressed': 'false',
+					click: L.bind(function (ev) {
+						if (ev && ev.preventDefault)
+							ev.preventDefault();
+						this.setHopMode(m.id);
+					}, this) }, nodes(this.hopLabel(m.id)));
+				this.hopButtons[m.id] = b;
+				return b;
 			}, this))));
-		this.hopSel.value = this.hopMode();
 		this.hopNote = E('div', { class: 'cbi-value-description' });
 
 		this.poolChips = E('div', { class: 'bw-pool' });
@@ -3824,7 +3938,7 @@ return view.extend({
 				ev.preventDefault();
 				ev.stopPropagation();
 				this.poolOpenPanel();
-			}, this) }, nodes(_('Add a location')));
+			}, this) }, nodes('+ ' + _('Add a location')));
 		this.poolPanel = E('div', { class: 'bw-pool-panel bw-pool-acc hidden' });
 		this.poolWrap = E('div', { class: 'bw-pool-wrap' }, nodes([ this.poolTrigger, this.poolPanel ]));
 
@@ -3834,10 +3948,10 @@ return view.extend({
 				ev.stopPropagation();
 				this.srvOpenPanel();
 			}, this) }, nodes(_('Automatic server')));
-		this.srvClear = E('button', { type: 'button', class: 'cbi-button bw-srv-x hidden',
+		this.srvClear = E('button', { type: 'button', class: 'bw-srv-x hidden',
 			'data-bw-focus': 'srv-clear', title: _('Back to automatic'),
 			'aria-label': _('Clear the pinned server'),
-			click: L.bind(this.srvClearPin, this) }, nodes(_('Clear')));
+			click: L.bind(this.srvClearPin, this) }, nodes('\u00D7'));
 		this.srvPanel = E('div', { class: 'bw-pool-panel bw-srv-panel hidden' });
 		this.srvWrap = E('span', { class: 'bw-pool-wrap' }, nodes([ this.srvTrigger, this.srvClear, this.srvPanel ]));
 
@@ -3851,12 +3965,12 @@ return view.extend({
 
 		var rows = [ providerRow ];
 		if (modes.length > 1)
-			rows.push(this.row(_('Hop mode'), [ this.hopSel, this.hopNote ]));
+			rows.push(this.row(_('Hop mode'), [ this.hopSeg, this.hopNote ]));
 		rows.push(this.row(_('Locations'), [
 			E('div', {}, nodes([ this.poolChips ])),
 			this.poolWrap,
 			this.poolNote
-		], _('The places this instance picks its servers from, for the first connection and for every rotation. Ticking a country adds all of it; Show cities narrows it to some of its cities.')));
+		], _('The places this instance picks its servers from, for the first connection and for every rotation. Picking a country adds all of it; the arrow at its right end shows its cities, to narrow it to some of them.')));
 		rows.push(this.entryRow);
 		rows.push(this.row(_('Server'), [ this.srvWrap ],
 			_('Automatic picks a server from the set and works with rotation. Pinning a specific server locks it and turns automatic rotation off.')));
@@ -4540,7 +4654,7 @@ return view.extend({
 		if (this.formProvider && !uci.get('burrow', inst, 'provider'))
 			uci.set('burrow', inst, 'provider', this.formProvider);
 
-		if (this.hopSel)
+		if (this.hopSeg)
 			uci.set('burrow', inst, 'hop_mode', this.hopMode());
 
 		if (this.poolChips) {

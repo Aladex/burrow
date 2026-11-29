@@ -20,6 +20,11 @@ const EV = { preventDefault() {} };
 function options(sel) {
 	return sel.children.filter((o) => o && o.tag === 'option').map((o) => [ o.attrs.value, text(o) ]);
 }
+// The segments of the hop-mode control: the mode each one picks, its label.
+function segments(seg) {
+	return seg.children.filter((b) => b && b.tag === 'button')
+		.map((b) => [ b.attrs['data-bw-focus'].replace(/^hop:/, ''), text(b) ]);
+}
 function section(ctx) {
 	return findAllClass(ctx.bandEl, 'bw-prov-settings').find((s) => s.attrs['data-provider'] === 'wireguard');
 }
@@ -54,7 +59,7 @@ test('the plugin loads, and the provider gets a settings section instead of an a
 
 test('one hop mode, the file\'s resolvers, and IPv6 decided per server', async () => {
 	const { ctx } = await wgPage();
-	assert.deepEqual(options(ctx.hopSel), [ [ 'standard', 'Standard' ] ]);
+	assert.deepEqual(segments(ctx.hopSeg), [ [ 'standard', 'Standard' ] ]);
 	assert.deepEqual(options(ctx.dnsSel).map((o) => o[0]), [ 'off', 'config' ]);
 	assert.match(options(ctx.dnsSel)[1][1], /Resolvers from the imported configuration/);
 	assert.ok(options(ctx.v6Sel).map((o) => o[0]).includes('auto'), 'per-server IPv6 offers Automatic');
