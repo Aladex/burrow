@@ -101,7 +101,7 @@ return baseclass.extend({
 
 		var node = E('div', { class: 'bw-wg' }, nodes([
 			E('p', {}, nodes(_('Import the WireGuard configuration files (.conf) your VPN service or your own server gives you. Each [Peer] in them becomes a server burrow can connect to and rotate between. The files are kept in a file only root can read, not in the router configuration.'))),
-			E('p', {}, nodes(_('All imported files have to share one [Interface]: the same private key and the same addresses. To use a file with another key, remove the imported ones first.'))),
+			E('p', {}, nodes(_('All imported files have to share one [Interface]: the same private key, addresses and DNS. To use a file with another one, remove the imported files first; instances that still use the old key are named then, and you can reset them or replace the key for them.'))),
 			this.listEl,
 			E('h4', {}, nodes(_('Import a file'))),
 			field(_('File'), this.fileEl, _('Or paste the file\'s text below.')),
