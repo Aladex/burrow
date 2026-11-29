@@ -135,8 +135,12 @@ try {
 	}
 } finally {
 	cdp.close();
+	// The profile is removed once Chrome has exited: it writes there until
+	// the end, and a removal racing it fails with "directory not empty".
+	const gone = new Promise((r) => chrome.proc.once('exit', r));
 	chrome.proc.kill();
-	rmSync(chrome.profile, { recursive: true, force: true });
+	await gone;
+	rmSync(chrome.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 const pngs = scenes.map((sc) => join(SHOTS, sc.name + '.png'));

@@ -83,7 +83,11 @@ function ser(n, selectValue) {
 		// Handlers are not markup, and false or null attributes are absent.
 		.filter(([ , v ]) => typeof v !== 'function' && v != null && v !== false)
 		.map(([ k, v ]) => ` ${k}="${esc(v)}"`).join('');
-	const inner = ser(n.children, n.tag === 'select' ? n.value : selectValue);
+	// A style or script element holds raw text: escaping it as markup would
+	// turn the quotes of an attribute selector into &quot; and drop the rule.
+	const raw = (n.tag === 'style' || n.tag === 'script');
+	const inner = raw ? [].concat(n.children || []).join('')
+		: ser(n.children, n.tag === 'select' ? n.value : selectValue);
 	return VOID.has(n.tag) ? `<${n.tag}${at}>` : `<${n.tag}${at}>${inner}</${n.tag}>`;
 }
 
@@ -293,6 +297,8 @@ const SCENES = [
 		run: (ctx) => ctx.showAddInstanceModal() },
 	{ name: 'sign-in', vp: D, modal: true,
 		run: (ctx) => ctx.showLoginModal('proton', '') },
+	{ name: 'sign-out', vp: D, modal: true,
+		run: (ctx) => ctx.confirmLogout('proton') },
 	{ name: 'location-picker', vp: D, clip: '#bw-connection',
 		run: (ctx) => { ctx.poolOpenPanel(); ctx.poolToggleExpand('de'); } },
 	{ name: 'location-picker-phone', vp: M, clip: '#bw-connection',
