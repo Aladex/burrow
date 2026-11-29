@@ -733,7 +733,8 @@ return view.extend({
 							'data-bw-focus': 'edit:' + st.instance,
 							click: L.bind(function (ev) {
 								ev.stopPropagation();
-								this.selectInstance(st.instance);
+								return this.selectInstance(st.instance)
+									.then(L.bind(this.focusFormHeading, this, st.instance));
 							}, this) }, nodes(_('Edit'))),
 					// main cannot be deleted, only returned to its defaults:
 					// the label says which of the two this button does.
@@ -749,18 +750,23 @@ return view.extend({
 			])));
 		}, this));
 
-		dom.content(this.instancesNode, nodes(E('fieldset', { class: 'cbi-section' }, nodes([
-			E('legend', {}, nodes(_('VPN instances'))),
-			E('div', { class: 'cbi-section-node' }, nodes([
-				E('div', {}, nodes(rows)),
-				E('div', { style: 'margin-top:.6em' }, nodes([
-					E('button', {
-						class: 'cbi-button cbi-button-add',
-						click: L.bind(this.showAddInstanceModal, this)
-					}, nodes(_('Add instance')))
+		// The status poll rebuilds the table every few seconds: a control
+		// that had the keyboard gets it back.
+		this.repaintKeepingFocus(this.instancesNode, L.bind(function () {
+			dom.content(this.instancesNode, nodes(E('fieldset', { class: 'cbi-section' }, nodes([
+				E('legend', {}, nodes(_('VPN instances'))),
+				E('div', { class: 'cbi-section-node' }, nodes([
+					E('div', {}, nodes(rows)),
+					E('div', { style: 'margin-top:.6em' }, nodes([
+						E('button', {
+							class: 'cbi-button cbi-button-add',
+							'data-bw-focus': 'add-instance',
+							click: L.bind(this.showAddInstanceModal, this)
+						}, nodes(_('Add instance')))
+					]))
 				]))
-			]))
-		]))));
+			]))));
+		}, this));
 	},
 
 	selectInstance: function (name) {
@@ -1045,12 +1051,23 @@ return view.extend({
 		return Array.isArray(v) ? v.length : (v ? 1 : 0);
 	},
 
-	// The heading of the form: which instance the sections below edit.
+	// The heading of the form: which instance the sections below edit. It
+	// takes focus from a script (tabindex -1, not a tab stop), so Edit can
+	// hand the keyboard to the form it opened: the Edit button itself is
+	// gone from the table once its row is the selected one.
 	formHeading: function () {
 		var pid = this.providerId();
-		return E('h3', { class: 'bw-form-head' }, nodes(pid
+		this.formHead = E('h3', { class: 'bw-form-head', tabindex: '-1', 'data-bw-focus': 'form-head' }, nodes(pid
 			? _('Settings of %s (%s)').format(this.instance, this.providerLabel(pid))
 			: _('Settings of %s').format(this.instance)));
+		return this.formHead;
+	},
+
+	// Focus the heading, once the form shown is the one for `name`.
+	focusFormHeading: function (name) {
+		if (this.instance !== name || !this.formHead || !this.formHead.focus)
+			return;
+		try { this.formHead.focus(); } catch (e) {}
 	},
 
 	deleteInstance: function (name) {
@@ -1808,10 +1825,12 @@ return view.extend({
 			var p = st.provider || uci.get('burrow', st.instance, 'provider') || '';
 			return p === pid && st.enabled !== false && this.dispState(st) !== 'disabled';
 		}, this)).map(function (st) { return st.instance; });
+		// The backend disables each of them (it does not merely stop the
+		// tunnel), so signing in again does not bring them back by itself.
 		var lines = [ E('p', {}, nodes(stop.length
 			? (stop.length === 1
-				? _('The tunnel of %s is taken down, and its networks go back to your internet connection without the VPN until you sign in again.').format(stop[0])
-				: _('The tunnels of %s are taken down, and their networks go back to your internet connection without the VPN until you sign in again.')
+				? _('%s is disabled, and its networks go back to your internet connection without the VPN. It stays disabled after you sign in again, until you select it and press Enable.').format(stop[0])
+				: _('%s are disabled, and their networks go back to your internet connection without the VPN. They stay disabled after you sign in again, until you select each one and press Enable.')
 					.format(_('%s and %s').format(stop.slice(0, -1).join(', '), stop[stop.length - 1])))
 			: _('No running instance uses this account.'))) ];
 		if (this.signOutNote(pid))
@@ -1837,11 +1856,12 @@ return view.extend({
 			if (res && res.error)
 				self.notice(_('Sign-out failed: %s').format(res.error), 'error');
 			else
-				// The backend takes this provider's tunnels down before it drops
-				// the session: a consequence worth spelling out.
-				self.notice(_('Signed out of %s. Its tunnels were taken down and their networks are back on normal routing. Sign in again to restore them.')
+				// The backend disables this provider's instances before it drops
+				// the session: a consequence worth spelling out, including that
+				// a new sign-in leaves them off.
+				self.notice(_('Signed out of %s. Its instances were disabled and their networks are back on normal routing. After you sign in again, select each one and press Enable.')
 					.format(self.providerLabel(pid)) + (self.signOutNote(pid) ? ' ' + self.signOutNote(pid) : ''),
-					'info', 6000);
+					'info', 8000);
 			// Without a session the plan and the quota are no longer knowable.
 			if (self.accounts)
 				self.accounts[pid] = null;

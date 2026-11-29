@@ -9,7 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadView, El, text, findAllClass, findOneClass } from './luci-harness.mjs';
+import { loadView, El, text, findAllClass, findOneClass, fakeDocument } from './luci-harness.mjs';
 import * as F from './fixtures.mjs';
 
 globalThis.window = globalThis.window || { navigator: { language: 'en' }, confirm: () => true };
@@ -191,7 +191,10 @@ test('Sign out asks first, naming the running instances of that provider only', 
 	await byFocus(card, 'sign-out').attrs.click(EV);
 	const m = lastModal(view);
 	assert.equal(m.title, 'Sign out of Acme VPN?');
-	assert.match(text(m.children), /The tunnel of main is taken down/);
+	// Disabled, not merely stopped: a new sign-in does not bring it back.
+	assert.match(text(m.children), /main is disabled, and its networks go back to your internet connection without the VPN/);
+	assert.match(text(m.children), /It stays disabled after you sign in again, until you select it and press Enable/);
+	assert.doesNotMatch(text(m.children), /until you sign in again\./, 'promises that a sign-in restores it');
 	assert.doesNotMatch(text(m.children), /media/, 'another provider\'s instance is not stopped');
 	assert.doesNotMatch(text(m.children), /travel/, 'a disabled instance is not stopped');
 	assert.equal(view.rpcCalls.filter((c) => c.method === 'logout').length, 0, 'signed out before confirming');
@@ -202,7 +205,67 @@ test('Sign out asks first, naming the running instances of that provider only', 
 test('Sign out with two running instances names both', async () => {
 	const { view, ctx } = await page();
 	await byFocus(ctx._acctCards[F.PID], 'sign-out').attrs.click(EV);
-	assert.match(text(lastModal(view).children), /The tunnels of main and media are taken down/);
+	assert.match(text(lastModal(view).children), /main and media are disabled/);
+	assert.match(text(lastModal(view).children), /They stay disabled after you sign in again, until you select each one and press Enable/);
+});
+
+test('after signing out the notice says the instances stay disabled until Enable', async () => {
+	const { ctx } = await page();
+	await ctx.handleLogout(F.PID);
+	const note = ctx._notes.find((n) => /Signed out of Acme VPN/.test(n.text));
+	assert.ok(note, JSON.stringify(ctx._notes));
+	assert.match(note.text, /Its instances were disabled/);
+	assert.match(note.text, /After you sign in again, select each one and press Enable/);
+	assert.doesNotMatch(note.text, /Sign in again to restore/, 'a sign-in restores nothing by itself');
+});
+
+// ── the keyboard across the status poll and the Edit button ──────────────
+
+test('focus on an Edit button survives the status poll rebuilding the table', async () => {
+	const { ctx } = await page();
+	const edit = byFocus(ctx.instancesNode, 'edit:media');
+	edit.focus();
+	assert.equal(fakeDocument.activeElement, edit);
+	await ctx.refreshStatus();
+	const again = byFocus(ctx.instancesNode, 'edit:media');
+	assert.notEqual(again, edit, 'the poll really does rebuild the table');
+	assert.equal(fakeDocument.activeElement, again, 'focus was dropped to the document by the poll');
+});
+
+test('focus on Add instance survives the poll too', async () => {
+	const { ctx } = await page();
+	byFocus(ctx.instancesNode, 'add-instance').focus();
+	ctx.updateInstancesTable();
+	assert.equal(fakeDocument.activeElement, byFocus(ctx.instancesNode, 'add-instance'));
+});
+
+test('Edit hands the keyboard to the heading of the form it opened', async () => {
+	const { ctx } = await page();
+	const edit = byFocus(ctx.instancesNode, 'edit:media');
+	edit.focus();
+	await edit.attrs.click(EV);
+	await tick();
+	const head = findOneClass(ctx.formNode, 'bw-form-head');
+	assert.equal(text(head), 'Settings of media (Acme VPN)');
+	assert.equal(head.attrs.tabindex, '-1', 'the heading must take focus without becoming a tab stop');
+	assert.equal(fakeDocument.activeElement, head,
+		'focus is left on nothing: the Edit button it was on is gone');
+});
+
+test('Edit cancelled by the unsaved-changes question leaves focus alone', async () => {
+	const { ctx } = await page();
+	ctx._dirty = true;
+	const real = globalThis.window.confirm;
+	globalThis.window.confirm = () => false;
+	try {
+		const edit = byFocus(ctx.instancesNode, 'edit:media');
+		edit.focus();
+		await edit.attrs.click(EV);
+		assert.equal(ctx.instance, 'main');
+		assert.equal(fakeDocument.activeElement, edit, 'focus jumped to the heading of the form not left');
+	} finally {
+		globalThis.window.confirm = real;
+	}
 });
 
 // ── 3. nothing cut ───────────────────────────────────────────────────────
