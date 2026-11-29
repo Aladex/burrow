@@ -1,0 +1,18 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// Moves the configuration and state of the single-provider packages burrow
+// replaces into burrow (burrow.migrate). Run by the uci-defaults script.
+//
+// Exit status: 0 done, or nothing to do; 3 an old package is still installed
+// and was left for a later run; 1 something could not be done, and the next
+// run tries again.
+
+'use strict';
+
+import { cursor } from 'uci';
+
+let r = require('burrow.migrate').run(cursor());
+for (let pkg, res in r.results)
+	if (res.deferred)
+		warn('burrow-migrate-legacy: ' + res.deferred + '\n');
+exit(!r.ok ? 1 : (r.deferred ? 3 : 0));

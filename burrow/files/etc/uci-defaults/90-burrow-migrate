@@ -14,6 +14,17 @@ confdir="${BURROW_CONFIG_DIR:-/etc/config}"
 # runs before the service ever reads it.
 [ -f "$confdir/$pkg" ] || touch "$confdir/$pkg"
 [ "$(uci -q get "$pkg.main")" = 'instance' ] || uci set "$pkg.main=instance"
+[ -n "$(uci -q changes "$pkg")" ] && uci commit "$pkg"
+
+# The single-provider packages burrow replaces: their instances, stamps and
+# state move into burrow (burrow.migrate), before this script's own steps so
+# those apply to what was moved too. A package that is still installed is
+# left for later (exit 3), and a step that failed is tried again (exit 1):
+# either way this script exits non-zero at the end, which keeps it in
+# uci-defaults and runs it again at the next boot. Everything it does is
+# idempotent.
+burrow-migrate-legacy
+legacy=$?
 
 # Current schema version; anything missing or non-numeric counts as pre-stamp.
 cv="$(uci -q get "$pkg.main.config_version")"
@@ -156,4 +167,5 @@ fi
 
 [ -n "$(uci -q changes "$pkg")" ] && uci commit "$pkg"
 
+[ "$legacy" = 0 ] || exit 1
 exit 0

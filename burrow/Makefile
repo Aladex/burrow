@@ -80,11 +80,12 @@ done
 exit 0
 endef
 
-# /etc/burrow holds runtime secrets that are not conffiles and cannot be
-# regenerated locally: session.json (Proton UID + access/refresh tokens) and
-# certificate.json (the key_seed of every instance's Ed25519 identity). Losing
-# them forces a full SRP re-login, so they must survive a firmware upgrade —
-# but they must not linger on disk once the package is gone.
+# /etc/burrow holds runtime state that is not a conffile and cannot be
+# regenerated locally: each provider's secret store (<id>.json: sessions,
+# tokens, per-instance key material such as an Ed25519 seed) and the core's
+# registrations.json. Losing them forces a new sign-in and new registrations,
+# so they must survive a firmware upgrade — but they must not linger on disk
+# once the package is gone.
 define Package/burrow/postrm
 #!/bin/sh
 # Only clean the live system, never a staging root, and never on upgrade
@@ -138,6 +139,7 @@ define Package/burrow/install
 	$(INSTALL_BIN) ./files/usr/bin/burrow-apply $(1)/usr/bin/burrow-apply
 	$(INSTALL_BIN) ./files/usr/bin/burrow-cache-update $(1)/usr/bin/burrow-cache-update
 	$(INSTALL_BIN) ./files/usr/bin/burrow-instance-owners $(1)/usr/bin/burrow-instance-owners
+	$(INSTALL_BIN) ./files/usr/bin/burrow-migrate-legacy $(1)/usr/bin/burrow-migrate-legacy
 	$(INSTALL_BIN) ./files/usr/bin/burrow-rotate $(1)/usr/bin/burrow-rotate
 	$(INSTALL_BIN) ./files/usr/bin/burrow-service $(1)/usr/bin/burrow-service
 	$(INSTALL_BIN) ./files/usr/bin/burrow-uplink $(1)/usr/bin/burrow-uplink
