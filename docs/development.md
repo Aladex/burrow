@@ -1,5 +1,7 @@
 # Development
 
+**English** · [Русский](development.ru.md) · [Deutsch](development.de.md) · [← README](../README.md)
+
 ## Layout
 
 ```

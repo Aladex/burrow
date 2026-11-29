@@ -1,0 +1,185 @@
+# Разработка
+
+[English](development.md) · **Русский** · [Deutsch](development.de.md) · [← README](../README.ru.md)
+
+## Структура
+
+```
+burrow/                         # core package
+  Makefile
+  files/                        # installed payload: config, init.d, hotplug, uci-defaults,
+                                # /usr/bin helpers, ucode modules, rpcd object
+  list-sources.sh               # the shipped sources, by kind, for the CI syntax checks
+  tests/                        # offline ucode suite (run.sh, test_*.uc, mocks, stubs, fixtures)
+    contract/                   # the provider contract suite and its ctx double
+luci-app-burrow/                # the LuCI app: one page for every provider
+  htdocs/, root/                # view, menu, ACL
+  po/templates/burrow.pot       # the page's strings
+  tests/                        # node tests: the view harness, a made-up provider
+                                # (fixtures.mjs) and the page's behaviour
+providers/<id>/                 # one provider package per service, built as burrow-<id>
+  Makefile                      # PKGARCH all, DEPENDS +burrow, installs provider/<id>.uc,
+                                # <id>/*.uc and the LuCI plugin under /www
+  stamp-appversion.sh           # (proton) stamps its client version from upstream, at package time
+  files/usr/share/ucode/burrow/provider/<id>.uc   # the provider module
+  files/usr/share/ucode/burrow/provider/<id>/     # its helper modules
+  htdocs/luci-static/resources/burrow/provider/<id>.js   # its LuCI plugin (contract §13)
+  htdocs/luci-static/resources/burrow/provider/<id>/     # the plugin's own files
+  po/templates/burrow-<id>.pot  # the plugin's strings
+  tests/                        # the contract suite with the provider's fixtures, its own tests,
+                                # test_target_commands.uc, and (proton) test_stamp.sh
+  tests/luci/                   # node tests of the plugin, run inside the real page
+scripts/check-packages.sh       # the built packages, by name and Depends, from their own metadata
+docs/provider-contract.md       # the provider contract
+.github/workflows/              # build.yml (checks + packages), feed.yml (signed feed),
+                                # appversion-check.yml (weekly drift check of the stamped version)
+```
+
+`burrow/tests/run.sh` также запускает каждый `providers/<id>/tests/test_*.uc` с
+деревом модулей этого провайдера в пути поиска модулей, а
+`burrow/list-sources.sh` перечисляет исходники пакетов провайдеров вместе с
+исходниками ядра.
+
+## Соглашения
+
+- Conventional Commits: `type(scope): description`, строчными буквами, не
+  длиннее 72 символов.
+- Комментарии в коде — только на английском.
+- В тестах никогда нет буквальных календарных дат; время выводится из текущего
+  со сдвигом.
+- Секреты никогда не попадают в конфигурацию UCI.
+- Версии закреплены везде (образы, SDK, метки раннеров), никогда `latest`.
+
+## Локальная проверка
+
+```sh
+UC=/path/to/ucode/build
+sh burrow/list-sources.sh shell && sh burrow/list-sources.sh ucode
+for f in $(sh burrow/list-sources.sh shell); do sh -n "$f"; done
+for f in $(sh burrow/list-sources.sh ucode); do $UC/ucode -L "burrow/tests/mocks/*.uc" -L "burrow/tests/compile-mocks/*.uc" -L "burrow/files/usr/share/ucode/*.uc" -L "$UC/*.so" -c "$f"; done; rm -f uc.out
+UCODE=$UC/ucode UCODE_EXTRA_L="$UC/*.so" sh burrow/tests/run.sh
+sh providers/proton/tests/test_stamp.sh
+sh -n scripts/check-packages.sh
+node --test luci-app-burrow/tests/*.test.mjs
+node --test providers/*/tests/luci/*.test.mjs
+npm install --no-save eslint@9 @eslint/js@9 globals@15 && npx eslint --max-warnings 0 luci-app-burrow providers/*/htdocs
+for f in $(find . -path ./node_modules -prune -o -path ./.git -prune -o -name '*.json' -print); do jq -e . "$f" >/dev/null || echo "BAD $f"; done
+git add -N . && git diff --check; git reset -q
+```
+
+Node-тесты плагина провайдера загружают плагин в настоящую страницу через
+харнесс приложения (`luci-app-burrow/tests/luci-harness.mjs`), поэтому
+изменение страницы, ломающее плагин, падает именно там.
+
+Шаблоны переводов собираются сканером самого LuCI, `build/i18n-scan.pl` из
+чекаута LuCI: шаблон страницы — из дерева LuCI с приложением в
+`applications/luci-app-burrow`, шаблон плагина — из корня этого репозитория по
+`providers/<id>/htdocs` (сторонний код исключается). Тесты `i18n` падают, когда
+шаблон и его исходники расходятся.
+
+`sh burrow/tests/run.sh` покрывает и пакеты провайдеров: каждый
+`providers/<id>/tests/test_*.uc` запускается с моками и заглушками ядра и с
+модулями этого провайдера в пути. Два из них стоит знать по имени:
+`test_target_commands.uc` в пакете провайдера сверяет каждый argv, который
+провайдер передаёт `ctx.exec`, с разрешающим списком `burrow.contract` и с
+тем, что объявляет цепочка зависимостей пакета (та же проверка, которую ядро
+запускает на своих исходниках в `burrow/tests/test_target_commands.uc`), а
+`test_stamp.sh` — регрессионный набор парсера для `stamp-appversion.sh`.
+
+## Ограничения по времени
+
+Ротация держит блокировку своего инстанса и обещает закончить в пределах
+`ROTATE_MAX_RUNTIME` (300 с), включая откат и восстановление WAN
+(`burrow/files/usr/share/ucode/burrow/rotate.uc`). Каждая команда на её пути,
+которая может ждать сеть или netifd, выполняется с этим дедлайном и убивается
+на нём (`burrow.common`, «Commands under a deadline»), а после его истечения
+ничего блокирующего не запускается. Две вещи остаются за пределами ограничения:
+
+- локальные чтения netlink через `ip` и `wg show` не ограничены;
+- дочерние процессы убитой команды переживают убийство: SIGKILL доходит только
+  до прямого потомка, поэтому то, что она запустила (например, вызов ubus за
+  `ifup`), может закончиться позже. netifd и так поднимает интерфейсы
+  асинхронно; блокировка инстанса упорядочивает решения самого burrow, а не
+  работу netifd.
+
+## Сборка пакетов
+
+Пакеты — обычные пакеты OpenWrt: `burrow`, `luci-app-burrow` и по одному
+`burrow-<id>` на каталог в `providers/`. Они содержат только скрипты и данные и
+собираются в любом SDK x86/64. CI делает это именно так, для SDK 24.10 (opkg) и
+snapshot SDK (apk):
+
+```sh
+SDK=/path/to/openwrt-sdk-...
+cp -r burrow "$SDK/package/burrow"
+cp -r providers/proton "$SDK/package/burrow-proton"
+# The client version constant comes from upstream at package time, into the
+# copy being packaged — never the checkout. Falls back to the committed value.
+providers/proton/stamp-appversion.sh "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
+cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"   # after scripts/feeds update -a
+(cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
+# Every apk package is signed with private-key.pem in the SDK root, and the
+# rule that generates it is one NO_DEPS drops below — so make a throwaway
+# first, the same two commands build.yml runs (harmless in an opkg SDK,
+# which never reads the key).
+(cd "$SDK" && openssl ecparam -name prime256v1 -genkey -noout -out private-key.pem \
+    && openssl ec -in private-key.pem -pubout -out public-key.pem)
+# jsmin for the LuCI app (luci.mk minifies its JavaScript with it); about a second.
+(cd "$SDK" && make package/feeds/luci/luci-base/host/compile NO_DEPS=1)
+# NO_DEPS: build the packages without compiling their runtime dependencies.
+(cd "$SDK" && make package/burrow/compile package/burrow-proton/compile \
+    package/luci-app-burrow/compile NO_DEPS=1 V=s)
+# The package set and what each package declares, read back from the packages
+# themselves: one "<name>=<depends>" line per package on stdin. "opkg" for ipk.
+APK="$SDK/staging_dir/host/bin/apk" sh scripts/check-packages.sh "$SDK/bin/packages" apk <<'EOF'
+burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
+burrow-proton=libc burrow
+luci-app-burrow=libc luci-base burrow
+EOF
+```
+
+`NO_DEPS` — собственный переключатель SDK (`include/subdir.mk`), который
+убирает рёбра порядка сборки между пакетами, выводимые SDK из `DEPENDS` (и из
+`PKG_BUILD_DEPENDS`). Именно эти рёбра заставляют сборку образа компилировать
+зависимости пакета до него самого: для пакета, который линкуется с ними, это
+необходимо, а для пакета из одних скриптов это компиляция curl, openssl, ucode,
+rpcd, luci-base и всего, что они тянут, из исходников: от нескольких минут до
+часа на запуск, ради ничего не нужного при сборке. Без них `.ipk`/`.apk` несёт
+ровно тот же `Depends`: это поле пишется из `DEPENDS` при упаковке и
+переключателем не затрагивается. `scripts/check-packages.sh` читает его
+обратно и сравнивает с ожидаемым набором, поэтому изменение в объявлении
+зависимостей не может незаметно потерять одну из них.
+
+Альтернатива — объявить зависимости как `EXTRA_DEPENDS` — сохранила бы поле
+`Depends`, но оставила бы их и вне Kconfig: сборка образа делает `select`
+`DEPENDS` пакета, и образ, собранный из исходников с таким пакетом, больше не
+собирал бы то, что ему нужно. `NO_DEPS` не трогает Makefile и влияет только на
+запуск, в который его передали; сборка образа компилирует зависимости точно
+как раньше.
+
+В apk SDK подписывает каждый пакет ключом `private-key.pem` в своём корне, и
+правило, которое этот файл создаёт, — одно из условий, которые `NO_DEPS`
+отбрасывает; отсюда одноразовый ключ, который рецепт создаёт перед
+компиляцией, — те же две команды, что выполняет `build.yml`. Workflow фида
+вместо этого ставит собственную пару ключей фида, из секретов.
+
+`appversion-check.yml` запускается еженедельно: он сравнивает
+закоммиченный `PM_APPVERSION` с апстримом через собственный парсер
+стемпера (`--print-upstream`) и открывает один issue, пока они расходятся.
+
+`$UC` — сборка ucode с модулями, нужными офлайн-набору, на коммите, который
+закреплён в CI (`.github/workflows/build.yml`, job `ucode`):
+
+```sh
+sudo apt-get install -y cmake gcc build-essential libjson-c-dev git
+UCODE_COMMIT=5b4cfe154b07b77eed84435ce5e62c6f5606b589
+git clone https://github.com/jow-/ucode.git && cd ucode
+git fetch --depth 1 origin "$UCODE_COMMIT" && git checkout FETCH_HEAD
+cmake -B build -DCMAKE_BUILD_TYPE=Release \
+  -DFS_SUPPORT=ON -DMATH_SUPPORT=ON -DSTRUCT_SUPPORT=OFF \
+  -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF \
+  -DRTNL_SUPPORT=OFF -DNL80211_SUPPORT=OFF -DRESOLV_SUPPORT=OFF \
+  -DDEBUG_SUPPORT=OFF -DLOG_SUPPORT=OFF
+cmake --build build -j"$(nproc)"
+# UC=$PWD/build
+```
