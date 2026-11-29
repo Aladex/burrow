@@ -2,9 +2,8 @@ name: Package feed
 
 # Builds signed opkg (OpenWrt 24.10) and apk (snapshot) package feeds and
 # publishes them to GitHub Pages. Private keys live in repository secrets; the
-# matching public keys are committed under keys/ — which does not exist yet:
-# the owner generates the keypair and adds the public halves and the
-# OPKG_USIGN_SEC / APK_SEC_PEM secrets.
+# matching public keys are committed under keys/: the usign key under its key
+# id, the apk key as keys/burrow-apk.pem.
 #
 # The feed gets its own new keypair, generated for this repository and not
 # carried over from the old ones: usign for opkg (committed under keys/ under
