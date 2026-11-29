@@ -307,23 +307,24 @@ test('a server row keeps its whole name and gives each tag its own place', async
 	assert.ok(meta.children.filter((c) => has(c, 'bw-feat-badge')).length === 2,
 		'the tags must be separate items of the line, not one run of text');
 	const { src } = loadView();
-	assert.ok(src.includes('.bw-srv-name{overflow-wrap:anywhere}'));
+	assert.ok(src.includes('.bw-srv-name{min-width:0;overflow-wrap:anywhere}'));
 	assert.ok(!/\.bw-srv-name\{[^}]*ellipsis/.test(src), 'the server name must never be ellipsised');
-	assert.ok(src.includes('.bw-srv-meta{display:flex;flex-wrap:wrap;'), 'the tags need a gap between them');
+	assert.ok(src.includes('.bw-srv-meta{display:flex;flex-wrap:wrap;align-items:center;gap:.1em .6em}'),
+		'the tags need a gap between them');
+	// The name and its tags share a line while they fit, and the tags wrap
+	// under the name as one group when they do not.
+	assert.ok(src.includes('.bw-srv-main{flex:1;min-width:0;display:flex;flex-wrap:wrap;'));
 });
 
 // ── 4. location picker ───────────────────────────────────────────────────
 
-test('a partly picked country draws a dash the theme way, on its own checkbox', async () => {
-	const { src } = loadView();
-	assert.ok(src.includes('.bw-acc-hit input[type="checkbox"]:indeterminate::after{-webkit-mask:none;mask:none;'),
-		'the theme has no mixed state; the page has to draw it');
+test('a partly picked country shows the partial mark and reports mixed', async () => {
 	const { ctx } = await page();
 	ctx.poolEntries = [ { code: 'de-ber', kind: 'city', name: 'Berlin', count: 4 } ];
 	ctx.poolOpenPanel();
-	const box = byFocus(ctx.poolPanel, 'cc:de');
-	assert.equal(box.indeterminate, true);
-	assert.equal(box.checked, false);
+	const hit = byFocus(ctx.poolPanel, 'cc:de');
+	assert.equal(text(findOneClass(hit, 'box')), '\u25AA');
+	assert.equal(hit.attrs['aria-pressed'], 'mixed');
 });
 
 test('the picked list counts servers in every row, and calls a narrowed country a location', async () => {
@@ -356,6 +357,12 @@ test('Automatic reads as chosen while it is, in words and not muted', async () =
 	assert.ok(has(auto, 'is-chosen') && !has(auto, 'is-in'));
 	assert.equal(text(findOneClass(auto, 'bw-chosen')), 'selected');
 	assert.equal(text(findOneClass(auto, 'grow')), 'Automatic: picked from the locations');
+	assert.equal(text(findOneClass(auto, 'box')), '\u2611', 'the ticked box the picker marks a choice with');
+	// With the box in front, the label no longer fits a phone's line: it
+	// wraps, and is never cut.
+	assert.ok(loadView().src.includes('.bw-pool-row.bw-srv-quick{font-weight:600;white-space:normal}'));
+	// Between words: the theme gives every button word-break:break-all.
+	assert.match(loadView().src, /\.bw-rowbtn\{[^}]*word-break:normal\}/);
 });
 
 test('a pinned server reads as chosen, and Automatic no longer does', async () => {
@@ -373,7 +380,7 @@ test('the server the tunnel uses says so apart from the one selected', async () 
 	const { ctx } = await page();
 	ctx.srvOpenPanel();
 	const cur = byFocus(ctx.srvPanel, 'srv:DE#7');
-	assert.equal(text(findOneClass(cur, 'bw-srv-cur')), 'connected now');
+	assert.equal(text(findOneClass(cur, 'bw-srv-cur')), '\u25CF connected now');
 	assert.equal(findAllClass(cur, 'bw-chosen').length, 0);
 });
 
@@ -386,12 +393,16 @@ test('the feature filters sit on a line of their own, under the filter box', asy
 	assert.deepEqual(findAllClass(feats, 'bw-feat').map(text), [ 'P2P', 'Free' ]);
 });
 
-test('both pickers close with Done: the choices stay in the form', async () => {
+test('both pickers close with the cross, named Close for a screen reader', async () => {
 	const { ctx } = await page();
 	ctx.srvOpenPanel();
-	assert.equal(text(byFocus(ctx.srvPanel, 'srv-panel-close')), 'Done');
-	ctx.poolOpenPanel();
-	assert.equal(text(byFocus(ctx.poolPanel, 'panel-close')), 'Done');
+	for (const x of [ byFocus(ctx.srvPanel, 'srv-panel-close'), (ctx.poolOpenPanel(), byFocus(ctx.poolPanel, 'panel-close')) ]) {
+		assert.equal(x.tag, 'button');
+		assert.equal(x.attrs.type, 'button');
+		assert.equal(text(x), '\u2715');
+		assert.equal(x.attrs['aria-label'], 'Close');
+		assert.equal(x.attrs.title, 'Close');
+	}
 });
 
 // ── 6. times in the reader's locale ──────────────────────────────────────

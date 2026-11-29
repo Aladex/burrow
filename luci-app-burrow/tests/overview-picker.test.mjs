@@ -4,9 +4,9 @@
 //
 // The row body selects, a separate right-hand cell expands the country's
 // cities in place: the list is never swapped for a city page. These tests pin
-// the two hit targets per row (a native checkbox with its label, and the
-// Cities/Hide button), whole-country toggle, per-city narrowing, the partial
-// (indeterminate) state, the selected-row click as the edit-mode entry, edit
+// the two hit targets per row (a button that toggles, with its mark, and the
+// chevron that expands), whole-country toggle, per-city narrowing, the partial
+// (mixed) state, the selected-row click as the edit-mode entry, edit
 // mode with its remove action, the filter driven through its own input
 // listener, the per-hop-mode counters and average loads on country and city
 // rows, the IPv6 count label, the metadata as a flex:none sibling of the
@@ -80,10 +80,16 @@ function accRows(el) {
 // counter, load figure and IPv6 label live in the separate bw-acc-meta
 // sibling, so matching on the flattened row text would tie the lookup to a
 // layout instead of to the row's identity.
+//
+// A country's name cell starts with its flag; the name is what follows it.
+function nameOf(g) {
+	return (g.children || []).filter((c) => !has(c, 'bw-flag')).map(text).join('').trim();
+}
+
 function mustRow(el, label) {
 	const row = accRows(el).find((r) => {
 		const g = findOneClass(r, 'grow');
-		return g && text(g) === label;
+		return g && nameOf(g) === label;
 	});
 	assert.ok(row, 'no acc row renders ' + label);
 	return row;
@@ -93,24 +99,29 @@ function cell(row, cls) {
 	return (row.children || []).find((c) => has(c, cls)) || null;
 }
 
-// The native checkbox inside a row's hit cell.
-function box(row) {
+// The hit cell of a row: the button that toggles it.
+function hitOf(row) {
 	const hit = cell(row, 'bw-acc-hit');
 	assert.ok(hit, 'the row has a hit cell');
-	const cb = (hit.children || []).find((c) => c && c.tag === 'input');
-	assert.ok(cb, 'the hit cell carries a checkbox');
-	return cb;
+	return hit;
 }
 
-// What a click on the hit cell's label does in a browser: the box flips and
-// its change event fires.
+// What the row says about itself: aria-pressed for a screen reader, and the
+// mark in its box cell for everyone else. The two must agree.
+function stateOf(row) {
+	const hit = hitOf(row);
+	const mark = text(findOneClass(hit, 'box'));
+	const pressed = hit.attrs['aria-pressed'];
+	const want = { 'true': '\u2611', 'mixed': '\u25AA', 'false': has(row, 'bw-acc-city') ? '\u2610' : '' };
+	assert.equal(mark, want[pressed], 'the mark ' + JSON.stringify(mark) + ' says other than ' + pressed);
+	return pressed;
+}
+
 function press(row) {
-	const cb = box(row);
-	cb.checked = !cb.checked;
-	(cb.listeners.change || []).forEach((fn) => fn());
+	hitOf(row).attrs.click(EV);
 }
 
-// The Cities/Hide button of a country row.
+// The chevron of a country row.
 function expand(row) {
 	const exp = cell(row, 'bw-acc-exp');
 	assert.ok(exp && typeof exp.attrs.click === 'function', 'the row has an expander');
@@ -142,8 +153,8 @@ test('the Locations description matches the accordion picker', () => {
 	});
 	assert.ok(loc, 'the connection section renders no Locations row');
 	const desc = findAllClass(loc, 'cbi-value-description').map(text).join(' ');
-	assert.match(desc, /Ticking a country adds all of it/, desc);
-	assert.match(desc, /Show cities/,
+	assert.match(desc, /Picking a country adds all of it/, desc);
+	assert.match(desc, /the arrow at its right end shows its cities/,
 		'the description never says how a country is expanded: ' + desc);
 	assert.doesNotMatch(desc, /chip/i,
 		'the description still sends the user to the chips: ' + desc);
@@ -160,11 +171,12 @@ test('country rows are acc rows built from a hit cell and a separate expand cell
 	assert.equal((de.children || []).length, 2,
 		'a country row has exactly two cells (hit + exp)');
 	const hit = cell(de, 'bw-acc-hit');
-	assert.equal(hit.tag, 'label', 'the hit cell is the label of a native checkbox');
-	assert.equal(box(de).attrs.type, 'checkbox');
+	assert.equal(hit.tag, 'button', 'the hit cell is a real button');
+	assert.equal(stateOf(de), 'false');
 	const exp = cell(de, 'bw-acc-exp');
 	assert.equal(exp.tag, 'button', 'the expander is a real button');
-	assert.equal(text(exp), 'Show cities', 'the expander says what it opens, in words');
+	assert.equal(text(exp), '\u203A', 'a closed country shows the chevron');
+	assert.equal(exp.attrs['aria-label'], 'Show the cities of DE', 'and says what it opens, in words');
 });
 
 test('the hit cell toggles the whole country; the exp cell does not select', () => {
@@ -175,8 +187,8 @@ test('the hit cell toggles the whole country; the exp cell does not select', () 
 		'expanding must not put the country in the set by itself');
 	press(mustRow(ctx._poolListEl, 'DE'));
 	assert.deepEqual(codes(ctx), [ 'de' ], 'the hit adds the whole country');
-	assert.equal(box(mustRow(ctx._poolListEl, 'DE')).checked, true,
-		'a whole country renders checked');
+	assert.equal(stateOf(mustRow(ctx._poolListEl, 'DE')), 'true',
+		'a whole country renders ticked');
 	press(mustRow(ctx._poolListEl, 'DE'));
 	assert.deepEqual(codes(ctx), [], 'a second hit takes it back out');
 });
@@ -190,8 +202,9 @@ test('the exp cell expands and collapses the cities inline, never swapping the l
 	const el = ctx._poolListEl;
 	assert.ok(has(mustRow(el, 'DE'), 'bw-acc-open'),
 		'the expanded country carries bw-acc-open');
-	assert.equal(text(cell(mustRow(el, 'DE'), 'bw-acc-exp')), 'Hide cities',
-		'the open expander offers to hide the cities, the same words as Show');
+	assert.equal(text(cell(mustRow(el, 'DE'), 'bw-acc-exp')), '\u25BE',
+		'the open expander points down');
+	assert.equal(cell(mustRow(el, 'DE'), 'bw-acc-exp').attrs['aria-label'], 'Hide the cities of DE');
 	assert.equal(cell(mustRow(el, 'DE'), 'bw-acc-exp').attrs['aria-expanded'], 'true');
 	assert.equal(accRows(el).filter((r) => has(r, 'bw-acc-city')).length, 2,
 		'DE shows its two cities inline');
@@ -211,12 +224,15 @@ test('a city hit narrows the country and the row shows the partial state', () =>
 	press(mustRow(ctx._poolListEl, 'Frankfurt'));
 	assert.deepEqual(codes(ctx), [ 'de-fra' ], 'one city hit narrows to that city');
 	const de = mustRow(ctx._poolListEl, 'DE');
-	// The checkbox carries the state; a muted row read as unavailable.
-	assert.ok(!has(de, 'is-in'), 'a picked row is not drawn muted');
-	assert.equal(box(de).indeterminate, true, 'the partial country is indeterminate');
-	assert.equal(box(de).checked, false, 'and not checked');
-	assert.equal(box(mustRow(ctx._poolListEl, 'Frankfurt')).checked, true);
-	assert.equal(box(mustRow(ctx._poolListEl, 'Berlin')).checked, false);
+	// A row in the set is drawn muted, the way the picker always marked
+	// what is already taken; the mark and aria-pressed carry which state.
+	assert.ok(has(de, 'is-in'), 'a picked country is drawn as taken');
+	assert.equal(stateOf(de), 'mixed', 'the partial country reports mixed');
+	assert.equal(stateOf(mustRow(ctx._poolListEl, 'Frankfurt')), 'true');
+	assert.ok(has(mustRow(ctx._poolListEl, 'Frankfurt'), 'is-in'));
+	assert.equal(stateOf(mustRow(ctx._poolListEl, 'Berlin')), 'false');
+	assert.ok(!has(mustRow(ctx._poolListEl, 'Berlin'), 'is-in'), 'a city not picked is not muted');
+	assert.ok(!has(mustRow(ctx._poolListEl, 'NL'), 'is-in'), 'a country not picked is not muted');
 });
 
 test('unchecking a city from a whole country keeps the other cities', () => {
@@ -819,14 +835,48 @@ test('the hop-mode options come from the capabilities, labelled by the plugin', 
 	ctx._building = false;
 	const row = hopRowOf(node);
 	assert.ok(row, 'no Hop mode row');
-	const sel = findAllClass(row, 'cbi-input-select')[0];
-	assert.equal(sel.tag, 'select', 'the hop mode is a native select');
-	const opts = (sel.children || []).filter((c) => c && c.tag === 'option');
-	assert.deepEqual(opts.map((o) => o.attrs.value), [ 'standard', 'double', 'onion' ],
-		'the options are not the declared modes, in order');
-	assert.deepEqual(opts.map(text), [ 'Standard', 'Double', 'Onion' ],
-		'the options are not labelled by the plugin');
-	assert.equal(sel.value, 'standard', 'the first declared mode is the default');
+	const seg = findOneClass(row, 'bw-seg');
+	assert.ok(seg, 'the hop mode is a segmented control');
+	assert.equal(seg.attrs.role, 'group');
+	assert.equal(seg.attrs['aria-label'], 'Hop mode', 'the group is named for a screen reader');
+	const btns = (seg.children || []).filter((c) => c && c.tag === 'button');
+	assert.deepEqual(btns.map((b) => b.attrs['data-bw-focus']), [ 'hop:standard', 'hop:double', 'hop:onion' ],
+		'the segments are not the declared modes, in order');
+	assert.deepEqual(btns.map(text), [ 'Standard', 'Double', 'Onion' ],
+		'the segments are not labelled by the plugin');
+	assert.ok(btns.every((b) => b.attrs.type === 'button'), 'a segment must not submit the form');
+	assert.deepEqual(btns.map((b) => b.attrs['aria-pressed']), [ 'true', 'false', 'false' ],
+		'the first declared mode is the default, and says so');
+	assert.deepEqual(btns.map((b) => has(b, 'active')), [ true, false, false ]);
+});
+
+test('a segment picks its mode, and the fill and aria-pressed follow it', () => {
+	const { spec: s2 } = loadView({ uci: F.uciWith() });
+	const ctx = F.ctxWith(s2, { locations: locations() });
+	ctx._building = true;
+	const node = ctx.buildConnection();
+	ctx._building = false;
+	const btns = findOneClass(hopRowOf(node), 'bw-seg').children;
+	let prevented = false;
+	btns[2].attrs.click({ preventDefault() { prevented = true; } });
+	assert.ok(prevented, 'the click must not reach the surrounding form');
+	assert.equal(ctx.hopMode(), 'onion');
+	assert.deepEqual(btns.map((b) => b.attrs['aria-pressed']), [ 'false', 'false', 'true' ]);
+	assert.deepEqual(btns.map((b) => has(b, 'active')), [ false, false, true ]);
+	btns[0].attrs.click(EV);
+	assert.equal(ctx.hopMode(), 'standard');
+	assert.deepEqual(btns.map((b) => b.attrs['aria-pressed']), [ 'true', 'false', 'false' ]);
+});
+
+test('a saved mode is the pressed segment when the form opens', () => {
+	const { spec: s2 } = loadView({ uci: F.uciWith({ hop_mode: 'double' }) });
+	const ctx = F.ctxWith(s2, { locations: locations() });
+	ctx._building = true;
+	const node = ctx.buildConnection();
+	ctx._building = false;
+	const btns = findOneClass(hopRowOf(node), 'bw-seg').children;
+	assert.deepEqual(btns.map((b) => b.attrs['aria-pressed']), [ 'false', 'true', 'false' ]);
+	assert.deepEqual(btns.map((b) => has(b, 'active')), [ false, true, false ]);
 });
 
 test('a mode the plugin has no label for falls back to its id, and a single mode needs no selector', () => {
@@ -837,8 +887,8 @@ test('a mode the plugin has no label for falls back to its id, and a single mode
 	ctx._building = true;
 	const node = ctx.buildConnection();
 	ctx._building = false;
-	const opts = (findAllClass(hopRowOf(node), 'cbi-input-select')[0].children || [])
-		.filter((c) => c && c.tag === 'option');
+	const opts = (findOneClass(hopRowOf(node), 'bw-seg').children || [])
+		.filter((c) => c && c.tag === 'button');
 	assert.deepEqual(opts.map(text), [ 'Standard', 'multihop' ]);
 
 	const one = F.record({ caps: F.caps({ hop_modes: [ { id: 'standard', entry: 'none', ipv6: true } ] }) });
@@ -846,7 +896,7 @@ test('a mode the plugin has no label for falls back to its id, and a single mode
 	ctx1._building = true;
 	const node1 = ctx1.buildConnection();
 	ctx1._building = false;
-	assert.equal(hopRowOf(node1), null, 'a selector with one choice is offered');
+	assert.equal(hopRowOf(node1), null, 'a control with one choice is offered');
 });
 
 test('the hop-mode description is the plugin\'s, and switching modes shows it', () => {
@@ -856,8 +906,7 @@ test('the hop-mode description is the plugin\'s, and switching modes shows it', 
 	ctx.buildConnection();
 	ctx._building = false;
 	assert.ok(has(ctx.hopNote, 'hidden'), 'a mode without a description shows a note');
-	ctx.hopSel.value = 'double';
-	ctx.hopSel.attrs.change();
+	ctx.hopButtons.double.attrs.click(EV);
 	assert.equal(ctx.hopMode(), 'double');
 	assert.equal(text(ctx.hopNote), 'Through two countries.');
 	assert.ok(!has(ctx.hopNote, 'hidden'));

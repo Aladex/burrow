@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
 // What the router's theme decides, asserted against the real overview.js:
 //
-//  1. Marks and icons. The page draws no emoji and no glyph icons: a
-//     selection state is a native checkbox (checked, unchecked or
-//     indeterminate), an action is a button with a word on it, and a
-//     country is its name. Glyphs either render as tofu in the theme font
-//     (U+25D0 did) or read as decoration; flags were emoji, and providers
-//     send ISO codes already mapped (contract §7), so no flag table is kept.
+//  1. Marks. The location picker marks a whole country with a ticked box, a
+//     partly picked one with a small square and a city not picked with an
+//     empty box. The partial mark used to be U+25D0, which the theme font on
+//     the router has no glyph for, so it came out as tofu; U+25AA is known to
+//     be covered. Flags are in overview-flags.test.mjs.
 //  2. Colours. Every state colour sits on the theme's CSS custom properties
 //     with the old literal as the fallback, so a dark theme is respected.
 //
@@ -14,17 +13,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { loadView, El, findAllClass } from './luci-harness.mjs';
+import { loadView, El, findAllClass, findOneClass, text } from './luci-harness.mjs';
 import * as F from './fixtures.mjs';
 
 globalThis.window = globalThis.window || { navigator: { language: 'en' }, confirm: () => true };
 globalThis.document = globalThis.document || { addEventListener() {} };
 
-const here = dirname(fileURLToPath(import.meta.url));
-const PLUGINS = join(here, '../../providers');
 const { spec, src } = loadView();
 
 // ── the selection marks ────────────────────────────────────────────────────
@@ -43,92 +37,23 @@ function renderCountryList(poolEntries) {
 	return ctx._poolListEl;
 }
 
-const boxes = (el) => findAllClass(el, 'bw-acc-hit')
-	.map((hit) => (hit.children || []).find((c) => c && c.tag === 'input'));
+const marks = (el) => findAllClass(el, 'bw-acc-hit').map((hit) => text(findOneClass(hit, 'box')));
 
-test('a partially selected country is an indeterminate checkbox, not a glyph', () => {
+test('a partially selected country is marked with \u25AA, not the tofu \u25D0', () => {
 	// One city of the country picked: the partial state.
-	const [ country, ams, rtm ] = boxes(renderCountryList([ { code: 'nl-amsterdam', kind: 'city' } ]));
-	assert.equal(country.attrs.type, 'checkbox');
-	assert.equal(country.indeterminate, true, 'the partial state is the native mixed state');
-	assert.equal(country.checked, false);
-	assert.equal(ams.checked, true);
-	assert.equal(rtm.checked, false);
+	const [ country, ams, rtm ] = marks(renderCountryList([ { code: 'nl-amsterdam', kind: 'city' } ]));
+	assert.equal(country, '\u25AA', 'the partial mark must be U+25AA, got ' + JSON.stringify(country));
+	assert.equal(ams, '\u2611');
+	assert.equal(rtm, '\u2610');
 });
 
-test('a whole country is a checked box, and so is every one of its cities', () => {
-	const [ country, ams, rtm ] = boxes(renderCountryList([ { code: 'nl', kind: 'country' } ]));
-	assert.equal(country.checked, true);
-	assert.equal(country.indeterminate, false);
-	assert.equal(ams.checked, true);
-	assert.equal(rtm.checked, true);
+test('a whole country keeps its ticked box, and so does every one of its cities', () => {
+	assert.deepEqual(marks(renderCountryList([ { code: 'nl', kind: 'country' } ])),
+		[ '\u2611', '\u2611', '\u2611' ]);
 });
 
-// ── no emoji, no glyph icons ───────────────────────────────────────────────
-
-// Regional indicators (flags), pictographic emoji, and the glyphs this page
-// family used for marks, arrows and buttons.
-const GLYPHS = /[\u{1F1E6}-\u{1F1FF}]|\p{Extended_Pictographic}|[☑▪☐◐›▾✕×⋯●⚡⚠✓▸⟳→]/u;
-
-function strings(node, out) {
-	out = out || [];
-	if (node == null || node === false)
-		return out;
-	if (typeof node === 'string' || typeof node === 'number') {
-		out.push(String(node));
-		return out;
-	}
-	if (Array.isArray(node)) {
-		node.forEach((n) => strings(n, out));
-		return out;
-	}
-	if (typeof node.__html === 'string')
-		out.push(node.__html);
-	for (const v of Object.values(node.attrs || {}))
-		if (typeof v === 'string')
-			out.push(v);
-	return strings(node.children, out);
-}
-
-test('the sources carry no emoji and no glyph icons', () => {
-	const files = [
-		join(here, '../htdocs/luci-static/resources/view/burrow/overview.js'),
-		join(PLUGINS, 'proton/htdocs/luci-static/resources/burrow/provider/proton.js')
-	];
-	for (const f of files) {
-		const lines = readFileSync(f, 'utf8').split('\n');
-		const hits = lines.map((l, i) => [ i + 1, l ]).filter(([ , l ]) => GLYPHS.test(l));
-		assert.deepEqual(hits, [], f + ' draws a glyph');
-	}
-});
-
-test('the rendered page, with both pickers open, carries no emoji and no glyph icons', async () => {
-	const L = loadView({
-		uci: F.uciWith({ locations: [ 'nl' ], fixed_server: 'NL#1' }),
-		plugins: { 'burrow.provider.acme': F.plugin() },
-		rpc: {
-			providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 1,
-				capabilities: F.caps(), rpc: [] } ] },
-			instances: { instances: [ { instance: 'main', provider: 'acme', state: 'connected',
-				configured: true, enabled: true, gateway: 'NL#1', rotation: { enabled: true },
-				routing: { mode: 'steered', networks: [ 'lan' ] } } ] },
-			session_state: { logged_in: true, provider: 'acme',
-				expires_at: Math.floor(Date.now() / 1000) + 86400 },
-			locations: F.tree([ F.row('nl', 'NL', { standard: { count: 3, load: 40 } }, 1, [
-				{ code: 'nl-amsterdam', name: 'Amsterdam', modes: { standard: { count: 3, load: 40 } }, ipv6_count: 1 } ]) ]),
-			servers: { available: true, relays: [ { id: 'NL#1', name: 'NL#1', country: 'nl',
-				city: 'Amsterdam', load: 30, hop_modes: [ 'standard' ], ipv6: true, features: [ 'p2p', 'free' ] } ] },
-			account: { ok: true, account: { plan: 'Plus', devices_max: 10 } }
-		}
-	});
-	const ctx = Object.create(L.spec);
-	const page = ctx.render(await ctx.load());
-	await new Promise((r) => setTimeout(r, 0));
-	ctx.poolOpenCountry('nl', true);
-	ctx.srvOpenPanel();
-	const hits = strings(page).filter((s) => GLYPHS.test(s));
-	assert.deepEqual(hits, [], 'the page draws a glyph');
-	assert.match(strings(page).join(' '), /Remove this country/, 'precondition: the panels rendered');
+test('a country not picked has a blank box cell, its cities an empty box', () => {
+	assert.deepEqual(marks(renderCountryList([])), [ '', '\u2610', '\u2610' ]);
 });
 
 test('country names come from the browser, by ISO code', () => {

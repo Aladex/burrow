@@ -265,8 +265,8 @@ test('a long city list stays inside the name column', () => {
 		'text-overflow:ellipsis;white-space:nowrap}'),
 	'the name column is the only one allowed to lose text');
 	assert.ok(src.includes('.bw-selrow{display:grid;' +
-		'grid-template-columns:minmax(0,1fr) auto auto;'),
-	'name | detail | remove, with only the name flexing');
+		'grid-template-columns:auto minmax(0,1fr) auto auto;'),
+	'flag | name | detail | remove, with only the name flexing');
 });
 
 test('the remove button on a row drops that country', () => {

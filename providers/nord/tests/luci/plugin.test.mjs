@@ -15,6 +15,11 @@ import { nordPage, RELAYS } from './page.mjs';
 function options(sel) {
 	return sel.children.filter((o) => o && o.tag === 'option').map((o) => [ o.attrs.value, text(o) ]);
 }
+// The segments of the hop-mode control: the mode each one picks, its label.
+function segments(seg) {
+	return seg.children.filter((b) => b && b.tag === 'button')
+		.map((b) => [ b.attrs['data-bw-focus'].replace(/^hop:/, ''), text(b) ]);
+}
 
 test('the plugin loads in the page and the provider is usable', async () => {
 	const { ctx, page } = await nordPage();
@@ -26,7 +31,7 @@ test('the plugin loads in the page and the provider is usable', async () => {
 
 test('the hop modes are named the way Nord names them', async () => {
 	const { ctx } = await nordPage();
-	assert.deepEqual(options(ctx.hopSel), [
+	assert.deepEqual(segments(ctx.hopSeg), [
 		[ 'single', 'Standard' ], [ 'multihop', 'Double VPN' ], [ 'onion', 'Onion over VPN' ] ]);
 	ctx.setHopMode('multihop');
 	assert.match(text(ctx.hopNote), /enters through a server in one country/);

@@ -15,6 +15,11 @@ import { mullvadPage } from './page.mjs';
 function options(sel) {
 	return sel.children.filter((o) => o && o.tag === 'option').map((o) => [ o.attrs.value, text(o) ]);
 }
+// The segments of the hop-mode control: the mode each one picks, its label.
+function segments(seg) {
+	return seg.children.filter((b) => b && b.tag === 'button')
+		.map((b) => [ b.attrs['data-bw-focus'].replace(/^hop:/, ''), text(b) ]);
+}
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -27,7 +32,7 @@ test('the plugin loads in the page and the provider is usable', async () => {
 
 test('the hop modes are named, multihop with what its locations mean', async () => {
 	const { ctx } = await mullvadPage();
-	assert.deepEqual(options(ctx.hopSel), [ [ 'standard', 'Standard' ], [ 'multihop', 'Multihop' ] ]);
+	assert.deepEqual(segments(ctx.hopSeg), [ [ 'standard', 'Standard' ], [ 'multihop', 'Multihop' ] ]);
 	ctx.setHopMode('multihop');
 	assert.match(text(ctx.hopNote), /enters through one relay and leaves through another/);
 });

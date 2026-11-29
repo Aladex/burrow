@@ -2,9 +2,10 @@
 // Three things a visual redesign breaks quietly.
 //
 //  1. Rows that act must be operable from the keyboard. A row that selects,
-//     expands or removes is a native control: a button, or a checkbox inside
-//     its label. A <div> with a click handler is not reached by Tab, not
-//     fired by Enter or Space, and draws no focus ring.
+//     expands or removes is a real <button>, and one that toggles says
+//     whether it is on with aria-pressed, because the mark drawn in it is
+//     never seen by a screen reader. A <div> with a click handler is not
+//     reached by Tab, not fired by Enter or Space, and draws no focus ring.
 //
 //  2. A saved location the server list no longer knows must not vanish from
 //     the page. collectIntoUci writes it back on every save, so if it were
@@ -61,14 +62,11 @@ const has = (n, cls) => String((n && n.attrs && n.attrs.class) || '')
 const rowFor = (el, label) => findAllClass(el, 'bw-acc-row')
 	.find((r) => text(r).includes(label));
 const cell = (row, cls) => findOneClass(row, cls);
-// The checkbox of an accordion hit cell: what the keyboard reaches.
-const box = (row) => (cell(row, 'bw-acc-hit').children || [])
-	.find((c) => c && c.tag === 'input' && c.attrs.type === 'checkbox');
-// Tick a checkbox the way a browser does before it fires change.
-function toggle(input) {
-	input.checked = !input.checked;
-	input.indeterminate = false;
-	(input.listeners.change || []).forEach((fn) => fn(EV));
+// The hit cell of an accordion row: the button the keyboard reaches.
+const box = (row) => cell(row, 'bw-acc-hit');
+// What Enter, Space or a click does to it.
+function toggle(btn) {
+	btn.attrs.click(EV);
 }
 
 // A control is keyboard-operable when the browser gives it keyboard
@@ -92,12 +90,12 @@ function assertOperable(node, what) {
 
 // ── 1. keyboard operability ────────────────────────────────────────────────
 
-test('the country row hit target is a native checkbox inside its label', () => {
+test('the country row hit target is a real button', () => {
 	const ctx = pickerCtx();
 	ctx.poolOpenPanel();
 	const row = rowFor(ctx._poolListEl, 'Germany');
-	assert.equal(cell(row, 'bw-acc-hit').tag, 'label',
-		'the whole hit cell must be the checkbox\'s label, so a click anywhere on it toggles');
+	assert.equal(cell(row, 'bw-acc-hit').tag, 'button',
+		'the whole hit cell must be the button, so a click anywhere on it toggles');
 	assertOperable(box(row), 'the country row');
 });
 
@@ -112,7 +110,7 @@ test('the expander is a real button and says whether it is open', () => {
 		'true', 'the expander must report the state it just entered');
 });
 
-test('the city row hit target is a native checkbox, and its spacer stays inert', () => {
+test('the city row hit target is a real button, and its spacer stays inert', () => {
 	const ctx = pickerCtx();
 	ctx.poolOpenPanel();
 	cell(rowFor(ctx._poolListEl, 'Germany'), 'bw-acc-exp').attrs.click(EV);
@@ -124,12 +122,13 @@ test('the city row hit target is a native checkbox, and its spacer stays inert',
 });
 
 test('a row that toggles says whether it is on', () => {
-	// The checked state of a native checkbox is what a screen reader reads.
+	// aria-pressed, not a class: the mark in the box cell is the sighted
+	// cue and a screen reader never sees it.
 	const ctx = pickerCtx();
 	ctx.poolOpenPanel();
-	assert.equal(box(rowFor(ctx._poolListEl, 'Germany')).checked, false);
+	assert.equal(box(rowFor(ctx._poolListEl, 'Germany')).attrs['aria-pressed'], 'false');
 	toggle(box(rowFor(ctx._poolListEl, 'Germany')));
-	assert.equal(box(rowFor(ctx._poolListEl, 'Germany')).checked, true);
+	assert.equal(box(rowFor(ctx._poolListEl, 'Germany')).attrs['aria-pressed'], 'true');
 	assert.deepEqual(ctx.poolEntries.map((e) => e.code), [ 'de' ]);
 });
 
@@ -188,8 +187,9 @@ test('the panel filter, its close control and its view filter are real controls'
 	assert.ok(filt.attrs['aria-label'], 'a filter with only a placeholder has no name');
 	const close = findOneClass(ctx.poolPanel, 'bw-pool-x');
 	assertOperable(close, 'the close control');
-	// Done, not Close: the choices made in the panel stay in the form.
-	assert.equal(text(close), 'Done', 'the close control says what it does in words');
+	// The cross is the sighted cue; the name is what a screen reader reads.
+	assert.equal(text(close), '\u2715');
+	assert.equal(close.attrs['aria-label'], 'Close', 'the close control has a name');
 	const v6 = findOneClass(ctx.poolPanel, 'bw-pool-v6only');
 	assert.equal(v6.tag, 'label');
 	assertOperable((v6.children || []).find((c) => c && c.tag === 'input'), 'IPv6 only');
@@ -478,7 +478,8 @@ test('Clear sits beside the trigger, never inside it', async () => {
 	assert.equal(findOneClass(ctx.srvTrigger, 'bw-srv-x'), null,
 		'the clear control must not be nested in the trigger');
 	assertOperable(ctx.srvClear, 'the clear control');
-	assert.equal(text(ctx.srvClear), 'Clear');
+	assert.equal(text(ctx.srvClear), '\u00D7');
+	assert.equal(ctx.srvClear.attrs['aria-label'], 'Clear the pinned server');
 	assert.ok(!ctx.srvClear.classList.contains('hidden'), 'a pin is there to clear');
 });
 
@@ -832,27 +833,24 @@ test('opening from the keyboard does not leave focus on the hidden trigger', asy
 // ── 8. the partial-selection state ─────────────────────────────────────────
 
 test('a country with some of its cities picked reports itself as mixed', () => {
-	// An indeterminate checkbox is what a browser exposes as "mixed".
+	// aria-pressed has exactly this value for exactly this case. The small
+	// square in the box cell is the sighted cue and a screen reader never
+	// sees it, the same argument that put aria-pressed on the row at all.
 	const ctx = pickerCtx({ poolEntries: [ { code: 'de-frankfurt', kind: 'city' } ] });
 	ctx.poolOpenPanel();
 	const de = box(rowFor(ctx._poolListEl, 'Germany'));
-	assert.equal(de.indeterminate, true);
-	assert.equal(de.checked, false);
+	assert.equal(text(findOneClass(de, 'box')), '\u25AA', 'precondition: the partial mark');
+	assert.equal(de.attrs['aria-pressed'], 'mixed');
 });
 
-test('whole and empty countries still report checked and unchecked', () => {
+test('whole and empty countries still report true and false', () => {
 	const ctx = pickerCtx({ poolEntries: [ { code: 'nl', kind: 'country' } ] });
 	ctx.poolOpenPanel();
-	const nl = box(rowFor(ctx._poolListEl, 'Netherlands'));
-	const de = box(rowFor(ctx._poolListEl, 'Germany'));
-	assert.equal(nl.checked, true);
-	assert.equal(nl.indeterminate, false);
-	assert.equal(de.checked, false);
-	assert.equal(de.indeterminate, false);
+	assert.equal(box(rowFor(ctx._poolListEl, 'Netherlands')).attrs['aria-pressed'], 'true');
+	assert.equal(box(rowFor(ctx._poolListEl, 'Germany')).attrs['aria-pressed'], 'false');
 });
 
-test('ticking a mixed country takes the whole country', () => {
-	// A browser clears indeterminate and checks the box on a click.
+test('pressing a mixed country takes the whole country', () => {
 	const ctx = pickerCtx({ poolEntries: [ { code: 'de-frankfurt', kind: 'city' } ] });
 	ctx.poolOpenPanel();
 	toggle(box(rowFor(ctx._poolListEl, 'Germany')));
