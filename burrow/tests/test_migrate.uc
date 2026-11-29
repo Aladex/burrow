@@ -697,7 +697,22 @@ unlink(db);
 		ok(sprintf('the legacy import answering %d leaves the script %s', code, code ? 'for the next boot' : 'done'),
 			code ? (r['.code'] != 0) : (r['.code'] == 0));
 		ok(sprintf('and burrow\'s own migrations still ran (import answered %d)', code),
-			r['burrow.main.config_version'] == '3');
+			r['burrow.main.config_version'] == ((code == 1) ? '2' : '3'));
+	}
+	// The orphan sweep waits while a move failed part way: the rules of a
+	// package whose instances are not in burrow yet would look orphaned.
+	for (let code in [ 1, 3, 0 ]) {
+		writefile(legacy_bin, '#!/bin/sh\nexit ' + code + '\n');
+		let s = migrate(
+			'burrow.main=instance\nburrow.main.interface=pv_home\n' +
+			rule('rule6', 0, { 'in': 'lan', action: 'prohibit', priority: '21000',
+				burrow_managed: '1', burrow_role: 'steer_v6', burrow_iface: 'pv_moving' }));
+		if (code == 1)
+			ok('a failed move keeps the rules of the instances it has not brought over yet',
+				length(sect(s, 'rule6', 0)) > 0 && s['burrow.main.config_version'] == '2');
+		else
+			ok(sprintf('the sweep runs once the move is done or only waits for a removal (%d)', code),
+				length(sect(s, 'rule6', 0)) == 0 && s['burrow.main.config_version'] == '3');
 	}
 	writefile(legacy_bin, real);
 }

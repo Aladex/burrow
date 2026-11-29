@@ -77,7 +77,14 @@ fi
 # Ownership is the only test. An unstamped rule is the user's, and a stamped
 # one that records no interface gives nothing to judge by, so both are left
 # exactly as they are: this script must never delete a rule somebody wrote.
-if [ "$cv" -lt 3 ]; then
+#
+# Not while the move from an old package failed part way (exit 1): its
+# stamps may already be burrow's while its instances are not in burrow yet,
+# and this sweep would take its rules for orphans. The stamp stays below 3,
+# so the sweep runs once the move has finished. A package that is merely
+# still installed (exit 3) still has its own stamps, which the sweep does not
+# read.
+if [ "$cv" -lt 3 ] && [ "$legacy" != 1 ]; then
 	# The interfaces that still have an instance behind them.
 	#
 	# Nothing about that question is answered here, and no uci VALUE passes

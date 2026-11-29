@@ -120,7 +120,13 @@ function core_settings(which) {
 
 // network/firewall/dhcp of a router with the given old packages, in burrow's
 // form: interfaces, peers, user objects, then the core's enforcement.
+const BUILT = {};
 function burrow_router(which) {
+	let key = sprintf('%J', which);
+	if (BUILT[key]) {
+		writefile(RT_TABLES, BUILT[key].rt);
+		return clone(BUILT[key].snap);
+	}
 	let net = {
 		lan: { '.type': 'interface', proto: 'static', ipaddr: '192.168.1.1/24' },
 		wan: { '.type': 'interface', proto: 'dhcp', device: 'eth1' },
@@ -176,6 +182,7 @@ function burrow_router(which) {
 	let uci = cursor();
 	for (let i in core_settings(which))
 		RT.enforce(uci, i.s);
+	BUILT[key] = { snap: clone(global.MOCK_UCI), rt: readfile(RT_TABLES) };
 	return clone(global.MOCK_UCI);
 }
 
@@ -341,6 +348,63 @@ function router(which, opts) {
 	return { expected: expected, rt_expected: rt_expected, uci: cursor() };
 }
 
+// ── What survives a reboot ───────────────────────────────────────────────
+//
+// The mock applies a uci change at once; on a router it is only staged until
+// its config is committed, and a crash or a failed commit loses it. DURABLE
+// is what a reboot finds: each config as last committed. Files (the old
+// configs, the state, the stores, rt_tables) are durable as written.
+let DURABLE = null;
+function boot() {
+	DURABLE = clone(global.MOCK_UCI);
+}
+function reboot() {
+	global.MOCK_UCI = clone(DURABLE);
+	// A renamed config is no longer read.
+	for (let pkg in [ 'protonvpn', 'nordvpn' ])
+		if (!stat(WORK + '/config/' + pkg))
+			delete global.MOCK_UCI[pkg];
+	DURABLE = clone(global.MOCK_UCI);
+}
+
+// A cursor whose commits make a config durable. `fault`, when given, makes
+// the `at`-th call of `on` ('set', 'delete' or 'commit') fail ('fail': it
+// answers as libuci does when it refuses) or the run stop there ('die').
+// `calls` counts the calls of each kind.
+function tracked(fault, calls) {
+	let c = cursor();
+	calls = calls || {};
+	let hit = function(op) {
+		calls[op] = (calls[op] || 0) + 1;
+		if (fault && fault.on == op && fault.at == calls[op]) {
+			if (fault.kind == 'die')
+				die('power lost');
+			return true;
+		}
+		return false;
+	};
+	return { ...c,
+		set: function(a, b, o, v) {
+			if (hit('set'))
+				return null;
+			return (v == null) ? c.set(a, b, o) : c.set(a, b, o, v);
+		},
+		delete: function(a, b, o) {
+			if (hit('delete'))
+				return null;
+			return (o == null) ? c.delete(a, b) : c.delete(a, b, o);
+		},
+		commit: function(cfg) {
+			if (hit('commit'))
+				return null;
+			let r = c.commit(cfg);
+			if (r)
+				DURABLE[cfg] = clone(global.MOCK_UCI[cfg]);
+			return r;
+		}
+	};
+}
+
 // A config with its anonymous sections compared by content: their generated
 // names differ from one build of a router to the next.
 function norm(cfgs) {
@@ -372,9 +436,12 @@ function snapshot() {
 	let regs = json(readfile(R.STORE) || '{}');
 	for (let n, r in regs)
 		delete r.registered_at;
+	let files = {};
+	for (let f in [ 'config/protonvpn', 'config/nordvpn', 'protonvpn/session.json', 'protonvpn/certificate.json' ])
+		files[f] = (stat(WORK + '/' + f) != null) ? 'there' : (stat(WORK + '/' + f + '.migrated') != null) ?
+			'renamed' : 'absent';
 	return clone({ uci: norm(global.MOCK_UCI), rt_tables: readfile(RT_TABLES), secrets: json(readfile(STATE + '/proton.json') || '{}'),
-		registrations: regs, old_proton: stat(WORK + '/config/protonvpn') != null,
-		old_nord: stat(WORK + '/config/nordvpn') != null });
+		registrations: regs, files: files });
 }
 function routing_of(m) {
 	return { network: m.network, firewall: m.firewall, dhcp: m.dhcp };
@@ -500,43 +567,336 @@ for (let id in [ 'proton', 'nord' ])
 	same('and ends where the first one did', s2, after);
 }
 
-// ── Crash at every step: the next run finishes the job ───────────────────
-{
-	let w = router({ proton: true, nord: true, auto: true });
-	M.run(cursor());
-	delete global.MOCK_UCI.protonvpn;
-	delete global.MOCK_UCI.nordvpn;
+// ── Cut short or refused anywhere: nothing lost, the next run finishes ───
+//
+// Every uci write and commit of a whole run, in turn, either stops the run
+// there (a crash: staged changes are lost) or is refused. Either way the run
+// does not succeed, the package it was on keeps its old config and state for
+// the next run, nothing staged survives the reboot, and the run after the
+// reboot ends exactly where an uninterrupted one does.
+function fault_sweep(label, which, opts, ops) {
+	router(which, opts);
+	boot();
+	let calls = {};
+	M.run(tracked(null, calls));
+	reboot();
 	let reference = snapshot();
-	let commits = 0;
-	// Count the commits of a whole run.
-	w = router({ proton: true, nord: true, auto: true });
-	let c0 = cursor();
-	let counting = { ...c0, commit: function(cfg) { commits++; return c0.commit(cfg); } };
-	M.run(counting);
-	let survived = 0;
-	for (let k = 1; k <= commits; k++) {
-		router({ proton: true, nord: true, auto: true });
-		let c = cursor(), n = 0;
-		let crashing = { ...c, commit: function(cfg) {
-			if (++n == k)
-				die('power lost');
-			return c.commit(cfg);
-		} };
-		try {
-			M.run(crashing);
-		} catch (e) {
-		}
-		let r = M.run(cursor());
-		delete global.MOCK_UCI.protonvpn;
-		delete global.MOCK_UCI.nordvpn;
-		let d = diff(snapshot(), reference);
-		if (r.ok && !length(d))
-			survived++;
-		else
-			printf('       - crash at commit %d: %J %s\n', k, r.ok, join('; ', slice(d, 0, 4)));
+	let bad = [], total = 0;
+	for (let op in ops)
+		for (let kind in [ 'die', 'fail' ])
+			for (let k = 1; k <= (calls[op] || 0); k++) {
+				total++;
+				router(which, opts);
+				boot();
+				let r = M.run(tracked({ kind: kind, on: op, at: k }));
+				let failed = null;
+				for (let pkg, res in r.results)
+					if (res.error)
+						failed = pkg;
+				let why = [];
+				if (r.ok || failed == null)
+					push(why, 'the run succeeded');
+				else if (!stat(WORK + '/config/' + failed))
+					push(why, 'the old config of ' + failed + ' was retired');
+				else if (failed == 'protonvpn' && !stat(WORK + '/protonvpn/certificate.json'))
+					push(why, 'the old Proton state was retired');
+				reboot();
+				let again = M.run(tracked());
+				reboot();
+				let d = diff(snapshot(), reference);
+				if (!again.ok)
+					push(why, sprintf('the next run failed: %J', again.results));
+				if (length(d))
+					push(why, join('; ', slice(d, 0, 3)));
+				if (length(why))
+					push(bad, sprintf('%s %s #%d: %s', kind, op, k, join(' / ', why)));
+			}
+	ok(sprintf('%s: each of %d writes and commits, failing or cut short, keeps the old config for the next run, ' +
+		'which ends as if nothing happened', label, total), total > 20 && !length(bad), join('\n         ', slice(bad, 0, 6)));
+}
+fault_sweep('both packages', { proton: true, nord: true, auto: true }, null, [ 'commit', 'set', 'delete' ]);
+fault_sweep('the oldest Proton install', { proton: true }, { legacy_seed: true }, [ 'commit', 'set' ]);
+
+{
+	// Commits that all fail: nothing of the migration is durable.
+	router({ proton: true, nord: true, auto: true });
+	boot();
+	let initial = clone(DURABLE);
+	let t = tracked();
+	t.commit = function() { return null; };
+	let r = M.run(t);
+	ok('with every commit refused, the migration fails', r.ok === false && r.results.protonvpn.error != null,
+		sprintf('%J', r.results));
+	same('and nothing it staged became durable', DURABLE, initial);
+	ok('and both old configs and the old state are where they were', stat(WORK + '/config/protonvpn') != null &&
+		stat(WORK + '/config/nordvpn') != null && stat(WORK + '/protonvpn/session.json') != null &&
+		stat(WORK + '/protonvpn/certificate.json') != null);
+	ok('the package after the failed one waits for the next run', r.results.nordvpn.waiting != null);
+	ok('the diagnostic says what failed and never a key', index(r.results.protonvpn.error, 'could not commit') >= 0 &&
+		index(r.results.protonvpn.error, K.proton) < 0, r.results.protonvpn.error);
+}
+
+// ── The oldest Proton installs: the seed is stored before the key changes ─
+function derive(seed) {
+	let d = CTX.run_tool([ 'openssl', 'dgst', '-sha512', '-binary' ], b64dec(seed));
+	return b64enc(substr(d.stdout, 0, 32));
+}
+function stored_seed(inst) {
+	let d = json(readfile(STATE + '/proton.json') || '{}');
+	return (d.instances && d.instances[inst]) ? d.instances[inst].key_seed : null;
+}
+{
+	let want = derive(K.seed_main);
+	let real = CTX.store_update;
+
+	router({ proton: true }, { legacy_seed: true });
+	boot();
+	CTX.store_update = function() { return false; };
+	let r = M.run(tracked());
+	CTX.store_update = real;
+	reboot();
+	ok('a secret store that cannot be written fails the migration', r.ok === false &&
+		index(r.results.protonvpn.error, 'secret store') >= 0, sprintf('%J', r.results));
+	eq('and the interface still holds the seed: nothing was derived from it', global.MOCK_UCI.network.protonvpn.private_key,
+		K.seed_main);
+	ok('the old config and certificate are kept for the next run', stat(WORK + '/config/protonvpn') != null &&
+		stat(WORK + '/protonvpn/certificate.json') != null);
+	r = M.run(tracked());
+	reboot();
+	ok('the next run succeeds', r.ok === true, sprintf('%J', r.results));
+	eq('with the key derived once', global.MOCK_UCI.network.protonvpn.private_key, want);
+	eq('and the original seed stored', stored_seed('main'), K.seed_main);
+
+	// Cut short right after the seed was stored, before the interface changed.
+	router({ proton: true }, { legacy_seed: true });
+	boot();
+	CTX.store_update = function(id, opts, say, fn) {
+		real(id, opts, say, fn);
+		die('power lost');
+	};
+	M.run(tracked());
+	CTX.store_update = real;
+	reboot();
+	eq('cut short after storing the seed, the interface still holds it', global.MOCK_UCI.network.protonvpn.private_key,
+		K.seed_main);
+	r = M.run(tracked());
+	reboot();
+	eq('and the next run derives the key from the stored seed, once', [ r.ok, global.MOCK_UCI.network.protonvpn.private_key,
+		stored_seed('main') ], [ true, want, K.seed_main ]);
+
+	// Cut short after the derived key was committed, before anything was
+	// renamed: the certificate still has no seed and the interface holds the
+	// derived key. The stored seed wins; the derived key is not hashed again.
+	router({ proton: true }, { legacy_seed: true });
+	boot();
+	let real_record = R.record;
+	R.record = function() { die('power lost'); };
+	M.run(tracked());
+	R.record = real_record;
+	reboot();
+	eq('cut short after the key was replaced, the interface holds the derived key',
+		global.MOCK_UCI.network.protonvpn.private_key, want);
+	ok('with the old config and certificate still there', stat(WORK + '/config/protonvpn') != null &&
+		stat(WORK + '/protonvpn/certificate.json') != null);
+	r = M.run(tracked());
+	reboot();
+	eq('a second run does not change the key again', [ r.ok, global.MOCK_UCI.network.protonvpn.private_key,
+		stored_seed('main') ], [ true, want, K.seed_main ]);
+	ok('and its registration is in force', (R.read('main') || {}).active_gen === 1 && !R.owed(R.read('main')));
+}
+
+// ── A registration is marked in force, or the migration fails ────────────
+{
+	let real = R.mark_active;
+
+	router({ proton: true });
+	boot();
+	R.mark_active = function() { die('power lost'); };
+	M.run(tracked());
+	R.mark_active = real;
+	reboot();
+	let rec = R.read('main');
+	ok('cut short between the record and its mark, the record is there unmarked', rec != null && rec.active_gen == null &&
+		R.owed(rec), sprintf('%J', rec));
+	let r = M.run(tracked());
+	reboot();
+	rec = R.read('main');
+	ok('the next run marks it: nothing is owed', r.ok === true && rec.active_gen === 1 && rec.gen === 1 && !R.owed(rec),
+		sprintf('%J', rec));
+
+	for (let how in [ 'refused', 'silent' ]) {
+		router({ nord: true });
+		boot();
+		R.mark_active = (how == 'refused') ? function() { return false; } : function() { return true; };
+		r = M.run(tracked());
+		R.mark_active = real;
+		ok(sprintf('a mark that is %s fails the migration and keeps the old config', how), r.ok === false &&
+			stat(WORK + '/config/nordvpn') != null, sprintf('%J', r.results));
 	}
-	ok(sprintf('a migration cut short at any of its %d commits is finished by the next run, as if never cut', commits),
-		commits > 5 && survived == commits);
+
+	// A record that is not the migration's (another provider's, or a newer
+	// generation) is left as it is.
+	router({ nord: true });
+	R.record('main', 'proton', { id: '77', addresses: [ '10.2.0.2/32' ] }, null, null, 3);
+	R.mark_active('main', 3);
+	let before = R.read('main');
+	r = M.run(tracked());
+	let after = R.read('main');
+	ok('a record that is not the migration\'s is left alone', r.ok === true && after.gen === 3 &&
+		after.provider == 'proton' && after.registered_at == before.registered_at, sprintf('%J', after));
+}
+
+// ── Old state that is there but cannot be used ───────────────────────────
+{
+	let cases = [
+		[ 'certificate.json', 'not JSON', '{"main":' ],
+		[ 'certificate.json', 'not an object', '[ 1 ]' ],
+		[ 'certificate.json', 'an entry that is no object', '{ "main": "4096" }' ],
+		[ 'certificate.json', 'an entry without a serial', sprintf('{ "main": { "key_seed": "%s" } }', K.seed_main) ],
+		[ 'certificate.json', 'a seed that is no seed', '{ "main": { "serial": "4096", "key_seed": "short" } }' ],
+		[ 'certificate.json', 'an expiry that is no time', '{ "main": { "serial": "4096", "expires_at": "soon" } }' ],
+		[ 'certificate.json', 'a directory', null ],
+		[ 'session.json', 'not JSON', '{"uid":' ],
+		[ 'session.json', 'not an object', '[ ]' ],
+		[ 'session.json', 'a session without its refresh token', '{ "uid": "u", "access_token": "a" }' ],
+		[ 'session.json', 'an expiry that is no time', sprintf('%J', { ...K.session, access_expires_at: 'later' }) ],
+		[ 'certificate.json', 'a bad entry beside a seed', sprintf('%J', { media: { serial: 1, key_seed: K.seed_media },
+			main: { serial: '4096', key_seed: K.seed_main, refresh_at: 'x' } }) ]
+	];
+	let errs = [];
+	for (let c in cases) {
+		router({ proton: true });
+		let path = WORK + '/protonvpn/' + c[0];
+		unlink(path);
+		if (c[2] == null)
+			mkdir(path);
+		else
+			writefile(path, c[2]);
+		boot();
+		let initial = clone(DURABLE);
+		let r = M.run(tracked());
+		let err = r.results.protonvpn.error || '';
+		push(errs, err);
+		ok(sprintf('%s holding %s fails the migration, naming the file', c[0], c[1]), r.ok === false &&
+			index(err, c[0]) >= 0, err);
+		ok(sprintf('%s holding %s: nothing is converted, and config and state stay for the next run', c[0], c[1]),
+			sprintf('%J', DURABLE) == sprintf('%J', initial) && stat(WORK + '/config/protonvpn') != null &&
+			stat(path) != null && stat(path + '.migrated') == null && stat(STATE + '/proton.json') == null);
+	}
+	let leaked = filter([ K.session.uid, K.session.access_token, K.session.refresh_token, K.seed_main, K.seed_media ],
+		(v) => index(join('\n', errs), v) >= 0);
+	ok('no diagnostic carries a token or a seed', length(errs) == length(cases) && !length(leaked), sprintf('%J', leaked));
+
+	// An install that never signed in has no state at all: that is fine.
+	router({ proton: true });
+	unlink(WORK + '/protonvpn/session.json');
+	unlink(WORK + '/protonvpn/certificate.json');
+	let r = M.run(tracked());
+	ok('an install without state migrates', r.ok === true && global.MOCK_UCI.burrow.main.provider == 'proton',
+		sprintf('%J', r.results));
+	ok('with no registration and no session to move', R.read('main') == null && stored_seed('main') == null &&
+		(json(readfile(STATE + '/proton.json') || '{}').provider || {}).session == null);
+}
+
+// ── Section names: decided before anything is converted ──────────────────
+{
+	// burrow already has an instance with a 32-character name that an old
+	// instance shares: the alternate is cut to fit.
+	let long = 'abcdefghij_klmnopqrst_uvwxyz_123';
+	let mine = burrow_default();
+	mine[long] = { '.type': 'instance', provider: 'nord', interface: 'wgmine' };
+	router({ proton: true }, { burrow: mine });
+	global.MOCK_UCI.protonvpn[long] = { '.type': 'instance', enabled: '0', interface: 'pv_long' };
+	let r = M.run(tracked());
+	let want = substr(long, 0, 32 - length('_proton')) + '_proton';
+	ok('a 32-character name that is taken gets an alternate cut to 32 characters', r.ok === true &&
+		length(want) == 32 && (global.MOCK_UCI.burrow[want] || {}).migrated_from == 'protonvpn.' + long,
+		sprintf('%J', r.results));
+	ok('and the instance already there is untouched', global.MOCK_UCI.burrow[long].interface == 'wgmine');
+
+	// Names given to one instance are not given to another.
+	mine = burrow_default();
+	mine.x = { '.type': 'instance', provider: 'nord', interface: 'wgx' };
+	router({ proton: true }, { burrow: mine });
+	global.MOCK_UCI.protonvpn.x = { '.type': 'instance', enabled: '0', interface: 'pv_x' };
+	global.MOCK_UCI.protonvpn.x_proton = { '.type': 'instance', enabled: '0', interface: 'pv_xp' };
+	r = M.run(tracked());
+	let b = global.MOCK_UCI.burrow;
+	eq('two old instances never land in one section', [ r.ok, (b.x_proton || {}).migrated_from,
+		(b.x_proton_proton || {}).migrated_from, b.x.interface ],
+		[ true, 'protonvpn.x', 'protonvpn.x_proton', 'wgx' ]);
+
+	// No name to be found: nothing is converted at all.
+	mine = burrow_default();
+	mine.main.provider = 'nord';
+	mine.main.interface = 'wgmine';
+	for (let n in [ 'main_proton', ...map([ 2, 3, 4, 5, 6, 7, 8, 9 ], (i) => 'main_proton' + i) ])
+		mine[n] = { '.type': 'instance', provider: 'nord', interface: 'wg' + n };
+	for (let i = 10; i <= 99; i++)
+		mine['main_proton' + i] = { '.type': 'instance', provider: 'nord', interface: 'wgp' + i };
+	router({ proton: true }, { burrow: mine });
+	boot();
+	let initial = clone(DURABLE);
+	r = M.run(tracked());
+	ok('when no section name is free, the migration fails before converting anything', r.ok === false &&
+		index(r.results.protonvpn.error, 'no free section name') >= 0, sprintf('%J', r.results));
+	delete initial.network.stale6;
+	same('the stamps are all still the old package\'s', { network: DURABLE.network, firewall: DURABLE.firewall,
+		dhcp: DURABLE.dhcp, burrow: DURABLE.burrow }, { network: initial.network, firewall: initial.firewall,
+		dhcp: initial.dhcp, burrow: initial.burrow });
+	ok('and the old config, state and registrations are where they were', stat(WORK + '/config/protonvpn') != null &&
+		stat(WORK + '/protonvpn/certificate.json') != null && R.read('main') == null);
+}
+
+// ── Shared options: what the old package actually ran with ───────────────
+{
+	// Proton read its shared options from 'globals' when it had one.
+	router({ proton: true });
+	let pv = global.MOCK_UCI.protonvpn;
+	pv.globals = { '.type': 'globals', cache_dir: '/tmp/actual-cache', cache_refresh_interval: '7200',
+		app_version: 'linux-vpn-gtk@4.9.9' };
+	pv.main.cache_dir = '/tmp/stale-main-cache';
+	pv.media.cache_dir = '/tmp/media-cache';
+	M.run(tracked());
+	let b = global.MOCK_UCI.burrow;
+	eq('the old globals section is what counts, not a stale value on main', [ b.main.cache_dir,
+		b.main.cache_refresh_interval, b.main.proton_app_version ], [ '/tmp/actual-cache', '7200', 'linux-vpn-gtk@4.9.9' ]);
+	ok('and no instance carries a copy of a shared option', b.media.cache_dir == null &&
+		b.media.cache_refresh_interval == null);
+
+	// A globals section without a cache directory: the old package used none.
+	router({ proton: true });
+	pv = global.MOCK_UCI.protonvpn;
+	pv.globals = { '.type': 'globals', cache_refresh_interval: '7200' };
+	pv.main.cache_dir = '/tmp/stale-main-cache';
+	M.run(tracked());
+	eq('a value the old package never read is not taken', global.MOCK_UCI.burrow.main.cache_dir || '', '');
+
+	// burrow set up before: its own values win.
+	let mine = burrow_default();
+	mine.main.provider = 'nord';
+	mine.main.interface = 'wgmine';
+	mine.main.cache_dir = '/srv/mine';
+	mine.main.cache_refresh_interval = '1800';
+	router({ proton: true }, { burrow: mine });
+	global.MOCK_UCI.protonvpn.globals = { '.type': 'globals', cache_dir: '/tmp/actual-cache',
+		cache_refresh_interval: '43200' };
+	M.run(tracked());
+	b = global.MOCK_UCI.burrow;
+	eq('values burrow was already set up with win', [ b.main.cache_dir, b.main.cache_refresh_interval ],
+		[ '/srv/mine', '1800' ]);
+
+	// Two old packages: the first one's cache directory stays, and the
+	// shorter refresh interval.
+	router({ proton: true, nord: true, auto: true });
+	global.MOCK_UCI.protonvpn.main.cache_dir = '/tmp/pv-cache';
+	global.MOCK_UCI.nordvpn.main.cache_dir = '/tmp/nord-cache';
+	global.MOCK_UCI.protonvpn.main.cache_refresh_interval = '600';
+	M.run(tracked());
+	b = global.MOCK_UCI.burrow;
+	eq('of two old packages, the first one\'s cache directory and the shorter interval', [ b.main.cache_dir,
+		b.main.cache_refresh_interval ], [ '/tmp/pv-cache', '600' ]);
+	ok('a shared option copied out of one is never mistaken for burrow\'s own', b.main_nord.cache_dir == null);
 }
 
 // ── Every Proton schema version, and the oldest key derivation ───────────
