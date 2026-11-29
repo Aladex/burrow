@@ -90,10 +90,6 @@ function tick() {
 	for (let name in list_instances(uci)) {
 		let inst = name; // fresh binding for the task closure
 		let s = load_settings(uci, inst);
-		// Still being moved from an old package: nothing to do until the
-		// move completes (burrow.migrate).
-		if (s.migrating)
-			continue;
 		let last = last_attempt_ts(inst);
 
 		// Renew the key registration when the provider asked (refresh_at)

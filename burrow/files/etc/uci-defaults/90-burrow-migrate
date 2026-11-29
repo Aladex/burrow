@@ -14,17 +14,6 @@ confdir="${BURROW_CONFIG_DIR:-/etc/config}"
 # runs before the service ever reads it.
 [ -f "$confdir/$pkg" ] || touch "$confdir/$pkg"
 [ "$(uci -q get "$pkg.main")" = 'instance' ] || uci set "$pkg.main=instance"
-[ -n "$(uci -q changes "$pkg")" ] && uci commit "$pkg"
-
-# The single-provider packages burrow replaces: their instances, stamps and
-# state move into burrow (burrow.migrate), before this script's own steps so
-# those apply to what was moved too. A package that is still installed is
-# left for later (exit 3), and a step that failed is tried again (exit 1):
-# either way this script exits non-zero at the end, which keeps it in
-# uci-defaults and runs it again at the next boot. Everything it does is
-# idempotent.
-burrow-migrate-legacy
-legacy=$?
 
 # Current schema version; anything missing or non-numeric counts as pre-stamp.
 cv="$(uci -q get "$pkg.main.config_version")"
@@ -77,20 +66,7 @@ fi
 # Ownership is the only test. An unstamped rule is the user's, and a stamped
 # one that records no interface gives nothing to judge by, so both are left
 # exactly as they are: this script must never delete a rule somebody wrote.
-#
-# Only after the move from the old packages answered one of its two
-# documented results: 0 (done, or nothing to do) or 3 (a package still
-# installed, which keeps its own stamps; the sweep does not read them).
-# Anything else — 1 for a move that failed part way, or a status the program
-# never gives (killed by a signal, not found, a crash) — may have left the
-# move half done, and the sweep must not decide about what it left. The
-# stamp stays below 3 and the sweep runs at a later boot, once the move has
-# finished.
-case "$legacy" in
-	0|3) sweep_ok=1 ;;
-	*) sweep_ok=0 ;;
-esac
-if [ "$cv" -lt 3 ] && [ "$sweep_ok" = 1 ]; then
+if [ "$cv" -lt 3 ]; then
 	# The interfaces that still have an instance behind them.
 	#
 	# Nothing about that question is answered here, and no uci VALUE passes
@@ -180,5 +156,4 @@ fi
 
 [ -n "$(uci -q changes "$pkg")" ] && uci commit "$pkg"
 
-[ "$legacy" = 0 ] || exit 1
 exit 0

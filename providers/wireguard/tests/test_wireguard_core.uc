@@ -1,0 +1,175 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// The generic WireGuard provider driven by the core, as it runs on a router:
+// files imported through rpcd's provider_rpc_write (what the LuCI plugin
+// calls), the production context and secret store, the core's cache
+// refresh, apply, the peer with its preshared key, the file's resolvers,
+// rotation across the imported peers, renewal, removing a file, sign-out and
+// deleting the instance. Nothing in the core knows this provider: the
+// imported files reach the core's routing, rotation and handshake check
+// through the contract alone.
+// Run via tests/run.sh.
+
+'use strict';
+
+import { readfile, writefile, unlink, stat } from 'fs';
+import { cursor } from 'uci';
+
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+const W = loadfile(HERE + '/fixtures/wg_confs.uc')();
+const K = W.K;
+const I = require('burrow.instance');
+const A = require('burrow.apply');
+const R = require('burrow.registration');
+const CACHE = require('burrow.cache');
+const RT = require('burrow.routing');
+const ROT = require('burrow.rotate');
+
+const RUN = getenv('BURROW_RUN_DIR');
+const STATE = getenv('BURROW_STATE_DIR');
+
+let fails = 0;
+function ok(label, cond, detail) {
+	if (cond) {
+		printf('ok   %s\n', label);
+	} else {
+		fails++;
+		printf('FAIL %s\n', label);
+		if (detail != null)
+			printf('       - %s\n', '' + detail);
+	}
+}
+function eq(label, got, want) {
+	ok(label, sprintf('%J', got) == sprintf('%J', want), sprintf('got %J, want %J', got, want));
+}
+
+function config(extra) {
+	let main = { '.type': 'instance', provider: 'wireguard', interface: 'burrow', enabled: '1', hop_mode: 'standard',
+		cache_dir: RUN, auto_routing: '1', vpn_dns: 'config', locations: [ 'de' ] };
+	for (let k, v in (extra || {}))
+		main[k] = v;
+	global.MOCK_UCI = { burrow: { main: main }, network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } },
+		firewall: {}, dhcp: {} };
+	return cursor();
+}
+function set(uci, extra) {
+	for (let k, v in extra)
+		uci.set('burrow', 'main', k, v);
+	uci.commit('burrow');
+}
+function peer_of(uci) {
+	let p = null;
+	uci.foreach('network', 'wireguard_burrow', function(s) { p = s; });
+	return p;
+}
+const SECRETS = [ K.PRIVATE, K.PSK ];
+function in_uci_outside_wg() {
+	// The interface's private key and its peer's preshared key are where
+	// WireGuard needs them; anywhere else in UCI is a leak.
+	let m = json(sprintf('%J', global.MOCK_UCI));
+	if (m.network && m.network.burrow)
+		delete m.network.burrow.private_key;
+	for (let n, s in (m.network || {}))
+		if (s['.type'] == 'wireguard_burrow')
+			delete s.preshared_key;
+	return filter(SECRETS, (x) => index(sprintf('%J', m), x) >= 0);
+}
+
+writefile(STATE + '/ifup-ok', '');
+writefile(STATE + '/ubus-reload-ok', '');
+let real_dump = RT.netifd_dump;
+RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+
+let rpc = loadfile(RPCD)().burrow;
+function rpc_write(method, args) {
+	return rpc.provider_rpc_write.call({ args: { provider: 'wireguard', method: method, args: args } });
+}
+
+// ── import through rpcd, as the plugin does ──────────────────────────────
+let uci = config();
+let res = I.resolve(uci, 'main');
+ok('an instance with option provider wireguard resolves to this provider', res.ok === true &&
+	res.provider.id == 'wireguard', sprintf('%J', res.error));
+let st = rpc.session_state.call({ args: { provider: 'wireguard' } });
+ok('there is no sign-in: the session is always there', st.logged_in === true, sprintf('%J', st));
+let r = rpc_write('import', { name: 'home', country: 'de', city: 'Berlin', text: W.HOME });
+ok('a file is imported through rpcd\'s write relay', r.ok === true && r.peers == 1, sprintf('%J', r));
+r = rpc_write('import', { name: 'service', country: 'nl', text: W.SERVICE });
+ok('and a second one of the same identity', r.ok === true && r.peers == 2, sprintf('%J', r));
+r = rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'import', args: {} } });
+ok('the read relay refuses the import', r.ok === false && r.code == 'invalid_input', sprintf('%J', r));
+r = rpc_write('import', { name: 'bad', country: 'de', text: replace(W.HOME, '198.51.100.20', 'vpn.example.com') });
+ok('a refused file comes back with the reason, for the plugin to show', r.ok === false && r.code == 'invalid_input' &&
+	index(r.error, 'host name') >= 0, sprintf('%J', r));
+let l = rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list', args: {} } });
+eq('the read relay lists what is imported', map(l.configs, (c) => c.name), [ 'home', 'service' ]);
+let sfile = STATE + '/wireguard.json';
+ok('the files are in the provider\'s root-only secret file', index(readfile(sfile) || '', K.PRIVATE) >= 0 &&
+	index(readfile(sfile) || '', K.PSK) >= 0 && (stat(sfile).mode & 0o777) == 0o600);
+eq('and in no UCI configuration', in_uci_outside_wg(), []);
+
+// ── the server list, refreshed by the core ───────────────────────────────
+let rf = CACHE.refresh(uci, 'wireguard');
+ok('the core refreshes the imported peers into its cache', rf.ok === true && rf.path == RUN + '/burrow_servers_wireguard.json',
+	sprintf('%J', rf));
+eq('three servers in two countries', [ rf.stats.gateways, rf.stats.countries ], [ 3, 2 ]);
+let cache = readfile(rf.path) || '';
+ok('the cache holds no key the files carried', index(cache, K.PRIVATE) < 0 && index(cache, K.PSK) < 0);
+
+// ── apply: the file's key, its peer and preshared key, its resolvers ─────
+let ap = A.apply(uci, 'main');
+ok('apply connects to the home server', ap.state == 'success' && ap.gateway == 'home.1', sprintf('%J', ap));
+uci = cursor();
+eq('the interface holds the file\'s private key', uci.get('network', 'burrow', 'private_key'), K.PRIVATE);
+eq('and its addresses', uci.get('network', 'burrow', 'addresses'), [ '10.66.66.2/32', 'fd42:42:42::2/128' ]);
+let p = peer_of(uci);
+eq('the peer: the file\'s endpoint, key, preshared key and keepalive', [ p.endpoint_host, p.endpoint_port, p.public_key,
+	p.preshared_key, p.persistent_keepalive ], [ '198.51.100.20', '51820', K.HOME_PUB, K.PSK, '15' ]);
+eq('the file\'s resolvers are pushed', uci.get('network', 'burrow', 'dns'), [ '10.66.66.1', 'fd42:42:42::1' ]);
+eq('and the server forwards IPv6', uci.get('network', 'burrow', 'burrow_ipv6'), '1');
+eq('no key reached UCI outside the interface and its peer', in_uci_outside_wg(), []);
+let rec = R.read('main');
+ok('the core keeps the registration, without the private key', rec != null && rec.provider == 'wireguard' &&
+	index(sprintf('%J', rec), K.PRIVATE) < 0, sprintf('%J', rec));
+
+// ── rotation across the imported peers of a place ────────────────────────
+set(uci, { locations: [ 'nl' ] });
+ap = A.apply(cursor(), 'main');
+let first = ap.gateway;
+ok('a location with two peers connects to one of them', ap.state == 'success' &&
+	index([ 'service.1', 'service.2' ], first) >= 0, sprintf('%J', ap));
+let rot = ROT.rotate(cursor(), 'main');
+ok('rotation moves to the other one', rot.ok === true && rot.server != first &&
+	index([ 'service.1', 'service.2' ], rot.server) >= 0, sprintf('%J', [ first, rot ]));
+p = peer_of(cursor());
+ok('and the peer of a file without a preshared key carries none', p.preshared_key == null, sprintf('%J', p));
+
+// ── the daemon's renewal: the same key, nothing to change ────────────────
+let rn = A.renew_registration(cursor(), 'main');
+ok('renewing the registration returns the same key and changes nothing', rn.ok === true && rn.key_changed === false,
+	sprintf('%J', rn));
+
+// ── a file removed: its servers leave the list at the next refresh ───────
+r = rpc_write('remove', { name: 'service' });
+ok('a file is removed through rpcd', r.ok === true, sprintf('%J', r));
+rf = CACHE.refresh(cursor(), 'wireguard');
+eq('and the refreshed list holds the other file\'s peer only', rf.stats.gateways, 1);
+
+// ── deleting the instance: nothing to unregister ─────────────────────────
+let del = A.delete_instance(cursor(), 'main');
+ok('deleting the instance works with nothing to unregister', del.ok === true, sprintf('%J', del));
+ok('and leaves no registration', R.read('main') == null);
+ok('the imported file stays for the next instance', index(readfile(sfile) || '', K.PRIVATE) >= 0);
+
+// ── sign-out forgets the imports ──────────────────────────────────────────
+let lo = rpc.logout.call({ args: { provider: 'wireguard' } });
+ok('signing out works', lo.ok === true, sprintf('%J', lo));
+ok('and leaves no file behind', index(readfile(sfile) || '', K.PRIVATE) < 0 && index(readfile(sfile) || '', K.PSK) < 0);
+
+RT.netifd_dump = real_dump;
+unlink(STATE + '/ifup-ok');
+unlink(STATE + '/ubus-reload-ok');
+unlink(R.STORE);
+
+printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL WIREGUARD CORE TESTS PASSED');
+exit(fails ? 1 : 0);

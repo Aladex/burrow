@@ -112,3 +112,16 @@ netifd не принимает перезагрузку конфигурации
 остановленным сервисом, и его можно просто повторить, пока пакет ещё стоит.
 Интерфейсы и пиры инстансов остаются в `/etc/config/network`; удалите их там,
 если они вам больше не нужны.
+
+## Если стояли protonvpn-wireguard или nordvpn-wireguard
+
+Сначала удалите старые пакеты:
+
+```sh
+opkg remove luci-app-protonvpn protonvpn-wireguard      # OpenWrt 24.10
+opkg remove luci-app-nordvpn nordvpn-wireguard
+apk del luci-app-protonvpn protonvpn-wireguard          # snapshots / 25.x
+apk del luci-app-nordvpn nordvpn-wireguard
+```
+
+burrow не переносит их настройки: войдите заново и настройте инстансы.

@@ -51,6 +51,21 @@
 //   secrets    strings that must never reach UCI or the log (passwords,
 //              tokens, account numbers); everything the provider ever puts in
 //              its secret stores is treated as secret as well
+//   prepare    optional function(api), run at the start of every fresh
+//              environment, before any section's own calls: the provider
+//              state a section starts from, put in place through the
+//              provider's own rpc methods (a configuration the user would
+//              have imported). api.rpc(name, args) calls a read method,
+//              api.rpcWrite(name, args) a write method, each with that
+//              environment's account-wide context, and answers the
+//              provider's result; a method of the other access level is
+//              refused, as the core's relay refuses it.
+//   local_servers
+//              optional, true when the provider's server list comes from its
+//              own stored state rather than from its service: then
+//              fetch_servers() must make no network request, and the error
+//              model requires it to keep working when the network does not
+//              (no response, 5xx, 429) instead of reporting those failures
 //
 // Calling contexts follow the document: session_status, login, logout,
 // maintain, account_info, fetch_servers, list_devices, remove_device and rpc
@@ -222,6 +237,18 @@ function run(module_or_path, fixture) {
 		e.A = function() { return e.b.account(); };
 		e.I = function(name) { return e.b.instance(name || 'main'); };
 		push(envs, e);
+		if (type(fixture.prepare) == 'function') {
+			let relay = function(access) {
+				return function(name, args) {
+					let m = (type(provider.rpc) == 'object') ? provider.rpc[name] : null;
+					if (type(m) != 'object' || m.access != access)
+						return { ok: false, error: { code: 'invalid_input',
+							message: sprintf('no %s rpc method "%s"', access, name) } };
+					return call('prepare: rpc ' + name, function() { return m.call(e.A(), args); });
+				};
+			};
+			fixture.prepare({ rpc: relay('read'), rpcWrite: relay('write') });
+		}
 		return e;
 	};
 
@@ -382,7 +409,11 @@ function run(module_or_path, fixture) {
 		servers = (r && type(r.servers) == 'array') ? r.servers : [];
 		ok('and returns servers', length(servers) > 0);
 		valid('every server is normalized', C.validate_servers(servers, caps));
-		ok('fetch_servers() goes through ctx.http', length(e.j.requests) > 0);
+		if (fixture.local_servers)
+			ok('fetch_servers() of a local server list makes no network request', length(e.j.requests) == 0,
+				[ sprintf('%d request(s)', length(e.j.requests)) ]);
+		else
+			ok('fetch_servers() goes through ctx.http', length(e.j.requests) > 0);
 	}
 
 	// ── capability consistency ───────────────────────────────────────────
@@ -640,16 +671,27 @@ function run(module_or_path, fixture) {
 		let e = fresh();
 		login_ok(e);
 		e.world.scenario = pair[0];
+		let before = length(e.j.requests);
 		let r = call(pair[0], function() { return provider.fetch_servers(e.A()); });
 		valid(sprintf('fetch_servers() under %s returns a valid result', pair[0]), C.validate_result(r));
-		ok(sprintf('fetch_servers() under %s reports %s', pair[0], pair[1]),
-			r && r.ok === false && r.error && r.error.code == pair[1], [ sprintf('got %J', r ? r.error : null) ]);
-		let r2 = call(pair[0], function() { return fallible(e); });
-		ok(sprintf('%s under %s reports %s', needs_login ? 'register_key()' : 'fetch_servers()', pair[0], pair[1]),
-			r2 && r2.ok === false && r2.error && r2.error.code == pair[1], [ sprintf('got %J', r2 ? r2.error : null) ]);
-		if (pair[1] == 'rate_limited')
-			ok('rate_limited carries retry_after when the API said how long',
-				r && r.error && type(r.error.retry_after) == 'int' && r.error.retry_after > 0);
+		if (fixture.local_servers) {
+			// The list is the provider's own: a dead WAN cannot take it away.
+			ok(sprintf('fetch_servers() of a local server list still succeeds under %s, without a request',
+				pair[0]), r && r.ok === true && length(e.j.requests) == before, [ sprintf('got %J', r ? r.error : null) ]);
+		} else {
+			ok(sprintf('fetch_servers() under %s reports %s', pair[0], pair[1]),
+				r && r.ok === false && r.error && r.error.code == pair[1], [ sprintf('got %J', r ? r.error : null) ]);
+			if (pair[1] == 'rate_limited')
+				ok('rate_limited carries retry_after when the API said how long',
+					r && r.error && type(r.error.retry_after) == 'int' && r.error.retry_after > 0);
+		}
+		// A provider without login has nothing else that reaches the network
+		// when its list is local.
+		if (needs_login || !fixture.local_servers) {
+			let r2 = call(pair[0], function() { return fallible(e); });
+			ok(sprintf('%s under %s reports %s', needs_login ? 'register_key()' : 'fetch_servers()', pair[0], pair[1]),
+				r2 && r2.ok === false && r2.error && r2.error.code == pair[1], [ sprintf('got %J', r2 ? r2.error : null) ]);
+		}
 		if (needs_login) {
 			e.world.scenario = 'ok';
 			// A dead WAN is not a dead credential.

@@ -613,10 +613,7 @@ function uplink_reconcile(uci) {
 			// reading its settings and writing its guard, which would leave
 			// a guard behind for an instance that no longer exists. A busy
 			// instance keeps its guard as it is until the next tick.
-			// An instance still being moved from an old package is left
-			// alone until the move completes (burrow.migrate).
-			let names = filter(_common.list_instances(uci), (n) => !load_settings(uci, n).migrating);
-			for (let n in names)
+			for (let n in _common.list_instances(uci))
 				_registration.with_instance(n, function() {
 					_apply.reread(uci);
 					if (uci.get('burrow', n) != null &&
@@ -624,7 +621,7 @@ function uplink_reconcile(uci) {
 						commit_pending(uci);
 					return null;
 				}, _registration.io.tick_wait_ms);
-			for (let n in names)
+			for (let n in _common.list_instances(uci))
 				out[n] = reconcile_one(uci, n, by, data);
 			// One reload for whatever this run committed — and for anything an
 			// earlier run committed whose reload failed. With nothing owed,

@@ -139,7 +139,6 @@ define Package/burrow/install
 	$(INSTALL_BIN) ./files/usr/bin/burrow-apply $(1)/usr/bin/burrow-apply
 	$(INSTALL_BIN) ./files/usr/bin/burrow-cache-update $(1)/usr/bin/burrow-cache-update
 	$(INSTALL_BIN) ./files/usr/bin/burrow-instance-owners $(1)/usr/bin/burrow-instance-owners
-	$(INSTALL_BIN) ./files/usr/bin/burrow-migrate-legacy $(1)/usr/bin/burrow-migrate-legacy
 	$(INSTALL_BIN) ./files/usr/bin/burrow-rotate $(1)/usr/bin/burrow-rotate
 	$(INSTALL_BIN) ./files/usr/bin/burrow-service $(1)/usr/bin/burrow-service
 	$(INSTALL_BIN) ./files/usr/bin/burrow-uplink $(1)/usr/bin/burrow-uplink

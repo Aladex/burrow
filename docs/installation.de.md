@@ -114,3 +114,17 @@ Reload nicht an, schlägt das Entfernen fehl, mit gestopptem Dienst, und lässt
 sich einfach wiederholen, solange das Paket noch da ist. Die Schnittstellen
 und Peers der Instanzen bleiben in `/etc/config/network`; lösche sie dort,
 wenn du sie nicht mehr willst.
+
+## Umstieg von protonvpn-wireguard oder nordvpn-wireguard
+
+Entfernen Sie zuerst die alten Pakete:
+
+```sh
+opkg remove luci-app-protonvpn protonvpn-wireguard      # OpenWrt 24.10
+opkg remove luci-app-nordvpn nordvpn-wireguard
+apk del luci-app-protonvpn protonvpn-wireguard          # Snapshots / 25.x
+apk del luci-app-nordvpn nordvpn-wireguard
+```
+
+burrow übernimmt deren Einstellungen nicht: Melden Sie sich erneut an und
+richten Sie Ihre Instanzen neu ein.

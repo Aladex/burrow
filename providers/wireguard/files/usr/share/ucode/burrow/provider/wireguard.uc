@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: MIT
+// The generic WireGuard provider for burrow: it turns standard WireGuard
+// configuration files (the `.conf` any VPN service or self-hosted server
+// hands out) into a server list, so the core's routing, kill switch,
+// rotation, watchdog and handshake check work for any WireGuard endpoint.
+//
+// There is no service behind it and no sign-in. The user imports files
+// through this provider's rpc methods (the LuCI plugin calls them with the
+// file's text):
+//
+//   import  (write)  { name, country, city?, text }: read, checked and stored
+//   remove  (write)  { name }: forgets one imported configuration
+//   list    (read)   what is imported, without any key
+//
+// Where they live: the provider's root-only secret store (ctx.secrets, the
+// provider scope of /etc/burrow/wireguard.json), never UCI — a file carries
+// a private key and possibly preshared keys. The import and the server list
+// run in account-wide contexts, which have no instance scope. Sign-out (the
+// contract's logout) forgets every import, since logout empties the provider
+// scope.
+//
+// One identity per router. The core keeps one server list per provider and
+// selects from it by hop mode, location, pins and IPv6 only, so a server
+// imported with another key would be chosen for an instance and fail. Every
+// imported file must therefore carry the same [Interface] PrivateKey and
+// Address: that identity is the registration of every instance of this
+// provider (key_source 'provider'; a renewal returns it again), and rotation
+// spans the peers of all the imported files. A file with another identity is
+// refused until the others are removed.
+//
+// Servers: one per [Peer], `<name>.<n>`. The exit country comes from the
+// import form, since a file does not say it; without a city the
+// configuration's name stands in, so each file is a location of its own.
+// IPv6 is per server: a peer whose AllowedIPs take all of IPv6, on an
+// identity with an IPv6 address. The peer always routes both families
+// (0.0.0.0/0 and ::/0), whatever the file's AllowedIPs say: burrow decides
+// what goes into the tunnel, and ::/0 keeps IPv6 from leaking around it.
+// A peer's PresharedKey stays in the secret store; peer() reads it there,
+// offline.
+
+'use strict';
+
+const CONF = require('burrow.provider.wireguard.conf');
+
+const KEY = 'imports';
+const MAX_CONFIGS = 32;
+const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
+const COUNTRY_RE = /^[a-z]{2}$/;
+const MODE = 'standard';
+const ALL_V4 = '0.0.0.0/0';
+const ALL_V6 = '::/0';
+
+const capabilities = {
+	login: 'none',
+	hop_modes: [ { id: MODE, entry: 'none', ipv6: true } ],
+	ipv6: 'per_server',
+	dns: [ { id: 'config', from_registration: true } ],
+	device_limit: null,
+	key_source: 'provider',
+	servers_need_login: false,
+	features: [],
+	options: []
+};
+
+function fail(code, message) {
+	return { ok: false, error: { code: code, message: message } };
+}
+
+function one_line(v, max) {
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && length(v) <= max;
+}
+
+// What is imported: { identity, configs }. A store that holds nothing (or
+// nothing of this shape) is no import at all.
+function load(ctx) {
+	let st = ctx.secrets.get(KEY);
+	if (type(st) != 'object' || type(st.configs) != 'array' || type(st.identity) != 'object')
+		return { identity: null, configs: [] };
+	return st;
+}
+
+function slug(v) {
+	let s = replace(lc(v || ''), /[^a-z0-9]+/g, '-');
+	s = replace(s, /^-+/, '');
+	return replace(s, /-+$/, '');
+}
+
+// Whether a peer's AllowedIPs take all of IPv6: ::/0, or its two halves.
+function routes_all_v6(allowed) {
+	return index(allowed, ALL_V6) >= 0 || (index(allowed, '::/1') >= 0 && index(allowed, '8000::/1') >= 0);
+}
+
+function has_v6(identity) {
+	return length(filter(identity.addresses, (a) => index(a, ':') >= 0)) > 0;
+}
+
+function server_id(cfg, i) {
+	return cfg.name + '.' + (i + 1);
+}
+
+function servers_of(st) {
+	let out = [];
+	for (let cfg in st.configs) {
+		let n = length(cfg.peers);
+		let place = slug(cfg.city) || slug(cfg.name);
+		for (let i, p in cfg.peers)
+			push(out, {
+				id: server_id(cfg, i),
+				name: (n > 1) ? sprintf('%s #%d', cfg.name, i + 1) : cfg.name,
+				country: cfg.country,
+				city: (cfg.city != null && cfg.city != '') ? cfg.city : cfg.name,
+				city_code: cfg.country + '-' + place,
+				load: null,
+				hop_modes: [ MODE ],
+				ipv6: has_v6(st.identity) && routes_all_v6(p.allowed_ips),
+				endpoints: [ { host: p.host, port: p.port, public_key: p.public_key } ]
+			});
+	}
+	return out;
+}
+
+// The imported peer a server stands for, or null when it is no longer
+// imported (a list refreshed before a removal still names it).
+function stored_peer(st, server) {
+	for (let cfg in st.configs)
+		for (let i, p in cfg.peers)
+			if (server_id(cfg, i) == server.id)
+				return p;
+	return null;
+}
+
+function same_addresses(a, b) {
+	return sprintf('%J', sort([ ...a ])) == sprintf('%J', sort([ ...b ]));
+}
+
+// ── session: there is none ───────────────────────────────────────────────
+
+function session_status(ctx) {
+	return { logged_in: true };
+}
+
+function login(ctx, payload) {
+	return { ok: true };
+}
+
+// Sign-out forgets every imported configuration: the contract leaves the
+// provider scope empty after a logout.
+function logout(ctx) {
+	if (ctx.secrets.get(KEY) != null && !ctx.secrets.delete(KEY))
+		return fail('provider', 'the imported configurations could not be removed from the secret store');
+	return { ok: true };
+}
+
+// ── servers ──────────────────────────────────────────────────────────────
+
+// The imported peers, from the secret store; no network.
+function fetch_servers(ctx) {
+	return { ok: true, servers: servers_of(load(ctx)) };
+}
+
+// ── keys ─────────────────────────────────────────────────────────────────
+
+// The imported identity. A renewal returns it again.
+function register_key(ctx, key, prev) {
+	if (ctx.instance == null)
+		return fail('invalid_input', 'register_key() needs an instance context');
+	if (key != null)
+		return fail('invalid_input', 'the key comes from the imported configuration; none is taken from the core');
+	let st = load(ctx);
+	if (!st.identity)
+		return fail('provider', 'no WireGuard configuration is imported yet; import one first');
+	let reg = { private_key: st.identity.private_key, addresses: st.identity.addresses };
+	if (st.identity.dns)
+		reg.dns = st.identity.dns;
+	return { ok: true, registration: reg };
+}
+
+// The key belongs to the imported file: nothing to give back.
+function unregister_key(ctx, registration) {
+	return { ok: true };
+}
+
+// ── peer ─────────────────────────────────────────────────────────────────
+
+function peer(ctx, server, hop_mode, entry) {
+	if (hop_mode != MODE)
+		return fail('invalid_input', sprintf('hop mode %J is not this provider\'s', hop_mode));
+	if (entry != null)
+		return fail('invalid_input', 'this provider takes no entry server');
+	if (type(server) != 'object' || type(server.hop_modes) != 'array' || index(server.hop_modes, hop_mode) < 0)
+		return fail('invalid_input', sprintf('this server does not carry hop mode "%s"', hop_mode));
+	let e = (type(server.endpoints) == 'array') ? server.endpoints[0] : null;
+	if (type(e) != 'object' || e.host == null || e.public_key == null)
+		return fail('invalid_input', 'the server record has no endpoint');
+	let p = stored_peer(load(ctx), server);
+	if (!p || p.public_key != e.public_key)
+		return fail('invalid_input', sprintf('server "%s" is no longer among the imported configurations; ' +
+			'refresh the server list', server.id));
+	let out = {
+		endpoint_host: e.host,
+		endpoint_port: e.port,
+		public_key: e.public_key,
+		allowed_ips: [ ALL_V4, ALL_V6 ]
+	};
+	if (p.preshared_key)
+		out.preshared_key = p.preshared_key;
+	if (p.keepalive != null)
+		out.persistent_keepalive = p.keepalive;
+	return { ok: true, peer: out };
+}
+
+// ── rpc: import, remove, list ────────────────────────────────────────────
+
+function import_config(ctx, args) {
+	if (type(args) != 'object')
+		return fail('invalid_input', 'import needs { name, country, city, text }');
+	let name = args.name;
+	if (type(name) != 'string' || !match(name, NAME_RE) || !one_line(name, 24))
+		return fail('invalid_input', 'the name must be 1 to 24 lower-case letters, digits, "-" or "_", starting with a letter or digit');
+	let country = (type(args.country) == 'string') ? lc(trim(args.country)) : '';
+	// The ISO code of the United Kingdom is gb; uk is what people type.
+	if (country == 'uk')
+		country = 'gb';
+	if (!match(country, COUNTRY_RE) || length(country) != 2)
+		return fail('invalid_input', 'the country must be a two-letter code (de, nl, us, …): where the server\'s exit is');
+	let city = (args.city == null) ? '' : args.city;
+	if (type(city) != 'string' || !one_line(city, 64))
+		return fail('invalid_input', 'the city must be a single line of at most 64 characters');
+	city = trim(city);
+	let p = CONF.parse(args.text);
+	if (p.error)
+		return fail('invalid_input', p.error);
+
+	return ctx.lock(KEY, 30, function() {
+		let st = load(ctx);
+		let others = filter(st.configs, (c) => c.name != name);
+		let replacing = length(others) != length(st.configs);
+		if (!replacing && length(st.configs) >= MAX_CONFIGS)
+			return fail('invalid_input', sprintf('at most %d configurations can be imported; remove one first', MAX_CONFIGS));
+		let identity = st.identity;
+		if (length(others) && identity) {
+			if (p.iface.private_key != identity.private_key)
+				return fail('invalid_input', 'this file uses another PrivateKey than the configurations already imported. ' +
+					'burrow holds one WireGuard identity at a time: remove the others first, or import files that share it');
+			if (!same_addresses(p.iface.addresses, identity.addresses))
+				return fail('invalid_input', 'this file gives the interface other Address values than the configurations ' +
+					'already imported. burrow holds one WireGuard identity at a time: remove the others first');
+		} else {
+			identity = { private_key: p.iface.private_key, addresses: p.iface.addresses, dns: p.iface.dns };
+		}
+		let cfg = { name: name, country: country, city: city, peers: p.peers };
+		let configs = [];
+		let placed = false;
+		for (let c in st.configs) {
+			if (c.name == name) {
+				push(configs, cfg);
+				placed = true;
+			} else {
+				push(configs, c);
+			}
+		}
+		if (!placed)
+			push(configs, cfg);
+		if (!ctx.secrets.set(KEY, { identity: identity, configs: configs }))
+			return fail('provider', 'the configuration could not be stored in the secret store');
+		ctx.log(sprintf('%s configuration %s: %d peer(s)', replacing ? 'replaced' : 'imported', name, length(p.peers)));
+		return { ok: true, name: name, peers: length(p.peers), replaced: replacing, ignored: p.ignored };
+	});
+}
+
+function remove_config(ctx, args) {
+	let name = (type(args) == 'object') ? args.name : null;
+	if (type(name) != 'string' || !match(name, NAME_RE))
+		return fail('invalid_input', 'remove needs the name of an imported configuration');
+	return ctx.lock(KEY, 30, function() {
+		let st = load(ctx);
+		let left = filter(st.configs, (c) => c.name != name);
+		if (length(left) == length(st.configs))
+			return fail('invalid_input', sprintf('no configuration named "%s" is imported', name));
+		let done = length(left) ? ctx.secrets.set(KEY, { identity: st.identity, configs: left })
+			: ctx.secrets.delete(KEY);
+		if (!done)
+			return fail('provider', 'the secret store could not be written; the configuration is still imported');
+		ctx.log('removed configuration ' + name);
+		return { ok: true, name: name, left: length(left) };
+	});
+}
+
+// What is imported, for the plugin's list: names, places, peer counts,
+// the interface addresses. Never a key.
+function list_configs(ctx, args) {
+	let st = load(ctx);
+	let configs = map(st.configs, function(c) {
+		return {
+			name: c.name, country: c.country, city: c.city, peers: length(c.peers),
+			ipv6: length(filter(c.peers, (p) => st.identity && has_v6(st.identity) && routes_all_v6(p.allowed_ips))),
+			preshared: length(filter(c.peers, (p) => p.preshared_key != null))
+		};
+	});
+	return { ok: true, configs: configs, max: MAX_CONFIGS,
+		addresses: st.identity ? st.identity.addresses : [],
+		dns: (st.identity && st.identity.dns) ? st.identity.dns : null };
+}
+
+return {
+	contract_version: 1,
+	id: 'wireguard',
+	name: 'WireGuard',
+	capabilities: capabilities,
+	session_status, login, logout, fetch_servers, register_key, unregister_key, peer,
+	rpc: {
+		'import': { access: 'write', call: import_config },
+		'remove': { access: 'write', call: remove_config },
+		'list': { access: 'read', call: list_configs }
+	}
+};

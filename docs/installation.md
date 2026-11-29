@@ -110,3 +110,17 @@ means signing in again. A `tunlink` you set yourself stays. If netifd does not
 accept the reload, the removal fails with the service stopped and can simply be
 run again while the package is still there. The instances' interfaces and peers
 stay in `/etc/config/network`; delete them there if you no longer want them.
+
+## Coming from protonvpn-wireguard or nordvpn-wireguard
+
+Remove the old packages first:
+
+```sh
+opkg remove luci-app-protonvpn protonvpn-wireguard      # OpenWrt 24.10
+opkg remove luci-app-nordvpn nordvpn-wireguard
+apk del luci-app-protonvpn protonvpn-wireguard          # snapshots / 25.x
+apk del luci-app-nordvpn nordvpn-wireguard
+```
+
+burrow does not import their settings: sign in again and set up your
+instances.
