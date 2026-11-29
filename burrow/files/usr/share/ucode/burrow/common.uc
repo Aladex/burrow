@@ -642,13 +642,21 @@ function log(msg) {
 // ── Filesystem helpers ───────────────────────────────────────────────────
 
 // Write via a unique temp file + rename so readers never see a partial file.
-function atomic_write(path, data) {
+//
+// The previous file is replaced only by a complete new one. The write is
+// buffered, so the byte count alone proves nothing: a full tmpfs or a
+// file-size limit only shows when the buffer is flushed, and close() does
+// not report it. Both are checked before the rename; on any failure the temp
+// file goes and the previous file stays exactly as it was. `perm` (optional)
+// is the mode the file is created with, so a root-only file is never
+// readable by anyone else, not even for the moment before a chmod.
+function atomic_write(path, data, perm) {
 	let fh = null;
 	let tmp = null;
 	let n = 0;
 	while (n < 1000) {
 		tmp = path + '.tmp.' + time() + '.' + n;
-		fh = open(tmp, 'wx'); // exclusive create; retry on collision
+		fh = (perm != null) ? open(tmp, 'wx', perm) : open(tmp, 'wx'); // exclusive create; retry on collision
 		if (fh)
 			break;
 		n++;
@@ -656,9 +664,10 @@ function atomic_write(path, data) {
 	if (!fh)
 		return false;
 
-	let ok = fh.write(data);
+	let written = fh.write(data);
+	let flushed = fh.flush();
 	fh.close();
-	if (ok == null) {
+	if (written !== length(data) || !flushed) {
 		unlink(tmp);
 		return false;
 	}

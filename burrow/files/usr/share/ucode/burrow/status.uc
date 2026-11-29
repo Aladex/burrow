@@ -185,7 +185,7 @@ function status(uci, instance) {
 	// immediately: status() runs on every daemon tick once the watchdog is on,
 	// and one leaked connection per tick exhausts ubusd's descriptors within
 	// hours — after which nothing on the router can reach ubus at all. That
-	// exact bug shipped in nordvpn 1.4.0; do not repeat it here.
+	// exact bug has shipped in a router VPN client before; do not repeat it here.
 	let ifup = false, l3dev = iface;
 	let ub = connect();
 	if (ub) {

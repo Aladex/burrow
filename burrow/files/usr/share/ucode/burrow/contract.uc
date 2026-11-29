@@ -559,7 +559,7 @@ function validate_server(s, caps) {
 			if (!is_port(e.port))
 				push(out, ea + '.port must be an integer 1..65535');
 			// The port another server forwards to this one on, when it is the
-			// exit of an entry 'select' hop mode (Mullvad's multihop_port).
+			// exit of an entry 'select' hop mode (a relay's multi-hop port).
 			if (e.hop_port != null && !is_port(e.hop_port))
 				push(out, ea + '.hop_port must be an integer 1..65535 when present');
 			if (!is_wg_key(e.public_key))

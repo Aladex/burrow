@@ -138,7 +138,7 @@ for (let f in C.CAPABILITY_FIELDS) {
 	c.options[0].secret = true;
 	caught('a secret UCI option is refused', C.validate_capabilities(c), 'secret');
 	c = copy(CAPS);
-	c.options[0].name = 'proton_app_version';
+	c.options[0].name = 'fake_app_version';
 	clean('an option name is any id (the prefix rule is the core\'s to apply)', C.validate_capabilities(c));
 	c = copy(CAPS);
 	c.options = [ { name: 'mode', scope: 'instance', type: 'enum', values: [ 'a', 'b' ], default: 'c' } ];
@@ -365,7 +365,7 @@ for (let bad in [
 	[ 'openssl', 'enc', '-none', '-out', '/etc/config/burrow' ],
 	[ 'openssl', 'dgst', '-sha256', '/etc/burrow/fake.json' ],
 	[ 'openssl', 'dgst', '-sha512', '-binary', '/etc/burrow/fake.json' ],
-	[ 'openssl', 'pkey', '-in', '/etc/burrow/proton.json', '-pubout' ],
+	[ 'openssl', 'pkey', '-in', '/etc/burrow/other.json', '-pubout' ],
 	[ 'openssl', 'pkey', '-pubout', '-out', '/etc/config/network' ],
 	[ 'openssl', 'genpkey', '-algorithm', 'ED25519', '-out', '/etc/config/burrow' ],
 	[ 'openssl', 'genpkey', '-algorithm', 'RSA' ],

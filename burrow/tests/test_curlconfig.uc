@@ -7,7 +7,7 @@
 //     header = "x-pm-uid: <uid>"
 //     header = "Authorization: Bearer <token>"
 // and the uid and access token are opaque strings taken verbatim out of
-// Proton's JSON. safe_header_value() decides what may be interpolated there.
+// the provider's JSON. safe_header_value() decides what may be interpolated there.
 //
 // It used to reject literal CR, LF and double quote and accept BACKSLASH,
 // which is a hole, because curl UNESCAPES inside a quoted value. A token
@@ -101,8 +101,8 @@ function parsed_by_curl(v) {
 // we guessed wrong shows up as a disagreement rather than as a passing test.
 const CANDIDATES = [
 	'AAA',                  // an ordinary credential
-	'A-b_9=',               // the punctuation Proton's tokens really use
-	'A\\nB',                // backslash + n: the hole this round closes
+	'A-b_9=',               // the punctuation real tokens use
+	'A\\nB',                // backslash + n: the hole this guard closes
 	'A\\rB',                // backslash + r
 	'A\\tB',                // backslash + t
 	'A\\\\B',               // an escaped backslash

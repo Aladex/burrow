@@ -68,15 +68,6 @@ function ensure_registration(uci, res) {
 	return _registration.ensure(uci, res);
 }
 
-// Renew one instance's registration in place (the daemon schedules it from
-// refresh_at/expires_at; rpcd offers it on demand).
-function renew_registration(uci, instance) {
-	let res = _instance.resolve(uci, instance);
-	if (!res.ok)
-		return { ok: false, error: { code: 'invalid_input', message: res.error } };
-	return _registration.renew(uci, res);
-}
-
 // Snapshot the current peer { public_key, endpoint_host, endpoint_port,
 // preshared_key, gateway, entry, ipv6 } for rollback, or null.
 function current_peer(uci, iface) {
@@ -160,7 +151,9 @@ function write_relay(uci, iface, server, peer, s, reg, entry) {
 	uci.set('network', sec, 'public_key', peer.public_key);
 	uci.set('network', sec, 'endpoint_host', peer.endpoint_host);
 	uci.set('network', sec, 'endpoint_port', '' + peer.endpoint_port);
-	uci.set('network', sec, 'persistent_keepalive', '' + (peer.persistent_keepalive || DEFAULT_KEEPALIVE));
+	// 0 is a valid answer (keepalive off); only an absent one gets the default.
+	uci.set('network', sec, 'persistent_keepalive',
+		'' + ((peer.persistent_keepalive != null) ? peer.persistent_keepalive : DEFAULT_KEEPALIVE));
 	uci.set('network', sec, 'allowed_ips', peer.allowed_ips);
 	if (peer.preshared_key)
 		uci.set('network', sec, 'preshared_key', peer.preshared_key);
@@ -870,6 +863,9 @@ function apply_inner(uci, instance) {
 	let kr = ensure_registration(uci, res);
 	if (!kr.ok)
 		return { state: 'failure', error: kr.error.message, code: kr.error.code };
+	// A DNS variant bound to the registration has its resolvers only now:
+	// the settings were resolved before a first registration existed.
+	s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, kr.registration);
 
 	let cache = read_cache(cache_file_path(s));
 	if (!cache)
@@ -1040,6 +1036,39 @@ function apply_inner(uci, instance) {
 	settle_ipv6(uci, s);
 	return { state: 'failure', restored: saved != null,
 		error: 'could not reach any server for the current selection; restored the previous connection' };
+}
+
+// Renew one instance's registration in place (the daemon schedules it from
+// refresh_at/expires_at; rpcd offers it on demand), and make a change take
+// effect: new resolvers go through the routing enforcement (they are part of
+// the DNS override), and a new key or new addresses bring the interface up
+// again on its new configuration — a tunnel left running on the old key
+// would stop working the moment the provider dropped it.
+function renew_registration(uci, instance) {
+	let res = _instance.resolve(uci, instance);
+	if (!res.ok)
+		return { ok: false, error: { code: 'invalid_input', message: res.error } };
+	let r = _registration.renew(uci, res);
+	if (!r.ok)
+		return r;
+	let s = res.s;
+	let iface = validate_interface(s.interface);
+	if (!iface || !s.enabled)
+		return r;
+	if (r.dns_changed) {
+		s.dns_servers = _instance.dns_addresses(res.caps, s.vpn_dns, r.registration);
+		let routing = enforce_routing(uci, s);
+		uci = commit_routing(uci, routing, iface);
+		r.dns_applied = true;
+	}
+	if (r.key_changed && uci.get('network', iface, 'auto') != '0') {
+		r.restarted = bring_up(iface, uci);
+		// Parked by the underlay gate: the interface comes up on the new
+		// configuration as soon as an uplink covers it, and the caller says so.
+		if (!r.restarted && last_park)
+			r.waiting_for_uplink = last_park;
+	}
+	return r;
 }
 
 function apply(uci, instance) {

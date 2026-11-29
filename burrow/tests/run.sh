@@ -11,7 +11,6 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 lib="$here/../files/usr/share/ucode"
 mocks="$here/mocks"
-fixture="$here/fixtures/logicals_sample.json"
 rpcd="$here/../files/usr/share/rpcd/ucode/burrow.uc"
 migrate="$here/../files/etc/uci-defaults/90-burrow-migrate"
 key="$(printf '00000000000000000000000000000001' | base64)"
@@ -86,16 +85,15 @@ if ! command -v "$UCODE" >/dev/null 2>&1; then
 fi
 
 # A spawned child needs the interpreter and the same module search path this
-# suite runs with: the peak-RSS guard in test_cache.uc spawns a fresh child
-# process so the number is the child's own VmHWM, and test_mocks.uc asks a
+# suite runs with: the peak-RSS guards (test_cache.uc, test_ctx.uc and the
+# providers' own) spawn a fresh child process so the number is the child's own
+# VmHWM, and test_mocks.uc asks a
 # child ucode whether a suite's -L flags resolve 'uloop', which a running test
 # cannot ask of itself.
 export UCODE
 PVT_UCODE_L="-L '$mocks/*.uc' -L '$lib/*.uc'"
 [ -n "$UCODE_EXTRA_L" ] && PVT_UCODE_L="$PVT_UCODE_L -L '$UCODE_EXTRA_L'"
 export PVT_UCODE_L
-PVT_MEASURE="$here/measure_peak.uc"
-export PVT_MEASURE
 # Helpers a test invokes as a child process (see helpers/real-budget.uc).
 PVT_HELPERS="$here/helpers"
 export PVT_HELPERS
@@ -114,11 +112,11 @@ for t in "$here"/test_*.uc; do
 	echo "== ${t##*/} =="
 	if [ -n "$UCODE_EXTRA_L" ]; then
 		"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$UCODE_EXTRA_L" \
-			-D fixture="$fixture" -D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
+			-D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 			-S "$t" || status=1
 	else
 		"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" \
-			-D fixture="$fixture" -D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
+			-D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 			-S "$t" || status=1
 	fi
 done
@@ -136,11 +134,11 @@ for pdir in "$here"/../../providers/*; do
 		echo "== ${pdir##*/}/${t##*/} =="
 		if [ -n "$UCODE_EXTRA_L" ]; then
 			"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$plib/*.uc" -L "$UCODE_EXTRA_L" \
-				-D fixture="$fixture" -D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
+				-D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 				-S "$t" || status=1
 		else
 			"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$plib/*.uc" \
-				-D fixture="$fixture" -D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
+				-D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 				-S "$t" || status=1
 		fi
 	done

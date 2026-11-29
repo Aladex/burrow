@@ -3,20 +3,36 @@
 // the WireGuard key, registering it with the instance's provider, writing it
 // to the interface, renewing it and giving it up again.
 //
-// The order is core policy for every provider: register first, persist
-// second. A failed registration never leaves a private key on the interface
-// that a later apply would take for a working setup.
-//
 // What the core keeps of a registration is the non-secret part: addresses,
 // DNS, id, name, expiry, the provider it belongs to and the public key the
 // core made. It lives in a root-only state file of the core's own,
 // /etc/burrow/registrations.json. The private key lives on the interface in
 // /etc/config/network, as it always has, and nowhere else; whatever a
 // provider keeps for an instance (a key seed) is in its own secret store.
+//
+// Order and recovery, for every provider:
+//   1. the provider registers (or renews) — nothing local has changed yet;
+//   2. the store records it — on failure the new registration is given up
+//      again with the provider (best effort) and nothing local changes;
+//   3. the interface gets the key and addresses — on failure the store is
+//      put back as it was and the registration is given up again.
+// So the store and the interface never disagree after a call returns, and a
+// failed call reports the failure instead of stale data. A renewal that
+// cannot be stored leaves the previous registration in place; it stays due,
+// and the next tick tries again.
+//
+// One instance's register / renew / unregister run under a lock of that
+// instance, with the stored state re-read under it: the daemon's renewal and
+// an rpc renewal (or an apply) must not both register and then each persist
+// half of what they got.
+//
+// A store that exists but cannot be read or parsed is never overwritten: it
+// would replace every other instance's registration. Every operation that
+// needs it refuses, says why, and leaves it for the owner to repair.
 
 'use strict';
 
-import { readfile, mkdir, stat, chmod } from 'fs';
+import { readfile, mkdir, stat } from 'fs';
 const _common = require('burrow.common');
 const C = require('burrow.contract');
 const CTX = require('burrow.ctx');
@@ -25,6 +41,10 @@ const _instance = require('burrow.instance');
 const STATE_DIR = getenv('BURROW_STATE_DIR') || '/etc/burrow';
 const STORE = STATE_DIR + '/registrations.json';
 const STORE_LOCK = _common.RUN_DIR + '/burrow_registrations.lock';
+// The provider call runs under the instance lock and takes at most 60 s
+// (contract §3); a holder older than this is dead.
+const INSTANCE_LOCK_AGE = 120;
+const INSTANCE_LOCK_WAIT_MS = 90000;
 
 // A registration that says when it expires but not when to renew it is
 // renewed this long before it expires — or halfway through its life, when
@@ -32,9 +52,49 @@ const STORE_LOCK = _common.RUN_DIR + '/burrow_registrations.lock';
 // is made).
 const RENEW_MARGIN = 7 * 86400;
 
+// The two writes that can fail, in one object so a test can make each of
+// them fail on purpose (and shorten the lock wait).
+const io = {
+	write_store: function(all) {
+		if (!stat(STATE_DIR))
+			mkdir(STATE_DIR, 0o700);
+		return _common.atomic_write(STORE, sprintf('%J', all), 0o600);
+	},
+	commit_network: function(uci) {
+		return uci.commit('network') ? true : false;
+	},
+	// How long a second operation on the same instance waits for the first.
+	lock_wait_ms: INSTANCE_LOCK_WAIT_MS
+};
+
+function fail(code, message) {
+	return { ok: false, error: { code: code, message: message } };
+}
+
 // ── The store ────────────────────────────────────────────────────────────
 
-function lock() {
+// { all } or { error }. A missing file is an empty store.
+function load_all() {
+	let st = stat(STORE);
+	if (!st)
+		return { all: {} };
+	if (st.type != 'file')
+		return { error: STORE + ' is not a regular file' };
+	let raw = readfile(STORE);
+	if (raw == null)
+		return { error: STORE + ' cannot be read' };
+	let all = null;
+	try {
+		all = json(raw);
+	} catch (e) {
+		return { error: STORE + ' is not valid JSON' };
+	}
+	if (type(all) != 'object')
+		return { error: STORE + ' does not hold registrations' };
+	return { all: all };
+}
+
+function store_lock() {
 	let l = null;
 	for (let i = 0; i < 1500 && !l; i++) {
 		l = _common.acquire_lock(STORE_LOCK, 30);
@@ -44,75 +104,103 @@ function lock() {
 	return l;
 }
 
-function read_all() {
-	let raw = readfile(STORE);
-	if (!raw)
-		return {};
-	let all = null;
-	try {
-		all = json(raw);
-	} catch (e) {
-		all = null;
-	}
-	return (type(all) == 'object') ? all : {};
-}
-
-function write_all(all) {
-	if (!stat(STATE_DIR))
-		mkdir(STATE_DIR, 0o700);
-	if (!_common.atomic_write(STORE, sprintf('%J', all)))
+// Read-modify-write of the store under its lock. `fn(all)` changes `all`.
+// Returns true, or false when the store could not be read or written (it is
+// then left exactly as it was).
+function update(fn) {
+	let l = store_lock();
+	if (!l)
 		return false;
-	chmod(STORE, 0o600);
-	return true;
+	let ld = load_all();
+	if (ld.error) {
+		_common.release_lock(l);
+		_common.log('registration store refused: ' + ld.error + '; it was left as it is');
+		return false;
+	}
+	fn(ld.all);
+	let ok = io.write_store(ld.all);
+	_common.release_lock(l);
+	if (!ok)
+		_common.log('the registration store could not be written; the previous one is unchanged');
+	return ok;
 }
 
 // The record of one instance: { provider, registration, public_key?,
-// registered_at } or null.
+// registered_at } or null (also when the store cannot be read).
 function read(instance) {
 	let n = _common.validate_instance(instance);
 	if (!n)
 		return null;
-	let r = read_all()[n];
+	let ld = load_all();
+	let r = ld.all ? ld.all[n] : null;
 	return (type(r) == 'object' && type(r.registration) == 'object') ? r : null;
 }
 
-// Store one instance's registration. The private key is stripped: the core
-// keeps it on the interface only.
-function record(instance, provider_id, registration, public_key) {
-	let n = _common.validate_instance(instance);
-	if (!n || type(registration) != 'object')
-		return false;
+function strip(registration) {
 	let reg = {};
 	for (let k, v in registration)
 		if (k != 'private_key')
 			reg[k] = v;
-	let l = lock();
-	if (!l)
-		return false;
-	let all = read_all();
-	all[n] = { provider: provider_id, registration: reg, registered_at: time() };
-	if (public_key)
-		all[n].public_key = public_key;
-	let ok = write_all(all);
-	_common.release_lock(l);
-	return ok;
+	return reg;
 }
 
-function forget(instance) {
+// Store one instance's registration. The private key is stripped: the core
+// keeps it on the interface only. Bool.
+function record(instance, provider_id, registration, public_key) {
+	let n = _common.validate_instance(instance);
+	if (!n || type(registration) != 'object')
+		return false;
+	let rec = { provider: provider_id, registration: strip(registration), registered_at: time() };
+	if (public_key)
+		rec.public_key = public_key;
+	return update(function(all) { all[n] = rec; });
+}
+
+// Put one instance's record back as it was (null = no record).
+function restore(instance, rec) {
 	let n = _common.validate_instance(instance);
 	if (!n)
 		return false;
-	let l = lock();
+	return update(function(all) {
+		if (rec == null)
+			delete all[n];
+		else
+			all[n] = rec;
+	});
+}
+
+function forget(instance) {
+	return restore(instance, null);
+}
+
+// Every instance's record (for the routing skips and the daemon); empty
+// when the store cannot be read.
+function all() {
+	return load_all().all || {};
+}
+
+// ── The instance lock ────────────────────────────────────────────────────
+
+function with_instance(instance, fn) {
+	let path = _common.RUN_DIR + '/burrow_registration_' + instance + '.lock';
+	let l = null;
+	for (let waited = 0; !l; waited += 200) {
+		l = _common.acquire_lock(path, INSTANCE_LOCK_AGE);
+		if (l || waited >= io.lock_wait_ms)
+			break;
+		sleep(200);
+	}
 	if (!l)
-		return false;
-	let all = read_all();
-	let ok = true;
-	if (all[n] != null) {
-		delete all[n];
-		ok = write_all(all);
+		return fail('busy', 'another key operation of ' + instance + ' is still running; try again shortly');
+	let res = null;
+	try {
+		res = fn();
+	} catch (e) {
+		_common.release_lock(l);
+		die((type(e) == 'object') ? e.message : e);
 	}
 	_common.release_lock(l);
-	return ok;
+	return res;
 }
 
 // ── Keys the core makes ──────────────────────────────────────────────────
@@ -141,12 +229,48 @@ function core_keypair() {
 
 // ── Registering ──────────────────────────────────────────────────────────
 
-function fail(code, message) {
-	return { ok: false, error: { code: code, message: message } };
-}
-
 function ctx_opts(uci, res) {
 	return { instance: res.s.name, settings: res.s, uci: uci };
+}
+
+// Give a registration that could not be kept back to the provider, so it
+// does not occupy a device slot nobody knows about. Best effort.
+function give_up(uci, res, registration, why) {
+	let r = _instance.call(res.provider, 'unregister_key', ctx_opts(uci, res), [ strip(registration) ]);
+	_common.log(sprintf('%s: %s; the new registration was %s', res.s.name, why,
+		r.ok ? 'given up again' : 'left on the account (' + r.error.message + ')'));
+}
+
+// The interface options a registration writes, as they were, so a failed
+// commit can put them back. Real uci would discard the staged changes on
+// revert alone; restoring them explicitly also covers a cursor that applied
+// them already.
+const IFACE_OPTS = [ 'proto', 'vpn_type', 'private_key', 'addresses' ];
+
+function snapshot_iface(uci, iface) {
+	let snap = { exists: uci.get('network', iface) != null, values: {} };
+	for (let o in IFACE_OPTS)
+		snap.values[o] = uci.get('network', iface, o);
+	return snap;
+}
+
+function restore_iface(uci, iface, snap) {
+	if (!snap.exists) {
+		uci.delete('network', iface);
+	} else {
+		for (let o in IFACE_OPTS)
+			if (snap.values[o] == null)
+				uci.delete('network', iface, o);
+			else
+				uci.set('network', iface, o, snap.values[o]);
+	}
+	uci.revert('network');
+}
+
+function store_readable() {
+	let ld = load_all();
+	return ld.error ? fail('provider', 'the registration store cannot be used: ' + ld.error +
+		'; repair or remove it') : null;
 }
 
 // Register a new key for the instance and only then write it to the
@@ -170,16 +294,26 @@ function register_new(uci, res, iface) {
 	if (!_common.validate_wg_key(private_key))
 		return fail('provider', 'the registration carries no usable private key');
 
+	let before = read(res.s.name);
+	if (!record(res.s.name, res.provider.id, r.registration, made ? made.public_key : r.registration.public_key)) {
+		give_up(uci, res, r.registration, 'the registration could not be stored');
+		return fail('provider', 'the registration could not be stored; nothing was changed');
+	}
+	let snap = snapshot_iface(uci, iface);
 	if (!uci.get('network', iface))
 		uci.set('network', iface, 'interface');
 	uci.set('network', iface, 'proto', 'wireguard');
 	uci.set('network', iface, 'vpn_type', 'burrow');
 	uci.set('network', iface, 'private_key', private_key);
 	uci.set('network', iface, 'addresses', r.registration.addresses);
-	uci.commit('network');
-	record(res.s.name, res.provider.id, r.registration, made ? made.public_key : r.registration.public_key);
+	if (!io.commit_network(uci)) {
+		restore_iface(uci, iface, snap);
+		restore(res.s.name, before);
+		give_up(uci, res, r.registration, 'the key could not be written to the interface');
+		return fail('provider', 'the key could not be written to the interface; nothing was changed');
+	}
 	_common.log(sprintf('registered a key for %s with %s', res.s.name, res.provider.name));
-	return { ok: true, registration: read(res.s.name).registration };
+	return { ok: true, registration: strip(r.registration) };
 }
 
 // The instance's registration: the stored one when the interface still has
@@ -189,51 +323,71 @@ function ensure(uci, res) {
 	let iface = _common.validate_interface(res.s.interface);
 	if (!iface)
 		return fail('invalid_input', 'invalid interface name');
-	let rec = read(res.s.name);
-	if (rec && rec.provider == res.provider.id &&
-	    _common.validate_wg_key(uci.get('network', iface, 'private_key')))
-		return { ok: true, registration: rec.registration };
-	return register_new(uci, res, iface);
+	let bad = store_readable();
+	if (bad)
+		return bad;
+	return with_instance(res.s.name, function() {
+		let rec = read(res.s.name);
+		if (rec && rec.provider == res.provider.id &&
+		    _common.validate_wg_key(uci.get('network', iface, 'private_key')))
+			return { ok: true, registration: rec.registration };
+		return register_new(uci, res, iface);
+	});
 }
 
 // Renew the instance's registration in place: the same key again (a
-// certificate renewal), a rotated key uploaded to the same device, or the assigned key
-// fetched again. Never another slot. A provider that hands out the private
-// key may hand out a new one; it is written to the interface then.
+// certificate renewal), a rotated key uploaded to the same device, or the
+// assigned key fetched again. Never another slot. A provider that hands out
+// the private key may hand out a new one; it is written to the interface
+// then. Returns { ok, registration, key_changed, addresses_changed,
+// dns_changed } or { ok: false, error }.
 function renew(uci, res) {
 	let iface = _common.validate_interface(res.s.interface);
 	if (!iface)
 		return fail('invalid_input', 'invalid interface name');
-	let rec = read(res.s.name);
-	if (!rec || rec.provider != res.provider.id)
-		return fail('invalid_input', 'this instance has no registration to renew yet; apply first');
-	let key = (res.caps.key_source == 'core') ? { public_key: rec.public_key } : null;
-	if (key && !_common.validate_wg_key(key.public_key))
-		return fail('invalid_input', 'the stored public key is missing; clear the credentials and apply again');
-	let r = _instance.call(res.provider, 'register_key', ctx_opts(uci, res), [ key, rec.registration ]);
-	if (!r.ok)
-		return r;
-	let problems = C.validate_registration(r.registration, res.caps);
-	if (length(problems))
-		return fail('provider', 'the renewed registration is not usable: ' + problems[0]);
-	let changed = false;
-	let pk = r.registration.private_key;
-	if (res.caps.key_source == 'provider' && _common.validate_wg_key(pk) &&
-	    uci.get('network', iface, 'private_key') != pk) {
-		uci.set('network', iface, 'private_key', pk);
-		changed = true;
-	}
-	let addrs = uci.get('network', iface, 'addresses');
-	if (sprintf('%J', addrs) != sprintf('%J', r.registration.addresses)) {
-		uci.set('network', iface, 'addresses', r.registration.addresses);
-		changed = true;
-	}
-	if (changed)
-		uci.commit('network');
-	record(res.s.name, res.provider.id, r.registration, rec.public_key);
-	_common.log(sprintf('renewed the key registration of %s', res.s.name));
-	let reg = read(res.s.name).registration;
-	return { ok: true, registration: reg, key_changed: changed };
+	let bad = store_readable();
+	if (bad)
+		return bad;
+	return with_instance(res.s.name, function() {
+		let rec = read(res.s.name);
+		if (!rec || rec.provider != res.provider.id)
+			return fail('invalid_input', 'this instance has no registration to renew yet; apply first');
+		let key = (res.caps.key_source == 'core') ? { public_key: rec.public_key } : null;
+		if (key && !_common.validate_wg_key(key.public_key))
+			return fail('invalid_input', 'the stored public key is missing; clear the credentials and apply again');
+		let r = _instance.call(res.provider, 'register_key', ctx_opts(uci, res), [ key, rec.registration ]);
+		if (!r.ok)
+			return r;
+		let problems = C.validate_registration(r.registration, res.caps);
+		if (length(problems))
+			return fail('provider', 'the renewed registration is not usable: ' + problems[0]);
+
+		let pk = r.registration.private_key;
+		let new_key = (res.caps.key_source == 'provider' && _common.validate_wg_key(pk) &&
+			uci.get('network', iface, 'private_key') != pk);
+		let new_addrs = sprintf('%J', uci.get('network', iface, 'addresses')) != sprintf('%J', r.registration.addresses);
+		let new_dns = sprintf('%J', rec.registration.dns) != sprintf('%J', r.registration.dns);
+
+		if (!record(res.s.name, res.provider.id, r.registration, rec.public_key))
+			return fail('provider', 'the renewal could not be stored; the previous registration stays and ' +
+				'the renewal is tried again');
+		if (new_key || new_addrs) {
+			let snap = snapshot_iface(uci, iface);
+			if (new_key)
+				uci.set('network', iface, 'private_key', pk);
+			if (new_addrs)
+				uci.set('network', iface, 'addresses', r.registration.addresses);
+			if (!io.commit_network(uci)) {
+				restore_iface(uci, iface, snap);
+				restore(res.s.name, rec);
+				return fail('provider', 'the renewed key could not be written to the interface; ' +
+					'the previous registration stays and the renewal is tried again');
+			}
+		}
+		_common.log(sprintf('renewed the key registration of %s', res.s.name));
+		return { ok: true, registration: strip(r.registration), key_changed: new_key || new_addrs,
+			addresses_changed: new_addrs, dns_changed: new_dns };
+	});
 }
 
 // Give the instance's registration up: unregister_key with the provider,
@@ -242,23 +396,25 @@ function renew(uci, res) {
 // go through on a dead WAN). A provider that cannot remove it says
 // `retained`, and that message is logged for the user.
 function unregister(uci, res, instance) {
-	let rec = read(instance);
-	let out = { ok: true };
-	if (rec && res && res.provider && rec.provider == res.provider.id) {
-		let r = _instance.call(res.provider, 'unregister_key',
-			{ instance: instance, settings: res.s, uci: uci }, [ rec.registration ]);
-		if (!r.ok) {
-			_common.log(sprintf('could not unregister the key of %s: %s', instance, r.error.message));
-			out = { ok: false, error: r.error };
-		} else if (r.retained) {
-			_common.log(sprintf('%s: %s', instance, r.message || 'the registration stays on the account'));
-			out = { ok: true, retained: true, message: r.message };
+	return with_instance(instance, function() {
+		let rec = read(instance);
+		let out = { ok: true };
+		if (rec && res && res.provider && rec.provider == res.provider.id) {
+			let r = _instance.call(res.provider, 'unregister_key',
+				{ instance: instance, settings: res.s, uci: uci }, [ rec.registration ]);
+			if (!r.ok) {
+				_common.log(sprintf('could not unregister the key of %s: %s', instance, r.error.message));
+				out = { ok: false, error: r.error };
+			} else if (r.retained) {
+				_common.log(sprintf('%s: %s', instance, r.message || 'the registration stays on the account'));
+				out = { ok: true, retained: true, message: r.message };
+			}
 		}
-	}
-	forget(instance);
-	if (rec && _common.validate_provider_id(rec.provider))
-		CTX.drop_instance_secrets(rec.provider, instance);
-	return out;
+		forget(instance);
+		if (rec && _common.validate_provider_id(rec.provider))
+			CTX.drop_instance_secrets(rec.provider, instance);
+		return out;
+	});
 }
 
 // When a registration should be renewed: refresh_at when the provider said,
@@ -289,12 +445,7 @@ function expired(rec, now) {
 		reg.expires_at <= now;
 }
 
-// Every instance's record (for the routing skips and the daemon).
-function all() {
-	return read_all();
-}
-
 return {
-	STORE, RENEW_MARGIN, read, record, forget, all, core_keypair,
-	ensure, renew, unregister, renew_at, due, expired
+	STORE, RENEW_MARGIN, io, load_all, read, record, restore, forget, all, core_keypair,
+	with_instance, ensure, renew, unregister, renew_at, due, expired
 };

@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Test stub for curl. Every Proton API call ends in a curl process, and the
-# offline suite must never let one near the network — a real call would hit
-# api.protonvpn.ch from a test. By default the stub fails the way curl does
+# Test stub for curl. Every API call a provider makes ends in a curl process,
+# and the offline suite must never let one near the network — a real call
+# would hit a real service from a test. By default the stub fails the way curl does
 # when it cannot connect (exit 7, no output), which api_call() reports as
 # code 0, the same "network trouble" a dead WAN produces on the device.
 #

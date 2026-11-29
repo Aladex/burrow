@@ -1,34 +1,36 @@
 // SPDX-License-Identifier: MIT
-// Peak-RSS measurement for the server-list refresh path (issue #1:
-// burrow-service OOM-killed on routers with little free RAM).
+// Peak-RSS measurement for the Proton server-list refresh, end to end: the
+// ~13 MB /vpn/logicals body, the provider's incremental walk, and the core's
+// validation, document build and cache write. A whole-document parse of that
+// body peaked at about 14 times its size and got the service OOM-killed on
+// routers with little free RAM; this is what keeps it from coming back.
 //
-// Not part of run.sh; invoked directly, and by the peak regression test in
-// test_cache.uc. Three concerns, one script so they stay in lockstep:
+// Invoked by test_proton_peak.uc (and test_proton_logicals.uc's generator).
+// Three concerns, one script so they stay in lockstep:
 //
 //   generate: synthesize a realistic fleet of N logicals (default 18000, the
 //     live fleet size) with exactly the field shape of the committed fixture
-//     (a trimmed real /vpn/logicals response) — a 13 MB fixture must never
-//     be committed — and write it as one JSON document, the same shape curl
-//     leaves on disk for the provider's fetch_servers(). Every public key is
-//     a valid WireGuard key, so the contract validation keeps every server.
+//     (fixtures/logicals_sample.json, a trimmed real /vpn/logicals response)
+//     — a 13 MB fixture must never be committed — and write it as one JSON
+//     document, the same shape curl leaves on disk for fetch_servers(). Every
+//     public key is a valid WireGuard key, so the contract keeps every server.
 //   measure: the refresh path after the download lands: read the body, run
 //     the provider's walk over it (burrow.provider.proton.logicals
 //     normalize_body), drop the text, validate the records and build the
 //     document with the REAL burrow.cache (valid_servers, build_document),
-//     serialize it as write_cache() does, and print VmHWM
-//     (/proc/self/status) after each stage.
+//     publish it through write_cache(), and print VmHWM (/proc/self/status)
+//     after each stage.
 //   -D out=<path>: also write the built document (sans the volatile
 //     generated_at stamp) so two builds can be diffed byte for byte.
 //
 // The provider's modules must be on the search path next to the core's.
 //
-// Usage:
-//   ucode -L "mocks/*.uc" -L "../files/usr/share/ucode/*.uc" \
-//     -L "../../providers/proton/files/usr/share/ucode/*.uc" \
-//     -D fixture=fixtures/logicals_sample.json -D mode=generate \
-//     -D fleet=/tmp/fleet.json -S measure_peak.uc
+// Usage (from providers/proton/tests):
+//   ucode -L "../../../burrow/tests/mocks/*.uc" -L "../../../burrow/files/usr/share/ucode/*.uc" \
+//     -L "../files/usr/share/ucode/*.uc" -D mode=generate -D fleet=/tmp/fleet.json \
+//     -S helpers/measure_peak.uc
 //   ucode -L ... -D mode=measure -D fleet=/tmp/fleet.json [-D out=/tmp/doc.json] \
-//     -S measure_peak.uc
+//     -S helpers/measure_peak.uc
 
 'use strict';
 
@@ -57,7 +59,7 @@ function b64(chars) {
 }
 
 // One synthetic logical with exactly the field set the provider sends (see
-// fixtures/logicals_sample.json). `i` drives every varying field, so the
+// fixtures/logicals_sample.json next to this directory). `i` drives every varying field, so the
 // output is deterministic.
 function mk_logical(i) {
 	const ccs = [ 'NL', 'DE', 'JP', 'US', 'CH', 'SE', 'FR', 'GB', 'CA', 'AU',
@@ -91,7 +93,7 @@ function mk_logical(i) {
 	}
 	// A share of the fleet gets accented cities — the provider sends those as
 	// \uXXXX escapes on the wire (450 in the 2026-09 capture), so the
-	// generator must produce that byte class too (issue #1 blocker).
+	// generator must produce that byte class too (real bodies once fell back to the whole parse silently).
 	let city = sprintf('City%d', i % 250);
 	if (i % 7 == 3)
 		city = sprintf('São Paulo %d', i % 50);
@@ -125,8 +127,9 @@ if (mode == 'generate') {
 	for (let i = 0; i < N; i++)
 		push(fleet, mk_logical(i));
 	// The real response shape: LogicalServers FIRST, then trailing root
-	// fields (ResponseMetadata, Code) — the walk must handle both (issue #1
-	// blocker: real bodies silently fell back to the monolithic parse).
+	// fields (ResponseMetadata, Code) — the walk must handle both; a walk
+	// that rejected the trailing fields once made real bodies fall back to
+	// the whole parse silently.
 	let body = sprintf('%J', { LogicalServers: fleet,
 		ResponseMetadata: { ListIsTruncated: false }, Code: 1000 });
 	fleet = null;
@@ -147,7 +150,7 @@ if (mode == 'generate') {
 
 // ── measure ──────────────────────────────────────────────────────────────
 // The same path a refresh takes after the download lands: the provider walks
-// the raw body one logical at a time (the point of the issue #1 fix, with the
+// the raw body one logical at a time (the point of the walk, with the
 // whole-document parse as its own fallback, reported in `mode`), the text is
 // released, and the core validates the records and builds the document.
 const L = require('burrow.provider.proton.logicals');

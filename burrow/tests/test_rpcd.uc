@@ -4,7 +4,7 @@
 // its methods against the mock uci/ubus and a fixture-built cache. This is the
 // only layer the LuCI view ever talks to, so a method that silently disappears
 // or stops validating its arguments breaks the UI without breaking any unit
-// test. Globals `RPCD`, `fixture` and `KEY` are supplied by run.sh.
+// test. Globals `RPCD` and `KEY` are supplied by run.sh.
 //
 // Everything runs offline: the providers behind the methods are the test
 // providers in fixtures/loader, which answer without a network, and every
@@ -298,7 +298,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	global.MOCK_UCI.burrow.main.provider = 'local';
 }
 
-// 3b. A servers reply has to fit in ONE ubus message (issue #4). ubusd drops a
+// 3b. A servers reply has to fit in ONE ubus message. ubusd drops a
 //     client that sends a frame larger than UBUS_MAX_MSGLEN (ubusd_main.c,
 //     client_cb), and rpcd, having lost its bus connection, leaves uloop and
 //     exits: every LuCI session dies with it and procd reports a crash loop.

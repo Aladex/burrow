@@ -23,9 +23,8 @@ import { readfile } from 'fs';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 const BASE = 'https://api.protonvpn.ch';
-// The server list is the trimmed real /vpn/logicals response the core's
-// cache tests use.
-const LOGICALS_FILE = HERE + '/../../../../burrow/tests/fixtures/logicals_sample.json';
+// The server list is a trimmed real /vpn/logicals response.
+const LOGICALS_FILE = HERE + '/logicals_sample.json';
 
 // Accounts. Long and unique values, so the suite's search for leaked
 // secrets cannot match anything by accident.

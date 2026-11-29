@@ -44,7 +44,7 @@
 // that reason — if you are making this suite faster, that is the line not to
 // touch, and `ubus_wedges` is the helper that depends on it.
 //
-// Uses the mock 'uci' module; globals `KEY` and `fixture` come from run.sh.
+// Uses the mock 'uci' module; the global `KEY` comes from run.sh.
 
 'use strict';
 

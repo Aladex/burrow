@@ -146,7 +146,7 @@ function pick(list, exclude) {
 }
 
 // The entry server for a hop mode whose entry the core selects
-// (capabilities.hop_modes[].entry 'select', e.g. Mullvad's multihop): a
+// (capabilities.hop_modes[].entry 'select', a multi-hop through two relays): a
 // DIFFERENT server that carries the same mode, in the instance's entry
 // locations when it has any. Null when there is none — the exit cannot be
 // reached in that mode then, and the caller says so rather than connecting

@@ -77,9 +77,6 @@ methods.instances = {
 	}
 };
 
-// SRP step 1 relay: fetch the SRP parameters for `username` from the API and
-// hand them to the browser (salt, PGP-signed modulus, server ephemeral,
-// SRP session id). No state is persisted; no secret crosses this boundary.
 // The provider a request is about: `provider` when given, else the
 // provider of `instance` (default 'main'). { provider } or { error }.
 function req_provider(uci, request) {
@@ -187,7 +184,7 @@ methods.locations = {
 
 // Relays for a location set (or the legacy country/city pair). No reply may
 // exceed one ubus message: ubusd disconnects rpcd for a larger one, and rpcd
-// exits (issue #4). A large country does not fit, so the list is paged — but
+// exits. A large country does not fit, so the list is paged — but
 // only for a caller that asks with `offset`, then follows `next` as `offset`
 // until a page comes back without it. `generation` names the cache a page was
 // cut from; pages of two different caches do not belong in one list.

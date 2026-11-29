@@ -420,6 +420,9 @@ function proton_reply(status, code, error, headers) {
 			Mode: 'persistent', DeviceName: 'OpenWrt' }));
 	let pem = KEYS.pem_from_seed(e.I(), seed);
 	check('the registered PEM is the one the seed rebuilds', pem.pem_public == body.ClientPublicKey);
+	let spki = b64dec(join('', filter(split(body.ClientPublicKey, '\n'), function(l) { return index(l, '-----') != 0; })));
+	check('the registered key is Ed25519 (SPKI OID 1.3.101.112)', spki != null && length(spki) == 44 &&
+		index(spki, '\x06\x03\x2b\x65\x70') >= 0);
 	check('and the one openssl rebuilds from the seed on its own',
 		trim(run_tool_for_check([ 'openssl', 'pkey', '-inform', 'DER', '-pubout' ],
 			KEYS.PKCS8_PREFIX + b64dec(seed)).stdout) == body.ClientPublicKey);
@@ -485,23 +488,42 @@ function proton_reply(status, code, error, headers) {
 		(x.j.instance_secrets.main || {}).key_seed == null);
 
 	// Retirement: shortened, not revoked.
+	let nreq = length(e.j.requests);
 	let u = P.unregister_key(e.I(), r2.registration);
+	let deletes = function(list) { return length(filter(list, function(q) { return q.method == 'DELETE'; })); };
 	let tb = last(e);
 	check('unregister_key() renews the key to ten minutes', tb.method == 'POST' && tb.body.Renew === true &&
 		tb.body.Duration == '10 minutes' && tb.body.ClientPublicKey == body.ClientPublicKey, sprintf('%J', tb.body));
 	check('and reports the certificate as retained, with a message', u.ok === true && u.retained === true &&
 		index(u.message, 'within minutes') > 0);
 	check('the tombstone lasts ten minutes, as it always did', tb.body.Duration == '10 minutes');
+	check('and does not bother with the DELETE that always fails', deletes(slice(e.j.requests, nreq)) == 0);
 
 	let e6 = env();
 	signin(e6);
 	let r6 = P.register_key(e6.I(), null, null);
 	e6.b.instance('main').instance_secrets.delete('key_seed');
+	nreq = length(e6.j.requests);
 	u = P.unregister_key(e6.I(), r6.registration);
 	let p6 = e6.paths();
 	check('without a seed the key is looked up in the certificate listing', index(p6, sprintf('GET /vpn/v1/certificate/all?Mode=persistent&Limit=50')) >= 0,
 		sprintf('%J', p6));
 	check('and shortened all the same', u.ok === true && u.retained === true && last(e6).body.Duration == '10 minutes');
+	check('and the futile revoke is not attempted', deletes(slice(e6.j.requests, nreq)) == 0);
+
+	// No seed and no listing: nothing is left to shorten with, so the
+	// delete is tried and no tombstone is invented.
+	let e8 = env();
+	signin(e8);
+	let r8 = P.register_key(e8.I(), null, null);
+	e8.b.instance('main').instance_secrets.delete('key_seed');
+	e8.hook = function(req) { return (index(req.url, '/certificate/all') > 0) ? { status: 500, body: 'oops' } : null; };
+	nreq = length(e8.j.requests);
+	u = P.unregister_key(e8.I(), r8.registration);
+	let tried = slice(e8.j.requests, nreq);
+	check('with no listing either it still tries to revoke', deletes(tried) == 1 && u.ok === true && u.retained === true);
+	check('and invents no tombstone', length(filter(tried, function(q) { return q.method == 'POST'; })) == 0,
+		sprintf('%J', map(tried, function(q) { return q.method + ' ' + q.url; })));
 
 	let e7 = env();
 	signin(e7);
@@ -681,6 +703,36 @@ function proton_reply(status, code, error, headers) {
 	check('an entry server is refused', P.peer(e.I(), server, 'standard', server).error.code == 'invalid_input');
 }
 
+// ── session horizons, at the exact thresholds ───────────────────────────
+// The access margin is 300 s; the session margin is 5 days before the 30-day
+// horizon. A record without horizons must not make the daemon refresh on
+// every tick.
+{
+	let now = 100000;
+	let live = { access_expires_at: now + 1800, session_expires_at: now + 30 * 86400 };
+	check('session: exactly at the access margin refreshes',
+		API.refresh_due({ ...live, access_expires_at: now + 300 }, now) === true);
+	check('session: one second outside the access margin waits',
+		API.refresh_due({ ...live, access_expires_at: now + 301 }, now) === false);
+	check('session: exactly at the session margin refreshes',
+		API.refresh_due({ ...live, session_expires_at: now + 5 * 86400 }, now) === true);
+	check('session: one second outside the session margin waits',
+		API.refresh_due({ ...live, session_expires_at: now + 5 * 86400 + 1 }, now) === false);
+	check('session: missing horizons never force a refresh', API.refresh_due({ uid: 'u' }, now) === false);
+	check('session: no session, nothing to refresh', API.refresh_due(null, now) === false);
+	// And through maintain(): 300 s before the access token expires is due.
+	let e = env({ world: { access_ttl: 1000 } });
+	signin(e);
+	e.b.advance(699);
+	let n = length(e.j.requests);
+	P.maintain(e.A());
+	check('maintain() 301 s before the access token expires makes no request', length(e.j.requests) == n);
+	e.b.advance(1);
+	P.maintain(e.A());
+	check('maintain() exactly 300 s before it expires refreshes', length(e.j.requests) == n + 1 &&
+		last(e).url == W.BASE + '/auth/refresh');
+}
+
 // ── sign-in shapes, the account card and session timing ─────────────────
 {
 	let e = env();
@@ -697,6 +749,8 @@ function proton_reply(status, code, error, headers) {
 	n = length(e.j.requests);
 	check('the second-factor step rejects an over-long code',
 		P.login(e.A(), { step: 'totp', code: '123456789' }).error.code == 'second_factor' && length(e.j.requests) == n);
+	check('the second-factor step rejects a short code',
+		P.login(e.A(), { step: 'totp', code: '12345' }).error.code == 'second_factor' && length(e.j.requests) == n);
 	check('the second-factor step rejects a missing code',
 		P.login(e.A(), { step: 'totp' }).error.code == 'second_factor' && length(e.j.requests) == n);
 

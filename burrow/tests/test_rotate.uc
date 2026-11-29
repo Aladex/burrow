@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Offline tests for the rotation worker, the transactional apply and the
 // routing enforcement. Uses the mock 'uci'/'ubus' modules (forced ahead on
-// the module search path). Globals `fixture` and `KEY` are supplied by
+// the module search path). The global `KEY` is supplied by
 // run.sh. Instances use the offline 'local' test provider
 // (tests/fixtures/loader): it registers keys and builds peers without a
 // network, so these tests drive the real provider path.

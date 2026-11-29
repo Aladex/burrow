@@ -7,7 +7,7 @@
 // never disappears while the mode is not 'off', and that the ULA addressing
 // written onto networks the module does not own is given back.
 // Uses the mock 'uci'/'ubus' modules and the offline 'local' test provider;
-// globals `KEY` and `fixture` come from run.sh.
+// the global `KEY` comes from run.sh.
 
 'use strict';
 

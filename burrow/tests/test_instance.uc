@@ -236,6 +236,214 @@ function config(sections) {
 	unlink(STATE + '/gated.json');
 }
 
+// ── registration persistence: every failure point ───────────────────────
+// Store first, then the interface; a failure at either point leaves both as
+// they were and gives the new registration up with the provider again.
+{
+	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let fresh = function(extra) {
+		unlink(R.STORE);
+		unlink(STATE + '/local.json');
+		let sec = { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1' };
+		for (let k, v in (extra || {}))
+			sec[k] = v;
+		global.MOCK_UCI = { burrow: { main: sec }, network: {}, firewall: {}, dhcp: {} };
+		let uci = cursor();
+		return { uci: uci, res: I.resolve(uci, 'main') };
+	};
+	let real_write = R.io.write_store, real_commit = R.io.commit_network;
+
+	let f = fresh();
+	R.io.write_store = function(all) { return false; };
+	let r = R.ensure(f.uci, f.res);
+	R.io.write_store = real_write;
+	check('a first registration whose record cannot be stored fails', r.ok === false && index(r.error.message, 'could not be stored') >= 0,
+		sprintf('%J', r));
+	check('and leaves no key on the interface', f.uci.get('network', 'burrow', 'private_key') == null);
+	check('and no record', R.read('main') == null);
+	check('and gives the registration up again', calls().register == 1 && calls().unregister == 1, sprintf('%J', calls()));
+
+	f = fresh();
+	R.io.commit_network = function(uci) { return false; };
+	r = R.ensure(f.uci, f.res);
+	R.io.commit_network = real_commit;
+	check('a first registration whose key cannot be written fails', r.ok === false && index(r.error.message, 'interface') >= 0,
+		sprintf('%J', r));
+	check('and takes the record back', R.read('main') == null);
+	check('and leaves the interface as it was', f.uci.get('network', 'burrow') == null);
+	check('and gives the registration up again', calls().unregister == 1);
+
+	f = fresh();
+	r = R.ensure(f.uci, f.res);
+	let first = R.read('main');
+	check('a working first registration stores and writes', r.ok === true && first != null &&
+		f.uci.get('network', 'burrow', 'private_key') != null);
+
+	// A renewal that changes the addresses on the interface: the interface
+	// is made to disagree first, so the renewed registration has to be
+	// written there.
+	f.uci.set('network', 'burrow', 'addresses', [ '10.99.9.9/32' ]);
+	R.io.write_store = function(all) { return false; };
+	r = R.renew(f.uci, f.res);
+	R.io.write_store = real_write;
+	check('a renewal that cannot be stored fails', r.ok === false && index(r.error.message, 'previous registration stays') >= 0,
+		sprintf('%J', r));
+	check('and keeps the previous record', sprintf('%J', R.read('main')) == sprintf('%J', first));
+	check('and leaves the interface alone', sprintf('%J', f.uci.get('network', 'burrow', 'addresses')) == '[ "10.99.9.9/32" ]');
+	R.io.commit_network = function(uci) { return false; };
+	r = R.renew(f.uci, f.res);
+	R.io.commit_network = real_commit;
+	check('a renewal whose key cannot be written fails', r.ok === false && index(r.error.message, 'interface') >= 0);
+	check('and puts the previous record back', sprintf('%J', R.read('main').registration) == sprintf('%J', first.registration));
+	check('and the interface as it was', sprintf('%J', f.uci.get('network', 'burrow', 'addresses')) == '[ "10.99.9.9/32" ]');
+	r = R.renew(f.uci, f.res);
+	check('a renewal that goes through reports the change it wrote', r.ok === true && r.key_changed === true &&
+		sprintf('%J', f.uci.get('network', 'burrow', 'addresses')) == sprintf('%J', r.registration.addresses));
+}
+
+// ── the store survives what it cannot read or write ──────────────────────
+{
+	unlink(R.STORE);
+	unlink(STATE + '/local.json');
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow' } }, network: {} };
+	let uci = cursor();
+	let garbage = '{"main": {"provider": "local", "registration": {"addresses": ["10.64.1.2/32"';
+	writefile(R.STORE, garbage);
+	let r = R.ensure(uci, I.resolve(uci, 'main'));
+	check('a corrupt store refuses a registration before the provider is asked', r.ok === false &&
+		index(r.error.message, 'not valid JSON') >= 0 && readfile(STATE + '/local.json') == null, sprintf('%J', r));
+	check('a corrupt store is not overwritten by another instance\'s record',
+		R.record('other', 'local', { addresses: [ '10.64.2.2/32' ] }, null) === false && readfile(R.STORE) == garbage);
+	check('and forgetting an instance does not replace it either', R.forget('main') === false && readfile(R.STORE) == garbage);
+	check('a missing store is simply empty', unlink(R.STORE) && R.record('other', 'local', { addresses: [ '10.64.2.2/32' ] }, null) === true);
+	check('and it is created root-only', (require('fs').stat(R.STORE).mode & 0o777) == 0o600);
+
+	let before = readfile(R.STORE);
+	let ucode = getenv('UCODE') || 'ucode';
+	let p = require('fs').popen(sprintf("sh -c \"trap '' XFSZ; ulimit -f 2; exec %s %s -S %s\" 2>&1",
+		ucode, getenv('PVT_UCODE_L') || '', getenv('PVT_HELPERS') + '/registration-store-limit.uc'), 'r');
+	let out = p ? p.read('all') : '';
+	p.close();
+	check('a store write that cannot complete reports failure', index(out, 'record_result false') >= 0, out);
+	check('and the previous store survives it', readfile(R.STORE) == before);
+	unlink(R.STORE);
+}
+
+// ── one instance's key operations run one at a time ──────────────────────
+// The daemon's renewal and an rpc renewal of the same instance: while one
+// is talking to the provider, the other waits for it (and here, with a short
+// wait, gives up as busy) instead of registering in parallel and each
+// persisting half of what it got.
+{
+	unlink(R.STORE);
+	unlink(STATE + '/local.json');
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1' } },
+		network: {}, firewall: {}, dhcp: {} };
+	let uci = cursor();
+	let res = I.resolve(uci, 'main');
+	R.ensure(uci, res);
+	let prov = res.provider;
+	let real = prov.register_key;
+	let inner = null;
+	R.io.lock_wait_ms = 300;
+	prov.register_key = function(ctx, key, prev) {
+		if (inner == null)
+			inner = R.renew(uci, I.resolve(uci, 'main'));
+		return real(ctx, key, prev);
+	};
+	let outer = R.renew(uci, res);
+	prov.register_key = real;
+	R.io.lock_wait_ms = 90000;
+	check('a second renewal of the same instance waits for the first', inner && inner.ok === false &&
+		inner.error.code == 'busy', sprintf('%J', inner));
+	check('and the first one completes', outer.ok === true, sprintf('%J', outer));
+	check('the record and the interface agree afterwards',
+		sprintf('%J', R.read('main').registration.addresses) == sprintf('%J', uci.get('network', 'burrow', 'addresses')));
+	check('after it, a renewal runs again', R.renew(uci, I.resolve(uci, 'main')).ok === true);
+	unlink(R.STORE);
+}
+
+// ── a renewal that changes the identity takes effect ─────────────────────
+{
+	unlink(R.STORE);
+	unlink(STATE + '/local.json');
+	unlink(STATE + '/ifup.log');
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1',
+		auto_routing: '1', vpn_dns: 'assigned' } }, network: {}, firewall: {}, dhcp: {} };
+	let uci = cursor();
+	R.ensure(uci, I.resolve(uci, 'main'));
+	uci.set('network', 'burrow', 'auto', '1');
+	uci.set('network', 'burrow', 'addresses', [ '10.99.9.9/32' ]);
+	uci.commit('network');
+	let r = A.renew_registration(uci, 'main');
+	check('a renewal with new addresses reports key_changed', r.ok === true && r.key_changed === true, sprintf('%J', r));
+	// The activation goes through the same gate as an apply: without an
+	// uplink in this test it is parked there, and says so.
+	let activated = function(x) {
+		return index(readfile(STATE + '/ifup.log') || '', 'ifup burrow') >= 0 ||
+			(x.restarted === false && type(x.waiting_for_uplink) == 'string');
+	};
+	check('and brings the interface up on them (or parks it at the uplink gate)', activated(r), sprintf('%J', r));
+	unlink(STATE + '/ifup.log');
+	r = A.renew_registration(uci, 'main');
+	check('a renewal that changes nothing leaves the interface alone', r.ok === true && r.key_changed === false &&
+		readfile(STATE + '/ifup.log') == null && r.restarted == null);
+	let rpc = loadfile(RPCD)().burrow;
+	uci.set('network', 'burrow', 'addresses', [ '10.99.9.8/32' ]);
+	uci.commit('network');
+	r = rpc.key_renew.call({ args: { instance: 'main' } });
+	check('the rpc renewal activates a change the same way', r.ok === true && r.key_changed === true &&
+		activated(r), sprintf('%J', r));
+
+	// Resolvers bound to the registration: changed ones go through the
+	// routing enforcement, which writes them as the DNS override.
+	let rec = R.read('main');
+	rec.registration.dns = { v4: [ '10.99.9.53' ] };
+	R.restore('main', rec);
+	r = A.renew_registration(uci, 'main');
+	check('a renewal with new resolvers reports and applies them', r.ok === true && r.dns_changed === true &&
+		r.dns_applied === true, sprintf('%J', r));
+	check('and the interface pushes the registration\'s resolver',
+		sprintf('%J', uci.get('network', 'burrow', 'dns')) == sprintf('%J', R.read('main').registration.dns.v4),
+		sprintf('%J', uci.get('network', 'burrow', 'dns')));
+	unlink(R.STORE);
+	unlink(STATE + '/ifup.log');
+}
+
+// ── a first apply uses the resolvers its registration brought ────────────
+{
+	unlink(R.STORE);
+	unlink(STATE + '/local.json');
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1',
+		auto_routing: '1', vpn_dns: 'assigned' } }, network: {}, firewall: {}, dhcp: {} };
+	let uci = cursor();
+	check('before the first registration the variant has no resolvers', I.resolve(uci, 'main').s.dns_servers == null);
+	SV.write(SV.doc([ SV.server('NL#1') ]), RUN + '/burrow_servers_local.json');
+	A.apply(uci, 'main');
+	let reg = R.read('main');
+	check('the first apply registers and then pushes the registration\'s resolver', reg != null &&
+		sprintf('%J', cursor().get('network', 'burrow', 'dns')) == sprintf('%J', reg.registration.dns.v4),
+		sprintf('%J', cursor().get('network', 'burrow', 'dns')));
+	unlink(RUN + '/burrow_servers_local.json');
+	unlink(R.STORE);
+}
+
+// ── keepalive: zero is an answer, absence is not ─────────────────────────
+{
+	global.MOCK_UCI = { network: { burrow: { '.type': 'interface' } } };
+	let uci = cursor();
+	let s = { name: 'main', mode_ipv6: true };
+	let srv = SV.server('NL#1');
+	let base = { endpoint_host: '192.0.2.1', endpoint_port: 51820, public_key: SV.KEY, allowed_ips: [ '0.0.0.0/0' ] };
+	A.write_relay(uci, 'burrow', srv, { ...base, persistent_keepalive: 0 }, s, null, null);
+	let ka = null;
+	uci.foreach('network', 'wireguard_burrow', function(sec) { ka = sec.persistent_keepalive; });
+	check('a peer with keepalive 0 keeps it off', ka == '0', ka);
+	A.write_relay(uci, 'burrow', srv, base, s, null, null);
+	uci.foreach('network', 'wireguard_burrow', function(sec) { ka = sec.persistent_keepalive; });
+	check('a peer without one gets the default', ka == '25', ka);
+}
+
 global.MOCK_UCI = null;
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL INSTANCE TESTS PASSED');
 exit(fails ? 1 : 0);

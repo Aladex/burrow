@@ -264,7 +264,7 @@ function city_relays(cache, country_code, city_code, hop_mode) {
 	return out;
 }
 
-// ── Reply size (issue #4) ────────────────────────────────────────────────
+// ── Reply size ───────────────────────────────────────────────────────────
 // A `servers` reply crosses ubus, and ubusd disconnects any client that sends
 // a frame over UBUS_MAX_MSGLEN (1 MiB) — for rpcd that means losing the bus and
 // exiting, which takes every LuCI session with it. Sizes here are therefore
@@ -451,7 +451,7 @@ function new_generation() {
 }
 
 // What tells one published cache from another while a client pages through
-// it (issue #4): the generation write_cache() stamped, which changes on every
+// it: the generation write_cache() stamped, which changes on every
 // publication even within one second, qualified by the cache file's path,
 // since the directory is a setting and two files can hold one generation. A
 // cache written before generations existed falls back to its timestamp.

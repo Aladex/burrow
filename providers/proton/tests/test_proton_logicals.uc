@@ -12,7 +12,7 @@ import { readfile, popen, unlink } from 'fs';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 const ROOT = HERE + '/../../..';
-const FIX = ROOT + '/burrow/tests/fixtures';
+const FIX = HERE + '/fixtures';
 const L = require('burrow.provider.proton.logicals');
 const C = require('burrow.contract');
 const P = require('burrow.provider.proton');
@@ -263,6 +263,25 @@ for (let pair in [ [ 'sample', SAMPLE, 'logicals_sample' ], [ 'escapes', ESCAPES
 	check('and is byte-identical too (Name not first)', same(rb, want));
 	check('and the fallback was used', rb && rb.mode == 'whole' && length(logs) == 1);
 
+	// A key before Name in the FIRST logical only: the head no longer ends
+	// with the array open, so the whole parse takes over — and loses nothing.
+	let first_moved = function(key) {
+		let ls = json(SAMPLE).LogicalServers;
+		let re = {};
+		re[key] = ls[0][key];
+		for (let k in keys(ls[0]))
+			if (k != key)
+				re[k] = ls[0][k];
+		ls[0] = re;
+		return sprintf('%J', { Code: 1000, LogicalServers: ls });
+	};
+	let fc = nb(first_moved('City'));
+	check('City before Name in the FIRST logical only still parses', fc != null);
+	check('and the city is not lost to Unknown', same(fc, want));
+	let fst = nb(first_moved('Status'));
+	check('Status before Name in the FIRST logical only still parses', fst != null);
+	check('and its servers survive (Status before Name)', same(fst, want));
+
 	let fleet_j = sprintf('%J', json(SAMPLE).LogicalServers);
 	let wrong = [
 		{ body: '{"LogicalServers":[],"Other":' + fleet_j + '}', empty: true },
@@ -358,7 +377,7 @@ for (let pair in [ [ 'sample', SAMPLE, 'logicals_sample' ], [ 'escapes', ESCAPES
 {
 	let ucode = getenv('UCODE') || 'ucode';
 	let lflags = (getenv('PVT_UCODE_L') || '') + " -L '" + HERE + "/../files/usr/share/ucode/*.uc'";
-	let measure = getenv('PVT_MEASURE');
+	let measure = HERE + '/helpers/measure_peak.uc';
 	let fleet = (getenv('BURROW_RUN_DIR') || '/tmp') + '/proton_walk_fleet.json';
 	let p = popen(sprintf('%s %s -D mode=generate -D fleet=%s -S %s 2>&1', ucode, lflags, fleet, measure), 'r');
 	let gout = p ? p.read('all') : '';

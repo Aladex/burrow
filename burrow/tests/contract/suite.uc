@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // The contract suite: every check a provider module must pass, written once
 // and run against every provider with that provider's own fixtures. The fake
-// provider runs it here; the proton, nord and mullvad providers run the
-// very same function. Nothing here may know any one provider:
+// provider runs it here; every real provider runs the very same function
+// from its own package. Nothing here may know any one provider:
 // whatever a check needs about a provider comes from its capabilities or from
 // its fixture, never from an id or a literal.
 //

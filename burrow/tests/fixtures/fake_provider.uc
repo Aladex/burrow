@@ -15,8 +15,8 @@
 //     suite has to call each the way the core will.
 //
 // It knows nothing the suite needs to know: every check reads capabilities or
-// the fixture. That is the point — the suite must work unchanged against the
-// proton, nord and mullvad providers later.
+// the fixture. That is the point — the suite must work unchanged against
+// every real provider.
 
 'use strict';
 
@@ -196,7 +196,7 @@ const normalize = require('fake_provider.servers').normalize;
 // The list is asked for as a large response, which the core hands over raw:
 // `json` is null and the provider parses `body` itself. This body is tiny, so
 // one json() is fine; a provider whose list is megabytes walks it piece by
-// piece instead (the Proton logicals parser), which is the whole point of
+// piece instead, which is the whole point of
 // the core not parsing it first.
 function fetch_servers(ctx) {
 	let wrong = account_call(ctx);

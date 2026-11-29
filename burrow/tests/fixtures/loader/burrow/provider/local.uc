@@ -9,8 +9,9 @@
 //     server record, no IPv6) and 'multi' (the core selects the entry
 //     server; the peer enters there and is forwarded on the exit's hop_port)
 //   * register_key answers from a counter: addresses 10.64.<n>.2/32 and
-//     fd64::<n>:2/128, id 'dev-<instance>-<n>', expiring LOCAL_LIFETIME from
-//     the clock; unregister_key forgets it
+//     fd64::<n>:2/128, resolver 10.64.<n>.1 (the 'assigned' DNS variant),
+//     id 'dev-<instance>-<n>', expiring LIFETIME from the clock;
+//     unregister_key counts the call
 //   * fetch_servers reads `{ servers: [Server…] }` through ctx.http (tests
 //     put the body in tests/stubs/curl's response file), in large mode
 //   * the provider-scope store counts calls, so a test can see what ran
@@ -80,6 +81,7 @@ function register_key(ctx, key, prev) {
 	return { ok: true, registration: {
 		public_key: key.public_key,
 		addresses: [ sprintf('10.64.%d.2/32', n % 250), sprintf('fd64::%d:2/128', n) ],
+		dns: { v4: [ sprintf('10.64.%d.1', n % 250) ] },
 		id: sprintf('dev-%s-%d', ctx.instance, n),
 		name: 'router ' + ctx.instance,
 		expires_at: ctx.now() + LIFETIME
@@ -125,7 +127,9 @@ return {
 		ipv6: 'per_server',
 		dns: [
 			{ id: 'standard', v4: [ '10.64.0.1' ], v6: [ 'fd64::1' ] },
-			{ id: 'filtered', v4: [ '10.64.0.3' ] }
+			{ id: 'filtered', v4: [ '10.64.0.3' ] },
+			// Resolvers the registration assigns, one per device.
+			{ id: 'assigned', from_registration: true }
 		],
 		device_limit: null,
 		key_source: 'core',

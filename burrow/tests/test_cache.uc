@@ -16,7 +16,6 @@
 // two suites can execute concurrently); never the shared /tmp.
 const RUN = getenv('BURROW_RUN_DIR') || '/tmp';
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
-const ROOT = HERE + '/../..';
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
 
@@ -308,7 +307,8 @@ function find(d, id) {
 }
 
 // 6c. page_relays cuts a relay list into replies that fit one ubus message
-// (issue #4). The rpcd-level walk lives in test_rpcd.uc; these pin the edges.
+// (an oversized reply once took rpcd down). The rpcd-level walk lives in
+// test_rpcd.uc; these pin the edges.
 // Sizes are blobmsg bytes, the unit ubusd enforces, so blob_size() is pinned
 // first on values worked out by hand from libubox's attribute layout:
 // 4-byte blob_attr header, then u16 name length + name + NUL padded to 4,
@@ -361,8 +361,8 @@ function find(d, id) {
 
 // 6d. Only bounded, well-typed records reach the cache. The provider's API is
 // the input behind every record, and a field of the wrong type or an absurd
-// length survives into the cache and from there into a reply (issue #4
-// review): a name of 1.1 million characters made one record larger than a
+// length survives into the cache and from there into a reply: a name of
+// 1.1 million characters made one record larger than a
 // ubus message, and a name that was an array of 90 000 zeros was small as
 // JSON but over 1 MB as blob. valid_servers() drops such a record and keeps
 // its well-formed neighbours.
@@ -484,7 +484,7 @@ function find(d, id) {
 	eq('write_cache rejects a non-document', write_cache({ nope: true }, path), false);
 
 	// Every publication gets its own generation, also two within one second:
-	// the view tells caches apart by it while it pages through one (issue #4).
+	// the view tells caches apart by it while it pages through one.
 	ok('write_cache stamps a generation', write_cache(doc, path) == true);
 	let g1 = read_cache(path).generation;
 	ok('write_cache again', write_cache(doc, path) == true);
@@ -497,49 +497,35 @@ function find(d, id) {
 	unlink(path);
 }
 
-// 9b. peak guard (issue #1 — the OOM): the whole refresh path over a
-// realistic 18k-logical fleet must stay far below the whole-document parse
-// peak. The fleet is the shape the provider's API really sends (\uXXXX city
-// escapes, root fields trailing the array); the path is read, the provider's
-// incremental walk, the core's validation and document build, and the one
-// sprintf write_cache() serializes with. Measured before the walk existed:
-// ~14x the body size (200-213 MB peak for a 14.5 MB body, dev build and
-// router alike). 6x catches a regression to the whole parse with room for
-// allocator differences. Runs in a CHILD process so the number is the
-// child's own VmHWM, not this suite's. The walk mode is pinned too: a walk
-// that gives up on live-shaped data and silently parses the whole body again
-// was exactly the issue #1 blocker.
+// 9b. publishing a large list costs no second copy of it. A provider's list
+// is the biggest thing a refresh holds (18k servers, ~65 MB in memory on the
+// dev build); serializing the whole document with one sprintf() put a
+// complete text copy on top of it (+20 MB for a 6.7 MB cache) and pushed a
+// real refresh past what small routers have. write_cache() streams the
+// document instead. Measured in a CHILD process over a generated, brand-free
+// fleet, so the number is the child's own VmHWM: what the publish adds to the
+// peak must stay under the size of the cache it writes. The control publishes
+// the same document with one sprintf() and must blow through that bound, or
+// the bound proves nothing.
 {
 	let ucode = getenv('UCODE') || 'ucode';
-	let measure = getenv('PVT_MEASURE');
-	let lflags = (getenv('PVT_UCODE_L') || '') +
-		" -L '" + ROOT + "/providers/proton/files/usr/share/ucode/*.uc'";
-	let fleetfile = RUN + '/peak_fleet.json';
-	let gen = popen(sprintf('%s %s -D mode=generate -D fleet=%s -S %s 2>&1',
-		ucode, lflags, fleetfile, measure), 'r');
-	let gout = gen ? gen.read('all') : '';
-	let gcode = gen ? gen.close() : -1;
-	ok('fleet generation runs', gcode == 0 && index(gout, 'generated 18000') >= 0);
-
-	let mp = popen(sprintf('%s %s -D mode=measure -D fleet=%s -S %s 2>&1',
-		ucode, lflags, fleetfile, measure), 'r');
-	let mout = mp ? mp.read('all') : '';
-	let mcode = mp ? mp.close() : -1;
-	ok('peak measurement runs', mcode == 0 && index(mout, 'gateways 19800') >= 0);
-	ok('the walk handled the live-shaped fleet (no whole-body fallback)',
-		index(mout, 'mode walk\n') >= 0);
-	ok('every generated server passes the contract',
-		index(mout, 'servers 18000 dropped 0 ') >= 0);
-	let bytes = match(mout, /input_bytes (\d+)/);
-	let hwm = match(mout, /stage after_serialize rss_kB \d+ hwm_kB (\d+)/);
-	ok('measurement reports input size and peak', bytes != null && hwm != null);
-	if (bytes && hwm)
-		ok(sprintf('peak stays under 6x the body (got %.2fx)',
-			int(hwm[1]) * 1024.0 / int(bytes[1])),
-			int(hwm[1]) * 1024 <= 6 * int(bytes[1]));
-	if (!(bytes && hwm && int(hwm[1]) * 1024 <= 6 * int(bytes[1])))
-		print('       ', replace(trim(mout), /\n/g, '\n        '), '\n');
-	unlink(fleetfile);
+	let lflags = getenv('PVT_UCODE_L') || '';
+	let helper = getenv('PVT_HELPERS') + '/storage-peak.uc';
+	let run = function(mode) {
+		let p = popen(sprintf('%s %s -D mode=%s -S %s 2>&1', ucode, lflags, mode, helper), 'r');
+		let out = p ? p.read('all') : '';
+		let code = p ? p.close() : -1;
+		let b = match(out, /cache_bytes (\d+)/), h1 = match(out, /hwm_build_kB (\d+)/), h2 = match(out, /hwm_write_kB (\d+)/);
+		return { code: code, out: out, bytes: b ? int(b[1]) : 0,
+			added: (h1 && h2) ? (int(h2[1]) - int(h1[1])) * 1024 : -1 };
+	};
+	let st = run('stream');
+	ok('the publish measurement runs', st.code == 0 && st.bytes > 5000000 && st.added >= 0);
+	ok(sprintf('publishing adds less than the cache\'s own size to the peak (got %.2fx)',
+		st.added * 1.0 / (st.bytes || 1)), st.bytes > 0 && st.added <= st.bytes);
+	let wh = run('whole');
+	ok(sprintf('the control that serializes the whole document exceeds that bound (got %.2fx)',
+		wh.added * 1.0 / (wh.bytes || 1)), wh.code == 0 && wh.added > wh.bytes);
 }
 
 // 10. refresh through the provider: fetch, validate, build, publish — and

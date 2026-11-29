@@ -3,7 +3,7 @@
 // Behavioural tests for burrow.service — the pure scheduling decisions the
 // procd daemon makes on every tick. These functions have no I/O, so the only
 // thing standing between a wrong inequality and a router that rotates every
-// tick (or never) is this file. Globals `RPCD` and `fixture` come from run.sh.
+// tick (or never) is this file. The global `RPCD` comes from run.sh.
 //
 // Constants asserted against (burrow.common): WATCHDOG_GRACE=60,
 // WATCHDOG_COOLDOWN_BASE=120, WATCHDOG_COOLDOWN_MAX=900.
@@ -314,7 +314,7 @@ function eq(l, g, w) {
 		"'use strict';\nrequire('burrow.rotate').record({ child_writer: 1 });\n");
 
 	let libdir = replace(RPCD, /\/rpcd\/ucode\/burrow\.uc$/, '/ucode');
-	let mocks = replace(fixture, /\/fixtures\/[^/]+$/, '/mocks');
+	let mocks = replace(sourcepath(), /\/[^\/]+$/, '') + '/mocks';
 	// A minimal ucode build (CI, dev hosts) ships fs.so/math.so outside the
 	// default search path; forward run.sh's extra -L so the child resolves them.
 	let child_argv = [
