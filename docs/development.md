@@ -15,11 +15,11 @@ luci-app-burrow/                # the LuCI app
   tests/                        # node tests: view harness and rendering
 providers/<id>/                 # one provider package per service, built as burrow-<id>
   Makefile                      # PKGARCH all, DEPENDS +burrow, installs provider/<id>.uc and <id>/*.uc
-  stamp-appversion.sh           # stamps the provider's client version from upstream, at package time
+  stamp-appversion.sh           # (proton) stamps its client version from upstream, at package time
   files/usr/share/ucode/burrow/provider/<id>.uc   # the provider module
   files/usr/share/ucode/burrow/provider/<id>/     # its helper modules
   tests/                        # the contract suite with the provider's fixtures, its own tests,
-                                # test_stamp.sh (the stamper's parser) and test_target_commands.uc
+                                # test_target_commands.uc, and (proton) test_stamp.sh
 scripts/check-packages.sh       # the built packages, by name and Depends, from their own metadata
 docs/provider-contract.md       # the provider contract
 .github/workflows/              # build.yml (checks + packages), feed.yml (signed feed),

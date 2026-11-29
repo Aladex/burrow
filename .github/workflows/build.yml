@@ -143,6 +143,7 @@ jobs:
       EXPECTED_DEPENDS: |
         burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
         burrow-proton=libc burrow
+        burrow-nord=libc burrow
         luci-app-burrow=libc luci-base burrow
     strategy:
       # One flavour failing must not cancel the other: each is its own verdict.
@@ -209,9 +210,10 @@ jobs:
           # Install every feed: luci-app-burrow is built through luci.mk,
           # which lives in the luci feed.
           ./scripts/feeds update -a
-          rm -rf package/burrow package/burrow-proton
+          rm -rf package/burrow package/burrow-proton package/burrow-nord
           cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
           cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton
+          cp -r "$GITHUB_WORKSPACE/providers/nord" package/burrow-nord
           # Stamp the current upstream client version into the copy being
           # packaged (never the checkout). The script always exits 0 and
           # falls back to the committed constant; its log line says which.
@@ -249,7 +251,7 @@ jobs:
           # back — so an image build and a feed consumer resolve the same
           # dependencies as before. Image builds are untouched: NO_DEPS is a
           # switch on this invocation, not a property of the Makefiles.
-          make package/burrow/compile package/burrow-proton/compile \
+          make package/burrow/compile package/burrow-proton/compile package/burrow-nord/compile \
             package/luci-app-burrow/compile NO_DEPS=1 V=s
       # Exactly one package per name, the name read from the package itself
       # (the apk file name pattern burrow-*.apk also matches

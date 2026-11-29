@@ -775,18 +775,21 @@ What did not fit, and the decision:
 
 ### 16.2 NordVPN
 
+Implemented as `burrow-nord` (`providers/nord`), with no core or contract
+change.
+
 | function | what Nord does |
 |---|---|
 | identity | `id: 'nord'`, `name: 'NordVPN'` |
-| capabilities | `login: 'token'`; `hop_modes: [single (none, ipv6 false), multihop (fixed, ipv6 false), onion (none, ipv6 false)]`. These ids are today's UCI values, so migration needs no rewrite. `ipv6: 'none'`; `dns: [standard: 103.86.96.100, 103.86.99.100; threat: 103.86.96.96, 103.86.99.99]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `options: []` |
+| capabilities | `login: 'token'`; `hop_modes: [single (none, ipv6 false), multihop (fixed, ipv6 false), onion (none, ipv6 false)]`. These ids are today's UCI values, so migration needs no rewrite. `ipv6: 'none'`; `dns: [standard: 103.86.96.100, 103.86.99.100; threat: 103.86.96.96, 103.86.99.99]` (also today's `vpn_dns` values); `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `options: []`. No `maintain` and no `account_info`: a static token has nothing to refresh, and the API has no account card to show. |
 | session_status | `logged_in` = a token is stored. No expiry. |
-| login | `{ token }` (64 hex). `GET /v1/users/services/credentials` with Basic `token:<t>` verifies it. 401 → `bad_credentials`. **Change:** the token is kept in `ctx.secrets`, root-only (today it is used once and discarded), so new instances and key refreshes work without asking for it again. Migration has nothing to move for Nord. |
-| logout | Forget the token. |
-| fetch_servers | Public, paged (250 per page), `wireguard_udp` filter, `ctx.progress` per page. `id` = hostname (today's pins keep working). **Change:** `endpoints[].host` = `station` (the IP) instead of the hostname, because the core's underlay and guard need an IP. Hop mode from today's hostname/name patterns. `entry_country` for Double VPN. `load`. `ipv6: false`. |
-| register_key | `key = null`. Credentials → `nordlynx_private_key` → `{ private_key, addresses: ['10.5.0.2/16'] }`. 401 → `session_expired`. A Cloudflare 429 page → `rate_limited`. |
+| login | `{ token }` (64 hex; surrounding whitespace from a paste is trimmed, the case is kept). A malformed token is `bad_credentials` without a request. `GET /v1/users/services/credentials` with Basic `token:<t>` verifies it; 401/403 → `bad_credentials`. **Change:** the token is kept in `ctx.secrets`, root-only (today it is used once and discarded), so new instances and key refreshes work without asking for it again. The same answer carries the account's OpenVPN service username and password: they are never kept. Migration has nothing to move for Nord. |
+| logout | Forget the token. Nothing to revoke on the service: the token stays valid until the user revokes it in the dashboard. |
+| fetch_servers | Public, paged (250 per page) with the `wireguard_udp` filter, `ctx.progress` per page. Each page is fetched in **large mode** and parsed on its own: a page of 250 full server records can exceed the 1 MiB normal-mode cap. A list that ends on a full page is confirmed by one empty page. `id` = hostname (today's pins keep working). **Change:** `endpoints[].host` = `station` (the IP) instead of the hostname, because the core's underlay and guard need an IP; a server without an IPv4 `station` is dropped, as is one without a WireGuard key or a country, or whose `status` is anything but `online`. Hop mode from today's hostname/name patterns. `entry_country` for Double VPN from the hostname (`de-nl12`); a Double VPN server known only by its name (`Germany - Netherlands #12`) gets it from the country names the whole list uses. City codes are built as before (`cc-<city, letters and digits>`), so saved location choices keep matching. `load`. `ipv6: false`. |
+| register_key | `key = null` (a key from the core is `invalid_input`). Credentials → `nordlynx_private_key` → `{ private_key, addresses: ['10.5.0.2/16'] }`, no expiry. The same key for every instance and every renewal. 401/403 → `session_expired`, and the stored token is forgotten so the UI asks for a new one. Cloudflare's rate-limit page (429, or 403 with "error 1015") → `rate_limited`, with `Retry-After` when sent. |
 | unregister_key | No-op `{ ok: true }`. |
 | peer | `station:51820`, the technology's public key, `allowed_ips` both families (`::/0` blackholes IPv6 into the tunnel, as today). |
-| plugin | Token field, onion/Double VPN labels, DNS labels. |
+| plugin | Token field, onion/Double VPN labels, DNS labels. (Not written yet.) |
 
 What did not fit, and the decision:
 
@@ -800,9 +803,17 @@ What did not fit, and the decision:
   become `features` or hop modes later without a contract change.
 - **A token pattern in core redaction** → generic redaction of stored
   secrets and login payload values.
+- **The list's filter in the URL** (`filters[servers_technologies][identifier]`)
+  needs curl's globbing off; `ctx.http` already runs curl with `-g`.
 
-Nord gains core features it lacked (underlay gate, steering, watchdog) with no
-contract change.
+What the implementation showed: nothing in the core or the contract had to
+change. Nord gains core features it lacked: the underlay gate and the
+endpoint guard (they need the station IP it now uses), the uplink reconcile,
+the WAN default-route heal, the watchdog, owed activations, the registration
+store, and the per-instance serialization. Rotation within a hop mode,
+handshake verification, multiple instances, steering and the kill switch,
+which the Nord package had, are the core's and reach Nord unchanged. IPv6
+tunnelling, `require_ipv6`, device slots and session refresh do not apply.
 
 ### 16.3 Mullvad
 
@@ -914,13 +925,13 @@ time.
 | owned hardware | — | — | `owned` | feature `owned` |
 | in-tunnel DNS | 10.2.0.1, fd54:20a4:d33b:b10c:0:2:0:1 | standard 103.86.96.100/103.86.99.100, threat protection 103.86.96.96/103.86.99.99 | 10.64.0.1, fc00:bbbb:bbbb:bb01::1; blocking 100.64.0.1–63 (IPv4) | `capabilities.dns` variants |
 | DNS filtering bound to the key | NetShield (certificate `Features`, not exposed) | — | — | a provider option read by `register_key` |
-| tunnel address | fixed 10.2.0.2/32 + fd54:…:2/128 | fixed 10.5.0.2/16 | per device v4 + v6 | `Registration.addresses` |
+| tunnel address | fixed 10.2.0.2/32 + fd54:…:2/128 | fixed 10.5.0.2/16 (IPv4 only) | per device v4 + v6 | `Registration.addresses` |
 | key origin | derived from an Ed25519 seed | assigned by the API | made by the client | `key_source` |
-| key lifetime | certificate up to 365 d, `RefreshTime` | none | until removed (the app rotates every 1–30 days by policy) | `expires_at`, `refresh_at` |
+| key lifetime | certificate up to 365 d, `RefreshTime` | none (one key per account, the same for every device) | until removed (the app rotates every 1–30 days by policy) | `expires_at`, `refresh_at` |
 | device limit | plan `max_connect` (not enforced on WG certificates as far as known) | — | 5 | `device_limit`, `list_devices`, `remove_device` |
 | sign-in | SRP + bcrypt in the browser, TOTP | access token | account number | `login` type + `next` steps |
 | session | 30 d refresh token, rotating, access token refreshed | static token | account number → access token | `session_status`, `maintain` |
-| server list | authenticated, about 13 MB | public, paged | public, about 680 KB + www list | `servers_need_login`, `large`, `ctx.progress` |
+| server list | authenticated, about 13 MB | public, paged (250 per page, each page in large mode) | public, about 680 KB + www list | `servers_need_login`, `large`, `ctx.progress` |
 | load | `Load` % | `load` % | — | `Server.load` (nullable) |
 | ranking | `Score` (lower is better) | — | `weight` (selection weight) | `Server.score`; weight in `raw`, ignored |
 | port | 51820 | 51820 | any in `port_ranges`; multihop: per-relay `multihop_port` | `endpoints[].port`, `endpoints[].hop_port`, `Peer.endpoint_port`, provider option |
