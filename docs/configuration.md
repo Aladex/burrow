@@ -1,0 +1,116 @@
+# Configuration (`/etc/config/burrow`)
+
+**English** · [Русский](configuration.ru.md) · [Deutsch](configuration.de.md) · [← README](../README.md)
+
+Everything below is reachable from the page, most of it under *Advanced
+settings*:
+
+![Advanced settings](screenshots/advanced.png)
+
+One `config instance` section per tunnel; `main` is the default and the one a
+fresh install ships with. Secrets are never stored here: a provider's session
+and tokens live in a root-only file under `/etc/burrow`, the key registrations
+in another one beside it, and the WireGuard private key on the managed network
+interface in `/etc/config/network`.
+
+```sh
+config instance 'main'
+	option provider 'proton'            # no default: not runnable until set
+	option enabled '0'
+	option interface 'burrow'
+	option hop_mode 'standard'
+	list locations 'ch'
+	list locations 'nl-amsterdam'
+	option rotation_enabled '0'
+	option rotation_interval '360'
+	option auto_routing '1'
+	option ipv6_mode 'block'
+	option vpn_dns 'off'
+
+config globals 'globals'
+	option cache_dir ''
+	option cache_refresh_interval '21600'
+	option proton_app_version ''      # a provider option: <provider>_<option>
+```
+
+## Instance options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provider` | — | The VPN service this instance uses: the id of an installed provider package (`proton`, `nord`, `mullvad`, `wireguard`). There is no default; until it is set the instance is not runnable, and burrow says so instead of guessing |
+| `enabled` | `0` | Master switch; a fresh install ships disabled. A connect turns it on, **Disable** turns it off |
+| `interface` | `burrow` | Managed WireGuard interface, 1 to 15 characters; an added instance gets `pv_<name>` |
+| `routing_table` | — | Custom routing table (`ip4table`/`ip6table` on the interface); empty means the main table. Steered routing needs one: the page fills in the interface name when you tick steered networks with it empty. A table of your own with your own routes or rules is detected as manual routing and left alone ([Traffic routing](routing.md)) |
+| `mtu` | — | Interface MTU, 1280 to 1500; empty is the netifd default (1420). The page recommends WAN MTU − 80 |
+| `hop_mode` | the provider's first | One of the provider's connection kinds: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. A mode the provider does not offer makes the instance not runnable; it never falls back to another |
+| `locations` (list) | — | Countries (`ch`) and/or cities (`nl-amsterdam`) to connect and rotate across. Empty: the `country_code`/`city_code` pair below is used |
+| `entry_locations` (list) | — | For a hop mode whose entry burrow picks (Mullvad multihop): where the tunnel may enter, in the same codes. Empty: any server that carries the mode |
+| `country_code`, `city_code` | — | The single-country selection of the earliest versions; read only when `locations` is empty |
+| `fixed_server` | — | Pin one server by its name (Proton `NL#85`, NordVPN and Mullvad: the hostname; WireGuard: `<name>.<n>`, the import's name and the peer's number, `home.1`). Disables rotation and the watchdog |
+| `rotation_enabled` | `0` | Automatic rotation |
+| `rotation_mode` | `interval` | `interval` or `time` |
+| `rotation_interval` | `360` | Minutes between rotations, 5 to 44640 |
+| `rotation_time` | `04:30` | Time of day for `time` mode, router local time |
+| `watchdog` | `0` | Reconnect automatically when the tunnel stays connecting, degraded or disconnected for 60 s; the pause between failed attempts doubles from 2 to 15 minutes. Handshake-based only; ignored while a server is pinned |
+| `verify_timeout` | `8` | Seconds to wait for a WireGuard handshake before a server is given up, 2 to 30 |
+| `max_retries` | `10` | Candidate servers one rotation may try, 1 to 50 (a whole rotation is bounded to 300 s regardless) |
+| `auto_routing` | `0` | Create the firewall zone and route all LAN traffic through the tunnel. The shipped `main` sets it to `1`; an instance added with **Add instance** starts with it off. Ignored, and nothing touched, when manual routing is detected |
+| `source_network` (list) | — | Steer only these networks (logical network names from `/etc/config/network`) through the instance, into its `routing_table`. Used only with `auto_routing` off; `auto_routing` wins when both are set |
+| `killswitch` | `0` | Block the routed networks from the WAN while the tunnel is down |
+| `ipv6_mode` | `block` | `block` (prohibit IPv6), `auto` (through the tunnel on servers that forward it, prohibited on the others) or `off` (leave IPv6 alone). `auto` rides on the per-network rules of steered routing, so it acts as `block` under `auto_routing`, with no `source_network` or with no `routing_table`; what a provider offers depends on its servers ([Traffic routing](routing.md)) |
+| `require_ipv6` | `0` | Only consider servers that forward IPv6, for the connect, the rotation and the watchdog alike. Applies only with `ipv6_mode` `auto`, a hop mode that can carry IPv6 and steered routing; elsewhere the stored value is kept but inert. When the selected locations hold no such server the instance does not connect |
+| `vpn_dns` | `off` | Resolver while the tunnel is up: `off` (the system resolver) or a variant the provider declares. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, the resolvers of the imported file. The page lists them with their addresses; a variant the provider does not know is treated as `off` |
+| `config_version` | stamped | Internal: the schema version burrow's own migrations key on. Do not edit |
+
+A value outside its range or not of its kind falls back to the default; the
+interface name falls back to `burrow` when it is not a valid interface name.
+
+## Shared options
+
+Read from the `config globals 'globals'` section when there is one, otherwise
+from `main`. Shared by every instance of every provider.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `cache_dir` | `/tmp` | Directory of the server lists, one file per provider (`burrow_servers_<id>.json`) |
+| `cache_refresh_interval` | `21600` | Seconds between background refreshes, 60 to 604800, counted from when the list was last fetched. The daemon restarts on every config change; on a start it refreshes only a list that is missing, unreadable or older than this, and leaves a younger one alone until the interval has passed |
+
+Provider options with the scope `globals` live in the same section.
+
+## Provider options
+
+A provider package declares its own options; in UCI they are written as
+`<provider>_<option>` and the page shows them on the provider's account card
+(or its settings block when it has no sign-in). The core checks each value
+against the declaration (type, range, pattern) and falls back to the declared
+default, with a log line, when it does not fit.
+
+| Option | Scope | Default | Meaning |
+|---|---|---|---|
+| `proton_app_version` | globals | empty | The client version burrow sends Proton as `x-pm-appversion`. Empty means the version built into the package. Must look like `linux-vpn-gtk@4.19.1` (the official Linux client's string). Takes effect at once. Change it only when Proton refuses sign-ins with Code 5003, "this version of the app is no longer supported", and no package update is available yet; **Fetch versions** on the card lists what the official client has released, and nothing changes until you pick one and save |
+| `mullvad_port` | instance | `51820` | The port of a standard (single-hop) connection: 51820 or one of 53, 123, 4000–33433, 33565–51820, 52001–60000 |
+
+## What lives elsewhere
+
+Written by burrow, not by you:
+
+- On the instance's interface in `/etc/config/network`: `proto 'wireguard'`,
+  `vpn_type 'burrow'`, `private_key`, `addresses`, `ip4table`/`ip6table`,
+  `mtu`, `dns`, and the stamps `burrow_gateway` (the server id),
+  `burrow_entry`, `burrow_country_code`, `burrow_city_code`, `burrow_ipv6`,
+  `burrow_ipv6_unmet`, `burrow_last_applied`, `burrow_registration`,
+  `burrow_managed_routing`, `burrow_managed_dns`; and the tunnel's own path:
+  `tunlink` with `burrow_tunlink` recording that burrow wrote it
+  ([Traffic routing](routing.md#the-tunnels-own-path)). `nohostroute '1'` is
+  yours: it opts the interface out of that pinning. A `tunlink` without the
+  matching `burrow_tunlink` is treated as yours and never changed, but not
+  used when it names a tunnel or an interface that does not reach the server.
+- The peer, one `wireguard_<interface>` section per instance: `public_key`,
+  `endpoint_host`, `endpoint_port`, `allowed_ips`, `persistent_keepalive`,
+  `preshared_key` (an imported WireGuard peer that carries one),
+  `route_allowed_ips`.
+- In `/etc/config/firewall` and `/etc/config/dhcp`: the zone, forwardings and
+  rules of managed routing, and the `dhcp` options of IPv6 `auto`, each
+  stamped `burrow_managed '1'` with a `burrow_role` and the `burrow_iface` it
+  belongs to. Only stamped objects are ever changed or removed; for the `dhcp`
+  options the previous values are recorded beside the stamp and put back.

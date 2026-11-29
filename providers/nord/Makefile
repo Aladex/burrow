@@ -4,7 +4,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=burrow-nord
-PKG_VERSION:=0.0.0
+PKG_VERSION:=0.1.0
 PKG_RELEASE:=1
 PKG_MAINTAINER:=Andrey Aleksandrov <aladex@gmail.com>
 PKG_LICENSE:=MIT

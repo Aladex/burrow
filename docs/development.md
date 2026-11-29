@@ -1,5 +1,7 @@
 # Development
 
+**English** · [Русский](development.ru.md) · [Deutsch](development.de.md) · [← README](../README.md)
+
 ## Layout
 
 ```
@@ -30,6 +32,11 @@ providers/<id>/                 # one provider package per service, built as bur
 scripts/check-packages.sh       # the built packages, by name and Depends, from their own metadata
 docs/provider-contract.md       # the provider contract
 docs/installation.md            # installing burrow, and coming from the single-provider packages
+docs/usage.md, configuration.md, routing.md, cli.md, architecture.md, development.md
+                                # the user documentation: the page, every option, routing,
+                                # the ubus API, how it works, tests and CI
+docs/*.ru.md, docs/*.de.md      # the Russian and German translations of those pages
+README.md, README.ru.md, README.de.md   # the overview, in the same three languages
 .github/workflows/              # build.yml (checks + packages), feed.yml (signed feed),
                                 # appversion-check.yml (weekly drift check of the stamped version)
 ```
@@ -123,12 +130,21 @@ only, and build in any x86/64 SDK. CI does it the way described here, for the
 
 ```sh
 SDK=/path/to/openwrt-sdk-...
+# Every feed first (luci-app-burrow is built through luci.mk, in the luci feed);
+# the packages are copied before defconfig, or defconfig does not know them.
+(cd "$SDK" && ./scripts/feeds update -a)
 cp -r burrow "$SDK/package/burrow"
 cp -r providers/proton "$SDK/package/burrow-proton"
+cp -r providers/nord "$SDK/package/burrow-nord"
+cp -r providers/mullvad "$SDK/package/burrow-mullvad"
+cp -r providers/wireguard "$SDK/package/burrow-wireguard"
 # The client version constant comes from upstream at package time, into the
 # copy being packaged — never the checkout. Falls back to the committed value.
 providers/proton/stamp-appversion.sh "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
-cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"   # after scripts/feeds update -a
+rm -rf "$SDK/feeds/luci/applications/luci-app-burrow"
+cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"
+# Reindex the luci feed without fetching, so the app is registered, then install
+# the links and let defconfig see everything that was copied.
 (cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
 # Every apk package is signed with private-key.pem in the SDK root, and the
 # rule that generates it is one NO_DEPS drops below — so make a throwaway
@@ -140,12 +156,16 @@ cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"   # after s
 (cd "$SDK" && make package/feeds/luci/luci-base/host/compile NO_DEPS=1)
 # NO_DEPS: build the packages without compiling their runtime dependencies.
 (cd "$SDK" && make package/burrow/compile package/burrow-proton/compile \
+    package/burrow-nord/compile package/burrow-mullvad/compile package/burrow-wireguard/compile \
     package/luci-app-burrow/compile NO_DEPS=1 V=s)
 # The package set and what each package declares, read back from the packages
 # themselves: one "<name>=<depends>" line per package on stdin. "opkg" for ipk.
 APK="$SDK/staging_dir/host/bin/apk" sh scripts/check-packages.sh "$SDK/bin/packages" apk <<'EOF'
 burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
 burrow-proton=libc burrow
+burrow-nord=libc burrow
+burrow-mullvad=libc burrow
+burrow-wireguard=libc burrow
 luci-app-burrow=libc luci-base burrow
 EOF
 ```

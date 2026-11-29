@@ -1,0 +1,132 @@
+# burrow: one WireGuard client for several VPN services
+
+**English** · [Русский](README.ru.md) · [Deutsch](README.de.md)
+
+burrow is a WireGuard client for OpenWrt that talks to several VPN services
+through one core and one LuCI page. The core is provider-independent: it owns
+the instances (each with its own WireGuard interface and key), the routing
+(all LAN traffic, selected networks, or a table of your own), the kill
+switch, IPv6 handling, server rotation, the watchdog, handshake verification
+and the server cache. A provider package adds one service: `burrow-proton`,
+`burrow-nord`, `burrow-mullvad` or `burrow-wireguard` for any WireGuard
+`.conf`. Instances of different providers run side by side.
+
+> **Unofficial.** burrow is not affiliated with, endorsed by or supported by
+> Proton AG, Nord Security or Mullvad VPN AB. "Proton", "ProtonVPN",
+> "NordVPN", "NordLynx" and "Mullvad VPN" are trademarks of their respective
+> owners, named here only to say what is supported. Use your own account with
+> each service.
+
+![The LuCI page](docs/screenshots/overview.png)
+
+## Supported releases
+
+OpenWrt 24.10 (opkg) and OpenWrt snapshots (apk). The packages contain
+scripts and data only, so one build serves every target. OpenWrt 25.x (apk)
+is expected to work as well but is not tested.
+
+## Quick start
+
+CI builds signed packages for every release and publishes them to
+<https://aladex.github.io/burrow/>.
+
+**OpenWrt 24.10 (opkg):**
+
+```sh
+# <id> is the usign key file published under keys/ in this repository with
+# the first release, named by its 16 lowercase hex characters
+wget -O /etc/opkg/keys/<id> https://aladex.github.io/burrow/keys/<id>
+echo 'src/gz burrow https://aladex.github.io/burrow/packages/opkg' \
+  >> /etc/opkg/customfeeds.conf
+opkg update
+opkg install luci-app-burrow burrow-proton      # and any other provider package
+```
+
+**OpenWrt snapshots (apk):**
+
+```sh
+wget -O /etc/apk/keys/burrow-apk.pem \
+  https://aladex.github.io/burrow/keys/burrow-apk.pem
+echo 'https://aladex.github.io/burrow/packages/apk/packages.adb' \
+  >> /etc/apk/repositories.d/customfeeds.list
+apk update
+apk add luci-app-burrow burrow-proton
+```
+
+Log out of LuCI and back in after installing, then open **VPN → burrow**.
+Press **Sign in** on the account card of your provider, pick the locations of
+the `main` instance and press **Save and reconnect**. Without LuCI, install
+`burrow` and the provider package alone and work through
+[Configuration](docs/configuration.md) and the
+[Command line](docs/cli.md).
+
+The feed goes live with the first release. Until then, and for a build of your
+own, see [Installation](docs/installation.md).
+
+## Provider packages
+
+| Package | Sign-in | Connection kinds | IPv6 in the tunnel |
+|---|---|---|---|
+| `burrow-proton` | Proton username and password, turned into a proof in the browser; a two-factor code when the account uses one | Standard, Secure Core, Tor | on the servers that forward it |
+| `burrow-nord` | an access token from the Nord Account dashboard | Standard, Double VPN, Onion over VPN | none |
+| `burrow-mullvad` | the account number | Standard, Multihop | on every server |
+| `burrow-wireguard` | none; a WireGuard `.conf` is imported | Standard (each imported peer is a server) | what the file carries |
+
+Every instance has its own key registration with its provider and keeps its
+key across servers; rotation only changes the peer. With NordVPN and
+WireGuard it is the same key for every instance. All instances of one
+provider share that provider's account and server list. One account per
+provider per router.
+
+## Coming from protonvpn-wireguard or nordvpn-wireguard
+
+Remove the old packages first, then install burrow:
+
+```sh
+opkg remove luci-app-protonvpn protonvpn-wireguard      # OpenWrt 24.10
+opkg remove luci-app-nordvpn nordvpn-wireguard
+```
+
+```sh
+apk del luci-app-protonvpn protonvpn-wireguard          # snapshots (apk)
+apk del luci-app-nordvpn nordvpn-wireguard
+```
+
+Run the pair for whichever of the two you have installed. Their feeds can go
+from `/etc/opkg/customfeeds.conf` or `/etc/apk/repositories.d/customfeeds.list`
+as well.
+
+burrow does not import their settings. It does not read `/etc/config/protonvpn`
+or `/etc/config/nordvpn`, and nothing of the old installation is reused: sign
+in again, add an instance for every tunnel you had, and set its locations and
+routing afresh. You can delete those two files.
+
+## Not supported
+
+- OpenVPN and IKEv2: burrow speaks WireGuard only.
+- Proton Stealth, NordVPN's obfuscated servers.
+- Mullvad DAITA, quantum-resistant tunnels and obfuscation (Shadowsocks,
+  QUIC, LWO): these need Mullvad's own client.
+- Mullvad device-key rotation: burrow keeps a device's key and does not
+  rotate it.
+
+## Documentation
+
+- [Installation](docs/installation.md) — the signed package feed, or a build from source
+- [Usage](docs/usage.md) — signing in, instances, locations, rotation
+- [Traffic routing](docs/routing.md) — routing modes, the kill switch, the IPv6 modes
+- [Configuration](docs/configuration.md) — every `/etc/config/burrow` option
+- [Command line](docs/cli.md) — the ubus API, the programs, services and logs
+- [How it works](docs/architecture.md) — the packages, keys, security
+- [Provider contract](docs/provider-contract.md) — what a provider package must do
+- [Development](docs/development.md) — tests and CI
+
+## Related projects
+
+- [protonvpn-wg-luci](https://github.com/Aladex/protonvpn-wg-luci) and
+  [nordvpn-luci](https://github.com/Aladex/nordvpn-luci): the two
+  single-service packages burrow grew out of.
+
+## License
+
+[MIT](LICENSE) — do whatever you want with it, just keep the copyright notice.
