@@ -1071,7 +1071,16 @@ The fixture (its shape is documented at the top of `suite.uc`) provides:
   error code (a wrong TOTP is `second_factor`, a wrong SRP proof is
   `bad_credentials`);
 - keypairs (one more than the device limit);
-- the strings that must never leak.
+- the strings that must never leak;
+- optionally, `prepare(api)`: the provider state every section starts from,
+  put in place through the provider's own rpc methods. The suite runs it at
+  the start of every fresh environment, with `api.rpc(name, args)` and
+  `api.rpcWrite(name, args)` calling the provider's read and write methods
+  in that environment's account-wide context. A method of the other access
+  level is refused, as the core's relay refuses it. A provider whose list is
+  made of what the user imported needs this: a fresh store holds no server;
+- optionally, `local_servers: true`, for a provider whose server list comes
+  from its own stored state rather than from its service (§16.4).
 
 Every call gets a fresh context of the documented kind (§5) over shared
 storage.
@@ -1085,7 +1094,8 @@ The suite checks:
 - each fixture-named wrong step answered with its code, and after a
   `second_factor` the pending login still completes;
 - that `fetch_servers` goes through `ctx.http`, that every server is
-  normalized, and the login requirement;
+  normalized, and the login requirement. With `local_servers`,
+  `fetch_servers` must make no network request instead;
 - that every declared hop mode is carried by a server and accepted by an
   offline `peer()` that obeys the correspondence rule (§9);
 - that undeclared and uncarried modes, a `'select'` mode without an entry,
@@ -1093,7 +1103,10 @@ The suite checks:
 - registration and renewal with an unchanged device set (also on a full
   account), two instances with separate registrations, the device list,
   idempotent unregister, the device limit and freeing a slot;
-- the error model;
+- the error model. With `local_servers`, `fetch_servers` must keep
+  succeeding, without a request, under no response, a 5xx and a 429: a
+  dead WAN cannot take a local list away. A provider without login has no
+  other call that reaches the network then;
 - that a refused session is reported and forgotten;
 - `account_info` and the rpc envelope;
 - that the module was given **by path**. The suite refuses a module
