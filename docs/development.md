@@ -79,7 +79,7 @@ cp -r providers/proton "$SDK/package/burrow-proton"
 providers/proton/stamp-appversion.sh "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
 cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"   # after scripts/feeds update -a
 (cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
-# jsmin for the LuCI app (luci.mk minifies its JavaScript with it); under a second.
+# jsmin for the LuCI app (luci.mk minifies its JavaScript with it); about a second.
 (cd "$SDK" && make package/feeds/luci/luci-base/host/compile NO_DEPS=1)
 # NO_DEPS: build the packages without compiling their runtime dependencies.
 (cd "$SDK" && make package/burrow/compile package/burrow-proton/compile \

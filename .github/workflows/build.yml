@@ -198,9 +198,10 @@ jobs:
           esac
           rm -f "$ROOT/sdk.tar"
       # No build cache: with the dependencies not compiled (see the build
-      # step) there is no build state worth carrying between runs, the feeds
-      # are cloned fresh every time anyway, and the SDK download is seconds.
-      # The cache used to cost more in restore time than it saved.
+      # step) there is no build state worth carrying between runs, and the
+      # feeds are cloned fresh every time anyway. Measured, the two restore
+      # steps cost about 40 s per run and replaced an SDK download that
+      # takes 30-50 s.
 
       - name: Build the packages
         run: |
@@ -234,7 +235,7 @@ jobs:
           # The one build-time tool the LuCI app needs: luci-base's host build
           # installs jsmin (and po2lmo), which luci.mk runs over the app's
           # JavaScript. Without it that step leaves an empty .o behind and
-          # ships the view unminified. Under a second.
+          # ships the view unminified. About a second.
           make package/feeds/luci/luci-base/host/compile NO_DEPS=1 V=s
           # NO_DEPS: compile these packages without their runtime
           # dependencies. The SDK orders package/X/compile after the compile
