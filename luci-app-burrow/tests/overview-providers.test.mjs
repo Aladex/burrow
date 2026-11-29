@@ -262,19 +262,23 @@ test('a provider without a sign-in shows its settings in its row\'s detail', () 
 	assert.equal(log.input.value, 'north');
 });
 
-test('those settings are validated and written with the form', () => {
+test('those settings are validated and written by the row\'s own Save, not by the instance form', async () => {
 	const log = {};
 	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', provider: 'acme' },
 		globals: { '.type': 'globals' } } } });
 	const rec = F.record({ caps: F.caps({ login: 'none' }), plugin: settingsPlugin(log) });
 	const ctx = F.ctxWith(L.spec, {}, rec);
 	ctx.provListEl = El('div', {});
+	ctx.notice = () => ({});
 	ctx.renderBand();
 	log.input.value = 'North 1';
-	assert.equal(ctx.saveProblem(), 'The region is not valid.');
+	assert.equal(ctx.saveProblem(), null, 'the instance form validates a provider setting');
+	await ctx.saveProviderSettings('acme');
+	assert.equal(L.uciData.burrow.globals.acme_region, undefined, 'a refused value was saved');
 	log.input.value = 'south';
-	assert.equal(ctx.saveProblem(), null);
 	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.globals.acme_region, undefined, 'the instance form collected a provider setting');
+	await ctx.saveProviderSettings('acme');
 	assert.equal(L.uciData.burrow.globals.acme_region, 'south');
 });
 
@@ -295,23 +299,25 @@ function portCaps() {
 	] });
 }
 
+// The globals option on the provider's row, the instance option in the
+// instance's form, each through its own hook.
 function portPlugin(log) {
 	return F.plugin({
 		renderSettings(api) {
-			const port = El('input', { type: 'number', class: 'acme-port' });
 			const region = El('input', { type: 'text', class: 'acme-region' });
-			const fill = () => {
-				port.value = api.get('port') || '';
-				region.value = api.get('region') || '';
-			};
+			const fill = () => { region.value = api.get('region') || ''; };
 			fill();
-			log.port = port;
 			log.region = region;
+			return { node: El('div', {}, [ region ]), collect: () => api.set('region', region.value), reset: fill };
+		},
+		renderInstanceSettings(api) {
+			const port = El('input', { type: 'number', class: 'acme-port' });
+			port.value = api.get('port') || '';
+			log.port = port;
 			return {
-				node: El('div', {}, [ port, region ]),
+				node: El('div', {}, [ port ]),
 				validate: () => (api.valid('port', port.value) ? null : 'bad port'),
-				collect: () => { api.set('port', port.value); api.set('region', region.value); },
-				reset: fill
+				collect: () => api.set('port', port.value)
 			};
 		}
 	});
@@ -367,7 +373,8 @@ test('an instance-scoped option is written to the selected instance only', async
 test('an instance of another provider neither shows nor receives the option', async () => {
 	const { L, ctx, log } = portView();
 	await ctx.selectInstance('other');
-	assert.equal(log.port.value, '', 'another provider\'s instance showed this provider\'s option');
+	assert.equal(findAllClass(ctx.formNode.children, 'bw-inst-settings').length, 0,
+		'another provider\'s instance showed this provider\'s option');
 	log.port.value = '4000';
 	ctx.collectIntoUci();
 	const b = L.uciData.burrow;

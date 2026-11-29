@@ -168,7 +168,7 @@ them has a default, so a missing field is a defect, not an implied "no".
 
 | field | type | meaning | what the core and UI do with it |
 |---|---|---|---|
-| `login` | `'browser_srp' \| 'token' \| 'account_number' \| 'none'` | How the user signs in (§6.2). | The UI picks the plugin's login form. rpcd relays the payload unchanged. With `'none'`, no login card is shown and `session_status` always reports logged in. |
+| `login` | `'browser_srp' \| 'token' \| 'account_number' \| 'none'` | How the user signs in (§6.2). | The UI picks the plugin's login form. rpcd relays the payload unchanged. With `'none'`, no sign-in is offered and `session_status` always reports logged in. |
 | `hop_modes` | array of `{ id, entry, ipv6 }`, non-empty | The connection kinds the service offers. **The first entry is the default.** `id` matches `^[a-z][a-z0-9_]{0,31}$` and is the value of the instance's `option hop_mode`. `entry` is one of `'none'` (one server, one hop), `'fixed'` (the server record already encodes its entry, e.g. a Secure Core or Double VPN server) or `'select'` (the core picks a second server as the entry, §9). `ipv6` is a boolean: whether IPv6 can be routed into the tunnel in this mode at all. | The UI builds the hop-mode selector from it and the plugin labels it. Selection only ever considers servers whose `Server.hop_modes` lists the instance's mode. A Tor exit or a Secure Core server is never chosen by accident, and no mode falls back to another. For `'select'` modes the core also selects an entry server (§9). A server forwards IPv6 only if `Server.ipv6 && hop_mode.ipv6`. |
 | `ipv6` | `'none' \| 'per_server' \| 'all'` | Where tunnel IPv6 is decided: never, per server (`Server.ipv6` varies), or on every server (`Server.ipv6` always true). | `'none'`: the UI offers only `ipv6_mode` `block` and `off`. `'per_server'`: `auto`, the per-server badge and the `require_ipv6` option. `'all'`: `auto` without `require_ipv6`, because it would filter nothing. |
 | `dns` | array of `{ id, v4: [..], v6?: [..] }` or `{ id, from_registration: true }` | In-tunnel or provider resolver variants. `id` is the value of `option vpn_dns`; `'off'` is reserved by the core for "do not override DNS". `from_registration` means the resolvers come from the key registration (§8.2). | The DNS selector lists `off` plus these variants. The routing layer pushes the chosen addresses. The DNS stamp records the addresses, not just the variant id, so a change of addresses under the same id is applied too. |
@@ -675,7 +675,8 @@ per page, so a plugin may keep state on itself (form fields, a fetched list).
 | `dns` | yes | `{ <id>: label }` for every DNS variant. The page appends the variant's addresses. |
 | `renderLogin(api)` | when `login` is not `'none'` | Returns the form for the current step (below). |
 | `submitLogin(api)` | when `login` is not `'none'` | Runs the steps that need no input from the user and answers with one outcome (below). |
-| `renderSettings(api)` | no | The provider-settings block (below), shown in the detail of the provider's row. |
+| `renderSettings(api)` | no | The provider-settings block (below), shown in the detail of the provider's row and saved there. For the provider's `globals` options. |
+| `renderInstanceSettings(api)` | no | The block of the provider's `instance` options (Mullvad: the port), shown in the selected instance's form while that instance uses the provider, and saved with it (below). |
 | `summary(api)` | no | For a provider whose `login` is `'none'`: the short state of its row on the Providers tab and of its entry in the provider choice, a string (WireGuard: "2 files imported"), or nothing while it is not known. Without it the row says "no sign-in needed". A plugin whose summary changes calls `api.repaintRow()`. |
 | `rowAction(api)` | no | For a provider whose `login` is `'none'`: `{ label, handler }`, one button on its row (WireGuard: Import). The handler runs with the page as `this`; `api.openDetails()` opens the row's detail, where the settings block is. |
 | `describeServer(server, api)` | no | Extra text or nodes for a server row (Proton: the entry country of a Secure Core server). `api.countryLabel(code)` gives the localized country name. |
@@ -768,30 +769,40 @@ the browser: the plugin turns it into a proof and relays only that.
 
 ### 13.5 Provider settings
 
-`renderSettings(api)` is called once per page and returns
-`{ node, validate?, collect?, reset? }`. `node` is shown in the detail of
-the provider's row on the Providers tab, whatever the provider's `login`,
-and is kept across repaints. The page's Save and Discard are below both
-tabs, so a setting there is saved with the form. The page calls `validate()` before
-a save (a message refuses the save and is shown), `collect()` when it writes
-the form into uci, and `reset(keep)` whenever it rebuilds the form from uci.
+Two blocks, each `{ node, validate?, collect?, reset? }`, for the two
+scopes of a provider's options (§11):
+
+- `renderSettings(api)` is called once per page. `node` is shown in the
+  detail of the provider's row on the Providers tab, whatever the
+  provider's `login`, and is kept across repaints. It has a Save and a
+  Discard of its own in that detail, shown once a control reported an edit
+  with `api.markDirty(name)`. Save calls `validate()` (a message refuses
+  the save and is shown in the row) and `collect()`, then commits: it writes
+  this provider's options only, validates and reconnects no instance, and
+  the option takes effect when the backend next reads it. Discard calls
+  `reset([])`. The instance form neither collects nor resets this block.
+  Its `api` reaches the `globals` options; an `instance` option is out of
+  its reach (`get` answers nothing, `set` does nothing).
+- `renderInstanceSettings(api)` is called whenever the instance form is
+  built, while the selected instance uses the provider. `node` is shown in
+  that form in a section named after the provider. `validate()` runs with
+  the form's own checks before Save and reconnect, `collect()` when the form
+  is written into uci; Discard rebuilds the form, and with it the block.
+  Its `api` reaches the `instance` options of the selected instance only,
+  and `markDirty()` marks the form.
+
 `reset(keep)` puts every option's control back on uci except the options
-named in `keep`, an array. `keep` is empty on a full rebuild (first render,
-discard, save). After a transition (another instance selected, a provider
-picked, the selected instance deleted) it names the globals options whose
-control the user edited while the transition was loading: the settings
-stay editable then, and such an edit is newer than uci. Instance-scoped
-options are never in `keep`: they always load from the instance the form is
-now on. A control reports its edit with `api.markDirty(name)`; an edit
-reported without a name counts for every globals option of the provider.
-`api`:
+named in `keep`, an array; the page passes an empty one. A plugin written
+for the earlier single block keeps working for its `globals` options; its
+`instance` options have to move to `renderInstanceSettings`. `api` (both
+blocks):
 
 | field | meaning |
 |---|---|
-| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: `globals`, or the selected instance. An instance-scoped option exists only while the selected instance uses this provider; otherwise `get` answers nothing and `set` does nothing, so `reset()` and `collect()` follow the instance the form is on. An empty value removes the option. |
+| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: `globals` for `renderSettings`, the selected instance for `renderInstanceSettings`, and only while that instance uses this provider. An option of the other scope, or of another provider's instance, is out of reach: `get` answers nothing and `set` does nothing. An empty value removes the option. |
 | `valid(name, value)` | The option's declaration applied to `value`: type, `values`, `min`/`max`, `pattern` (§11). |
 | `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for this provider (§12). |
-| `markDirty(name?)` | Marks the form edited and enables Save and Discard. `name` is the option whose control changed (see `reset(keep)`). |
+| `markDirty(name?)` | `renderSettings`: offers the row's Save and Discard. `renderInstanceSettings`: marks the instance form edited. `name` is the option whose control changed. |
 | `openDetails()`, `repaintRow()` | Open the detail of the provider's row; redraw the row after something `summary` reads has changed. |
 | `uci`, `option(name)`, `section(name)`, `declaration(name)`, `notice(…)`, `nodes(v)` | LuCI's uci model and small helpers. |
 

@@ -144,16 +144,30 @@ return baseclass.extend({
 
 	// ── settings: the port, and the account's devices ────────────────────
 
-	renderSettings: function (api) {
-		var self = this;
+	// The port is an option of each instance: it is in the instance's form,
+	// saved, validated and discarded with it.
+	renderInstanceSettings: function (api) {
 		var nodes = api.nodes;
-		this.api = api;
+		this.instApi = api;
 		this.portEl = E('input', { type: 'number', class: 'cbi-input-text', min: '1', max: '65535',
 			placeholder: '51820', style: 'width:8em', 'data-bw-focus': 'mullvad-port',
 			'aria-label': _('Port of a standard connection') });
 		this.portEl.addEventListener('input', function () { api.markDirty('port'); });
 		this.portNote = E('div', { class: 'cbi-value-description' },
 			nodes(_('The port of a standard connection of the selected instance: 51820, or any of Mullvad\'s 53, 123, 4000-33433, 33565-51820 and 52001-60000. Multihop uses the exit relay\'s own port.')));
+		this.loadPort();
+		return {
+			node: E('div', { class: 'bw-field' }, nodes([ E('label', {}, nodes(_('Port'))), this.portEl, this.portNote ])),
+			validate: L.bind(this.validatePort, this),
+			collect: L.bind(function () { api.set('port', (this.portEl.value || '').trim()); }, this)
+		};
+	},
+
+	// The account's devices, on the provider's row.
+	renderSettings: function (api) {
+		var self = this;
+		var nodes = api.nodes;
+		this.api = api;
 		this.devicesEl = E('div', { class: 'bw-mullvad-devices' });
 		this.devicesBox = E('details', { class: 'bw-more' }, nodes([
 			E('summary', { class: 'bw-more-summary', 'data-bw-focus': 'mullvad-devices' },
@@ -165,22 +179,13 @@ return baseclass.extend({
 			if (self.devicesBox.open)
 				self.loadDevices();
 		});
-		this.loadPort([]);
 		return {
-			node: E('div', { class: 'bw-mullvad-settings' }, nodes([
-				E('div', { class: 'bw-field' }, nodes([ E('label', {}, nodes(_('Port'))), this.portEl, this.portNote ])),
-				this.devicesBox
-			])),
-			validate: L.bind(this.validatePort, this),
-			collect: L.bind(function () { api.set('port', (this.portEl.value || '').trim()); }, this),
-			reset: L.bind(this.loadPort, this)
+			node: E('div', { class: 'bw-mullvad-settings' }, nodes([ this.devicesBox ]))
 		};
 	},
 
-	loadPort: function (keep) {
-		if (Array.isArray(keep) && keep.indexOf('port') >= 0)
-			return;
-		var v = this.api.get('port');
+	loadPort: function () {
+		var v = this.instApi.get('port');
 		this.portEl.value = (v == null) ? '' : String(v);
 	},
 
@@ -189,7 +194,7 @@ return baseclass.extend({
 		if (v === '')
 			return null;
 		var n = /^[0-9]+$/.test(v) ? parseInt(v, 10) : NaN;
-		if (this.api.valid('port', v) && inPortRanges(n))
+		if (this.instApi.valid('port', v) && inPortRanges(n))
 			return null;
 		return _('The Mullvad port must be 51820 or one of 53, 123, 4000-33433, 33565-51820 and 52001-60000; "%s" is not.').format(v);
 	},

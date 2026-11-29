@@ -229,6 +229,7 @@ var STYLE = '' +
 	'.bw-prov-detail{padding:.1em .3em .8em 2.2em}' +
 	'.bw-prov-line{font-size:92%;margin:.2em 0 .4em}' +
 	'.bw-prov-more{margin-top:.8em;color:var(--text-color-medium,#666);font-size:92%}' +
+	'.bw-prov-save{margin-top:.6em}' +
 	// Narrow, a row stacks the way the instances rows wrap: the name, then
 	// its state and count, then the actions, each on a line of its own and
 	// all on the left edge, where the detail starts too.
@@ -902,7 +903,6 @@ return view.extend({
 		// no ticket of its own: ensureLocations() answers whether it is
 		// still current.
 		this.formTicket();
-		var rev = this._editRev || 0;
 		var loading = this.ensureLocations();
 		// Until the new instance's form is built the previous one must not
 		// stay on screen: an edit there, or a Save, would write the previous
@@ -911,56 +911,8 @@ return view.extend({
 		return loading.then(L.bind(function (current) {
 			if (!current)
 				return;
-			// A provider setting edited while this loaded is kept.
-			var kept = this.editedSince(rev);
-			dom.content(this.formNode, nodes(this.buildFormSections(rev)));
-			if (kept)
-				this.keepDirty();
+			dom.content(this.formNode, nodes(this.buildFormSections()));
 		}, this));
-	},
-
-	// An edit of one of a provider's settings controls. The revision it was
-	// made at is kept per option; an edit the plugin does not name counts for
-	// every globals option of the provider.
-	noteOptionEdit: function (pid, name) {
-		if (this._building)
-			return;
-		this.markDirty();
-		this._optEdits = this._optEdits || {};
-		var edits = this._optEdits[pid] = this._optEdits[pid] || {};
-		edits[(typeof name === 'string' && name) ? name : '*'] = this._editRev;
-	},
-
-	// The globals options of provider `pid` whose control was edited after
-	// revision `since`. Instance-scoped options are never kept: their value
-	// belongs to the instance the form is on, which a transition changes.
-	keptOptions: function (pid, since) {
-		var edits = (this._optEdits || {})[pid] || {};
-		var globals = (this.caps(pid).options || []).filter(function (o) {
-			return o && o.name && o.scope !== 'instance';
-		}).map(function (o) { return o.name; });
-		var out = [];
-		globals.forEach(function (name) {
-			var at = Math.max(edits[name] || 0, edits['*'] || 0);
-			if (at > since)
-				out.push(name);
-		});
-		return out;
-	},
-
-	// Whether anything was edited since the edit revision was `rev`.
-	editedSince: function (rev) {
-		return (this._editRev || 0) !== rev;
-	},
-
-	// After a transition that kept the settings blocks' newer edits: the form
-	// stays dirty and Save and Discard stay offered.
-	keepDirty: function () {
-		this._dirty = true;
-		if (this.saveBtn)
-			this.saveBtn.disabled = false;
-		if (this.discardBtn)
-			this.discardBtn.disabled = false;
 	},
 
 	// What the form area shows while the form of a new target is on its way.
@@ -1111,9 +1063,9 @@ return view.extend({
 			}, this)).then(L.bind(function () {
 				return this.selectInstance(name);
 			}, this)).then(L.bind(function () {
-				// A provider that is not signed in yet: the sign-in is offered
-				// right here, since the instance cannot connect without it.
-				if (this.needsSignIn(pid))
+				// A provider that needs the user before the instance can
+				// connect: what its row offers is offered right here.
+				if (this.providerStatus(pid).attention)
 					return this.offerSignIn(name, pid);
 				this.notice(_('Instance "%s" created. Pick its locations, then save.')
 					.format(name), 'info', 6000);
@@ -1123,21 +1075,29 @@ return view.extend({
 		}, this));
 	},
 
-	// After an instance was added for a provider that is not signed in.
+	// After an instance was added for a provider that needs the user: the
+	// first action of the provider's row, exactly as the row offers it. A
+	// pending second factor resumes at the code; a session the provider
+	// keeps gets the plugin's own action for it; a plain sign-out, Sign in.
 	offerSignIn: function (name, pid) {
-		var label = this.providerLabel(pid);
+		var s = this.providerStatus(pid);
+		var act = s.actions[0];
+		var go = act ? E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'offer-go',
+			click: L.bind(function (ev) {
+				ui.hideModal();
+				if (act.handler)
+					return act.handler.call(this, ev);
+				return this[act.fn[0]].apply(this, act.fn.slice(1));
+			}, this) }, nodes(act.label)) : '';
 		ui.showModal(_('Instance "%s" created').format(name), [
-			E('p', {}, nodes(_('%s is not signed in yet. The instance connects once it is; until then, pick its locations and save.')
-				.format(label))),
+			E('p', {}, nodes(_('%s: %s. The instance connects once that is settled; until then, pick its locations and save.')
+				.format(this.providerLabel(pid), s.short))),
+			s.explain ? E('p', { class: 'cbi-value-description' }, nodes(s.explain)) : '',
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', 'data-bw-focus': 'offer-later', click: ui.hideModal },
 					nodes(_('Later'))),
 				' ',
-				E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'offer-sign-in',
-					click: L.bind(function () {
-						ui.hideModal();
-						return this.showLoginModal(pid, '');
-					}, this) }, nodes(_('Sign in to %s').format(label)))
+				go
 			]))
 		]);
 	},
@@ -1217,7 +1177,6 @@ return view.extend({
 		// user may select another instance or edit meanwhile: then the answer
 		// updates the instance list and the status, and leaves that form alone.
 		var still = this.formTicket();
-		var rev = this._editRev || 0;
 		var n = this.notice(_('Deleting instance "%s"…').format(name), 'info');
 		return callDeleteInstance(name).then(L.bind(function (res) {
 			this.dismiss(n);
@@ -1257,12 +1216,8 @@ return view.extend({
 			}, this)).then(L.bind(function (current) {
 				if (!current || !still())
 					return;
-				// The deleted or reset instance's own form is rebuilt; a
-				// provider setting edited while the delete ran is kept.
-				var kept = this.editedSince(rev);
-				dom.content(this.formNode, nodes(this.buildFormSections(rev)));
-				if (kept)
-					this.keepDirty();
+				// The deleted or reset instance's own form is rebuilt.
+				dom.content(this.formNode, nodes(this.buildFormSections()));
 			}, this));
 		}, this)).catch(L.bind(function (e) {
 			this.dismiss(n);
@@ -3238,12 +3193,6 @@ return view.extend({
 		}).map(function (e) { return e.pid; });
 	},
 
-	// Whether an instance of this provider can connect only after a sign-in.
-	needsSignIn: function (pid) {
-		var p = this.prov(pid);
-		return !!(p && p.caps && p.caps.login !== 'none' && (p.session || {}).logged_in !== true);
-	},
-
 	// What the Providers tab says about one provider, as data: the light, one
 	// short line, the explanation shown in its detail, the actions of its
 	// row, and whether it needs the user. A session expiry is not an outage:
@@ -3409,8 +3358,29 @@ return view.extend({
 			lines: E('div', { class: 'bw-prov-lines' }) };
 		var kids = [ r.lines ];
 		var block = this.usable(pid) ? this.providerSettings(pid) : null;
-		if (block && block.node)
+		if (block && block.node) {
 			kids.push(E('div', { class: 'bw-prov-settings' }, nodes([ block.node ])));
+			// The settings' own Save and Discard: they write this provider's
+			// options only, and are there only while something is edited.
+			r.saveErr = E('div', { class: 'bw-err hidden', role: 'alert' });
+			r.saveEl = E('div', { class: 'bw-prov-save hidden' }, nodes([
+				r.saveErr,
+				E('button', { class: 'cbi-button cbi-button-save', 'data-bw-focus': 'prov-save',
+					click: L.bind(function (ev) {
+						if (ev && ev.preventDefault)
+							ev.preventDefault();
+						return this.saveProviderSettings(pid);
+					}, this) }, nodes(_('Save settings of %s').format(this.providerLabel(pid)))),
+				' ',
+				E('button', { class: 'cbi-button', 'data-bw-focus': 'prov-discard',
+					click: L.bind(function (ev) {
+						if (ev && ev.preventDefault)
+							ev.preventDefault();
+						this.discardProviderSettings(pid);
+					}, this) }, nodes(_('Discard')))
+			]));
+			kids.push(r.saveEl);
+		}
 		r.detail = E('div', { class: 'bw-prov-detail hidden', id: 'bw-prov-detail-' + pid,
 			role: 'region', 'aria-label': _('%s details').format(this.providerLabel(pid)) }, nodes(kids));
 		r.wrap = E('div', { class: 'bw-prov', 'data-provider': pid }, nodes([ r.head, r.detail ]));
@@ -3597,20 +3567,35 @@ return view.extend({
 		return !d.pattern || (re ? re.test(v) : false);
 	},
 
-	// What a plugin gets to reach the backend and the configuration with.
+	// What a plugin gets to reach the backend and the configuration with,
+	// at the provider's level: its globals options, saved with the Save of
+	// its row on the Providers tab. An instance-scoped option is not reached
+	// from here (get answers nothing, set does nothing): it belongs to the
+	// instance form, through renderInstanceSettings and instanceApi().
 	providerApi: function (pid) {
 		var self = this;
-		// An instance-scoped option lives in the selected instance's section,
-		// and only while that instance uses this provider: another
-		// provider's instance has no such option, and a write there would
-		// put this provider's setting on an instance that never reads it.
-		// null then, and get/set do nothing.
-		var section = function (name) {
+		return this.pluginApi(pid, function (name) {
 			var d = self.optionDecl(pid, name);
-			if (!d || d.scope !== 'instance')
-				return self.globalsSection();
-			return (self.providerId() === pid) ? self.instance : null;
-		};
+			return (!d || d.scope !== 'instance') ? self.globalsSection() : null;
+		}, function (name) { self.markProviderDirty(pid, name); });
+	},
+
+	// The same for the provider's options of the selected instance: only
+	// instance-scoped ones, only while that instance uses this provider
+	// (another provider's instance never reads them), and an edit marks the
+	// instance form.
+	instanceApi: function (pid) {
+		var self = this;
+		return this.pluginApi(pid, function (name) {
+			var d = self.optionDecl(pid, name);
+			return (d && d.scope === 'instance' && self.providerId() === pid) ? self.instance : null;
+		}, function () { self.markDirty(); });
+	},
+
+	// `section(name)`: where option `name` is read and written, or null when
+	// it is out of reach. `dirty(name)`: what an edit marks.
+	pluginApi: function (pid, section, dirty) {
+		var self = this;
 		return {
 			provider: pid,
 			uci: uci,
@@ -3639,9 +3624,8 @@ return view.extend({
 			rpcWrite: function (method, args) {
 				return callProviderRpcWrite(pid, method, args || {});
 			},
-			// `name`: the option whose control was edited, so a rebuild after a
-			// transition can keep exactly that edit (see keptOptions()).
-			markDirty: function (name) { self.noteOptionEdit(pid, name); },
+			// `name`: the option whose control was edited.
+			markDirty: function (name) { if (!self._building) dirty(name); },
 			notice: function (t, k, ms) { return self.notice(t, k, ms); },
 			repaintKeepingFocus: function (c, b, f) { return self.repaintKeepingFocus(c, b, f); },
 			// The provider's row on the Providers tab: open its detail (where
@@ -3672,11 +3656,68 @@ return view.extend({
 		return block;
 	},
 
-	eachSettings: function (fn) {
-		var all = this._settings || {};
-		for (var pid in all)
-			if (all[pid])
-				fn(pid, all[pid]);
+	// ── a provider's own settings: Save and Discard in its row ───────────
+
+	// An edit in a provider's settings block. It concerns that provider
+	// only: the instance form is not marked, and the row offers a Save and a
+	// Discard of its own.
+	markProviderDirty: function (pid) {
+		this._provDirty = this._provDirty || {};
+		this._provDirty[pid] = true;
+		this.paintProviderSave(pid);
+	},
+
+	// The row's Save and Discard, shown while its settings have unsaved
+	// edits, with the reason a save was refused.
+	paintProviderSave: function (pid, problem) {
+		var r = (this._provRows || {})[pid];
+		if (!r || !r.saveEl)
+			return;
+		var dirty = !!(this._provDirty || {})[pid];
+		r.saveEl.classList.toggle('hidden', !dirty);
+		dom.content(r.saveErr, nodes(problem || ''));
+		r.saveErr.classList.toggle('hidden', !problem);
+	},
+
+	// Writes this provider's settings, and only them: no instance is
+	// validated, collected or reconnected. Its options take effect when the
+	// backend next reads them (Proton's client version: the next request).
+	saveProviderSettings: function (pid) {
+		var block = (this._settings || {})[pid];
+		if (!block)
+			return Promise.resolve();
+		var problem = (typeof block.validate === 'function') ? (block.validate() || null) : null;
+		if (problem) {
+			this.paintProviderSave(pid, problem);
+			return Promise.resolve();
+		}
+		if (typeof block.collect === 'function')
+			block.collect();
+		var label = this.providerLabel(pid);
+		return uci.save().then(function () {
+			return callUciApply(0, false);
+		}).then(L.bind(function () {
+			this.clearChangeIndicator();
+			delete (this._provDirty || {})[pid];
+			this.paintProviderSave(pid);
+			this.notice(_('The settings of %s are saved.').format(label), 'info', 4000);
+		}, this)).catch(L.bind(function (e) {
+			this.paintProviderSave(pid, _('Save failed: %s').format(e));
+		}, this));
+	},
+
+	// Puts the provider's settings back on what is saved.
+	discardProviderSettings: function (pid) {
+		var block = (this._settings || {})[pid];
+		this._building = true;
+		try {
+			if (block && typeof block.reset === 'function')
+				block.reset([]);
+		} finally {
+			this._building = false;
+		}
+		delete (this._provDirty || {})[pid];
+		this.paintProviderSave(pid);
 	},
 
 	// ── connection status ────────────────────────────────────────────────
@@ -4180,13 +4221,12 @@ return view.extend({
 		var dirty = this._dirty;
 		// Retargeted like a switch of instance; see selectInstance().
 		this.formTicket();
-		var rev = this._editRev || 0;
 		var loading = this.ensureLocations();
 		this.showFormLoading();
 		return loading.then(L.bind(function (current) {
 			if (!current)
 				return;
-			dom.content(this.formNode, nodes(this.buildFormSections(rev)));
+			dom.content(this.formNode, nodes(this.buildFormSections()));
 			this._dirty = dirty;
 			this.markDirty();
 		}, this));
@@ -4345,32 +4385,46 @@ return view.extend({
 		return out;
 	},
 
-	// `since`: the edit revision at which a transition (switching instance,
-	// picking a provider, a delete) began; absent for a rebuild that puts
-	// everything back on uci (first render, Discard, Save). The provider
-	// settings blocks sit on the Providers tab, outside the form area the
-	// loading note replaces, and stay editable during a transition. On its
-	// rebuild each block reloads every option from uci, the instance-scoped
-	// ones from the new target, except the globals options whose control the
-	// user edited since the transition began: those keep the user's value.
-	buildFormSections: function (since) {
+	// The instance's form, from uci. The provider settings on the Providers
+	// tab are not part of it: they have their own Save and Discard. The
+	// options of the instance that its provider declares (renderInstance
+	// Settings) are, in a section of their own, built afresh with the form.
+	buildFormSections: function () {
 		this.refs = {};
 		this._formLoading = false;
 		// Building the form fires the same change paths as user input; the
 		// guard keeps programmatic construction from marking it dirty.
 		this._building = true;
-		var sections = [ this.formHeading(), this.buildConnection(), this.buildRoutingSection(), this.buildRotation(), this.buildAdvanced() ];
+		var sections = [ this.formHeading(), this.buildConnection(), this.buildInstanceSettings(),
+			this.buildRoutingSection(), this.buildRotation(), this.buildAdvanced() ];
 		// Sync the pin-dependent rows once every section exists.
 		this.updateRotationAvailability();
-		// The provider settings live on the Providers tab but are collected,
-		// validated and discarded with this form, so a rebuild from uci puts
-		// them back on what uci holds, except edits newer than a transition.
-		this.eachSettings(L.bind(function (pid, block) {
-			if (typeof block.reset === 'function')
-				block.reset(since == null ? [] : this.keptOptions(pid, since));
-		}, this));
 		this._building = false;
 		return sections;
+	},
+
+	// The provider's options of this instance (Mullvad: the port), as the
+	// plugin renders them, or nothing. Saved, validated and discarded with
+	// the instance's form.
+	buildInstanceSettings: function () {
+		this._instSettings = null;
+		var pid = this.providerId();
+		var pl = (pid && this.usable(pid)) ? this.plugin(pid) : null;
+		if (!pl || typeof pl.renderInstanceSettings !== 'function')
+			return '';
+		var block = null;
+		try {
+			block = pl.renderInstanceSettings(this.instanceApi(pid)) || null;
+		} catch (e) {
+			block = null;
+		}
+		if (!block || !block.node)
+			return '';
+		this._instSettings = block;
+		return E('fieldset', { class: 'cbi-section bw-inst-settings', 'data-provider': pid }, nodes([
+			E('legend', {}, nodes(_('%s settings').format(this.providerLabel(pid)))),
+			E('div', { class: 'cbi-section-node' }, nodes([ block.node ]))
+		]));
 	},
 
 	input: function (key, type, value, attrs) {
@@ -4965,11 +5019,10 @@ return view.extend({
 		if (this.refs.cache_dir)
 			setv('cache_dir', (this.refs.cache_dir.value || '').trim(), this.globalsSection());
 
-		// The provider settings write their own `<id>_*` options.
-		this.eachSettings(function (pid, block) {
-			if (typeof block.collect === 'function')
-				block.collect();
-		});
+		// The provider's options of this instance write their own `<id>_*`.
+		var ib = this._instSettings;
+		if (ib && typeof ib.collect === 'function')
+			ib.collect();
 
 		if (this.formProvider && !uci.get('burrow', inst, 'provider'))
 			uci.set('burrow', inst, 'provider', this.formProvider);
@@ -5070,12 +5123,8 @@ return view.extend({
 			if (!valid.length)
 				return _('Pick at least one location that has servers in this mode.');
 		}
-		var problem = null;
-		this.eachSettings(function (pid, block) {
-			if (!problem && typeof block.validate === 'function')
-				problem = block.validate() || null;
-		});
-		return problem;
+		var ib = this._instSettings;
+		return (ib && typeof ib.validate === 'function') ? (ib.validate() || null) : null;
 	},
 
 	save: function () {
@@ -5158,6 +5207,7 @@ return view.extend({
 		this.instances = data.instances || [];
 		this.accounts = {};
 		this._settings = {};
+		this._provDirty = {};
 		this._provRows = {};
 		this._provOrder = [];
 		this._provOpen = {};
@@ -5190,7 +5240,10 @@ return view.extend({
 				this.attnEl,
 				this.stateEl,
 				this.instancesNode,
-				this.formNode
+				this.formNode,
+				// The instance form's Save and Discard: on this tab only, since
+				// they save and reconnect the selected instance.
+				this.buildActions()
 			])),
 			providers: E('div', { id: 'bw-panel-providers', role: 'tabpanel',
 				'aria-labelledby': 'bw-tab-providers' }, nodes([
@@ -5205,15 +5258,12 @@ return view.extend({
 			]))
 		};
 
-		// Save and Discard are below both tabs: the providers' settings
-		// (a client version, a port) are saved with the form, as before.
 		var body = E('div', {}, nodes([
 			E('style', { type: 'text/css' }, nodes(STYLE)),
 			E('h2', {}, nodes(_('burrow'))),
 			tabMenu,
 			this.tabPanels.instances,
-			this.tabPanels.providers,
-			this.buildActions()
+			this.tabPanels.providers
 		]));
 
 		this.showTab(this.initialTab(), false);

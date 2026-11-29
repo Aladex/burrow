@@ -172,12 +172,16 @@ test('a port outside Mullvad\'s ranges is refused on save; one inside is written
 	assert.equal(L.uciData.burrow.main.mullvad_port, undefined, 'the default is the absence of the option');
 });
 
-test('the port control reports its edits by name', async () => {
+test('the port is in the instance\'s form: an edit marks the form, not the Mullvad row', async () => {
 	const { ctx } = await mullvadPage();
-	const rev = ctx._editRev || 0;
+	const sec = findAllClass(ctx.formNode, 'bw-inst-settings');
+	assert.equal(sec.length, 1, 'no Mullvad section in the instance form');
+	assert.ok(sec[0].contains(portEl(ctx)), 'the port is not in the instance form');
+	assert.ok(!findAllClass(ctx.provListEl, 'bw-prov-detail')[0].contains(portEl(ctx)),
+		'the port is still on the Providers tab');
 	(portEl(ctx).listeners.input || []).forEach((fn) => fn());
-	assert.equal(ctx._optEdits.mullvad.port, ctx._editRev);
-	assert.ok(ctx._editRev > rev);
+	assert.equal(ctx._dirty, true);
+	assert.ok(ctx._provRows.mullvad.saveEl.classList.contains('hidden'), 'the row offers a Save for an instance option');
 });
 
 // ── the account's devices ─────────────────────────────────────────────────

@@ -65,8 +65,10 @@ afterEach(() => { globalThis.window = savedWindow; });
 async function fleetPage(opts) {
 	opts = opts || {};
 	browser(opts.browser);
-	const L = loadView({ uci: F.fleetUci(), rpc: F.fleetRpc(opts.rpc),
-		plugins: F.fleetPlugins() });
+	const plugins = F.fleetPlugins();
+	if (opts.plugins)
+		opts.plugins(plugins);
+	const L = loadView({ uci: F.fleetUci(), rpc: F.fleetRpc(opts.rpc), plugins });
 	if (opts.modalHandlers)
 		L.globals.ui.createHandlerFn = (c, fn, ...args) => (ev) => c[fn](...args, ev);
 	const ctx = Object.create(L.spec);
@@ -172,6 +174,18 @@ test('the arrow keys move between the tabs and take the focus along', async () =
 	assert.ok(visible(ctx, 'providers'));
 	ctx.tabLinks.providers.attrs.keydown({ key: 'Tab', preventDefault() { throw new Error('Tab was taken'); } });
 	assert.ok(visible(ctx, 'providers'));
+});
+
+test('Save and reconnect belongs to the Instances tab: on Providers it is not there', async () => {
+	const { ctx, node } = await fleetPage();
+	const footers = findAllClass(node, 'cbi-page-actions');
+	assert.equal(footers.length, 1, 'more than one Save and reconnect on the page');
+	const footer = footers[0];
+	assert.ok(ctx.tabPanels.instances.contains(footer), 'the instance footer is outside the Instances tab');
+	assert.ok(footer.contains(ctx.saveBtn), 'the Save and reconnect the page drives is not this one');
+	assert.ok(!ctx.tabPanels.providers.contains(footer));
+	ctx.tabLinks.providers.attrs.click(EV);
+	assert.ok(!footer.isRendered(), 'the instance footer shows on Providers');
 });
 
 // ── 2. the Providers tab ───────────────────────────────────────────────────
@@ -368,10 +382,11 @@ test('the provider choice puts used providers first and says each one\'s state',
 	assert.equal(text(opts[7]), 'Gale, session expired');
 });
 
-async function add(pid) {
-	const r = await fleetPage({ rpc: {
+async function add(pid, opts) {
+	opts = opts || {};
+	const r = await fleetPage({ plugins: opts.plugins, rpc: Object.assign({
 		create_instance: { ok: true, instance: 'extra', provider: pid }
-	} });
+	}, opts.rpc || {}) });
 	const { ctx, L } = r;
 	ctx.notice = (t, k) => { (ctx.notes = ctx.notes || []).push(String(t)); return {}; };
 	ctx.selectInstance = () => Promise.resolve();
@@ -386,12 +401,46 @@ test('an instance added for a provider not signed in offers the sign-in right th
 	const { ctx, offers } = await add('hollow');
 	assert.equal(offers.length, 1, 'no offer');
 	const body = offers[0].children;
-	assert.match(text(body), /Hollow is not signed in yet/);
-	const go = keyIn(body, 'offer-sign-in');
-	assert.equal(text(go), 'Sign in to Hollow');
+	assert.match(text(body), /Hollow: not signed in\. The instance connects once that is settled/);
+	const go = keyIn(body, 'offer-go');
+	assert.equal(text(go), 'Sign in');
 	assert.ok(keyIn(body, 'offer-later'), 'the user can leave it for later');
 	go.attrs.click(EV);
 	assert.deepEqual(ctx.loginFor, [ 'hollow', '' ]);
+});
+
+test('the offer is the row\'s own action: a pending code resumes, an expired session signs in again', async () => {
+	let r = await add('delta');
+	let go = keyIn(r.offers[0].children, 'offer-go');
+	assert.equal(text(go), 'Enter code', 'the second factor was restarted as a new sign-in');
+	go.attrs.click(EV);
+	assert.deepEqual(r.ctx.loginFor, [ 'delta', 'second_factor' ]);
+	assert.equal(text(go), text(keyIn(rowOf(r.ctx, 'delta'), 'login')), 'the offer and the row differ');
+	r = await add('gale');
+	go = keyIn(r.offers[0].children, 'offer-go');
+	assert.equal(text(go), 'Sign in again');
+	go.attrs.click(EV);
+	assert.deepEqual(r.ctx.loginFor, [ 'gale', '' ]);
+});
+
+test('a kept session gets the plugin\'s own action in the offer, not a new sign-in', async () => {
+	const seen = [];
+	const r = await add('cirrus', {
+		plugins: (pl) => {
+			pl['burrow.provider.cirrus'].statusAction = (action) => (action === 'expired_plan'
+				? { label: 'Check again', detail: 'no time left', handler() { seen.push(this); } } : null);
+		},
+		rpc: { session_state: (pid) => (pid === 'cirrus' ? { logged_in: false, action: 'expired_plan' }
+			: F.fleetSession(F.FLEET.find((f) => f.id === pid).session)) }
+	});
+	const body = r.offers[0].children;
+	assert.match(text(body), /Cirrus Secure Networks International: no time left/);
+	const go = keyIn(body, 'offer-go');
+	assert.equal(text(go), 'Check again');
+	go.attrs.click(EV);
+	assert.equal(seen.length, 1, 'the plugin\'s handler did not run');
+	assert.equal(seen[0], r.ctx, 'the handler runs with the page as this');
+	assert.equal(r.ctx.loginFor, undefined, 'a new sign-in was started instead');
 });
 
 test('an instance added for a ready provider needs no offer', async () => {
