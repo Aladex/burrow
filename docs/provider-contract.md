@@ -17,6 +17,11 @@ The contract also exists as code:
 - `burrow/tests/contract/suite.uc` is the contract test suite. Every provider
   must pass it with its own fixtures. `burrow/tests/test_contract_fake.uc`
   runs it against a small fake provider.
+- `burrow/files/usr/share/ucode/burrow/provider.uc` is the core's loader: it
+  finds a provider's files (§2), checks them, loads the module and validates
+  it, or reports why not. `burrow/files/usr/share/ucode/burrow/ctx.uc` builds
+  the production context (§5); `burrow/tests/contract/ctx.uc` is its test
+  double.
 
 Where this document and `contract.uc` disagree, that is a bug: fix both in the
 same change.
@@ -203,10 +208,10 @@ fake provider does, so the suite has to get this right).
 | `ctx.secrets` | store | Root-only secret storage, provider scope (below). |
 | `ctx.instance_secrets` | store or null | The same, scoped to `ctx.instance`. Null when `ctx.instance` is null. |
 | `ctx.lock(name, max_age, fn)` | function | Runs `fn()` under an exclusive cross-process lock named `<id>.<name>`. A holder older than `max_age` seconds is treated as dead. Waits up to 30 s, then returns `{ ok: false, error: { code: 'busy', … } }` instead of calling `fn`. |
-| `ctx.log(msg)` | function | One syslog line, tagged `burrow` and the provider id. The core strips control characters, caps the length and **redacts every string held in the secret store and every value of the last login payload**. Even so, never log secrets. |
-| `ctx.progress(info)` | function | Optional progress of a long `fetch_servers`, e.g. `{ stage: 'download', loaded: 1250, total: 7000 }`. It lands in the fetch-status file the UI polls. |
+| `ctx.log(msg)` | function | One syslog line, tagged `burrow` and the provider id. The core strips control characters, caps the length and **redacts every string held in the provider's secret file (all scopes) and every value of the login payload of the current call**. Strings shorter than 8 characters in the store, and payload values shorter than 4, are left alone: a store also holds words such as a scope name, and redacting those would make the log unreadable. Even so, never log secrets. |
+| `ctx.progress(info)` | function | Optional progress of a long `fetch_servers`, e.g. `{ stage: 'download', loaded: 1250, total: 7000 }`. It lands in the provider's fetch-status file the UI polls. Only scalar fields are kept (strings single-line, at most 128 characters). |
 | `ctx.now()` | function → int | The clock in epoch seconds. Use it instead of `time()`, so tests can move it. |
-| `ctx.exec(argv, stdin)` | function → `{ code, stdout, error? }` | Runs a **local** tool without a shell, for computation the core does not provide. This is a **runtime boundary the core enforces**. Only these exact argument lists run (`contract.EXEC_ALLOW`, checked by `contract.validate_exec()` on every call): `openssl genpkey -algorithm ED25519` (new key, PEM on stdout) · `openssl pkey -pubout` (PEM private on stdin → PEM public) · `openssl pkey -outform DER` (PEM private → PKCS#8 DER; the seed is its last 32 bytes) · `openssl pkey -inform DER -pubout` (DER rebuilt from the seed → PEM public) · `openssl dgst -sha512 -binary` (seed → SHA-512) · `wg genkey` · `wg pubkey`. Every form reads stdin and writes stdout, so no file can be read or written: openssl's `-in`, `-out`, `-config`, `-engine`, `-pass file:` and its positional file arguments are refused, and so is any other order or extra flag. The tool is named bare (no path). Base64 and byte slicing are done in ucode, which is why `openssl enc` is not on the list. A refused command does not run and answers `code: 126` with the reason in `error`. Shells, `uci`, `ubus`, `ip`, `wg set` and anything that writes configuration or uses the network are therefore impossible. Secrets go through `stdin`, **never through `argv`** (argv is visible to every user in `ps`), and the suite fails a provider that puts one there. A pipeline such as Proton's `openssl … \| openssl dgst` becomes chained calls, each step's `stdout` passed to the next as `stdin`. Extending the allow-list is a contract change (§14). |
+| `ctx.exec(argv, stdin)` | function → `{ code, stdout, error? }` | Runs a **local** tool for computation the core does not provide. No shell interprets anything the provider passes: the command line is one of the fixed lists below, each word quoted, and `stdin` (at most 32 KiB) reaches the tool through a pipe; `stdout` comes back byte for byte. This is a **runtime boundary the core enforces**. Only these exact argument lists run (`contract.EXEC_ALLOW`, checked by `contract.validate_exec()` on every call): `openssl genpkey -algorithm ED25519` (new key, PEM on stdout) · `openssl pkey -pubout` (PEM private on stdin → PEM public) · `openssl pkey -outform DER` (PEM private → PKCS#8 DER; the seed is its last 32 bytes) · `openssl pkey -inform DER -pubout` (DER rebuilt from the seed → PEM public) · `openssl dgst -sha512 -binary` (seed → SHA-512) · `wg genkey` · `wg pubkey`. Every form reads stdin and writes stdout, so no file can be read or written: openssl's `-in`, `-out`, `-config`, `-engine`, `-pass file:` and its positional file arguments are refused, and so is any other order or extra flag. The tool is named bare (no path). Base64 and byte slicing are done in ucode, which is why `openssl enc` is not on the list. A refused command does not run and answers `code: 126` with the reason in `error`. Shells, `uci`, `ubus`, `ip`, `wg set` and anything that writes configuration or uses the network are therefore impossible. Secrets go through `stdin`, **never through `argv`** (argv is visible to every user in `ps`), and the suite fails a provider that puts one there. A pipeline such as Proton's `openssl … \| openssl dgst` becomes chained calls, each step's `stdout` passed to the next as `stdin`. Extending the allow-list is a contract change (§14). |
 
 **`ctx.http(req)`**
 
@@ -248,9 +253,13 @@ fake provider does, so the suite has to get this right).
   has no `json`. The ctx test double behaves the same way, so a provider that
   reads `json` in large mode fails the suite.
 - What the core guarantees:
-  - Secrets (headers, body) never appear in a command line.
-  - A header value containing CR, LF or `"` is refused (status 0), so a
-    stored value cannot inject curl options.
+  - Secrets (headers, body) never appear in a command line. curl reads its
+    options from one pipe and the body from another.
+  - A header value containing CR, LF, `"`, a backslash or NUL is refused
+    (status 0), so a stored value cannot inject curl options: curl's config
+    parser unescapes backslash sequences and stops at NUL.
+  - A request body is at most 60 KiB (it is written into a pipe before curl
+    starts); a larger one is refused with status 0.
   - TLS is always verified, and redirects are not followed.
   - The core adds only a neutral `User-Agent: burrow/<version>` unless the
     request sets its own.
@@ -259,9 +268,11 @@ fake provider does, so the suite has to get this right).
 
 - Interface: `get(key)`, `set(key, value)`, `delete(key)`. Values are
   JSON-shaped.
-- The core keeps them in `/etc/burrow/<id>.json`, mode 0600, directory 0700
-  (`BURROW_STATE_DIR` relocates it for tests). It is never stored in UCI and
-  never shown in LuCI.
+- The core keeps them in `/etc/burrow/<id>.json`, mode 0600 from the moment
+  the file is created, directory 0700 (`BURROW_STATE_DIR` relocates it for
+  tests). One file holds both scopes:
+  `{ "provider": { … }, "instances": { "<instance>": { … } } }`. It is never
+  stored in UCI and never shown in LuCI.
 - Each `set`/`delete` is an atomic write under the core's own lock.
   Read-modify-write sequences that span an HTTP call (refresh-token rotation)
   need `ctx.lock`.
@@ -573,7 +584,9 @@ that a session survives `network` and `rate_limited`.
      one log line.
   2. The provider's optional `validate_options(opts)` returns a list of
      problems for rules the declaration cannot express. Those also fall back
-     and are logged.
+     and are logged: a problem whose text starts with an option's name sends
+     that option back to its default, and a problem that names no declared
+     option sends every option back, because nothing says which one is wrong.
   3. The LuCI plugin validates the same rules in the form.
 - **No secrets.** An option cannot be marked secret. Secrets live in
   `ctx.secrets` (`validate_capabilities` refuses `secret: true`).
@@ -694,18 +707,18 @@ Mullvad is checked against its live API and its open-source app.
 | function | what Proton does |
 |---|---|
 | identity | `id: 'proton'`, `name: 'Proton VPN'` |
-| capabilities | `login: 'browser_srp'`; `hop_modes: [standard (none, ipv6 true), secure_core (fixed, ipv6 false), tor (none, ipv6 false)]`; `ipv6: 'per_server'` (Features bit 16); `dns: [standard: 10.2.0.1 / fd54:20a4:d33b:b10c:0:2:0:1]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: true`; `features: [p2p, streaming, free]`; `options: [app_version (globals, string, pattern ^linux-vpn-[a-z0-9-]+@N.N.N$)]` |
+| capabilities | `login: 'browser_srp'`; `hop_modes: [standard (none, ipv6 true), secure_core (fixed, ipv6 false), tor (none, ipv6 false)]`; `ipv6: 'per_server'` (Features bit 16); `dns: [standard: 10.2.0.1 / fd54:20a4:d33b:b10c:0:2:0:1]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: true`; `features: [p2p, streaming, free]`; `options: [app_version (globals, string, default '' = the version built into the package, pattern ^linux-vpn-[a-z0-9-]+@N.N.N$)]` |
 | session_status | From the stored session (`session_expires_at`, `twofa`). It replaces the `no_session/needs_2fa/expired/active` states: `logged_in` plus `action` `login` / `second_factor`. |
 | login | The three SRP steps above. 8002 → `bad_credentials`. A wrong TOTP → `second_factor`. 5002/5003/2064 and 9001 → `client_rejected` with Proton's text plus today's advice. |
 | logout | `DELETE /auth` best effort, then forget the session. |
 | maintain | The access-token refresh, under `ctx.lock('session', 90, …)` with a re-read under the lock (single-use refresh token). 400/401/422 → `session_expired`; 0/5xx → `network`. |
-| account_info | `/vpn` → plan, tier, max connections, devices used (today's rpcd `account`). |
+| account_info | `/vpn` → `plan`, `devices_max` (MaxConnect), `devices_used` (certificates still valid), plus Proton's `tier`. |
 | fetch_servers | `/vpn/logicals` (authenticated, about 13 MB) with `large: true` and `max_size` 24 MiB (today's cap). The raw `body` goes through today's `normalize_body()` walk unchanged (§5). One `Server` per logical: `id` = Name, `aliases` = physical Domains, `endpoints` = `Servers[]` with Status ≠ 0 (EntryIP, X25519PublicKey, 51820), `country` = ExitCountry, `entry_country` = EntryCountry, `hop_modes` from bits 1/2, `ipv6` from bit 16, `features` from bits 4/8 and Tier 0. |
-| register_key | `key = null`. Ed25519 via `ctx.exec(openssl)`, WG key = SHA-512(seed)[0:32], seed → `ctx.instance_secrets`. `POST /vpn/v1/certificate` → `{ private_key, addresses: [10.2.0.2/32, fd54:20a4:d33b:b10c:0:2:0:2/128], id: SerialNumber, expires_at, refresh_at: RefreshTime }`. With `prev`: rebuild the PEM from the seed, `Renew: true`. |
+| register_key | `key = null`. Ed25519 via `ctx.exec(openssl)`, WG key = SHA-512(seed)[0:32], seed → `ctx.instance_secrets` once the API has accepted the key. `POST /vpn/v1/certificate` → `{ private_key, addresses: [10.2.0.2/32, fd54:20a4:d33b:b10c:0:2:0:2/128], id: SerialNumber, expires_at, refresh_at: RefreshTime }`; without a RefreshTime, `refresh_at` is 65 days before `expires_at` (today's renewal after 300 of 365 days). With `prev`: rebuild the PEM from the seed, `Renew: true`, then a best-effort delete of the superseded serial. |
 | unregister_key | Tombstone (renew to 10 minutes) → `{ ok: true, retained: true, message }`. Without a seed, it looks the key up via the certificate listing. |
 | list/remove_device | Not required (no enforced limit known). The certificate listing can back an optional `list_devices` later. |
 | peer | `endpoint_host` = the endpoint's EntryIP, port 51820, X25519 key, `allowed_ips` both families. Unchanged from today. |
-| rpc | `client_versions` (read): today's version picker. |
+| rpc | `client_versions` (read): today's version picker. `app_version` (read): the built-in and the configured value, without a network request, for the picker's labels. |
 | plugin | SRP and bcrypt in the browser, the version picker, Secure Core `entry_country → country`, the `free` badge. |
 
 What did not fit, and the decision:

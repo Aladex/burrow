@@ -27,7 +27,20 @@
 # it is the one place a test can see what was actually sent — and the one
 # place a value carrying a newline or a quote would show up as an extra curl
 # option rather than as part of a header.
+#
+# The command line itself is recorded the same way, one argument per line, in
+# $BURROW_RUN_DIR/curl-argv: argv is what every user of a router can read in
+# `ps`, so a test that a secret never travels there needs to see it.
+#
+# With `-D <file>` (dump the response headers, as burrow.ctx asks for) the
+# stub writes the headers a test put next to the response, in
+# <response file>.headers, or a bare status line when there are none.
 resp="${BURROW_RUN_DIR:-/tmp}/curl-response"
+
+: > "${BURROW_RUN_DIR:-/tmp}/curl-argv" 2>/dev/null
+for a in "$@"; do
+	printf '%s\n' "$a" >> "${BURROW_RUN_DIR:-/tmp}/curl-argv" 2>/dev/null
+done
 
 cfg=''
 prev=''
@@ -61,11 +74,21 @@ code=$(sed -n '1p' "$resp")
 out=''
 wflag=''
 prev=''
+hdr=''
 for a in "$@"; do
 	[ "$prev" = "-o" ] && out="$a"
+	[ "$prev" = "-D" ] && hdr="$a"
 	[ "$a" = "-w" ] && wflag=1
 	prev="$a"
 done
+
+if [ -n "$hdr" ]; then
+	if [ -f "$resp.headers" ]; then
+		cat "$resp.headers" > "$hdr"
+	else
+		printf 'HTTP/1.1 %s\r\n\r\n' "$code" > "$hdr"
+	fi
+fi
 
 # Real curl prints the status only when asked for it with -w. api_call()
 # always asks; the external-IP probe in rpcd does not, and appending a status

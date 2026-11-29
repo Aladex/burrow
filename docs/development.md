@@ -13,11 +13,17 @@ burrow/                         # core package
 luci-app-burrow/                # the LuCI app
   htdocs/, root/                # view, menu, ACL
   tests/                        # node tests: view harness and rendering
+providers/<id>/                 # one provider package per service
+  files/usr/share/ucode/burrow/provider/<id>.uc   # the provider module
+  files/usr/share/ucode/burrow/provider/<id>/     # its helper modules
+  tests/                        # the contract suite with the provider's fixtures, and its own tests
 docs/provider-contract.md       # the provider contract
 .github/workflows/              # build.yml (checks + packages), feed.yml (signed feed)
 ```
 
-Provider packages live under `providers/<id>/`.
+`burrow/tests/run.sh` also runs every `providers/<id>/tests/test_*.uc`, with
+that provider's module tree on the module path, and `burrow/list-sources.sh`
+lists the provider packages' sources with the core's.
 
 ## Conventions
 

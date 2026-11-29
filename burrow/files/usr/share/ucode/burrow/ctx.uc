@@ -1,0 +1,711 @@
+// SPDX-License-Identifier: MIT
+// The context object the core hands to a provider: its only channel to the
+// outside (docs/provider-contract.md, "The context object"). A provider
+// module never touches files, curl, UCI or syslog itself; it asks this object.
+//
+// A context is built fresh for every provider call (make()). What has to
+// outlive a call lives in the secret store files, never on the object.
+//
+// What is enforced here, not merely documented:
+//   * http: https only, TLS verified, no redirects, curl reads its options and
+//     the request body from pipes (never from argv, which every user of the
+//     router can read in `ps`), header values that would steer curl's config
+//     parser are refused, a normal response is capped at 1 MiB and parsed, a
+//     large one is streamed to tmpfs, capped by curl itself, read back once
+//     and handed over raw — never parsed here.
+//   * secrets: one root-only file per provider, written atomically and
+//     created 0600 so no reader ever sees it with wider permissions.
+//   * log: every value in the provider's secret store and every value of the
+//     login payload of this call is redacted before the line is written.
+//   * exec: only the exact argument lists of burrow.contract EXEC_ALLOW run,
+//     checked by validate_exec() on every call; stdin goes in through a pipe.
+//
+// CommonJS return, like the other modules: the CI compile check compiles
+// each file as a program.
+
+'use strict';
+
+import { open, stat, unlink, rename, mkdir, readfile, pipe, popen } from 'fs';
+const C = require('burrow.contract');
+const _common = require('burrow.common');
+
+// ── Limits ───────────────────────────────────────────────────────────────
+
+const MAX_RESPONSE = 1024 * 1024;           // normal mode, read through a pipe
+const MAX_LARGE = 32 * 1024 * 1024;         // large mode ceiling, on tmpfs
+const MAX_REQUEST_BODY = 60 * 1024;         // written into a pipe before curl starts
+const MAX_EXEC_STDIN = 32 * 1024;           // likewise, before the tool starts
+const MAX_HEADERS = 64 * 1024;              // response headers read back
+const CONNECT_TIMEOUT = 15;
+const DEFAULT_TIMEOUT = 60;
+const MAX_TIMEOUT = 180;
+const LOCK_WAIT_MS = 30000;
+const LOG_MAX = 1024;
+const METHODS = [ 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' ];
+
+// What curl's exit status means, for the `error` of a status-0 response.
+const CURL_ERRORS = {
+	'6': 'could not resolve the host',
+	'7': 'could not connect',
+	'28': 'the request timed out',
+	'35': 'the TLS handshake failed',
+	'47': 'the server tried to redirect',
+	'52': 'the server sent nothing',
+	'56': 'the connection broke off',
+	'60': 'the server certificate did not verify',
+	'63': 'the response exceeds max_size'
+};
+
+function state_dir(opts) {
+	return (opts && opts.state_dir) || getenv('BURROW_STATE_DIR') || '/etc/burrow';
+}
+
+function run_dir(opts) {
+	return (opts && opts.run_dir) || _common.RUN_DIR;
+}
+
+// JSON round trip: what crosses the boundary is JSON-shaped, and a copy keeps
+// a provider from holding a live reference into the core's data.
+function clone(v) {
+	return (v == null) ? v : json(sprintf('%J', v));
+}
+
+// A file created with 0600 from the first byte. Writing it with the default
+// umask and tightening it afterwards would leave a window in which another
+// local user can open it.
+function write_private(path, data) {
+	let fh = null, tmp = null;
+	for (let n = 0; n < 1000 && !fh; n++) {
+		tmp = sprintf('%s.tmp.%d.%d', path, time(), n);
+		fh = open(tmp, 'wx', 0o600);
+	}
+	if (!fh)
+		return false;
+	let ok = fh.write(data);
+	fh.close();
+	if (ok == null || !rename(tmp, path)) {
+		unlink(tmp);
+		return false;
+	}
+	return true;
+}
+
+// A fresh empty 0600 file for curl to write into.
+function private_tmp(dir, stem) {
+	for (let n = 0; n < 1000; n++) {
+		let p = sprintf('%s/%s.%d.%d.tmp', dir, stem, time(), n);
+		let fh = open(p, 'wx', 0o600);
+		if (fh) {
+			fh.close();
+			return p;
+		}
+	}
+	return null;
+}
+
+// Waits for a lock file for up to `wait_ms`, polling.
+function wait_lock(path, max_age, wait_ms) {
+	let waited = 0;
+	for (;;) {
+		let l = _common.acquire_lock(path, max_age);
+		if (l || waited >= wait_ms)
+			return l;
+		sleep(100);
+		waited += 100;
+	}
+}
+
+// ── Secret stores ────────────────────────────────────────────────────────
+//
+// One file per provider, /etc/burrow/<id>.json:
+//   { "provider": { key: value }, "instances": { "<instance>": { key: value } } }
+// The provider scope holds the account, the instance scopes what belongs to
+// one instance's key. Each set/delete re-reads the file under the store lock
+// and writes it back atomically, so two processes never lose each other's
+// writes.
+
+function store_path(id, opts) {
+	return state_dir(opts) + '/' + id + '.json';
+}
+
+function store_read(id, opts) {
+	let raw = readfile(store_path(id, opts));
+	let doc = null;
+	if (raw) {
+		try {
+			doc = json(raw);
+		} catch (e) {
+			doc = null;
+		}
+	}
+	if (type(doc) != 'object')
+		doc = {};
+	if (type(doc.provider) != 'object')
+		doc.provider = {};
+	if (type(doc.instances) != 'object')
+		doc.instances = {};
+	return doc;
+}
+
+function store_update(id, opts, fn) {
+	let dir = state_dir(opts);
+	if (!stat(dir))
+		mkdir(dir, 0o700);
+	let lock = wait_lock(run_dir(opts) + '/burrow_secrets_' + id + '.lock', 30, 5000);
+	if (!lock)
+		return false;
+	let doc = store_read(id, opts);
+	fn(doc);
+	let ok = write_private(store_path(id, opts), sprintf('%J', doc));
+	_common.release_lock(lock);
+	return ok;
+}
+
+// The store interface over one scope: `instance` null is the provider scope.
+function make_store(id, instance, opts) {
+	let scope = function(doc) {
+		if (instance == null)
+			return doc.provider;
+		if (type(doc.instances[instance]) != 'object')
+			doc.instances[instance] = {};
+		return doc.instances[instance];
+	};
+	let key_ok = function(key) {
+		return type(key) == 'string' && length(key) > 0 && length(key) <= 64;
+	};
+	return {
+		get: function(key) {
+			if (!key_ok(key))
+				return null;
+			return clone(scope(store_read(id, opts))[key]);
+		},
+		set: function(key, value) {
+			if (!key_ok(key))
+				return false;
+			let v = clone(value);
+			return store_update(id, opts, function(doc) { scope(doc)[key] = v; });
+		},
+		delete: function(key) {
+			if (!key_ok(key))
+				return false;
+			return store_update(id, opts, function(doc) {
+				delete scope(doc)[key];
+				if (instance != null && !length(keys(doc.instances[instance])))
+					delete doc.instances[instance];
+			});
+		}
+	};
+}
+
+// Forget one instance's scope, after unregister_key when the core discards
+// that instance's key.
+function drop_instance_secrets(id, instance, opts) {
+	return store_update(id, opts, function(doc) { delete doc.instances[instance]; });
+}
+
+// Every string in a JSON-shaped value.
+function strings_of(v, out) {
+	let t = type(v);
+	if (t == 'string')
+		push(out, v);
+	else if (t == 'array')
+		for (let x in v)
+			strings_of(x, out);
+	else if (t == 'object')
+		for (let k, x in v)
+			strings_of(x, out);
+	return out;
+}
+
+// ── Log ──────────────────────────────────────────────────────────────────
+
+// Strings that must not reach syslog: everything in the provider's store
+// (all scopes) and every value of this call's login payload. Short values
+// are left alone: a store also holds words like a scope name, and redacting
+// those would only make the log unreadable.
+function redaction_list(id, opts) {
+	let out = [];
+	for (let s in strings_of(store_read(id, opts), []))
+		if (length(s) >= 8)
+			push(out, s);
+	if (type(opts.payload) == 'object')
+		for (let k, v in opts.payload)
+			if (k != 'step')
+				for (let s in strings_of(v, []))
+					if (length(s) >= 4)
+						push(out, s);
+	// Longest first, so a secret that contains another is cut out whole.
+	return sort(out, function(a, b) { return length(b) - length(a); });
+}
+
+function clean_line(id, opts, msg) {
+	let s = '' + msg;
+	for (let secret in redaction_list(id, opts))
+		s = join('<redacted>', split(s, secret));
+	s = _common.redact(s);
+	s = replace(s, /[[:cntrl:]]/g, ' ');
+	if (length(s) > LOG_MAX)
+		s = substr(s, 0, LOG_MAX) + '…';
+	return s;
+}
+
+// ── exec ─────────────────────────────────────────────────────────────────
+
+// Runs one allowed command. `stdin` is written into a pipe that is closed
+// before the tool starts, so the tool sees EOF after the input and the
+// parent never blocks on it; the tool reads the pipe through a redirection.
+// popen() goes through /bin/sh, but the shell only ever sees the fixed,
+// quoted argument list validate_exec() allowed: nothing a provider passes
+// is interpreted by it. stdout comes back byte for byte.
+function run_tool(argv, stdin) {
+	let input = (stdin == null) ? '' : '' + stdin;
+	if (length(input) > MAX_EXEC_STDIN)
+		return { code: 126, stdout: '', error: 'exec: stdin is larger than ' + MAX_EXEC_STDIN + ' bytes' };
+	let p = pipe();
+	if (!p)
+		return { code: 126, stdout: '', error: 'exec: could not create the stdin pipe' };
+	let r = p[0], w = p[1];
+	w.write(input);
+	w.close();
+	let cmd = join(' ', map(argv, _common.sh_quote)) +
+		' </proc/self/fd/' + r.fileno() + ' 2>/dev/null';
+	let proc = popen(cmd, 'r');
+	if (!proc) {
+		r.close();
+		return { code: 126, stdout: '', error: 'exec: could not start ' + argv[0] };
+	}
+	let out = proc.read('all') || '';
+	let code = proc.close();
+	r.close();
+	return { code: code, stdout: out };
+}
+
+function exec_checked(argv, stdin) {
+	let problems = C.validate_exec(argv);
+	if (length(problems))
+		return { code: 126, stdout: '', error: problems[0] };
+	return run_tool(argv, stdin);
+}
+
+// ── http ─────────────────────────────────────────────────────────────────
+
+function fail(error) {
+	return { status: 0, headers: {}, body: '', json: null, error: error };
+}
+
+// The request's problems, or null. Refused requests never start curl.
+function check_request(req) {
+	if (type(req) != 'object')
+		return 'http: the request must be an object';
+	let url = req.url;
+	if (type(url) != 'string' || !_common.one_line(url) || length(url) > 2048 ||
+	    !match(url, /^https:\/\/[^ \t"\\]+$/))
+		return 'http: the url must be a single https:// URL';
+	if (req.method != null && index(METHODS, uc('' + req.method)) < 0)
+		return 'http: the method must be one of ' + join(', ', METHODS);
+	if (req.headers != null) {
+		if (type(req.headers) != 'object')
+			return 'http: headers must be an object';
+		for (let k, v in req.headers) {
+			if (!match(k, /^[A-Za-z0-9-]{1,64}$/))
+				return 'http: a header name must be letters, digits and dashes';
+			// The value lands in a quoted field of curl's line-oriented
+			// config: a newline, a quote or a backslash there is not part
+			// of a header, it is another curl option.
+			if (!_common.safe_header_value('' + v))
+				return 'http: the value of header "' + k + '" holds a character curl\'s config would interpret';
+		}
+	}
+	if (req.body != null && type(req.body) != 'object' && type(req.body) != 'array')
+		return 'http: the body must be an object or an array (sent as JSON)';
+	return null;
+}
+
+// Response headers from curl's -D dump: the last block (a 100 Continue comes
+// first), names lower-cased.
+function parse_headers(text) {
+	let out = {};
+	let blocks = split(replace('' + text, /\r/g, ''), /\n\n/);
+	let last = '';
+	for (let b in blocks)
+		if (match(b, /^HTTP\//))
+			last = b;
+	for (let line in split(last, '\n')) {
+		let m = match(line, /^([A-Za-z0-9-]+):[ \t]*(.*)$/);
+		if (m)
+			out[lc(m[1])] = m[2];
+	}
+	return out;
+}
+
+function http_request(opts, req) {
+	let problem = check_request(req);
+	if (problem)
+		return fail(problem);
+	let large = req.large ? true : false;
+	let method = uc('' + (req.method || 'GET'));
+	let timeout = DEFAULT_TIMEOUT;
+	if (type(req.timeout) == 'int' && req.timeout > 0)
+		timeout = (req.timeout > MAX_TIMEOUT) ? MAX_TIMEOUT : req.timeout;
+	let cap = MAX_LARGE;
+	if (type(req.max_size) == 'int' && req.max_size > 0 && req.max_size < MAX_LARGE)
+		cap = req.max_size;
+
+	let body = (req.body != null) ? sprintf('%J', req.body) : null;
+	if (body != null && length(body) > MAX_REQUEST_BODY)
+		return fail('http: the request body is larger than ' + MAX_REQUEST_BODY + ' bytes');
+
+	let rd = run_dir(opts);
+	let hfile = private_tmp(rd, 'burrow_http_headers');
+	if (!hfile)
+		return fail('http: could not create the header file');
+	let ofile = null;
+	if (large) {
+		ofile = private_tmp(rd, 'burrow_http_body');
+		if (!ofile) {
+			unlink(hfile);
+			return fail('http: could not create the download file');
+		}
+	}
+	let cleanup = function() {
+		unlink(hfile);
+		if (ofile)
+			unlink(ofile);
+	};
+
+	// Options go through a pipe that curl reads as its config file, so a
+	// bearer token never lands in argv. The body goes through a second pipe
+	// referenced as a file: curl unescapes backslash sequences inside quoted
+	// config values, so an inline body would have its JSON escapes mangled.
+	let cp = pipe();
+	if (!cp) {
+		cleanup();
+		return fail('http: could not create the config pipe');
+	}
+	let cr = cp[0], cw = cp[1];
+	let br = null;
+	let conf = '';
+	let has_ua = false;
+	for (let k, v in (req.headers || {})) {
+		if (lc(k) == 'user-agent')
+			has_ua = true;
+		conf += 'header = "' + k + ': ' + v + '"\n';
+	}
+	if (!has_ua)
+		conf += 'header = "User-Agent: burrow/' + _common.VERSION + '"\n';
+	if (body != null) {
+		let bp = pipe();
+		if (!bp) {
+			cr.close();
+			cw.close();
+			cleanup();
+			return fail('http: could not create the body pipe');
+		}
+		br = bp[0];
+		let bw = bp[1];
+		bw.write(body);
+		bw.close();
+		conf += 'header = "Content-Type: application/json"\n';
+		conf += 'data-binary = "@/proc/self/fd/' + br.fileno() + '"\n';
+	}
+	conf += 'request = "' + method + '"\n';
+	cw.write(conf);
+	cw.close();
+
+	// No --location: redirects are not followed. No --insecure: TLS is
+	// verified. --proto keeps curl on https even if something upstream tried
+	// to talk it into another scheme. -w puts the status where it can be
+	// split off: alone on stdout in large mode, after a newline otherwise.
+	let argv = [
+		'curl', '-g', '-s', '-S', '--proto', '=https',
+		'--connect-timeout', '' + CONNECT_TIMEOUT,
+		'--max-time', '' + timeout,
+		'-D', hfile,
+		'-w', large ? '%{http_code}' : '\n%{http_code}',
+		'--config', '/proc/self/fd/' + cr.fileno()
+	];
+	if (large)
+		push(argv, '--max-filesize', '' + cap, '-o', ofile);
+	push(argv, req.url);
+
+	let proc = _common.open_cmd(argv, 'r');
+	if (!proc) {
+		cr.close();
+		if (br)
+			br.close();
+		cleanup();
+		return fail('http: could not start curl');
+	}
+	// Chunks joined once: repeated concatenation is quadratic. Bounded, so a
+	// body that keeps coming cannot exhaust the router's memory.
+	let limit = large ? 64 : MAX_RESPONSE + 16;
+	let chunks = [], total = 0;
+	while (total <= limit) {
+		let chunk = proc.read(65536);
+		if (chunk == null || chunk == '')
+			break;
+		push(chunks, chunk);
+		total += length(chunk);
+	}
+	let out = (total > limit) ? null : join('', chunks);
+	chunks = null;
+	let code = proc.close();
+	cr.close();
+	if (br)
+		br.close();
+
+	let hraw = readfile(hfile, MAX_HEADERS) || '';
+	unlink(hfile);
+	let headers = parse_headers(hraw);
+
+	if (out == null) {
+		cleanup();
+		return fail('the response exceeds 1 MiB; ask for it with large: true');
+	}
+
+	let status = 0, text = '';
+	if (large) {
+		status = +trim(out) || 0;
+	} else {
+		let nl = -1;
+		for (let i = length(out) - 1; i >= 0; i--)
+			if (substr(out, i, 1) == '\n') {
+				nl = i;
+				break;
+			}
+		text = (nl >= 0) ? substr(out, 0, nl) : '';
+		status = +trim((nl >= 0) ? substr(out, nl + 1) : out) || 0;
+	}
+	out = null;
+
+	if (!status) {
+		cleanup();
+		let why = CURL_ERRORS['' + code] || sprintf('no response (curl exit %d)', code);
+		return fail(why);
+	}
+
+	if (large) {
+		// curl refuses an oversized body itself; this is the same rule
+		// applied once more to what actually landed.
+		let st = stat(ofile);
+		if (st && st.size > cap) {
+			cleanup();
+			return fail('the response exceeds max_size');
+		}
+		// One read, one allocation, and the file is gone before the
+		// provider sees the text. Never parsed here: the provider walks it.
+		text = readfile(ofile) || '';
+		unlink(ofile);
+		return { status: status, headers: headers, body: text, json: null };
+	}
+
+	if (length(text) > MAX_RESPONSE)
+		return fail('the response exceeds 1 MiB; ask for it with large: true');
+	let parsed = null;
+	if (length(text)) {
+		try {
+			parsed = json(text);
+		} catch (e) {
+			parsed = null;
+		}
+	}
+	return { status: status, headers: headers, body: text, json: parsed };
+}
+
+// ── Options ──────────────────────────────────────────────────────────────
+
+const TRUE_WORDS = [ '1', 'true', 'yes', 'on' ];
+const FALSE_WORDS = [ '0', 'false', 'no', 'off' ];
+
+// One declared option from its raw UCI value: the typed value, or null when
+// the value is invalid (the caller falls back to the default).
+function typed_option(decl, raw) {
+	if (type(raw) != 'string' || !_common.one_line(raw))
+		return null;
+	if (decl.type == 'bool') {
+		if (index(TRUE_WORDS, raw) >= 0)
+			return true;
+		if (index(FALSE_WORDS, raw) >= 0)
+			return false;
+		return null;
+	}
+	if (decl.type == 'int') {
+		if (!match(raw, /^-?[0-9]{1,10}$/))
+			return null;
+		let n = int(raw);
+		if ((decl.min != null && n < decl.min) || (decl.max != null && n > decl.max))
+			return null;
+		return n;
+	}
+	if (decl.type == 'enum')
+		return (index(decl.values || [], raw) >= 0) ? raw : null;
+	// string: the empty string is a value of its own (it usually means "use
+	// the built-in"); anything else must match the declared pattern.
+	if (length(raw) > 256)
+		return null;
+	if (raw != '' && decl.pattern != null && !match(raw, decl.pattern))
+		return null;
+	return raw;
+}
+
+// The validated options of one provider, names without the <id>_ prefix.
+// `raw` maps a declared name to its raw UCI value (absent: not set). An
+// invalid value falls back to the declared default with one log line naming
+// the option, not the value. Then the provider's own validate_options() may
+// name further problems; an option a problem names (the problem text starts
+// with its name) falls back too, and a problem that names no declared option
+// sends every option back to its default, because nothing says which one is
+// wrong.
+function resolve_options(provider, raw, logf) {
+	let caps = (type(provider) == 'object') ? provider.capabilities : null;
+	let decls = (type(caps) == 'object' && type(caps.options) == 'array') ? caps.options : [];
+	let out = {};
+	raw = raw || {};
+	let say = function(m) {
+		if (logf)
+			logf(m);
+	};
+	for (let d in decls) {
+		let v = (raw[d.name] == null) ? null : typed_option(d, raw[d.name]);
+		if (raw[d.name] != null && v == null)
+			say(sprintf('option %s_%s is invalid; using its default', provider.id, d.name));
+		out[d.name] = (v == null) ? d.default : v;
+	}
+	if (type(provider.validate_options) == 'function') {
+		let problems = null;
+		try {
+			problems = provider.validate_options(clone(out));
+		} catch (e) {
+			problems = [ 'validate_options() failed: ' + e ];
+		}
+		for (let p in (type(problems) == 'array' ? problems : [])) {
+			say(sprintf('options of %s: %s', provider.id, '' + p));
+			let named = false;
+			for (let d in decls)
+				if (index('' + p, d.name) == 0 && !match(substr('' + p, length(d.name), 1), /^[A-Za-z0-9_]$/)) {
+					out[d.name] = d.default;
+					named = true;
+				}
+			if (!named)
+				for (let d in decls)
+					out[d.name] = d.default;
+		}
+	}
+	return out;
+}
+
+// The raw values of a provider's declared options from UCI: globals-scope
+// options from the globals section, instance-scope ones from the instance
+// section (absent in an account-wide context, so they take their default).
+function read_options(uci, provider, instance) {
+	let raw = {};
+	let caps = (type(provider) == 'object') ? provider.capabilities : null;
+	if (!uci || type(caps) != 'object' || type(caps.options) != 'array')
+		return raw;
+	let globals = _common.globals_section(uci);
+	for (let d in caps.options) {
+		let sect = (d.scope == 'instance') ? instance : globals;
+		if (sect == null)
+			continue;
+		let v = uci.get('burrow', sect, provider.id + '_' + d.name);
+		if (v != null)
+			raw[d.name] = v;
+	}
+	return raw;
+}
+
+// ── The context ──────────────────────────────────────────────────────────
+
+// opts: {
+//   provider:  the loaded provider module (its id names every file and lock)
+//   instance:  instance name, or null for an account-wide call
+//   settings:  the core settings of that instance (copied in)
+//   options:   resolved provider options; when absent they are read from
+//              `uci` (a cursor) and resolved here
+//   payload:   the login payload of this call, for redaction
+//   now:       optional clock function (seconds)
+//   sink:      optional log writer, for tests; default syslog through stderr
+//   progress:  optional progress writer, for tests; default the fetch-status file
+//   state_dir, run_dir, lock_wait_ms: relocations for tests
+// }
+function make(opts) {
+	opts = opts || {};
+	let provider = opts.provider;
+	let id = (type(provider) == 'object') ? provider.id : provider;
+	if (!match('' + id, /^[a-z][a-z0-9]{1,15}$/))
+		die('ctx: a context needs a provider id');
+	let instance = opts.instance;
+	if (instance != null && !_common.validate_instance(instance))
+		die('ctx: invalid instance name');
+
+	let sink = opts.sink || function(line) { warn(line + '\n'); };
+	let log = function(msg) {
+		sink('burrow: ' + id + ': ' + clean_line(id, opts, msg));
+	};
+	let options = opts.options;
+	if (options == null)
+		options = resolve_options(provider, read_options(opts.uci, provider, instance), log);
+
+	let lock_wait = (type(opts.lock_wait_ms) == 'int') ? opts.lock_wait_ms : LOCK_WAIT_MS;
+
+	return {
+		contract_version: C.CONTRACT_VERSION,
+		provider: id,
+		instance: instance,
+		settings: (instance != null) ? clone(opts.settings || {}) : null,
+		options: clone(options),
+		http: function(req) {
+			return http_request(opts, req);
+		},
+		secrets: make_store(id, null, opts),
+		instance_secrets: (instance != null) ? make_store(id, instance, opts) : null,
+		lock: function(name, max_age, fn) {
+			if (type(name) != 'string' || !match(name, /^[a-z0-9_]{1,32}$/) || type(fn) != 'function')
+				return { ok: false, error: { code: 'invalid_input', message: 'lock: a name and a function are required' } };
+			let age = (type(max_age) == 'int' && max_age > 0) ? max_age : 60;
+			let l = wait_lock(run_dir(opts) + '/burrow_' + id + '.' + name + '.lock', age, lock_wait);
+			if (!l)
+				return { ok: false, error: { code: 'busy',
+					message: 'another process holds the ' + name + ' lock; try again shortly' } };
+			let res = null;
+			try {
+				res = fn();
+			} catch (e) {
+				_common.release_lock(l);
+				die((type(e) == 'object') ? e.message : e);
+			}
+			_common.release_lock(l);
+			return res;
+		},
+		log: log,
+		progress: function(info) {
+			let rec = { state: 'running' };
+			if (type(info) == 'object')
+				for (let k, v in info) {
+					let t = type(v);
+					if (match(k, /^[a-z_]{1,32}$/) &&
+					    (t == 'int' || t == 'double' || t == 'bool' ||
+					     (t == 'string' && _common.one_line(v) && length(v) <= 128)))
+						rec[k] = v;
+				}
+			if (opts.progress) {
+				opts.progress(rec);
+				return;
+			}
+			rec.updated_at = _common.iso_ts();
+			write_private(run_dir(opts) + '/burrow_' + id + '_fetch_status.json', sprintf('%J', rec));
+		},
+		now: function() {
+			return opts.now ? opts.now() : time();
+		},
+		exec: function(argv, stdin) {
+			return exec_checked(argv, stdin);
+		}
+	};
+}
+
+return {
+	MAX_RESPONSE, MAX_LARGE, MAX_REQUEST_BODY, MAX_EXEC_STDIN,
+	make, store_path, drop_instance_secrets, resolve_options, read_options,
+	typed_option, run_tool, http_request, parse_headers
+};

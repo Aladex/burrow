@@ -123,6 +123,29 @@ for t in "$here"/test_*.uc; do
 	fi
 done
 
+# Provider packages (providers/<id>/) carry their own tests. Each runs with
+# the same mocks, stubs and core modules as the files above, plus that
+# provider's own module tree, so `burrow.provider.<id>` and its helpers load
+# from the package that ships them.
+for pdir in "$here"/../../providers/*; do
+	[ -d "$pdir/tests" ] || continue
+	plib="$pdir/files/usr/share/ucode"
+	for t in "$pdir"/tests/test_*.uc; do
+		[ -f "$t" ] || continue
+		count=$((count + 1))
+		echo "== ${pdir##*/}/${t##*/} =="
+		if [ -n "$UCODE_EXTRA_L" ]; then
+			"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$plib/*.uc" -L "$UCODE_EXTRA_L" \
+				-D fixture="$fixture" -D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
+				-S "$t" || status=1
+		else
+			"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$plib/*.uc" \
+				-D fixture="$fixture" -D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
+				-S "$t" || status=1
+		fi
+	done
+done
+
 echo "$count test file(s) run"
 [ "$status" = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit "$status"

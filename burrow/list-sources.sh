@@ -69,8 +69,13 @@ pkg=burrow
 [ -d "$pkg" ] || { echo "run me from the repository root" >&2; exit 1; }
 
 # This repository's own source. node_modules is a dependency tree, not ours,
-# and lives at the root rather than inside either package.
+# and lives at the root rather than inside any package. Every provider
+# package under providers/ is a root of its own: its payload is under
+# providers/<id>/files like the core's under burrow/files.
 roots="burrow luci-app-burrow"
+for p in providers/*; do
+	[ -d "$p" ] && roots="$roots $p"
+done
 
 # The payload trees: a file is installed because it sits in one of these.
 # burrow/files is copied by that package's Makefile; root/ and htdocs/ are
