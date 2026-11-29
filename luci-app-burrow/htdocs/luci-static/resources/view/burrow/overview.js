@@ -3091,6 +3091,16 @@ return view.extend({
 			];
 		}
 
+		// A session the provider keeps but cannot use (an action other than
+		// the sign-in form or a pending second factor, e.g. Mullvad's
+		// account_expired): whatever the plugin offers for it, the user can
+		// always sign out, and so sign in with another account.
+		if (p.plugin && p.caps && st.logged_in !== true && st.action &&
+		    st.action !== 'login' && st.action !== 'second_factor')
+			secondary.push(E('button', { class: 'cbi-button cbi-button-remove',
+				'data-bw-focus': 'sign-out',
+				click: ui.createHandlerFn(this, 'confirmLogout', pid) }, nodes(_('Sign out'))));
+
 		card.className = this.keepOpenFlag(card, cls);
 		kids.push(this.cardLine(card, led, _('%s account').format(label), detail, primary, secondary));
 		// The explanation is kept only where it is an instruction.
