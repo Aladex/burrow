@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Test stub for `wg`, which the suite does not need installed. By default it
+# behaves exactly like the missing command (127): the handshake checks then
+# take the "cannot ask" branch, as they always have here. A test that needs a
+# tunnel that comes up but never shakes hands opts in with wg-no-handshake:
+# `wg show <iface> latest-handshakes` then answers one peer with no handshake
+# yet (0).
+state="${BURROW_STATE_DIR:-/tmp/burrow-test-state}"
+if [ -f "$state/wg-no-handshake" ] && [ "$1 $3" = "show latest-handshakes" ]; then
+	printf 'peerkey=\t0\n'
+	exit 0
+fi
+exit 127

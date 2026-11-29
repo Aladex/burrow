@@ -69,12 +69,19 @@ function state_path(instance) {
 		_common.RUN_DIR + '/burrow_rotate_state_' + n + '.json';
 }
 
-// How long one rotation may take, candidates included: it holds the
+// How long one rotation may take, rollback included: it holds the
 // instance's lock throughout, and an apply, a renewal or a teardown of the
-// instance waits for it. Each candidate is counted at its handshake wait plus
-// CANDIDATE_OVERHEAD (the peer write, a reload and the ifup).
+// instance waits for it. A deadline, read from the clock before every step:
+// no candidate starts once it has passed, a handshake wait gets only the time
+// that is left, and ROLLBACK_RESERVE is kept back so that putting the
+// previous peer back (its commit, a reload, an ifup) still fits.
 const ROTATE_MAX_RUNTIME = _common.APPLY_MAX_RUNTIME;
-const CANDIDATE_OVERHEAD = 10;
+const ROLLBACK_RESERVE = 60;
+
+// The clock the deadline is read from; a test runs it at its own pace.
+const io = {
+	now: function() { return time(); }
+};
 
 function lock_path(instance) {
 	let n = validate_instance(instance) || 'main';
@@ -261,11 +268,9 @@ function rotate_inner(uci, instance) {
 
 	let env = { res: res, cache: cache, reg: rec ? rec.registration : null, uci: uci, peer: null };
 	let parked = null;
-	// The time budget: as many candidates as fit in ROTATE_MAX_RUNTIME at
-	// their worst, and none once the clock says the budget is spent.
-	let started = time();
-	let per = (type(s.verify_timeout) == 'int' ? s.verify_timeout : int(s.verify_timeout || 0)) + CANDIDATE_OVERHEAD;
-	let allowed = int(ROTATE_MAX_RUNTIME / per);
+	// The deadline for trying candidates; what lies beyond it up to
+	// ROTATE_MAX_RUNTIME is the rollback's.
+	let deadline = io.now() + ROTATE_MAX_RUNTIME - ROLLBACK_RESERVE;
 	let tried = 0, untried = 0;
 	for (let relay in plan) {
 		// Never rotate onto the current server: a successful rotation must change
@@ -273,7 +278,7 @@ function rotate_inner(uci, instance) {
 		// where the exclusion key was unknown (unstamped peer).
 		if (current_gw && _select.names(relay, current_gw))
 			continue;
-		if (tried >= allowed || time() - started + per > ROTATE_MAX_RUNTIME) {
+		if (io.now() >= deadline) {
 			untried++;
 			continue;
 		}
@@ -291,7 +296,9 @@ function rotate_inner(uci, instance) {
 		// Verify the tunnel by its WireGuard handshake, not by a ping routed
 		// through it: a routed ping can fail on a perfectly good server, which
 		// made rotation cycle servers.
-		if (verify_handshake(iface, s.verify_timeout)) {
+		// No longer than the deadline leaves, and at least one look.
+		let left = deadline - io.now();
+		if (verify_handshake(iface, (left < s.verify_timeout) ? ((left > 1) ? left : 1) : s.verify_timeout)) {
 			let id = relay.id;
 			// Whether IPv6 may go through the tunnel is a property of the
 			// server, and rotation has just changed it. Nothing else re-runs
@@ -355,8 +362,6 @@ function rotate(uci, instance, wait_ms) {
 	if (!lock)
 		return { skipped: true, reason: 'rotation already running' };
 
-	// Before anything here reloads netifd: what the heal puts back.
-	let snap = wan_default_snapshot();
 	let name = validate_instance(instance) || 'main';
 	let res;
 	try {
@@ -364,12 +369,17 @@ function rotate(uci, instance, wait_ms) {
 		// order): no apply, renewal or teardown of the instance runs in the
 		// middle of a rotation, and the rotation starts from the settings as
 		// they are once it has the lock — an instance deleted meanwhile is
-		// left alone.
+		// left alone. Busy is answered at once: nothing was done, so there is
+		// nothing to heal either.
 		res = _registration.with_instance(name, function() {
 			_apply.reread(uci);
 			if (uci.get('burrow', name) == null)
 				return { skipped: true, reason: 'no such instance' };
-			return rotate_inner(uci, instance);
+			// Before anything here reloads netifd: what the heal puts back.
+			let snap = wan_default_snapshot();
+			let r = rotate_inner(uci, instance);
+			restore_wan_default(snap);
+			return r;
 		}, (wait_ms != null) ? wait_ms : _registration.io.catch_up_wait_ms);
 		if (type(res) == 'object' && res.ok === false && type(res.error) == 'object')
 			res = { skipped: true, reason: res.error.message, busy: true };
@@ -377,7 +387,6 @@ function rotate(uci, instance, wait_ms) {
 		res = { error: 'rotation error: ' + e };
 	}
 	_common.release_owned_lock(lock);
-	restore_wan_default(snap);
 	return res;
 }
 
@@ -421,6 +430,15 @@ function hold_for_uninstall() {
 function commit_pending(uci) {
 	uci.commit('network');
 	_routing.owe_network();
+}
+
+// netifd's interfaces by name.
+function by_interface(data) {
+	let by = {};
+	for (let i in ((type(data) == 'object' && type(data.interface) == 'array') ? data.interface : []))
+		if (type(i) == 'object' && type(i.interface) == 'string')
+			by[i.interface] = i;
+	return by;
 }
 
 // reconcile_one's body, under both locks and after the re-read.
@@ -536,7 +554,13 @@ function reconcile_one(uci, name, by, data) {
 	try {
 		let r = _registration.with_instance(name, function() {
 			_apply.reread(uci);
-			return reconcile_locked(uci, name, by, data, leaked);
+			// The runtime state as it is now, too: what netifd reported
+			// before the wait may be gone (the tunnel went down, an
+			// activation failed meanwhile).
+			let now = _routing.netifd_dump();
+			if (now == null)
+				return 'netifd did not answer';
+			return reconcile_locked(uci, name, by_interface(now), now, leaked);
 		}, _registration.io.tick_wait_ms);
 		out = (type(r) == 'string') ? r : (leaked ? 'leak' : 'busy');
 	} catch (e) {
@@ -560,10 +584,7 @@ function uplink_reconcile(uci) {
 		if (data == null) {
 			out = { skipped: 'netifd did not answer' };
 		} else {
-			let by = {};
-			for (let i in ((type(data.interface) == 'array') ? data.interface : []))
-				if (type(i) == 'object' && type(i.interface) == 'string')
-					by[i.interface] = i;
+			let by = by_interface(data);
 			// The endpoint guards first, for every instance — nohostroute ones
 			// and disabled ones (which lose theirs) included. Bring_up keeps
 			// them current for every package ifup; this covers the instances
@@ -595,5 +616,5 @@ function uplink_reconcile(uci) {
 	return out;
 }
 
-return { shuffle, current_key, plan_candidates, read_state, record, last_attempt_ts, mark_attempt, rotate,
+return { io, ROTATE_MAX_RUNTIME, ROLLBACK_RESERVE, shuffle, current_key, plan_candidates, read_state, record, last_attempt_ts, mark_attempt, rotate,
 	uplink_reconcile, hold_for_uninstall, UNINSTALL_MARK };

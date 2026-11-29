@@ -1371,21 +1371,55 @@ function config(sections) {
 		return uci;
 	};
 
-	// A rotation through more candidates than its time budget allows, at
-	// the longest handshake wait, every one of them failing.
+	// A rotation whose every ifup takes 30 seconds on a simulated clock
+	// (stubs/ifup, ifup-advance) and fails, through more candidates than fit.
 	let uci = setup({ max_retries: '50', verify_timeout: '30' }, { nohostroute: '1' });
 	let fleet = [];
 	for (let i = 0; i < 20; i++)
 		push(fleet, SV.server(sprintf('NL#%d', i), { country: 'nl', host: sprintf('198.51.100.%d', 10 + i) }));
 	CACHE.write_cache(CACHE.build_document('local', fleet), CMN.cache_file_path(CMN.load_settings(uci, 'main'), 'local'));
 	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+	writefile(STATE + '/clock', '0');
+	writefile(STATE + '/ifup-advance', '30');
+	let real_now = ROT.io.now;
+	let base = time();
+	ROT.io.now = function() { return base + int(trim(readfile(STATE + '/clock') || '0')); };
 	let rot = ROT.rotate(uci, 'main');
-	let allowed = int(CMN.APPLY_MAX_RUNTIME / 40);
-	check('a rotation stops trying candidates when its time budget is spent, and says so', rot.budget_spent === true &&
-		rot.tried == allowed && rot.untried == 19 - allowed && index(rot.error, 'time budget') >= 0,
+	let spent = int(trim(readfile(STATE + '/clock') || '0'));
+	ROT.io.now = real_now;
+	unlink(STATE + '/ifup-advance');
+	unlink(STATE + '/clock');
+	check('a rotation stops starting candidates at its deadline, and says so', rot.budget_spent === true &&
+		rot.tried > 0 && rot.untried > 0 && rot.tried + rot.untried == 19 && index(rot.error, 'time budget') >= 0,
 		sprintf('%J', rot));
-	check('having brought up no more candidates than the budget allows, then the previous peer',
-		ifups() == allowed + 1, ifups());
+	check('and its rollback still fits: the whole rotation stays within its bound',
+		spent <= ROT.ROTATE_MAX_RUNTIME && spent > ROT.ROTATE_MAX_RUNTIME - ROT.ROLLBACK_RESERVE - 30 &&
+		ifups() == rot.tried + 1, sprintf('%d s, %d ifups', spent, ifups()));
+
+	// Candidates that come up but never shake hands, each verified at the
+	// longest wait (stubs/wg, wg-no-handshake), on the same clock — the
+	// handshake wait counting too (stubs/sleep, sleep-advances-clock): no
+	// wait may run past the deadline, so the rollback starts by it.
+	unlink(STATE + '/ifup.log');
+	unlink(STATE + '/ifup-clock.log');
+	writefile(STATE + '/clock', '0');
+	writefile(STATE + '/ifup-advance', '5');
+	writefile(STATE + '/ifup-ok', '');
+	writefile(STATE + '/sleep-advances-clock', '');
+	writefile(STATE + '/wg-no-handshake', '');
+	base = time();
+	ROT.io.now = function() { return base + int(trim(readfile(STATE + '/clock') || '0')); };
+	rot = ROT.rotate(uci, 'main');
+	spent = int(trim(readfile(STATE + '/clock') || '0'));
+	ROT.io.now = real_now;
+	for (let f in [ 'ifup-advance', 'ifup-ok', 'sleep-advances-clock', 'wg-no-handshake', 'clock' ])
+		unlink(STATE + '/' + f);
+	let starts = filter(split(trim(readfile(STATE + '/ifup-clock.log') || ''), '\n'), (l) => l != '');
+	let rollback_at = int(starts[length(starts) - 1] || -1);
+	check('no handshake wait runs past the deadline: the rollback starts by it', rot.budget_spent === true &&
+		rollback_at >= 0 && rollback_at <= ROT.ROTATE_MAX_RUNTIME - ROT.ROLLBACK_RESERVE + 1 &&
+		spent <= ROT.ROTATE_MAX_RUNTIME, sprintf('%J', [ rot, rollback_at, spent ]));
+	unlink(STATE + '/ifup-clock.log');
 
 	// The reconcile, while it waits for the lock, sees an apply move the
 	// endpoint to another uplink and pin it there: it decides from that.
@@ -1454,6 +1488,56 @@ function config(sections) {
 	check('and stops nothing and signs nothing out', cursor().get('burrow', 'main', 'enabled') == '1' &&
 		ifdowns() == downs && length(keys(calls())) > 0, sprintf('%J', calls()));
 
+	// While the reconcile waits for the locks, the tunnel goes down and an
+	// activation failure is recorded: it decides from that, not from what
+	// netifd said before it waited.
+	uci = setup({}, { nohostroute: '1' });
+	let tunnel_up = true;
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: tunnel_up, proto: 'wireguard' } ] }; };
+	real_with = R.with_instance;
+	seen = 0;
+	R.with_instance = function(inst, fn, wait, held) {
+		if (inst == 'main' && !held && ++seen == 2) {
+			tunnel_up = false;
+			UL.park('main', A.ACTIVATION_FAILED);
+		}
+		return real_with(inst, fn, wait, held);
+	};
+	out = ROT.uplink_reconcile(uci);
+	R.with_instance = real_with;
+	check('a reconcile that waited does not report a tunnel up that went down meanwhile', out.main != 'up' &&
+		out.main != null, sprintf('%J', out));
+	check('nor clears the retry record of an activation that failed meanwhile', UL.waiting('main') == A.ACTIVATION_FAILED,
+		UL.waiting('main'));
+	UL.unpark('main');
+
+	// A disconnect whose ifdown fails is not a disconnect, and the sign-out
+	// does not go ahead on it.
+	uci = setup();
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
+	writefile(STATE + '/ifdown-fails', '1');
+	let dc = A.disconnect(uci, 'main');
+	lo = rpc.logout.call({ args: { provider: 'local' } });
+	unlink(STATE + '/ifdown-fails');
+	check('a disconnect whose ifdown fails reports it', dc.error != null && index(dc.error, 'ifdown failed') >= 0,
+		sprintf('%J', dc));
+	check('and a sign-out then keeps the session', lo.error != null && index(lo.error, 'not signed out') >= 0 &&
+		length(keys(calls())) > 0, sprintf('%J', [ lo, calls() ]));
+
+	// A sign-out with two instances, one of them busy: the other is stopped
+	// and named, nothing is signed out; asked again, it completes.
+	uci = setup();
+	global.MOCK_UCI.burrow.media = { '.type': 'instance', provider: 'local', interface: 'pv_media', enabled: '1' };
+	global.MOCK_UCI.network.pv_media = { '.type': 'interface', auto: '1' };
+	lo = R.with_instance('media', function() { return rpc.logout.call({ args: { provider: 'local' } }); });
+	check('a sign-out stops what it can and names it when another instance is busy', lo.error != null &&
+		lo.code == 'busy' && sprintf('%J', lo.stopped) == '[ "main" ]' && index(lo.error, 'already stopped: main') >= 0 &&
+		cursor().get('burrow', 'main', 'enabled') == '0' && cursor().get('burrow', 'media', 'enabled') == '1' &&
+		length(keys(calls())) > 0, sprintf('%J', lo));
+	lo = rpc.logout.call({ args: { provider: 'local' } });
+	check('and asked again once it is free, it stops the rest and signs out', lo.ok === true &&
+		cursor().get('burrow', 'media', 'enabled') == '0' && length(keys(calls())) == 0, sprintf('%J', [ lo, calls() ]));
+
 	// rpc calls while another operation holds the instance: busy at once.
 	uci = setup();
 	let answers = {}, slow = [];
@@ -1466,7 +1550,15 @@ function config(sections) {
 		}
 		return null;
 	});
+	let t0 = time();
+	answers.create_instance = R.with_instance('zed', function() {
+		return rpc.create_instance.call({ args: { instance: 'zed', provider: 'local' } });
+	});
+	if (time() - t0 > 1)
+		push(slow, 'create_instance');
 	check('no rpc call waits for a busy instance', length(slow) == 0, sprintf('%J', slow));
+	check('creating an instance whose name is busy answers busy too, and creates nothing',
+		answers.create_instance.code == 'busy' && cursor().get('burrow', 'zed') == null, sprintf('%J', answers.create_instance));
 	check('each answers busy', answers.key_renew.code == 'busy' && answers.apply.code == 'busy' &&
 		answers.rotate_now.busy === true && answers.disconnect.code == 'busy' &&
 		answers.clear_credentials.code == 'busy' && answers.delete_instance.code == 'busy', sprintf('%J', answers));

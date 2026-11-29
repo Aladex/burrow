@@ -11,10 +11,18 @@
 //       killed process would
 //   -D mode=release -D name=<instance>
 //       asks to let a lock go that this process does not hold
+//   -D mode=reclaim -D name=<instance> -D go=<path> -D out=<path>
+//       waits for `go` to exist, then tries to take the lock at once; writes
+//       "won" and, after holding it a moment, whether the lock still names
+//       it ("kept") or "busy" to `out`
+//   -D mode=rotate
+//       a rotation of `main` that may not wait (rpc), timed by the caller;
+//       prints its answer
 
 'use strict';
 
-import { writefile } from 'fs';
+import { writefile, readfile } from 'fs';
+import { cursor } from 'uci';
 const _common = require('burrow.common');
 const R = require('burrow.registration');
 
@@ -30,4 +38,18 @@ if (global.mode == 'hold') {
 	_common.acquire_owned_lock(path);
 } else if (global.mode == 'release') {
 	_common.release_owned_lock(path);
+} else if (global.mode == 'reclaim') {
+	while (readfile(global.go) == null)
+		sleep(2);
+	let got = _common.acquire_owned_lock(path);
+	if (got) {
+		sleep(300);
+		let still = trim(readfile(path) || '') == _common.lock_owner();
+		writefile(global.out, still ? 'won kept' : 'won lost');
+		_common.release_owned_lock(got);
+	} else {
+		writefile(global.out, 'busy');
+	}
+} else if (global.mode == 'rotate') {
+	printf('%J\n', require('burrow.rotate').rotate(cursor(), 'main', 0));
 }

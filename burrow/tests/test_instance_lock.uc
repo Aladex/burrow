@@ -125,5 +125,112 @@ let ran = function() { return true; };
 	unlink(LOCK);
 }
 
+// Two processes reclaiming the same stale lock at the same moment: one wins,
+// and the other does not remove the winner's fresh lock. Repeated, since a
+// race shows itself only now and then.
+{
+	let rounds = 12, ok_rounds = 0, detail = [];
+	for (let i = 0; i < rounds; i++) {
+		unlink(LOCK);
+		unlink(LOCK + '.takeover');
+		child('-D mode=die -D name=lk', false);
+		let go = RUN + '/reclaim-go', a = RUN + '/reclaim-a', b = RUN + '/reclaim-b';
+		unlink(go);
+		unlink(a);
+		unlink(b);
+		child('-D mode=reclaim -D name=lk -D go=' + go + ' -D out=' + a, true);
+		child('-D mode=reclaim -D name=lk -D go=' + go + ' -D out=' + b, true);
+		sleep(100);
+		writefile(go, '');
+		until(function() { return readfile(a) != null && readfile(b) != null; }, 5000);
+		let ra = readfile(a), rb = readfile(b);
+		let wins = (index(ra || '', 'won') == 0 ? 1 : 0) + (index(rb || '', 'won') == 0 ? 1 : 0);
+		let lost = (ra == 'won lost' || rb == 'won lost');
+		// Both winning in turn is fine (the first let go before the second
+		// looked); two holding it at once is not, and shows as "lost".
+		if (wins >= 1 && !lost)
+			ok_rounds++;
+		else
+			push(detail, [ ra, rb ]);
+	}
+	check('two simultaneous reclaimers never both hold the lock, nor remove each other\'s', ok_rounds == rounds,
+		sprintf('%J', detail));
+	unlink(LOCK);
+}
+
+// The loser of such a race at its worst: it read the stale lock, and only
+// gets to take it over after the winner has done so and let the marker go.
+// What it read is no longer there, so it removes nothing.
+{
+	unlink(LOCK);
+	unlink(MARKER);
+	child('-D mode=hold -D name=lk -D ms=2000 -D marker=' + MARKER, true);
+	until(function() { return readfile(MARKER) != null; }, 5000);
+	let winner = trim(readfile(LOCK) || '');
+	let fh = _common.take_over(LOCK, '1 1');
+	if (fh)
+		fh.close();
+	check('a takeover from a stale reading leaves the winner\'s lock in place', fh == null &&
+		trim(readfile(LOCK) || '') == winner && _common.owner_alive(winner) === true, readfile(LOCK));
+	until(function() { return stat(LOCK) == null; }, 5000);
+}
+
+// An owner whose lock was taken over (it was judged gone) and that lets go
+// late does not remove the lock of the process that replaced it.
+{
+	unlink(LOCK);
+	unlink(MARKER);
+	let mine = _common.acquire_owned_lock(LOCK);
+	// What a takeover saw: an owner that cannot be alive.
+	writefile(LOCK, '1 1\n');
+	child('-D mode=hold -D name=lk -D ms=2000 -D marker=' + MARKER, true);
+	until(function() { return readfile(MARKER) != null; }, 5000);
+	_common.release_owned_lock(mine);
+	check('a replaced owner letting go late leaves the replacement\'s lock alone', mine != null &&
+		stat(LOCK) != null && _common.owner_alive(trim(readfile(LOCK) || '')) === true, readfile(LOCK));
+	until(function() { return stat(LOCK) == null; }, 5000);
+}
+
+// A takeover marker left by a process that died in the middle of one is
+// cleared once it is old, and the stale lock is then taken over.
+{
+	unlink(LOCK);
+	child('-D mode=die -D name=lk', false);
+	writefile(LOCK + '.takeover', '');
+	system([ 'touch', '-d', '@' + (time() - 60), LOCK + '.takeover' ]);
+	let first = _common.acquire_owned_lock(LOCK);
+	check('an old takeover marker is cleared', first == null && stat(LOCK + '.takeover') == null);
+	check('and the next attempt takes the stale lock over', R.with_instance('lk', ran, 0) === true);
+	unlink(LOCK);
+}
+
+// A rotation that cannot have the instance lock answers at once: nothing
+// was done, so there is nothing to wait for or heal. Measured in real time,
+// in a child whose `sleep` is the real one (the suite's stub returns at
+// once and would hide a wait).
+{
+	let cfg = RUN + '/rotate-busy-uci.json';
+	writefile(cfg, sprintf('%J', { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+		enabled: '1' } }, network: {}, firewall: {}, dhcp: {} }));
+	let path = join(':', filter(split(getenv('PATH'), ':'), (p) => index(p, '/stubs') < 0));
+	let out = null, took = null;
+	R.with_instance('main', function() {
+		let t0 = time();
+		let p = require('fs').popen(sprintf('BURROW_MOCK_UCI=%s PATH=%s %s %s -L %s/fixtures/loader/*.uc -D mode=rotate ' +
+			'-D name=main -S %s/instance-lock.uc 2>/dev/null', cfg, path, getenv('UCODE') || 'ucode',
+			getenv('PVT_UCODE_L') || '', getenv('PVT_TESTS'), getenv('PVT_HELPERS')), 'r');
+		out = p ? trim(p.read('all')) : '';
+		if (p)
+			p.close();
+		took = time() - t0;
+		return null;
+	}, 0);
+	let res = null;
+	try { res = json(out); } catch (e) { res = null; }
+	check('a rotation of a busy instance answers busy at once, without healing anything', type(res) == 'object' &&
+		res.busy === true && took <= 1, sprintf('%J', [ out, took ]));
+	unlink(cfg);
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL INSTANCE LOCK TESTS PASSED');
 exit(fails ? 1 : 0);

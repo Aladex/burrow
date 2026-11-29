@@ -16,5 +16,14 @@
 # was never made unless something writes it down.
 state="${BURROW_STATE_DIR:-/tmp/burrow-test-state}"
 printf 'ifup %s\n' "$1" >> "$state/ifup.log"
+# A slow ifup, on a simulated clock: with ifup-advance holding a number of
+# seconds, every call adds them to the clock file a test reads its time from
+# (test_instance.uc, the rotation deadline). Nothing real waits.
+if [ -f "$state/ifup-advance" ]; then
+	now=$(cat "$state/clock" 2>/dev/null || echo 0)
+	# When each ifup started, on that clock.
+	printf '%s\n' "$now" >> "$state/ifup-clock.log"
+	echo $((now + $(cat "$state/ifup-advance"))) > "$state/clock"
+fi
 [ -f "$state/ifup-ok" ] || exit 1
 exit 0

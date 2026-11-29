@@ -15,4 +15,9 @@
 # how many times. run.sh gives every run its own state directory, so the log
 # cannot leak between runs.
 printf '%s\n' "$1" >> "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/ifdown.log"
+# A test that needs ifdown to fail opts in with ifdown-fails (the exit status
+# it should report).
+if [ -f "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/ifdown-fails" ]; then
+	exit "$(cat "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/ifdown-fails")"
+fi
 exit 0

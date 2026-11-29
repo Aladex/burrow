@@ -1515,8 +1515,13 @@ function disconnect(uci, instance, wait_ms) {
 			uci.set('network', iface, 'auto', '0');
 			uci.commit('network');
 		}
-		run([ 'ifdown', iface ]);
+		let down = run([ 'ifdown', iface ]);
 		restore_wan_default(snap);
+		// Disabled in the configuration, but the tunnel may still be up: not
+		// a disconnect, and a sign-out must not go ahead on it.
+		if (down.code != 0)
+			return { error: sprintf('%s is disabled, but ifdown failed (exit %d); its tunnel may still be up',
+				iface, down.code), code: 'provider' };
 		return { ok: true, interface: iface };
 	}, (wait_ms != null) ? wait_ms : _registration.io.catch_up_wait_ms);
 	if (type(out.error) == 'object')

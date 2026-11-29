@@ -747,6 +747,29 @@ function owner_alive(text) {
 	return process_identity(m[1]) === m[0];
 }
 
+// Take over `path`, whose content was `held` when its owner was found gone.
+// One contender at a time, under the takeover marker: two that both found it
+// stale must not both remove it. And only while it still says `held` — a
+// contender that read it before another one took it over (and let the marker
+// go) sees the new owner's content there and must not remove that lock.
+// Returns an open handle on the new lock file, or null.
+function take_over(path, held) {
+	let marker = path + '.takeover';
+	let tm = open(marker, 'wx');
+	if (!tm) {
+		let ms = stat(marker);
+		if (ms && ms.mtime && time() - ms.mtime > TAKEOVER_STALE)
+			unlink(marker);
+		return null;
+	}
+	tm.close();
+	if (trim(readfile(path) || '') == held)
+		unlink(path);
+	let fh = open(path, 'wx');
+	unlink(marker);
+	return fh;
+}
+
 // Take `path` for this process. Returns the path token, or null when a live
 // owner holds it (or another process is taking over a stale one right now).
 function acquire_owned_lock(path) {
@@ -764,24 +787,7 @@ function acquire_owned_lock(path) {
 			if (!st || !st.mtime || time() - st.mtime <= OWNED_LOCK_LAST_RESORT)
 				return null;
 		}
-		// Its owner is gone. Taken over by one contender at a time: two that
-		// both found it stale must not both remove it, or the second would
-		// remove the first one's fresh lock.
-		let marker = path + '.takeover';
-		let tm = open(marker, 'wx');
-		if (!tm) {
-			let ms = stat(marker);
-			if (ms && ms.mtime && time() - ms.mtime > TAKEOVER_STALE)
-				unlink(marker);
-			return null;
-		}
-		tm.close();
-		// Still the same dead owner (nobody took it over in between): ours
-		// to remove.
-		if (trim(readfile(path) || '') == held)
-			unlink(path);
-		fh = open(path, 'wx');
-		unlink(marker);
+		fh = take_over(path, held);
 		if (!fh)
 			return null;
 	}
@@ -873,6 +879,6 @@ return {
 	validate_country_code, validate_location_code, validate_instance, validate_routing_table, validate_dir,
 	ip_words, ip_in_prefix,
 	load_settings, list_instances, globals_section, cache_file_path, iso_ts, redact, log,
-	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, lock_owner, owner_alive,
+	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip
 };

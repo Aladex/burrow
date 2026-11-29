@@ -17,4 +17,13 @@
 # NOT used for the router-advertisement readiness wait, which pauses with
 # ucode's own sleep() builtin and is therefore unaffected — that one is
 # shortened honestly, through BURROW_RA_SETTLE_MS (see run.sh).
+#
+# A test that runs the production code on a simulated clock opts in with
+# sleep-advances-clock: every call then adds its seconds to the clock file
+# that test reads its time from (test_instance.uc, the rotation deadline).
+state="${BURROW_STATE_DIR:-/tmp/burrow-test-state}"
+if [ -f "$state/sleep-advances-clock" ]; then
+	now=$(cat "$state/clock" 2>/dev/null || echo 0)
+	echo $((now + ${1%%.*})) > "$state/clock"
+fi
 exit 0
