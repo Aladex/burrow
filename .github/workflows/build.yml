@@ -130,6 +130,8 @@ jobs:
       # is added by adding its name here.
       PACKAGES: burrow luci-app-burrow
     strategy:
+      # One flavour failing must not cancel the other: each is its own verdict.
+      fail-fast: false
       matrix:
         include:
           - flavor: opkg
@@ -201,14 +203,17 @@ jobs:
           key: openwrt-dl-burrow-${{ matrix.flavor }}-${{ env.SDK }}
           restore-keys: |
             openwrt-dl-burrow-
-      - name: Cache build state (feeds, staging_dir, build_dir)
+      # feeds/ and tmp/ are deliberately NOT cached. On 24.10 the base feed is
+      # pinned to a release tag, so a restored feeds/ checkout sits on a
+      # detached HEAD and `feeds update` dies on its `git pull` (measured on
+      # the first warm run). tmp/ holds the package index derived from feeds/,
+      # so it goes with it. Both are cheap to rebuild; the toolchain is not.
+      - name: Cache build state (staging_dir, build_dir)
         uses: actions/cache@v6
         with:
           path: |
-            ${{ env.SDKDIR }}/feeds
             ${{ env.SDKDIR }}/staging_dir
             ${{ env.SDKDIR }}/build_dir
-            ${{ env.SDKDIR }}/tmp
           key: openwrt-build-burrow-${{ matrix.flavor }}-${{ env.SDK }}-${{ env.SDK_SHA256 }}
 
       - name: Build both packages

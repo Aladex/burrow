@@ -41,6 +41,8 @@ jobs:
       # is added by adding its name here.
       PACKAGES: burrow luci-app-burrow
     strategy:
+      # One flavour failing must not cancel the other: each is its own verdict.
+      fail-fast: false
       matrix:
         include:
           - flavor: opkg
