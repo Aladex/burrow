@@ -463,6 +463,11 @@ function account_with_state(uci, label) {
 	eq('the default mode stays, the pin goes, missing locations go, the legacy filter goes with a list',
 		[ p.set, sort(p.unset), length(p.needs) ],
 		[ { locations: [ 'nl' ] }, [ 'country_code', 'fixed_server', 'local_port' ], 0 ]);
+	p = A.switch_plan({ hop_mode: 'standard', entry_fixed_server: 'SE#1', locations: [ 'nl' ] }, local, local, codes,
+		'local', 'local');
+	ok('a pinned entry server goes with a move as a pinned exit does, and says so',
+		index(p.unset, 'entry_fixed_server') >= 0 &&
+		length(filter(p.notes, (n) => index(n, 'pinned entry server was dropped') >= 0)) == 1);
 	p = A.switch_plan({ hop_mode: 'standard', locations: [ 'de' ], country_code: 'nl' }, local, auth, codes, 'local',
 		'local');
 	eq('a legacy filter the new list offers still goes while a location set governs', p.unset, [ 'country_code' ]);

@@ -21,8 +21,24 @@ function selectCaps() {
 
 const city = (code, name, multihop) => ({ code, name, modes: { standard: { count: 1 }, multihop: { count: multihop } } });
 
+// The servers a `servers` call answers, by country; NL#9 serves only the
+// standard mode.
+const RELAYS = [
+	{ id: 'SE#1', name: 'SE#1', country: 'se', city: 'Stockholm', city_code: 'se-sto', load: 20, hop_modes: [ 'standard', 'multihop' ] },
+	{ id: 'SE#2', name: 'SE#2', country: 'se', city: 'Gothenburg', city_code: 'se-got', load: 60, hop_modes: [ 'standard', 'multihop' ] },
+	{ id: 'NL#1', name: 'NL#1', country: 'nl', city: 'Amsterdam', city_code: 'nl-ams', load: 40, hop_modes: [ 'standard', 'multihop' ] },
+	{ id: 'NL#9', name: 'NL#9', country: 'nl', city: 'Amsterdam', city_code: 'nl-ams', load: 10, hop_modes: [ 'standard' ] }
+];
+const serverCalls = [];
+function servers(aid, codes, hop) {
+	serverCalls.push([ codes.slice().sort(), hop ]);
+	return { available: true, relays: RELAYS.filter((r) => codes.some((c) => c === r.country || c === r.city_code) &&
+		(!hop || r.hop_modes.includes(hop))) };
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
 function build(uciOpts) {
-	const L = loadView({ uci: F.uciWith(uciOpts), rpc: { servers: { relays: [], available: true } } });
+	const L = loadView({ uci: F.uciWith(uciOpts), rpc: { servers } });
 	const rec = F.record({ caps: selectCaps(), plugin: F.plugin({ hopModes: {
 		standard: { label: 'Standard' }, multihop: { label: 'Multihop' } } }) });
 	const ctx = F.ctxWith(L.spec, { locations: F.tree([
@@ -171,6 +187,114 @@ test('outside a select-entry mode the saved entry locations are left alone', () 
 	assert.deepEqual(L.uciData.burrow.main.entry_locations, [ 'ch' ]);
 });
 
+// ── the entry server ─────────────────────────────────────────────────────
+
+test('the entry server row is the exit\'s Server control, under Entry, Automatic by default', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ] });
+	await tick();
+	const es = ctx.entrySrv;
+	assert.ok(es && es.srvTrigger && es.srvPanel, 'no entry server control');
+	assert.ok(es.srvTrigger.attrs.class.split(' ').includes('bw-srv-trigger'));
+	assert.ok(es.srvPanel.attrs.class.split(' ').includes('bw-srv-panel'));
+	assert.equal(text(es.srvTrigger), 'Automatic server');
+	assert.ok(!ctx.entrySrvRow.classList.contains('hidden'));
+	assert.match(text(ctx.entrySrvRow), /rotation/i, 'the help says what a pinned entry does to rotation');
+});
+
+test('the entry server list is every server that carries the mode, grouped by country with flags', async () => {
+	serverCalls.length = 0;
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'nl' ] });
+	await tick();
+	assert.ok(serverCalls.some((c) => JSON.stringify(c) === JSON.stringify([ [ 'nl', 'se' ], 'multihop' ])),
+		'the entry list was not asked for every country of the mode: ' + JSON.stringify(serverCalls));
+	ctx.skOpenPanel(ctx.entrySrv);
+	const panel = ctx.entrySrv.srvPanel;
+	const groups = findAllClass(panel, 'bw-srv-grp').map(text);
+	assert.equal(groups.length, 2);
+	assert.ok(groups.some((g) => /Sweden \(2\)/.test(g)) && groups.some((g) => /Netherlands \(1\)/.test(g)), groups.join(' | '));
+	assert.ok(groups.every((g) => /^\S+ /.test(g) && g.codePointAt(0) > 0x1F000), 'a group without its flag');
+	assert.equal(byKey(panel, 'entry-srv:NL#9'), null, 'a server without the mode was offered');
+});
+
+test('a pinned entry server is saved, shown, and Automatic removes it; the exit\'s pin is not touched', async () => {
+	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], fixed_server: 'NL#1' });
+	await tick();
+	ctx.skOpenPanel(ctx.entrySrv);
+	byKey(ctx.entrySrv.srvPanel, 'entry-srv:SE#2').attrs.click(EV);
+	assert.equal(ctx.entrySrv._serverChosen, 'SE#2');
+	assert.equal(ctx._serverChosen, 'NL#1', 'pinning the entry changed the exit pin');
+	assert.ok(ctx.entrySrv.srvPanel.classList.contains('hidden'));
+	assert.ok(ctx._srvOpen !== true);
+	assert.match(text(ctx.entrySrv.srvTrigger), /Gothenburg \/ SE#2/);
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.entry_fixed_server, 'SE#2');
+	assert.equal(L.uciData.burrow.main.fixed_server, 'NL#1');
+	ctx.entrySrv.srvClear.attrs.click(EV);
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.entry_fixed_server, undefined, 'Automatic kept the entry pin');
+});
+
+test('the entry server trigger opens the entry\'s list, and the exit\'s stays closed', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ] });
+	await tick();
+	ctx.entrySrv.srvTrigger.attrs.click(EV);
+	assert.ok(ctx.entrySrv._srvOpen && !ctx.entrySrv.srvPanel.classList.contains('hidden'));
+	assert.ok(!ctx._srvOpen && ctx.srvPanel.classList.contains('hidden'), 'the exit\'s server list opened');
+	assert.ok(byKey(ctx.entrySrv.srvPanel, 'entry-srv:SE#1'), 'the entry list carries the exit\'s keys');
+});
+
+test('a pinned entry server leaves rotation on, unlike a pinned exit', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], rotation_enabled: '1' });
+	await tick();
+	ctx.skSetChosen(ctx.entrySrv, 'SE#1');
+	assert.equal(ctx.rotEnable.disabled, false, 'an entry pin turned rotation off');
+	assert.equal(ctx.rotEnable.checked, true);
+});
+
+test('a saved entry pin shows on the trigger; outside a select-entry mode the row hides and the pin stays', async () => {
+	let { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_fixed_server: 'SE#1' });
+	await tick();
+	assert.match(text(ctx.entrySrv.srvTrigger), /Stockholm \/ SE#1/);
+	const b = build({ hop_mode: 'standard', locations: [ 'se' ], entry_fixed_server: 'SE#1' });
+	await tick();
+	assert.ok(b.ctx.entrySrvRow.classList.contains('hidden'));
+	b.ctx.collectIntoUci();
+	assert.equal(b.L.uciData.burrow.main.entry_fixed_server, 'SE#1');
+});
+
+test('the two location pickers have their own accessible names', () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'se' ] });
+	const exitName = ctx.poolTrigger.attrs['aria-label'];
+	const entryName = ctx.entryPool.poolTrigger.attrs['aria-label'];
+	assert.ok(exitName && entryName && exitName !== entryName, JSON.stringify([ exitName, entryName ]));
+	assert.equal(text(ctx.poolTrigger), text(ctx.entryPool.poolTrigger), 'the visible text changed');
+});
+
+test('a click outside closes the entry panel, and only it', () => {
+	let captured = null;
+	const before = globalThis.document;
+	globalThis.document = { addEventListener: (ev, fn, capture) => { if (ev === 'click' && capture) captured = fn; } };
+	try {
+		const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'se' ] });
+		ctx._outsideBound = false;
+		ctx.bindOutsideClose();
+		assert.ok(captured, 'no document click listener');
+		openEntry(ctx);
+		assert.ok(ctx.entryPool._poolOpen);
+		const outside = { contains: () => false };
+		captured({ target: outside });
+		assert.ok(!ctx.entryPool._poolOpen, 'the entry panel stayed open');
+		assert.ok(ctx.entryPool.poolPanel.classList.contains('hidden'));
+		ctx.poolOpenPanel();
+		openEntry(ctx);
+		captured({ target: ctx.poolPanel });
+		assert.ok(ctx._poolOpen, 'a click inside the exit panel closed it');
+		assert.ok(!ctx.entryPool._poolOpen, 'a click in the exit panel left the entry panel open');
+	} finally {
+		globalThis.document = before;
+	}
+});
+
 // ── the status card ──────────────────────────────────────────────────────
 
 function card(detail, over) {
@@ -197,6 +321,16 @@ test('the card names the entry: its place and its server', () => {
 	assert.match(facts.Entry || '', /Stockholm/);
 	assert.match(facts.Entry || '', /\(se-sto-wg-002\)/);
 	assert.doesNotMatch(notes, /entry/i, 'a note for an entry that is near and in another country');
+});
+
+test('a pinned entry reads as pinned on the card, and one that cannot be used says why', () => {
+	let { facts, notes } = card({ country: 'se', city: 'se-sto', basis: 'pinned', same_country: false, zone: null },
+		{ entry_pin: { server: 'se-sto-wg-002', unmet: null } });
+	assert.match(facts.Entry || '', /\(se-sto-wg-002\), pinned/);
+	assert.doesNotMatch(notes, /picked anywhere|cannot be used/);
+	({ notes } = card(null, { entry_pin: { server: 'xx-gone-wg-9',
+		unmet: 'the pinned entry server xx-gone-wg-9 is not in the server list' } }));
+	assert.match(notes, /pinned entry server xx-gone-wg-9 cannot be used: the pinned entry server xx-gone-wg-9 is not in the server list/);
 });
 
 test('a one-hop tunnel has no entry on the card', () => {

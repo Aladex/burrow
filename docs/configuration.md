@@ -80,6 +80,7 @@ number is ignored and rebuilt from the numbers in use, with a log line.
 | `hop_mode` | the provider's first | One of the provider's connection kinds: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. A mode the provider does not offer makes the instance not runnable; it never falls back to another |
 | `locations` (list) | — | Countries (`ch`) and/or cities (`nl-amsterdam`) to connect and rotate across. Empty: the `country_code`/`city_code` pair below is used |
 | `entry_locations` (list) | — | For a hop mode whose entry burrow picks (Mullvad multihop): where the tunnel may enter, in the same codes. Empty: automatic, near this router (by `system.@system[0].zonename`): a server in the city nearest to the router, or in another city at most 500 km further from the router than that one. Either way never in the exit's country while another is left |
+| `entry_fixed_server` | — | For a hop mode whose entry burrow picks (Mullvad multihop): pin the entry server by its name, as `fixed_server` pins the exit. It wins over `entry_locations`, may be in the exit's country, and does not stop rotation or the watchdog. A pin that is not in the list or does not carry the mode fails the connect, as a pinned exit does. A move to another account removes it; outside such a hop mode it is kept and ignored |
 | `country_code`, `city_code` | — | The single-country selection of the earliest versions; read only when `locations` is empty |
 | `fixed_server` | — | Pin one server by its name (Proton `NL#85`, NordVPN and Mullvad: the hostname; WireGuard: `<name>.<n>`, the import's name and the peer's number, `home.1`). Disables rotation and the watchdog |
 | `rotation_enabled` | `0` | Automatic rotation |
@@ -152,7 +153,8 @@ Written by burrow, not by you:
   `vpn_type 'burrow'`, `private_key`, `addresses`, `ip4table`/`ip6table`,
   `mtu`, `dns`, and the stamps `burrow_gateway` (the server id),
   `burrow_country_code`, `burrow_city_code`, `burrow_ipv6`,
-  `burrow_ipv6_unmet`, `burrow_last_applied`, `burrow_registration`,
+  `burrow_ipv6_unmet`, `burrow_entry_pin_unmet` (why the pinned entry server
+  cannot be used), `burrow_last_applied`, `burrow_registration`,
   `burrow_managed_routing`, `burrow_managed_dns`; and the tunnel's own path:
   `tunlink` with `burrow_tunlink` recording that burrow wrote it
   ([Traffic routing](routing.md#the-tunnels-own-path)). `nohostroute '1'` is
@@ -164,7 +166,7 @@ Written by burrow, not by you:
   `preshared_key` (an imported WireGuard peer that carries one),
   `route_allowed_ips`; for a multihop entry, the stamps `burrow_entry` (the
   entry server), `burrow_entry_country`, `burrow_entry_city`,
-  `burrow_entry_basis` (`near`, `chosen` or `anywhere`: how it was picked) and
+  `burrow_entry_basis` (`near`, `chosen`, `anywhere` or `pinned`: how it was picked) and
   `burrow_entry_zone` (the router's time zone it was picked by, absent when
   that zone named no place). A rollback restores them with the peer and with
   the interface's `burrow_country_code` and `burrow_city_code`.

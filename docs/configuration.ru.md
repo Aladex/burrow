@@ -81,6 +81,7 @@ config globals 'globals'
 | `hop_mode` | первый режим провайдера | Один из режимов подключения провайдера: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. Режим, которого провайдер не предлагает, делает инстанс нерабочим; на другой он никогда не переходит |
 | `locations` (list) | — | Страны (`ch`) и/или города (`nl-amsterdam`) для подключения и ротации. Пусто — используется пара `country_code`/`city_code` ниже |
 | `entry_locations` (list) | — | Для режима, где вход выбирает burrow (Multihop у Mullvad): где туннель может входить, в тех же кодах. Пусто — автоматически, рядом с роутером (по `system.@system[0].zonename`): сервер в ближайшем к роутеру городе или в другом городе, который дальше от роутера, чем ближайший, не больше чем на 500 км. В обоих случаях не в стране выхода, пока есть другая |
+| `entry_fixed_server` | — | Для режима, где вход выбирает burrow (Multihop у Mullvad): закрепить сервер входа по имени, как `fixed_server` закрепляет выход. Важнее `entry_locations`, может быть в стране выхода, не выключает ротацию и watchdog. Закрепление, которого нет в списке или которое не поддерживает режим, проваливает подключение, как закреплённый выход. Перенос на другой аккаунт его снимает; вне такого режима оно хранится и не действует |
 | `country_code`, `city_code` | — | Выбор одной страны из первых версий; читается, только когда `locations` пуст |
 | `fixed_server` | — | Закрепить один сервер по имени (Proton `NL#85`, NordVPN и Mullvad — hostname; WireGuard — `<name>.<n>`, имя импорта и номер пира, `home.1`). Отключает ротацию и watchdog |
 | `rotation_enabled` | `0` | Автоматическая ротация |
@@ -152,6 +153,7 @@ config globals 'globals'
   `vpn_type 'burrow'`, `private_key`, `addresses`, `ip4table`/`ip6table`,
   `mtu`, `dns` и отметки `burrow_gateway` (id сервера),
   `burrow_country_code`, `burrow_city_code`, `burrow_ipv6`, `burrow_ipv6_unmet`,
+  `burrow_entry_pin_unmet` (почему закреплённый вход нельзя использовать),
   `burrow_last_applied`, `burrow_registration`, `burrow_managed_routing`,
   `burrow_managed_dns`; и путь самого туннеля: `tunlink` с `burrow_tunlink`,
   отмечающим, что его записал burrow
@@ -164,7 +166,7 @@ config globals 'globals'
   `preshared_key` (импортированный пир WireGuard, у которого он есть),
   `route_allowed_ips`; для входа Multihop — отметки `burrow_entry` (сервер
   входа), `burrow_entry_country`, `burrow_entry_city`, `burrow_entry_basis`
-  (`near`, `chosen` или `anywhere`: как он выбран) и `burrow_entry_zone`
+  (`near`, `chosen`, `anywhere` или `pinned`: как он выбран) и `burrow_entry_zone`
   (часовой пояс роутера, по которому он выбран; нет, если пояс не называл
   места). Откат возвращает их вместе с пиром и с `burrow_country_code` и
   `burrow_city_code` интерфейса.

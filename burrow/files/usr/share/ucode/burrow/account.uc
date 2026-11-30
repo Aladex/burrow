@@ -650,6 +650,10 @@ function switch_plan(raw, from_caps, to_caps, to_codes, old_provider, new_provid
 		push(out.unset, 'fixed_server');
 		push(out.notes, 'the pinned server was dropped: a server id belongs to one account\'s list');
 	}
+	if (raw.entry_fixed_server != null && raw.entry_fixed_server != '') {
+		push(out.unset, 'entry_fixed_server');
+		push(out.notes, 'the pinned entry server was dropped: a server id belongs to one account\'s list');
+	}
 
 	let locs = as_list(raw.locations), entry = as_list(raw.entry_locations);
 	let keep = function(list, name, what) {

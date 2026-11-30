@@ -152,6 +152,7 @@ function write_relay(uci, iface, server, peer, s, entry, basis, zone) {
 	uci.set('network', iface, 'vpn_type', 'burrow');
 	uci.set('network', iface, 'auto', '1');
 	uci.delete('network', iface, 'burrow_ipv6_unmet');
+	uci.delete('network', iface, 'burrow_entry_pin_unmet');
 
 	if (s.routing_table && s.routing_table != '') {
 		uci.set('network', iface, 'ip4table', s.routing_table);
@@ -198,6 +199,50 @@ function write_relay(uci, iface, server, peer, s, entry, basis, zone) {
 			uci.delete('network', sec, 'burrow_' + k);
 }
 
+// The pinned entry server (`entry_fixed_server`) of a hop mode whose entry
+// the core selects: { relay }, or { error } when it cannot be used, or null
+// when nothing is pinned or the mode selects no entry. It is held to what a
+// pinned exit is held to: in the list, in the account's plan, serving the
+// hop mode. Unlike a pinned exit it may be in the exit's own country: the
+// user chose it.
+function pinned_entry(cache, s) {
+	let pin = s.entry_fixed_server;
+	if (s.mode_entry != 'select' || pin == null || pin == '')
+		return null;
+	let relay = by_id(cache, pin, s.tier);
+	if (!relay)
+		return { error: cache.error ? list_unreadable(cache)
+			: ((s.tier != null && by_id(cache, pin)) ? sprintf('the pinned entry server %s is not in this account\'s plan', pin)
+				: sprintf('the pinned entry server %s is not in the server list', pin)) };
+	if (index(relay.hop_modes || [], s.hop_mode) < 0)
+		return { error: sprintf('the pinned entry server %s does not serve hop mode "%s"', relay.id, s.hop_mode) };
+	return { relay: relay };
+}
+
+// Why the pinned entry server cannot be used, on the interface for the
+// status (burrow_entry_pin_unmet); a peer written clears it (write_relay).
+function mark_entry_pin_unmet(uci, s, why) {
+	let iface = validate_interface(s.interface);
+	if (!iface || uci.get('network', iface) == null)
+		return false;
+	uci.set('network', iface, 'burrow_entry_pin_unmet', why);
+	uci.commit('network');
+	return true;
+}
+
+// A pinned entry that cannot be used stops a connect before anything is
+// written, as a pinned exit that cannot does: { error } for the caller, the
+// reason stamped (not for a list that could not be read, which is no fault
+// of the pin); null when there is nothing in the way.
+function entry_pin_refusal(uci, cache, s) {
+	let pin = pinned_entry(cache, s);
+	if (!pin || !pin.error)
+		return null;
+	if (!cache.error)
+		mark_entry_pin_unmet(uci, s, pin.error);
+	return { error: pin.error };
+}
+
 // The peer for one candidate server, from the instance's provider. For a hop
 // mode whose entry the core selects, an entry server is chosen first
 // (burrow.select pick_entry, near the router's time zone unless the instance
@@ -209,7 +254,16 @@ function write_relay(uci, iface, server, peer, s, entry, basis, zone) {
 function build_peer(env, server) {
 	let s = env.res.s;
 	let entry = null, basis = null, zone = null;
-	if (s.mode_entry == 'select') {
+	let pin = pinned_entry(env.cache, s);
+	if (pin) {
+		// The pin is the entry, before the locations and the router's place.
+		if (pin.error)
+			return { error: pin.error };
+		if (pin.relay.id == server.id)
+			return { error: sprintf('the pinned entry server %s is this exit', server.id) };
+		entry = pin.relay;
+		basis = 'pinned';
+	} else if (s.mode_entry == 'select') {
 		// The zone table is loaded only here, by a process that picks an
 		// entry near the router.
 		let place = (type(s.entry_locations) == 'array' && length(s.entry_locations)) ? null
@@ -1085,6 +1139,12 @@ function apply_inner(uci, instance) {
 	let endpoint_of = function() {
 		return endpoint_text(env.peer);
 	};
+
+	// A pinned entry that cannot be used stops the apply here, as a pinned
+	// exit that cannot does just below: nothing is written.
+	let entry_refused = entry_pin_refusal(uci, cache, s);
+	if (entry_refused)
+		return { state: 'failure', error: entry_refused.error };
 
 	if (s.fixed_server && s.fixed_server != '') {
 		let relay = by_id(cache, s.fixed_server, s.tier);
@@ -1982,7 +2042,7 @@ return {
 	instance_of,
 	verify_handshake, connect_one, apply, disconnect, clear_credentials,
 	tear_down_peer, saved_ipv6_capable, drop_noncompliant_peer, teardown_note,
-	mark_ipv6_unmet,
+	mark_ipv6_unmet, pinned_entry, entry_pin_refusal,
 	write_apply_status, read_apply_status, apply_running, apply_status_report,
 	run_apply, start_apply,
 	create_instance, delete_instance, restore_wan_default, wan_default_snapshot, stop_tunnel_keep_guards,

@@ -258,6 +258,18 @@ Rechtsordnung. Enthalten die gewählten Standorte nur das Land des Ausgangs,
 nimmt burrow es, und die Statuskarte sagt, dass beide Hops in einem Land
 liegen. Rotation und Watchdog wählen jeden neuen Eintritt genauso.
 
+**Entry server** unter Entry legt einen Server als Eintritt fest, in derselben
+Art Liste wie der **Server** des Ausgangs: jeder Server, der den Modus trägt,
+nach Ländern. Ein festgelegter Eintritt gilt für jede Verbindung, was auch
+Entry sagt, und auch im Land des Ausgangs; die Zeile Entry der Statuskarte
+sagt *pinned*. Anders als ein festgelegter Ausgang schaltet er Rotation und
+Watchdog nicht ab: Der Ausgang rotiert weiter, der Eintritt bleibt. Verlässt
+der festgelegte Eintritt die Serverliste oder trägt er den Modus nicht mehr,
+verbindet nichts, wie bei einem festgelegten Ausgang, und die Statuskarte
+sagt warum, bis du einen anderen wählst oder **Automatic server**
+zurückstellst. Ein Umzug auf ein anderes Konto hebt die Festlegung auf, denn
+ein Server gehört zur Liste eines Kontos.
+
 **Locations** ist die Menge, innerhalb derer die Instanz verbindet und rotiert.
 Ein Klick auf ein Land wählt es komplett aus, und **Show cities** rechts daneben
 klappt die Städte dieses Landes direkt in der Liste auf (**Hide cities** klappt

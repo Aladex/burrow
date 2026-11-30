@@ -660,6 +660,10 @@ function load_settings(uci, instance) {
 		country_code: g('country_code', ''),
 		city_code: g('city_code', ''),
 		fixed_server: g('fixed_server', ''),
+		// The pinned entry server of a hop mode whose entry the core selects
+		// (burrow.apply pinned_entry); '' for none. Unlike fixed_server it
+		// does not stop rotation: the exit rotates, the entry stays.
+		entry_fixed_server: g('entry_fixed_server', ''),
 		rotation_enabled: g('rotation_enabled', '0') == '1',
 		rotation_mode: validate_rotation_mode(g('rotation_mode', 'interval')) || 'interval',
 		rotation_interval: bi('rotation_interval', '360', MIN_ROTATION_INTERVAL, MAX_ROTATION_INTERVAL),

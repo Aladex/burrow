@@ -1899,33 +1899,41 @@ return view.extend({
 	// again. The last complete list stays on offer only if it answered the
 	// same query: a list for another selection would let the user pin a
 	// server outside the one now configured.
-	refreshServerList: function () {
-		if (!this.srvTrigger)
+	skRefresh: function (v) {
+		if (!v.srvTrigger)
 			return;
-		var codes = (this.poolEntries || []).map(function (e) { return e.code; });
-		var req = ++this._serversReq;
+		var exit = (v === this);
+		// The exit's servers are the location set's; the entry's are every
+		// server that carries the mode, wherever it is.
+		var codes = exit ? (this.poolEntries || []).map(function (e) { return e.code; })
+			: this.filteredCountries().map(function (c) { return c.code; });
+		var req = ++v._serversReq;
 		var userEdit = !this._building;
 		var hop = this.hopMode();
 		var aid = this.accountId();
 		var query = JSON.stringify([ aid, codes, hop ]);
-		var previous = this._serverData;
-		this._serverData = null;
-		this._serverError = null;
-		this.srvTrigger.disabled = !codes.length;
+		var previous = v._serverData;
+		v._serverData = null;
+		v._serverError = null;
+		v.srvTrigger.disabled = !codes.length;
 		if (!codes.length) {
-			this.srvRenderTrigger();
+			this.skRenderTrigger(v);
 			// Nothing to pin any more, so the rotation rows this gates are
 			// re-evaluated here too.
-			this._building = true;
-			this.updateRotationAvailability();
-			this._building = false;
+			if (exit) {
+				this._building = true;
+				this.updateRotationAvailability();
+				this._building = false;
+			}
 			return;
 		}
-		var stale = L.bind(function () { return req !== this._serversReq; }, this);
+		var stale = L.bind(function () { return req !== v._serversReq; }, this);
 		var repaint = L.bind(function () {
-			this.srvRenderTrigger();
-			if (this._srvOpen)
-				this.srvRenderPanel();
+			this.skRenderTrigger(v);
+			if (v._srvOpen)
+				this.skRenderPanel(v);
+			if (!exit)
+				return;
 			this._building = true;
 			this.updateRotationAvailability();
 			this._building = false;
@@ -1933,31 +1941,37 @@ return view.extend({
 		return this.fetchServerPages(aid, codes, hop, stale).then(L.bind(function (relays) {
 			if (stale())
 				return;
-			this._serverData = { relays: relays, query: query };
-			var pinned = uci.get('burrow', this.instance, 'fixed_server') || '';
+			v._serverData = { relays: relays, query: query };
+			var pinned = uci.get('burrow', this.instance, exit ? 'fixed_server' : 'entry_fixed_server') || '';
 			// A pin the requirement excludes is as unreachable as one in a
 			// region the user just left: the backend refuses to connect to it.
-			var onlyV6 = this.requireV6Active();
-			var reachable = !pinned || this._serverData.relays.some(L.bind(function (r) {
+			// The requirement is the exit's: an entry forwards nothing itself.
+			var onlyV6 = exit && this.requireV6Active();
+			var reachable = !pinned || v._serverData.relays.some(L.bind(function (r) {
 				if (!this.relayMatches(r, pinned))
 					return false;
 				return !onlyV6 || this.relayHasV6(r);
 			}, this));
 			if (userEdit && !reachable) {
-				this._serverChosen = '';
+				v._serverChosen = '';
 				this.markDirty();
 			} else {
-				this._serverChosen = pinned;
+				v._serverChosen = pinned;
 			}
 			repaint();
 		}, this)).catch(L.bind(function (e) {
 			if (stale())
 				return;
-			this._serverData = (previous && previous.query === query) ? previous : null;
-			this._serverError = (e && e.message) ? e.message : String(e);
+			v._serverData = (previous && previous.query === query) ? previous : null;
+			v._serverError = (e && e.message) ? e.message : String(e);
 			repaint();
 		}, this));
 	},
+
+	refreshServerList: function () {
+		return this.skRefresh(this);
+	},
+
 
 	// Every edit, whatever control it comes from (the form, a plugin's
 	// settings), bumps the edit revision. A Save or a Discard notes it when
@@ -2522,6 +2536,13 @@ return view.extend({
 		return (s.pkPrefix || '') + key;
 	},
 
+	// A server control's state, `v`, the same way: the exit's Server row is
+	// the view itself (srv* and _srv*/_server* fields), the entry server
+	// row its own object (buildEntryServerRow). Keys carry its prefix.
+	skKey: function (v, key) {
+		return (v.skPrefix || '') + key;
+	},
+
 	pkCitiesOf: function (s, cc) {
 		return (((s._ccData || {})[cc]) || {}).cities || [];
 	},
@@ -2870,6 +2891,9 @@ return view.extend({
 				this.pkClosePanel(ep);
 			if (this._srvOpen && !inside(this.srvPanel) && !inside(this.srvTrigger))
 				this.srvClosePanel();
+			var es = this.entrySrv;
+			if (es && es._srvOpen && !inside(es.srvPanel) && !inside(es.srvTrigger))
+				this.skClosePanel(es);
 		}, this), true);
 	},
 
@@ -3193,10 +3217,16 @@ return view.extend({
 		return load < 50 ? 'bw-dot-lo' : (load < 80 ? 'bw-dot-mid' : 'bw-dot-hi');
 	},
 
-	// The server the tunnel is on right now (live status).
-	srvCurrentGateway: function () {
-		return (this.status && this.status.gateway) || '';
+	// The server the tunnel is on right now (live status): the exit, or for
+	// the entry's control the entry.
+	skCurrentGateway: function (v) {
+		return (this.status && (v === this ? this.status.gateway : this.status.entry)) || '';
 	},
+
+	srvCurrentGateway: function () {
+		return this.skCurrentGateway(this);
+	},
+
 
 	// Whether server `r` is what `id` names: its id, or one of the aliases
 	// the backend also accepts for a pin.
@@ -3206,23 +3236,28 @@ return view.extend({
 		return r.id === id || (Array.isArray(r.aliases) && r.aliases.indexOf(id) >= 0);
 	},
 
-	srvRelayByHost: function (id) {
+	skRelayByHost: function (v, id) {
 		var found = null;
-		((this._serverData && this._serverData.relays) || []).forEach(L.bind(function (r) {
+		((v._serverData && v._serverData.relays) || []).forEach(L.bind(function (r) {
 			if (!found && this.relayMatches(r, id))
 				found = r;
 		}, this));
 		return found;
 	},
 
+	srvRelayByHost: function (id) {
+		return this.skRelayByHost(this, id);
+	},
+
+
 	// The quick "Lowest load" pick is a pin like any other, so it draws from
 	// the same pool the list shows: the requirement and the feature filters.
-	srvLowestLoad: function () {
+	skLowestLoad: function (v) {
 		var best = null;
-		((this._serverData && this._serverData.relays) || []).forEach(L.bind(function (r) {
+		((v._serverData && v._serverData.relays) || []).forEach(L.bind(function (r) {
 			if (typeof r.load !== 'number')
 				return;
-			if (!this.srvOffered(r))
+			if (!this.skOffered(v, r))
 				return;
 			if (!best || r.load < best.load)
 				best = r;
@@ -3230,10 +3265,15 @@ return view.extend({
 		return best;
 	},
 
+	srvLowestLoad: function () {
+		return this.skLowestLoad(this);
+	},
+
+
 	// Whether a server is on offer in the panel: the IPv6 requirement (which
 	// the backend enforces) and the feature view filters.
-	srvOffered: function (r) {
-		if (this.requireV6Active() && !this.relayHasV6(r))
+	skOffered: function (v, r) {
+		if (v === this && this.requireV6Active() && !this.relayHasV6(r))
 			return false;
 		var want = this.featureFilters();
 		var feats = Array.isArray(r.features) ? r.features : [];
@@ -3243,6 +3283,11 @@ return view.extend({
 				return false;
 		return true;
 	},
+
+	srvOffered: function (r) {
+		return this.skOffered(this, r);
+	},
+
 
 	// The feature filters of the form's provider. They are kept per
 	// provider, so a filter ticked for one provider neither follows the user
@@ -3261,35 +3306,45 @@ return view.extend({
 	// server". Clear sits beside it, never inside it: a button inside a
 	// button is not something a browser or a screen reader handles, and it
 	// exists only while something is pinned.
-	srvRenderTrigger: function () {
-		var t = this.srvTrigger;
+	skRenderTrigger: function (v) {
+		var t = v.srvTrigger;
 		if (!t)
 			return;
-		this.srvRenderTriggerBody(t);
-		if (this.srvClear)
-			this.srvClear.classList.toggle('hidden', !this._serverChosen || !!this._srvOpen);
+		this.skRenderTriggerBody(v, t);
+		if (v.srvClear)
+			v.srvClear.classList.toggle('hidden', !v._serverChosen || !!v._srvOpen);
 	},
+
+	srvRenderTrigger: function () {
+		return this.skRenderTrigger(this);
+	},
+
 
 	// Clear the pin from the button beside the trigger. The button hides
 	// itself, so the keyboard is handed to the trigger it belonged to.
-	srvClearPin: function (ev) {
+	skClearPin: function (v, ev) {
 		if (ev && ev.preventDefault)
 			ev.preventDefault();
 		if (ev && ev.stopPropagation)
 			ev.stopPropagation();
-		var handBack = this.focusInside(this.srvClear);
-		this.srvSetChosen('');
-		if (handBack && this.srvTrigger && this.srvTrigger.focus)
-			this.srvTrigger.focus();
+		var handBack = this.focusInside(v.srvClear);
+		this.skSetChosen(v, '');
+		if (handBack && v.srvTrigger && v.srvTrigger.focus)
+			v.srvTrigger.focus();
 	},
 
-	srvRenderTriggerBody: function (t) {
-		var id = this._serverChosen;
+	srvClearPin: function (ev) {
+		return this.skClearPin(this, ev);
+	},
+
+
+	skRenderTriggerBody: function (v, t) {
+		var id = v._serverChosen;
 		if (!id) {
 			dom.content(t, nodes(_('Automatic server')));
 			return;
 		}
-		var r = this.srvRelayByHost(id);
+		var r = this.skRelayByHost(v, id);
 		var kids;
 		if (r) {
 			var flag = this.countryFlag(r.country);
@@ -3299,7 +3354,7 @@ return view.extend({
 					'%s / %s'.format(r.city || '?', r.name || r.id) +
 					(r.load != null ? ' (%d%%)'.format(r.load) : '')))
 			];
-		} else if (this._serverError) {
+		} else if (v._serverError) {
 			// Not found in a list that failed to load says nothing about the set.
 			kids = [ E('span', {}, nodes(id)) ];
 		} else {
@@ -3308,65 +3363,92 @@ return view.extend({
 		dom.content(t, nodes(kids));
 	},
 
+	srvRenderTriggerBody: function (t) {
+		return this.skRenderTriggerBody(this, t);
+	},
+
+
 	// Opens the panel; see poolOpenPanel() for why this is not a toggle.
-	srvOpenPanel: function () {
-		if (this._srvOpen)
+	skOpenPanel: function (v) {
+		if (v._srvOpen)
 			return;
-		this._srvFilter = '';
-		this._srvOpen = true;
-		this.bindPanelEscape(this.srvPanel, 'srvClosePanel');
-		if (this.srvTrigger) this.srvTrigger.classList.add('hidden');
-		if (this.srvClear) this.srvClear.classList.add('hidden');
-		this.srvPanel.classList.remove('hidden');
-		this.srvRenderPanel();
+		v._srvFilter = '';
+		v._srvOpen = true;
+		this.bindPanelEscape(v.srvPanel, L.bind(function () { this.skClosePanel(v); }, this));
+		if (v.srvTrigger) v.srvTrigger.classList.add('hidden');
+		if (v.srvClear) v.srvClear.classList.add('hidden');
+		v.srvPanel.classList.remove('hidden');
+		this.skRenderPanel(v);
+	},
+
+	srvOpenPanel: function () {
+		return this.skOpenPanel(this);
+	},
+
+
+	skClosePanel: function (v) {
+		var handBack = this.focusInside(v.srvPanel);
+		v._srvOpen = false;
+		if (v.srvPanel) v.srvPanel.classList.add('hidden');
+		if (v.srvTrigger) v.srvTrigger.classList.remove('hidden');
+		if (v.srvClear) v.srvClear.classList.toggle('hidden', !v._serverChosen);
+		if (handBack && v.srvTrigger && v.srvTrigger.focus)
+			v.srvTrigger.focus();
 	},
 
 	srvClosePanel: function () {
-		var handBack = this.focusInside(this.srvPanel);
-		this._srvOpen = false;
-		if (this.srvPanel) this.srvPanel.classList.add('hidden');
-		if (this.srvTrigger) this.srvTrigger.classList.remove('hidden');
-		if (this.srvClear) this.srvClear.classList.toggle('hidden', !this._serverChosen);
-		if (handBack && this.srvTrigger && this.srvTrigger.focus)
-			this.srvTrigger.focus();
+		return this.skClosePanel(this);
+	},
+
+
+	skSetChosen: function (v, id) {
+		v._serverChosen = id || '';
+		this.markDirty();
+		// A pinned exit turns rotation off; a pinned entry does not, and the
+		// rotation rows read the exit's pin only.
+		this.updateRotationAvailability();
+		this.skRenderTrigger(v);
+		this.skClosePanel(v);
 	},
 
 	srvSetChosen: function (id) {
-		this._serverChosen = id || '';
-		this.markDirty();
-		this.updateRotationAvailability();
-		this.srvRenderTrigger();
-		this.srvClosePanel();
+		return this.skSetChosen(this, id);
 	},
 
-	srvRenderPanel: function () {
-		var panel = this.srvPanel;
+
+	skRenderPanel: function (v) {
+		var panel = v.srvPanel;
 		if (!panel)
 			return;
 		var hadFocus = this.focusInside(panel);
 		var filt = null;
 		this.repaintKeepingFocus(panel, L.bind(function () {
-			filt = this.srvRenderPanelBody(panel);
+			filt = this.skRenderPanelBody(v, panel);
 		}, this));
 		if (!hadFocus && filt)
 			setTimeout(function () { try { filt.focus(); } catch (e) {} }, 0);
 	},
 
-	srvRenderPanelBody: function (panel) {
+	srvRenderPanel: function () {
+		return this.skRenderPanel(this);
+	},
+
+
+	skRenderPanelBody: function (v, panel) {
 		dom.content(panel, nodes(''));
 		panel.appendChild(E('div', { class: 'bw-pool-head' }, nodes([
 			E('span', {}, nodes(_('Pick a server'))),
 			E('button', { type: 'button', class: 'bw-pool-x', title: _('Close'),
-				'data-bw-focus': 'srv-panel-close', 'aria-label': _('Close'),
-				click: L.bind(function (ev) { ev.stopPropagation(); this.srvClosePanel(); }, this) },
+				'data-bw-focus': this.skKey(v, 'srv-panel-close'), 'aria-label': _('Close'),
+				click: L.bind(function (ev) { ev.stopPropagation(); this.skClosePanel(v); }, this) },
 				nodes('\u2715'))
 		])));
 		var filt = E('input', { type: 'text', class: 'cbi-input-text bw-pool-filter',
-			'data-bw-focus': 'srv-panel-filter', 'aria-label': _('Filter servers'),
-			placeholder: _('Filter servers'), value: this._srvFilter });
+			'data-bw-focus': this.skKey(v, 'srv-panel-filter'), 'aria-label': _('Filter servers'),
+			placeholder: _('Filter servers'), value: v._srvFilter });
 		filt.addEventListener('input', L.bind(function () {
-			this._srvFilter = filt.value;
-			this.srvRenderList();
+			v._srvFilter = filt.value;
+			this.skRenderList(v);
 		}, this));
 		filt.addEventListener('click', function (ev) { ev.stopPropagation(); });
 		// The provider's declared features, as view filters. Undeclared tags
@@ -3374,10 +3456,10 @@ return view.extend({
 		var filters = this.featureFilters();
 		var row = [];
 		this.declaredFeatures().forEach(L.bind(function (id) {
-			var box = E('input', { type: 'checkbox', 'data-bw-focus': 'srv-feat:' + id,
+			var box = E('input', { type: 'checkbox', 'data-bw-focus': this.skKey(v, 'srv-feat:' + id),
 				change: L.bind(function () {
 					filters[id] = box.checked;
-					this.srvRenderList();
+					this.skRenderList(v);
 				}, this) });
 			box.checked = !!filters[id];
 			row.push(E('label', { class: 'bw-check bw-feat',
@@ -3388,11 +3470,16 @@ return view.extend({
 		panel.appendChild(E('div', { class: 'bw-pool-filterrow' }, nodes([ filt ])));
 		if (row.length)
 			panel.appendChild(E('div', { class: 'bw-feat-row' }, nodes(row)));
-		this._srvListEl = E('div', {});
-		panel.appendChild(this._srvListEl);
-		this.srvRenderList();
+		v._srvListEl = E('div', {});
+		panel.appendChild(v._srvListEl);
+		this.skRenderList(v);
 		return filt;
 	},
+
+	srvRenderPanelBody: function (panel) {
+		return this.skRenderPanelBody(this, panel);
+	},
+
 
 	// Extra nodes a plugin wants on a server row (Proton: the entry country
 	// of a Secure Core server).
@@ -3408,41 +3495,48 @@ return view.extend({
 		}
 	},
 
-	srvRenderList: function () {
-		var el = this._srvListEl;
+	skRenderList: function (v) {
+		var el = v._srvListEl;
 		if (!el)
 			return;
 		dom.content(el, nodes(''));
 		// A list that could not be loaded completely says so above whatever it
 		// still shows (the last complete one), with the way out next to it.
-		if (this._serverError)
+		if (v._serverError)
 			el.appendChild(E('div', { class: 'bw-pool-row is-in bw-srv-error', role: 'alert' }, nodes([
 				E('span', { class: 'grow' }, nodes(
-					_('The server list could not be loaded: %s').format(this._serverError))),
+					_('The server list could not be loaded: %s').format(v._serverError))),
 				E('button', { type: 'button', class: 'cbi-button bw-srv-retry',
-					'data-bw-focus': 'srv-retry',
-					click: L.bind(function (ev) { ev.stopPropagation(); this.refreshServerList(); }, this) },
+					'data-bw-focus': this.skKey(v, 'srv-retry'),
+					click: L.bind(function (ev) {
+						ev.stopPropagation();
+						if (v === this)
+							this.refreshServerList();
+						else
+							this.skRefresh(v);
+					}, this) },
 					nodes(_('Try again')))
 			])));
-		var chosen = this._serverChosen;
-		var current = this.srvCurrentGateway();
-		var f = (this._srvFilter || '').toLowerCase();
+		var chosen = v._serverChosen;
+		var current = this.skCurrentGateway(v);
+		var f = (v._srvFilter || '').toLowerCase();
 		var feats = this.declaredFeatures();
 
 		el.appendChild(E('button', { type: 'button', class: 'bw-rowbtn bw-pool-row bw-srv-quick' +
 			(chosen ? '' : ' is-chosen'),
-			'data-bw-focus': 'srv:auto', 'aria-pressed': chosen ? 'false' : 'true',
-			click: L.bind(function (ev) { ev.stopPropagation(); this.srvSetChosen(''); }, this) }, nodes([
+			'data-bw-focus': this.skKey(v, 'srv:auto'), 'aria-pressed': chosen ? 'false' : 'true',
+			click: L.bind(function (ev) { ev.stopPropagation(); this.skSetChosen(v, ''); }, this) }, nodes([
 				E('span', { class: 'box' }, nodes(chosen ? '' : '\u2611')),
-				E('span', { class: 'grow' }, nodes(_('Automatic: picked from the locations'))),
+				E('span', { class: 'grow' }, nodes(v === this ? _('Automatic: picked from the locations')
+					: _('Automatic: picked by the Entry choice above'))),
 				chosen ? '' : E('span', { class: 'bw-chosen' }, nodes(_('selected')))
 			])));
-		var best = this.srvLowestLoad();
+		var best = this.skLowestLoad(v);
 		if (best) {
 			var bn = this.countryLabel(best.country);
 			el.appendChild(E('button', { type: 'button', class: 'bw-rowbtn bw-pool-row bw-srv-quick',
-				'data-bw-focus': 'srv:lowest',
-				click: L.bind(function (ev) { ev.stopPropagation(); this.srvSetChosen(best.id); }, this) }, nodes([
+				'data-bw-focus': this.skKey(v, 'srv:lowest'),
+				click: L.bind(function (ev) { ev.stopPropagation(); this.skSetChosen(v, best.id); }, this) }, nodes([
 					E('span', { class: 'box', 'aria-hidden': 'true' }, nodes('\u26A1')),
 					E('span', { class: 'grow' }, nodes(_('Lowest load: %s').format(best.city || bn) +
 						(best.load != null ? ' (%d%%)'.format(best.load) : ''))),
@@ -3454,16 +3548,16 @@ return view.extend({
 		// The IPv6 badge only means something under ipv6_mode 'auto' and where
 		// the answer differs per server: that is the one case where it
 		// changes what happens to a client's traffic.
-		var showV6 = this.perServerV6() && (this.v6Sel ? this.v6Sel.value
+		var showV6 = v === this && this.perServerV6() && (this.v6Sel ? this.v6Sel.value
 			: (uci.get('burrow', this.instance, 'ipv6_mode') || 'block')) === 'auto';
-		var onlyV6 = this.requireV6Active();
+		var onlyV6 = v === this && this.requireV6Active();
 
 		var groups = [], byCode = {};
-		((this._serverData && this._serverData.relays) || []).forEach(L.bind(function (r) {
+		((v._serverData && v._serverData.relays) || []).forEach(L.bind(function (r) {
 			// An ineligible server is not merely unlabelled: it is not on
 			// offer, because the backend would refuse it. Groups are built from
 			// the surviving rows, so an emptied country does not appear.
-			if (!this.srvOffered(r))
+			if (!this.skOffered(v, r))
 				return;
 			var cname = this.countryLabel(r.country);
 			var hay = (cname + ' / ' + (r.city || '') + ' / ' + (r.name || r.id)).toLowerCase();
@@ -3515,9 +3609,9 @@ return view.extend({
 					meta.push(E('span', { class: 'bw-chosen' }, nodes(_('selected'))));
 				el.appendChild(E('button', { type: 'button',
 					class: 'bw-rowbtn bw-pool-row bw-srv-row' + (isPin ? ' is-chosen' : ''),
-					'data-bw-focus': 'srv:' + r.id,
+					'data-bw-focus': this.skKey(v, 'srv:' + r.id),
 					'aria-pressed': isPin ? 'true' : 'false',
-					click: L.bind(function (ev) { ev.stopPropagation(); this.srvSetChosen(r.id); }, this) }, nodes([
+					click: L.bind(function (ev) { ev.stopPropagation(); this.skSetChosen(v, r.id); }, this) }, nodes([
 						E('span', { class: 'bw-dot ' + this.srvLoadClass(r.load) }),
 						E('span', { class: 'bw-srv-main' }, nodes([
 							E('span', { class: 'bw-srv-name' }, nodes('%s / %s'.format(r.city || '?', r.name || r.id))),
@@ -3529,9 +3623,9 @@ return view.extend({
 			}, this));
 		}, this));
 
-		if (chosen && !this.srvChosenOfferable())
+		if (chosen && !this.skChosenOfferable(v))
 			el.appendChild(E('div', { class: 'bw-pool-row is-in' }, nodes(
-				(this.srvRelayByHost(chosen) && onlyV6 && !this.relayHasV6(this.srvRelayByHost(chosen)))
+				(this.skRelayByHost(v, chosen) && onlyV6 && !this.relayHasV6(this.skRelayByHost(v, chosen)))
 					? _('%s (does not forward IPv6)').format(chosen)
 					: _('%s (not in the set)').format(chosen))));
 		else if (!groups.length)
@@ -3542,6 +3636,11 @@ return view.extend({
 				nodes((onlyV6 && !f) ? _('No server in these locations forwards IPv6.')
 					: _('No matches'))));
 	},
+
+	srvRenderList: function () {
+		return this.skRenderList(this);
+	},
+
 
 	// ── card chrome ──────────────────────────────────────────────────────
 
@@ -4917,8 +5016,8 @@ return view.extend({
 		if (ed) {
 			var ewhere = this.locationNames(ed.country || '', ed.city || null).filter(Boolean).join(' / ');
 			var eflag = ed.country ? this.countryFlag(ed.country) : '';
-			facts.push(this.fact(_('Entry'), ewhere
-				? (eflag ? eflag + ' ' : '') + ewhere + ' (' + st.entry + ')' : st.entry));
+			var eserver = ewhere ? (eflag ? eflag + ' ' : '') + ewhere + ' (' + st.entry + ')' : st.entry;
+			facts.push(this.fact(_('Entry'), ed.basis === 'pinned' ? _('%s, pinned').format(eserver) : eserver));
 		}
 		var hs = this.fmtHandshake(st.latest_handshake_seconds);
 		if (hs)
@@ -4985,6 +5084,11 @@ return view.extend({
 		var enote = ed ? this.entryNote(ed) : null;
 		if (enote)
 			notes.push(enote);
+		// A pinned entry server the last apply or rotation could not use:
+		// nothing connects until it can, or the entry server is Automatic.
+		if (st.entry_pin && st.entry_pin.unmet)
+			notes.push(_('The pinned entry server %s cannot be used: %s. Nothing connects until it can, or until the entry server is set to Automatic.')
+				.format(st.entry_pin.server, st.entry_pin.unmet));
 		// An instance that routes nothing passes no traffic, connected or
 		// not: said plainly, with the way to the controls that change it.
 		var rmode = (st.routing || {}).mode;
@@ -5443,6 +5547,9 @@ return view.extend({
 		var pin = uci.get('burrow', inst, 'fixed_server');
 		if (unset.indexOf('fixed_server') >= 0)
 			out.changes.push(_('The pinned server %s is dropped: a server belongs to one account\'s list. Rotation can be switched on again afterwards.').format(pin || ''));
+		if (unset.indexOf('entry_fixed_server') >= 0)
+			out.changes.push(_('The pinned entry server %s is dropped: a server belongs to one account\'s list.')
+				.format(uci.get('burrow', inst, 'entry_fixed_server') || ''));
 		[ [ 'locations', _('locations'), _('Until you pick new ones, any of its servers may be used.') ],
 			[ 'entry_locations', _('entry locations'), _('Until you pick new ones, the entry is chosen automatically, near this router.') ]
 		].forEach(L.bind(function (w) {
@@ -5641,6 +5748,8 @@ return view.extend({
 		this.srvTrigger = null;
 		this.srvClear = null;
 		this.entryPool = null;
+		this.entrySrv = null;
+		this.entrySrvRow = null;
 
 		if (!pid || !this.accountUsable(aid)) {
 			return E('fieldset', { class: 'cbi-section' }, nodes([
@@ -5689,6 +5798,7 @@ return view.extend({
 		// type=button keeps these from submitting the surrounding LuCI form,
 		// and the click is stopped so it never reaches the outside-click close.
 		this.poolTrigger = E('button', { type: 'button', class: 'cbi-button bw-pool-trigger',
+			'aria-label': _('Add an exit location'),
 			click: L.bind(function (ev) {
 				ev.preventDefault();
 				ev.stopPropagation();
@@ -5711,6 +5821,7 @@ return view.extend({
 		this.srvWrap = E('span', { class: 'bw-pool-wrap' }, nodes([ this.srvTrigger, this.srvClear, this.srvPanel ]));
 
 		this.entryRow = this.buildEntryRow();
+		this.entrySrvRow = this.buildEntryServerRow();
 
 		// Initial repaint: the same hooks a user edit would trigger.
 		this.updateHopNote();
@@ -5727,6 +5838,7 @@ return view.extend({
 			this.poolNote
 		], _('The places this instance picks its servers from, for the first connection and for every rotation. Picking a country adds all of it; the arrow at its right end shows its cities, to narrow it to some of them.')));
 		rows.push(this.entryRow);
+		rows.push(this.entrySrvRow);
 		rows.push(this.row(_('Server'), [ this.srvWrap ],
 			_('Automatic picks a server from the set and works with rotation. Pinning a specific server locks it and turns automatic rotation off.')));
 
@@ -5767,7 +5879,7 @@ return view.extend({
 		ep.poolCount = E('span', { class: 'bw-pool-count' });
 		ep.poolNote = E('div', { class: 'cbi-value-description' });
 		ep.poolTrigger = E('button', { type: 'button', class: 'cbi-button bw-pool-trigger',
-			'data-bw-focus': 'entry-add',
+			'data-bw-focus': 'entry-add', 'aria-label': _('Add an entry location'),
 			click: L.bind(function (ev) {
 				ev.preventDefault();
 				ev.stopPropagation();
@@ -5782,6 +5894,30 @@ return view.extend({
 			_('Where the tunnel enters before it reaches the exit. Automatic enters in a city near this router, by the time zone set under System; chosen locations enter only there. Neither enters in the exit\'s own country while another one is left.'));
 		this.updateEntryMode();
 		return row;
+	},
+
+	// The entry's server: Automatic (by the Entry choice above), or one
+	// pinned server, in the same control as the exit's Server row with its own
+	// state (this.entrySrv, see skKey). It offers every server that carries
+	// the mode, wherever it is, and is saved as `entry_fixed_server`.
+	buildEntryServerRow: function () {
+		var es = this.entrySrv = { skPrefix: 'entry-', _serversReq: 0, _srvOpen: false,
+			_serverChosen: uci.get('burrow', this.instance, 'entry_fixed_server') || '' };
+		es.srvTrigger = E('button', { type: 'button', class: 'cbi-button bw-pool-trigger bw-srv-trigger',
+			'data-bw-focus': 'entry-srv-trigger', 'aria-label': _('Entry server'),
+			click: L.bind(function (ev) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this.skOpenPanel(es);
+			}, this) }, nodes(_('Automatic server')));
+		es.srvClear = E('button', { type: 'button', class: 'bw-srv-x hidden',
+			'data-bw-focus': 'entry-srv-clear', title: _('Back to automatic'),
+			'aria-label': _('Clear the pinned entry server'),
+			click: L.bind(function (ev) { return this.skClearPin(es, ev); }, this) }, nodes('\u00D7'));
+		es.srvPanel = E('div', { class: 'bw-pool-panel bw-srv-panel hidden' });
+		es.srvWrap = E('span', { class: 'bw-pool-wrap' }, nodes([ es.srvTrigger, es.srvClear, es.srvPanel ]));
+		return this.row(_('Entry server'), [ es.srvWrap ],
+			_('Automatic takes the entry by the Entry choice above. A pinned server is the entry of every connection, in the exit\'s country too. Unlike a pinned exit server it does not turn rotation off: the exit keeps rotating, the entry stays.'));
 	},
 
 	// The picker shows only for chosen locations; hidden, its panel closes.
@@ -5804,6 +5940,11 @@ return view.extend({
 		var info = this.hopInfo(this.hopMode());
 		var on = !!(info && info.entry === 'select');
 		this.entryRow.classList.toggle('hidden', !on);
+		if (this.entrySrvRow)
+			this.entrySrvRow.classList.toggle('hidden', !on);
+		// The entry's server list is the mode's: asked when it shows.
+		if (on && this.entrySrv)
+			this.skRefresh(this.entrySrv);
 	},
 
 	// What the picker holds, whatever the mode, as saved: country and city
@@ -6172,12 +6313,17 @@ return view.extend({
 
 	// Whether the pinned server is one the picker may still offer: present in
 	// the list and not excluded by the requirement.
-	srvChosenOfferable: function () {
-		var r = this.srvRelayByHost(this._serverChosen);
+	skChosenOfferable: function (v) {
+		var r = this.skRelayByHost(v, v._serverChosen);
 		if (!r)
 			return false;
-		return !this.requireV6Active() || this.relayHasV6(r);
+		return v !== this || !this.requireV6Active() || this.relayHasV6(r);
 	},
+
+	srvChosenOfferable: function () {
+		return this.skChosenOfferable(this);
+	},
+
 
 	buildRotation: function () {
 		var enabled = (uci.get('burrow', this.instance, 'rotation_enabled') === '1');
@@ -6521,6 +6667,8 @@ return view.extend({
 				uci.set('burrow', inst, 'entry_locations', entries);
 			else
 				uci.unset('burrow', inst, 'entry_locations');
+			if (this.entrySrv)
+				setv('entry_fixed_server', this.entrySrv._serverChosen || '');
 		}
 
 		// Routing toggles exist only when no manual scheme was detected; a

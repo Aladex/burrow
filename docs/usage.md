@@ -241,6 +241,17 @@ chosen locations hold only the exit's country, burrow uses it and the status
 card says that both hops share a country. Rotation and the watchdog pick each
 new entry the same way.
 
+**Entry server**, under Entry, pins one server as the entry, in the same kind
+of list as the exit's **Server**: every server that carries the mode, by
+country. A pinned entry is used for every connection, whatever Entry says and
+even in the exit's own country, and the status card's Entry line says
+*pinned*. Unlike a pinned exit, it does not turn rotation or the watchdog off:
+the exit keeps rotating and the entry stays. If the pinned entry leaves the
+server list or stops carrying the mode, nothing connects, as with a pinned
+exit, and the status card says why until you pick another or set it back to
+**Automatic server**. A move to another account drops the pin, since a server
+belongs to one account's list.
+
 **Locations** is the set the instance connects and rotates across. Picking a
 country adds the whole country; **Show cities** on its right expands that
 country's cities in place (**Hide cities** collapses them again), so the set

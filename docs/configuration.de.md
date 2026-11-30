@@ -84,6 +84,7 @@ einer Zeile im Log.
 | `hop_mode` | der erste des Anbieters | Eine der Verbindungsarten des Anbieters: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. Ein Modus, den der Anbieter nicht anbietet, macht die Instanz nicht lauffähig; auf einen anderen fällt sie nie zurück |
 | `locations` (Liste) | — | Länder (`ch`) und/oder Städte (`nl-amsterdam`) zum Verbinden und Rotieren. Leer: Das Paar `country_code`/`city_code` unten wird benutzt |
 | `entry_locations` (Liste) | — | Für einen Hop-Modus, dessen Eintritt burrow wählt (Mullvad Multihop): Wo der Tunnel eintreten darf, in denselben Codes. Leer: automatisch, nahe dem Router (nach `system.@system[0].zonename`): ein Server in der Stadt, die dem Router am nächsten liegt, oder in einer anderen, die höchstens 500 km weiter vom Router entfernt ist als diese. In beiden Fällen nie im Land des Ausgangs, solange ein anderes bleibt |
+| `entry_fixed_server` | — | Für einen Hop-Modus, dessen Eintritt burrow wählt (Mullvad Multihop): den Eintrittsserver namentlich festlegen, wie `fixed_server` den Ausgang. Geht vor `entry_locations`, darf im Land des Ausgangs liegen und schaltet Rotation und Watchdog nicht ab. Eine Festlegung, die nicht in der Liste ist oder den Modus nicht trägt, lässt die Verbindung scheitern, wie ein festgelegter Ausgang. Ein Umzug auf ein anderes Konto entfernt sie; außerhalb eines solchen Modus bleibt sie gespeichert und wirkungslos |
 | `country_code`, `city_code` | — | Die Ein-Land-Auswahl der frühesten Versionen; wird nur gelesen, wenn `locations` leer ist |
 | `fixed_server` | — | Einen Server namentlich anpinnen (Proton `NL#85`, NordVPN und Mullvad: der Hostname; WireGuard: `<name>.<n>`, der Name des Imports und die Nummer des Peers, `home.1`). Deaktiviert Rotation und Watchdog |
 | `rotation_enabled` | `0` | Automatische Rotation |
@@ -158,6 +159,7 @@ Von burrow geschrieben, nicht von dir:
   `vpn_type 'burrow'`, `private_key`, `addresses`, `ip4table`/`ip6table`,
   `mtu`, `dns` und die Stempel `burrow_gateway` (die Server-ID),
   `burrow_country_code`, `burrow_city_code`, `burrow_ipv6`, `burrow_ipv6_unmet`,
+  `burrow_entry_pin_unmet` (warum der festgelegte Eintritt nicht nutzbar ist),
   `burrow_last_applied`, `burrow_registration`, `burrow_managed_routing`,
   `burrow_managed_dns`; und der Weg des Tunnels selbst: `tunlink` mit
   `burrow_tunlink`, das festhält, dass burrow ihn geschrieben hat
@@ -171,7 +173,7 @@ Von burrow geschrieben, nicht von dir:
   `preshared_key` (ein importierter WireGuard-Peer, der einen trägt),
   `route_allowed_ips`; für einen Multihop-Eintritt die Stempel `burrow_entry`
   (der Eintrittsserver), `burrow_entry_country`, `burrow_entry_city`,
-  `burrow_entry_basis` (`near`, `chosen` oder `anywhere`: wie er gewählt
+  `burrow_entry_basis` (`near`, `chosen`, `anywhere` oder `pinned`: wie er gewählt
   wurde) und `burrow_entry_zone` (die Zeitzone des Routers, nach der er
   gewählt wurde; fehlt, wenn sie keinen Ort nannte). Ein Rollback stellt sie
   mit dem Peer und mit `burrow_country_code` und `burrow_city_code` des

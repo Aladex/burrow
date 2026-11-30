@@ -62,6 +62,10 @@ config globals 'globals'
 #	# separate entry server): where the tunnel may enter, in the same codes.
 #	# Empty = any server that carries the mode.
 #	# list entry_locations 'se'
+#	# Pin the entry server of such a mode, by its name (as fixed_server pins
+#	# the exit). It wins over entry_locations and, unlike fixed_server,
+#	# does not stop rotation or the watchdog.
+#	# option entry_fixed_server 'se-sto-wg-001'
 #	# Seconds to wait for a WireGuard handshake when verifying a server, and
 #	# how many candidate servers a rotation may try before giving up.
 #	option verify_timeout '8'

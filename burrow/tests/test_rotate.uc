@@ -483,6 +483,82 @@ SV.write(SV.doc(SERVERS), cpath);
 	_registration.forget('main');
 }
 
+// ── 8c. a pinned entry server: it stays through rotations, which go on; one
+//        that cannot be used fails the apply and the rotation like a pinned
+//        exit that cannot, and the status says why ─────────────────────────
+{
+	unlink(RUN + '/burrow_rotate_main.lock');
+	let mdir = RUN + '/pvtest_pin_' + time();
+	mkdir(mdir);
+	let at = function(id, cc, city) {
+		return SV.server(id, { country: substr(cc, 0, 2), city: city, city_code: cc, key: KEY,
+			hop_modes: [ 'multi' ], hop_port: 3100 });
+	};
+	SV.write(SV.doc([ at('DE#1', 'de-ber', 'Berlin'), at('CZ#1', 'cz-prg', 'Prague'), at('NL#1', 'nl-ams', 'Amsterdam'),
+		at('US#1', 'us-nyc', 'New York'), at('US#2', 'us-nyc', 'New York') ]), mdir + '/burrow_servers_local.json');
+	global.MOCK_UCI = {
+		burrow: { globals: { '.type': 'globals', cache_dir: mdir }, main: { '.type': 'instance', interface: 'burrow',
+			provider: 'local', hop_mode: 'multi', enabled: '1', entry_fixed_server: 'US#2',
+			rotation_enabled: '1', watchdog: '1' } },
+		network: {
+			burrow: { '.type': 'interface', proto: 'wireguard', private_key: KEY, vpn_type: 'burrow' },
+			peer0: { '.type': 'wireguard_burrow', interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
+				endpoint_port: '51820', burrow_gateway: 'DE#1', burrow_entry: 'CZ#1' }
+		},
+		system: { cfg01: { '.type': 'system', '.anonymous': true, zonename: 'Europe/Berlin' } }
+	};
+	let uci = cursor();
+	ensure_registration(uci, _instance.resolve(uci, 'main'));
+	let SVC = require('burrow.service');
+	let settings = load_settings(uci, 'main');
+	ok('a pinned entry does not stop the schedule', SVC.should_rotate(settings, 0, 100000, '00:00') === true &&
+		SVC.next_rotation(settings, 0, 100000) != null);
+	ok('nor the watchdog', SVC.should_recover(settings, 'degraded', 1, 0, 0, 100000) === true);
+	writefile(STATE + '/ifup-ok', '');
+	let entries = {}, gateways = {}, bases = {}, refused = 0;
+	for (let i = 0; i < 8; i++) {
+		unlink(RUN + '/burrow_rotate_main.lock');
+		let r = rotate(cursor(), 'main');
+		let p = global.MOCK_UCI.network.peer0;
+		if (r.error || r.skipped) {
+			refused++;
+			continue;
+		}
+		entries[p.burrow_entry] = true;
+		gateways[p.burrow_gateway] = true;
+		bases[p.burrow_entry_basis] = true;
+	}
+	ok('rotations go on with the entry pinned: the exit moves, the entry stays', refused == 0 &&
+		sprintf('%J', keys(entries)) == '[ "US#2" ]' && length(keys(gateways)) >= 2 && !gateways['US#2']);
+	eq('and say it is pinned', keys(bases), [ 'pinned' ]);
+
+	// The pinned entry gone from the list: rotation fails, the tunnel stays as
+	// it is, and the status says why.
+	let before = { ...global.MOCK_UCI.network.peer0 };
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'XX#9';
+	unlink(RUN + '/burrow_rotate_main.lock');
+	let r = rotate(cursor(), 'main');
+	ok('a rotation with a pinned entry that is gone fails, saying so', r.error != null &&
+		index(r.error, 'the pinned entry server XX#9 is not in the server list') >= 0);
+	ok('and leaves the tunnel as it was', global.MOCK_UCI.network.peer0.burrow_gateway == before.burrow_gateway &&
+		global.MOCK_UCI.network.peer0.burrow_entry == before.burrow_entry);
+	let st = require('burrow.status').status(cursor(), 'main');
+	ok('the status gives the pin and why it cannot be used', st.entry_pin && st.entry_pin.server == 'XX#9' &&
+		index(st.entry_pin.unmet || '', 'not in the server list') >= 0);
+	let ap = apply(cursor(), 'main');
+	ok('so does an apply, the tunnel left as it was', ap.state == 'failure' &&
+		index(ap.error || '', 'the pinned entry server XX#9 is not in the server list') >= 0 &&
+		global.MOCK_UCI.network.peer0.burrow_gateway == before.burrow_gateway);
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'US#1';
+	unlink(RUN + '/burrow_rotate_main.lock');
+	r = rotate(cursor(), 'main');
+	st = require('burrow.status').status(cursor(), 'main');
+	ok('a pin that can be used again connects, and the reason goes', !r.error && st.entry == 'US#1' &&
+		st.entry_pin.unmet == null);
+	unlink(STATE + '/ifup-ok');
+	_registration.forget('main');
+}
+
 // ── 9. routing detection: none vs manual vs steered vs auto ──────────────
 {
 	let mks = function(over) {

@@ -211,6 +211,13 @@ function rotate_inner(uci, instance) {
 	if (!cache_head(cache.path))
 		return { error: 'server list not available; refresh the cache first' };
 
+	// A pinned entry server stays through rotations, which go on (unlike a
+	// pinned exit); one that cannot be used stops the rotation as it stops
+	// an apply, before anything is written.
+	let entry_refused = _apply.entry_pin_refusal(uci, cache, s);
+	if (entry_refused)
+		return { error: entry_refused.error };
+
 	srand(time());
 	let saved = current_peer(uci, iface);
 	let current_gw = current_key(saved);
