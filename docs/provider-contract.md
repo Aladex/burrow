@@ -872,7 +872,11 @@ scopes of a provider's options (§11):
   the form's own checks before Save and reconnect, `collect()` when the form
   is written into uci; Discard rebuilds the form, and with it the block.
   Its `api` reaches the `instance` options of the selected instance only,
-  and `markDirty()` marks the form.
+  and `markDirty()` marks the form. The block is part of that form, so its
+  fields are the form's rows: `api.row(label, nodes, description, forId)`
+  builds one in LuCI's two-column markup (`cbi-value`), the title naming the
+  control whose `id` is `forId`, and a plugin builds every field of the block
+  with it rather than with markup of its own.
 
 `reset(keep)` puts every option's control back on uci except the options
 named in `keep`, an array, and takes what uci holds as the saved value from
@@ -887,6 +891,7 @@ then on (a control that offers the saved value keeps offering it). `api`
 | `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for `account` (§12). |
 | `devices()`, `removeDevice(id)`, `refreshSession()` | rpcd `devices`, `remove_device` and `refresh_session` for `account`. A plugin never calls rpcd with its provider's id: the account is what the call is for. |
 | `markDirty(name?)` | `renderSettings`: offers the row's Save and Discard. `renderInstanceSettings`: marks the instance form edited. `name` is the option whose control changed. |
+| `row(label, nodes, description, forId)` | `renderInstanceSettings` only: one row of the instance form, the same markup as the form's own fields (above). |
 | `openDetails()`, `repaintRow()` | Open the detail of the account's row; redraw the row after something `summary` reads has changed. |
 | `uci`, `option(name)`, `section(name)`, `declaration(name)`, `notice(…)`, `nodes(v)` | LuCI's uci model and small helpers. |
 

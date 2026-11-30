@@ -184,6 +184,23 @@ test('the port is in the instance\'s form: an edit marks the form, not the Mullv
 	assert.ok(ctx._provRows.mullvad1.saveEl.classList.contains('hidden'), 'the row offers a Save for an instance option');
 });
 
+test('the port sits on the form\'s grid: a LuCI row, titled and described, its title naming the field', async () => {
+	const { ctx } = await mullvadPage();
+	const sec = findAllClass(ctx.formNode, 'bw-inst-settings')[0];
+	assert.equal(findAllClass(sec, 'bw-field').length, 0, 'the stacked dialog field is back');
+	const rows = findAllClass(sec, 'cbi-value');
+	assert.equal(rows.length, 1);
+	const title = findAllClass(rows[0], 'cbi-value-title')[0];
+	const field = findAllClass(rows[0], 'cbi-value-field')[0];
+	assert.equal(text(title), 'Port');
+	assert.ok(field.contains(portEl(ctx)), 'the port is not in the row\'s field');
+	assert.ok(portEl(ctx).attrs.id && title.attrs.for === portEl(ctx).attrs.id, 'the title does not name the port');
+	assert.match(text(findAllClass(field, 'cbi-value-description')[0]), /51820/);
+	// The same markup as the form's own rows.
+	const own = findAllClass(ctx.formNode, 'cbi-value').filter((r) => !sec.contains(r))[0];
+	assert.deepEqual(own.children.map((c) => c.attrs.class), rows[0].children.map((c) => c.attrs.class));
+});
+
 // ── the account's devices ─────────────────────────────────────────────────
 
 const DEVICES = [

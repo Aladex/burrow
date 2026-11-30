@@ -4317,14 +4317,20 @@ return view.extend({
 
 	// The same for the provider's options of the selected instance
 	// (renderInstanceSettings): only scope 'instance' ones, only while that
-	// instance uses this account, and an edit marks the instance form.
+	// instance uses this account, and an edit marks the instance form. The
+	// block sits in that form, so it builds its fields with the form's own
+	// rows (row()) and lines up with the rest of it.
 	instanceApi: function (aid) {
 		var self = this;
 		var pid = this.accountProvider(aid);
-		return this.pluginApi(aid, function (name) {
+		var api = this.pluginApi(aid, function (name) {
 			var d = self.optionDecl(pid, name);
 			return (d && d.scope === 'instance' && self.accountId() === aid) ? self.instance : null;
 		}, function () { self.markDirty(); });
+		api.row = function (labelText, fieldNodes, descText, forId) {
+			return self.row(labelText, fieldNodes, descText, forId);
+		};
+		return api;
 	},
 
 	// `section(name)`: where option `name` is read and written, or null when

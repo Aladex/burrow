@@ -149,17 +149,16 @@ return baseclass.extend({
 	// The port is an option of each instance: it is in the instance's form,
 	// saved, validated and discarded with it.
 	renderInstanceSettings: function (api) {
-		var nodes = api.nodes;
 		this.instApi = api;
 		this.portEl = E('input', { type: 'number', class: 'cbi-input-text', min: '1', max: '65535',
-			placeholder: '51820', style: 'width:8em', 'data-bw-focus': 'mullvad-port',
-			'aria-label': _('Port of a standard connection') });
+			id: 'bw-mullvad-port', placeholder: '51820', style: 'width:8em', 'data-bw-focus': 'mullvad-port' });
 		this.portEl.addEventListener('input', function () { api.markDirty('port'); });
-		this.portNote = E('div', { class: 'cbi-value-description' },
-			nodes(_('The port of a standard connection of the selected instance: 51820, or any of Mullvad\'s 53, 123, 4000-33433, 33565-51820 and 52001-60000. Multihop uses the exit relay\'s own port.')));
 		this.loadPort();
 		return {
-			node: E('div', { class: 'bw-field' }, nodes([ E('label', {}, nodes(_('Port'))), this.portEl, this.portNote ])),
+			// A row of the instance form, like the form's own fields.
+			node: api.row(_('Port'), [ this.portEl ],
+				_('The port of a standard connection of the selected instance: 51820, or any of Mullvad\'s 53, 123, 4000-33433, 33565-51820 and 52001-60000. Multihop uses the exit relay\'s own port.'),
+				'bw-mullvad-port'),
 			validate: L.bind(this.validatePort, this),
 			collect: L.bind(function () { api.set('port', (this.portEl.value || '').trim()); }, this)
 		};
