@@ -6339,6 +6339,11 @@ return view.extend({
 		// who moved to another instance during a long apply keeps the edits
 		// made there.
 		var inst = this.instance;
+		// Its account as saved (an instance without one takes it with this
+		// Save): the apply may register a device on it, so it is asked again
+		// once the apply is done, whatever the outcome and whatever form is on
+		// screen by then.
+		var aid = uci.get('burrow', inst, 'account') || '';
 		var still = this.formTicket();
 		// The form as it was saved: an edit after this point is not in uci,
 		// and nothing on completion may clear it, mark it saved or rebuild
@@ -6381,6 +6386,8 @@ return view.extend({
 					// The result above is the saved configuration's; the edits
 					// made since stay on the form, dirty, for the next Save.
 					self.notice(_('Your changes made while it was applying are not saved yet.'), 'info', 8000);
+			}).then(function () {
+				return self.registrationChanged([ aid ]);
 			});
 		}).catch(function (e) {
 			self.dismiss(p);
