@@ -36,6 +36,7 @@ jobs:
     # step deletes the signing keys and the SDK whatever the outcome, so the
     # keys never outlive the job on the runner's disk.
     runs-on: [self-hosted, burrow-build]
+    timeout-minutes: 30
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once (the same statement as build.yml):
@@ -224,6 +225,7 @@ jobs:
     # to 'true'.
     if: vars.PUBLISH_FEED == 'true'
     runs-on: [self-hosted, burrow-build]
+    timeout-minutes: 10
     needs: build
     permissions:
       contents: write

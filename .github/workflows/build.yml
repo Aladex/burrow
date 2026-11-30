@@ -16,6 +16,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job has a time limit well above its normal run (seconds to a few
+# minutes), so a hung test fails the job instead of holding a runner for the
+# six-hour default; the node suites also limit each test to a minute.
+#
 # Where jobs run: pushes, tags and manual runs use the owner's self-hosted
 # runners (label burrow-build); pull requests, which may come from forks, stay
 # on GitHub-hosted runners and never reach the self-hosted machine.
@@ -23,6 +27,7 @@ jobs:
   static:
     name: Static checks (shell / JSON / whitespace)
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "burrow-build"]') }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - name: sh -n on shell scripts
@@ -56,6 +61,7 @@ jobs:
   eslint:
     name: ESLint and node tests (LuCI app and provider plugins)
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "burrow-build"]') }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -75,14 +81,15 @@ jobs:
       # Node's test runner needs the files globbed — a bare directory argument
       # is not expanded.
       - name: Node unit tests (view harness)
-        run: node --test luci-app-burrow/tests/*.test.mjs
+        run: node --test --test-timeout=60000 luci-app-burrow/tests/*.test.mjs
       # Each provider's plugin tests run the plugin inside the real view.
       - name: Node unit tests (provider plugins)
-        run: node --test providers/*/tests/luci/*.test.mjs
+        run: node --test --test-timeout=60000 providers/*/tests/luci/*.test.mjs
 
   ucode:
     name: ucode syntax + offline tests
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "burrow-build"]') }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Build a minimal ucode (core + fs + math)
@@ -146,6 +153,7 @@ jobs:
   build-packages:
     name: Build packages (${{ matrix.flavor }})
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "burrow-build"]') }}
+    timeout-minutes: 30
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once: a package is added by adding a line
@@ -297,6 +305,7 @@ jobs:
   release:
     name: Publish GitHub release
     runs-on: [self-hosted, burrow-build]
+    timeout-minutes: 10
     needs: [static, eslint, ucode, build-packages]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:

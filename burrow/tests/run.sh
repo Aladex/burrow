@@ -115,18 +115,33 @@ export PVT_TESTS
 # With no match a POSIX glob stays literal, so an empty suite would otherwise
 # try to run a file named test_*.uc; a suite with no tests is a state to
 # report, not a confusing failure.
+# Each file runs under a time limit (BURROW_TEST_TIMEOUT seconds, 0 for none)
+# when coreutils' timeout is available: a file that hangs fails by name instead
+# of stalling the whole suite. The slowest file takes well under a minute.
+limit="${BURROW_TEST_TIMEOUT:-300}"
+run_limited() {
+	if [ "$limit" != 0 ] && command -v timeout >/dev/null 2>&1; then
+		timeout "$limit" "$@"
+		rc=$?
+		[ "$rc" = 124 ] && echo "TIMED OUT after ${limit}s: $name"
+		return "$rc"
+	fi
+	"$@"
+}
+
 status=0
 count=0
 for t in "$here"/test_*.uc; do
 	[ -f "$t" ] || continue
 	count=$((count + 1))
-	echo "== ${t##*/} =="
+	name="${t##*/}"
+	echo "== $name =="
 	if [ -n "$UCODE_EXTRA_L" ]; then
-		"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$UCODE_EXTRA_L" \
+		run_limited "$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$UCODE_EXTRA_L" \
 			-D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 			-S "$t" || status=1
 	else
-		"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" \
+		run_limited "$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" \
 			-D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 			-S "$t" || status=1
 	fi
@@ -142,13 +157,14 @@ for pdir in "$here"/../../providers/*; do
 	for t in "$pdir"/tests/test_*.uc; do
 		[ -f "$t" ] || continue
 		count=$((count + 1))
-		echo "== ${pdir##*/}/${t##*/} =="
+		name="${pdir##*/}/${t##*/}"
+		echo "== $name =="
 		if [ -n "$UCODE_EXTRA_L" ]; then
-			"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$plib/*.uc" -L "$UCODE_EXTRA_L" \
+			run_limited "$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$plib/*.uc" -L "$UCODE_EXTRA_L" \
 				-D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 				-S "$t" || status=1
 		else
-			"$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$plib/*.uc" \
+			run_limited "$UCODE" -L "$mocks/*.uc" -L "$lib/*.uc" -L "$plib/*.uc" \
 				-D KEY="$key" -D RPCD="$rpcd" -D MIGRATE="$migrate" \
 				-S "$t" || status=1
 		fi
