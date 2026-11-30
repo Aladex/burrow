@@ -762,8 +762,22 @@ function redact(str) {
 	return replace('' + str, /[0-9a-fA-F]{64}/g, '<redacted-token>');
 }
 
-// Where the log goes: standard error, or the handle log_to() opened.
-let log_fh = null;
+// Where the log goes: standard error, or the handle log_to() opened. A
+// line that is only information goes to standard output (procd hands it to
+// the system log at info level, standard error at error level), or to the
+// handle log_to() opened for it.
+let log_fh = null, info_fh = null;
+
+// Write one finished line of information (prefixed, redacted, newline
+// included).
+function info_write(line) {
+	if (info_fh) {
+		info_fh.write(line);
+		info_fh.flush();
+	} else {
+		print(line);
+	}
+}
 
 // Write one finished log line (prefixed, redacted, newline included).
 function log_write(line) {
@@ -790,10 +804,36 @@ function log(msg) {
 // /dev/null and the lines are lost. The open here takes descriptor 2 where it
 // is free, so standard error is no other file's, and the log reaches `path`
 // through the handle on every ucode.
-function log_to(path) {
+//
+// `info_path`, when given, takes the lines of information the same way.
+function log_to(path, info_path) {
 	let fh = open(path, 'a');
 	log_fh = fh || open('/dev/null', 'a');
+	if (info_path)
+		info_fh = open(info_path, 'a') || log_fh;
 	return fh != null;
+}
+
+// ── Stopping ─────────────────────────────────────────────────────────────
+// A stop asked of this process: burrow-service on SIGTERM, and each of its
+// job children, which it hands the signal on to. From then on a wait for a
+// lock gives up instead of waiting, and no request to a provider starts
+// (burrow.ctx), so whatever is in progress ends on its ordinary failure
+// path: what it took it gives back, and nothing is cut off between a write
+// and its commit.
+let stopping = false;
+
+function request_stop() {
+	stopping = true;
+}
+
+function stop_requested() {
+	return stopping;
+}
+
+// For a process that goes on after a stop was taken back (the suite).
+function clear_stop() {
+	stopping = false;
 }
 
 // ── Filesystem helpers ───────────────────────────────────────────────────
@@ -1215,6 +1255,7 @@ function deleted_accounts() {
 // instances' references to them (burrow.account, apply create_instance):
 // re-read, check, one commit. Never while a provider is called.
 const ACCOUNTS_LOCK = RUN_DIR + '/burrow_accounts.lock';
+let accounts_held = 0;
 
 // Run fn() under ACCOUNTS_LOCK, waiting up to `wait_ms` (default 5 s, on
 // the monotonic clock); fn's answer, or { ok: false, code: 'busy', error }.
@@ -1227,22 +1268,30 @@ function with_accounts_lock(fn, wait_ms) {
 		l = acquire_owned_lock(ACCOUNTS_LOCK);
 		let c = global.clock(true);
 		let now = c ? c[0] + c[1] / 1e9 : time();
-		if (l || (now - start) * 1000 >= limit)
+		if (l || (now - start) * 1000 >= limit || stopping)
 			break;
 		sleep(100);
 	}
 	if (!l)
 		return { ok: false, code: 'busy', error: 'the accounts are being changed by other work; try again' };
 	let r, raised = null;
+	accounts_held++;
 	try {
 		r = fn();
 	} catch (e) {
 		raised = e;
 	}
+	accounts_held--;
 	release_owned_lock(l);
 	if (raised)
 		die(raised);
 	return r;
+}
+
+// Whether this process holds ACCOUNTS_LOCK (with_accounts_lock): nothing
+// may pause under it, every change of an account would wait behind that.
+function accounts_lock_held() {
+	return accounts_held > 0;
 }
 
 // The token a removal in progress gives its own sign-out (the second word of
@@ -1367,6 +1416,8 @@ function with_tier_lock(id, fn) {
 	let l = null;
 	for (let i = 0; i < 50 && !l; i++) {
 		l = acquire_lock(path, 30);
+		if (!l && stopping)
+			break;
 		if (!l)
 			sleep(100);
 	}
@@ -1445,6 +1496,7 @@ return {
 	validate_country_code, validate_location_code, validate_instance, validate_routing_table, validate_dir,
 	ip_words, ip_in_prefix,
 	load_settings, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log, log_write, log_to,
+	info_write, request_stop, stop_requested, clear_stop,
 	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
 	process_identity,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_merged, run_ip,
@@ -1454,5 +1506,5 @@ return {
 	account_write_allowed, open_removal_pass, close_removal_pass,
 	account_provider, provider_accounts, account_tier_path, account_tier, write_account_tier, forget_account_tier,
 	account_session, new_account_session, account_slots_used,
-	ACCOUNTS_LOCK, with_accounts_lock
+	ACCOUNTS_LOCK, with_accounts_lock, accounts_lock_held
 };

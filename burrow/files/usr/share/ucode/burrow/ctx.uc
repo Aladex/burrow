@@ -53,6 +53,20 @@ const LOG_MAX = 1024;
 const MIN_REDACT = 4;
 const METHODS = [ 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' ];
 
+// A request whose connection failed is tried again, at most ATTEMPTS times
+// in all, pausing RETRY_PAUSES seconds between them: when curl failed before
+// the request was sent (NOT_SENT), whatever the method; when it failed in a
+// way that may come after the request went out (MAYBE_SENT), only for a GET,
+// which can be asked twice. Never once a status arrived. The attempts share
+// the request's timeout, so a call never takes longer than one attempt could
+// before; a retry needs MIN_ATTEMPT seconds of it left.
+const ATTEMPTS = 3;
+const RETRY_PAUSES = [ 1, 3 ];
+const MIN_ATTEMPT = 5;
+const NOT_SENT = { '6': true, '7': true, '35': true };
+const MAYBE_SENT = { '28': true, '52': true, '56': true };
+const MAX_CURL_STDERR = 512;
+
 // What curl's exit status means, for the `error` of a failed transfer.
 const CURL_ERRORS = {
 	'6': 'could not resolve the host',
@@ -164,7 +178,7 @@ function wait_lock(path, max_age, wait_ms) {
 	let waited = 0;
 	for (;;) {
 		let l = _common.acquire_lock(path, max_age);
-		if (l || waited >= wait_ms)
+		if (l || waited >= wait_ms || _common.stop_requested())
 			return l;
 		sleep(100);
 		waited += 100;
@@ -481,28 +495,24 @@ function parse_headers(text) {
 	return out;
 }
 
-// One request. curl gets its options, the URL included, from a config file
-// and the body from a second file, so nothing of the request but fixed flags
-// and file names is in argv (which every user of the router can read in
-// `ps`). Both are files for the reason given at run_tool(): a pipe would
-// have to be filled before curl starts, and a full one blocks forever. They
-// are 0600 on tmpfs and deleted once curl has exited, on every path.
-function http_request(opts, req) {
-	let problem = check_request(req);
-	if (problem)
-		return fail(problem);
+// One attempt of a request, given `timeout` seconds. curl gets its options,
+// the URL included, from a config file and the body from a second file, so
+// nothing of the request but fixed flags and file names is in argv (which
+// every user of the router can read in `ps`). Both are files for the reason
+// given at run_tool(): a pipe would have to be filled before curl starts,
+// and a full one blocks forever. They are 0600 on tmpfs and deleted once
+// curl has exited, on every path. curl's own complaint goes to a file too,
+// handed back as `stderr`. Returns { res, code, answered }: the result as
+// the provider sees it, curl's exit status (null when curl never ran), and
+// whether a status line had arrived.
+function http_attempt(opts, req, method, timeout) {
 	let large = req.large ? true : false;
-	let method = uc('' + (req.method || 'GET'));
-	let timeout = DEFAULT_TIMEOUT;
-	if (type(req.timeout) == 'int' && req.timeout > 0)
-		timeout = (req.timeout > MAX_TIMEOUT) ? MAX_TIMEOUT : req.timeout;
 	let cap = MAX_LARGE;
 	if (type(req.max_size) == 'int' && req.max_size > 0 && req.max_size < MAX_LARGE)
 		cap = req.max_size;
 
 	let body = (req.body != null) ? sprintf('%J', req.body) : null;
-	if (body != null && length(body) > MAX_REQUEST_BODY)
-		return fail('http: the request body is larger than ' + MAX_REQUEST_BODY + ' bytes');
+	let done = function(res) { return { res: res, code: null, answered: false }; };
 
 	let rd = run_dir(opts);
 	let temps = [];
@@ -518,12 +528,13 @@ function http_request(opts, req) {
 	};
 
 	let hfile = staged('burrow_http_headers', '');
+	let efile = hfile ? staged('burrow_http_stderr', '') : null;
 	let ofile = large ? staged('burrow_http_body', '') : null;
 	let bfile = (body != null) ? staged('burrow_http_request', body) : null;
 	body = null;
-	if (!hfile || (large && !ofile) || (req.body != null && !bfile)) {
+	if (!hfile || !efile || (large && !ofile) || (req.body != null && !bfile)) {
 		cleanup();
-		return fail('http: could not stage the request on the run directory');
+		return done(fail('http: could not stage the request on the run directory'));
 	}
 
 	let conf = 'url = "' + req.url + '"\n';
@@ -544,7 +555,7 @@ function http_request(opts, req) {
 	conf = null;
 	if (!cfile) {
 		cleanup();
-		return fail('http: could not stage the request on the run directory');
+		return done(fail('http: could not stage the request on the run directory'));
 	}
 
 	// No --location: redirects are not followed. No --insecure: TLS is
@@ -553,9 +564,10 @@ function http_request(opts, req) {
 	// split off: alone on stdout in large mode, after a newline otherwise.
 	let argv = [
 		'curl', '-g', '-s', '-S', '--proto', '=https',
-		'--connect-timeout', '' + CONNECT_TIMEOUT,
+		'--connect-timeout', '' + ((timeout < CONNECT_TIMEOUT) ? timeout : CONNECT_TIMEOUT),
 		'--max-time', '' + timeout,
 		'-D', hfile,
+		'--stderr', efile,
 		'-w', large ? '%{http_code}' : '\n%{http_code}',
 		'--config', cfile
 	];
@@ -565,7 +577,7 @@ function http_request(opts, req) {
 	let proc = _common.open_cmd(argv, 'r');
 	if (!proc) {
 		cleanup();
-		return fail('http: could not start curl');
+		return done(fail('http: could not start curl'));
 	}
 	// Chunks joined once: repeated concatenation is quadratic. Bounded, so a
 	// body that keeps coming cannot exhaust the router's memory.
@@ -582,11 +594,14 @@ function http_request(opts, req) {
 	chunks = null;
 	let code = proc.close();
 
-	let headers = parse_headers(readfile(hfile, MAX_HEADERS) || '');
+	let htext = readfile(hfile, MAX_HEADERS) || '';
+	let headers = parse_headers(htext);
+	let answered = match(htext, /(^|\n)HTTP\//) != null;
+	let stderr = trim(readfile(efile, MAX_CURL_STDERR) || '');
 
 	if (out == null) {
 		cleanup();
-		return fail('the response exceeds 1 MiB; ask for it with large: true');
+		return done(fail('the response exceeds 1 MiB; ask for it with large: true'));
 	}
 	// A transfer curl reports as failed is a failure even when a status line
 	// had already arrived: a timeout or a broken connection mid-body, or a
@@ -594,7 +609,8 @@ function http_request(opts, req) {
 	// be handed over as if it were the answer.
 	if (code != 0) {
 		cleanup();
-		return fail(CURL_ERRORS['' + code] || sprintf('the transfer failed (curl exit %d)', code));
+		return { res: fail(CURL_ERRORS['' + code] || sprintf('the transfer failed (curl exit %d)', code)),
+			code: code, answered: answered, stderr: stderr };
 	}
 
 	let status = 0, text = '';
@@ -613,7 +629,7 @@ function http_request(opts, req) {
 	out = null;
 	if (!status) {
 		cleanup();
-		return fail('no response');
+		return done(fail('no response'));
 	}
 
 	if (large) {
@@ -622,18 +638,18 @@ function http_request(opts, req) {
 		let st = stat(ofile);
 		if (st && st.size > cap) {
 			cleanup();
-			return fail('the response exceeds max_size');
+			return done(fail('the response exceeds max_size'));
 		}
 		// One read, one allocation, and the file is gone before the
 		// provider sees the text. Never parsed here: the provider walks it.
 		text = readfile(ofile) || '';
 		cleanup();
-		return { status: status, headers: headers, body: text, json: null };
+		return done({ status: status, headers: headers, body: text, json: null });
 	}
 	cleanup();
 
 	if (length(text) > MAX_RESPONSE)
-		return fail('the response exceeds 1 MiB; ask for it with large: true');
+		return done(fail('the response exceeds 1 MiB; ask for it with large: true'));
 	let parsed = null;
 	if (length(text)) {
 		try {
@@ -642,8 +658,62 @@ function http_request(opts, req) {
 			parsed = null;
 		}
 	}
-	return { status: status, headers: headers, body: text, json: parsed };
+	return done({ status: status, headers: headers, body: text, json: parsed });
 }
+
+// One request (http_attempt), tried again while its connection failed in a
+// way that allows it (see ATTEMPTS). A retry is logged once through `say`,
+// as information; a request that still fails says after how many attempts.
+// No pause while the accounts lock is held, and once a stop is asked for no
+// attempt starts at all.
+function http_request(opts, req, say) {
+	let problem = check_request(req);
+	if (problem)
+		return fail(problem);
+	let body = (req.body != null) ? sprintf('%J', req.body) : null;
+	if (body != null && length(body) > MAX_REQUEST_BODY)
+		return fail('http: the request body is larger than ' + MAX_REQUEST_BODY + ' bytes');
+	body = null;
+	let method = uc('' + (req.method || 'GET'));
+	let timeout = DEFAULT_TIMEOUT;
+	if (type(req.timeout) == 'int' && req.timeout > 0)
+		timeout = (req.timeout > MAX_TIMEOUT) ? MAX_TIMEOUT : req.timeout;
+
+	let start = _common.clock.now();
+	let budget = timeout;
+	for (let n = 1; ; n++) {
+		if (_common.stop_requested())
+			return fail('burrow is stopping; the request was not made');
+		let a = http_attempt(opts, req, method, budget);
+		if (a.code == null || a.code == 0)
+			return a.res;
+		let key = '' + a.code;
+		let reason = a.res.error;
+		let again = !a.answered && (NOT_SENT[key] || (method == 'GET' && MAYBE_SENT[key]));
+		let wait = RETRY_PAUSES[n - 1];
+		let left = timeout - (_common.clock.now() - start) - wait;
+		let deadline = _common.time_left();
+		if (deadline != null && deadline - wait < left)
+			left = deadline - wait;
+		if (!again || n >= ATTEMPTS || left < MIN_ATTEMPT || _common.accounts_lock_held() ||
+		    _common.stop_requested()) {
+			if (a.stderr)
+				_common.log_write(a.stderr + '\n');
+			if (n > 1)
+				a.res.error = sprintf('%s after %d attempts', reason, n);
+			return a.res;
+		}
+		if (say) {
+			let host = match(req.url, /^https:\/\/([^\/:?#]+)/);
+			say(sprintf('%s: %s (attempt %d of %d); trying again in %d s', host ? host[1] : 'request',
+				reason, n, ATTEMPTS, wait));
+		}
+		_common.pause(wait);
+		budget = left;
+	}
+}
+
+
 
 // ── Options ──────────────────────────────────────────────────────────────
 
@@ -794,6 +864,10 @@ function make(opts) {
 	let log = function(msg) {
 		sink('burrow: ' + tag + ': ' + clean_line(key, opts, msg));
 	};
+	let info_sink = opts.info_sink || function(line) { _common.info_write(line + '\n'); };
+	let info = function(msg) {
+		info_sink('burrow: ' + tag + ': ' + clean_line(key, opts, msg));
+	};
 	let account = (type(opts.scope) == 'object' && opts.scope.kind == 'account') ? opts.scope.id : null;
 	let options = opts.options;
 	if (options == null)
@@ -809,7 +883,7 @@ function make(opts) {
 		settings: (instance != null) ? clone(opts.settings || {}) : null,
 		options: clone(options),
 		http: function(req) {
-			return http_request(opts, req);
+			return http_request(opts, req, info);
 		},
 		secrets: make_store(key, null, opts, log),
 		instance_secrets: (instance != null) ? make_store(key, instance, opts, log) : null,

@@ -162,9 +162,11 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	ok('every job is started through run_task', length(split(daemon, 'uloop.task(')) == 2 &&
 		length(split(daemon, 'run_task(')) == 8);
 	ok('which sends the child\'s log where the daemon\'s goes before the job runs, with an input callback',
-		index(daemon, 'return uloop.task(function() {\n\t\t_common.log_to(DAEMON_STDERR);\n\t\treturn fn();\n' +
+		index(daemon, 'let t = uloop.task(function() {\n\t\t_common.log_to(DAEMON_STDERR, DAEMON_STDOUT);\n\t\treturn fn();\n' +
 			'\t}, done, function() { return null; });') >= 0 &&
-		index(daemon, "const DAEMON_STDERR = sprintf('/proc/%s/fd/2', split(_common.lock_owner() || '', ' ')[0]);") >= 0);
+		index(daemon, "const DAEMON_PID = split(_common.lock_owner() || '', ' ')[0];") >= 0 &&
+		index(daemon, "const DAEMON_STDERR = sprintf('/proc/%s/fd/2', DAEMON_PID);") >= 0 &&
+		index(daemon, "const DAEMON_STDOUT = sprintf('/proc/%s/fd/1', DAEMON_PID);") >= 0);
 
 	// The child's first steps, with standard error closed and on /dev/null.
 	// Started this way, an interpreter that keeps its sources open (before
@@ -190,6 +192,25 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 			substr(logged, 0, length('an earlier line\n')) == 'an earlier line\n');
 		ok(sprintf('so does a provider\'s (%s)', start[0]), index(logged, 'burrow: taskprov: a line of a provider\n') >= 0);
 	}
+	// A line that is only information goes where the child was told to send
+	// those (the daemon's standard output, which procd logs at info level),
+	// and an error where errors go.
+	{
+		let errf = RUN + '/task-err', infof = RUN + '/task-info', prog = RUN + '/task-info.uc';
+		writefile(errf, '');
+		writefile(infof, '');
+		writefile(prog, "const C = require('burrow.common');\n" +
+			sprintf("C.log_to(%J, %J);\n", errf, infof) +
+			"C.info_write('burrow: retried\\n');\nC.log_write('burrow: failed\\n');\n");
+		system(sprintf("%s %s -S %s", getenv('UCODE') || 'ucode', getenv('PVT_UCODE_L') || '', prog));
+		ok('a task child\'s information goes to the daemon\'s standard output, its errors to standard error',
+			readfile(infof) == 'burrow: retried\n' && readfile(errf) == 'burrow: failed\n',
+			sprintf('%J', [ readfile(infof), readfile(errf) ]));
+		unlink(errf);
+		unlink(infof);
+		unlink(prog);
+	}
+
 	// Nowhere to send it: the log goes nowhere, but still takes standard
 	// error's place, so no file the job opens can.
 	{

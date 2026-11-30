@@ -11,6 +11,7 @@
 
 import * as uloop from 'uloop';
 import { cursor } from 'uci';
+import { readfile, lsdir } from 'fs';
 const _common = require('burrow.common');
 const load_settings = _common.load_settings,
       list_instances = _common.list_instances,
@@ -41,9 +42,29 @@ const _underlay = require('burrow.underlay');
 
 uloop.init();
 
-// The daemon's own standard error, which procd hands to the system log, as a
-// path a child can open.
-const DAEMON_STDERR = sprintf('/proc/%s/fd/2', split(_common.lock_owner() || '', ' ')[0]);
+// procd stops the daemon with SIGTERM and kills it outright when it is still
+// there some seconds later. The handler runs between any two instructions,
+// so also while a tick waits for a lock; it asks for a stop (burrow.common
+// request_stop): waits give up, no request starts, and whatever was in
+// progress ends on its ordinary failure path. A job child has the same
+// handler (it is a fork), and the daemon hands the signal on to each one
+// before it leaves.
+function stop() {
+	_common.request_stop();
+	uloop.end();
+}
+signal('SIGTERM', stop);
+signal('SIGINT', stop);
+// How long the daemon waits for its job children to finish after passing
+// the stop on: they end in a moment, a rotation that already wrote a peer
+// finishes it on its own (burrow.rotate restores or keeps it).
+const STOP_WAIT_MS = 800;
+
+// The daemon's own standard output and error, which procd hands to the
+// system log (at info and error level), as paths a child can open.
+const DAEMON_PID = split(_common.lock_owner() || '', ' ')[0];
+const DAEMON_STDOUT = sprintf('/proc/%s/fd/1', DAEMON_PID);
+const DAEMON_STDERR = sprintf('/proc/%s/fd/2', DAEMON_PID);
 
 // A job in a short-lived child (uloop.task), with `done` (optional) called
 // with what `fn` returned. The child first sends its log where the daemon's
@@ -55,11 +76,42 @@ const DAEMON_STDERR = sprintf('/proc/%s/fd/2', split(_common.lock_owner() || '',
 // 24.10 and 25.12) a task given no input callback never closes its output
 // pipe once it ends: one descriptor of this daemon per job, for good, until
 // a tick can no longer start one.
+//
+// Nothing starts once a stop was asked for; the children started are kept,
+// so the stop can be handed on to them.
+let tasks = [];
 function run_task(fn, done) {
-	return uloop.task(function() {
-		_common.log_to(DAEMON_STDERR);
+	if (_common.stop_requested())
+		return null;
+	tasks = filter(tasks, (t) => !t.finished());
+	let t = uloop.task(function() {
+		_common.log_to(DAEMON_STDERR, DAEMON_STDOUT);
 		return fn();
 	}, done, function() { return null; });
+	if (t)
+		push(tasks, t);
+	return t;
+}
+
+// Whether process `pid` has ended (gone, or a zombie not yet reaped).
+function ended(pid) {
+	let st = readfile('/proc/' + pid + '/stat');
+	return !st || match(st, /^[0-9]+ \(.*\) Z /) != null;
+}
+
+// The curl processes job child `pid` is running. A child cannot end its
+// curl itself: its handler runs only once its read of curl's output
+// returns, which is when curl ends (up to the request's timeout).
+function curls_of(pid) {
+	let out = [];
+	for (let d in (lsdir('/proc') || [])) {
+		if (!match(d, /^[0-9]+$/))
+			continue;
+		let m = match(readfile('/proc/' + d + '/stat') || '', /^([0-9]+) \((.*)\) [A-Za-z] ([0-9]+) /);
+		if (m && m[2] == 'curl' && m[3] == '' + pid)
+			push(out, m[1]);
+	}
+	return out;
 }
 
 // When this daemon last started a refresh of each provider's list, by
@@ -233,7 +285,25 @@ function tick() {
 	}
 }
 
-// Re-check every 30s; run once immediately at startup.
+// Re-check every 30s; run once immediately at startup. A stop during that
+// first tick is not lost: uloop.run() would clear it.
 uloop.interval(30000, tick);
 tick();
-uloop.run();
+if (!_common.stop_requested())
+	uloop.run();
+
+// Stopping: each job child still running is asked to stop as well, the
+// curl it waits on is ended, and it is given a moment to give back what it
+// holds.
+let pids = [];
+for (let t in tasks)
+	if (!t.finished()) {
+		let pid = t.pid();
+		push(pids, pid);
+		t.kill();
+		let curls = curls_of(pid);
+		if (length(curls))
+			system([ 'kill', '-TERM', ...curls ]);
+	}
+for (let waited = 0; waited < STOP_WAIT_MS && length(filter(pids, (p) => !ended(p))); waited += 50)
+	sleep(50);

@@ -688,7 +688,7 @@ function take_refresh_slot(key, wait_s) {
 			write_fetch_status(key, { state: 'queued' });
 			queued = true;
 		}
-		if (monotonic() >= deadline)
+		if (monotonic() >= deadline || _common.stop_requested())
 			return null;
 		sleep(1000);
 	}
