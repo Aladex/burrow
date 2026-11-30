@@ -38,7 +38,8 @@ const CAPS = {
 function card(opts) {
 	opts = opts || {};
 	const view = loadView({
-		uci: opts.uci || { burrow: { main: { '.type': 'instance', provider: 'proton' } } },
+		uci: opts.uci || { burrow: { proton1: { '.type': 'account', provider: 'proton', label: 'Proton VPN' },
+			main: { '.type': 'instance', account: 'proton1' } } },
 		rpc: { provider_rpc: (provider, method) => (method === 'app_version' && opts.builtin)
 			? { ok: true, builtin: opts.builtin, configured: opts.builtin } : null }
 	});
@@ -46,11 +47,12 @@ function card(opts) {
 	const rec = { id: 'proton', name: 'Proton VPN', caps: CAPS, rpc: [], contract_version: 2,
 		unavailable: false, problems: [], plugin, pluginProblem: null,
 		session: { logged_in: true, expires_at: inDays(26) } };
-	const ctx = makeCtx(view.spec, { providers: { proton: rec }, providerIds: [ 'proton' ],
-		formProvider: '', status: { provider: 'proton' }, refs: {} });
+	const ctx = makeCtx(view.spec, { providers: { proton: rec }, providerIds: [ 'proton' ], accts: { proton1: { id: 'proton1', label: 'Proton VPN', provider: 'proton', available: true, held: false,
+			instances: [ 'main' ], session: rec.session } }, accountIds: [ 'proton1' ],
+		formAccount: '', status: { provider: 'proton', account: 'proton1' }, refs: {} });
 	ctx.provListEl = El('div', { class: 'bw-accounts' });
 	ctx.renderBand();
-	return { ctx, plugin, card: ctx._provRows.proton.wrap, src: view.src };
+	return { ctx, plugin: ctx.accountPlugin('proton1'), card: ctx._provRows.proton1.wrap, src: view.src };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -72,8 +74,9 @@ test('the summary names the built-in version once the router says it', async () 
 });
 
 test('the disclosure summary follows a configured override', () => {
-	const { card: c } = card({ uci: { burrow: { main: { '.type': 'instance',
-		provider: 'proton', proton_app_version: 'linux-vpn-gtk@4.18.1' } } } });
+	const { card: c } = card({ uci: { burrow: {
+		proton1: { '.type': 'account', provider: 'proton', label: 'Proton VPN', proton_app_version: 'linux-vpn-gtk@4.18.1' },
+		main: { '.type': 'instance', account: 'proton1' } } } });
 	assert.match(text(findOneClass(c, 'bw-more-summary')),
 		/linux-vpn-gtk@4\.18\.1/,
 		'an override in force must be visible without opening the disclosure');

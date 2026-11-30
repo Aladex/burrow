@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// The page with more than one provider, or with an instance that has none
-// yet: what the form starts from, what a late answer may still change, what
-// a filter of one provider does to another's servers, and where a provider's
-// settings live and write.
+// The page with accounts of more than one provider, or with an instance that
+// has no account yet: what the form starts from, what a late answer may
+// still change, what a filter of one provider does to another's servers,
+// and where an account's settings live and write.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,76 +36,92 @@ function freshBackend() {
 	return {
 		providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 2,
 			capabilities: F.caps(), rpc: [] } ] },
-		instances: { instances: [ { instance: 'main', provider: null, state: 'not_configured',
-			configured: false, action_required: 'set_provider' } ] },
+		instances: { instances: [ { instance: 'main', provider: null, account: null, state: 'not_configured',
+			configured: false, action_required: 'set_account' } ] },
 		session_state: { logged_in: true },
-		locations: (pid) => (pid === 'acme' ? ACME_TREE : { available: false }),
+		locations: (aid) => (aid === 'acme1' ? ACME_TREE : { available: false }),
 		servers: { relays: [], available: true },
 		account: { ok: false, error: 'no' }
 	};
 }
 
-test('with one usable provider, a providerless instance starts on it and can be saved', async () => {
-	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', provider: '' } } },
-		rpc: freshBackend(), plugins: { 'burrow.provider.acme': F.plugin() } });
+test('with one usable account, an accountless instance starts on it and can be saved', async () => {
+	const L = loadView({ uci: { burrow: Object.assign(F.uciAccounts([ 'acme' ]),
+		{ main: { '.type': 'instance', account: '' } }) },
+	rpc: freshBackend(), plugins: { 'burrow.provider.acme': F.plugin() } });
 	const ctx = Object.create(L.spec);
 	ctx.render(await ctx.load());
-	assert.equal(ctx.formProvider, 'acme', 'the select shows Acme, the form state must say so too');
-	assert.equal(ctx.providerSel.value, 'acme');
-	assert.equal(ctx.locationsFor, 'acme', 'the locations of the only provider were not loaded');
-	assert.ok(ctx.poolChips, 'the locations are hidden until a provider that is already chosen is chosen again');
+	assert.equal(ctx.formAccount, 'acme1', 'the select shows Acme, the form state must say so too');
+	assert.equal(ctx.accountSel.value, 'acme1');
+	assert.equal(ctx.locationsFor, 'acme1', 'the locations of the only account were not loaded');
+	assert.ok(ctx.poolChips, 'the locations are hidden until an account that is already chosen is chosen again');
 	ctx.poolSetWhole('nl');
 	assert.equal(ctx.saveProblem(), null);
 	ctx.collectIntoUci();
-	assert.equal(L.uciData.burrow.main.provider, 'acme');
+	assert.equal(L.uciData.burrow.main.account, 'acme1');
 	assert.deepEqual(L.uciData.burrow.main.locations, [ 'nl' ]);
 });
 
-test('with two usable providers, a providerless instance still asks', async () => {
-	const be = freshBackend();
-	be.providers.providers.push({ id: 'zeta', name: 'Zeta', contract_version: 2, capabilities: F.caps(), rpc: [] });
-	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', provider: '' } } },
+test('with two usable accounts, even of one provider, an accountless instance still asks', async () => {
+	for (const second of [ [ 'zeta1', 'zeta', 'Zeta' ], [ 'acme2', 'acme', 'Family' ] ]) {
+		const be = freshBackend();
+		be.providers.providers.push({ id: 'zeta', name: 'Zeta', contract_version: 2, capabilities: F.caps(), rpc: [] });
+		const L = loadView({ uci: { burrow: Object.assign(F.uciAccounts([ 'acme' ]), {
+			[second[0]]: { '.type': 'account', provider: second[1], label: second[2] },
+			main: { '.type': 'instance', account: '' } }) },
 		rpc: be, plugins: { 'burrow.provider.acme': F.plugin(), 'burrow.provider.zeta': F.plugin({ id: 'zeta', label: 'Zeta' }) } });
-	const ctx = Object.create(L.spec);
-	ctx.render(await ctx.load());
-	assert.equal(ctx.formProvider, '');
-	assert.equal(ctx.providerSel.value, '');
-	assert.match(ctx.saveProblem(), /Choose the provider/);
+		const ctx = Object.create(L.spec);
+		ctx.render(await ctx.load());
+		assert.equal(ctx.formAccount, '', second[0]);
+		assert.equal(ctx.accountSel.value, '', second[0]);
+		assert.match(ctx.saveProblem(), /Choose the account/);
+	}
 });
 
-test('every rebuild from uci starts a providerless instance on the only provider', async () => {
-	const L = loadView({ uci: { burrow: {
-		main: { '.type': 'instance', provider: 'acme' },
-		spare: { '.type': 'instance', provider: '' }
-	} }, rpc: { locations: ACME_TREE, servers: { relays: [], available: true } } });
+test('a provider installed but no account added: the form offers to add one', async () => {
+	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', account: '' } } },
+		rpc: freshBackend(), plugins: { 'burrow.provider.acme': F.plugin() } });
+	const ctx = Object.create(L.spec);
+	ctx.render(await ctx.load());
+	assert.equal(ctx.accountSel, null);
+	assert.match(text(ctx.formNode), /Add a provider account first/);
+	assert.ok(findAllClass(ctx.formNode, 'cbi-button-add').some((b) => text(b) === 'Add account'));
+	assert.match(text(ctx.attnEl), /No provider account has been added yet/);
+});
+
+test('every rebuild from uci starts an accountless instance on the only account', async () => {
+	const L = loadView({ uci: { burrow: Object.assign(F.uciAccounts([ 'acme' ]), {
+		main: { '.type': 'instance', account: 'acme1' },
+		spare: { '.type': 'instance', account: '' }
+	}) }, rpc: { locations: ACME_TREE, servers: { relays: [], available: true } } });
 	const ctx = F.ctxWith(L.spec, { instances: [ { instance: 'main' }, { instance: 'spare' } ],
-		locations: ACME_TREE, locationsFor: 'acme' });
+		locations: ACME_TREE, locationsFor: 'acme1' });
 	ctx.formNode = El('div', {});
 	await ctx.selectInstance('spare');
-	assert.equal(ctx.formProvider, 'acme');
-	ctx.formProvider = '';
+	assert.equal(ctx.formAccount, 'acme1');
+	ctx.formAccount = '';
 	await ctx.discard();
-	assert.equal(ctx.formProvider, 'acme', 'a discard lost the only provider');
+	assert.equal(ctx.formAccount, 'acme1', 'a discard lost the only account');
 	await ctx.selectInstance('main');
-	assert.equal(ctx.formProvider, '', 'an instance with a saved provider has no form choice');
+	assert.equal(ctx.formAccount, '', 'an instance with a saved account has no form choice');
 });
 
 // ── answers that arrive late ──────────────────────────────────────────────
 
 test('a late locations answer for another provider does not land in the current form', async () => {
 	let release;
-	const L = loadView({ uci: { burrow: {
-		main: { '.type': 'instance', provider: 'acme', locations: [ 'nl' ] },
-		media: { '.type': 'instance', provider: 'zeta' }
+	const L = loadView({ uci: { burrow: { ...F.uciAccounts([ 'acme', 'zeta' ]),
+		main: { '.type': 'instance', account: 'acme1', locations: [ 'nl' ] },
+		media: { '.type': 'instance', account: 'zeta1' }
 	} }, rpc: {
-		locations: (pid) => (pid === 'zeta'
+		locations: (aid) => (aid === 'zeta1'
 			? new Promise((r) => { release = () => r(ZETA_TREE); }) : ACME_TREE),
 		servers: { relays: [], available: true }
 	} });
 	const provs = { acme: F.record(), zeta: zetaRecord() };
 	const ctx = F.ctxWith(L.spec, { providers: provs, providerIds: [ 'acme', 'zeta' ],
-		instances: [ { instance: 'main', provider: 'acme' }, { instance: 'media', provider: 'zeta' } ],
-		status: { provider: 'acme' }, locations: ACME_TREE, locationsFor: 'acme' });
+		instances: [ { instance: 'main', provider: 'acme', account: 'acme1' }, { instance: 'media', provider: 'zeta', account: 'zeta1' } ],
+		status: { provider: 'acme', account: 'acme1' }, locations: ACME_TREE, locationsFor: 'acme1' });
 	ctx.formNode = El('div', {});
 	ctx.formNode.children = ctx.buildFormSections();
 
@@ -114,7 +130,7 @@ test('a late locations answer for another provider does not land in the current 
 	const built = ctx.formNode.children;
 	release();
 	await toB;
-	assert.equal(ctx.locationsFor, 'acme', 'Zeta\'s answer replaced the tree of an Acme form');
+	assert.equal(ctx.locationsFor, 'acme1', 'Zeta\'s answer replaced the tree of an Acme form');
 	assert.equal(ctx.locations, ACME_TREE);
 	assert.equal(ctx.formNode.children, built, 'the late answer rebuilt the form');
 	assert.deepEqual(ctx.poolEntries.map((e) => [ e.code, e.count ]), [ [ 'nl', 3 ] ]);
@@ -122,32 +138,32 @@ test('a late locations answer for another provider does not land in the current 
 
 test('a late answer for the form still on screen is used', async () => {
 	let release;
-	const L = loadView({ uci: { burrow: {
-		main: { '.type': 'instance', provider: 'acme' },
-		media: { '.type': 'instance', provider: 'zeta', locations: [ 'jp' ] }
+	const L = loadView({ uci: { burrow: { ...F.uciAccounts([ 'acme', 'zeta' ]),
+		main: { '.type': 'instance', account: 'acme1' },
+		media: { '.type': 'instance', account: 'zeta1', locations: [ 'jp' ] }
 	} }, rpc: {
-		locations: (pid) => (pid === 'zeta' ? new Promise((r) => { release = () => r(ZETA_TREE); }) : ACME_TREE),
+		locations: (aid) => (aid === 'zeta1' ? new Promise((r) => { release = () => r(ZETA_TREE); }) : ACME_TREE),
 		servers: { relays: [], available: true }
 	} });
 	const ctx = F.ctxWith(L.spec, { providers: { acme: F.record(), zeta: zetaRecord() },
 		providerIds: [ 'acme', 'zeta' ],
-		instances: [ { instance: 'main', provider: 'acme' }, { instance: 'media', provider: 'zeta' } ],
-		status: { provider: 'acme' }, locations: ACME_TREE, locationsFor: 'acme' });
+		instances: [ { instance: 'main', provider: 'acme', account: 'acme1' }, { instance: 'media', provider: 'zeta', account: 'zeta1' } ],
+		status: { provider: 'acme', account: 'acme1' }, locations: ACME_TREE, locationsFor: 'acme1' });
 	ctx.formNode = El('div', {});
 	const p = ctx.selectInstance('media');
 	release();
 	await p;
-	assert.equal(ctx.locationsFor, 'zeta');
+	assert.equal(ctx.locationsFor, 'zeta1');
 	assert.deepEqual(ctx.poolEntries.map((e) => [ e.code, e.count ]), [ [ 'jp', 2 ] ]);
 });
 
 test('a second request for the same form supersedes the first', async () => {
 	const pending = [];
-	const L = loadView({ uci: { burrow: { media: { '.type': 'instance', provider: 'zeta' } } }, rpc: {
+	const L = loadView({ uci: { burrow: { media: { '.type': 'instance', account: 'zeta1' } } }, rpc: {
 		locations: () => new Promise((r) => pending.push(r))
 	} });
 	const ctx = F.ctxWith(L.spec, { instance: 'media', providers: { acme: F.record(), zeta: zetaRecord() },
-		providerIds: [ 'acme', 'zeta' ], status: { provider: 'zeta' }, locations: ACME_TREE, locationsFor: 'acme' });
+		providerIds: [ 'acme', 'zeta' ], status: { provider: 'zeta', account: 'zeta1' }, locations: ACME_TREE, locationsFor: 'acme1' });
 	const first = ctx.ensureLocations();
 	const second = ctx.ensureLocations();
 	pending[1](ZETA_TREE);
@@ -160,14 +176,14 @@ test('a second request for the same form supersedes the first', async () => {
 // ── feature filters ───────────────────────────────────────────────────────
 
 test('a feature filter stays with its provider and never narrows another provider\'s list', async () => {
-	const L = loadView({ uci: { burrow: {
-		main: { '.type': 'instance', provider: 'acme' },
-		media: { '.type': 'instance', provider: 'zeta' }
-	} }, rpc: { locations: (pid) => (pid === 'zeta' ? ZETA_TREE : ACME_TREE), servers: { relays: [], available: true } } });
+	const L = loadView({ uci: { burrow: { ...F.uciAccounts([ 'acme', 'zeta' ]),
+		main: { '.type': 'instance', account: 'acme1' },
+		media: { '.type': 'instance', account: 'zeta1' }
+	} }, rpc: { locations: (aid) => (aid === 'zeta1' ? ZETA_TREE : ACME_TREE), servers: { relays: [], available: true } } });
 	const ctx = F.ctxWith(L.spec, { providers: { acme: F.record(), zeta: zetaRecord() },
 		providerIds: [ 'acme', 'zeta' ],
-		instances: [ { instance: 'main', provider: 'acme' }, { instance: 'media', provider: 'zeta' } ],
-		status: { provider: 'acme' }, locations: ACME_TREE, locationsFor: 'acme' });
+		instances: [ { instance: 'main', provider: 'acme', account: 'acme1' }, { instance: 'media', provider: 'zeta', account: 'zeta1' } ],
+		status: { provider: 'acme', account: 'acme1' }, locations: ACME_TREE, locationsFor: 'acme1' });
 	ctx.formNode = El('div', {});
 	ctx.formNode.children = ctx.buildFormSections();
 	ctx.srvOpenPanel();
@@ -194,16 +210,16 @@ test('a feature filter stays with its provider and never narrows another provide
 });
 
 test('two providers that declare the same feature keep separate filters', async () => {
-	const L = loadView({ uci: { burrow: {
-		main: { '.type': 'instance', provider: 'acme' },
-		media: { '.type': 'instance', provider: 'zeta' }
-	} }, rpc: { locations: (pid) => (pid === 'zeta' ? ZETA_TREE : ACME_TREE), servers: { relays: [], available: true } } });
+	const L = loadView({ uci: { burrow: { ...F.uciAccounts([ 'acme', 'zeta' ]),
+		main: { '.type': 'instance', account: 'acme1' },
+		media: { '.type': 'instance', account: 'zeta1' }
+	} }, rpc: { locations: (aid) => (aid === 'zeta1' ? ZETA_TREE : ACME_TREE), servers: { relays: [], available: true } } });
 	// Zeta declares P2P too, so only the per-provider keeping tells them apart.
 	const zeta = zetaRecord({ caps: F.caps({ features: [ 'p2p' ] }), plugin: F.plugin({ id: 'zeta', label: 'Zeta' }) });
 	const ctx = F.ctxWith(L.spec, { providers: { acme: F.record(), zeta },
 		providerIds: [ 'acme', 'zeta' ],
-		instances: [ { instance: 'main', provider: 'acme' }, { instance: 'media', provider: 'zeta' } ],
-		status: { provider: 'acme' }, locations: ACME_TREE, locationsFor: 'acme' });
+		instances: [ { instance: 'main', provider: 'acme', account: 'acme1' }, { instance: 'media', provider: 'zeta', account: 'zeta1' } ],
+		status: { provider: 'acme', account: 'acme1' }, locations: ACME_TREE, locationsFor: 'acme1' });
 	ctx.formNode = El('div', {});
 	ctx.formNode.children = ctx.buildFormSections();
 	ctx.featureFilters().p2p = true;
@@ -225,7 +241,7 @@ test('a filter for a feature the provider does not declare narrows nothing', () 
 	assert.equal(ctx.srvOffered({ id: 'b', features: [ 'p2p' ] }), true);
 });
 
-// ── settings of a provider without a sign-in ─────────────────────────────
+// ── settings of an account without a sign-in ─────────────────────────────
 
 function settingsPlugin(log, over) {
 	return F.plugin(Object.assign({
@@ -246,8 +262,8 @@ function settingsPlugin(log, over) {
 
 test('a provider without a sign-in shows its settings in its row\'s detail', () => {
 	const log = {};
-	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', provider: 'acme' },
-		globals: { '.type': 'globals', acme_region: 'north' } } } });
+	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', account: 'acme1' },
+		globals: { '.type': 'globals' }, acme1: { '.type': 'account', provider: 'acme', label: 'Acme VPN', acme_region: 'north' } } } });
 	const rec = F.record({ caps: F.caps({ login: 'none' }), plugin: settingsPlugin(log) });
 	const ctx = F.ctxWith(L.spec, {}, rec);
 	ctx.provListEl = El('div', {});
@@ -264,8 +280,8 @@ test('a provider without a sign-in shows its settings in its row\'s detail', () 
 
 test('those settings are validated and written by the row\'s own Save, not by the instance form', async () => {
 	const log = {};
-	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', provider: 'acme' },
-		globals: { '.type': 'globals' } } } });
+	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', account: 'acme1' },
+		globals: { '.type': 'globals' }, acme1: { '.type': 'account', provider: 'acme', label: 'Acme VPN' } } } });
 	const rec = F.record({ caps: F.caps({ login: 'none' }), plugin: settingsPlugin(log) });
 	const ctx = F.ctxWith(L.spec, {}, rec);
 	ctx.provListEl = El('div', {});
@@ -273,13 +289,13 @@ test('those settings are validated and written by the row\'s own Save, not by th
 	ctx.renderBand();
 	log.input.value = 'North 1';
 	assert.equal(ctx.saveProblem(), null, 'the instance form validates a provider setting');
-	await ctx.saveProviderSettings('acme');
-	assert.equal(L.uciData.burrow.globals.acme_region, undefined, 'a refused value was saved');
+	await ctx.saveProviderSettings('acme1');
+	assert.equal(L.uciData.burrow.acme1.acme_region, undefined, 'a refused value was saved');
 	log.input.value = 'south';
 	ctx.collectIntoUci();
-	assert.equal(L.uciData.burrow.globals.acme_region, undefined, 'the instance form collected a provider setting');
-	await ctx.saveProviderSettings('acme');
-	assert.equal(L.uciData.burrow.globals.acme_region, 'south');
+	assert.equal(L.uciData.burrow.acme1.acme_region, undefined, 'the instance form collected a provider setting');
+	await ctx.saveProviderSettings('acme1');
+	assert.equal(L.uciData.burrow.acme1.acme_region, 'south');
 });
 
 test('a provider without a sign-in and without settings shows nothing', () => {
@@ -299,7 +315,7 @@ function portCaps() {
 	] });
 }
 
-// The globals option on the provider's row, the instance option in the
+// The account option on the account's row, the instance option in the
 // instance's form, each through its own hook.
 function portPlugin(log) {
 	return F.plugin({
@@ -324,19 +340,21 @@ function portPlugin(log) {
 }
 
 function portView() {
-	const L = loadView({ uci: { burrow: {
-		main: { '.type': 'instance', provider: 'acme', acme_port: '1000', locations: [ 'nl' ] },
-		media: { '.type': 'instance', provider: 'acme', acme_port: '2000' },
-		other: { '.type': 'instance', provider: 'zeta' },
-		globals: { '.type': 'globals', acme_region: 'north' }
+	const L = loadView({ uci: { burrow: { ...F.uciAccounts([ 'acme', 'zeta' ]),
+		main: { '.type': 'instance', account: 'acme1', acme_port: '1000', locations: [ 'nl' ] },
+		media: { '.type': 'instance', account: 'acme1', acme_port: '2000' },
+		other: { '.type': 'instance', account: 'zeta1' },
+		globals: { '.type': 'globals' },
+		acme1: { '.type': 'account', provider: 'acme', label: 'Acme VPN', acme_region: 'north' },
+		zeta1: { '.type': 'account', provider: 'zeta', label: 'Zeta' }
 	} }, rpc: { locations: ACME_TREE, servers: { relays: [], available: true } } });
 	const log = {};
 	const ctx = F.ctxWith(L.spec, {
 		providers: { acme: F.record({ caps: portCaps(), plugin: portPlugin(log) }), zeta: zetaRecord() },
 		providerIds: [ 'acme', 'zeta' ],
-		instances: [ { instance: 'main', provider: 'acme' }, { instance: 'media', provider: 'acme' },
-			{ instance: 'other', provider: 'zeta' } ],
-		status: { provider: 'acme' }, locations: ACME_TREE, locationsFor: 'acme'
+		instances: [ { instance: 'main', provider: 'acme', account: 'acme1' }, { instance: 'media', provider: 'acme', account: 'acme1' },
+			{ instance: 'other', provider: 'zeta', account: 'zeta1' } ],
+		status: { provider: 'acme', account: 'acme1' }, locations: ACME_TREE, locationsFor: 'acme1'
 	});
 	ctx.provListEl = El('div', {});
 	ctx.formNode = El('div', {});
@@ -355,7 +373,7 @@ test('switching instances puts an instance-scoped option on the new instance\'s 
 	const { ctx, log } = portView();
 	await ctx.selectInstance('media');
 	assert.equal(log.port.value, '2000', 'the control still shows the previous instance\'s value');
-	assert.equal(log.region.value, 'north', 'a globals option does not change with the instance');
+	assert.equal(log.region.value, 'north', 'an account option does not change with the instance');
 });
 
 test('an instance-scoped option is written to the selected instance only', async () => {
@@ -367,7 +385,8 @@ test('an instance-scoped option is written to the selected instance only', async
 	assert.equal(b.media.acme_port, '3000');
 	assert.equal(b.main.acme_port, '1000', 'another instance of the provider was written');
 	assert.equal(b.globals.acme_port, undefined, 'an instance option landed in the globals section');
-	assert.equal(b.globals.acme_region, 'north');
+	assert.equal(b.acme1.acme_port, undefined, 'an instance option landed in the account section');
+	assert.equal(b.acme1.acme_region, 'north');
 });
 
 test('an instance of another provider neither shows nor receives the option', async () => {

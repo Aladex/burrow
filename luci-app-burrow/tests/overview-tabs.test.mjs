@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MIT
-// The page's two tabs and the Providers tab, against eight made-up providers
-// (fixtures.mjs FLEET): the case the layout is built for, so it is the case
-// it is tested with.
+// The page's two tabs and the Providers tab, against nine accounts of eight
+// made-up providers, two of them of one provider (fixtures.mjs FLEET): the
+// case the layout is built for, so it is the case it is tested with.
 //
 //  1. Tabs: the theme's own tab menu, which tab opens (address, then this
 //     browser's memory, then Instances), the keyboard, and storage that is
 //     missing or refuses.
-//  2. Providers: one row per provider, in a fixed order (in use, ready, the
-//     rest; by name within each), the row's state, count and actions, the
-//     detail behind the expander, and the plugin hooks the row reads.
-//  3. Instances: no provider rows; a line for each provider an instance uses
+//  2. Providers: one row per account the user added, in a fixed order (in
+//     use, ready, the rest; by label within each), the row's state, count
+//     and actions, the detail behind the expander, and the plugin hooks the
+//     row reads.
+//  3. Instances: no account rows; a line for each account an instance uses
 //     that needs the user, with the way to its row.
-//  4. Adding an instance: the providers' states in the choice, and the
-//     sign-in offered when the chosen provider is not signed in.
+//  4. Adding an instance: the accounts' states in the choice, and the
+//     sign-in offered when the chosen account is not signed in.
 //
 // Run: node --test luci-app-burrow/tests/*.test.mjs
 
@@ -79,7 +80,7 @@ async function fleetPage(opts) {
 
 const has = (n, cls) => String((n && n.attrs && n.attrs.class) || '').split(/\s+/).includes(cls);
 const rowsOf = (ctx) => findAllClass(ctx.provListEl, 'bw-prov');
-const rowOf = (ctx, pid) => rowsOf(ctx).find((r) => r.attrs['data-provider'] === pid);
+const rowOf = (ctx, aid) => rowsOf(ctx).find((r) => r.attrs['data-account'] === aid);
 const keyIn = (el, key) => {
 	let hit = null;
 	const walk = (n) => {
@@ -190,47 +191,54 @@ test('Save and reconnect belongs to the Instances tab: on Providers it is not th
 
 // ── 2. the Providers tab ───────────────────────────────────────────────────
 
-test('eight providers: in use first, then ready, then the rest, by name within each', async () => {
+test('nine accounts: in use first, then ready, then the rest, by label within each', async () => {
 	const { ctx } = await fleetPage();
-	assert.deepEqual(rowsOf(ctx).map((r) => r.attrs['data-provider']),
-		[ 'acme', 'delta', 'ember', 'fjord', 'boreal', 'cirrus', 'gale', 'hollow' ]);
+	assert.deepEqual(rowsOf(ctx).map((r) => r.attrs['data-account']),
+		[ 'acme1', 'delta1', 'ember1', 'acme2', 'fjord1', 'boreal1', 'cirrus1', 'gale1', 'hollow1' ]);
 });
 
-test('each row: light and name, the state in a few words, the instance count, its actions', async () => {
+test('each row: light and label, the service beside a label that does not name it, the state, the count, its actions', async () => {
 	const { ctx } = await fleetPage();
 	const want = {
-		acme: [ /^signed in, session until /, '1 instance', [ 'Update server list', 'Sign out' ], 'bw-led-ok' ],
-		delta: [ /^second factor required$/, '1 instance', [ 'Enter code' ], 'bw-led-warn' ],
-		ember: [ /^not signed in$/, '2 instances', [ 'Sign in' ], 'bw-led-bad' ],
-		fjord: [ /^2 files imported$/, '1 instance', [ 'Import' ], 'bw-led-ok' ],
-		boreal: [ /^signed in, session until /, 'no instances', [ 'Update server list', 'Sign out' ], 'bw-led-ok' ],
-		cirrus: [ /^not signed in$/, 'no instances', [ 'Sign in' ], 'bw-led-bad' ],
-		gale: [ /^session expired$/, 'no instances', [ 'Sign in again' ], 'bw-led-warn' ],
-		hollow: [ /^not signed in$/, 'no instances', [ 'Sign in' ], 'bw-led-bad' ]
+		acme1: [ /^signed in, session until /, '1 instance', [ 'Update server list', 'Sign out' ], 'bw-led-ok' ],
+		acme2: [ /^not signed in$/, '1 instance', [ 'Sign in' ], 'bw-led-bad' ],
+		delta1: [ /^second factor required$/, '1 instance', [ 'Enter code' ], 'bw-led-warn' ],
+		ember1: [ /^not signed in$/, '1 instance', [ 'Sign in' ], 'bw-led-bad' ],
+		fjord1: [ /^2 files imported$/, '1 instance', [ 'Import' ], 'bw-led-ok' ],
+		boreal1: [ /^signed in, session until /, 'no instances', [ 'Update server list', 'Sign out' ], 'bw-led-ok' ],
+		cirrus1: [ /^not signed in$/, 'no instances', [ 'Sign in' ], 'bw-led-bad' ],
+		gale1: [ /^session expired$/, 'no instances', [ 'Sign in again' ], 'bw-led-warn' ],
+		hollow1: [ /^not signed in$/, 'no instances', [ 'Sign in' ], 'bw-led-bad' ]
 	};
 	for (const f of F.FLEET) {
-		const row = rowOf(ctx, f.id);
-		const [ state, count, acts, led ] = want[f.id];
+		const row = rowOf(ctx, f.aid);
+		const [ state, count, acts, led ] = want[f.aid];
 		assert.equal(text(findOneClass(row, 'bw-prov-name')), f.label);
-		assert.ok(has(findOneClass(row, 'bw-led'), led), f.id + ' light');
-		assert.match(text(findOneClass(row, 'bw-prov-state')), state, f.id);
-		assert.equal(text(findOneClass(row, 'bw-prov-count')), count, f.id);
-		assert.deepEqual(findAllClass(findOneClass(row, 'bw-prov-act'), 'cbi-button').map(text), acts, f.id);
+		assert.equal(row.attrs['data-provider'], f.id);
+		assert.ok(has(findOneClass(row, 'bw-led'), led), f.aid + ' light');
+		assert.match(text(findOneClass(row, 'bw-prov-state')), state, f.aid);
+		assert.equal(text(findOneClass(row, 'bw-prov-count')), count, f.aid);
+		assert.deepEqual(findAllClass(findOneClass(row, 'bw-prov-act'), 'cbi-button').map(text), acts, f.aid);
+		const svc = findAllClass(row, 'bw-prov-svc');
+		if (f.label === f.name)
+			assert.equal(svc.length, 0, f.aid + ': the service repeated beside a label that names it');
+		else
+			assert.equal(text(svc[0]), f.name, f.aid + ': two accounts of one service must read as such');
 	}
-	assert.equal(findOneClass(rowOf(ctx, 'ember'), 'bw-prov-count').attrs.title, 'travel and kids');
+	assert.equal(findOneClass(rowOf(ctx, 'acme2'), 'bw-prov-count').attrs.title, 'kids');
 });
 
-test('every detail is closed until asked for, so an unused provider is one short row', async () => {
+test('every detail is closed until asked for, so an unused account is one short row', async () => {
 	const { ctx } = await fleetPage();
 	for (const r of rowsOf(ctx)) {
-		assert.ok(has(findOneClass(r, 'bw-prov-detail'), 'hidden'), r.attrs['data-provider']);
+		assert.ok(has(findOneClass(r, 'bw-prov-detail'), 'hidden'), r.attrs['data-account']);
 		assert.equal(findAllClass(r, 'bw-prov-row').length, 1);
 	}
 });
 
-test('the expander opens the detail: the explanation, the account, the instances, the settings', async () => {
+test('the expander opens the detail: the explanation, the plan, the instances, Rename and Remove', async () => {
 	const { ctx } = await fleetPage();
-	const row = rowOf(ctx, 'acme');
+	const row = rowOf(ctx, 'acme1');
 	const exp = keyIn(row, 'exp');
 	assert.equal(exp.tag, 'button');
 	assert.equal(exp.attrs.type, 'button');
@@ -242,24 +250,27 @@ test('the expander opens the detail: the explanation, the account, the instances
 	assert.equal(keyIn(row, 'exp').attrs['aria-expanded'], 'true');
 	assert.equal(text(findOneClass(keyIn(row, 'exp'), 'bw-prov-chev')), '▾');
 	assert.equal(detail.attrs.id, keyIn(row, 'exp').attrs['aria-controls']);
+	assert.equal(detail.attrs['aria-label'], 'Acme VPN details');
 	assert.match(text(detail), /Signing out leaves the devices on the account\./, 'the sign-out note');
-	assert.match(text(detail), /Account.*Acme Plus, up to 10 devices/, 'the account line, as the plugin renders it');
+	assert.match(text(detail), /Plan.*Acme Plus, up to 10 devices/, 'the plan line, as the plugin renders it');
 	assert.match(text(detail), /Instances.*main/);
+	assert.deepEqual([ 'rename', 'remove' ].map((k) => text(keyIn(detail, k))), [ 'Rename', 'Remove' ]);
 	keyIn(row, 'exp').attrs.click(EV);
 	assert.ok(has(findOneClass(row, 'bw-prov-detail'), 'hidden'), 'a second press closes it');
 });
 
-test('a provider that needs the user explains itself in its detail', async () => {
+test('an account that needs the user explains itself in its detail', async () => {
 	const { ctx } = await fleetPage();
-	assert.match(text(findOneClass(rowOf(ctx, 'delta'), 'bw-prov-detail')), /Enter the code from your authenticator/);
-	assert.match(text(findOneClass(rowOf(ctx, 'gale'), 'bw-prov-detail')), /tunnels keep running/);
-	assert.match(text(findOneClass(rowOf(ctx, 'hollow'), 'bw-prov-detail')), /Hollow needs your account/);
+	assert.match(text(findOneClass(rowOf(ctx, 'delta1'), 'bw-prov-detail')), /Enter the code from your authenticator/);
+	assert.match(text(findOneClass(rowOf(ctx, 'gale1'), 'bw-prov-detail')), /tunnels keep running/);
+	assert.match(text(findOneClass(rowOf(ctx, 'hollow1'), 'bw-prov-detail')), /Hollow needs you to sign in/);
+	assert.match(text(findOneClass(rowOf(ctx, 'acme2'), 'bw-prov-detail')), /Family \(Acme VPN\) needs you to sign in/);
 });
 
-test('a provider without a sign-in: its summary, its own action, its settings', async () => {
+test('an account without a sign-in: its summary, its own action, its settings', async () => {
 	const { ctx } = await fleetPage({ browser: { hash: '#providers' } });
-	const row = rowOf(ctx, 'fjord');
-	const pl = ctx.plugin('fjord');
+	const row = rowOf(ctx, 'fjord1');
+	const pl = ctx.accountPlugin('fjord1');
 	const imp = findAllClass(findOneClass(row, 'bw-prov-act'), 'cbi-button')[0];
 	assert.equal(text(imp), 'Import');
 	await imp.attrs.click(EV);
@@ -276,7 +287,7 @@ test('a plugin hook that throws or answers nonsense leaves a usable row', async 
 	const L = loadView({ uci: F.fleetUci(), rpc: F.fleetRpc(), plugins });
 	const ctx = Object.create(L.spec);
 	ctx.render(await ctx.load());
-	const row = rowOf(ctx, 'fjord');
+	const row = rowOf(ctx, 'fjord1');
 	assert.equal(text(findOneClass(row, 'bw-prov-state')), 'no sign-in needed');
 	assert.deepEqual(findAllClass(findOneClass(row, 'bw-prov-act'), 'cbi-button'), [],
 		'an action without a handler is not drawn');
@@ -284,35 +295,46 @@ test('a plugin hook that throws or answers nonsense leaves a usable row', async 
 
 test('a plugin asks for its row to be redrawn when its summary changes', async () => {
 	const { ctx } = await fleetPage();
-	const api = ctx.providerApi('fjord');
-	ctx.plugin('fjord').summary = () => '3 files imported';
+	const api = ctx.accountApi('fjord1');
+	ctx.accountPlugin('fjord1').summary = () => '3 files imported';
 	api.repaintRow();
-	assert.equal(text(findOneClass(rowOf(ctx, 'fjord'), 'bw-prov-state')), '3 files imported');
+	assert.equal(text(findOneClass(rowOf(ctx, 'fjord1'), 'bw-prov-state')), '3 files imported');
 });
 
-test('Sign out on a row asks first, and Update server list is that provider\'s', async () => {
+test('Sign out on a row asks first, and Update server list is that account\'s', async () => {
 	const { ctx, L } = await fleetPage({ modalHandlers: true });
 	const before = L.modals.length;
-	await keyIn(rowOf(ctx, 'boreal'), 'sign-out').attrs.click(EV);
+	await keyIn(rowOf(ctx, 'boreal1'), 'sign-out').attrs.click(EV);
 	assert.equal(L.rpcCalls.filter((c) => c.method === 'logout').length, 0, 'signed out before confirming');
 	assert.equal(L.modals.length, before + 1);
 	assert.equal(String(L.modals[L.modals.length - 1].title), 'Sign out of Boreal?');
-	ctx.handleRefreshLocations = (pid) => { ctx.refreshed = pid; };
-	keyIn(rowOf(ctx, 'boreal'), 'update-list').attrs.click(EV);
-	assert.equal(ctx.refreshed, 'boreal');
+	ctx.handleRefreshLocations = (aid) => { ctx.refreshed = aid; };
+	keyIn(rowOf(ctx, 'boreal1'), 'update-list').attrs.click(EV);
+	assert.equal(ctx.refreshed, 'boreal1');
 });
 
-test('a provider that signs in moves up, and the keyboard stays where it was', async () => {
+test('an account that signs in moves up, and the keyboard stays where it was', async () => {
 	const { ctx } = await fleetPage({ browser: { hash: '#providers' } });
-	ctx.setProviderOpen('hollow', true);
-	const exp = keyIn(rowOf(ctx, 'hollow'), 'exp');
+	ctx.setAccountOpen('hollow1', true);
+	const exp = keyIn(rowOf(ctx, 'hollow1'), 'exp');
 	exp.focus();
-	ctx.setSession('hollow', F.fleetSession('in'));
+	ctx.setSession('hollow1', F.fleetSession('in'));
 	ctx.renderBand();
-	assert.deepEqual(rowsOf(ctx).map((r) => r.attrs['data-provider']),
-		[ 'acme', 'delta', 'ember', 'fjord', 'boreal', 'hollow', 'cirrus', 'gale' ]);
+	assert.deepEqual(rowsOf(ctx).map((r) => r.attrs['data-account']),
+		[ 'acme1', 'delta1', 'ember1', 'acme2', 'fjord1', 'boreal1', 'hollow1', 'cirrus1', 'gale1' ]);
 	assert.equal(fakeDocument.activeElement && fakeDocument.activeElement.attrs['data-bw-focus'], 'exp');
-	assert.ok(rowOf(ctx, 'hollow').contains(fakeDocument.activeElement), 'focus moved to another row');
+	assert.ok(rowOf(ctx, 'hollow1').contains(fakeDocument.activeElement), 'focus moved to another row');
+});
+
+test('the second account of a provider has a session, a row and a plugin object of its own', async () => {
+	const { ctx } = await fleetPage();
+	assert.equal(ctx.acct('acme1').session.logged_in, true);
+	assert.equal(ctx.acct('acme2').session.logged_in, false, 'one account\'s session spoke for the other');
+	assert.notEqual(ctx.accountPlugin('acme1'), ctx.accountPlugin('acme2'));
+	assert.equal(Object.getPrototypeOf(ctx.accountPlugin('acme1')), Object.getPrototypeOf(ctx.accountPlugin('acme2')),
+		'both are the provider\'s one plugin');
+	assert.deepEqual(ctx.accountApi('acme2').account, { id: 'acme2', label: 'Family' });
+	assert.equal(ctx.accountApi('acme2').provider, 'acme');
 });
 
 test('the providers table stacks on a phone, the way the instances rows wrap', () => {
@@ -335,57 +357,60 @@ test('the core view names no provider: everything provider-specific comes from a
 
 // ── 3. the Instances tab ───────────────────────────────────────────────────
 
-test('the Instances tab has no provider rows, and a line for each used provider that needs the user', async () => {
+test('the Instances tab has no account rows, and a line for each used account that needs the user', async () => {
 	const { ctx } = await fleetPage();
 	assert.equal(findAllClass(ctx.tabPanels.instances, 'bw-prov').length, 0);
 	const lines = findAllClass(ctx.attnEl, 'bw-attn');
-	assert.deepEqual(lines.map((l) => l.attrs['data-provider']), [ 'delta', 'ember' ],
-		'unused providers are left to the Providers tab; signed-in ones need nothing');
+	assert.deepEqual(lines.map((l) => l.attrs['data-account']), [ 'delta1', 'ember1', 'acme2' ],
+		'unused accounts are left to the Providers tab; signed-in ones need nothing');
 	assert.ok(has(lines[0], 'alert-message') && has(lines[0], 'warning'), 'the theme\'s own warning');
-	assert.equal(text(findOneClass(lines[1], 'bw-attn-text')), 'Ember: not signed in. Used by travel and kids.');
 	assert.equal(text(findOneClass(lines[0], 'bw-attn-text')), 'Delta: second factor required. Used by media.');
+	assert.equal(text(findOneClass(lines[1], 'bw-attn-text')), 'Ember: not signed in. Used by travel.');
+	assert.equal(text(findOneClass(lines[2], 'bw-attn-text')), 'Family: not signed in. Used by kids.');
 });
 
-test('the line\'s button opens the provider\'s row, its detail and its first action', async () => {
+test('the line\'s button opens the account\'s row, its detail and its first action', async () => {
 	const { ctx } = await fleetPage();
-	const btn = keyIn(ctx.attnEl, 'attn:ember');
+	const btn = keyIn(ctx.attnEl, 'attn:ember1');
 	assert.equal(text(btn), 'Open in Providers');
 	btn.focus();
 	btn.attrs.click(EV);
 	assert.ok(visible(ctx, 'providers'));
 	assert.equal(win.location.hash, '#providers');
-	assert.ok(!has(findOneClass(rowOf(ctx, 'ember'), 'bw-prov-detail'), 'hidden'));
-	assert.equal(fakeDocument.activeElement, keyIn(rowOf(ctx, 'ember'), 'login'));
+	assert.ok(!has(findOneClass(rowOf(ctx, 'ember1'), 'bw-prov-detail'), 'hidden'));
+	assert.equal(fakeDocument.activeElement, keyIn(rowOf(ctx, 'ember1'), 'login'));
 	assert.equal(text(fakeDocument.activeElement), 'Sign in');
 });
 
-test('once every used provider is fine, the lines are gone', async () => {
+test('once every used account is fine, the lines are gone', async () => {
 	const { ctx } = await fleetPage();
-	ctx.setSession('delta', F.fleetSession('in'));
-	ctx.setSession('ember', F.fleetSession('in'));
+	ctx.setSession('delta1', F.fleetSession('in'));
+	ctx.setSession('ember1', F.fleetSession('in'));
+	ctx.setSession('acme2', F.fleetSession('in'));
 	ctx.renderBand();
 	assert.equal(findAllClass(ctx.attnEl, 'bw-attn').length, 0);
 });
 
 // ── 4. adding an instance ──────────────────────────────────────────────────
 
-test('the provider choice puts used providers first and says each one\'s state', async () => {
+test('the account choice puts used accounts first and says each one\'s state', async () => {
 	const { ctx, L } = await fleetPage();
 	ctx.showAddInstanceModal();
 	const sel = findAllClass(L.modals[L.modals.length - 1].children, 'cbi-input-select')[0];
 	const opts = sel.children.filter((o) => o && o.tag === 'option');
 	assert.deepEqual(opts.map((o) => o.attrs.value),
-		[ '', 'acme', 'delta', 'ember', 'fjord', 'boreal', 'cirrus', 'gale', 'hollow' ]);
+		[ '', 'acme1', 'delta1', 'ember1', 'acme2', 'fjord1', 'boreal1', 'cirrus1', 'gale1', 'hollow1' ]);
 	assert.equal(text(opts[3]), 'Ember, not signed in');
-	assert.equal(text(opts[4]), 'Fjord files, 2 files imported');
+	assert.equal(text(opts[4]), 'Family (Acme VPN), not signed in');
+	assert.equal(text(opts[5]), 'Fjord files, 2 files imported');
 	assert.match(text(opts[1]), /^Acme VPN, signed in, session until /);
-	assert.equal(text(opts[7]), 'Gale, session expired');
+	assert.equal(text(opts[8]), 'Gale, session expired');
 });
 
-async function add(pid, opts) {
+async function add(aid, opts) {
 	opts = opts || {};
 	const r = await fleetPage({ plugins: opts.plugins, rpc: Object.assign({
-		create_instance: { ok: true, instance: 'extra', provider: pid }
+		create_instance: { ok: true, instance: 'extra', account: aid }
 	}, opts.rpc || {}) });
 	const { ctx, L } = r;
 	ctx.notice = (t, k) => { (ctx.notes = ctx.notes || []).push(String(t)); return {}; };
@@ -393,12 +418,14 @@ async function add(pid, opts) {
 	ctx.refreshStatus = () => Promise.resolve();
 	ctx.showLoginModal = (p, step) => { ctx.loginFor = [ p, step ]; };
 	const before = L.modals.length;
-	await ctx.addInstance(El('input', { value: 'extra' }), El('div', {}), El('select', { value: pid }));
+	await ctx.addInstance(El('input', { value: 'extra' }), El('div', {}), El('select', { value: aid }));
 	return Object.assign(r, { offers: L.modals.slice(before) });
 }
 
-test('an instance added for a provider not signed in offers the sign-in right there', async () => {
-	const { ctx, offers } = await add('hollow');
+test('an instance added on an account not signed in offers the sign-in right there', async () => {
+	const { ctx, offers, L } = await add('hollow1');
+	assert.deepEqual(L.rpcCalls.filter((c) => c.method === 'create_instance').map((c) => c.args),
+		[ [ 'extra', 'hollow1' ] ], 'the instance was not created on the account chosen');
 	assert.equal(offers.length, 1, 'no offer');
 	const body = offers[0].children;
 	assert.match(text(body), /Hollow: not signed in\. The instance connects once that is settled/);
@@ -406,32 +433,32 @@ test('an instance added for a provider not signed in offers the sign-in right th
 	assert.equal(text(go), 'Sign in');
 	assert.ok(keyIn(body, 'offer-later'), 'the user can leave it for later');
 	go.attrs.click(EV);
-	assert.deepEqual(ctx.loginFor, [ 'hollow', '' ]);
+	assert.deepEqual(ctx.loginFor, [ 'hollow1', '' ]);
 });
 
 test('the offer is the row\'s own action: a pending code resumes, an expired session signs in again', async () => {
-	let r = await add('delta');
+	let r = await add('delta1');
 	let go = keyIn(r.offers[0].children, 'offer-go');
 	assert.equal(text(go), 'Enter code', 'the second factor was restarted as a new sign-in');
 	go.attrs.click(EV);
-	assert.deepEqual(r.ctx.loginFor, [ 'delta', 'second_factor' ]);
-	assert.equal(text(go), text(keyIn(rowOf(r.ctx, 'delta'), 'login')), 'the offer and the row differ');
-	r = await add('gale');
+	assert.deepEqual(r.ctx.loginFor, [ 'delta1', 'second_factor' ]);
+	assert.equal(text(go), text(keyIn(rowOf(r.ctx, 'delta1'), 'login')), 'the offer and the row differ');
+	r = await add('gale1');
 	go = keyIn(r.offers[0].children, 'offer-go');
 	assert.equal(text(go), 'Sign in again');
 	go.attrs.click(EV);
-	assert.deepEqual(r.ctx.loginFor, [ 'gale', '' ]);
+	assert.deepEqual(r.ctx.loginFor, [ 'gale1', '' ]);
 });
 
 test('a kept session gets the plugin\'s own action in the offer, not a new sign-in', async () => {
 	const seen = [];
-	const r = await add('cirrus', {
+	const r = await add('cirrus1', {
 		plugins: (pl) => {
 			pl['burrow.provider.cirrus'].statusAction = (action) => (action === 'expired_plan'
 				? { label: 'Check again', detail: 'no time left', handler() { seen.push(this); } } : null);
 		},
-		rpc: { session_state: (pid) => (pid === 'cirrus' ? { logged_in: false, action: 'expired_plan' }
-			: F.fleetSession(F.FLEET.find((f) => f.id === pid).session)) }
+		rpc: { session_state: (aid) => (aid === 'cirrus1' ? { logged_in: false, action: 'expired_plan' }
+			: F.fleetSession(F.FLEET.find((f) => f.aid === aid).session)) }
 	});
 	const body = r.offers[0].children;
 	assert.match(text(body), /Cirrus Secure Networks International: no time left/);
@@ -443,10 +470,10 @@ test('a kept session gets the plugin\'s own action in the offer, not a new sign-
 	assert.equal(r.ctx.loginFor, undefined, 'a new sign-in was started instead');
 });
 
-test('an instance added for a ready provider needs no offer', async () => {
-	for (const pid of [ 'acme', 'fjord' ]) {
-		const { ctx, offers } = await add(pid);
-		assert.equal(offers.length, 0, pid);
-		assert.ok((ctx.notes || []).some((n) => /created/.test(n)), pid);
+test('an instance added on a ready account needs no offer', async () => {
+	for (const aid of [ 'acme1', 'fjord1' ]) {
+		const { ctx, offers } = await add(aid);
+		assert.equal(offers.length, 0, aid);
+		assert.ok((ctx.notes || []).some((n) => /created/.test(n)), aid);
 	}
 });

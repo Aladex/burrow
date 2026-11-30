@@ -50,7 +50,7 @@ test('the plugin loads, and the provider\'s row holds the import in its detail',
 	const sec = section(ctx);
 	assert.ok(sec, 'no row for WireGuard');
 	assert.doesNotMatch(text(findAllClass(sec, 'bw-prov-row')[0]), /Sign in/, 'nothing to sign in to');
-	assert.ok(findAllClass(sec, 'bw-prov-detail')[0].contains(ctx.plugin('wireguard').importBtn),
+	assert.ok(findAllClass(sec, 'bw-prov-detail')[0].contains(ctx.accountPlugin('wireguard1').importBtn),
 		'the import form is in the detail');
 	assert.match(text(sec), /Import the WireGuard configuration files/);
 	assert.match(text(sec), /share one \[Interface\]/);

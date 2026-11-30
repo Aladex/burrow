@@ -15,7 +15,7 @@ const TOKEN = 'ab'.repeat(32);
 async function dialog(loginAnswer) {
 	const r = await nordPage({ session: { logged_in: false, action: 'login' },
 		rpc: { login: loginAnswer } });
-	r.ctx.showLoginModal('nord', '');
+	r.ctx.showLoginModal('nord1', '');
 	return r;
 }
 
@@ -24,17 +24,17 @@ function logins(L) {
 }
 
 function typeToken(ctx, v) {
-	ctx.plugin('nord').tokenEl.value = v;
+	ctx.accountPlugin('nord1').tokenEl.value = v;
 }
 
 test('a token is relayed as { token } and signs in', async () => {
 	const { L, ctx } = await dialog({ ok: true });
 	typeToken(ctx, '  ' + TOKEN + '\n');
 	await ctx.submitLogin();
-	assert.deepEqual(logins(L).map((c) => c.args), [ [ 'nord', { token: TOKEN } ] ]);
+	assert.deepEqual(logins(L).map((c) => c.args), [ [ 'nord1', { token: TOKEN } ] ]);
 	assert.equal(L.modals[0].open, false, 'the dialog stayed open after a sign-in');
 	assert.ok(ctx._notices.some((n) => /Signed in to NordVPN/.test(n.text)));
-	assert.equal(ctx.loginRec('nord').inFlight, 0);
+	assert.equal(ctx.loginRec('nord1').inFlight, 0);
 });
 
 test('a token of the wrong shape never leaves the browser, and costs no pause', async () => {
@@ -55,9 +55,9 @@ test('a token the provider refuses is shown and paced', async () => {
 	await ctx.submitLogin();
 	assert.match(text(ctx.loginErr), /refused the access token/);
 	assert.equal(ctx.loginBtn.disabled, true);
-	const until = ctx.loginRec('nord').cooldownUntil;
+	const until = ctx.loginRec('nord1').cooldownUntil;
 	assert.ok(until >= before + 4000 && until <= Date.now() + 5000, 'not the usual pause: ' + (until - before));
-	assert.equal(ctx.loginRec('nord').step, '', 'a refused token moved the dialog on');
+	assert.equal(ctx.loginRec('nord1').step, '', 'a refused token moved the dialog on');
 });
 
 test('a rate limit holds the button for as long as NordVPN asked', async () => {
@@ -65,7 +65,7 @@ test('a rate limit holds the button for as long as NordVPN asked', async () => {
 	typeToken(ctx, TOKEN);
 	const before = Date.now();
 	await ctx.submitLogin();
-	const until = ctx.loginRec('nord').cooldownUntil;
+	const until = ctx.loginRec('nord1').cooldownUntil;
 	assert.ok(until >= before + 120000 && until <= Date.now() + 120000,
 		'the pause did not follow Retry-After: ' + (until - before));
 	assert.match(text(ctx.loginBtn), /Try again in 1[12][0-9]s/);
@@ -77,7 +77,7 @@ test('a transport failure is reported and the attempt ends', async () => {
 	typeToken(ctx, TOKEN);
 	await ctx.submitLogin();
 	assert.match(text(ctx.loginErr), /XHR timed out/);
-	assert.equal(ctx.loginRec('nord').inFlight, 0);
+	assert.equal(ctx.loginRec('nord1').inFlight, 0);
 	clearTimeout(ctx.loginCooldownTimer);
 });
 
@@ -89,5 +89,5 @@ test('the token is never echoed on the page', async () => {
 	assert.ok(!text(page).includes(TOKEN));
 	assert.ok(!text(ctx.loginBody).includes(TOKEN));
 	assert.ok(!ctx._notices.some((n) => n.text.includes(TOKEN)));
-	assert.equal(ctx.plugin('nord').tokenEl.attrs.type, 'password', 'the token field is not masked');
+	assert.equal(ctx.accountPlugin('nord1').tokenEl.attrs.type, 'password', 'the token field is not masked');
 });

@@ -59,7 +59,8 @@ function horizon() {
 function proton(opts) {
 	opts = opts || {};
 	const view = loadView({
-		uci: { burrow: { main: { '.type': 'instance', provider: 'proton' } } },
+		uci: { burrow: { proton1: { '.type': 'account', provider: 'proton', label: 'Proton VPN' },
+			main: { '.type': 'instance', account: 'proton1' } } },
 		rpc: Object.assign({
 			provider_rpc: (pid, method) => method === 'client_versions'
 				? (opts.versions || { ok: true, versions: [], current: '' })
@@ -71,13 +72,14 @@ function proton(opts) {
 		unavailable: false, problems: [], plugin, pluginProblem: null,
 		session: opts.session || { logged_in: true, expires_at: horizon() } };
 	const ctx = makeCtx(view.spec, {
-		providers: { proton: rec }, providerIds: [ 'proton' ], formProvider: '',
-		status: { provider: 'proton' }, _serversReq: 0, refs: {},
+		providers: { proton: rec }, providerIds: [ 'proton' ], accts: { proton1: { id: 'proton1', label: 'Proton VPN', provider: 'proton', available: true, held: false,
+			instances: [ 'main' ], session: rec.session } }, accountIds: [ 'proton1' ], formAccount: '',
+		status: { provider: 'proton', account: 'proton1' }, _serversReq: 0, refs: {},
 		provListEl: El('div', { class: 'bw-accounts' })
 	});
 	ctx.LOGIN_RETRY_PAUSE_MS = 400;
 	ctx.afterLogin = () => Promise.resolve();
-	return { view, ctx, plugin };
+	return { view, ctx, plugin: ctx.accountPlugin('proton1') };
 }
 
 function button(view) {
@@ -91,7 +93,7 @@ test('a refused password step renders Proton\'s error as text', async () => {
 	globalThis.window.ProtonSRP = {};
 	const { view, ctx, plugin } = proton({ rpc: {
 		login: { ok: false, error: MSG_INJECT, code: 'bad_credentials' } } });
-	ctx.showLoginModal('proton', '');
+	ctx.showLoginModal('proton1', '');
 	plugin.userEl.value = 'user@proton.me';
 	plugin.passEl.value = 'secret';
 	button(view).attrs.click(EV);
@@ -104,7 +106,7 @@ test('a refused password step renders Proton\'s error as text', async () => {
 test('a refused code renders Proton\'s error as text', async () => {
 	const { view, ctx, plugin } = proton({ rpc: {
 		login: { ok: false, error: MSG_INJECT, code: 'second_factor' } } });
-	ctx.showLoginModal('proton', 'totp');
+	ctx.showLoginModal('proton1', 'totp');
 	plugin.totpEl.value = '123456';
 	button(view).attrs.click(EV);
 	await tick();
@@ -116,7 +118,7 @@ test('the 5003 advice keeps the literal <version> it asks the user to type', asy
 	globalThis.window.ProtonSRP = {};
 	const { view, ctx, plugin } = proton({ rpc: {
 		login: { ok: false, error: MSG_5003, code: 'client_rejected' } } });
-	ctx.showLoginModal('proton', '');
+	ctx.showLoginModal('proton1', '');
 	plugin.userEl.value = 'user@proton.me';
 	plugin.passEl.value = 'secret';
 	button(view).attrs.click(EV);
@@ -128,11 +130,11 @@ test('the 5003 advice keeps the literal <version> it asks the user to type', asy
 
 test('nothing in either sign-in step\'s form goes through innerHTML', () => {
 	const { view, ctx } = proton();
-	ctx.showLoginModal('proton', '');
+	ctx.showLoginModal('proton1', '');
 	// A remembered username goes back into the field as a value, not markup.
-	ctx.loginRec('proton').scratch.user = 'me <b>x</b>';
-	ctx.showLoginModal('proton', 'totp');
-	ctx.showLoginModal('proton', 'second_factor');
+	ctx.loginRec('proton1').scratch.user = 'me <b>x</b>';
+	ctx.showLoginModal('proton1', 'totp');
+	ctx.showLoginModal('proton1', 'second_factor');
 	assert.deepEqual(htmlAssignments(view.modals.map((m) => m.children)), []);
 	assert.match(text(ctx.loginBody), /me <b>x<\/b>/);
 
@@ -186,13 +188,15 @@ test('nothing in the Proton row goes through innerHTML, fetched list and all', a
 
 test('the whole page with the Proton plugin puts nothing through innerHTML', async () => {
 	const view = loadView({
-		uci: { burrow: { main: { '.type': 'instance', provider: 'proton', locations: [ 'de' ] },
-			globals: { '.type': 'globals', proton_app_version: 'linux-vpn-gtk@4.18.2' } } },
+		uci: { burrow: {
+			proton1: { '.type': 'account', provider: 'proton', label: 'Work <label>', proton_app_version: 'linux-vpn-gtk@4.18.2' },
+			main: { '.type': 'instance', account: 'proton1', locations: [ 'de' ] },
+			globals: { '.type': 'globals' } } },
 		plugins: { 'burrow.provider.proton': PLUGIN },
 		rpc: {
 			providers: { providers: [ { id: 'proton', name: 'Proton VPN', contract_version: 2,
 				capabilities: CAPS, rpc: [] } ] },
-			instances: { instances: [ { instance: 'main', provider: 'proton', configured: true,
+			instances: { instances: [ { instance: 'main', provider: 'proton', account: 'proton1', configured: true,
 				enabled: true, state: 'connected', gateway: 'DE#7 <gw>', hop_mode: 'tor' } ] },
 			session_state: { logged_in: false, action: 'login' },
 			locations: { available: true, state: 'ready', provider: 'proton', stats: { gateways: 4 },
@@ -215,7 +219,7 @@ test('the whole page with the Proton plugin puts nothing through innerHTML', asy
 	const body = ctx.render(data);
 	await tick();
 	ctx.srvOpenPanel();
-	ctx.showLoginModal('proton', '');
+	ctx.showLoginModal('proton1', '');
 	assert.deepEqual(htmlAssignments(body), []);
 	assert.deepEqual(htmlAssignments(ctx.srvPanel), []);
 	assert.deepEqual(htmlAssignments(view.modals.map((m) => m.children)), []);

@@ -74,9 +74,10 @@ own, see [Installation](docs/installation.md).
 
 Every instance has its own key registration with its provider and keeps its
 key across servers; rotation only changes the peer. With NordVPN and
-WireGuard it is the same key for every instance. All instances of one
-provider share that provider's account and server list. One account per
-provider per router.
+WireGuard it is the same key for every instance of an account. You add the
+accounts you use on the Providers tab, several of one service if you need
+them (up to eight on a router); every instance uses one of them, and the
+instances of one account share its sign-in and server list.
 
 ## Coming from protonvpn-wireguard or nordvpn-wireguard
 

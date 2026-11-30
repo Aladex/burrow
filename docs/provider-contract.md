@@ -698,18 +698,24 @@ the browser.
 - The page asks rpcd `providers` for the installed providers and loads each
   plugin with `L.require('burrow.provider.<id>')`. A plugin that is missing,
   or whose `contract_version` differs from the provider module's (and the
-  page's), is not used: the provider's row on the Providers tab says why,
-  and the provider is not offered when an instance is created.
+  page's), is not used: the rows of that provider's accounts on the
+  Providers tab say why, and those accounts are not offered when an
+  instance is created. A plugin written for contract 1 is refused this way,
+  not run with its options in the wrong place.
 
 ### 13.2 Members
 
 The plugin is a `baseclass.extend({ … })`. LuCI's loader makes one instance
-per page, so a plugin may keep state on itself (form fields, a fetched list).
+per page, and the page makes one object from it per account
+(`Object.create`), so what a plugin keeps on `this` (form fields, a fetched
+list, a save in progress) belongs to one account's row. The same plugin
+serves every account of its provider; nothing it keeps reaches another
+account's row.
 
 | member | required | purpose |
 |---|---|---|
 | `contract_version` | yes | Must equal the provider module's `contract_version` and the page's. |
-| `id`, `label` | yes | The provider id and the translated service name. The name appears where a provider must be named: its row on the Providers tab, the provider choice, the instance list. |
+| `id`, `label` | yes | The provider id and the translated service name. The name appears where the service must be named: beside an account's label when the label does not name it, in the Add account dialog's provider choice, in the account choice. |
 | `hopModes` | yes | `{ <id>: { label, description?, statusNote? } }` for every declared hop mode. `description` is shown under the hop-mode selector; `statusNote` on the status card of an instance in that mode. |
 | `features` | yes | `{ <id>: { label, badge? } }` for every declared feature. `label` names the feature's filter in the server picker, `badge` its tag on a server row. |
 | `dns` | yes | `{ <id>: label }` for every DNS variant. The page appends the variant's addresses. |
@@ -717,12 +723,12 @@ per page, so a plugin may keep state on itself (form fields, a fetched list).
 | `submitLogin(api)` | when `login` is not `'none'` | Runs the steps that need no input from the user and answers with one outcome (below). |
 | `renderSettings(api)` | no | The account-settings block (below), once per account, shown in the detail of the account's row and saved there. For the provider's `account` options. |
 | `renderInstanceSettings(api)` | no | The block of the provider's `instance` options (Mullvad: the port), shown in the selected instance's form while that instance uses an account of the provider, and saved with it (below). A plugin with `instance` options implements it: `renderSettings` never reaches them. |
-| `summary(api)` | no | For a provider whose `login` is `'none'`: the short state of its row on the Providers tab and of its entry in the provider choice, a string (WireGuard: "2 files imported"), or nothing while it is not known. Without it the row says "no sign-in needed". A plugin whose summary changes calls `api.repaintRow()`. |
-| `rowAction(api)` | no | For a provider whose `login` is `'none'`: `{ label, handler }`, one button on its row (WireGuard: Import). The handler runs with the page as `this`; `api.openDetails()` opens the row's detail, where the settings block is. |
+| `summary(api)` | no | For a provider whose `login` is `'none'`: the short state of an account's row on the Providers tab and of its entry in the account choice, a string (WireGuard: "2 files imported"), or nothing while it is not known. Without it the row says "no sign-in needed". A plugin whose summary changes calls `api.repaintRow()`. |
+| `rowAction(api)` | no | For a provider whose `login` is `'none'`: `{ label, handler }`, one button on the account's row (WireGuard: Import). The handler runs with the page as `this`; `api.openDetails()` opens the row's detail, where the settings block is. A new account of such a provider opens on its row with the keyboard on this action. |
 | `describeServer(server, api)` | no | Extra text or nodes for a server row (Proton: the entry country of a Secure Core server). `api.countryLabel(code)` gives the localized country name. |
-| `renderAccount(info, api)` | no | The account line from `account_info` (a string or a node), shown on the status card and in the detail of the provider's row (Mullvad: the paid time). Without it the page shows the plan and `devices_max`. |
+| `renderAccount(info, api)` | no | The plan line from `account_info` (a string or a node), shown on the status card and in the detail of the account's row (Mullvad: the paid time). Without it the page shows the plan and `devices_max`. |
 | `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. The handler runs with the page as `this`; a failure it meets is reported through `api.notice`. The page adds Sign out next to it (§13.3). |
-| `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown in the detail of a signed-in provider's row, in the sign-out confirmation and after a sign-out. |
+| `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown in the detail of a signed-in account's row, in the sign-out confirmation and after a sign-out. |
 
 Labels a plugin leaves out fall back to the id, so a forgotten one leaves a
 usable page. Server features a provider did not declare are never shown or
@@ -730,40 +736,58 @@ offered as a filter.
 
 ### 13.3 What the page builds from capabilities
 
-- **Instances:** creating one asks for its provider, from the providers that
-  are loaded and have a plugin. Instances of different providers are listed
-  side by side. An instance without a provider (a fresh install's `main`)
-  chooses it in its form; with exactly one usable provider installed, that
-  one is the form's choice from the start.
+- **Accounts:** everything a provider does for the user is done for one of
+  the accounts the user added (`config account`, rpcd `accounts`):
+  its session, its server list as its plan sees it, its calls. One router may
+  hold several accounts of one provider. The page always names the account
+  in its calls; an answer for an account no longer listed is dropped.
+- **Instances:** creating one asks for its account, from the accounts that
+  can be used (their provider is loaded and has a plugin, and they are not
+  being removed), each with its state. With no account added the dialog
+  offers to add one instead. An instance without an account (a fresh
+  install's `main`) picks one in its form and saves it; with exactly one
+  usable account, that one is the form's choice from the start. An instance
+  that has an account moves to another through `set_instance_account`: the
+  page asks for a preview, says in sentences what is kept, dropped and
+  changed (the pin always goes; locations the new account does not offer;
+  the hop mode, IPv6 and DNS where the new account differs, each needing a
+  yes), and sends the change with those answers. A change that stops part of
+  the way is finished from the instance's status card.
 - **Two tabs:** Instances (the status, the instances and the form) and
   Providers. The open tab is named in the address (`#instances`,
   `#providers`) and remembered by the browser.
-- **The Providers tab:** one row per installed provider, driven by
-  `session_state` (`logged_in`, `expires_at`, `action`) and, for a provider
-  whose `login` is `'none'`, by the plugin's `summary` and `rowAction`. A
-  row is the provider's name with a light, its state in a few words, how
-  many instances use it and its actions (Sign in, Enter code, Sign in
-  again, the plugin's `statusAction`; Update server list and Sign out when
-  signed in). An expander opens the detail: the explanation, the account
-  line (`renderAccount`), the instances and the settings block. The rows
-  are ordered by state, not by provider: those that instances use, then
-  those ready to use (signed in, or without a sign-in), then the rest, by
-  name within each group. Nothing in the page names a provider; any number
-  of them is laid out the same way. `second_factor` resumes the sign-in at
-  that step.
-- **On the Instances tab:** a provider that an instance uses and that needs
+- **The Providers tab:** the accounts the user added, one row each, driven
+  by `session_state` (`logged_in`, `expires_at`, `action`) and, for a
+  provider whose `login` is `'none'`, by the plugin's `summary` and
+  `rowAction`. A row is the account's label (with the service's name beside
+  it when the label does not name it) with a light, its state in a few
+  words, how many instances use it and its actions (Sign in, Enter code,
+  Sign in again, the plugin's `statusAction`; Update server list and Sign
+  out when signed in). An expander opens the detail: the explanation, the
+  plan line (`renderAccount`), the instances, Rename and Remove, and the
+  settings block. The rows are ordered by state, not by provider: those
+  that instances use, then those ready to use (signed in, or without a
+  sign-in), then the rest, by label within each group. Under the rows,
+  "+ Add account": the provider, a label (the service's name, then
+  "<name> 2"), then the sign-in at once. Nothing in the page names a
+  provider; any number of accounts is laid out the same way.
+  `second_factor` resumes the sign-in at that step.
+- **Removing an account** asks first, and is refused while instances use
+  it: the dialog names them, each with the way to its form. A removal that
+  stopped part of the way leaves the account held; its row then offers only
+  Retry removal. An account whose provider package is gone shows as
+  unavailable, with Remove on its row.
+- **On the Instances tab:** an account that an instance uses and that needs
   the user (not signed in, second factor, an expired session, an action, a
-  missing plugin) gets one warning line with a button to its row. Creating
-  an instance offers the providers in the Providers tab's order with their
-  state, and offers the sign-in at once when the chosen one is not signed
-  in.
+  missing plugin, a removal that did not finish) gets one warning line with
+  a button to its row.
 - **A session the provider keeps but cannot use:** `logged_in` false with an
   `action` other than `login` and `second_factor` (Mullvad's
   `account_expired`) means the provider still holds the session. The row
   shows the plugin's `statusAction` for it (or the sign-in prompt when the
   plugin renders none) and **always also Sign out**, so the user can leave
-  that session and sign in with another account. A plugin does not draw its
-  own Sign out.
+  that session and sign in with another account of the service. A plugin
+  does not draw its own Sign out.
 - **Hop modes:** a segmented control of the declared modes, the first being
   the default. An `entry: 'select'` mode adds an entry-location choice.
 - **IPv6:** `'none'` offers `ipv6_mode` Block and Off only; `'per_server'`
@@ -774,6 +798,10 @@ offered as a filter.
 - **Features:** a filter checkbox per declared feature in the server picker,
   and a badge per declared feature on a server row. The filters are kept per
   provider, and only declared features are evaluated.
+- **Servers and locations** are always an account's: the provider's list as
+  that account's plan sees it, or the account's own list (`servers_scope:
+  'account'`, WireGuard). Update server list refreshes the account's list;
+  while another list downloads, the page says it waits.
 - **DNS:** `off` plus every declared variant, with its addresses.
 - Everything else (locations, servers, routing, kill switch, rotation,
   watchdog, status, MTU, server-list refresh) is the page's.
@@ -786,10 +814,11 @@ form and the steps. `api` for both calls:
 | field | meaning |
 |---|---|
 | `provider` | The provider id. |
-| `step` | `''` at the start, the `next.step` the plugin last answered, or `'second_factor'` when a pending sign-in is resumed from the provider's row. |
+| `account` | `{ id, label }` of the account being signed in. The plugin object is that account's. |
+| `step` | `''` at the start, the `next.step` the plugin last answered, or `'second_factor'` when a pending sign-in is resumed from the account's row. |
 | `data` | That step's `data`, if any. |
 | `state` | A scratch object of the plugin's that survives closing and reopening the dialog (Proton keeps the username there). It is cleared after a successful sign-in. |
-| `login(payload)` | Relays `payload` to rpcd `login` unchanged and resolves with its answer: `{ ok, data? }`, `{ ok: false, next }` or `{ ok: false, error, code, retry_after? }`. It rejects only when the call itself fails. |
+| `login(payload)` | Relays `payload` to rpcd `login` for the account unchanged and resolves with its answer: `{ ok, data? }`, `{ ok: false, next }` or `{ ok: false, error, code, retry_after? }`. It rejects only when the call itself fails. |
 | `submit()` | What Enter in a field should call. |
 | `nodes(v)` | Wraps a child so that text is never parsed as markup. |
 
@@ -812,13 +841,13 @@ the browser: the plugin turns it into a proof and relays only that.
 Two blocks, each `{ node, validate?, collect?, reset? }`, for the two
 scopes of a provider's options (§11):
 
-- `renderSettings(api)` is called once per page. `node` is shown in the
-  detail of the provider's row on the Providers tab, whatever the
+- `renderSettings(api)` is called once per account. `node` is shown in the
+  detail of the account's row on the Providers tab, whatever the
   provider's `login`, and is kept across repaints. It has a Save and a
   Discard of its own in that detail, shown once a control reported an edit
   with `api.markDirty(name)`. Save calls `validate()` (a message refuses
   the save and is shown in the row) and `collect()`, then commits: it writes
-  this provider's options only, validates and reconnects no instance, and
+  this account's options only, validates and reconnects no instance, and
   the option takes effect when the backend next reads it. Here `set()`
   fills a draft of the row's own, never LuCI's uci model or the browser's
   uci session, whose save sends everything staged in it. The row's Save
@@ -838,8 +867,8 @@ scopes of a provider's options (§11):
   `instance` option is out of its reach (`get` answers nothing, `set` does
   nothing and returns false).
 - `renderInstanceSettings(api)` is called whenever the instance form is
-  built, while the selected instance uses the provider. `node` is shown in
-  that form in a section named after the provider. `validate()` runs with
+  built, while the selected instance uses an account of the provider.
+  `node` is shown in that form in a section named after the provider. `validate()` runs with
   the form's own checks before Save and reconnect, `collect()` when the form
   is written into uci; Discard rebuilds the form, and with it the block.
   Its `api` reaches the `instance` options of the selected instance only,
@@ -852,13 +881,13 @@ then on (a control that offers the saved value keeps offering it). `api`
 
 | field | meaning |
 |---|---|
-| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: the account's for `renderSettings`, the selected instance for `renderInstanceSettings`, and only while that instance uses an account of this provider. An option of the other scope, or of another provider's instance, is out of reach: `get` answers nothing and `set` does nothing and returns false. An empty value removes the option. |
+| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: the account's for `renderSettings`, the selected instance for `renderInstanceSettings`, and only while that instance uses an account of this provider. An option of the other scope, an undeclared one, or one of another provider's instance, is out of reach: `get` answers nothing, and `set` writes nothing, returns false and says so in the browser's console. An empty value removes the option. |
 | `account` | `{ id, label }` of the account the block is for: the row's for `renderSettings`, the selected instance's for `renderInstanceSettings`. |
 | `valid(name, value)` | The option's declaration applied to `value`: type, `values`, `min`/`max`, `pattern` (§11). |
 | `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for `account` (§12). |
 | `devices()`, `removeDevice(id)`, `refreshSession()` | rpcd `devices`, `remove_device` and `refresh_session` for `account`. A plugin never calls rpcd with its provider's id: the account is what the call is for. |
 | `markDirty(name?)` | `renderSettings`: offers the row's Save and Discard. `renderInstanceSettings`: marks the instance form edited. `name` is the option whose control changed. |
-| `openDetails()`, `repaintRow()` | Open the detail of the provider's row; redraw the row after something `summary` reads has changed. |
+| `openDetails()`, `repaintRow()` | Open the detail of the account's row; redraw the row after something `summary` reads has changed. |
 | `uci`, `option(name)`, `section(name)`, `declaration(name)`, `notice(…)`, `nodes(v)` | LuCI's uci model and small helpers. |
 
 ### 13.6 What the plugin never sees

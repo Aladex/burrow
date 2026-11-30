@@ -21,7 +21,8 @@ import assert from 'node:assert/strict';
 import { loadView, findOneClass, findAllClass, text } from './luci-harness.mjs';
 import * as F from './fixtures.mjs';
 
-const PID = F.PID;
+// The sign-in is an account's: the made-up provider's one account.
+const PID = F.AID;
 const EV = { preventDefault: () => {}, stopPropagation: () => {} };
 
 const press = (btn) => btn.attrs.click(EV);
@@ -38,14 +39,14 @@ function deferred() {
 	return { promise, resolve: settle, reject: fail };
 }
 
-// A view context with the made-up provider installed, its plugin reachable
-// as ctx.plugin(PID), and the sign-in's follow-up work stubbed out.
+// A view context with the made-up provider installed, the plugin object of
+// its account reachable as ctx.accountPlugin(PID), and the sign-in's follow-up work stubbed out.
 function makeLogin(rpc, pause) {
 	const view = loadView({ rpc: rpc || {} });
 	const ctx = F.ctxWith(view.spec);
 	ctx.LOGIN_RETRY_PAUSE_MS = pause == null ? 25 : pause;
 	ctx.afterLogin = () => Promise.resolve();
-	return { view, ctx, plugin: ctx.plugin(PID) };
+	return { view, ctx, plugin: ctx.accountPlugin(PID) };
 }
 
 // Open the dialog with the plugin's step replaced by a spy, so a test drives
@@ -431,7 +432,7 @@ const PAUSE = 40;
 // Fill whatever the current step asks for. A reopen rebuilds the inputs
 // empty, so this runs before every press.
 function fillStep(ctx, step) {
-	const plugin = ctx.plugin(PID);
+	const plugin = ctx.accountPlugin(PID);
 	if (step === 'code')
 		plugin.codeEl.value = '123456';
 	else
@@ -772,28 +773,38 @@ test('a pending step that succeeds after a reopen closes the dialog', async () =
 	assert.equal(ctx.loginRec(PID).inFlight, 0);
 });
 
-// ── two providers ────────────────────────────────────────────────────────
+// ── two accounts ─────────────────────────────────────────────────────────
 
-test('a sign-in that finishes while another provider\'s dialog is open leaves that dialog alone', async () => {
-	const pending = deferred();
-	const view = loadView({ rpc: { login: () => pending.promise } });
-	const other = F.record({ id: 'zeta', name: 'Zeta', plugin: F.plugin({ id: 'zeta', label: 'Zeta' }) });
-	const ctx = F.ctxWith(view.spec, {}, F.record());
-	ctx.providers.zeta = other;
-	ctx.providerIds.push('zeta');
-	ctx.LOGIN_RETRY_PAUSE_MS = PAUSE;
-	ctx.afterLogin = () => Promise.resolve();
-	ctx.showLoginModal(PID, '');
-	fillStep(ctx, '');
-	press(goOf(lastModal(view)));
-	await sleep(10);
-	cancelOf(lastModal(view)).attrs.click(EV);
-	ctx.showLoginModal('zeta', '');
-	const zetaModal = lastModal(view);
-	pending.resolve({ ok: true });
-	await sleep(20);
-	assert.equal(zetaModal.open, true, 'the other provider\'s dialog was closed by this sign-in');
-	assert.ok(!goOf(zetaModal).disabled, 'the other provider\'s Continue was taken over');
-	assert.equal(ctx.loginRec(PID).inFlight, 0);
-	assert.equal(zetaModal.title, 'Sign in to Zeta');
-});
+for (const [ what, other, title ] of [
+	[ 'another provider\'s', 'zeta1', 'Sign in to Zeta' ],
+	[ 'another account\'s of the same provider', 'acme2', 'Sign in to Family (Acme VPN)' ]
+]) {
+	test(`a sign-in that finishes while ${what} dialog is open leaves that dialog alone`, async () => {
+		const pending = deferred();
+		const view = loadView({ rpc: { login: () => pending.promise } });
+		const ctx = F.ctxWith(view.spec, {}, F.record());
+		ctx.providers.zeta = F.record({ id: 'zeta', name: 'Zeta', plugin: F.plugin({ id: 'zeta', label: 'Zeta' }) });
+		ctx.providerIds.push('zeta');
+		ctx.accts.zeta1 = F.account({ id: 'zeta1', provider: 'zeta', label: 'Zeta', session: { logged_in: false } });
+		ctx.accts.acme2 = F.account({ id: 'acme2', label: 'Family', session: { logged_in: false } });
+		ctx.accountIds.push('zeta1', 'acme2');
+		ctx.LOGIN_RETRY_PAUSE_MS = PAUSE;
+		ctx.afterLogin = () => Promise.resolve();
+		ctx.showLoginModal(PID, '');
+		fillStep(ctx, '');
+		press(goOf(lastModal(view)));
+		await sleep(10);
+		cancelOf(lastModal(view)).attrs.click(EV);
+		ctx.showLoginModal(other, '');
+		const otherModal = lastModal(view);
+		pending.resolve({ ok: true });
+		await sleep(20);
+		assert.equal(otherModal.open, true, 'the other account\'s dialog was closed by this sign-in');
+		assert.ok(!goOf(otherModal).disabled, 'the other account\'s Continue was taken over');
+		assert.equal(ctx.loginRec(PID).inFlight, 0);
+		assert.equal(ctx.loginRec(other).inFlight, 0, 'the other account took this sign-in as its own');
+		assert.equal(otherModal.title, title);
+		// The sign-in went to the account it was for, by its id.
+		assert.deepEqual(view.rpcCalls.filter((c) => c.method === 'login').map((c) => c.args[0]), [ PID ]);
+	});
+}

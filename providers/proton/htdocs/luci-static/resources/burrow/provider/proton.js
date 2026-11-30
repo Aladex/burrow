@@ -194,8 +194,12 @@ return baseclass.extend({
 			return null;
 		if (info.devices_max == null)
 			return info.plan || null;
-		return _('%s, %s configurations, up to %s devices').format(info.plan || '',
-			info.devices_used != null ? info.devices_used : '?', info.devices_max);
+		var used = (info.devices_used != null) ? info.devices_used : null;
+		var parts = [ info.plan || '' ];
+		parts.push(used == null ? _('? configurations')
+			: N_(used, '%d configuration', '%d configurations').format(used));
+		parts.push(N_(info.devices_max, 'up to %d device', 'up to %d devices').format(info.devices_max));
+		return parts.join(', ');
 	},
 
 	// ── settings: the client version ─────────────────────────────────────

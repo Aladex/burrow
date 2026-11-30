@@ -50,12 +50,13 @@ export const RELAYS = [
 export async function nordPage(opts) {
 	opts = opts || {};
 	const L = loadView({
-		uci: { burrow: { main: Object.assign({ '.type': 'instance', provider: 'nord', locations: [ 'nl' ] },
-			opts.instance || {}) } },
+		uci: { burrow: { nord1: { '.type': 'account', provider: 'nord', label: 'NordVPN' },
+			main: Object.assign({ '.type': 'instance', account: 'nord1', locations: [ 'nl' ] },
+				opts.instance || {}) } },
 		plugins: { 'burrow.provider.nord': PLUGIN },
 		rpc: Object.assign({
 			providers: { providers: [ { id: 'nord', name: 'NordVPN', contract_version: 2, capabilities: CAPS, rpc: [] } ] },
-			instances: { instances: [ { instance: 'main', provider: 'nord', state: 'connected', configured: true,
+			instances: { instances: [ { instance: 'main', provider: 'nord', account: 'nord1', state: 'connected', configured: true,
 				enabled: true, gateway: 'nl900.nordvpn.com', hop_mode: opts.hop || 'single' } ] },
 			session_state: opts.session || { logged_in: true, provider: 'nord' },
 			locations: TREE,

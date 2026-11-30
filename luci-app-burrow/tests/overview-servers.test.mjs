@@ -85,7 +85,7 @@ test('a selection too large for one reply is fetched page by page', async () => 
 		'only part of the selection made it into the list');
 	assert.deepEqual(calls().map((c) => c.args[3]), [ undefined, 0, 1000, 2000 ],
 		'asked unpaged first, then by the offset each page named');
-	assert.deepEqual(calls()[1].args.slice(0, 3), [ 'acme', [ 'us' ], 'standard' ],
+	assert.deepEqual(calls()[1].args.slice(0, 3), [ 'acme1', [ 'us' ], 'standard' ],
 		'the walk asks the instance\'s provider for the selection and mode');
 	assert.equal(ctx._serverError, null);
 });
@@ -95,7 +95,7 @@ test('a selection that fits costs a single unpaged call', async () => {
 	await ctx.refreshServerList();
 	assert.equal(ctx._serverData.relays.length, 5);
 	assert.deepEqual(calls().map((c) => c.args[3]), [ undefined ]);
-	assert.equal(calls()[0].args[0], 'acme', 'the list is asked of the instance\'s provider');
+	assert.equal(calls()[0].args[0], 'acme1', 'the list is asked of the instance\'s account');
 });
 
 test('a backend that refuses an offset still delivers a list that fits', async () => {
@@ -328,21 +328,22 @@ test('a failed load for another hop mode offers none of the old servers', async 
 	assert.equal(ctx._serverChosen, '', 'a stale server was pinned');
 });
 
-test('a failed load for another provider offers none of the old provider\'s servers', async () => {
-	// Same locations, same mode name, other provider: a server id from one
-	// provider's list means nothing in another's.
-	let pid = 'acme';
-	const servers = (p) => p === 'acme'
+test('a failed load for another account offers none of the old account\'s servers', async () => {
+	// Same locations, same mode name, other account (of the same provider,
+	// even): a server id from one account's list means nothing in another's,
+	// and a plan's servers are not another plan's.
+	let aid = 'acme1';
+	const servers = (a) => a === 'acme1'
 		? { relays: relaysIn('ch', 3), available: true }
 		: Promise.reject(new Error('page unavailable'));
 	const { ctx, calls } = srvCtx(servers, { poolEntries: [ { code: 'ch' } ], _serverChosen: '' });
-	ctx.providerId = () => pid;
+	ctx.accountId = () => aid;
 	await initialLoad(ctx);
 	assert.equal(ctx._serverData.relays.length, 3);
-	pid = 'zeta';
+	aid = 'acme2';
 	await ctx.refreshServerList();
-	assert.equal(calls().slice(-1)[0].args[0], 'zeta', 'the list was not asked of the new provider');
-	assert.equal(ctx._serverData, null, 'the other provider\'s list is kept on offer');
+	assert.equal(calls().slice(-1)[0].args[0], 'acme2', 'the list was not asked of the new account');
+	assert.equal(ctx._serverData, null, 'the other account\'s list is kept on offer');
 	assert.equal(ctx.srvLowestLoad(), null);
 });
 

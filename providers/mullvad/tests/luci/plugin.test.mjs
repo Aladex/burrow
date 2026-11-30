@@ -86,7 +86,7 @@ test('the status card says how long the account is paid and how many devices it 
 	const until = Math.floor(Date.now() / 1000) + 20 * 86400;
 	const { ctx } = await mullvadPage({ rpc: { account: { ok: true, account: { expires_at: until,
 		devices_max: 5, devices_used: 2 } } } });
-	await ctx.loadAccount('mullvad');
+	await ctx.loadAccount('mullvad1');
 	const fact = findAllClass(ctx.stateEl, 'bw-fact').map(text).find((f) => /^Plan/.test(f));
 	assert.ok(fact, 'no account line on the status card');
 	assert.match(fact, /paid until .+, 2 of 5 devices/);
@@ -106,9 +106,9 @@ test('an account without time left says so, and Check again asks Mullvad before 
 	const after = L.rpcCalls.slice(before).map((c) => c.method);
 	assert.equal(after[0], 'refresh_session');
 	assert.ok(after.includes('status'), 'the page did not reload the status');
-	assert.deepEqual(L.rpcCalls.find((c) => c.method === 'refresh_session').args, [ 'mullvad' ]);
+	assert.deepEqual(L.rpcCalls.find((c) => c.method === 'refresh_session').args, [ 'mullvad1' ]);
 	assert.deepEqual(ctx._notices.filter((n) => n.kind === 'error'), [], 'a check that worked reported a failure');
-	const out = findAllClass(card, 'cbi-button-remove').map(text);
+	const out = findAllClass(findAllClass(card, 'bw-prov-act')[0], 'cbi-button-remove').map(text);
 	assert.deepEqual(out, [ 'Sign out' ], 'the expired account cannot be left for another one');
 });
 
@@ -135,14 +135,14 @@ test('the sign-out note is on the signed-in card and in the notice after signing
 	const { ctx } = await mullvadPage({ rpc: { logout: { ok: true } } });
 	const card = findAllClass(ctx.provListEl, 'bw-prov').find((c) => c.attrs['data-provider'] === 'mullvad');
 	assert.match(text(card), /devices its instances registered stay on the account/);
-	await ctx.handleLogout('mullvad');
+	await ctx.handleLogout('mullvad1');
 	assert.ok(ctx._notices.some((n) => /Signed out of Mullvad VPN.*devices its instances registered stay/.test(n.text)));
 });
 
 // ── the port, per instance ────────────────────────────────────────────────
 
 function portEl(ctx) {
-	return ctx.plugin('mullvad').portEl;
+	return ctx.accountPlugin('mullvad1').portEl;
 }
 
 test('the port control shows the selected instance\'s port, and follows a switch', async () => {
@@ -181,7 +181,7 @@ test('the port is in the instance\'s form: an edit marks the form, not the Mullv
 		'the port is still on the Providers tab');
 	(portEl(ctx).listeners.input || []).forEach((fn) => fn());
 	assert.equal(ctx._dirty, true);
-	assert.ok(ctx._provRows.mullvad.saveEl.classList.contains('hidden'), 'the row offers a Save for an instance option');
+	assert.ok(ctx._provRows.mullvad1.saveEl.classList.contains('hidden'), 'the row offers a Save for an instance option');
 });
 
 // ── the account's devices ─────────────────────────────────────────────────
@@ -197,7 +197,7 @@ function devicesPage(rpc) {
 }
 
 async function openDevices(ctx) {
-	const pl = ctx.plugin('mullvad');
+	const pl = ctx.accountPlugin('mullvad1');
 	pl.devicesBox.open = true;
 	(pl.devicesBox.listeners.toggle || []).forEach((fn) => fn());
 	await tick();
@@ -209,7 +209,7 @@ test('the devices are listed only when asked for, with the one this router uses 
 	const { ctx, L } = await devicesPage();
 	assert.equal(L.rpcCalls.filter((c) => c.method === 'devices').length, 0, 'the page asked Mullvad on load');
 	const el = await openDevices(ctx);
-	assert.deepEqual(L.rpcCalls.filter((c) => c.method === 'devices').map((c) => c.args), [ [ 'mullvad' ] ]);
+	assert.deepEqual(L.rpcCalls.filter((c) => c.method === 'devices').map((c) => c.args), [ [ 'mullvad1' ] ]);
 	assert.match(text(el), /2 of 5 devices in use\. Deleting an instance removes its device\./);
 	const rows = findAllClass(el, 'bw-mullvad-device');
 	assert.match(text(rows[0]), /quiet lynx.*instance main on this router/);
@@ -230,7 +230,7 @@ test('removing another device asks, removes it by id and lists again', async () 
 		globalThis.window.confirm = real;
 	}
 	assert.match(asked[0], /Remove the device "happy seagull" from the Mullvad account/);
-	assert.deepEqual(L.rpcCalls.find((c) => c.method === 'remove_device').args, [ 'mullvad', 'dev-phone' ]);
+	assert.deepEqual(L.rpcCalls.find((c) => c.method === 'remove_device').args, [ 'mullvad1', 'dev-phone' ]);
 	assert.equal(L.rpcCalls.filter((c) => c.method === 'devices').length, 2, 'the list was not read again');
 	assert.ok(ctx._notices.some((n) => /"happy seagull" was removed/.test(n.text)));
 });
@@ -326,7 +326,7 @@ test('an instance without a registration, and one of another provider, hold no d
 	assert.equal(findAllClass(rows[1], 'cbi-button-remove').length, 1, 'another device was not offered: ' + text(el));
 	assert.doesNotMatch(text(el), /could not be read/, 'whole records were taken for a failed lookup');
 	await findAllClass(rows[1], 'cbi-button-remove')[0].attrs.click({});
-	assert.deepEqual(L.rpcCalls.find((c) => c.method === 'remove_device').args, [ 'mullvad', 'dev-phone' ]);
+	assert.deepEqual(L.rpcCalls.find((c) => c.method === 'remove_device').args, [ 'mullvad1', 'dev-phone' ]);
 });
 
 test('the reason names the instance whose record cannot be read', async () => {
@@ -396,7 +396,7 @@ function ownedOn(account) {
 
 async function devicesOf(account, instances) {
 	const { ctx, L } = await devicesPage({ instances, remove_device: { ok: true } });
-	ctx.plugin('mullvad').api.account = account;
+	ctx.accountPlugin('mullvad1').api.account = account;
 	const el = await openDevices(ctx);
 	return { el, L, rows: findAllClass(el, 'bw-mullvad-device') };
 }
@@ -426,3 +426,50 @@ for (const [ what, account, instances ] of [
 		assert.match(text(rows[0]), /instance main on this router/);
 	});
 }
+
+// ── the page binds the plugin to its account ──────────────────────────────
+
+test('the page hands the plugin its account, so another account\'s device is told apart without help', async () => {
+	const { ctx, L } = await mullvadPage({ status: { registration: { present: true, provider: 'mullvad', id: 'dev-main' } },
+		rpc: { devices: { ok: true, devices: [
+			{ id: 'dev-main', name: 'quick otter', created: 1 }, { id: 'dev-other', name: 'calm heron', created: 2 } ] },
+		instances: { instances: [
+			{ instance: 'main', provider: 'mullvad', account: 'mullvad1', state: 'connected', configured: true, enabled: true,
+				registration: { present: true, provider: 'mullvad', account: 'mullvad1', id: 'dev-main' } },
+			{ instance: 'kids', provider: 'mullvad', account: 'mullvad2', state: 'connected', configured: true, enabled: true,
+				registration: { present: true, provider: 'mullvad', account: 'mullvad2', id: 'dev-other' } } ] },
+		remove_device: { ok: true } } });
+	const pl = ctx.accountPlugin('mullvad1');
+	assert.deepEqual(pl.api.account, { id: 'mullvad1', label: 'Mullvad VPN' });
+	pl.devicesBox.open = true;
+	(pl.devicesBox.listeners.toggle || []).forEach((fn) => fn());
+	await new Promise((r) => setTimeout(r, 0));
+	await new Promise((r) => setTimeout(r, 0));
+	const rows = findAllClass(pl.devicesEl, 'bw-mullvad-device');
+	assert.equal(rows.length, 2);
+	assert.equal(findAllClass(rows[0], 'cbi-button-remove').length, 0, 'this account\'s device was offered');
+	assert.equal(findAllClass(rows[1], 'cbi-button-remove').length, 1,
+		'a device registered on the other Mullvad account was protected as this one\'s');
+	assert.deepEqual(L.rpcCalls.filter((c) => c.method === 'devices').map((c) => c.args), [ [ 'mullvad1' ] ]);
+});
+
+test('the plugin as it shipped for contract 1 is refused, not run with its port in the wrong place', async () => {
+	const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import('node:fs');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const { PLUGIN } = await import('./page.mjs');
+	const dir = mkdtempSync(join(tmpdir(), 'bw-v1-'));
+	try {
+		const v1 = join(dir, 'mullvad.js');
+		const src = readFileSync(PLUGIN, 'utf8');
+		writeFileSync(v1, src.replace('contract_version: 2,', 'contract_version: 1,'));
+		const { ctx } = await mullvadPage({ plugin: v1 });
+		assert.equal(ctx.usable('mullvad'), false);
+		assert.equal(ctx.prov('mullvad').pluginProblem, 'version');
+		assert.equal(ctx.accountUsable('mullvad1'), false);
+		assert.match(text(ctx.provListEl), /written for another version of burrow/);
+		assert.equal(findAllClass(ctx.formNode, 'bw-inst-settings').length, 0, 'the v1 plugin rendered the port');
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

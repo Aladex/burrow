@@ -19,7 +19,8 @@ import * as F from '../../../../luci-app-burrow/tests/fixtures.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PLUGIN = join(here, '../../htdocs/luci-static/resources/burrow/provider/proton.js');
-const PID = 'proton';
+// The sign-in is the Proton account's (F.ctxWith names it proton1).
+const PID = 'proton1';
 const PASSWORD = 'correct horse battery staple';
 
 const EV = { preventDefault: () => {}, stopPropagation: () => {} };
@@ -85,11 +86,11 @@ function router(over) {
 function makeLogin(login, pause) {
 	const view = loadView({ rpc: { login: login || router() } });
 	const plugin = view.loadPlugin(PLUGIN);
-	const ctx = F.ctxWith(view.spec, {}, F.record({ id: PID, name: 'Proton VPN', caps: CAPS, plugin }));
+	const ctx = F.ctxWith(view.spec, {}, F.record({ id: 'proton', name: 'Proton VPN', caps: CAPS, plugin }));
 	ctx.LOGIN_RETRY_PAUSE_MS = pause == null ? 25 : pause;
 	ctx.afterLogins = [];
 	ctx.afterLogin = (pid) => { ctx.afterLogins.push(pid); return Promise.resolve(); };
-	return { view, ctx, plugin };
+	return { view, ctx, plugin: ctx.accountPlugin(PID) };
 }
 
 function fillCredentials(plugin) {
@@ -332,10 +333,10 @@ test('a wrong code can be retyped once the pause is over, without the password',
 
 // A sign-in left waiting for its code (the router reports action
 // 'second_factor') resumes at the code form from the provider's row.
-test('a pending second factor resumes at the code form from the provider\'s row', async () => {
+test('a pending second factor resumes at the code form from the account\'s row', async () => {
 	const { view, ctx, plugin } = makeLogin(router());
 	view.globals.ui.createHandlerFn = (self, fn, ...args) => () => self[fn](...args);
-	ctx.prov(PID).session = { logged_in: false, action: 'second_factor' };
+	ctx.acct(PID).session = { logged_in: false, action: 'second_factor' };
 	ctx.provListEl = El('div', {});
 	ctx.renderBand();
 	assert.match(text(ctx.provListEl), /second factor required/);

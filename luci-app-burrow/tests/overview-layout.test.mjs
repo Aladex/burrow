@@ -45,12 +45,12 @@ function band(session) {
 	const ctx = F.ctxWith(spec, {}, F.record({ session }));
 	ctx.provListEl = El('div', { class: 'bw-accounts' });
 	ctx.renderBand();
-	ctx.card = ctx._provRows[F.PID].wrap;
+	ctx.card = ctx._provRows[F.AID].wrap;
 	return ctx;
 }
 
 function stateCard(status, extra) {
-	const ctx = F.ctxWith(spec, Object.assign({ status: Object.assign({ provider: F.PID }, status) },
+	const ctx = F.ctxWith(spec, Object.assign({ status: Object.assign({ provider: F.PID, account: F.AID }, status) },
 		extra || {}));
 	ctx.updateStatusBand();
 	return ctx;
@@ -98,7 +98,7 @@ for (const [ name, session, needle ] of [
 	});
 }
 
-test('the row is the provider\'s, named by its plugin', () => {
+test('the row is the account\'s, named by its label', () => {
 	const ctx = band({ logged_in: true, expires_at: inDays(26) });
 	assert.equal(findClass(ctx.card, 'bw-prov-name'), 'Acme VPN');
 });
@@ -107,7 +107,7 @@ test('the row is the provider\'s, named by its plugin', () => {
 
 test('the facts are labelled pairs, not a run-on line', () => {
 	const ctx = stateCard(CONNECTED, {
-		accounts: { [F.PID]: { plan: 'Unlimited', devices_max: 11, devices_used: 3 } },
+		_acctInfo: { [F.AID]: { plan: 'Unlimited', devices_max: 11, devices_used: 3 } },
 		extIp: { key: 'main|GB#264', ip: '146.70.204.166' }
 	});
 	const facts = findAllClass(ctx.stateEl, 'bw-fact');
@@ -139,15 +139,20 @@ test('a fact with nothing to say is left out rather than shown empty', () => {
 	assert.ok(!labels.includes('Plan'));
 });
 
-test('the provider is a fact only when there is more than one', () => {
+test('the account is a fact only when there is more than one', () => {
 	const one = stateCard(CONNECTED);
-	assert.ok(!findAllClass(one.stateEl, 'bw-fact').map((f) => text(f.children[0])).includes('Provider'));
+	assert.ok(!findAllClass(one.stateEl, 'bw-fact').map((f) => text(f.children[0])).includes('Account'));
 	const other = F.record({ id: 'zeta', name: 'Zeta', plugin: F.plugin({ id: 'zeta', label: 'Zeta' }) });
 	const two = stateCard(CONNECTED, {
-		providers: { [F.PID]: F.record(), zeta: other }, providerIds: [ F.PID, 'zeta' ] });
-	const fact = findAllClass(two.stateEl, 'bw-fact').find((f) => text(f.children[0]) === 'Provider');
-	assert.ok(fact, 'with two providers the card does not say whose tunnel this is');
+		providers: { [F.PID]: F.record(), zeta: other } });
+	const fact = findAllClass(two.stateEl, 'bw-fact').find((f) => text(f.children[0]) === 'Account');
+	assert.ok(fact, 'with two accounts the card does not say whose tunnel this is');
 	assert.equal(text(fact.children[1]), 'Acme VPN');
+	// Two accounts of one service: the label, and the service beside it.
+	const same = stateCard(Object.assign({}, CONNECTED, { account: 'acme2' }), {
+		accts: { [F.AID]: F.account(), acme2: F.account({ id: 'acme2', label: 'Family' }) } });
+	assert.equal(text(findAllClass(same.stateEl, 'bw-fact').find((f) => text(f.children[0]) === 'Account')
+		.children[1]), 'Family (Acme VPN)');
 });
 
 test('the facts grid is one column when narrow, so nothing is truncated there', () => {
@@ -210,11 +215,11 @@ test('the status poll does not close an open action menu', () => {
 	assert.ok(!ctx.stateEl.classList.contains('bw-acts-open'));
 });
 
-test('an open provider detail stays open across the poll\'s repaint', () => {
+test('an open account detail stays open across the poll\'s repaint', () => {
 	const ctx = band({ logged_in: true, expires_at: inDays(26) });
 	findOneClass(ctx.card, 'bw-prov-exp').attrs.click(EV);
 	ctx.renderBand();
-	assert.ok(!findOneClass(ctx._provRows[F.PID].wrap, 'bw-prov-detail').classList.contains('hidden'),
+	assert.ok(!findOneClass(ctx._provRows[F.AID].wrap, 'bw-prov-detail').classList.contains('hidden'),
 		'renderBand runs on the same five-second poll');
 	assert.equal(findOneClass(ctx.card, 'bw-prov-exp').attrs['aria-expanded'], 'true');
 });
@@ -364,7 +369,7 @@ function bandWithAction(session, render) {
 	const ctx = F.ctxWith(spec, {}, F.record({ session, plugin: plug }));
 	ctx.provListEl = El('div', { class: 'bw-accounts' });
 	ctx.renderBand();
-	ctx.card = ctx._provRows[F.PID].wrap;
+	ctx.card = ctx._provRows[F.AID].wrap;
 	return ctx;
 }
 
@@ -393,7 +398,7 @@ for (const [ name, session ] of [
 	});
 }
 
-test('Sign out on a kept session signs out of that provider, and a failure says so', async () => {
+test('Sign out on a kept session signs out of that account, and a failure says so', async () => {
 	for (const [ answer, kind ] of [ [ { ok: true }, 'info' ], [ { error: 'the store refused' }, 'error' ] ]) {
 		const view = loadView({ rpc: { logout: answer, session_state: { logged_in: false, action: 'login' } } });
 		view.globals.ui.createHandlerFn = (c, fn, ...args) => (ev) => c[fn](...args, ev);
@@ -407,7 +412,7 @@ test('Sign out on a kept session signs out of that provider, and a failure says 
 		ctx.refreshStatus = () => Promise.resolve();
 		ctx.provListEl = El('div', { class: 'bw-accounts' });
 		ctx.renderBand();
-		await buttons(ctx._provRows[F.PID].wrap)['sign-out'].attrs.click(EV);
+		await buttons(ctx._provRows[F.AID].wrap)['sign-out'].attrs.click(EV);
 		// It asks first, like the Sign out of a usable session.
 		assert.equal(view.rpcCalls.filter((c) => c.method === 'logout').length, 0, 'signed out before confirming');
 		const walk = (n) => (n && typeof n === 'object')
@@ -416,7 +421,7 @@ test('Sign out on a kept session signs out of that provider, and a failure says 
 		const confirm = walk({ children: modal.children })
 			.find((e) => e.attrs && e.attrs['data-bw-focus'] === 'sign-out-confirm');
 		await confirm.attrs.click(EV);
-		assert.deepEqual(view.rpcCalls.filter((c) => c.method === 'logout').map((c) => c.args), [ [ F.PID ] ]);
+		assert.deepEqual(view.rpcCalls.filter((c) => c.method === 'logout').map((c) => c.args), [ [ F.AID ] ]);
 		assert.ok(notes.some((n) => n.k === kind), JSON.stringify(notes));
 	}
 });
