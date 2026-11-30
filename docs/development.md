@@ -227,14 +227,54 @@ own keypair instead, from secrets.
 `PM_APPVERSION` with upstream through the stamper's own parser
 (`--print-upstream`) and opens one issue while the two differ.
 
-`$UC` is a build of ucode with the modules the offline suite needs, at the
-commit CI pins (`.github/workflows/build.yml`, `ucode` job):
+`$UC` is a build of ucode with the modules the offline suite needs. CI runs
+the compile check and the whole suite once per ucode a supported OpenWrt
+release ships (`.github/workflows/build.yml`, `ucode` job), each as its own
+job named by the release:
+
+| Job | ucode package | Upstream commit |
+|---|---|---|
+| OpenWrt 24.10 | `2025.07.18~3f64c808` | `3f64c8089bf3ea4847c96b91df09fbfcaec19e1d` |
+| OpenWrt 25.12 | `2026.07.09~b885dd0f` | `b885dd0fe1e974551fb1233ca5f3aa74d80b74d9` |
+| OpenWrt snapshots | `2026.10.28~dfc64d41` | `dfc64d41fd720163ac21d9feb9cb224d1a80fd75` |
+
+The three behave differently in ways the code has to allow for, so a change
+is checked on all of them, locally too when it touches the backend:
+
+- `fh.flush()` answers null on success and true on failure before upstream
+  `afe4be6` (24.10). Whether a write landed is decided by the file's size
+  after `close()` (`burrow.common` `write_landed`), never by `flush()`.
+- A `'\xHH'` escape above `0x7f` in a string literal is the UTF-8 form of
+  that code point, two bytes, before `754590d` (24.10). Bytes are built with
+  `chr()`.
+- A regex without the `s` flag is compiled with `REG_NEWLINE` from `8a8b4d1`
+  on (25.12 and later) and without it before: `^`, `$`, `.` and `[^...]`
+  treat a line break differently. A value is checked to be one line before an
+  anchored pattern decides about it, and a line break that has to be matched
+  is named (`[^a-z0-9]|\n`).
+- `export function f() {}` needs a semicolon after it before `552ca3c`
+  (24.10); modules export a list (`export { f };`).
+- A glibc build before `aebdb2c` (24.10) takes options after the script name
+  as its own; a test that runs a script with arguments puts `--` before the
+  script. musl, on the router, never did this.
+- `uloop.task` children: before `38f21be` (24.10, 25.12) standard error is
+  closed in the child, so the first file it opens becomes descriptor 2, and
+  before `af8a383` a task without an input callback leaks a descriptor of the
+  parent. burrow-service starts every job through `run_task()`, which handles
+  both. The offline build has no uloop, so `tests/test_service.uc` checks
+  that wiring in the source and the child's first steps in a child process.
+
+To build one of them (`UCODE_COMMIT` from the table):
 
 ```sh
 sudo apt-get install -y cmake gcc build-essential libjson-c-dev git
-UCODE_COMMIT=5b4cfe154b07b77eed84435ce5e62c6f5606b589
-git clone https://github.com/jow-/ucode.git && cd ucode
+UCODE_COMMIT=3f64c8089bf3ea4847c96b91df09fbfcaec19e1d
+git init ucode && cd ucode
+git remote add origin https://github.com/jow-/ucode.git
 git fetch --depth 1 origin "$UCODE_COMMIT" && git checkout FETCH_HEAD
+# 24.10's tree builds with -Werror, which a current gcc trips over
+# (discarded qualifiers); drop only that flag. Later trees lack the line.
+sed -i 's/-Wall -Werror/-Wall/' CMakeLists.txt
 cmake -B build -DCMAKE_BUILD_TYPE=Release \
   -DFS_SUPPORT=ON -DMATH_SUPPORT=ON -DSTRUCT_SUPPORT=OFF \
   -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF \
@@ -243,3 +283,6 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build -j"$(nproc)"
 # UC=$PWD/build
 ```
+
+Build each commit in a directory of its own and run the checks above once
+per `$UC`.
