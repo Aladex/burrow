@@ -47,21 +47,32 @@ Ein Konto wird auf der Seite oder mit `ubus call burrow create_account`
 Anbieters und die nächste Nummer, `proton1`, `proton2`, nie eine, die schon
 einmal vergeben war. Mehrere Konten eines Anbieters melden sich getrennt an,
 und jedes hat seine eigene Sitzung, eigene Einstellungen und eigene Instanzen.
+Ein Router hält höchstens acht Konten.
 
 | Option | Bedeutung |
 |---|---|
 | `provider` | Die ID eines installierten Anbieterpakets (`proton`, `nord`, `mullvad`, `wireguard`) |
-| `label` | Der Name, den die Seite zeigt, bis zu 32 Zeichen in einer Zeile |
+| `label` | Der Name, den die Seite zeigt. Zuerst wird an den Rändern beschnitten; dann 1 bis 32 Zeichen, gezählt, wie ein Mensch sie liest, in einer Zeile, ohne Steuerzeichen. Keine zwei Konten dürfen nach dem Beschneiden genau denselben Namen haben. Die Groß- und Kleinschreibung bleibt, `Home` und `home` sind also zwei Namen |
 | `n` | Die Nummer in der ID; von burrow geschrieben |
 
 Anbieteroptionen mit dem Geltungsbereich `account` leben im Abschnitt des
 Kontos.
+
+Neben den Konten selbst hält burrow einen Abschnitt `config accounts 'accounts'`
+mit einer einzigen Option, `seq`: die höchste bisher vergebene Kontonummer, auf
+dem ganzen Router gezählt und nicht je Anbieter, damit ein neues Konto nie eine
+bereits vergebene Nummer bekommt, auch nicht, nachdem das Konto, das sie
+brauchte, gelöscht wurde. burrow schreibt sie bei jedem `create_account`. Sie
+ist keine Kontooption, und dort ist nichts zu bearbeiten; ein `seq`, das keine
+Zahl ist, wird ignoriert und aus den Nummern in Gebrauch neu aufgebaut, mit
+einer Zeile im Log.
 
 ## Instanzoptionen
 
 | Option | Standard | Bedeutung |
 |---|---|---|
 | `account` | — | Das Konto dieser Instanz: die ID eines `config account`-Abschnitts. Es gibt keinen Standard; bis sie gesetzt ist, ist die Instanz nicht lauffähig, und burrow sagt das, statt ein Konto zu raten. Ein `option provider` aus einer früheren Version wird ignoriert, und der Status verlangt ein Konto |
+| `account_pending` | — | Intern: das Ziel eines Kontowechsels, der nicht abgeschlossen wurde (`set_instance_account`), die ID des neuen Kontos. Solange es gesetzt ist, läuft die Instanz nichts und ihr Schutz bleibt in Kraft; burrow entfernt es, wenn der Wechsel abgeschlossen ist ([Befehlszeile](cli.de.md)). Nicht bearbeiten |
 | `enabled` | `0` | Hauptschalter; eine frische Installation wird deaktiviert ausgeliefert. Verbinden schaltet sie ein, **Disable** aus |
 | `interface` | `burrow` | Verwaltetes WireGuard-Interface, 1 bis 15 Zeichen; eine hinzugefügte Instanz bekommt `pv_<name>` |
 | `routing_table` | — | Eigene Routing-Tabelle (`ip4table`/`ip6table` am Interface); leer heißt die Haupttabelle. Gelenktes Routing braucht eine: Die Seite trägt den Namen des Interfaces ein, wenn du gelenkte Netze ankreuzt, während sie leer ist. Eine eigene Tabelle mit eigenen Routen oder Regeln wird als manuelles Routing erkannt und nicht angefasst ([Traffic-Routing](routing.de.md)) |

@@ -80,14 +80,42 @@ beim Namen, nie über eine Instanz.
 `"preview": true` antwortet es mit dem Plan und ändert nichts: was sich an den
 Einstellungen der Instanz auf dem anderen Konto ändert. Ein angepinnter Server
 und Standorte, die die Liste des anderen Kontos nicht hat, entfallen, mit einem
-Hinweis. Ein Hop-Modus, eine DNS-Variante oder eine IPv6-Anforderung, die der
-andere Anbieter nicht halten kann, wird nicht stillschweigend geändert: Der
-Wechsel wird mit `code: 'confirm'` und `needs` (`[ { what, current, proposed } ]`)
+Hinweis. Mit einem Hinweis ändern sich auch ein Hop-Modus, das der übliche des
+alten Anbieters war (es wird das übliche des neuen), und eine DNS-Variante, die
+der neue Anbieter nicht anbietet (sie wird die erste des neuen). Drei
+Änderungen werden ohne deine Antwort nicht gemacht: ein Hop-Modus, das weder
+der neue Anbieter anbietet noch das übliche des alten ist; eine
+IPv6-Anforderung, die der neue Anbieter nicht halten kann; eine DNS-Variante,
+wenn der neue Anbieter keine anbietet (DNS wird `off`). Der Wechsel wird mit
+`code: 'confirm'` und `needs` (`[ { what, current, proposed } ]`)
 abgelehnt, bis die Antwort als `confirm` zurückkommt, z. B.
-`{ "hop_mode": "standard", "vpn_dns": "off" }`. `delete_account` meldet das
-Konto beim Dienst ab und vergisst seine Sitzung, Liste und Einstellungen; es
-wird mit `code: 'in_use'` und den `instances` abgelehnt, solange eine Instanz
-es benutzt. Die ID eines Kontos wird nie wieder vergeben.
+`{ "hop_mode": "standard", "vpn_dns": "off" }`.
+
+Ein Wechsel, der den Plan besteht, ist nicht ein Schritt. Zuerst wird die
+Instanz mit `account_pending` markiert, der ID des Ziels, und läuft von da an
+nichts; dann wird ihr Tunnel gestoppt und ihre Schlüsselregistrierung beim
+alten Konto aufgegeben; erst dann ändert sich `account`, und `account_pending`
+verschwindet. Ein Fehlschlag antwortet mit seiner `stage`. Stage 0 hat nichts
+geändert (das Gerätelimit des Ziels, das Ziel ist weg, eine geschuldete
+Neuladung). Ein späterer Stage hat den Wechsel teilweise ausgeführt: Die
+Instanz bleibt ausstehend, `status` sagt `action_required: 'account_change'`
+mit gesetztem `account_pending`, und nichts verbindet sie. Wiederhole
+denselben Aufruf (oder einen mit einem anderen Ziel), um ihn
+abzuschließen; lösche `account_pending` nicht von Hand. Nach einem
+erfolgreichen Wechsel verbindet sich die Instanz nicht von selbst: Rufe
+`apply` auf (die Seite tut es für dich). Während der Wechsel ausstehend ist,
+behält eine aktivierte Instanz ihren Schutz: Mit eingeschaltetem Kill Switch
+bleiben ihre Netze offline, bis das neue Konto verbindet; ohne ihn gehen sie
+über das WAN. Eine deaktivierte Instanz bleibt unten, bis du sie verbindest.
+
+`delete_account` meldet das Konto beim Dienst ab und vergisst seine Sitzung,
+Liste und Einstellungen; es wird mit `code: 'in_use'` und den `instances`
+abgelehnt, solange eine Instanz es benutzt. Eine Entfernung, die auf halbem
+Weg scheitert (`busy`, während eine Aktualisierung der eigenen Liste des
+Kontos läuft, oder ein `state`-Fehler), lässt das Konto gehalten: Für es wird
+nichts anderes geschrieben, und derselbe Aufruf wird wiederholt und setzt
+fort, wo er stehen geblieben ist. Die ID eines Kontos wird nie wieder
+vergeben.
 
 `status` einer Instanz, und jeder Eintrag von `instances`, ist:
 
@@ -121,6 +149,8 @@ absichtlich unten. `fixed` sagt, dass ein Server angepinnt ist, die Rotation
 also aus ist. `action_required` nennt, was der Nutzer tun muss, falls etwas:
 `set_account` (die Instanz hat keines, oder ihr Konto wurde gelöscht),
 `account_unavailable` (das Anbieterpaket des Kontos ist nicht installiert),
+`account_change` (ein Wechsel auf ein anderes Konto blieb auf halbem Weg
+stehen; `account_pending` nennt das Ziel, siehe `set_instance_account` oben),
 `login`, `second_factor`, eine eigene Aktion des Anbieters wie
 `account_expired` oder `renew_key`. `plan` ist gesetzt bei einem Anbieter,
 dessen Tarife sich darin unterscheiden, welche Server sie benutzen dürfen

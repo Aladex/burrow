@@ -3,8 +3,9 @@
 // The mocks stand in for libuci and ubusd, so anywhere they are more
 // permissive than the real thing they do not simplify the system under test,
 // they diverge from it — and the suite then proves things about a router that
-// does not exist. One such divergence (`set` creating a section libuci refuses
-// to create) cost a full round on a defect that cannot occur on hardware.
+// does not exist. A permissive `set` that creates a section libuci refuses to
+// create, for one, has the suite fail on a defect that cannot occur on
+// hardware.
 //
 // Every expectation below was measured on the device (ImmortalWrt 24.10.3,
 // ucode's own uci module against a scratch config dir), and is written here so

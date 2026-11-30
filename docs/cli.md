@@ -77,13 +77,39 @@ takes the account by name only, never from an instance.
 `"preview": true` it answers the plan and changes nothing: what of the
 instance's settings changes on the other account. A pinned server and
 locations the other account's list does not have are dropped, with a note.
-A hop mode, a DNS variant or an IPv6 requirement the other provider cannot
-keep is not changed silently: the move is refused with `code: 'confirm'` and
-`needs` (`[ { what, current, proposed } ]`) until the answer comes back as
-`confirm`, e.g. `{ "hop_mode": "standard", "vpn_dns": "off" }`. `delete_account` signs the account out at the
-service and forgets its session, list and settings; it is refused with
-`code: 'in_use'` and the `instances` while an instance uses it. An account's
-id is never given out again.
+Two more changes are made with a note: a hop mode that was the old
+provider's usual one becomes the new provider's usual one, and a DNS
+variant the new provider does not offer becomes its first. Three changes
+are not made without your answer: a hop mode that is neither offered by the
+new provider nor the old one's usual, an IPv6 requirement the new provider
+cannot keep, and a DNS variant when the new provider offers none (DNS
+becomes `off`). The move is refused with `code: 'confirm'` and `needs`
+(`[ { what, current, proposed } ]`) until the answer comes back as
+`confirm`, e.g. `{ "hop_mode": "standard", "vpn_dns": "off" }`.
+
+A move that passes the plan is not one step. The instance is first marked
+with `account_pending`, the target's id, and runs nothing from then on;
+then its tunnel is stopped and its key registration with the old account is
+given up; only then does `account` change and `account_pending` go. A
+failure answers its `stage`. Stage 0 changed nothing (the target's device
+limit, the target gone, a reload owed). A later stage left the move part
+done: the instance stays pending, `status` says `action_required:
+'account_change'` with `account_pending` set, and nothing connects it.
+Repeat the same call (or one with another target) to finish it; do not
+clear `account_pending` by hand. After a successful move nothing connects
+the instance by itself: call `apply` (the page does so for you). While the
+move is pending an enabled instance keeps its protection: with the kill
+switch on, its networks stay offline until the new account connects;
+without it, they use the WAN. A disabled instance stays down until you
+connect it.
+
+`delete_account` signs the account out at the service and forgets its
+session, list and settings; it is refused with `code: 'in_use'` and the
+`instances` while an instance uses it. A removal that fails part of the way
+(`busy` while a refresh of its own list is running, or a `state` error)
+leaves the account held: nothing else is written for it, and the same call
+is repeated, continuing where it stopped. An account's id is never given
+out again.
 
 `status` of one instance, and every entry of `instances`, is:
 
@@ -116,7 +142,9 @@ from the runtime state: a disabled instance is deliberately down. `fixed` says
 a server is pinned, so rotation is off. `action_required` names what the user
 must do, if anything: `set_account` (the instance has none, or its account
 was deleted), `account_unavailable` (the account's provider package is not
-installed), `login`, `second_factor`, a provider's own action such as
+installed), `account_change` (a move to another account stopped part of the
+way; `account_pending` names the target, see `set_instance_account` above),
+`login`, `second_factor`, a provider's own action such as
 `account_expired`, or `renew_key`. `plan` is set for a provider whose plans
 differ in which servers they may use (Proton): `tier` is what the account is
 offered, and `note` says why that may be less than the plan has (the plan has
