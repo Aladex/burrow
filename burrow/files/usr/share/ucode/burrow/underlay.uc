@@ -472,14 +472,16 @@ function prepare(uci, s, dry) {
 
 // ── Uninstall ────────────────────────────────────────────────────────────
 
-// What the package leaves in /etc/config/network when it is removed, taken
-// back out: every stamped endpoint guard (rule and rule6), every tunlink this
+// What this module leaves in /etc/config/network when the package is removed,
+// taken back: every stamped endpoint guard (rule and rule6), every tunlink this
 // module wrote — the value its stamp records, or NO_UPLINK, which no
 // interface can ever satisfy and nothing would be left to replace — and the
 // stamps themselves. A tunlink that does not match its stamp is the user's
-// and stays. Commits when something changed; the caller reloads netifd.
-// Run by the package's prerm through `burrow-uplink --uninstall`, on a
-// real removal only. Returns true when something was removed.
+// and stays.
+//
+// One step of the removal (burrow.routing uninstall), which adds everything
+// else the package wrote, commits the whole delta once and has netifd load
+// it; nothing is committed here. Returns true when something was removed.
 function uninstall_cleanup(uci) {
 	let guards = [], ifaces = [];
 	for (let t in [ 'rule', 'rule6' ])
@@ -499,10 +501,7 @@ function uninstall_cleanup(uci) {
 		if (i.stamp != null)
 			uci.delete('network', i.name, TUNLINK_STAMP);
 	}
-	let changed = length(guards) > 0 || length(ifaces) > 0;
-	if (changed)
-		uci.commit('network');
-	return changed;
+	return length(guards) > 0 || length(ifaces) > 0;
 }
 
 return {

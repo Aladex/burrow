@@ -141,6 +141,10 @@ jobs:
   build-packages:
     name: Build packages (${{ matrix.flavor }})
     runs-on: ubuntu-24.04
+    # The SDK builds are most of a run's minutes. A push to master runs the
+    # checks above only; the packages are built for tags (the release needs
+    # them), pull requests and manual runs.
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once: a package is added by adding a line

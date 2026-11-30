@@ -384,7 +384,7 @@ function commit_routing(uci, routing, iface, status) {
 	};
 	if (routing.changed_firewall) {
 		committed('firewall');
-		run([ '/etc/init.d/firewall', 'reload' ]);
+		run([ _routing.FIREWALL_INIT, 'reload' ]);
 	}
 	if (routing.changed_network) {
 		committed('network');
@@ -1737,6 +1737,150 @@ function delete_instance(uci, name, wait_ms) {
 	return out;
 }
 
+// Take back everything the package wrote into the router's configuration, for
+// a real removal: the prerm runs `burrow-uplink --uninstall`, which comes here
+// with the service stopped and the reconcile held off (rotate
+// hold_for_uninstall, its first step — so that neither a hotplug event nor a
+// manual run writes back what this removes). burrow.routing uninstall finds
+// every stamped object and nothing else; /etc/config/burrow stays, a conffile
+// is the package manager's to keep.
+//
+// Here that is committed — the firewall first, then the network, then dhcp —
+// and loaded once every commit went through: the firewall and netifd are
+// reloaded once each, odhcpd when an announcement was given back to the user's
+// networks (ra_refresh, after netifd has had time to put the old addressing
+// back). Each reload is recorded as owed BEFORE anything is committed — the
+// network in routing's pending record, the firewall and odhcpd in their own —
+// and a record that cannot be written fails the removal with nothing
+// committed: so a change on disk is always owed on disk too, and the retry
+// opkg allows once a prerm has failed pays a refused reload while the modules
+// are still installed, even when it finds nothing left to take.
+//
+// The first commit that fails stops the removal: nothing after it is
+// committed and nothing at all is reloaded, so the running router stays
+// exactly as it was, the tunnels up with the kill switch. The retry takes
+// everything from the stamps again; what this run did commit stays owed until
+// then, what it did not commit is not owed (those records go), and what was
+// owed before this run began stays owed whatever it does. The firewall goes
+// first because of what a restart in between finds: with its commit refused,
+// nothing on the disk has changed; with it gone through and a later one
+// refused, the tunnels come up without their kill switch — the LAN is then
+// cut off from the internet or, with an instance that routes all of it,
+// leaves through the WAN instead of the tunnel, until the removal is run
+// again; the router itself stays reachable, which is the better side of the
+// only mixed state there is.
+//
+// A reload refused after every commit went through is not undone: it stays
+// owed and the removal fails on it. odhcpd's readiness wait stays
+// best-effort; its reload does not. A netifd reload has been seen to take the
+// main default route with it (restore_wan_default), so this takes the same
+// snapshot every other reload in this module does, and asks about the route
+// only once the commits went through: after a failed one nothing was
+// reloaded that could have taken it.
+//
+// Called with every instance's locks held and the hold set (burrow-uplink
+// --uninstall, rotate quiesce_for_uninstall): nothing else of this package
+// runs against these instances while this does, nor afterwards.
+function uninstall(uci) {
+	uci = uci || cursor();
+	let snap = wan_default_snapshot();
+	let res = _routing.uninstall(uci);
+	let failed = [];
+	let stopped = -1;
+	let r = res.removed;
+	// What the walk found; "took back" only once it is on the disk.
+	let summary = function(ok) {
+		_common.log(sprintf('uninstall: %s %d firewall section(s), %d rule(s)/route(s), ' +
+			'interface(s) %s with %d peer(s), %d claimed dhcp section(s)%s%s',
+			(stopped >= 0) ? 'found' : 'took back',
+			r.firewall, r.network, length(r.interfaces) ? join(', ', r.interfaces) : 'none', r.peers, r.dhcp,
+			(res.rt_tables == 'removed') ? ', the rt_tables lines' : '', ok ? '' : '; the removal failed and is retried'));
+		return { ok: ok, failed: failed, removed: r, rt_tables: res.rt_tables,
+			changed_network: res.changed_network, changed_firewall: res.changed_firewall,
+			changed_dhcp: res.changed_dhcp };
+	};
+	// The routing tables file is written by the walk itself; one it could not
+	// rewrite still holds the lines, and the retry takes them.
+	if (res.rt_tables == 'failed') {
+		_common.log('could not take the routing table lines out of /etc/iproute2/rt_tables; the removal is retried');
+		push(failed, 'rt_tables');
+	}
+
+	// Owed before committed: each config's reload record, written before
+	// anything is committed. Nothing is committed when a record cannot be
+	// written: the objects stay on disk, and the retry takes them then.
+	let commits = [
+		{ conf: 'firewall', changed: res.changed_firewall, owe: _routing.owe_firewall,
+			unowe: function() { unlink(_routing.FIREWALL_PENDING); } },
+		{ conf: 'network', changed: res.changed_network, owe: _routing.mark_network_pending,
+			unowe: function() { unlink(_routing.PENDING_FILE); } },
+		{ conf: 'dhcp', changed: res.changed_dhcp, owe: _routing.owe_odhcpd, unowe: _routing.odhcpd_paid } ];
+	// What was owed before this run began is another change's debt, and stays.
+	let owed = { firewall: stat(_routing.FIREWALL_PENDING) != null, network: _routing.network_pending(),
+		dhcp: _routing.odhcpd_owed() };
+	// The records from `from` on: the configs this run did not commit, so
+	// nothing of theirs is on the disk and nothing is owed — unless it was
+	// owed before.
+	let unowe = function(from) {
+		for (let i = from; i < length(commits); i++)
+			if (!owed[commits[i].conf])
+				commits[i].unowe();
+	};
+	for (let c in commits)
+		if (c.changed && !c.owe()) {
+			_common.log('could not record the ' + c.conf + ' reload this removal owes in ' + _common.RUN_DIR +
+				'; nothing was committed, the removal is retried');
+			push(failed, c.conf + ' (reload record)');
+		}
+	if (length(filter(failed, (f) => index(f, 'reload record') >= 0))) {
+		unowe(0);
+		return summary(false);
+	}
+
+	// The firewall first (the comment above). The first commit that fails
+	// stops the rest.
+	for (let i = 0; i < length(commits); i++)
+		if (commits[i].changed && !uci.commit(commits[i].conf)) {
+			_common.log('could not commit ' + commits[i].conf + ' for the uninstall; nothing after it is committed ' +
+				'and nothing is reloaded — the removal is retried');
+			push(failed, commits[i].conf);
+			stopped = i;
+			break;
+		}
+	if (stopped >= 0)
+		unowe(stopped);
+
+	let ok = !length(failed);
+	// Each daemon is reloaded when its record says so: what this run
+	// committed, or what an earlier run could not get loaded — and only once
+	// every commit went through.
+	if (stopped < 0) {
+		if (!_routing.activate_firewall())
+			ok = false;
+		if (!_routing.activate_network())
+			ok = false;
+		if (_routing.odhcpd_owed()) {
+			// The fresh advertisement after netifd has had time to put the old
+			// addressing back; with no network to announce through (or on a retry),
+			// a plain reload. The wait is best-effort, the reload's answer is not.
+			let out = { reloaded: false };
+			if (res.changed_dhcp && length(res.v6_ra))
+				_routing.ra_refresh(uci, null, res.v6_ra, res.notes, out);
+			else
+				out.reloaded = (run([ _routing.ODHCPD_INIT, 'reload' ]).code == 0);
+			if (out.reloaded) {
+				_routing.odhcpd_paid();
+			} else {
+				_common.log('odhcpd did not accept the reload; the announcements given back are not loaded yet — ' +
+					'the removal is retried');
+				ok = false;
+			}
+		}
+		restore_wan_default(snap);
+	}
+	return summary(ok);
+}
+
 return {
 	ensure_registration, renew_registration, catch_up, owes_activation, reread, current_peer, restore_peer, write_relay,
 	build_peer, endpoint_text, bring_up, parked, WAITING, ACTIVATION_FAILED,
@@ -1747,4 +1891,5 @@ return {
 	write_apply_status, read_apply_status, apply_running, apply_status_report,
 	run_apply, start_apply,
 	create_instance, delete_instance, restore_wan_default, wan_default_snapshot,
+	uninstall,
 };

@@ -9,7 +9,7 @@
 
 'use strict';
 
-import { open, stat, unlink, rename, popen, readfile } from 'fs';
+import { open, stat, unlink, rename, popen, readfile, mkdir } from 'fs';
 
 // ── Constants ────────────────────────────────────────────────────────────
 
@@ -962,6 +962,40 @@ function run_ip(argv) {
 }
 
 // CommonJS export (ucode on OpenWrt 24.10 does not support ES `export`).
+// ── Removal of the package ───────────────────────────────────────────────
+//
+// The prerm's `burrow-uplink --uninstall` sets this mark before it takes
+// anything back, and it stays set: the package is going away. While it is
+// there no operation of an instance starts (burrow.registration
+// with_instance refuses once it has the lock, so work that was already
+// inside finishes first: the removal waits for that lock), no rpc write is
+// accepted (the rpc write wrapper refuses once it has RPC_WRITE_LOCK, which
+// the removal waits for in the same way), and the uplink reconcile does
+// nothing.
+//
+// The mark is kept with the package's state, not on tmpfs: a removal that
+// failed leaves the package installed, and a reboot before the retry must
+// not bring it back to life. A completed removal takes it with that
+// directory (the postrm). Only an explicit start of the service lifts it
+// (the init script; a reinstall's postinst starts the service too), which is
+// the decision not to remove after all; the start at boot leaves it, and
+// the service stays down.
+const STATE_DIR = getenv('BURROW_STATE_DIR') || '/etc/burrow';
+const UNINSTALL_MARK = STATE_DIR + '/uninstalling';
+// Held by every rpc write for its whole run (rpcd answers one call at a
+// time, so it is never contended between them), and by the removal.
+const RPC_WRITE_LOCK = RUN_DIR + '/burrow_rpc_write.lock';
+
+function uninstall_held() {
+	return stat(UNINSTALL_MARK) != null;
+}
+
+function hold_for_uninstall() {
+	if (!stat(STATE_DIR))
+		mkdir(STATE_DIR, 0700);
+	return atomic_write(UNINSTALL_MARK, sprintf('%d\n', time()));
+}
+
 return {
 	VERSION,
 	RUN_DIR,
@@ -983,5 +1017,6 @@ return {
 	load_settings, list_instances, globals_section, cache_file_path, iso_ts, redact, log,
 	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
-	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout
+	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
+	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall
 };

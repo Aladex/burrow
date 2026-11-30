@@ -9,4 +9,9 @@
 # only assert the configuration and an implementation that never asked for a
 # fresh advertisement would pass — which is precisely the defect being fixed.
 printf '%s\n' "$1" >> "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/odhcpd.log"
+# A test makes the reload refused by leaving the exit status here, as the
+# firewall stub does.
+if [ -f "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/odhcpd-reload-fails" ]; then
+	exit "$(cat "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/odhcpd-reload-fails")"
+fi
 exit 0

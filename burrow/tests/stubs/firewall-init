@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Test stub for /etc/init.d/firewall. The production path is absolute, so it
+# cannot be shadowed through PATH like the other stubs; routing.uc reads
+# BURROW_FIREWALL_INIT instead, the same relocation convention as
+# BURROW_ODHCPD_INIT.
+#
+# Reloading the firewall leaves no uci trace, and the removal has to know
+# whether fw4 accepted what was committed for it (routing.activate_firewall):
+# without this record a test could only assert the configuration, and an
+# implementation that removed the kill switch from the file but never asked
+# the firewall to unload it would pass. One line per call.
+#
+# A test that needs a reload the firewall refuses opts in with
+# firewall-reload-fails (the exit status it should report), the same
+# convention as ifdown-fails.
+printf '%s\n' "$1" >> "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/firewall.log"
+if [ -f "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/firewall-reload-fails" ]; then
+	exit "$(cat "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/firewall-reload-fails")"
+fi
+exit 0
