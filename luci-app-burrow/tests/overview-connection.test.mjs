@@ -397,7 +397,7 @@ test('a move that sends the exit back to its locations says so in the preview', 
 	assert.ok(out.changes.includes('The exit goes back to chosen locations.'), JSON.stringify(out.changes));
 });
 
-// ── what the review of the first cut found ───────────────────────────────
+// ── pins kept aside, live marks, help, focus and scrolling ───────────────
 
 test('the IPv6 requirement drops only a pin in effect, and Save names IPv6 as the reason', async () => {
 	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'locations', fixed_server: 'NL#1' });
