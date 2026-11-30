@@ -195,7 +195,9 @@ function entry_pin_info(uci, s, iface, peer) {
 	else if (!live)
 		out.unmet = 'not_applied';
 	else if (live != pin) {
-		let cache = { path: _common.cache_file_path(s) };
+		// Best effort: no queueing for a reader slot (the watchdog runs this
+		// every tick); a list that cannot be read now leaves it unchecked.
+		let cache = { path: _common.cache_file_path(s), wait_ms: 0 };
 		let relay = _select.by_id(cache, pin);
 		out.unmet = relay ? (_select.names(relay, live) ? null : 'not_applied')
 			: (cache.error ? 'unchecked' : 'not_applied');

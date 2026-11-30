@@ -802,6 +802,26 @@ SV.write(SV.doc(SERVERS), cpath);
 	global.MOCK_UCI.burrow.main.entry_fixed_server = 'old-us.example.net';
 	st = ST.status(cursor(), 'main');
 	ok('an alias pin of another server than the entry is not in use', st.entry_pin.unmet == 'not_applied');
+	// The other way round: the pin by the current id, the peer stamped by an
+	// older one the server still answers to.
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'US#1';
+	global.MOCK_UCI.network.peer0.burrow_entry = 'old-us.example.net';
+	st = ST.status(cursor(), 'main');
+	ok('a peer stamped by an older name of the pinned server is in use', st.entry_pin.unmet == null);
+	// A list every reader slot of which is taken: the status does not queue
+	// for it, it says the pin is unchecked at once.
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'old-us.example.net';
+	global.MOCK_UCI.network.peer0.burrow_entry = 'US#2';
+	let FILE = require('burrow.cachefile'), held = [];
+	for (let i = 0; i < FILE.READER_SLOTS; i++)
+		push(held, FILE.take_reader_slot(0));
+	let t0 = time();
+	st = ST.status(cursor(), 'main');
+	let waited = time() - t0;
+	for (let token in held)
+		_cmn.release_owned_lock(token);
+	ok('with every reader slot taken the status says unchecked, without waiting',
+		length(filter(held, (h) => h != null)) == FILE.READER_SLOTS && st.entry_pin.unmet == 'unchecked' && waited <= 1);
 	// No peer at all: the pin is not in use, for want of a connection.
 	delete global.MOCK_UCI.network.peer0;
 	st = ST.status(cursor(), 'main');
