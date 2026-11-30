@@ -691,3 +691,296 @@ test('focus on Rename survives the poll repainting its row', async () => {
 	assert.notEqual(after, before, 'the repaint really does rebuild the row');
 	assert.equal(fakeDocument.activeElement, after);
 });
+
+// ── 6. the accounts as they change under the page ─────────────────────────
+
+test('the first account added becomes the choice of the form that had none', async () => {
+	const accounts = [];
+	const { L, ctx, uci } = await page({ uci: { acme1: undefined, acme2: undefined, files1: undefined,
+		main: { '.type': 'instance', account: '', enabled: '0' }, media: { '.type': 'instance', account: '' } },
+	rpc: {
+		accounts: () => ({ accounts: structuredClone(accounts) }),
+		instances: { instances: [ { instance: 'main', account: '', configured: false, enabled: false,
+			state: 'not_configured' } ] },
+		status: { instance: 'main', account: '', configured: false, enabled: false, state: 'not_configured' },
+		create_account: (provider, label) => {
+			const a = { id: 'files2', provider, label, available: true, held: false, instances: [] };
+			accounts.push(a);
+			return { ok: true, account: a };
+		}
+	} });
+	void uci;
+	assert.equal(ctx.accountSel, null);
+	assert.match(text(ctx.formNode), /Add a provider account first/);
+	ctx.showAddAccountModal();
+	const m = lastModal(L);
+	findAllClass(m.children, 'cbi-input-select')[0].value = 'files';
+	byKey(m.children, 'add-acct-label').value = 'First';
+	await byKey(m.children, 'add-acct-go').attrs.click(EV);
+	await tick();
+	assert.ok(ctx.accountSel, 'main still has no account choice after the first account was added');
+	assert.equal(ctx.accountSel.value, 'files2');
+	assert.equal(ctx.accountId(), 'files2', 'the choice the select shows is not the form\'s');
+	assert.doesNotMatch(text(ctx.formNode), /Add a provider account first/);
+	assert.ok(calls(L, 'locations').some((a) => a[0] === 'files2'), 'the new account\'s locations were not loaded');
+	assert.equal(ctx.saveProblem() === 'Choose the account of this instance first.', false);
+});
+
+test('with two accounts to choose from, an added one is offered but not chosen for the user', async () => {
+	const { ctx } = await page({ uci: { main: { '.type': 'instance', account: '', enabled: '0' } },
+		rpc: { status: { instance: 'main', account: '', configured: false, enabled: false } } });
+	await ctx.selectInstance('media');
+	await ctx.selectInstance('main');
+	assert.equal(ctx.formAccount, '');
+	const before = ctx.formNode.children;
+	await ctx.reloadAccounts();
+	assert.equal(ctx.formNode.children, before, 'the form was rebuilt with nothing to change');
+	assert.equal(ctx.accountSel.value, '');
+});
+
+test('a picked account that stops being usable is no longer the form\'s choice', async () => {
+	let held = false;
+	const { ctx } = await page({ uci: { main: { '.type': 'instance', account: '', enabled: '0' } },
+		rpc: { status: { instance: 'main', account: '', configured: false, enabled: false },
+			accounts: () => ({ accounts: [
+				{ id: 'acme1', provider: 'acme', label: 'Work', available: true },
+				{ id: 'acme2', provider: 'acme', label: 'Family', available: true, held } ] }) } });
+	await ctx.onAccountChoice('acme2');
+	assert.equal(ctx.accountId(), 'acme2');
+	held = true;
+	await ctx.refreshStatus();
+	await tick();
+	assert.equal(ctx.formAccount, 'acme1', 'the form kept an account being removed, or did not take the only one left');
+	assert.equal(ctx.accountSel.value, 'acme1');
+});
+
+test('the poll refreshes the account choice: states, held accounts, accounts added elsewhere', async () => {
+	let held = false, signed = false, third = false;
+	const { ctx } = await page({ rpc: {
+		accounts: () => ({ accounts: [ { id: 'acme1', provider: 'acme', label: 'Work', available: true },
+			{ id: 'acme2', provider: 'acme', label: 'Family', available: true, held } ]
+			.concat(third ? [ { id: 'acme3', provider: 'acme', label: 'Travel', available: true } ] : []) }),
+		session_state: (aid) => ({ logged_in: aid === 'acme1' || signed, action: 'login' })
+	} });
+	ctx.showTab('instances');
+	ctx.accountSel.focus();
+	assert.equal(fakeDocument.activeElement, ctx.accountSel, 'precondition: the choice takes the keyboard');
+	signed = true;
+	await ctx.refreshStatus();
+	assert.match(text(ctx.accountSel), /Family \(Acme VPN\), signed in/);
+	assert.equal(fakeDocument.activeElement, ctx.accountSel, 'the refill took the keyboard away');
+	assert.equal(ctx.accountSel.value, 'acme1');
+	held = true;
+	third = true;
+	await ctx.refreshStatus();
+	await ctx.refreshStatus();
+	const offered = ctx.accountSel.children.map((o) => o.attrs.value);
+	assert.ok(!offered.includes('acme2'), 'an account being removed is still offered');
+	assert.ok(offered.includes('acme3'), 'an account added elsewhere is not offered');
+});
+
+test('the poll leaves an unchanged choice alone', async () => {
+	const { ctx } = await page();
+	const kids = ctx.accountSel.children;
+	await ctx.refreshStatus();
+	assert.equal(ctx.accountSel.children, kids, 'the options were rebuilt with nothing new to say');
+});
+
+test('an accounts list asked for before a removal cannot bring the account back', async () => {
+	let delay = false, release;
+	let accounts = [ { id: 'acme1', provider: 'acme', label: 'Work', available: true },
+		{ id: 'files1', provider: 'files', label: 'Files', available: true } ];
+	const { ctx } = await page({ rpc: {
+		accounts: () => {
+			const snapshot = structuredClone(accounts);
+			if (delay) {
+				delay = false;
+				return new Promise((r) => { release = () => r({ accounts: snapshot }); });
+			}
+			return { accounts: snapshot };
+		},
+		delete_account: () => { accounts = accounts.filter((a) => a.id !== 'files1'); return { ok: true }; }
+	} });
+	delay = true;
+	const poll = ctx.refreshStatus();
+	await ctx.handleRemoveAccount('files1');
+	assert.equal(ctx.acct('files1'), null);
+	release();
+	await poll;
+	assert.equal(ctx.acct('files1'), null, 'the older list brought the removed account back');
+	assert.equal(rowOf(ctx, 'files1'), undefined);
+	assert.equal((ctx._plugins || {}).files1, undefined);
+});
+
+test('a list asked for while an account was being added is not the one kept', async () => {
+	let delay = false, release;
+	const accounts = [ { id: 'acme1', provider: 'acme', label: 'Work', available: true } ];
+	const { L, ctx } = await page({ rpc: {
+		accounts: () => {
+			const snapshot = structuredClone(accounts);
+			if (delay) {
+				delay = false;
+				return new Promise((r) => { release = () => r({ accounts: snapshot }); });
+			}
+			return { accounts: snapshot };
+		},
+		create_account: (provider, label) => {
+			accounts.push({ id: 'acme3', provider, label, available: true });
+			return { ok: true, account: { id: 'acme3', provider, label } };
+		}
+	} });
+	ctx.showLoginModal = () => {};
+	ctx.showAddAccountModal();
+	const m = lastModal(L);
+	findAllClass(m.children, 'cbi-input-select')[0].value = 'acme';
+	byKey(m.children, 'add-acct-label').value = 'Travel';
+	delay = true;
+	const poll = ctx.refreshStatus();
+	await byKey(m.children, 'add-acct-go').attrs.click(EV);
+	release();
+	await poll;
+	assert.ok(ctx.acct('acme3'), 'a list from before the add took the new account away');
+});
+
+for (const [ what, list ] of [
+	[ 'being removed', { id: 'files1', provider: 'files', label: 'Files', available: true, held: true } ],
+	[ 'without its provider', { id: 'files1', provider: 'files', label: 'Files', available: false,
+		reason: 'no such provider is installed' } ]
+]) {
+	test(`an account ${what} hides its settings and their Save`, async () => {
+		let now = { id: 'files1', provider: 'files', label: 'Files', available: true };
+		const { L, ctx } = await page({ rpc: { accounts: () => ({ accounts: [
+			{ id: 'acme1', provider: 'acme', label: 'Work', available: true }, now ] }) } });
+		ctx.setAccountOpen('files1', true);
+		ctx.markProviderDirty('files1');
+		const r = ctx._provRows.files1;
+		assert.ok(!r.settingsEl.classList.contains('hidden'));
+		assert.ok(!r.saveEl.classList.contains('hidden'));
+		now = list;
+		await ctx.refreshStatus();
+		assert.ok(r.settingsEl.classList.contains('hidden'), 'the settings stay offered');
+		assert.ok(r.saveEl.classList.contains('hidden'), 'Save stays offered');
+		ctx._provDraft = {};
+		const block = ctx._settings.files1;
+		block.collect = () => ctx.accountApi('files1').set('region', 'x');
+		await ctx.saveProviderSettings('files1');
+		assert.equal(calls(L, 'set_provider_options').length, 0, 'a Save reached the router for an unusable account');
+	});
+}
+
+test('a failed removal hides the settings of the now held account', async () => {
+	let held = false;
+	const { ctx } = await page({ rpc: {
+		accounts: () => ({ accounts: [ { id: 'acme1', provider: 'acme', label: 'Work', available: true },
+			{ id: 'files1', provider: 'files', label: 'Files', available: true, held } ] }),
+		delete_account: () => { held = true; return { ok: false, code: 'state', stage: 4, error: 'retry removal' }; }
+	} });
+	ctx.setAccountOpen('files1', true);
+	await ctx.handleRemoveAccount('files1');
+	assert.ok(ctx.acct('files1').held);
+	assert.ok(ctx._provRows.files1.settingsEl.classList.contains('hidden'), 'a held account offers its import');
+});
+
+test('a move that leaves the old device behind says so', async () => {
+	const { ctx, uci, L } = await page({ rpc: { set_instance_account: (inst, aid, confirm, preview) => {
+		if (preview)
+			return { ok: true, preview: true, plan: plan({ unset: [ 'fixed_server' ],
+				notes: [ 'the pinned server was dropped: a server id belongs to one account\'s list' ] }) };
+		uci.burrow.main.account = aid;
+		return { ok: true, notes: [ 'the pinned server was dropped: a server id belongs to one account\'s list',
+			'the device could not be removed from the old account: request failed' ] };
+	} } });
+	await ctx.changeAccount('main', 'acme2');
+	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+	await tick();
+	const warn = ctx._notes.filter((n) => n.kind === 'warning');
+	assert.equal(warn.length, 1, JSON.stringify(ctx._notes));
+	assert.equal(warn[0].text, 'main now uses Family (Acme VPN), but: the device could not be removed from the old account: request failed.');
+});
+
+test('a removal that could not end the session at the service says so', async () => {
+	const { ctx } = await page({ rpc: { delete_account: { ok: true,
+		notes: [ 'signing out at the service failed: timeout' ] } } });
+	await ctx.handleRemoveAccount('files1');
+	assert.ok(ctx._notes.some((n) => n.kind === 'warning' &&
+		n.text === 'Files is removed, but: signing out at the service failed: timeout.'));
+});
+
+test('a long label wraps inside its row on a phone instead of widening the page', () => {
+	const { src } = loadView();
+	assert.match(src, /\.bw-prov-exp\{[^}]*flex-wrap:wrap[^}]*flex:0 1 auto;min-width:0;[^}]*max-width:100%;white-space:normal/);
+	assert.match(src, /\.bw-prov-name,\.bw-prov-svc\{min-width:0;overflow-wrap:anywhere\}/);
+	assert.doesNotMatch(src, /\.bw-prov-exp\{[^}]*flex:none/, 'the expander may not keep its full width');
+});
+
+test('a list asked for while the removal was still running is not kept either', async () => {
+	let finish;
+	let accounts = [ { id: 'acme1', provider: 'acme', label: 'Work', available: true },
+		{ id: 'files1', provider: 'files', label: 'Files', available: true } ];
+	let delay = false, release;
+	const { ctx } = await page({ rpc: {
+		accounts: () => {
+			const snapshot = structuredClone(accounts);
+			if (delay) {
+				delay = false;
+				return new Promise((r) => { release = () => r({ accounts: snapshot }); });
+			}
+			return { accounts: snapshot };
+		},
+		delete_account: () => new Promise((r) => { finish = () => {
+			accounts = accounts.filter((a) => a.id !== 'files1');
+			r({ ok: true });
+		}; })
+	} });
+	const removing = ctx.handleRemoveAccount('files1');
+	delay = true;
+	const poll = ctx.refreshStatus();        // asked while the removal runs
+	finish();
+	await removing;
+	release();
+	await poll;
+	assert.equal(ctx.acct('files1'), null, 'a list from the middle of the removal brought the account back');
+});
+
+test('of two lists, the one asked for last is kept, whichever answers last', async () => {
+	const pending = [];
+	let hold = false;
+	const { ctx } = await page({ rpc: { accounts: () => (hold ? new Promise((r) => pending.push(r))
+		: { accounts: [ { id: 'acme1', provider: 'acme', label: 'Work', available: true } ] }) } });
+	hold = true;
+	const first = ctx.refreshStatus();
+	const second = ctx.refreshStatus();
+	pending[1]({ accounts: [ { id: 'acme1', provider: 'acme', label: 'Newer', available: true } ] });
+	await second;
+	pending[0]({ accounts: [ { id: 'acme1', provider: 'acme', label: 'Older', available: true } ] });
+	await first;
+	assert.equal(ctx.accountLabel('acme1'), 'Newer');
+});
+
+test('a list asked for before a rename cannot put the old name back while the reload is on its way', async () => {
+	let label = 'Work';
+	const held = [];
+	let hold = false;
+	const { L, ctx } = await page({ rpc: {
+		accounts: () => {
+			const snapshot = { accounts: [ { id: 'acme1', provider: 'acme', label, available: true },
+				{ id: 'acme2', provider: 'acme', label: 'Family', available: true } ] };
+			return hold ? new Promise((r) => held.push(() => r(snapshot))) : snapshot;
+		},
+		rename_account: (aid, l) => { label = l; return { ok: true, account: { id: aid, label: l } }; }
+	} });
+	hold = true;
+	const poll = ctx.refreshStatus();                 // asked with the old name
+	ctx.showRenameAccountModal('acme1');
+	const m = lastModal(L);
+	byKey(m.children, 'rename-label').value = 'Office';
+	const renaming = byKey(m.children, 'rename-go').attrs.click(EV);
+	await tick();
+	assert.equal(ctx.accountLabel('acme1'), 'Office');
+	held[0]();                                        // the old list arrives first
+	await poll;
+	assert.equal(ctx.accountLabel('acme1'), 'Office', 'a list from before the rename put the old name back');
+	held[1]();
+	await renaming;
+	assert.equal(ctx.accountLabel('acme1'), 'Office');
+});

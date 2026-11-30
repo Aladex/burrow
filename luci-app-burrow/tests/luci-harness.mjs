@@ -132,9 +132,11 @@ function appendInto(el, children, replace) {
 		// which is exactly what dom.content() does to the controls a card
 		// rebuilds. Without this the harness lets a detached node keep
 		// focus, and a test asking "did focus survive?" answers yes for a
-		// control the user can no longer see.
+		// control the user can no longer see. The element whose children
+		// are replaced stays (a select keeps the keyboard while its options
+		// change); only what it held goes.
 		if (typeof el.contains === 'function' && fakeDocument.activeElement &&
-			el.contains(fakeDocument.activeElement))
+			fakeDocument.activeElement !== el && el.contains(fakeDocument.activeElement))
 			fakeDocument.activeElement = null;
 		el.children = [];
 	}

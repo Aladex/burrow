@@ -246,7 +246,12 @@ var STYLE = '' +
 	'.bw-prov{border-bottom:1px solid var(--border-color-medium,#ccc)}' +
 	'.bw-prov:last-child{border-bottom:none}' +
 	'.bw-prov-row{display:flex;align-items:center;gap:.4em .8em;padding:.45em .3em;min-height:2.2em}' +
-	'.bw-prov-exp{display:flex;align-items:center;gap:.5em;flex:none;cursor:pointer;padding:.1em .2em}' +
+	// The expander holds the light, the label and the service: it may
+	// shrink and wrap, so a long label of up to 32 characters wraps between
+	// words on a phone rather than widening the page.
+	'.bw-prov-exp{display:flex;align-items:center;flex-wrap:wrap;gap:.1em .5em;flex:0 1 auto;min-width:0;' +
+		'max-width:100%;white-space:normal;cursor:pointer;padding:.1em .2em}' +
+	'.bw-prov-name,.bw-prov-svc{min-width:0;overflow-wrap:anywhere}' +
 	'.bw-prov-chev{width:1em;text-align:center;color:var(--text-color-medium,#888);font-weight:700}' +
 	'.bw-prov-name{font-weight:bold}' +
 	'.bw-prov-info{display:flex;flex-wrap:wrap;align-items:center;gap:.1em .8em;flex:1;min-width:0}' +
@@ -702,12 +707,42 @@ return view.extend({
 			this._provOrder = [];
 	},
 
+	// The accounts list arrives from several requests (the poll, a reload
+	// after a change) that may answer in any order. Each takes a number when
+	// it is sent; a change of the accounts (add, rename, remove) takes one
+	// when its call settles, answered or failed. A list is put in place only
+	// when it was asked for after every change settled so far and after the
+	// list already in place, so an answer from before or during a removal
+	// can never bring the removed account back, even before the reload that
+	// follows the removal has answered.
+	accountsRequest: function () {
+		this._acctSeq = (this._acctSeq || 0) + 1;
+		return this._acctSeq;
+	},
+
+	accountsChanging: function () {
+		this._acctChanged = this.accountsRequest();
+	},
+
+	// Put the `accounts` answer of request `seq` in place, or drop it. True
+	// when it was put in place.
+	acceptAccounts: function (seq, res) {
+		if (!res || typeof res !== 'object' || !Array.isArray(res.accounts))
+			return false;
+		if (seq <= (this._acctApplied || 0) || seq <= (this._acctChanged || 0))
+			return false;
+		this._acctApplied = seq;
+		this.setAccounts(this.accountRecords(res));
+		return true;
+	},
+
 	// Read the accounts again (after an add, a rename, a removal) and fetch
 	// the session of each new one, then repaint what shows them.
 	reloadAccounts: function () {
 		var self = this;
+		var seq = this.accountsRequest();
 		return callAccounts().then(function (res) {
-			self.setAccounts(self.accountRecords(res));
+			self.acceptAccounts(seq, res);
 			return Promise.all(self.accountOrder().map(function (aid) {
 				var a = self.acct(aid);
 				if (!a || a.session || a.held || a.available === false)
@@ -720,8 +755,43 @@ return view.extend({
 			self.renderBand();
 			self.updateInstancesTable();
 			self.updateStatusBand();
-			self.fillAccountSelect();
 		});
+	},
+
+	// Keep the form's account choice with the accounts as they are now: an
+	// instance bound to an account gets its options refreshed (states,
+	// accounts added, held or gone), keeping its value and the keyboard; an
+	// instance without one also gets its choice made when exactly one
+	// account can be used, or dropped when the one picked cannot be any
+	// more, and its form rebuilt when either changes, or when the first
+	// usable account appears where the form had none to offer.
+	syncFormAccounts: function () {
+		if (!this.formNode || this._formLoading || this._building)
+			return null;
+		if (this.boundAccount()) {
+			this.fillAccountSelect();
+			return null;
+		}
+		var before = this.formAccount || '';
+		if (before && !this.accountUsable(before))
+			this.formAccount = '';
+		if (!this.formAccount)
+			this.formAccount = this.defaultFormAccount();
+		var offer = this.creatableAccounts().length > 0;
+		if (this.formAccount === before && offer === !!this.accountSel) {
+			this.fillAccountSelect();
+			return null;
+		}
+		var dirty = this._dirty;
+		this.formTicket();
+		var loading = this.ensureLocations();
+		this.showFormLoading();
+		return loading.then(L.bind(function (current) {
+			if (!current)
+				return;
+			dom.content(this.formNode, nodes(this.buildFormSections()));
+			this._dirty = dirty;
+		}, this));
 	},
 
 	// ── the form's account and its provider ──────────────────────────────
@@ -1197,12 +1267,12 @@ return view.extend({
 		}, this)));
 	},
 
-	// One option of an account choice. It says the account's state, so with
-	// many added the one that is ready reads as such before it is picked
-	// ("Work (Proton VPN), not signed in").
-	accountOption: function (aid) {
+	// The text of one option of an account choice. It says the account's
+	// state, so with many added the one that is ready reads as such before
+	// it is picked ("Work (Proton VPN), not signed in").
+	accountOptionText: function (aid) {
 		var s = this.accountStatus(aid);
-		return E('option', { value: aid }, nodes(_('%s, %s').format(this.accountTitle(aid), s.brief || s.short)));
+		return _('%s, %s').format(this.accountTitle(aid), s.brief || s.short);
 	},
 
 	// The account choice. `keep`: an account to show even though it cannot
@@ -1226,19 +1296,26 @@ return view.extend({
 		var ids = this.creatableAccounts();
 		var bound = (keep && this.acct(keep)) ? keep : '';
 		var extra = (bound && ids.indexOf(bound) < 0) ? bound : '';
-		var opts = [];
 		// An instance bound to an account always shows that account; only a
 		// choice not made yet starts from "Choose an account".
+		var want = [];
 		if (!bound && ids.length !== 1)
-			opts.push(E('option', { value: '' }, nodes(_('Choose an account'))));
-		if (extra)
-			opts.push(this.accountOption(extra));
-		ids.forEach(L.bind(function (id) {
-			opts.push(this.accountOption(id));
+			want.push([ '', _('Choose an account') ]);
+		(extra ? [ extra ] : []).concat(ids).forEach(L.bind(function (id) {
+			want.push([ id, this.accountOptionText(id) ]);
 		}, this));
-		dom.content(sel, nodes(opts));
 		var all = (extra ? [ extra ] : []).concat(ids);
-		sel.value = (all.indexOf(selected) >= 0) ? selected : (bound || (ids.length === 1 ? ids[0] : ''));
+		var value = (all.indexOf(selected) >= 0) ? selected : (bound || (ids.length === 1 ? ids[0] : ''));
+		// The poll refills the choice; options that say the same are left
+		// alone, so an open list is not closed under the user's pointer.
+		var sig = JSON.stringify(want);
+		if (sel._bwOptions === sig && sel.value === value)
+			return;
+		sel._bwOptions = sig;
+		dom.content(sel, nodes(want.map(function (o) {
+			return E('option', { value: o[0] }, nodes(o[1]));
+		})));
+		sel.value = value;
 	},
 
 	// The line that stands for an account choice when there is none to make:
@@ -3649,6 +3726,8 @@ return view.extend({
 		// signed in, or got its first instance). Moving a row takes it out of
 		// the page for a moment, which blurs whatever is focused in it; that
 		// element is still the same one, so it gets the focus back.
+		// The form's account choice says the same states as these rows.
+		this.syncFormAccounts();
 		var prev = this._provOrder || [];
 		var same = prev.length === rows.length && rows.every(function (c, i) { return c === prev[i]; });
 		this._provOrder = rows;
@@ -3676,7 +3755,8 @@ return view.extend({
 		var kids = [ r.lines, r.manage ];
 		var block = this.accountUsable(aid) ? this.accountSettings(aid) : null;
 		if (block && block.node) {
-			kids.push(E('div', { class: 'bw-prov-settings' }, nodes([ block.node ])));
+			r.settingsEl = E('div', { class: 'bw-prov-settings' }, nodes([ block.node ]));
+			kids.push(r.settingsEl);
 			// The settings' own Save and Discard: they write this account's
 			// options only, and are there only while something is edited.
 			r.saveErr = E('div', { class: 'bw-err hidden', role: 'alert' });
@@ -3741,6 +3821,11 @@ return view.extend({
 		];
 		r.wrap.className = 'bw-prov' + (open ? ' bw-prov-open' : '');
 		r.detail.classList.toggle('hidden', !open);
+		// An account being removed, or whose provider went, has nothing to
+		// set: its block and its Save go until it can be used again.
+		if (r.settingsEl)
+			r.settingsEl.classList.toggle('hidden', !this.accountUsable(aid));
+		this.paintProviderSave(aid);
 		r.detail.setAttribute('aria-label', _('%s details').format(title));
 		if (r.saveBtn)
 			dom.content(r.saveBtn, nodes(_('Save settings of %s').format(label)));
@@ -3978,6 +4063,7 @@ return view.extend({
 			btn.disabled = true;
 		var self = this;
 		return Promise.resolve(callCreateAccount(pid, label)).then(function (res) {
+			self.accountsChanging();
 			if (!res || typeof res !== 'object' || res.ok !== true || !res.account || !ACCOUNT_RE.test(res.account.id || ''))
 				throw new Error((typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
 					: (res && res.error) ? String(res.error) : _('no response'));
@@ -3990,6 +4076,8 @@ return view.extend({
 					self.showLoginModal(aid, '');
 			});
 		}).catch(function (e) {
+			// A failed call may still have added it on the router.
+			self.accountsChanging();
 			dom.content(err, nodes(_('The account was not added: %s').format((e && e.message) || e)));
 		}).then(function () {
 			if (btn)
@@ -4035,6 +4123,7 @@ return view.extend({
 			btn.disabled = true;
 		var self = this;
 		return Promise.resolve(callRenameAccount(aid, label)).then(function (res) {
+			self.accountsChanging();
 			if (!res || typeof res !== 'object' || res.ok !== true)
 				throw new Error((typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
 					: (res && res.error) ? String(res.error) : _('no response'));
@@ -4047,6 +4136,7 @@ return view.extend({
 					dom.content(self.formHead, nodes(_('Settings of %s (%s)').format(self.instance, self.accountTitle(aid))));
 			});
 		}).catch(function (e) {
+			self.accountsChanging();
 			dom.content(err, nodes(_('The account was not renamed: %s').format((e && e.message) || e)));
 		}).then(function () {
 			if (btn)
@@ -4112,6 +4202,7 @@ return view.extend({
 		var title = this.accountTitle(aid);
 		var n = this.notice(_('Removing %s…').format(title), 'info');
 		return Promise.resolve(callDeleteAccount(aid)).then(function (res) {
+			self.accountsChanging();
 			self.dismiss(n);
 			if (res && typeof res === 'object' && res.code === 'in_use' && Array.isArray(res.instances)) {
 				self.showAccountInUse(aid, res.instances.map(String));
@@ -4121,9 +4212,16 @@ return view.extend({
 						: (res && res.error) ? String(res.error) : _('no response')), 'error');
 			} else {
 				self.notice(_('%s is removed.').format(title), 'info', 4000);
+				// What the removal could not do away from the router (the
+				// session not ended at the service, say), in the core's words.
+				var said = Array.isArray(res.notes) ? res.notes.filter(function (t) {
+					return typeof t === 'string' && t; }) : [];
+				if (said.length)
+					self.notice(_('%s is removed, but: %s.').format(title, said.join('; ')), 'warning');
 			}
 			return self.reloadAccounts();
 		}).catch(function (e) {
+			self.accountsChanging();
 			self.dismiss(n);
 			self.notice(_('The removal of %s did not finish: %s').format(title, (e && e.message) || e), 'error');
 			return self.reloadAccounts().catch(function () {});
@@ -4337,7 +4435,7 @@ return view.extend({
 			return;
 		var dirty = !!(this._provDirty || {})[aid];
 		var busy = !!(this._provSaving || {})[aid];
-		r.saveEl.classList.toggle('hidden', !dirty && !busy);
+		r.saveEl.classList.toggle('hidden', (!dirty && !busy) || !this.accountUsable(aid));
 		(r.saveBtns || []).forEach(function (b) { b.disabled = busy; });
 		if (problem !== undefined) {
 			dom.content(r.saveErr, nodes(problem || ''));
@@ -4356,7 +4454,7 @@ return view.extend({
 	saveProviderSettings: function (aid) {
 		var block = (this._settings || {})[aid];
 		this._provSaving = this._provSaving || {};
-		if (!block || this._provSaving[aid])
+		if (!block || this._provSaving[aid] || !this.accountUsable(aid))
 			return Promise.resolve();
 		var problem = (typeof block.validate === 'function') ? (block.validate() || null) : null;
 		if (problem) {
@@ -4733,6 +4831,7 @@ return view.extend({
 		var self = this;
 		var ids = this.accountOrder();
 		var inst = this.instance;
+		var seq = this.accountsRequest();
 		return Promise.all([
 			callStatus(inst).catch(function () { return null; }),
 			callInstances().catch(function () { return null; }),
@@ -4752,10 +4851,10 @@ return view.extend({
 			} else {
 				self.status = self.statusOf(self.instance) || self.status;
 			}
-			// The accounts as they are now (one added or removed elsewhere);
-			// a session answer for an account that went meanwhile is dropped.
-			if (res[2] && Array.isArray(res[2].accounts))
-				self.setAccounts(self.accountRecords(res[2]));
+			// The accounts as they are now (one added or removed elsewhere),
+			// unless a newer list or a change came first; a session answer
+			// for an account that went meanwhile is dropped.
+			self.acceptAccounts(seq, res[2]);
 			ids.forEach(function (id, i) {
 				if (res[3][i])
 					self.setSession(id, res[3][i]);
@@ -5139,7 +5238,7 @@ return view.extend({
 				E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'change-go',
 					click: L.bind(function () {
 						ui.hideModal();
-						return this.doAccountChange(inst, aid, confirm);
+						return this.doAccountChange(inst, aid, confirm, (plan && plan.notes) || []);
 					}, this) }, nodes(_('Change account')))
 			]))
 		]));
@@ -5149,7 +5248,10 @@ return view.extend({
 	// wrote and, for an enabled instance, an apply brings the tunnel up on
 	// the new account. A change that stopped part of the way says where; the
 	// state card then offers Finish.
-	doAccountChange: function (inst, aid, confirm) {
+	// `previewed`: the notes of the plan the dialog showed; what the change
+	// answers beyond them (the old device left on the old account, say) is
+	// said after it.
+	doAccountChange: function (inst, aid, confirm, previewed) {
 		var self = this;
 		var title = this.accountTitle(aid);
 		var n = this.notice(_('Moving %s to %s…').format(inst, title), 'info');
@@ -5196,6 +5298,11 @@ return view.extend({
 				var on = uci.get('burrow', inst, 'enabled') === '1';
 				self.notice(on ? _('%s now uses %s. Connecting…').format(inst, title)
 					: _('%s now uses %s.').format(inst, title), 'info', 5000);
+				var shown = Array.isArray(previewed) ? previewed : [];
+				var more = Array.isArray(res.notes) ? res.notes.filter(function (t) {
+					return typeof t === 'string' && t && shown.indexOf(t) < 0; }) : [];
+				if (more.length)
+					self.notice(_('%s now uses %s, but: %s.').format(inst, title, more.join('; ')), 'warning');
 				if (!on)
 					return;
 				if (inst === self.instance)

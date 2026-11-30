@@ -333,7 +333,11 @@ const SCENES = [
 	{ name: 'proton-accounts', vp: D,
 		run: (ctx) => { ctx.showTab('providers'); ctx.setAccountOpen('proton2', true); } },
 	{ name: 'add-account', vp: D, modal: true,
-		run: (ctx, L) => {
+		run: async (ctx, L) => {
+			// The first Proton account kept the service's name, so the name
+			// suggested for the next one is "Proton VPN 2".
+			L.uciData.burrow.proton1.label = 'Proton VPN';
+			await ctx.reloadAccounts();
 			ctx.showTab('providers');
 			ctx.showAddAccountModal();
 			// Proton picked: the name suggested is one no account has yet.

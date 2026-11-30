@@ -185,7 +185,9 @@ that changes: a pinned server is dropped (server ids belong to one account's
 list), locations the new account does not offer are dropped, and where the
 new account lacks the hop mode, IPv6 in that mode or the VPN DNS, the dialog
 says what it becomes and **Change account** agrees to it. Its key is taken
-off the old account and registered with the new one at the next connection.
+off the old account and registered with the new one at the next connection;
+if the old account's device could not be removed, the page says so, since it
+still takes one of that account's device slots.
 An enabled instance reconnects right away; until it does, its kill switch, if
 it is on, keeps its networks offline. A change that stops part of the way
 says so on the status card, with **Finish**. Unsaved changes in the form are
@@ -316,7 +318,8 @@ their rows' details for what stays at the provider.
 
 **Remove** asks first, then signs out and deletes everything burrow keeps
 for the account on the router: its settings, its session and, for WireGuard,
-its imported files. It cannot be undone. An account that instances still use
+its imported files. It cannot be undone. When the session could not be ended
+at the service, the page says so after the removal. An account that instances still use
 is not removed: the dialog names them, each with a button to its form, where
 it gets another account or is deleted. A removal that stops part of the way
 (the account's server list was still being refreshed, say) leaves the account

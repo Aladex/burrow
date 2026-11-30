@@ -199,7 +199,9 @@ gehören zur Liste eines Kontos), Standorte, die das neue Konto nicht anbietet,
 fallen weg, und wo dem neuen Konto die Verbindungsart, IPv6 in dieser Art
 oder das VPN-DNS fehlt, sagt der Dialog, was daraus wird, und **Change
 account** stimmt dem zu. Der Schlüssel wird vom alten Konto genommen und beim
-nächsten Verbinden beim neuen registriert. Eine eingeschaltete Instanz
+nächsten Verbinden beim neuen registriert; ließ sich das Gerät des alten
+Kontos nicht entfernen, sagt die Seite das, denn es belegt weiter einen
+Geräteplatz jenes Kontos. Eine eingeschaltete Instanz
 verbindet sofort neu; bis dahin hält ihr Kill Switch, sofern er an ist, ihre
 Netze offline. Ein Wechsel, der auf halbem Weg stehen bleibt, sagt das auf der
 Statuskarte, mit **Finish**. Ungespeicherte Änderungen im Formular verwirft
@@ -348,6 +350,8 @@ den Details ihrer Zeilen.
 **Remove** fragt zuerst nach, meldet dann ab und löscht alles, was burrow für
 das Konto auf dem Router hält: seine Einstellungen, seine Sitzung und bei
 WireGuard die importierten Dateien. Das lässt sich nicht rückgängig machen.
+Ließ sich die Sitzung beim Dienst nicht beenden, sagt die Seite das nach dem
+Entfernen.
 Ein Konto, das noch Instanzen nutzen, wird nicht entfernt: Der Dialog nennt
 sie, jede mit einem Knopf zu ihrem Formular, wo sie ein anderes Konto bekommt
 oder gelöscht wird. Bleibt ein Entfernen auf halbem Weg stehen (etwa weil die

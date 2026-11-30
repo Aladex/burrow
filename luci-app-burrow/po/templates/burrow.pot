@@ -8,420 +8,428 @@ msgstr "Content-Type: text/plain; charset=UTF-8"
 # Provider plugins carry their own strings in their own templates
 # (providers/<id>/po/templates/burrow-<id>.pot). Do not hand-edit it.
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2884
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2961
 msgid "%d cities are hidden because they have no IPv6 servers."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2548
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2625
 msgid "%d countries"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2879
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2956
 msgid "%d countries are hidden because they have no IPv6 servers."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2547
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2624
 msgid "%d countries, about %d servers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5452
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5559
 msgid "%d custom routes or rules"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3738
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3818
 msgid "%d instances"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2550
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2627
 msgid "%d locations"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2549
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2626
 msgid "%d locations, about %d servers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:907
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:977
 msgid "%d minutes ago"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:905
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:975
 msgid "%d seconds ago"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2518
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2526
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5926
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2595
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2603
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6033
 msgid "%d servers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5926
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6033
 msgid "%d servers, updated %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3241
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3318
 msgid "%d%% load"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1532
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1609
 msgid "%d/%d IPv6"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3894
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3895
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3979
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3980
 msgid "%s %d"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:650
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:655
 msgid "%s (%s)"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3249
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3326
 msgid "%s (does not forward IPv6)"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3020
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3250
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3097
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3327
 msgid "%s (not in the set)"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1392
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2185
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3438
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5616
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1469
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2262
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3515
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5723
 msgid "%s and %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2184
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2261
 msgid ""
 "%s are disabled, and their networks go back to your internet connection "
 "without the VPN. They stay disabled after you sign in again, until you "
 "select each one and press Enable."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5092
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5191
 msgid ""
 "%s cannot carry IPv6 in this connection type, so servers with IPv6 are no "
 "longer required."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5096
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5195
 msgid "%s changes to %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3744
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3829
 msgid "%s details"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5690
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5797
 msgid "%s does not forward IPv6 and is no longer pinned."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5089
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5188
 msgid "%s does not offer the connection type %s. It becomes %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1367
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1444
 msgid "%s go back to your internet connection without the VPN."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1368
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1445
 msgid "%s goes back to your internet connection without the VPN."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2183
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2260
 msgid ""
 "%s is disabled, and its networks go back to your internet connection without "
 "the VPN. It stays disabled after you sign in again, until you select it and "
 "press Enable."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4061
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4151
 msgid "%s is in use"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4123
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4220
+msgid "%s is removed, but: %s."
+msgstr ""
+
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4214
 msgid "%s is removed."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5108
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5207
 msgid "%s moves from %s to %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5109
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5208
 msgid "%s moves to %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3569
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3646
 msgid ""
 "%s needs you to sign in to fetch the server list and register this router."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3570
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3647
 msgid "%s needs you to sign in to register this router."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5198
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5305
+msgid "%s now uses %s, but: %s."
+msgstr ""
+
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5300
 msgid "%s now uses %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5197
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5299
 msgid "%s now uses %s. Connecting…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5094
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5193
 msgid ""
 "%s offers no VPN DNS, so it is turned off: name lookups go to your usual "
 "resolver while the tunnel is up."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5411
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5518
 msgid "%s settings"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4062
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4152
 msgid ""
 "%s uses this account. Give it another account in its settings, or delete it; "
 "then remove the account."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1205
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1275
 msgid "%s, %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5129
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5228
 msgid ""
 "%s: %s. Settle that on the Providers tab, or the instance cannot connect."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1342
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1419
 msgid ""
 "%s: %s. The instance connects once that is settled; until then, pick its "
 "locations and save."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3848
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3933
 msgid "%s: %s. Used by %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5928
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6035
 msgid "(stale)"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5521
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5628
 msgid "(steered by %s)"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2883
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2960
 msgid "1 city is hidden because it has no IPv6 servers."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2543
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2620
 msgid "1 country"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2878
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2955
 msgid "1 country is hidden because it has no IPv6 servers."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2543
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2620
 msgid "1 country, about %d servers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3738
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3818
 msgid "1 instance"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2544
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2621
 msgid "1 location"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2544
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2621
 msgid "1 location, about %d servers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:907
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:977
 msgid "1 minute ago"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:905
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:975
 msgid "1 second ago"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3906
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3991
 msgid "A name is 1 to 32 characters on one line."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1272
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1349
 msgid ""
 "A new instance runs its own tunnel, with its own locations and schedule. "
 "Instances of one account share its sign-in."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1274
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4570
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4967
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4976
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1351
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4668
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5066
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5075
 msgid "Account"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3987
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4073
 msgid "Account %s added."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1281
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3949
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1358
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4034
 msgid "Add"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1271
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1348
 msgid "Add VPN instance"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2720
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5286
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2797
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5393
 msgid "Add a location"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1251
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1328
 msgid "Add a provider account first."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1260
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3826
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3920
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3950
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6234
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1337
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3911
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4005
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4035
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6341
 msgid "Add account"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2558
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2635
 msgid "Add at least one country or city."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1065
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1135
 msgid "Add instance"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5870
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5977
 msgid "Addresses: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5913
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6020
 msgid "Advanced settings"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1385
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1462
 msgid "All LAN traffic"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3951
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4036
 msgid ""
 "An account of a VPN service on this router. Its instances use it to sign in "
 "and to fetch servers; you can add several accounts of one service."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3910
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3995
 msgid "Another account already has exactly this name."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6162
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6269
 msgid "Apply failed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6155
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6262
 msgid "Applying and reconnecting…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5735
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5842
 msgid "At a set time"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5892
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5999
 msgid "Auto-reconnect (watchdog)"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5486
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5593
 msgid "Automatic"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5644
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5751
 msgid ""
 "Automatic IPv6 needs a routing table to steer into. Set one under Advanced "
 "settings; until it exists, IPv6 stays blocked."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5642
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5749
 msgid ""
 "Automatic IPv6 needs steered networks. While all LAN traffic goes through "
 "the VPN, IPv6 is blocked."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5637
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5744
 msgid ""
 "Automatic IPv6 works only with at least one steered network. With none "
 "ticked, the mode is set to Block."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5321
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5428
 msgid ""
 "Automatic picks a server from the set and works with rotation. Pinning a "
 "specific server locks it and turns automatic rotation off."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5744
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5746
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5851
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5853
 msgid "Automatic rotation"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5731
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5838
 msgid "Automatic rotation is unavailable while a specific server is pinned."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3003
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5295
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3080
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5402
 msgid "Automatic server"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3151
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3228
 msgid "Automatic: picked from the locations"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2776
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2777
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2853
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2854
 msgid "Average load of these servers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2762
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2839
 msgid "Average server load, and the number of servers in brackets."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5297
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5404
 msgid "Back to automatic"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5894
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6001
 msgid ""
 "Based on the handshake only, with no external probe. Off while a specific "
 "server is pinned."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5484
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5591
 msgid "Block"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5534
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5641
 msgid "Block LAN internet access while the VPN is down"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5614
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5721
 msgid "Block internet access for %s while this VPN is down"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5613
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5720
 msgid "Block internet access for the LAN zone while this VPN is down"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5539
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5646
 msgid ""
 "Block, the default, lets no IPv6 past the router: an IPv6 path around the "
 "tunnel would reveal your address as plainly as no VPN at all. Automatic "
@@ -430,7 +438,7 @@ msgid ""
 "Off leaves IPv6 alone."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5541
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5648
 msgid ""
 "Block, the default, lets no IPv6 past the router: an IPv6 path around the "
 "tunnel would reveal your address as plainly as no VPN at all. Automatic "
@@ -438,282 +446,282 @@ msgid ""
 "Off leaves IPv6 alone."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5895
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6002
 msgid "Cache directory"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1278
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1372
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1926
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2191
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3958
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4016
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4096
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5137
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1355
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1449
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2003
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2268
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4043
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4104
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4186
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5236
 msgid "Cancel"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5143
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5242
 msgid "Change account"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5747
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5854
 msgid "Change server automatically on a schedule"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5119
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5218
 msgid "Changing the account also means:"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3929
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4014
 msgid "Choose a provider"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1233
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1303
 msgid "Choose an account"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5242
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5349
 msgid "Choose the account first; its locations and servers appear then."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6108
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6215
 msgid "Choose the account of this instance first."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1295
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1372
 msgid "Choose the account this instance uses."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3969
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4054
 msgid "Choose the provider of this account."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5298
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5405
 msgid "Clear the pinned server"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4643
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4741
 msgid ""
 "Clients are moving to the tunnel address; one that was asleep may take a few "
 "minutes."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2724
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2725
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3073
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3074
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3923
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4076
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2801
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2802
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3150
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3151
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4008
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4166
 msgid "Close"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4881
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4980
 msgid "Connect failed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:888
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4528
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:958
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4626
 msgid "Connected"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4871
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5205
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6164
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4970
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5312
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6271
 msgid "Connected via %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:889
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:959
 msgid "Connecting"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4859
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4958
 msgid ""
 "Connecting. This verifies a real WireGuard handshake and can take a few "
 "seconds."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4529
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4627
 msgid "Connecting…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5237
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5324
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5344
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5431
 msgid "Connection"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5888
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5995
 msgid "Connection wait (seconds)"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1918
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2105
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1995
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2182
 msgid "Continue"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5207
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6170
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5314
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6277
 msgid "Could not connect: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5537
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5644
 msgid ""
 "Covers only the networks this instance routes. Networks of other instances, "
 "and the router itself, are not affected."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5886
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5993
 msgid ""
 "Custom routing table. Empty means the interface name when steering, "
 "otherwise the main table."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5903
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6010
 msgid "DNS"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:890
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4530
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:960
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4628
 msgid "Degraded"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1048
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1376
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1118
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1453
 msgid "Delete"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1433
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1473
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1510
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1550
 msgid "Delete failed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1370
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1447
 msgid "Delete instance \"%s\"?"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1046
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1116
 msgid "Deletes the instance, its tunnel and its settings"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1429
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1506
 msgid "Deleting instance \"%s\"…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4485
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4583
 msgid "Disable"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:892
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4532
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5761
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:962
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4630
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5868
 msgid "Disabled"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3694
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3774
 msgid "Discard"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5958
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6065
 msgid "Discard changes"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1075
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1145
 msgid "Discard unsaved changes?"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4892
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4898
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4991
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4997
 msgid "Disconnect failed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:891
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4531
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:961
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4629
 msgid "Disconnected"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4887
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4986
 msgid "Disconnecting…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2250
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2270
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2327
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2347
 msgid "Downloading the server list of %s…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1038
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1108
 msgid "Edit"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2572
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2649
 msgid "Edit or remove"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1031
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1101
 msgid "Editing"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4467
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4565
 msgid "Enable"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3551
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3628
 msgid "Enter code"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5341
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5448
 msgid "Entry locations"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:893
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4533
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:963
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4631
 msgid "Error"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5722
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5829
 msgid "Every 12 hours"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5722
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5829
 msgid "Every 24 hours"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5721
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5828
 msgid "Every 3 hours"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5721
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5828
 msgid "Every 6 hours"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5734
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5841
 msgid "Every few hours"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5721
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5828
 msgid "Every hour"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4092
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4182
 msgid ""
 "Everything burrow keeps for %s on this router goes: its settings and what "
 "was imported into it. This cannot be undone."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4602
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4700
 msgid "External IP"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2730
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2731
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2807
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2808
 msgid "Filter"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3079
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3080
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3156
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3157
 msgid "Filter servers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4624
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4722
 msgid "Finish"
 msgstr ""
 
@@ -721,909 +729,909 @@ msgstr ""
 msgid "Grant access to burrow status, configuration and control"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4577
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4675
 msgid "Handshake"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2842
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2919
 msgid "Hide cities"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2841
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2918
 msgid "Hide the cities of %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5262
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5313
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5369
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5420
 msgid "Hop mode"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5889
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5996
 msgid "How long to wait for a WireGuard handshake before giving up on a server"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5891
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5998
 msgid "How many candidate servers a rotation may try"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3955
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4040
 msgid "How this account is shown here, for example Work or Family."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3225
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4585
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4591
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5543
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3302
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4683
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4689
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5650
 msgid "IPv6"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5466
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5573
 msgid ""
 "IPv6 is active on the WAN and bypasses the VPN unless your rules cover it."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5652
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5759
 msgid "IPv6 is going through the tunnel on this server."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1551
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1628
 msgid "IPv6 is required, and no server in these locations supports it."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1564
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1641
 msgid "IPv6 is required, and no server providing it is available."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1555
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1632
 msgid "IPv6 is required, and the IPv6 servers here could not be reached."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1559
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1636
 msgid "IPv6 is required, and the pinned server does not support it."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2758
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2835
 msgid "IPv6 only"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5491
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5598
 msgid "IPv6 stays outside the tunnel and can reveal your address."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1341
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1418
 msgid "Instance \"%s\" created"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1319
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1396
 msgid "Instance \"%s\" created. Pick its locations, then save."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1438
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1515
 msgid "Instance \"%s\" deleted."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1437
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1514
 msgid "Instance \"%s\" was reset to defaults."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4894
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4993
 msgid ""
 "Instance disabled. Its networks are back on normal routing, IPv6 included. "
 "Enable restores the VPN."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3366
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3759
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3443
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3844
 msgid "Instances"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5446
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5553
 msgid ""
 "Interface %s, routing table %s. Both can be changed under Advanced settings."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5444
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5551
 msgid "Interface and table"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5883
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5990
 msgid "Interface name"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5112
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5211
 msgid ""
 "Its key is taken off the old account and registered with %s at the next "
 "connection."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4597
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4695
 msgid "Key"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5535
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5642
 msgid "Kill switch"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1347
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1424
 msgid "Later"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1113
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1183
 msgid "Loading the settings of this instance…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5314
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5421
 msgid "Locations"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5241
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5348
 msgid "Locations and servers appear once this account can be used."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3161
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3238
 msgid "Lowest load: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5887
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5994
 msgid "MTU"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5458
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5565
 msgid "Manual: %s detected. burrow leaves routing and the firewall untouched."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5890
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5997
 msgid "Max server attempts"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5456
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5563
 msgid "Mode"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3284
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3361
 msgid "More"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5135
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5234
 msgid "Move %s to %s?"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5155
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5257
 msgid "Moving %s to %s…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1273
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3953
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4013
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1350
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4038
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4101
 msgid "Name"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5884
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5991
 msgid ""
 "Name of the managed WireGuard interface. Changing it after setup recreates "
 "the tunnel under the new name and leaves the old interface's firewall and "
 "routing objects behind."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5551
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5658
 msgid ""
 "Narrows the server list, rotation and the watchdog to servers with IPv6. "
 "Some locations have none; there the VPN does not connect rather than quietly "
 "give you a server without IPv6."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5679
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5786
 msgid ""
 "Needs the Automatic IPv6 mode. In Block and Off, IPv6 is not routed "
 "whichever server is picked."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4574
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4672
 msgid "Networks"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5741
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5848
 msgid "Next rotation"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5677
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5784
 msgid "No %s server forwards IPv6, so this cannot apply in this mode."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2754
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2831
 msgid "No %s server forwards IPv6, so this would empty the list."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2870
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3257
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2947
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3334
 msgid "No matches"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3836
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3921
 msgid ""
 "No provider account has been added yet. An instance connects once it has one."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3921
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4006
 msgid ""
 "No provider package is installed. Install one (burrow-<provider>) and reload "
 "this page."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1250
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3831
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1327
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3916
 msgid ""
 "No provider package is installed. Install one (burrow-<provider>) to connect "
 "to a VPN service."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2186
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2263
 msgid "No running instance uses this account."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1552
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1629
 msgid ""
 "No server in the selected locations forwards IPv6, and this instance "
 "requires it. Add a location that has IPv6 servers, or turn the requirement "
 "off."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3256
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3333
 msgid "No server in these locations forwards IPv6."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4653
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4751
 msgid "No tunnel yet."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:894
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:964
 msgid "Not configured"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4534
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4632
 msgid "Not set up yet"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3645
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3722
 msgid ""
 "Nothing added yet, and no provider package is installed. Install one (burrow-"
 "<provider>) and reload this page."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3644
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3721
 msgid "Nothing added yet."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2779
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2856
 msgid "Number of servers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5487
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5594
 msgid "Off"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5806
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5913
 msgid "Off: use the system resolver"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5763
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5870
 msgid "On schedule"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5549
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5656
 msgid "Only use servers that forward IPv6"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4073
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4163
 msgid "Open %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3854
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3939
 msgid "Open in Providers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6256
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6363
 msgid ""
 "Other providers come as packages named burrow-<name>. Install one and reload "
 "this page."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3072
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3149
 msgid "Pick a server"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6114
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6221
 msgid "Pick at least one location that has servers in this mode."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3757
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4608
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3842
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4706
 msgid "Plan"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2103
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2180
 msgid "Please wait…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3952
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4037
 msgid "Provider"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6251
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6358
 msgid "Provider accounts"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3366
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3443
 msgid "Providers"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5855
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5962
 msgid ""
 "Recommended %d for your WAN (MTU %d). Empty means the default (1420). Lower "
 "it if sites hang or throughput is poor; LTE and 5G often need less."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4490
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4588
 msgid "Reconnect"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5893
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6000
 msgid "Reconnect automatically when the tunnel goes stale"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5944
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6051
 msgid "Refresh failed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4448
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4546
 msgid "Refresh status"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5935
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6042
 msgid "Refreshing…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2586
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3486
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3771
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4102
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2663
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3563
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3856
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4192
 msgid "Remove"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2587
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2664
 msgid "Remove %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4094
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4184
 msgid "Remove %s?"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2897
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2974
 msgid "Remove this country"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5461
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5568
 msgid ""
 "Remove your own routes and rules that reference this interface to manage "
 "routing from here."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1045
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1115
 msgid ""
 "Removes the key registration and returns every setting of main to its default"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4113
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4203
 msgid "Removing %s…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3768
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4011
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3853
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4099
 msgid "Rename"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4012
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4100
 msgid "Rename %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4456
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4554
 msgid "Renew key"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4907
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5006
 msgid "Renewing the key registration…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1048
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1376
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1118
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1453
 msgid "Reset settings"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1369
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1446
 msgid "Reset the settings of \"main\"?"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3495
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3572
 msgid "Retry removal"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4479
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4577
 msgid "Rotate now"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4934
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5033
 msgid "Rotated to %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4926
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5025
 msgid "Rotating…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4594
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4692
 msgid "Rotation"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4939
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5038
 msgid "Rotation failed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5738
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5845
 msgid "Rotation interval"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5739
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5846
 msgid "Rotation time"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5526
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5633
 msgid "Route all LAN traffic through the VPN"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5739
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5846
 msgid "Router local time"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5885
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5992
 msgid "Routing table"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5953
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6060
 msgid "Save and reconnect"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4413
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6184
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4511
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6291
 msgid "Save failed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3746
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3831
 msgid "Save settings of %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6132
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6239
 msgid "Saving configuration…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5732
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5839
 msgid "Schedule"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5527
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5634
 msgid ""
 "Sends the whole LAN zone through this instance, using a firewall zone and a "
 "default route; turning it off removes both. While it is on, Steered networks "
 "does not apply."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5320
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5427
 msgid "Server"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5897
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6004
 msgid "Server cache"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5921
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6028
 msgid "Server list not loaded"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2292
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2369
 msgid "Server list updated: %d servers."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3240
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3317
 msgid "Server load"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1411
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1488
 msgid "Settings of %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1410
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4047
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1487
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4136
 msgid "Settings of %s (%s)"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6168
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6275
 msgid ""
 "Settings saved, but the server never answered the handshake. The interface "
 "is up. Try reconnecting or pick another location."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5827
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5934
 msgid "Shared by all instances."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2842
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2919
 msgid "Show cities"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2750
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2827
 msgid "Show only locations whose servers forward IPv6"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3098
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3175
 msgid "Show only servers with this feature"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2841
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2918
 msgid "Show the cities of %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3571
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3648
 msgid "Sign in"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3564
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3641
 msgid "Sign in again"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1922
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1999
 msgid "Sign in to %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2197
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3484
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2274
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3561
 msgid "Sign out"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2189
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2266
 msgid "Sign out of %s?"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2208
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2227
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2285
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2304
 msgid "Sign-out failed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1996
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2073
 msgid "Signed in to %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2133
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2210
 msgid "Signed in, but loading the server list failed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2213
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2290
 msgid ""
 "Signed out of %s. Its instances were disabled and their networks are back on "
 "normal routing. After you sign in again, select each one and press Enable."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2101
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2178
 msgid "Signing in…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2204
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2281
 msgid "Signing out…"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5528
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5635
 msgid "Steered networks"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1579
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1656
 msgid ""
 "Steered traffic is leaving through your internet provider. Turn the kill "
 "switch on to block it instead."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4484
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4582
 msgid ""
 "Takes the tunnel down and returns its networks to normal routing; the "
 "settings stay, and Enable brings it back"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5075
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5174
 msgid ""
 "The %s (%s) are dropped: %s does not offer them, or has no server list yet. "
 "Until you pick new ones, any of its servers may be used."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5070
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5169
 msgid "The %s are kept: %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5072
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5171
 msgid "The %s keep %s and drop %s, which %s does not offer."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1556
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1633
 msgid ""
 "The IPv6 servers in the selected locations could not be reached. They do "
 "forward IPv6, so the next attempt may simply work. Reconnect rather than "
 "changing the locations."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5083
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5182
 msgid "The VPN DNS becomes the resolver %s offers."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5172
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5274
 msgid "The account of %s was not changed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4975
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5074
 msgid "The account this instance signs in and fetches its servers with."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4973
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5072
 msgid ""
 "The account this instance signs in and fetches its servers with. Choosing "
 "another shows what changes before anything does."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3993
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4081
 msgid "The account was not added: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4050
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4140
 msgid "The account was not renamed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5174
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5214
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5276
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5321
 msgid "The change of account did not finish: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5029
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5128
 msgid "The change of account was not started: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4618
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4716
 msgid "The change to %s did not finish."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5081
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5180
 msgid "The connection type becomes %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5079
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5178
 msgid ""
 "The country and city chosen in an older version of the settings are cleared."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4874
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4973
 msgid ""
 "The interface came up on %s, but the server never answered the handshake. "
 "Traffic may not pass. Try reconnecting or pick another location."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4914
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4920
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5013
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5019
 msgid "The key could not be renewed: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4916
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5015
 msgid "The key registration of \"%s\" was renewed."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4631
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4729
 msgid ""
 "The key registration of this instance has expired, so the tunnel cannot come "
 "up. Renew key registers it again with the provider."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4647
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4745
 msgid "The kill switch is blocking LAN traffic."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3550
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3627
 msgid ""
 "The password was accepted. Enter the code from your authenticator to finish "
 "signing in."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5061
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5160
 msgid ""
 "The pinned server %s is dropped: a server belongs to one account's list. "
 "Rotation can be switched on again afterwards."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1560
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1637
 msgid ""
 "The pinned server does not forward IPv6 and this instance requires it. Pick "
 "a different server, or turn the requirement off."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5318
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5425
 msgid ""
 "The places this instance picks its servers from, for the first connection "
 "and for every rotation. Picking a country adds all of it; the arrow at its "
 "right end shows its cities, to narrow it to some of them."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3504
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3581
 msgid ""
 "The provider package of this account (%s) is not installed or cannot be "
 "loaded: %s. Reinstall it to use the account again, or remove the account."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4119
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4128
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4210
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4226
 msgid "The removal of %s did not finish: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3135
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3212
 msgid "The server list could not be loaded: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2274
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2351
 msgid "The server list could not be updated: %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2299
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2376
 msgid "The server list did not arrive in time."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2556
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2633
 msgid ""
 "The server list is not loaded yet. Use \"Update server list\" under Advanced "
 "settings if it does not appear."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5902
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6009
 msgid "The server list of %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4410
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4508
 msgid "The settings of %s are saved."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6106
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6213
 msgid "The settings of this instance are still loading."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2042
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2119
 msgid "The sign-in did not finish and it is not clear why. Please try again."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1361
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1438
 msgid ""
 "The tunnel is taken down, its key registration is removed at the provider, "
 "and its interface, firewall objects and settings are removed. Networks "
 "routed through it fall back to your other routes."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3563
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3640
 msgid ""
 "The tunnels keep running, but the server list cannot be updated and this "
 "router cannot register with the provider again. Sign in again to restore "
 "that."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3516
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3593
 msgid ""
 "The web interface plugin of this provider is missing. Reinstall the provider "
 "package."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3515
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3592
 msgid ""
 "The web interface plugin of this provider was written for another version of "
 "burrow. Update the provider package and luci-app-burrow together."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4974
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5073
 msgid ""
 "This account cannot be used from this page: its row on the Providers tab "
 "says why. Choosing another moves the instance there."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3494
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3571
 msgid ""
 "This account was being removed when something stopped it. It cannot be used "
 "any more; Retry removal finishes the removal."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4629
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4727
 msgid "This instance has no account. Choose one below and save."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1565
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1642
 msgid ""
 "This instance requires IPv6 and no server providing it is available, so the "
 "tunnel stays down."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4626
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4724
 msgid "This instance's account cannot be used: %s."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5085
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5184
 msgid "This instance's own settings for %s are dropped."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5853
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5960
 msgid ""
 "This is the recommended MTU for your WAN (MTU %d). Empty means the system "
 "default (1420)."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5542
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5649
 msgid ""
 "This provider does not carry IPv6. Block, the default, keeps it from going "
 "around the tunnel, which would reveal your address as plainly as no VPN at "
 "all. Off leaves IPv6 alone."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1941
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1965
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2018
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2042
 msgid "This provider has no sign-in form in this web interface."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5648
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5755
 msgid ""
 "This server does not forward IPv6, so it stays blocked until the next one "
 "that does."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3225
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3302
 msgid "This server forwards IPv6 through the tunnel"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5525
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5558
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5632
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5665
 msgid "Traffic routing"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3139
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3216
 msgid "Try again"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2121
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2198
 msgid "Try again in %ds"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:960
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1030
 msgid "Unicode has no flag for this country code"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:896
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:966
 msgid "Unknown"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5126
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5225
 msgid ""
 "Until %s connects, the kill switch keeps this instance's networks offline."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5127
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5226
 msgid ""
 "Until %s connects, this instance's networks use your internet connection "
 "without the VPN."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3541
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5900
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3618
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6007
 msgid "Update server list"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1291
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1368
 msgid "Use 1 to 12 letters, digits or underscores."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5850
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5957
 msgid "Use recommended"
 msgstr ""
 
@@ -1631,115 +1639,115 @@ msgstr ""
 msgid "VPN"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1057
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1127
 msgid "VPN instances"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2266
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2343
 msgid "Waiting for another list: the server list of %s downloads after it."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5896
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6003
 msgid "Where downloaded server lists are stored. Empty means /tmp."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5342
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5449
 msgid ""
 "Where the tunnel enters before it reaches the exit. Nothing selected lets "
 "any country carry it."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5904
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6011
 msgid ""
 "Which resolver to use while connected. The provider's resolvers only work "
 "through the tunnel."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5856
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5963
 msgid "WireGuard interface MTU. Empty means the system default (1420)."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5529
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5636
 msgid ""
 "Without \"Route all LAN traffic\", only the networks ticked here go through "
 "this instance; the others keep using your internet connection directly."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6180
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6287
 msgid "Your changes made while it was applying are not saved yet."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5132
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5231
 msgid "Your unsaved changes in this form are discarded."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5459
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5566
 msgid "a custom configuration"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4869
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4968
 msgid "apply failed"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4591
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4689
 msgid "blocked, this server does not forward it"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6264
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6371
 #: applications/luci-app-burrow/root/usr/share/luci/menu.d/luci-app-burrow.json:15
 msgid "burrow"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4093
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4183
 msgid ""
 "burrow signs out of %s and deletes everything it keeps for it on this "
 "router: its settings and its session. This cannot be undone."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3227
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3304
 msgid "connected now"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4671
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5767
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4769
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5874
 msgid "due now"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1266
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1343
 msgid "e.g. media"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5062
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5161
 msgid "entry locations"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4597
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4695
 msgid "expired"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4598
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4696
 msgid "expires in %d days"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5813
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5920
 msgid "from the key registration"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4673
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5769
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4771
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5876
 msgid "in %dh %dm"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4673
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5769
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4771
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5876
 msgid "in %dm"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5062
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5161
 msgid "locations"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1360
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1437
 msgid ""
 "main is the default instance and cannot be deleted; this clears it instead. "
 "The tunnel is taken down, its key registration is removed at the provider, "
@@ -1747,162 +1755,162 @@ msgid ""
 "returns to its default. Other instances are not affected."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1003
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1073
 msgid "next rotation %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1532
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1609
 msgid "no IPv6"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1023
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1093
 msgid "no account"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3737
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3817
 msgid "no instances"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1301
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1672
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1676
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1895
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2246
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3983
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4040
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4121
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4389
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4910
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5027
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5167
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1378
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1749
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1753
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1972
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2323
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4069
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4129
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4212
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4487
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5009
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5126
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5269
 msgid "no response"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3523
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3600
 msgid "no sign-in needed"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3513
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3590
 msgid "no web interface plugin"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4574
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4672
 msgid "none yet"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2532
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2609
 msgid "not in the server list"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3567
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3644
 msgid "not signed in"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4932
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5031
 msgid "nothing to rotate to"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4668
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4766
 msgid "on schedule"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3503
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3580
 msgid "provider not installed"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5843
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5950
 msgid "recommended value"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3493
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3570
 msgid "removal did not finish"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1005
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1075
 msgid "rotation on schedule"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5455
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5562
 msgid "routing table \"%s\""
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3549
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3626
 msgid "second factor required"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3152
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3229
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3306
 msgid "selected"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3562
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3639
 msgid "session expired"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3532
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3609
 msgid "signed in"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3531
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3608
 msgid "signed in, session until %s"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4867
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4966
 msgid "the IPv6 requirement could not be met"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4836
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4935
 msgid "the apply finished without reporting a result"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4842
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4941
 msgid "the apply is still running after %d seconds. Check the system log."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4840
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4939
 msgid "the apply stopped reporting progress"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1710
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1787
 msgid "the list kept changing while it was being read"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4912
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5011
 msgid "the renewal failed"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1301
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3982
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4039
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4120
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4388
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5026
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5166
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1378
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4068
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4128
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4211
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4486
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5125
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5268
 msgid "the router refused the call (status %d)"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1721
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1726
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1798
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1803
 msgid "the router sent an incomplete list"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5617
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5724
 msgid "the steered networks"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4877
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4976
 msgid "the tunnel did not come up"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4585
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4683
 msgid "through the tunnel"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5207
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6171
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5314
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6278
 msgid "unknown error"
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4514
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4612
 msgid "up to %s devices"
 msgstr ""
