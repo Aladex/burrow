@@ -178,24 +178,34 @@ function write_options(uci, prov, values, decls, names) {
 		}
 	}
 
+	// Every change is checked: a set or delete that fails, half way through
+	// or on the first option, takes back what this cursor changed and
+	// commits nothing. The section is the one the core reads the options
+	// from; one that does not exist is not made up here (every install has
+	// 'main'), the write is refused.
+	let failed = function(what) {
+		let why = uci.error();
+		uci.revert('burrow');
+		return refuse('config_write', 'the configuration could not be written: ' + what + (why ? ' (' + why + ')' : ''));
+	};
 	let sect = _common.globals_section(uci);
+	if (uci.get('burrow', sect) == null)
+		return failed('there is no section ' + sect + ' to write to');
 	let set = {};
 	for (let n in names) {
 		let opt = prov.id + '_' + n;
 		if (values[n] == null || values[n] == '') {
-			if (uci.get('burrow', sect, opt) != null)
-				uci.delete('burrow', sect, opt);
+			if (uci.get('burrow', sect, opt) != null && !uci.delete('burrow', sect, opt))
+				return failed('removing ' + opt);
 			set[n] = null;
 		} else {
-			uci.set('burrow', sect, opt, values[n]);
+			if (!uci.set('burrow', sect, opt, values[n]))
+				return failed('setting ' + opt);
 			set[n] = values[n];
 		}
 	}
-	if (!uci.commit('burrow')) {
-		let why = uci.error();
-		uci.revert('burrow');
-		return refuse('config_write', 'the configuration could not be written' + (why ? ': ' + why : ''));
-	}
+	if (!uci.commit('burrow'))
+		return failed('the commit');
 	return { ok: true, options: set };
 }
 

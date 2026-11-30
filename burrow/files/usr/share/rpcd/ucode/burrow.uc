@@ -637,7 +637,7 @@ methods.refresh_status = {
 // anything back; the removal waits for that lock. The reads are untouched.
 const WRITE_METHODS = [ 'login', 'refresh_session', 'logout', 'remove_device', 'provider_rpc_write', 'key_renew',
 	'apply', 'apply_start', 'disconnect', 'clear_credentials', 'refresh_locations', 'rotate_now', 'create_instance',
-	'delete_instance' ];
+	'delete_instance', 'set_provider_options' ];
 for (let name in WRITE_METHODS) {
 	let inner = methods[name].call;
 	methods[name].call = function(request) {
