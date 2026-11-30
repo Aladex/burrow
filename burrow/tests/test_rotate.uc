@@ -13,7 +13,7 @@
 // provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
 global.MOCK_UCI_ADOPT = true;
 
-import { unlink, mkdir, rmdir, writefile, readfile } from 'fs';
+import { unlink, mkdir, rmdir, writefile, readfile, rename } from 'fs';
 import { cursor } from 'uci';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
@@ -682,12 +682,14 @@ SV.write(SV.doc(SERVERS), cpath);
 {
 	let mdir = RUN + '/pvtest_edges_' + time();
 	mkdir(mdir);
-	let at = function(id, cc, city) {
+	let at = function(id, cc, city, aliases) {
 		return SV.server(id, { country: substr(cc, 0, 2), city: city, city_code: cc, key: KEY,
-			hop_modes: [ 'standard', 'multi' ], hop_port: 3100 });
+			hop_modes: [ 'standard', 'multi' ], hop_port: 3100, aliases: aliases });
 	};
-	SV.write(SV.doc([ at('DE#1', 'de-ber', 'Berlin'), at('US#1', 'us-nyc', 'New York'), at('US#2', 'us-nyc', 'New York') ]),
-		mdir + '/burrow_servers_local.json');
+	let mlist = mdir + '/burrow_servers_local.json';
+	let mdoc = SV.doc([ at('DE#1', 'de-ber', 'Berlin'), at('US#1', 'us-nyc', 'New York', [ 'old-us.example.net' ]),
+		at('US#2', 'us-nyc', 'New York') ]);
+	SV.write(mdoc, mlist);
 	let setup = function(main, peer_entry) {
 		global.MOCK_UCI = {
 			burrow: { globals: { '.type': 'globals', cache_dir: mdir }, main: { '.type': 'instance', interface: 'burrow',
@@ -776,12 +778,61 @@ SV.write(SV.doc(SERVERS), cpath);
 	ok('once the pinned entry is up the status has nothing against it', ap.state == 'success' &&
 		st.entry_pin.unmet == null && st.entry_missing !== true);
 
+	// A pin by an older name of the server is in use once that server is the
+	// entry: names are compared as the selection compares them.
+	uci = setup({ entry_mode: 'server', entry_fixed_server: 'old-us.example.net' }, 'US#2');
+	ap = apply(uci, 'main');
+	st = ST.status(cursor(), 'main');
+	ok('a pin by an alias, applied, is in use', ap.state == 'success' && st.entry == 'US#1' && st.entry_pin.unmet == null);
+	// Without a readable list the name cannot be resolved: neither in use nor
+	// not, but unchecked. A pin by the stamped id itself needs no list.
+	rename(mlist, mlist + '.away');
+	st = ST.status(cursor(), 'main');
+	ok('without the server list an alias pin is unchecked, not called unapplied', st.entry_pin.unmet == 'unchecked');
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'US#1';
+	st = ST.status(cursor(), 'main');
+	ok('while a pin by the stamped id is in use without any list', st.entry_pin.unmet == null);
+	global.MOCK_UCI.network.peer0.burrow_entry = 'US#2';
+	st = ST.status(cursor(), 'main');
+	ok('another entry is unchecked too: the pin could be its older name', st.entry_pin.unmet == 'unchecked');
+	delete global.MOCK_UCI.network.peer0.burrow_entry;
+	st = ST.status(cursor(), 'main');
+	ok('while a one-hop peer is not the pinned entry, list or not', st.entry_pin.unmet == 'not_applied');
+	rename(mlist + '.away', mlist);
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'old-us.example.net';
+	st = ST.status(cursor(), 'main');
+	ok('an alias pin of another server than the entry is not in use', st.entry_pin.unmet == 'not_applied');
+	// No peer at all: the pin is not in use, for want of a connection.
+	delete global.MOCK_UCI.network.peer0;
+	st = ST.status(cursor(), 'main');
+	ok('with no peer the pin is not in use, saying so', st.entry_pin.unmet == 'no_peer' && st.entry_missing !== true);
+
+	// The current exit is the only one, and the live peer does not enter as
+	// configured: a rotation rebuilds that exit through the entry.
+	for (let pinned in [ true, false ]) {
+		uci = setup({ entry_mode: pinned ? 'server' : 'auto', entry_fixed_server: 'US#1' });
+		provider.peer = function() { return { ok: false, error: { code: 'provider', message: 'no peer today' } }; };
+		ap = apply(uci, 'main');
+		provider.peer = real_peer;
+		unlink(RUN + '/burrow_rotate_main.lock');
+		let r = rotate(cursor(), 'main');
+		st = ST.status(cursor(), 'main');
+		let what = pinned ? 'pinned entry' : 'multihop';
+		ok(sprintf('%s not applied, the sole exit current: a rotation applies it there', what),
+			ap.state == 'failure' && r.ok === true && st.gateway == 'DE#1' && (pinned ? st.entry == 'US#1' : st.entry != null) &&
+			(!pinned || st.entry_pin.unmet == null) && st.entry_missing !== true);
+		unlink(RUN + '/burrow_rotate_main.lock');
+		r = rotate(cursor(), 'main');
+		ok(sprintf('%s applied: the current exit is no candidate again', what), r.skipped === true);
+	}
+
 	// Standard: a stored specific-server pin gives no entry.
 	uci = setup({ hop_mode: 'standard', entry_mode: 'server', entry_fixed_server: 'US#1' });
 	ap = apply(uci, 'main');
 	st = ST.status(cursor(), 'main');
 	ok('Standard with a stored server-mode pin connects one-hop, with no entry', ap.state == 'success' &&
-		st.entry == null && global.MOCK_UCI.network.peer0.burrow_entry == null && st.entry_pin == null);
+		st.entry == null && global.MOCK_UCI.network.peer0.burrow_entry == null && st.entry_pin == null &&
+		st.entry_missing !== true);
 	unlink(STATE + '/ifup-ok');
 	_registration.forget('main');
 }

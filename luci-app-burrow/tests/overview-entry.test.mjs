@@ -430,13 +430,37 @@ test('a pinned entry reads as pinned on the card, and one that cannot be used sa
 	assert.match(notes, /pinned entry server xx-gone-wg-9 cannot be used: the pinned entry server xx-gone-wg-9 is not in the server list/);
 });
 
-test('a configured entry not in use yet says the previous connection is still up', () => {
-	let { notes } = card({ country: 'se', city: 'se-sto', basis: 'chosen', same_country: false, zone: null },
-		{ entry_pin: { server: 'us-nyc-wg-001', unmet: 'not_applied' } });
-	assert.match(notes, /pinned entry is not in use yet; the previous connection is still up/);
+test('a configured entry not in use yet says the previous connection is still up, and Reconnect applies it', () => {
+	const ed = { country: 'se', city: 'se-sto', basis: 'chosen', same_country: false, zone: null };
+	for (const state of [ 'connected', 'degraded', 'connecting' ]) {
+		let { notes } = card(ed, { state, entry_pin: { server: 'us-nyc-wg-001', unmet: 'not_applied' } });
+		assert.match(notes, /The pinned entry is not in use yet; the previous connection is still up\. Press Reconnect to apply it\./);
+		assert.doesNotMatch(notes, /cannot be used/);
+		({ notes } = card(null, { state, entry_missing: true }));
+		assert.match(notes, /Multihop is not in use yet; the previous one-hop connection is still up\. Press Reconnect to apply it\./);
+	}
+});
+
+test('with the tunnel down the card claims no previous connection', () => {
+	const ed = { country: 'se', city: 'se-sto', basis: 'chosen', same_country: false, zone: null };
+	let { notes } = card(ed, { state: 'disconnected', latest_handshake_seconds: null,
+		entry_pin: { server: 'us-nyc-wg-001', unmet: 'not_applied' } });
+	assert.match(notes, /The live configuration does not use the pinned entry\. Press Reconnect to apply it\./);
+	assert.doesNotMatch(notes, /still up/);
+	({ notes } = card(null, { state: 'disconnected', latest_handshake_seconds: null, entry_missing: true }));
+	assert.match(notes, /The live configuration is still one-hop\. Press Reconnect to apply it\./);
+	assert.doesNotMatch(notes, /still up/);
+});
+
+test('a pin with no peer, or one that cannot be checked, says so plainly', () => {
+	let { notes } = card(null, { state: 'disconnected', latest_handshake_seconds: null, gateway: null,
+		entry_pin: { server: 'us-nyc-wg-001', unmet: 'no_peer' } });
+	assert.match(notes, /The pinned entry is not in use: nothing is set up to connect yet\./);
+	assert.doesNotMatch(notes, /still up|cannot be used/);
+	({ notes } = card({ country: 'se', city: 'se-sto', basis: 'pinned', same_country: false, zone: null },
+		{ entry_pin: { server: 'old-name', unmet: 'unchecked' } }));
+	assert.match(notes, /Whether the pinned entry old-name is in use cannot be checked until the server list can be read\./);
 	assert.doesNotMatch(notes, /cannot be used/);
-	({ notes } = card(null, { entry_missing: true }));
-	assert.match(notes, /Multihop is not in use yet; the previous one-hop connection is still up/);
 });
 
 test('a one-hop tunnel has no entry on the card', () => {

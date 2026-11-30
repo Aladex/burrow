@@ -1300,7 +1300,7 @@ function apply_inner(uci, instance) {
 		if (!env.written)
 			return { state: 'failure', restored: false,
 				error: 'could not reach any server for the current selection; nothing was changed, the previous ' +
-					'connection is still up' };
+					'connection was left as it was' };
 		return { state: 'failure', restored: false,
 			error: 'could not reach any server for the current selection; the previous connection did not ' +
 				'enter as configured, so it was not restored' };

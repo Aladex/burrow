@@ -260,8 +260,9 @@ since a server belongs to one account's list; when that leaves the entry
 nothing to enter by (the pin of a specific server, or every chosen location),
 the entry goes back to Automatic and the move's preview says so. If a connect
 cannot set up the configured entry at all (the provider refuses before
-anything is written), the previous connection stays up and the status card
-says the configured entry is not in use yet; the next attempt tries again.
+anything is written), the previous connection is left as it was and the status
+card says the configured entry is not in use yet. Reconnect applies it; so
+does the next rotation, on the same exit when that is the only one.
 
 **Locations** is the set the instance connects and rotates across. Picking a
 country adds the whole country; **Show cities** on its right expands that

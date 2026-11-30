@@ -278,9 +278,10 @@ Liste eines Kontos; bleibt dem Eintritt danach nichts, worüber er eintreten
 kann (der festgelegte Server oder alle gewählten Standorte fallen weg), geht er
 auf Automatic zurück, und die Vorschau des Umzugs sagt das. Kann eine
 Verbindung den eingestellten Eintritt gar nicht einrichten (der Anbieter lehnt
-ab, bevor etwas geschrieben ist), bleibt die vorige Verbindung bestehen, und
-die Statuskarte sagt, dass der eingestellte Eintritt noch nicht genutzt wird;
-der nächste Versuch probiert es erneut.
+ab, bevor etwas geschrieben ist), bleibt die vorige Verbindung, wie sie war,
+und die Statuskarte sagt, dass der eingestellte Eintritt noch nicht genutzt
+wird. Reconnect wendet ihn an; die nächste Rotation ebenso, auf demselben
+Austritt, wenn es der einzige ist.
 
 **Locations** ist die Menge, innerhalb derer die Instanz verbindet und rotiert.
 Ein Klick auf ein Land wählt es komplett aus, und **Show cities** rechts daneben

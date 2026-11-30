@@ -5095,16 +5095,28 @@ return view.extend({
 		var enote = ed ? this.entryNote(ed) : null;
 		if (enote)
 			notes.push(enote);
-		// A pinned entry server the last apply or rotation could not use:
-		// nothing connects until it can, or the entry server is Automatic.
-		if (st.entry_pin && st.entry_pin.unmet === 'not_applied')
-			notes.push(_('The pinned entry is not in use yet; the previous connection is still up.'));
-		else if (st.entry_pin && st.entry_pin.unmet)
+		// The configured entry and the live peer. A previous connection is
+		// called up only while the interface is; a rotation would apply the
+		// entry too, but runs on its schedule, so Reconnect is what is offered.
+		var up = [ 'connected', 'degraded', 'connecting' ].indexOf(st.state) >= 0;
+		var pinUnmet = st.entry_pin ? st.entry_pin.unmet : null;
+		if (pinUnmet === 'not_applied')
+			notes.push(up ? _('The pinned entry is not in use yet; the previous connection is still up. Press Reconnect to apply it.')
+				: _('The live configuration does not use the pinned entry. Press Reconnect to apply it.'));
+		else if (pinUnmet === 'no_peer')
+			notes.push(_('The pinned entry is not in use: nothing is set up to connect yet.'));
+		else if (pinUnmet === 'unchecked')
+			notes.push(_('Whether the pinned entry %s is in use cannot be checked until the server list can be read.')
+				.format(st.entry_pin.server));
+		else if (pinUnmet)
+			// The last apply or rotation could not use it: nothing connects
+			// until it can, or the entry server is Automatic.
 			notes.push(_('The pinned entry server %s cannot be used: %s. Nothing connects until it can, or until the entry server is set to Automatic.')
-				.format(st.entry_pin.server, st.entry_pin.unmet));
-		// Multihop asked for, a one-hop connection still up.
+				.format(st.entry_pin.server, pinUnmet));
+		// Multihop configured, the live peer still one-hop.
 		if (st.entry_missing)
-			notes.push(_('Multihop is not in use yet; the previous one-hop connection is still up.'));
+			notes.push(up ? _('Multihop is not in use yet; the previous one-hop connection is still up. Press Reconnect to apply it.')
+				: _('The live configuration is still one-hop. Press Reconnect to apply it.'));
 		// An instance that routes nothing passes no traffic, connected or
 		// not: said plainly, with the way to the controls that change it.
 		var rmode = (st.routing || {}).mode;

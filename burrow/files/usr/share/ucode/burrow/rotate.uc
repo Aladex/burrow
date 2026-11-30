@@ -221,11 +221,16 @@ function rotate_inner(uci, instance) {
 	srand(time());
 	let saved = current_peer(uci, iface);
 	let current_gw = current_key(saved);
-	// The current exit and the pinned entry are no candidates: both left out
-	// before the draw, so neither takes one of the attempts.
+	// The pinned entry is no candidate, nor is the current exit while the
+	// live peer enters as configured: both left out before the draw, so
+	// neither takes one of the attempts. A live peer that does not (the
+	// configured entry was never applied, or it is one-hop) is no reason to
+	// leave its exit: the same exit through the configured entry is a change,
+	// and may be the only one there is.
 	let entry_pin = _apply.pinned_entry(cache, s);
 	let pin_id = (entry_pin && entry_pin.relay) ? entry_pin.relay.id : null;
-	let sel = sample(cache, s, s.max_retries, [ current_gw, pin_id ]);
+	let applied = !saved || _apply.saved_fits_entry(saved, s, pin_id);
+	let sel = sample(cache, s, s.max_retries, applied ? [ current_gw, pin_id ] : [ pin_id ]);
 	if (!sel.ok)
 		return { error: (sel.error == 'busy') ? 'the server list is being read by other work; try again shortly'
 			: 'server list not available; refresh the cache first' };
@@ -285,7 +290,7 @@ function rotate_inner(uci, instance) {
 		// Never rotate onto the current server: a successful rotation must change
 		// the gateway. plan_candidates already drops it; this guards the case
 		// where the exclusion key was unknown (unstamped peer).
-		if (current_gw && _select.names(relay, current_gw))
+		if (applied && current_gw && _select.names(relay, current_gw))
 			continue;
 		if (_common.clock.now() >= deadline) {
 			untried++;
@@ -360,7 +365,7 @@ function rotate_inner(uci, instance) {
 	if (saved && !_apply.saved_fits_entry(saved, s, pin_id))
 		return env.written ? { error: 'no working server found; the previous connection did not enter as ' +
 				'configured, so it was not restored', restored: false }
-			: { error: 'no working server found; nothing was changed, the previous connection is still up',
+			: { error: 'no working server found; nothing was changed, the previous connection was left as it was',
 				restored: false };
 	// The rollback runs against what is left of the whole budget (the
 	// reserve): an ifup that blocks is killed at the end of it, and said so.
