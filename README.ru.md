@@ -1,5 +1,7 @@
 # burrow: один WireGuard-клиент для нескольких VPN-сервисов
 
+<p align="center"><img src="docs/mascot.png" alt="Талисман burrow" width="240"></p>
+
 [English](README.md) · **Русский** · [Deutsch](README.de.md)
 
 burrow — WireGuard-клиент для OpenWrt, который работает с несколькими VPN-сервисами

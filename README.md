@@ -1,5 +1,7 @@
 # burrow: one WireGuard client for several VPN services
 
+<p align="center"><img src="docs/mascot.png" alt="burrow mascot" width="240"></p>
+
 **English** · [Русский](README.ru.md) · [Deutsch](README.de.md)
 
 burrow is a WireGuard client for OpenWrt that talks to several VPN services
