@@ -20,7 +20,7 @@
 
 'use strict';
 
-export function connect() {
+function connect() {
 	let err = null;
 	global.MOCK_UBUS_OPEN = (global.MOCK_UBUS_OPEN || 0) + 1;
 	let closed = false;
@@ -56,3 +56,7 @@ export function connect() {
 		}
 	};
 }
+
+// Exported by list, not with `export function`: the ucode OpenWrt 24.10
+// ships needs a semicolon after an exported function declaration.
+export { connect };

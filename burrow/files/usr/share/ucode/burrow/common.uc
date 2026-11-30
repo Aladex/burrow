@@ -71,8 +71,10 @@ const DIR_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 // A string that is ONE line, which is the precondition every anchored shape
 // test below silently assumes.
 //
-// ucode compiles regexes with REG_NEWLINE, so `^` and `$` match LINE
-// boundaries rather than string boundaries. An anchored test therefore only
+// The ucode of OpenWrt 25.12 and later compiles a regex without the `s` flag
+// with REG_NEWLINE (upstream 8a8b4d1; 24.10's without it), so `^` and `$`
+// match LINE boundaries there rather than string boundaries, and the same
+// test differs from one ucode to the next. An anchored test therefore only
 // says "SOME line of this value has the right shape", and the validator hands
 // back the WHOLE value — so `pv_home\njunk` passes an interface-name test and
 // becomes an interface name with a newline in it. api.uc's app_version() has
@@ -91,10 +93,15 @@ const DIR_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 // this clause from its absence. It is here for the next caller, not for
 // today's.
 //
-// Once the value is a single line the anchors do constrain every character of
-// it, so this is the only thing the shape tests were missing.
+// A NUL byte is refused too. A regex ends the text at it on every ucode, so
+// `us` + NUL + `evil` passes a two-letter test; and lc()/uc() stop at it only
+// before upstream 6fc93bf (the ucode of 24.10), so the value handed back is
+// `us` on one ucode and keeps the rest on the next.
+//
+// Once the value is a single line without NUL the anchors do constrain every
+// character of it, so this is the only thing the shape tests were missing.
 function one_line(v) {
-	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0;
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0;
 }
 
 // A value safe to interpolate into a QUOTED field of curl's --config, which
@@ -737,21 +744,64 @@ function redact(str) {
 	return replace('' + str, /[0-9a-fA-F]{64}/g, '<redacted-token>');
 }
 
+// Where the log goes: standard error, or the handle log_to() opened.
+let log_fh = null;
+
+// Write one finished log line (prefixed, redacted, newline included).
+function log_write(line) {
+	if (log_fh) {
+		log_fh.write(line);
+		log_fh.flush();
+	} else {
+		warn(line);
+	}
+}
+
 function log(msg) {
-	warn('burrow: ' + redact('' + msg) + '\n');
+	log_write('burrow: ' + redact('' + msg) + '\n');
+}
+
+// From here on, send the log to `path`, opened for appending, or nowhere
+// when it cannot be opened. Returns whether `path` was opened.
+//
+// For a uloop.task child (burrow-service), first thing in it. Before
+// upstream 38f21be (the ucode of OpenWrt 24.10 and 25.12) such a child
+// starts with descriptor 2 closed, so the first file it opens becomes its
+// standard error and every later warn() lands in that file: a state file, a
+// server list, a ubus socket. Since that commit its standard error is
+// /dev/null and the lines are lost. The open here takes descriptor 2 where it
+// is free, so standard error is no other file's, and the log reaches `path`
+// through the handle on every ucode.
+function log_to(path) {
+	let fh = open(path, 'a');
+	log_fh = fh || open('/dev/null', 'a');
+	return fh != null;
 }
 
 // ── Filesystem helpers ───────────────────────────────────────────────────
 
+// Close `fh`, a file just created at `path` and written with fh.write(), and
+// say whether all `size` bytes landed in it. The writes are buffered, so a
+// byte count proves nothing on its own: a full tmpfs or a file-size limit
+// only shows when the buffer goes out. Neither flush() nor close() can be
+// asked about that on every ucode OpenWrt ships: before upstream afe4be6
+// (the 24.10 release) flush() answers null when it succeeded and true when
+// it failed, and close() answers true either way. The size of the file once
+// it is closed says the same on all of them.
+function write_landed(fh, path, size) {
+	fh.close();
+	let st = stat(path);
+	return st != null && st.size === size;
+}
+
 // Write via a unique temp file + rename so readers never see a partial file.
 //
-// The previous file is replaced only by a complete new one. The write is
-// buffered, so the byte count alone proves nothing: a full tmpfs or a
-// file-size limit only shows when the buffer is flushed, and close() does
-// not report it. Both are checked before the rename; on any failure the temp
-// file goes and the previous file stays exactly as it was. `perm` (optional)
-// is the mode the file is created with, so a root-only file is never
-// readable by anyone else, not even for the moment before a chmod.
+// The previous file is replaced only by a complete new one: the bytes the
+// write took and what landed on disk (write_landed) are both checked before
+// the rename; on any failure the temp file goes and the previous file stays
+// exactly as it was. `perm` (optional) is the mode the file is created with,
+// so a root-only file is never readable by anyone else, not even for the
+// moment before a chmod.
 function atomic_write(path, data, perm) {
 	let fh = null;
 	let tmp = null;
@@ -767,9 +817,7 @@ function atomic_write(path, data, perm) {
 		return false;
 
 	let written = fh.write(data);
-	let flushed = fh.flush();
-	fh.close();
-	if (written !== length(data) || !flushed) {
+	if (!write_landed(fh, tmp, length(data)) || written !== length(data)) {
 		unlink(tmp);
 		return false;
 	}
@@ -843,7 +891,7 @@ function lock_owner() {
 // Whether the owner a lock file names is alive: true, false, or null when
 // the file does not name one that can be checked.
 function owner_alive(text) {
-	let m = match(text || '', /^([0-9]+) ([0-9]+)$/);
+	let m = one_line(text) ? match(text, /^([0-9]+) ([0-9]+)$/) : null;
 	if (!m)
 		return null;
 	return process_identity(m[1]) === m[0];
@@ -921,6 +969,17 @@ function open_cmd(argv, mode) {
 // the process could not start.
 function run(argv) {
 	let proc = open_cmd(argv, 'r');
+	if (!proc)
+		return { code: -1, stdout: '' };
+	let out = proc.read('all') || '';
+	let code = proc.close();
+	return { code: code, stdout: out };
+}
+
+// run(), with the command's standard error in `stdout` as well, for a command
+// whose complaints the caller decides about rather than the terminal.
+function run_merged(argv) {
+	let proc = popen(join(' ', map(argv, sh_quote)) + ' 2>&1', 'r');
 	if (!proc)
 		return { code: -1, stdout: '' };
 	let out = proc.read('all') || '';
@@ -1367,10 +1426,10 @@ return {
 	validate_rotation_mode, validate_interval, validate_time,
 	validate_country_code, validate_location_code, validate_instance, validate_routing_table, validate_dir,
 	ip_words, ip_in_prefix,
-	load_settings, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log,
-	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
+	load_settings, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log, log_write, log_to,
+	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
 	process_identity,
-	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
+	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,

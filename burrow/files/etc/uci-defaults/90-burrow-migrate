@@ -141,7 +141,7 @@ fi
 # ones appearing; this clears the ones already out there.
 #
 # Ownership is the only test. An unstamped rule is the user's, and a stamped
-# one that records no interface gives nothing to judge by, so both are left
+# one that records no interface gives nothing to decide by, so both are left
 # exactly as they are: this script must never delete a rule somebody wrote.
 if [ "$cv" -lt 3 ]; then
 	# The interfaces that still have an instance behind them.

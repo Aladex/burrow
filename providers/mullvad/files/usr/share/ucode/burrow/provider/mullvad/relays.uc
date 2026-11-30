@@ -34,6 +34,11 @@ const LIST_MAX = 8 * 1024 * 1024;
 const PORT = 51820;
 const LOCATION_RE = /^([a-z]{2})-[a-z0-9]+(-[a-z0-9]+)*$/;
 
+// A string on one line with no NUL byte (burrow.provider.mullvad.api plain).
+function plain(v) {
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0;
+}
+
 // The WireGuard port ranges of the relay list, checked live: every relay
 // listens on all of them. The `port` option has to fall inside one.
 const PORT_RANGES = [ [ 53, 53 ], [ 123, 123 ], [ 4000, 33433 ], [ 33565, 51820 ], [ 52001, 60000 ] ];
@@ -71,10 +76,10 @@ function normalize(relay, locations, ports) {
 	if (type(relay) != 'object' || relay.active !== true)
 		return null;
 	let id = relay.hostname;
-	if (type(id) != 'string' || !match(id, /^[A-Za-z0-9][A-Za-z0-9#._:+-]{0,63}$/))
+	if (!plain(id) || !match(id, /^[A-Za-z0-9][A-Za-z0-9#._:+-]{0,63}$/))
 		return null;
 	let loc = relay.location;
-	let lm = (type(loc) == 'string') ? match(loc, LOCATION_RE) : null;
+	let lm = plain(loc) ? match(loc, LOCATION_RE) : null;
 	if (!lm)
 		return null;
 	if (!C.is_ip(relay.ipv4_addr_in) || index(relay.ipv4_addr_in, ':') >= 0 ||

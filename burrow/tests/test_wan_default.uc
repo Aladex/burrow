@@ -551,7 +551,7 @@ function owner(extra) {
 }
 // The other way round: if the main default before the reload went through
 // an overlay, that is what was working, and that is what is put back. The
-// heal undoes its own reload; it does not judge the user's routing.
+// heal undoes its own reload; it does not second-guess the user's routing.
 {
 	let r = heal(owner({ before: 'default dev tun-vpn proto static scope link\n',
 		dump: owner_dump([ ifc('vpn', 'static', 'tun-vpn', dflt()) ]),

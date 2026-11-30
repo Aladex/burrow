@@ -117,7 +117,7 @@ function adopt(s) {
 	}
 }
 
-export function cursor() {
+function cursor() {
 	let s = store();
 	if (global.MOCK_UCI_ADOPT)
 		adopt(s);
@@ -247,3 +247,7 @@ export function cursor() {
 		error: function() { return err; }
 	};
 }
+
+// Exported by list, not with `export function`: the ucode OpenWrt 24.10
+// ships needs a semicolon after an exported function declaration.
+export { cursor };

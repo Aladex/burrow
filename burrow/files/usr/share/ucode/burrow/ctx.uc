@@ -88,8 +88,9 @@ const files = { open: open };
 // Write `data` into a freshly created file, 0600 from the first byte:
 // writing it with the default umask and tightening it afterwards would leave
 // a window in which another local user can open it. The write is buffered,
-// so it is only known to have landed once the flush succeeded; a short write
-// (a full tmpfs, a file-size limit) is a failure, never a truncated file.
+// so it is only known to have landed once the file is closed and holds every
+// byte (burrow.common write_landed); a short write (a full tmpfs, a
+// file-size limit) is a failure, never a truncated file.
 //
 // Returns 'ok', 'retry' when the exclusive create failed, or 'failed' when
 // the file was created but could not be written.
@@ -108,9 +109,7 @@ function write_new(path, data) {
 	if (!fh)
 		return 'retry';
 	let n = fh.write(data);
-	let flushed = fh.flush();
-	fh.close();
-	if (n !== length(data) || !flushed) {
+	if (!_common.write_landed(fh, path, length(data)) || n !== length(data)) {
 		unlink(path);
 		return 'failed';
 	}
@@ -451,8 +450,9 @@ function check_request(req) {
 		if (type(req.headers) != 'object')
 			return 'http: headers must be an object';
 		for (let k, v in req.headers) {
-			// one_line() first: under REG_NEWLINE the anchored test alone
-			// only says that SOME line of the name is a token.
+			// one_line() first: under REG_NEWLINE (ucode since upstream
+			// 8a8b4d1) the anchored test alone only says that SOME line of
+			// the name is a token.
 			if (!_common.one_line(k) || !match(k, /^[A-Za-z0-9-]{1,64}$/))
 				return 'http: a header name must be letters, digits and dashes';
 			if (!_common.safe_header_value('' + v))
@@ -760,7 +760,8 @@ function read_options(uci, provider, instance, account) {
 //              `uci` (a cursor) and resolved here
 //   payload:   the login payload of this call, for redaction
 //   now:       optional clock function (seconds)
-//   sink:      optional log writer, for tests; default syslog through stderr
+//   sink:      optional log writer, for tests; default burrow.common log_write
+//              (syslog through stderr)
 //   progress:  optional progress writer, for tests; default the fetch-status file
 //   state_dir, run_dir, lock_wait_ms: relocations for tests
 // }
@@ -789,7 +790,7 @@ function make(opts) {
 			if (k != 'step')
 				remember(key, v);
 
-	let sink = opts.sink || function(line) { warn(line + '\n'); };
+	let sink = opts.sink || function(line) { _common.log_write(line + '\n'); };
 	let log = function(msg) {
 		sink('burrow: ' + tag + ': ' + clean_line(key, opts, msg));
 	};

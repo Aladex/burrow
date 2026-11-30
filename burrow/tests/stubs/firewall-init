@@ -14,7 +14,14 @@
 # A test that needs a reload the firewall refuses opts in with
 # firewall-reload-fails (the exit status it should report), the same
 # convention as ifdown-fails.
+#
+# fw4 also prints a warning for every option it does not know, burrow's own
+# markers included, on every reload; a test opts into that with
+# firewall-reload-says (the text, printed on stderr).
 printf '%s\n' "$1" >> "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/firewall.log"
+if [ -f "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/firewall-reload-says" ]; then
+	cat "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/firewall-reload-says" >&2
+fi
 if [ -f "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/firewall-reload-fails" ]; then
 	exit "$(cat "${BURROW_STATE_DIR:-/tmp/burrow-test-state}/firewall-reload-fails")"
 fi

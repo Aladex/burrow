@@ -176,11 +176,14 @@ const MAX_ENDPOINTS = 16;
 
 // ── Primitives ───────────────────────────────────────────────────────────
 
-// ucode compiles regexes with REG_NEWLINE, so ^ and $ match at LINE breaks and
+// ucode since upstream 8a8b4d1 (OpenWrt 25.12 on; not 24.10) compiles a regex
+// without the `s` flag with REG_NEWLINE, so ^ and $ match at LINE breaks and
 // an anchored test alone accepts a multi-line value one of whose lines has the
-// right shape. Every pattern check below goes through this first.
+// right shape. A NUL byte ends the text for a regex on every ucode, so it is
+// refused here as well. Every pattern check below goes through this first,
+// which makes it the same test on every ucode.
 function one_line(v) {
-	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0;
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0;
 }
 
 function matches(v, re) {

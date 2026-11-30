@@ -14,7 +14,7 @@
 // provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
 global.MOCK_UCI_ADOPT = true;
 
-import { writefile, unlink, readfile } from 'fs';
+import { writefile, unlink, readfile, popen } from 'fs';
 const _cmn = require('burrow.common');
 const _rotate = require('burrow.rotate');
 // Runtime scratch dir of THIS run (see tests/run.sh); never the shared /tmp.
@@ -150,10 +150,59 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 		index(daemon, 'if (tier)\n\t\t\t\ttier_tried[id] = now;') >= 0 && index(daemon, 'if (u.tier)\n\t\t\t\t\t\t_account.read_tier(') >= 0 &&
 		length(split(daemon, 'read_tier(')) == 2);
 	ok('it keeps one refresh worker and one upkeep worker, each started only when the last one ended',
-		length(split(daemon, 'refresh_task = uloop.task(')) == 2 &&
-		length(split(daemon, 'maintain_task = uloop.task(')) == 2 &&
+		length(split(daemon, 'refresh_task = run_task(')) == 2 &&
+		length(split(daemon, 'maintain_task = run_task(')) == 2 &&
 		length(split(daemon, "'maintain'")) == 2 &&
 		index(daemon, 'if (!running(maintain_task))') >= 0);
+	// What a task child starts with depends on the ucode: before upstream
+	// 38f21be its standard error is closed (the first file it opens takes
+	// its place), since then it is /dev/null; and before upstream af8a383 a
+	// task without an input callback leaves a descriptor of the daemon open
+	// for good. Every job therefore goes through run_task.
+	ok('every job is started through run_task', length(split(daemon, 'uloop.task(')) == 2 &&
+		length(split(daemon, 'run_task(')) == 8);
+	ok('which sends the child\'s log where the daemon\'s goes before the job runs, with an input callback',
+		index(daemon, 'return uloop.task(function() {\n\t\t_common.log_to(DAEMON_STDERR);\n\t\treturn fn();\n' +
+			'\t}, done, function() { return null; });') >= 0 &&
+		index(daemon, "const DAEMON_STDERR = sprintf('/proc/%s/fd/2', split(_common.lock_owner() || '', ' ')[0]);") >= 0);
+
+	// The child's first steps, with standard error closed and on /dev/null.
+	// Started this way, an interpreter that keeps its sources open (before
+	// upstream 1dd1f88) may give descriptor 2 to one of them before the job
+	// runs, unlike a forked task child; so stray lines are not asserted here,
+	// only that the log arrives and that the job's file stays its own.
+	for (let start in [ [ 'closed', '2>&-' ], [ 'on /dev/null', '2>/dev/null' ] ]) {
+		let logf = RUN + '/task-log', file = RUN + '/task-file';
+		// What the log already holds stays: it is appended to, never
+		// replaced (a file there, where the daemon's is a pipe).
+		writefile(logf, 'an earlier line\n');
+		unlink(file);
+		let p = popen(sprintf("%s %s -D log=%s -D file=%s -S %s %s", getenv('UCODE') || 'ucode',
+			getenv('PVT_UCODE_L') || '', logf, file, getenv('PVT_HELPERS') + '/task-stderr.uc', start[1]), 'r');
+		let out = p ? p.read('all') : '';
+		if (p)
+			p.close();
+		let logged = readfile(logf) || '';
+		ok(sprintf('a task child with standard error %s: the log is opened', start[0]), index(out, 'log_to true') >= 0);
+		ok(sprintf('the file it writes holds only what it wrote (%s)', start[0]), readfile(file) == '{"state":"ok"}\n');
+		ok(sprintf('and its log line reaches the log (%s)', start[0]), index(logged, 'burrow: a line of the job\n') >= 0);
+		ok(sprintf('after what the log held before (%s)', start[0]),
+			substr(logged, 0, length('an earlier line\n')) == 'an earlier line\n');
+		ok(sprintf('so does a provider\'s (%s)', start[0]), index(logged, 'burrow: taskprov: a line of a provider\n') >= 0);
+	}
+	// Nowhere to send it: the log goes nowhere, but still takes standard
+	// error's place, so no file the job opens can.
+	{
+		let file = RUN + '/task-file';
+		unlink(file);
+		let p = popen(sprintf("%s %s -D log=%s -D file=%s -S %s 2>&-", getenv('UCODE') || 'ucode',
+			getenv('PVT_UCODE_L') || '', RUN + '/no-such-dir/log', file, getenv('PVT_HELPERS') + '/task-stderr.uc'), 'r');
+		let out = p ? p.read('all') : '';
+		if (p)
+			p.close();
+		ok('a log that cannot be opened is reported', index(out, 'log_to false') >= 0);
+		ok('and the file the job writes still holds only what it wrote', readfile(file) == '{"state":"ok"}\n');
+	}
 
 	// due_lists: the lists due on one tick, and none beside a running worker.
 	let marks = {};

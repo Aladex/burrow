@@ -87,33 +87,55 @@ jobs:
         run: node --test --test-timeout=60000 providers/*/tests/luci/*.test.mjs
 
   ucode:
-    name: ucode syntax + offline tests
+    name: ucode syntax + offline tests (OpenWrt ${{ matrix.release }})
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "burrow-build"]') }}
     timeout-minutes: 20
+    # The ucode each supported release ships, not upstream's head: the
+    # interpreter changed under the code more than once (flush()'s answer,
+    # \xHH escapes, REG_NEWLINE, export syntax, how scripts get their
+    # arguments), and a suite run on one ucode says nothing about another.
+    # Each commit is the one the release's ucode package version names (the
+    # hash after the tilde). One release failing must not hide the others'
+    # verdicts.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - release: "24.10"
+            ucode: 3f64c8089bf3ea4847c96b91df09fbfcaec19e1d  # 2025.07.18~3f64c808
+          - release: "25.12"
+            ucode: b885dd0fe1e974551fb1233ca5f3aa74d80b74d9  # 2026.07.09~b885dd0f
+          # Carries upstream f2d62f8, whose source cache made a second
+          # loadfile() of one path read from EOF (the reason this job was once
+          # pinned below it), and 69db946e, which removed that cache again.
+          # Nothing the package ships loads one file twice in a process; the
+          # suite loads the rpcd module more than once in several files, so
+          # a return of it fails this entry.
+          - release: "snapshots"
+            ucode: dfc64d41fd720163ac21d9feb9cb224d1a80fd75  # 2026.10.28~dfc64d41
     steps:
       - uses: actions/checkout@v7
       - name: Build a minimal ucode (core + fs + math)
         run: |
+          # Per release: a self-hosted runner keeps its temporary directory
+          # between jobs, and the three builds must not share one.
+          UCODE_DIR="$RUNNER_TEMP/ucode-${{ matrix.release }}"
+          echo "UCODE_DIR=$UCODE_DIR" >> "$GITHUB_ENV"
           sudo apt-get update
           sudo apt-get install -y cmake gcc build-essential libjson-c-dev git
-          # Pinned to a commit, not master. Upstream f2d62f8 (2026-08-08)
-          # started caching sources by resolved path and reuses an already-open
-          # file without rewinding it, so a second loadfile() of the same path
-          # reads from EOF. A test loading the rpcd module twice is a
-          # legitimate thing to do, and since that commit it dies with
-          # "Syntax error: Unexpected character" one line past the end of the
-          # rpcd module. The regression is upstream's, not this repository's —
-          # before unpinning, check that a repeated loadfile() works again.
-          UCODE_COMMIT=5b4cfe154b07b77eed84435ce5e62c6f5606b589  # last good, 2026-08-08
-          # A self-hosted runner keeps /tmp between jobs: start from nothing.
-          rm -rf /tmp/ucode
-          mkdir -p /tmp/ucode
-          cd /tmp/ucode
+          # Start from nothing, then fetch the SHA itself: a shallow clone of
+          # a branch head would drift.
+          rm -rf "$UCODE_DIR"
+          mkdir -p "$UCODE_DIR"
+          cd "$UCODE_DIR"
           git init -q .
           git remote add origin https://github.com/jow-/ucode.git
-          # Fetch the SHA itself: a shallow clone of a branch head would drift.
-          git fetch -q --depth 1 origin "$UCODE_COMMIT"
+          git fetch -q --depth 1 origin "${{ matrix.ucode }}"
           git checkout -q FETCH_HEAD
+          # The 24.10 tree builds with -Werror, and a current gcc warns about
+          # it (discarded qualifiers) where the release's own toolchain did
+          # not. Only that flag goes; later trees do not carry this line.
+          sed -i 's/-Wall -Werror/-Wall/' CMakeLists.txt
           cmake -B build -DCMAKE_BUILD_TYPE=Release \
             -DFS_SUPPORT=ON -DMATH_SUPPORT=ON -DSTRUCT_SUPPORT=OFF \
             -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF \
@@ -122,7 +144,7 @@ jobs:
           cmake --build build -j"$(nproc)"
       - name: Compile-check every ucode source the package ships
         run: |
-          UC=/tmp/ucode/build/ucode
+          UC="$UCODE_DIR/build/ucode"
           LIB="$PWD/burrow/files/usr/share/ucode"
           MOCKS="$PWD/burrow/tests/mocks"
           # Stand-ins that exist only so the compiler can resolve an import —
@@ -132,7 +154,7 @@ jobs:
           # has no business being importable by a test. tests/test_mocks.uc
           # asserts the separation from both sides.
           CMOCKS="$PWD/burrow/tests/compile-mocks"
-          B=/tmp/ucode/build
+          B="$UCODE_DIR/build"
           # Derived, and checked against a floor stated independently of the
           # derivation (the payload trees — the real definition of what
           # ships). list-sources.sh holds both, and refuses to print a set it
@@ -146,8 +168,8 @@ jobs:
           done
       - name: Run offline unit tests (modules compiled by import)
         run: |
-          UCODE=/tmp/ucode/build/ucode \
-          UCODE_EXTRA_L="/tmp/ucode/build/*.so" \
+          UCODE="$UCODE_DIR/build/ucode" \
+          UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
             sh burrow/tests/run.sh
 
   build-packages:

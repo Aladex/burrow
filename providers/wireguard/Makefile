@@ -34,6 +34,43 @@ LuCI plugin for luci-app-burrow (import, list, remove); it is unused without
 LuCI.
 endef
 
+# The provider's modules are loaded into rpcd too (burrow/Makefile postinst):
+# reload it so the new code is what answers. The burrow service loads them as
+# well, and this package has no init script of its own for OpenWrt to restart:
+# a running service is restarted here. A stopped one stays stopped, and one
+# held for removal (/etc/burrow/uninstalling) is left alone, since starting it
+# lifts the hold.
+define Package/burrow-wireguard/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+if [ ! -e /etc/burrow/uninstalling ] && /etc/init.d/burrow running >/dev/null 2>&1; then
+	/etc/init.d/burrow restart >/dev/null 2>&1
+fi
+exit 0
+endef
+
+# Removed, the provider's modules would go on being served by rpcd and used by
+# a running service from memory: both are refreshed once the files are gone,
+# the service on the terms of the postinst. Only on a removal of the live
+# system: never into a staging root, never on an upgrade (opkg passes
+# "upgrade"; apk runs no post-deinstall then and exports PKG_UPGRADE), where
+# the new version's postinst reloads it. A reload rpcd refuses does not fail
+# the removal.
+define Package/burrow-wireguard/postrm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ "$${PKG_UPGRADE}" = "1" ] && exit 0
+case "$$1" in
+	upgrade) exit 0 ;;
+esac
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+if [ ! -e /etc/burrow/uninstalling ] && /etc/init.d/burrow running >/dev/null 2>&1; then
+	/etc/init.d/burrow restart >/dev/null 2>&1
+fi
+exit 0
+endef
+
 # Script-only package: nothing to compile.
 define Build/Configure
 endef

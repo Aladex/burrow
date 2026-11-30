@@ -41,9 +41,18 @@ function fail(code, message, retry_after) {
 	return { ok: false, error: e };
 }
 
+// A string on one line with no NUL byte, the precondition of every shape
+// check here. A NUL ends the text for a regex on every ucode, and lc()/uc()
+// stop at it only before upstream 6fc93bf (the ucode of OpenWrt 24.10), so a
+// value carrying one would pass a pattern or come out case-folded differently
+// from one ucode to the next; it is refused before either.
+function plain(v) {
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0;
+}
+
 function retry_after(res) {
 	let v = (type(res.headers) == 'object') ? res.headers['retry-after'] : null;
-	return (type(v) == 'string' && match(v, /^[0-9]{1,6}$/)) ? int(v) : null;
+	return (plain(v) && match(v, /^[0-9]{1,6}$/)) ? int(v) : null;
 }
 
 // The API's error code of a failed answer, or null.
@@ -79,7 +88,7 @@ function failure(res, what) {
 // The account number as the user typed it, reduced to its digits when that
 // leaves the 16 Mullvad uses; null otherwise.
 function account_number(v) {
-	if (type(v) != 'string')
+	if (!plain(v))
 		return null;
 	let d = replace(v, /[ \t-]/g, '');
 	return match(d, ACCOUNT_RE) ? d : null;
@@ -101,7 +110,7 @@ function days_from_civil(y, m, d) {
 // ("2026-12-31T23:59:59+00:00", "…Z", with or without fractions); null for
 // anything else.
 function epoch(s) {
-	if (type(s) != 'string')
+	if (!plain(s))
 		return null;
 	let m = match(s, /^([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(Z|z|[+-][0-9]{2}:[0-9]{2})$/);
 	if (!m)
@@ -136,7 +145,7 @@ const STORE_FAILED = 'the secret store refused the change (see the system log)';
 
 function session(ctx) {
 	let n = ctx.secrets.get('account_number');
-	return (type(n) == 'string' && match(n, ACCOUNT_RE)) ? n : null;
+	return (plain(n) && match(n, ACCOUNT_RE)) ? n : null;
 }
 
 // Deletes every key of the session; true only when every delete held.
@@ -191,7 +200,7 @@ function new_token(ctx, number, refused) {
 	}
 	let j = (type(res.json) == 'object') ? res.json : null;
 	let token = j ? j.access_token : null;
-	if (type(token) != 'string' || !length(token) || length(token) > 4096 || match(token, /[\r\n"\\ ]/))
+	if (!plain(token) || !length(token) || length(token) > 4096 || match(token, /[\r\n"\\ ]/))
 		return fail('provider', 'Mullvad sent no usable access token');
 	let exp = epoch(j.expiry);
 	if (exp == null || exp <= ctx.now())
@@ -281,6 +290,6 @@ function authed(ctx, req) {
 
 return {
 	BASE, TOKEN_URL, ACCOUNT_URL, DEVICES_URL, TOKEN_MARGIN, ACCOUNT_RE,
-	fail, failure, code_of, account_number, epoch, days_from_civil,
+	plain, fail, failure, code_of, account_number, epoch, days_from_civil,
 	session, forget, clear_session, replace_session, new_token, token, authed, store_paid_time, STORE_FAILED
 };

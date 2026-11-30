@@ -283,7 +283,7 @@ function certificate_list(ctx) {
 		if (length(list) < CERT_PAGE_SIZE || !length(out))
 			break;
 		begin = out[length(out) - 1].serial;
-		if (!match(begin, /^[A-Za-z0-9=_-]+$/))
+		if (!API.one_line(begin) || !match(begin, /^[A-Za-z0-9=_-]+$/))
 			break;
 	}
 	return { ok: true, certificates: out };

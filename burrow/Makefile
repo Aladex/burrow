@@ -108,6 +108,23 @@ case "$$1" in
 	upgrade) exit 0 ;;
 esac
 rm -rf /etc/burrow
+# rpcd keeps the burrow object it loaded: reloaded now that its files are gone,
+# so the page is no longer answered by the removed package. A reload rpcd
+# refuses does not fail the removal.
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+exit 0
+endef
+
+# rpcd loads the burrow object, the core modules and every provider module it
+# uses once and keeps them, so after an install or an upgrade it would go on
+# answering with the code it loaded before. Reloaded here, on opkg (install
+# and upgrade) and on apk (post-install and post-upgrade run this same
+# script); never into a staging root, where no rpcd runs. A reload rpcd
+# refuses does not fail the install.
+define Package/burrow/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
 exit 0
 endef
 

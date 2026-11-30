@@ -102,8 +102,16 @@ function leaks(v) {
 	eq('two peers, repeated AllowedIPs adding up, an IPv6 endpoint', map(s.peers, (p) => [ p.host, p.port, p.allowed_ips ]),
 		[ [ '2001:db8:7::1', 51820, [ '0.0.0.0/1', '128.0.0.0/1', '::/1', '8000::/1' ] ],
 		  [ '203.0.113.9', 443, [ '0.0.0.0/0' ] ] ]);
-	let bom = CONF.parse('\xef\xbb\xbf' + conf());
+	// The mark's three bytes, as a file carries them. Built with chr(): before
+	// upstream 754590d (the 24.10 release) a '\xHH' escape above 0x7f in a
+	// literal is the UTF-8 form of that code point, two bytes, not the byte.
+	let bom = CONF.parse(chr(0xef, 0xbb, 0xbf) + conf());
 	ok('a byte-order mark is skipped', bom.error == null, bom.error);
+	// A NUL byte: a regex ends the text at it on every ucode, and lc()/uc()
+	// stop at it only before upstream 6fc93bf (the ucode of OpenWrt 24.10), so
+	// such a value is refused before it is case-folded, on all of them.
+	let nul = CONF.parse(conf() + chr(0));
+	ok('a file with a NUL byte is refused', nul.error != null && index(nul.error, 'NUL') >= 0, nul.error);
 	let bare = CONF.parse(conf(null, null, { address: '10.66.66.2' }));
 	eq('a bare address is a host address', bare.iface.addresses, [ '10.66.66.2/32' ]);
 	let hooks = CONF.parse(conf('PostUp = iptables -A FORWARD -j ACCEPT\nPreDown = true\nListenPort = 51820\nDNS = 10.0.0.1, corp.example'));
@@ -441,6 +449,10 @@ function refusing(ctx) {
 	eq('no key, preshared key or private key in the list', leaks(r.servers), []);
 	eq('and no network', length(b.journal.requests), 0);
 
+	let nc = env();
+	let nr = imp(nc, 'nulcc', 'de' + chr(0) + 'x', conf(), 'Berlin');
+	ok('a country with a NUL byte is refused, not cut short to "de"', nr.ok === false &&
+		nr.error.code == 'invalid_input' && length(WG.fetch_servers(nc.account()).servers) == 0, sprintf('%J', nr));
 	let v4 = env();
 	imp(v4, 'v4only', 'se', conf(null, null, { address: '10.66.66.2/32' }) + '');
 	imp(v4, 'v4b', 'se', replace(conf(), /AllowedIPs = [^\n]*/, 'AllowedIPs = 0.0.0.0/0, ::/0'), 'Göteborg');
@@ -448,7 +460,7 @@ function refusing(ctx) {
 		map(WG.fetch_servers(v4.account()).servers, (s) => s.ipv6), [ false, false ]);
 	eq('a city with letters outside a-z keeps what it can', WG.fetch_servers(v4.account()).servers[1].city_code, 'se-g-teborg');
 	let cyr = env();
-	imp(cyr, 'msk', 'ru', conf(), '\xd0\x9c\xd0\xbe\xd1\x81\xd0\xba\xd0\xb2\xd0\xb0');
+	imp(cyr, 'msk', 'ru', conf(), 'Москва');
 	eq('and one with none falls back to the file\'s name for its code', WG.fetch_servers(cyr.account()).servers[0].city_code,
 		'ru-msk');
 	eq('an empty store is an empty list', WG.fetch_servers(env().account()), { ok: true, servers: [] });

@@ -26,6 +26,15 @@ const PAGE_SIZE = 250;
 const PAGE_MAX = 8 * 1024 * 1024;
 const KEY_RE = /^[A-Za-z0-9+\/]{42}[AEIMQUYcgkosw048]=$/;
 
+// A string on one line with no NUL byte, the precondition of every shape
+// check here. A NUL ends the text for a regex on every ucode, and lc()/uc()
+// stop at it only before upstream 6fc93bf (the ucode of OpenWrt 24.10), so a
+// value carrying one would pass a pattern or come out case-folded differently
+// from one ucode to the next; it is refused before either.
+function plain(v) {
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0;
+}
+
 function fail(code, message, retry_after) {
 	let e = { code: code, message: message };
 	if (type(retry_after) == 'int' && retry_after > 0)
@@ -35,7 +44,7 @@ function fail(code, message, retry_after) {
 
 function retry_after(res) {
 	let v = (type(res.headers) == 'object') ? res.headers['retry-after'] : null;
-	return (type(v) == 'string' && match(v, /^[0-9]{1,6}$/)) ? int(v) : null;
+	return (plain(v) && match(v, /^[0-9]{1,6}$/)) ? int(v) : null;
 }
 
 function rate_limit_page(body) {
@@ -86,7 +95,7 @@ function credentials(ctx, token, refused) {
 	if (res.status != 200)
 		return failure(res, 'the credentials request failed', refused_token(refused));
 	let key = (type(res.json) == 'object') ? res.json.nordlynx_private_key : null;
-	if (type(key) != 'string' || !match(key, KEY_RE))
+	if (!plain(key) || !match(key, KEY_RE))
 		return fail('provider', 'NordVPN sent no usable WireGuard key with the credentials');
 	return { ok: true, private_key: key };
 }
@@ -114,4 +123,4 @@ function servers_page(ctx, offset) {
 	return { ok: true, servers: list };
 }
 
-return { BASE, CREDENTIALS_URL, SERVERS_URL, PAGE_SIZE, fail, credentials, servers_page, rate_limit_page };
+return { BASE, CREDENTIALS_URL, SERVERS_URL, PAGE_SIZE, plain, fail, credentials, servers_page, rate_limit_page };

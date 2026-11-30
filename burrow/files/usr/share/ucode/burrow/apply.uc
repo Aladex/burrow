@@ -381,7 +381,7 @@ function commit_routing(uci, routing, iface, status) {
 	};
 	if (routing.changed_firewall) {
 		committed('firewall');
-		run([ _routing.FIREWALL_INIT, 'reload' ]);
+		_routing.reload_firewall();
 	}
 	if (routing.changed_network) {
 		committed('network');
@@ -408,7 +408,7 @@ function commit_routing(uci, routing, iface, status) {
 }
 
 // Load-bearing ordering: enforce_routing runs at the top of an apply, before
-// any peer is written, so it can only judge the gateway being left behind.
+// any peer is written, so it can only check the gateway being left behind.
 // Whether IPv6 may be routed at all is a property of the gateway, so applying
 // from a bit-16 server onto one without the bit would otherwise return success
 // with the priority-20000 lookup still installed — v6 packets into a table

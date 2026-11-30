@@ -41,6 +41,27 @@ const _underlay = require('burrow.underlay');
 
 uloop.init();
 
+// The daemon's own standard error, which procd hands to the system log, as a
+// path a child can open.
+const DAEMON_STDERR = sprintf('/proc/%s/fd/2', split(_common.lock_owner() || '', ' ')[0]);
+
+// A job in a short-lived child (uloop.task), with `done` (optional) called
+// with what `fn` returned. The child first sends its log where the daemon's
+// goes: what a task child's standard error is depends on the ucode
+// (burrow.common log_to).
+//
+// The third callback answers a child that asks for input, which no job does;
+// it is there for the cleanup. Before upstream af8a383 (the ucode of OpenWrt
+// 24.10 and 25.12) a task given no input callback never closes its output
+// pipe once it ends: one descriptor of this daemon per job, for good, until
+// a tick can no longer start one.
+function run_task(fn, done) {
+	return uloop.task(function() {
+		_common.log_to(DAEMON_STDERR);
+		return fn();
+	}, done, function() { return null; });
+}
+
 // When this daemon last started a refresh of each provider's list, by
 // provider id. Seeded from the list's own timestamp the first time a
 // provider is seen (burrow.service cache_refresh_due).
@@ -93,7 +114,7 @@ function tick() {
 				push(upkeep, { id: id, prov: pr.provider, tier: tier });
 		}
 		if (length(upkeep))
-			maintain_task = uloop.task(function() {
+			maintain_task = run_task(function() {
 				let c = cursor();
 				for (let u in upkeep) {
 					let scope = { kind: 'account', id: u.id };
@@ -125,7 +146,7 @@ function tick() {
 			return best ? best.tier : null;
 		}, last_cover);
 	if (length(due))
-		refresh_task = uloop.task(function() {
+		refresh_task = run_task(function() {
 			for (let stem in due)
 				_cache.refresh(cursor(), lists[stem]);
 		});
@@ -136,7 +157,7 @@ function tick() {
 	// parking is this package's doing and undoing it cannot be opt-in. The
 	// hotplug hook runs the same thing on interface events; both take one
 	// lock, so they never overlap.
-	uloop.task(function() { _rotate.uplink_reconcile(); });
+	run_task(function() { _rotate.uplink_reconcile(); });
 
 	// Per-instance rotation + watchdog. The rotation clock and the watchdog
 	// timers are persisted (burrow.rotate state), not in memory: procd
@@ -151,7 +172,7 @@ function tick() {
 		// the provider allows, the key, so the tunnel is not disturbed.
 		let rec = _registration.read(inst);
 		if (rec && should_renew_registration(rec, now)) {
-			uloop.task(function() {
+			run_task(function() {
 				let r = _apply.renew_registration(cursor(), inst, null, true);
 				if (!r.ok)
 					log('key renewal failed for ' + inst + ': ' + r.error.message);
@@ -165,7 +186,7 @@ function tick() {
 			mark_attempt(now, inst);
 		} else if (should_rotate(s, last, now, hm)) {
 			mark_attempt(now, inst);
-			uloop.task(function() { rotate(null, inst); });
+			run_task(function() { rotate(null, inst); });
 		}
 
 		// Watchdog. Only instances that opted in pay for a status probe, and
@@ -197,7 +218,7 @@ function tick() {
 			// double-fire. Recovery is rotate(), which takes the same
 			// per-instance lock as scheduled rotation, so they never race.
 			record({ last_recover: now }, inst);
-			uloop.task(
+			run_task(
 				function() { return rotate(null, inst); },
 				function(result) {
 					let latest = read_state(inst) || {};
