@@ -95,7 +95,7 @@ function fail(code, message) {
 }
 
 function one_line(v, max) {
-	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && length(v) <= max;
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0 && length(v) <= max;
 }
 
 // What is imported: { identity, configs, issued }. `issued` maps each
@@ -294,7 +294,7 @@ function import_config(ctx, args) {
 	let replace_identity = (args.replace_identity === true);
 	if (type(name) != 'string' || !match(name, NAME_RE) || !one_line(name, 24))
 		return fail('invalid_input', 'the name must be 1 to 24 lower-case letters, digits, "-" or "_", starting with a letter or digit');
-	let country = (type(args.country) == 'string') ? lc(trim(args.country)) : '';
+	let country = one_line(args.country, 64) ? lc(trim(args.country)) : '';
 	// The ISO code of the United Kingdom is gb; uk is what people type.
 	if (country == 'uk')
 		country = 'gb';
@@ -359,7 +359,7 @@ function import_config(ctx, args) {
 
 function remove_config(ctx, args) {
 	let name = (type(args) == 'object') ? args.name : null;
-	if (type(name) != 'string' || !match(name, NAME_RE))
+	if (!one_line(name, 24) || !match(name, NAME_RE))
 		return fail('invalid_input', 'remove needs the name of an imported configuration');
 	return ctx.lock(KEY, 30, function() {
 		let st = load(ctx);

@@ -93,10 +93,15 @@ const DIR_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 // this clause from its absence. It is here for the next caller, not for
 // today's.
 //
-// Once the value is a single line the anchors do constrain every character of
-// it, so this is the only thing the shape tests were missing.
+// A NUL byte is refused too. A regex ends the text at it on every ucode, so
+// `us` + NUL + `evil` passes a two-letter test; and lc()/uc() stop at it only
+// before upstream 6fc93bf (the ucode of 24.10), so the value handed back is
+// `us` on one ucode and keeps the rest on the next.
+//
+// Once the value is a single line without NUL the anchors do constrain every
+// character of it, so this is the only thing the shape tests were missing.
 function one_line(v) {
-	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0;
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0;
 }
 
 // A value safe to interpolate into a QUOTED field of curl's --config, which

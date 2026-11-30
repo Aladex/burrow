@@ -78,6 +78,22 @@ const ESCAPES = readfile(FIX + '/logicals_escapes.json');
 		L.city_code_of('us', 'New\nYork'));
 	check('load and score are carried', type(s['NL#85'].load) == 'int' && type(s['NL#85'].score) == 'double');
 
+	// A NUL byte: a regex ends the text at it on every ucode, and lc()/uc()
+	// stop at it only before upstream 6fc93bf (the ucode of OpenWrt 24.10), so
+	// such a value is refused before it is case-folded, on all of them.
+	check('a country with a NUL is no country', L.country_of('US' + chr(0) + 'JUNK') == null);
+	let one = json(SAMPLE).LogicalServers[0];
+	for (let f in [ 'ExitCountry', 'EntryCountry', 'Name', 'City' ]) {
+		let rec = json(sprintf('%J', one));
+		rec[f] = (f == 'Name' || f == 'City') ? rec[f] + chr(0) + 'JUNK' : 'US' + chr(0) + 'JUNK';
+		let body = sprintf('%J', { Code: 1000, LogicalServers: [ rec ] });
+		let got = L.normalize_body(body);
+		check(sprintf('a record whose %s carries a NUL (escaped in the JSON) is dropped', f),
+			index(body, '\\u0000') >= 0 && got && length(got.servers) == 0, sprintf('%J', got && got.servers));
+	}
+	let kept = L.normalize_body(sprintf('%J', { Code: 1000, LogicalServers: [ one ] }));
+	check('and the same record without it is kept', kept && length(kept.servers) == 1);
+
 	let whole = L.normalize(json(SAMPLE).LogicalServers);
 	check('the walk gives exactly the whole-document parse', sprintf('%J', whole.servers) == sprintf('%J', servers));
 

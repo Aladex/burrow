@@ -62,7 +62,7 @@ const capabilities = {
 
 function stored_token(ctx) {
 	let t = ctx.secrets.get('token');
-	return (type(t) == 'string' && match(t, TOKEN_RE)) ? t : null;
+	return (API.plain(t) && match(t, TOKEN_RE)) ? t : null;
 }
 
 // Local only: a stored token is the session.
@@ -72,7 +72,7 @@ function session_status(ctx) {
 
 function login(ctx, payload) {
 	let token = (type(payload) == 'object' && type(payload.token) == 'string') ? trim(payload.token) : '';
-	if (!match(token, TOKEN_RE))
+	if (!API.plain(token) || !match(token, TOKEN_RE))
 		return fail('bad_credentials', 'a NordVPN access token is 64 hexadecimal characters');
 	let r = API.credentials(ctx, token, 'bad_credentials');
 	if (!r.ok)

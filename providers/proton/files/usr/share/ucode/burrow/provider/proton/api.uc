@@ -42,7 +42,7 @@ const LOG_MSG_MAX = 240;
 // "some line has the right shape": a value is checked to be one line first,
 // and only then does the anchored test constrain all of it, on every ucode.
 function one_line(v) {
-	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0;
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0;
 }
 
 // A value curl's quoted config field reads back unchanged.
@@ -179,7 +179,7 @@ function message_of(res) {
 // Seconds from a Retry-After header, when it is a plain number.
 function retry_after(res) {
 	let v = (type(res.headers) == 'object') ? res.headers['retry-after'] : null;
-	if (v == null || !match('' + v, /^[0-9]{1,6}$/))
+	if (v == null || !one_line('' + v) || !match('' + v, /^[0-9]{1,6}$/))
 		return null;
 	return int(v);
 }

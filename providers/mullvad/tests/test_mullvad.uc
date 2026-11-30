@@ -139,7 +139,7 @@ function servers_of(e) {
 // ── sign-in: the account number, and where it goes ───────────────────────
 {
 	let e = env();
-	for (let bad in [ '', '1234', '73629184506273190', '7362918450627a19', null ]) {
+	for (let bad in [ '', '1234', '73629184506273190', '7362918450627a19', null, W.ACCOUNT + chr(0) + '1' ]) {
 		let r = MV.login(e.b.account(), { account_number: bad });
 		ok(sprintf('a malformed account number %J is refused as bad_credentials', bad),
 			r.ok === false && r.error.code == 'bad_credentials', sprintf('%J', r));
@@ -460,6 +460,17 @@ function servers_of(e) {
 	let s2 = servers_of(e2);
 	eq('a relay with a host name for an address, without IPv6, without a key or an unknown location is dropped',
 		map(s2, (x) => x.id), [ 'se-mma-wg-001' ]);
+
+	// A NUL byte: a regex ends the text at it on every ucode, and lc()/uc()
+	// stop at it only before upstream 6fc93bf (the ucode of OpenWrt 24.10), so
+	// such a value is refused before it is case-folded, on all of them.
+	let e6 = env();
+	e6.world.relays.wireguard.relays[0].location += chr(0) + 'x';
+	e6.world.relays.wireguard.relays[2].hostname += chr(0);
+	eq('a relay whose location or host name carries a NUL is dropped', map(servers_of(e6), (x) => x.id),
+		[ 'fr-par-wg-001', 'se-got-wg-001', 'se-mma-wg-001' ]);
+	ok('and an expiry with one is no time', API.epoch('2026-12-31T23:59:59Z' + chr(0)) == null &&
+		API.epoch('2026-12-31T23:59:59Z') != null);
 
 	// A well-formed location the list does not describe.
 	let e5 = env();

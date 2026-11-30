@@ -252,6 +252,11 @@ is checked on all of them, locally too when it touches the backend:
   treat a line break differently. A value is checked to be one line before an
   anchored pattern decides about it, and a line break that has to be matched
   is named (`[^a-z0-9]|\n`).
+- `lc()` and `uc()` stop at a NUL byte before `6fc93bf` (24.10) and keep
+  what follows it later, and a regex ends the text at a NUL on every version.
+  A value with a NUL is refused before it is case-folded or matched: the
+  line checks (`one_line()` in the core and the contract, `plain()` in the
+  providers) refuse NUL along with line breaks.
 - `export function f() {}` needs a semicolon after it before `552ca3c`
   (24.10); modules export a list (`export { f };`).
 - A glibc build before `aebdb2c` (24.10) takes options after the script name

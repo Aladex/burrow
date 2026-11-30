@@ -308,7 +308,7 @@ function register_key(ctx, key, prev) {
 }
 
 function delete_device(ctx, id) {
-	if (type(id) != 'string' || !length(id) || length(id) > 128 || !match(id, /^[A-Za-z0-9._:-]+$/))
+	if (!API.plain(id) || !length(id) || length(id) > 128 || !match(id, /^[A-Za-z0-9._:-]+$/))
 		return fail('invalid_input', 'not a Mullvad device id');
 	let a = API.authed(ctx, { method: 'DELETE', url: API.DEVICES_URL + '/' + id });
 	if (a.failed)

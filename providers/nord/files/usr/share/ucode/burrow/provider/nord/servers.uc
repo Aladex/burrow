@@ -39,9 +39,18 @@ const COUNTRY_RE = /^[a-z][a-z]$/;
 const COUNTRY_ALIASES = { uk: 'gb' };
 const TEXT_MAX = 128;
 
+// A string on one line with no NUL byte, the precondition of every shape
+// check here. A NUL ends the text for a regex on every ucode, and lc()/uc()
+// stop at it only before upstream 6fc93bf (the ucode of OpenWrt 24.10), so a
+// value carrying one would pass a pattern or come out case-folded differently
+// from one ucode to the next; it is refused before either.
+function plain(v) {
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0;
+}
+
 // A country code as the contract has it: ISO 3166 alpha-2, lower case.
 function country_code(cc) {
-	let c = lc(type(cc) == 'string' ? cc : '');
+	let c = lc(plain(cc) ? cc : '');
 	return COUNTRY_ALIASES[c] || c;
 }
 
@@ -58,7 +67,7 @@ function public_key(raw) {
 		if (type(t) != 'object' || t.identifier != 'wireguard_udp')
 			continue;
 		for (let m in ((type(t.metadata) == 'array') ? t.metadata : []))
-			if (type(m) == 'object' && m.name == 'public_key' && type(m.value) == 'string' &&
+			if (type(m) == 'object' && m.name == 'public_key' && plain(m.value) &&
 			    match(m.value, KEY_RE))
 				return m.value;
 		return null;
@@ -100,11 +109,11 @@ function normalize(raw) {
 		return null;
 	if (raw.status != null && raw.status != 'online')
 		return null;
-	let hostname = (type(raw.hostname) == 'string') ? lc(raw.hostname) : '';
+	let hostname = plain(raw.hostname) ? lc(raw.hostname) : '';
 	if (!match(hostname, HOSTNAME_RE))
 		return null;
 	let host = raw.station;
-	if (type(host) != 'string' || !match(host, IPV4_RE))
+	if (!plain(host) || !match(host, IPV4_RE))
 		return null;
 	let key = public_key(raw);
 	if (!key)
@@ -145,7 +154,7 @@ function note_country(names, raw) {
 	let c = (type(raw) == 'object' && type(raw.locations) == 'array' && type(raw.locations[0]) == 'object')
 		? raw.locations[0].country : null;
 	let cc = (type(c) == 'object') ? country_code(c.code) : '';
-	if (type(c) == 'object' && type(c.name) == 'string' && match(cc, COUNTRY_RE))
+	if (type(c) == 'object' && plain(c.name) && match(cc, COUNTRY_RE))
 		names[lc(trim(c.name))] = cc;
 }
 

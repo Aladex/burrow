@@ -313,6 +313,15 @@ function refusing_deletes(ctx) {
 			s[k] = v;
 		return SERVERS.normalize(s);
 	};
+	// A NUL byte: a regex ends the text at it on every ucode, and lc()/uc()
+	// stop at it only before upstream 6fc93bf (the ucode of OpenWrt 24.10), so
+	// such a value is refused before it is case-folded, on all of them.
+	ok('a host name with a NUL is dropped', variant({ hostname: base.hostname + chr(0) + 'x' }) == null &&
+		variant({ station: base.station + chr(0) }) == null);
+	let nul_country = json(sprintf('%J', base));
+	nul_country.locations[0].country.code = 'DE' + chr(0) + 'X';
+	ok('so is one whose country code carries a NUL', SERVERS.normalize(nul_country) == null &&
+		SERVERS.country_code('DE' + chr(0) + 'X') == '');
 	ok('a server that is not online is dropped', variant({ status: 'offline' }) == null);
 	ok('one with no status is kept, as the sample\'s records are', variant({ status: null }) != null &&
 		variant({ status: 'online' }) != null);

@@ -10,10 +10,15 @@
 // anchored pattern alone accepts a multi-line value one of whose lines has
 // the right shape on one ucode and refuses it on another; a value is checked
 // to be one line before a pattern decides about it.
+//
+// A NUL byte is the same kind of difference: every ucode's regex stops at it,
+// and lc()/uc() stop at it only before upstream 6fc93bf (24.10), so a value
+// carrying one is refused before it is case-folded or matched.
 
 'use strict';
 
 const _common = require('burrow.common');
+const C = require('burrow.contract');
 
 let fails = 0;
 function check(label, cond, detail) {
@@ -43,7 +48,8 @@ function check(label, cond, detail) {
 
 // ── the validators the configuration goes through ────────────────────────
 {
-	let two = function(v) { return [ v + '\nx', 'x\n' + v, v + '\n' ]; };
+	// A line break, and a NUL byte (see the header and burrow.common one_line).
+	let two = function(v) { return [ v + '\nx', 'x\n' + v, v + '\n', v + chr(0) + 'x', v + chr(0) ]; };
 	let cases = [
 		[ 'an interface', _common.validate_interface, 'wan' ],
 		[ 'an instance', _common.validate_instance, 'main' ],
@@ -58,8 +64,20 @@ function check(label, cond, detail) {
 	for (let c in cases) {
 		check(sprintf('%s on one line is taken', c[0]), c[1](c[2]) != null);
 		for (let v in two(c[2]))
-			check(sprintf('%s with a line break is refused (%J)', c[0], v), c[1](v) == null);
+			check(sprintf('%s with a line break or a NUL is refused (%J)', c[0], v), c[1](v) == null);
+	check('an upper-case country with a NUL is not cut short to a valid one',
+		_common.validate_country_code('US' + chr(0) + 'EVIL') == null &&
+		_common.validate_location_code('US' + chr(0) + 'EVIL') == null);
 	}
+}
+
+// ── the provider contract's checks ───────────────────────────────────────
+// A provider's records pass these on their way into a server list.
+{
+	const KEY = 'YNXtAzepDqRv9H52osJVDQnznT5AL11fiW+R2y2FJ/s=';
+	check('an address with a NUL is no address', C.is_ip('10.0.0.1') && !C.is_ip('10.0.0.1' + chr(0) + 'x'));
+	check('a key with a NUL is no key', C.is_wg_key(KEY) && !C.is_wg_key(KEY + chr(0)));
+	check('a network with a NUL is no network', C.is_cidr('10.0.0.0/24') && !C.is_cidr('10.0.0.0/24' + chr(0)));
 }
 
 if (fails) {

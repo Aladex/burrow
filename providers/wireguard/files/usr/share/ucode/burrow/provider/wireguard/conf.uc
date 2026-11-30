@@ -101,6 +101,10 @@ function parse(text) {
 		return fail('the configuration is empty');
 	if (length(text) > MAX_BYTES)
 		return fail(sprintf('the configuration is larger than %d bytes', MAX_BYTES));
+	// A NUL byte is no part of a text file, and lc() of a line holding one
+	// differs between ucode versions (upstream 6fc93bf).
+	if (index(text, chr(0)) >= 0)
+		return fail('the configuration contains a NUL byte');
 	if (substr(text, 0, 3) == BOM)
 		text = substr(text, 3);
 

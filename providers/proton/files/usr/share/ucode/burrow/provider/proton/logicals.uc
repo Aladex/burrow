@@ -49,10 +49,20 @@ const COUNTRY_RE = /^[a-z]{2}$/;
 // A text field: the string, '' when absent, or null when it is not a string
 // of bounded length — the record is dropped then, since a field of the wrong
 // shape cannot be trusted any more than an oversized one.
+// A string on one line with no NUL byte, the precondition of every shape
+// check here. A NUL ends the text for a regex on every ucode, and lc()/uc()
+// stop at it only before upstream 6fc93bf (the ucode of OpenWrt 24.10), so a
+// value carrying one would pass a pattern or come out case-folded differently
+// from one ucode to the next; it is refused before either.
+function plain(v) {
+	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0 && index(v, chr(0)) < 0;
+}
+
+// A text field of a record: '' when absent, null when it is no plain line.
 function text_field(v) {
 	if (v == null)
 		return '';
-	return (type(v) == 'string' && length(v) <= MAX_TEXT) ? v : null;
+	return (plain(v) && length(v) <= MAX_TEXT) ? v : null;
 }
 
 function num_field(v) {
@@ -75,6 +85,8 @@ function plan_tier(v) {
 
 // Proton's country codes are ISO 3166 except for the United Kingdom.
 function country_of(cc) {
+	if (cc != null && !plain(cc))
+		return null;
 	let c = lc(cc || '');
 	if (c == 'uk')
 		c = 'gb';
