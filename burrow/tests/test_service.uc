@@ -173,7 +173,9 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	// only that the log arrives and that the job's file stays its own.
 	for (let start in [ [ 'closed', '2>&-' ], [ 'on /dev/null', '2>/dev/null' ] ]) {
 		let logf = RUN + '/task-log', file = RUN + '/task-file';
-		unlink(logf);
+		// What the log already holds stays: it is appended to, never
+		// replaced (a file there, where the daemon's is a pipe).
+		writefile(logf, 'an earlier line\n');
 		unlink(file);
 		let p = popen(sprintf("%s %s -D log=%s -D file=%s -S %s %s", getenv('UCODE') || 'ucode',
 			getenv('PVT_UCODE_L') || '', logf, file, getenv('PVT_HELPERS') + '/task-stderr.uc', start[1]), 'r');
@@ -184,6 +186,8 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 		ok(sprintf('a task child with standard error %s: the log is opened', start[0]), index(out, 'log_to true') >= 0);
 		ok(sprintf('the file it writes holds only what it wrote (%s)', start[0]), readfile(file) == '{"state":"ok"}\n');
 		ok(sprintf('and its log line reaches the log (%s)', start[0]), index(logged, 'burrow: a line of the job\n') >= 0);
+		ok(sprintf('after what the log held before (%s)', start[0]),
+			substr(logged, 0, length('an earlier line\n')) == 'an earlier line\n');
 		ok(sprintf('so does a provider\'s (%s)', start[0]), index(logged, 'burrow: taskprov: a line of a provider\n') >= 0);
 	}
 	// Nowhere to send it: the log goes nowhere, but still takes standard
