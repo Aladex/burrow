@@ -495,19 +495,61 @@ function as_list(v) {
 	return (type(v) == 'array') ? v : [ v ];
 }
 
-// Whether instance `name` would take account `target` past its provider's
-// device limit: the refusal, or null when it has a slot. The instance's own
-// claim on the account (it uses it, or was being moved to it) is not
-// counted against it.
-function no_slot(uci, name, target, prov) {
+// The provider's own count of account `target`'s devices, asked now (its
+// account_info: devices_used and devices_max), as { used, max }; null when the
+// provider has no device limit or cannot say (no account_info, signed out,
+// offline, rate limited, or an answer without a count). Online: asked before
+// any lock is taken, never under one.
+function devices_now(uci, target, prov) {
+	let limit = prov.capabilities.device_limit;
+	if (type(limit) != 'int' || limit <= 0 || type(prov.account_info) != 'function')
+		return null;
+	let r = _instance.call(prov, 'account_info', { uci: uci, scope: { kind: 'account', id: target } }, []);
+	let a = (type(r) == 'object' && r.ok === true && type(r.account) == 'object') ? r.account : null;
+	if (!a || type(a.devices_used) != 'int' || a.devices_used < 0)
+		return null;
+	return { used: a.devices_used,
+		max: (type(a.devices_max) == 'int' && a.devices_max > 0) ? a.devices_max : limit };
+}
+
+// Whether instance `n` holds a device on account `target`: its key is
+// registered there.
+function holds_device(n, target) {
+	let rec = _registration.read(n);
+	return rec != null && rec.account == target && rec.registration != null;
+}
+
+// Whether instance `name` (null: a new one) would take account `target` past
+// its provider's device limit. { full, devices }: `full` the refusal, or null
+// when it has a slot; `devices` { used, max, source } as the page shows it
+// ("3 of 5 devices in use"), or null without a limit.
+//
+// `fresh` is devices_now()'s answer. With it, what is in use is the
+// provider's count plus the instances here on that account (or being moved
+// to it) that hold no device there yet: each will take one when it
+// connects. Without it, as before: the instances here on that account
+// ('local'). An instance that already holds a device on the account (a
+// reconnect, a key renewal, a move back) is never refused for it.
+function device_room(uci, name, target, prov, fresh) {
 	let limit = prov.capabilities.device_limit;
 	if (type(limit) != 'int' || limit <= 0)
-		return null;
-	let used = _common.account_slots_used(uci, target, name);
-	if (used < limit)
-		return null;
-	return fail('device_limit', sprintf('%s allows %d device(s) per account and %d instance(s) of this account ' +
-		'already use them; remove a device or an instance first', prov.name, limit, used), { stage: 0 });
+		return { full: null, devices: null };
+	let devices;
+	if (fresh) {
+		let waiting = 0;
+		for (let n in _common.list_instances(uci))
+			if (n != name && (uci.get('burrow', n, 'account') == target ||
+			    uci.get('burrow', n, 'account_pending') == target) && !holds_device(n, target))
+				waiting++;
+		devices = { used: fresh.used + waiting, max: fresh.max, source: 'provider' };
+	} else {
+		devices = { used: _common.account_slots_used(uci, target, name), max: limit, source: 'local' };
+	}
+	if ((name != null && holds_device(name, target)) || devices.used < devices.max)
+		return { full: null, devices: devices };
+	return { full: fail('device_limit', sprintf('%d of %d devices are in use on this %s account; ' +
+		'remove a device or an instance first', devices.used, devices.max, prov.name),
+		{ stage: 0, devices: devices }), devices: devices };
 }
 
 // What an instance's settings become on another account (pure). `raw` is the
@@ -659,9 +701,12 @@ function set_instance_account(uci, instance, target, opts) {
 		let tp = to.provider ? _instance.provider(to.provider) : { ok: false };
 		if (!tp.ok)
 			return fail('invalid_input', 'the account\'s provider is not installed', { stage: 0 });
-		let full = no_slot(uci, name, target, tp.provider);
-		if (full)
-			return full;
+		// The provider's count, asked now: a slot another router or a phone
+		// took since the page loaded counts too.
+		let fresh = devices_now(uci, target, tp.provider);
+		let room = device_room(uci, name, target, tp.provider, fresh);
+		if (room.full)
+			return room.full;
 		let from = cur ? account(uci, cur) : null;
 		let old_provider = from ? from.provider : _common.validate_provider_id(uci.get('burrow', name, 'provider'));
 		let fp = old_provider ? _instance.provider(old_provider) : { ok: false };
@@ -677,6 +722,8 @@ function set_instance_account(uci, instance, target, opts) {
 		let plan = switch_plan(raw, fp.ok ? fp.provider.capabilities : null, tp.provider.capabilities,
 			location_codes({ path: _common.cache_file_path(settings, _instance.list_key_of(uci, target)) }, to_tier),
 			old_provider, to.provider, opts.confirm);
+		// What the page shows beside the account: "3 of 5 devices in use".
+		plan.devices = room.devices;
 		if (length(plan.needs))
 			return fail('confirm', 'the change needs a confirmation', { stage: 0, needs: plan.needs, plan: plan });
 		if (opts.preview)
@@ -691,7 +738,7 @@ function set_instance_account(uci, instance, target, opts) {
 				return fail('account_removed', 'no such account', { stage: 0 });
 			// Checked again where the slot is taken: under the accounts lock,
 			// as create_instance takes one.
-			let taken = no_slot(uci, name, target, tp.provider);
+			let taken = device_room(uci, name, target, tp.provider, fresh).full;
 			if (taken)
 				return taken;
 			uci.set('burrow', name, 'account_pending', target);
@@ -758,5 +805,5 @@ return {
 	MAX_ACCOUNTS, SEQ_MAX, CONFIG_LOCK, DRAIN_WAIT_S,
 	validate_label, with_config, accounts, account, next_number, create, rename, references, remove, set_options,
 	describe, read_tier,
-	record_deleted, location_codes, switch_plan, set_instance_account
+	record_deleted, location_codes, switch_plan, set_instance_account, devices_now, device_room
 };

@@ -151,20 +151,21 @@ function plan_info(s) {
 // same_country, zone }. `basis` is how it was chosen (burrow.select
 // pick_entry: 'near', 'chosen' or 'anywhere'); `same_country` that it is in
 // the exit's own country, which happens only when nothing else was left;
-// `zone` the router's time zone the automatic choice goes by, null when it
-// names no place. Null without an entry.
+// `zone` the router's time zone it was chosen by, null when that zone named
+// no place (or the locations were chosen). All as stamped when the entry was
+// picked: a zone set since changes the next choice, not why this one was
+// made. Null without an entry.
 function entry_detail(uci, peer, iface) {
 	let id = peer ? uci.get('network', peer, 'burrow_entry') : null;
 	if (!id)
 		return null;
 	let country = uci.get('network', peer, 'burrow_entry_country');
-	let place = require('burrow.zones').router_place(uci);
 	return {
 		country: country,
 		city: uci.get('network', peer, 'burrow_entry_city'),
 		basis: uci.get('network', peer, 'burrow_entry_basis'),
 		same_country: (country != null && country == uci.get('network', iface, 'burrow_country_code')),
-		zone: place ? place.zone : null
+		zone: uci.get('network', peer, 'burrow_entry_zone')
 	};
 }
 

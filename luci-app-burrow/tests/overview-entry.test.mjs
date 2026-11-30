@@ -157,7 +157,7 @@ test('an entry in the exit\'s country is said, with the reason', () => {
 
 test('an entry picked anywhere says why: no time zone, or no positions', () => {
 	let { notes } = card({ country: 'se', city: 'se-sto', basis: 'anywhere', same_country: false, zone: null });
-	assert.match(notes, /picked anywhere outside the exit's country: this router's time zone is not set/);
+	assert.match(notes, /picked anywhere outside the exit's country: this router's time zone did not say where it is/);
 	({ notes } = card({ country: 'se', city: 'se-sto', basis: 'anywhere', same_country: false, zone: 'Europe/Berlin' }));
 	assert.match(notes, /picked anywhere outside the exit's country: the server list gives no positions/);
 	({ notes } = card({ country: 'se', city: 'se-sto', basis: 'chosen', same_country: false, zone: null }));

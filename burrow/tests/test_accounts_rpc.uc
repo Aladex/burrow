@@ -503,6 +503,22 @@ let lnew = m.create_account.call({ args: { provider: 'local', label: 'New' } }).
 		'device_limit');
 	let again = m.set_instance_account.call({ args: { instance: 'side', account: lim, preview: true } });
 	ok('the same move asked again is not refused for its own claim', again.code != 'device_limit', sprintf('%J', again));
+	delete global.MOCK_UCI.burrow.side.account_pending;
+
+	// The provider's count decides where the move takes its slot too: it
+	// reports one of two devices in use, which the instance here already
+	// holds, so there is room though the instances here alone fill the
+	// provider's default limit of one.
+	global.MOCK_UCI.burrow.holder = { '.type': 'instance', account: lim, interface: 'pv_holder', enabled: '0' };
+	_registration.record('holder', 'limited', { id: 'dev-holder', addresses: [ '10.64.0.9/32' ] }, null, null, null, lim);
+	global.LIMITED_DEVICES = { used: 1, max: 2 };
+	let roomy = m.set_instance_account.call({ args: { instance: 'side', account: lim } });
+	ok('with the provider counting a free slot the move is made, checked again where the slot is taken',
+		roomy.code != 'device_limit' && global.MOCK_UCI.burrow.side.account == lim, sprintf('%J', roomy));
+	delete global.LIMITED_DEVICES;
+	_registration.forget('holder');
+	_registration.forget('side');
+	delete global.MOCK_UCI.burrow.holder;
 	delete global.MOCK_UCI.burrow.side;
 	m.delete_account.call({ args: { account: lim } });
 }

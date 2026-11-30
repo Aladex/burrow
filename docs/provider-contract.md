@@ -391,6 +391,15 @@ Online, on demand, for the account line of the status card and the Providers tab
 `account: { name?, plan?, tier?, expires_at?, devices_used?, devices_max? }`.
 With no session it returns `not_logged_in`.
 
+For a provider with a `device_limit`, the core also asks it when an instance
+is created on an account or moved to one: `devices_used` (all the account's
+devices, other routers and phones included) plus the router's instances on
+that account that hold no device there yet must be below `devices_max` (the
+`device_limit` when absent), or the change is refused with `device_limit`. An
+instance that already holds a device on the account is never refused. When
+`account_info` fails or gives no `devices_used`, the core counts the router's
+instances on the account against `device_limit`, as it always has.
+
 A tiered provider (§4) reports `tier`, an integer 0..99: the highest
 `Server.tier` the plan includes. The core reads it after a sign-in, when it
 fetches a provider list with the account, and at most once per
@@ -959,7 +968,7 @@ the Nord and Mullvad providers can rely on them without a core change:
   the principal city of its time zone (`system.@system[0].zonename`, from the
   IANA table in `burrow.zones`), and the entry is drawn from the city nearest
   to it by the servers' positions, or from another city at most 500 km
-  further. With no position for the router or none in the list, any server
+  further from the router than that one. With no position for the router or none in the list, any server
   may be the entry. In every case it is never in the exit's country while
   another country is left; when none is, the entry is there and the status
   says so (`entry_detail.same_country`). The draw is uniform over the servers

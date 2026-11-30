@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 // A test provider whose account holds a single device (device_limit 1), on
 // top of the offline local provider.
+//
+// Its account_info reports the account's devices as global.LIMITED_DEVICES
+// says ({ used, max }), counting every call in global.LIMITED_ASKED; with
+// nothing set it cannot say, as a provider that is offline or signed out.
 
 'use strict';
 
@@ -11,6 +15,13 @@ return {
 	id: 'limited',
 	name: 'Limited test provider',
 	capabilities: { ...local.capabilities, device_limit: 1 },
+	account_info: function(ctx) {
+		global.LIMITED_ASKED = (global.LIMITED_ASKED || 0) + 1;
+		let d = global.LIMITED_DEVICES;
+		if (type(d) != 'object')
+			return { ok: false, error: { code: 'network', message: 'the account could not be reached' } };
+		return { ok: true, account: { devices_used: d.used, devices_max: d.max } };
+	},
 	list_devices: function(ctx) { return { ok: true, devices: [] }; },
 	remove_device: function(ctx, id) { return { ok: true }; }
 };

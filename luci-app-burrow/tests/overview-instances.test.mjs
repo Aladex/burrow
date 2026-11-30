@@ -125,6 +125,81 @@ test('the backend refusing an account is shown in the dialog', async () => {
 	}
 });
 
+// ── a full account, said before it fails ─────────────────────────────────
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+// Zeta limits its devices; its account answers the count its rpc returns.
+function limitedProviders() {
+	const p = twoProviders();
+	p.zeta = F.record({ id: 'zeta', name: 'Zeta', caps: F.caps({ device_limit: 5 }),
+		plugin: F.plugin({ id: 'zeta', label: 'Zeta' }) });
+	return p;
+}
+function pick(sel, value) {
+	sel.value = value;
+	(sel.listeners && sel.listeners.change || []).forEach((fn) => fn({ target: sel }));
+}
+
+test('the add dialog says how many of a limited account\'s devices are in use, asked each time it is picked', async () => {
+	let used = 3;
+	const L = loadView({ uci: F.uciWith(), rpc: { account: (aid) => (aid === 'zeta1'
+		? { ok: true, account: { devices_used: used, devices_max: 5 } } : { ok: true, account: {} }) } });
+	const ctx = ctxFor(L, limitedProviders());
+	ctx.showAddInstanceModal();
+	const body = L.modals[0].children;
+	const sel = findAllClass(body, 'cbi-input-select')[0];
+	const line = findAllClass(body, 'bw-add-devices')[0];
+	pick(sel, 'zeta1');
+	await tick();
+	assert.equal(text(line), '3 of 5 devices in use');
+	used = 4;
+	pick(sel, 'acme1');
+	await tick();
+	assert.equal(text(line), '', 'a count for an account whose provider limits nothing');
+	pick(sel, 'zeta1');
+	await tick();
+	assert.equal(text(line), '4 of 5 devices in use', 'the count was not asked again');
+	assert.deepEqual(L.rpcCalls.filter((c) => c.method === 'account').map((c) => c.args[0]), [ 'zeta1', 'zeta1' ]);
+	// An answer that comes after another account was picked is dropped.
+	pick(sel, 'zeta1');
+	pick(sel, 'acme1');
+	await tick();
+	assert.equal(text(line), '', 'the count of an account no longer picked was shown');
+});
+
+test('a count that cannot be had shows nothing and blocks nothing', async () => {
+	const L = loadView({ uci: F.uciWith(), rpc: { account: { ok: false, error: 'offline' },
+		create_instance: { ok: true, instance: 'media' } } });
+	const ctx = ctxFor(L, limitedProviders());
+	ctx.selectInstance = () => Promise.resolve();
+	ctx.refreshStatus = () => Promise.resolve();
+	ctx.showAddInstanceModal();
+	const body = L.modals[0].children;
+	const sel = findAllClass(body, 'cbi-input-select')[0];
+	pick(sel, 'zeta1');
+	await tick();
+	assert.equal(text(findAllClass(body, 'bw-add-devices')[0]), '');
+	await ctx.addInstance(El('input', { value: 'media' }), El('div', {}), sel);
+	assert.equal(L.rpcCalls.filter((c) => c.method === 'create_instance').length, 1);
+});
+
+test('a full account\'s refusal names the numbers and leads to the account\'s devices', async () => {
+	const L = loadView({ uci: F.uciWith(), rpc: { create_instance: {
+		error: '5 of 5 devices are in use on this Zeta account; remove a device or an instance first',
+		code: 'device_limit', devices: { used: 5, max: 5, source: 'provider' } } } });
+	const ctx = ctxFor(L, limitedProviders());
+	let opened = null;
+	ctx.openAccount = (aid) => { opened = aid; };
+	const err = El('div', {});
+	await ctx.addInstance(El('input', { value: 'media' }), err, ctx.accountSelect('zeta1'));
+	assert.match(text(err), /5 of 5 devices are in use/);
+	const lead = findAllClass(err, 'cbi-button')[0];
+	assert.ok(lead, 'no way to the account\'s devices');
+	assert.equal(text(lead), 'Devices of Zeta');
+	lead.attrs.click({ preventDefault() {} });
+	assert.equal(opened, 'zeta1');
+});
+
 test('with no account added the dialog offers to add one, and adds no instance', () => {
 	const L = loadView({ uci: F.uciWith() });
 	const ctx = ctxFor(L, twoProviders(), { accts: {} });

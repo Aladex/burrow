@@ -44,6 +44,10 @@ jobs:
       # Outside the payload trees list-sources.sh reads, so checked by name.
       - name: sh -n on the package check
         run: sh -n scripts/check-packages.sh
+      - name: Feed fetch tests
+        run: |
+          sh -n scripts/feeds-update.sh
+          timeout -k 10 120 sh scripts/test-feeds-update.sh
       - name: Validate all JSON
         run: |
           fail=0
@@ -170,7 +174,9 @@ jobs:
   build-packages:
     name: Build packages (${{ matrix.flavor }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # A build takes up to about 27 minutes; the feeds may take up to 10 more
+    # when git.openwrt.org has to be asked again (the build step).
+    timeout-minutes: 45
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once: a package is added by adding a line
@@ -254,8 +260,11 @@ jobs:
         run: |
           cd "$SDKDIR"
           # Install every feed: luci-app-burrow is built through luci.mk,
-          # which lives in the luci feed.
-          ./scripts/feeds update -a
+          # which lives in the luci feed. git.openwrt.org answers 502 now and
+          # then; the two feeds the build needs are fetched again on their own
+          # until they are there, within 15 minutes, or the step fails naming
+          # the one that is missing (scripts/feeds-update.sh).
+          sh "$GITHUB_WORKSPACE/scripts/feeds-update.sh" 900 packages luci
           rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-mullvad package/burrow-wireguard
           cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
           cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton

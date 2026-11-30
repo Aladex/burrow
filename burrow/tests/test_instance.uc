@@ -217,6 +217,75 @@ function config(sections) {
 	check('an account whose provider is not installed gets nothing', r.error != null && uci.get('burrow', 'ghost') == null);
 }
 
+// ── the provider's own device count decides, asked at that moment ────────
+// The limited provider's account_info answers what LIMITED_DEVICES says, and
+// counts the calls in LIMITED_ASKED.
+{
+	const ACC = require('burrow.account');
+	let LIM = { '.type': 'account', provider: 'limited', label: 'Limited', n: '1' };
+	let uci = config({ limited1: LIM });
+	global.LIMITED_ASKED = 0;
+	global.LIMITED_DEVICES = { used: 5, max: 5 };
+	let r = A.create_instance(uci, 'phones', 'limited1');
+	check('an account its other devices fill refuses a new instance, by number', r.code == 'device_limit' &&
+		index(r.error || '', '5 of 5 devices are in use') >= 0 && uci.get('burrow', 'phones') == null &&
+		sprintf('%J', r.devices) == sprintf('%J', { used: 5, max: 5, source: 'provider' }), sprintf('%J', r));
+	check('the provider was asked for it', global.LIMITED_ASKED == 1, global.LIMITED_ASKED);
+	global.LIMITED_DEVICES = { used: 4, max: 5 };
+	r = A.create_instance(uci, 'phones', 'limited1');
+	check('asked again, a free slot is taken', r.ok === true && global.LIMITED_ASKED == 2, sprintf('%J', r));
+	r = A.create_instance(uci, 'third', 'limited1');
+	check('an instance here without a device yet counts: it takes one when it connects', r.code == 'device_limit' &&
+		index(r.error || '', '5 of 5 devices are in use') >= 0, sprintf('%J', r));
+
+	uci = config({ limited1: LIM });
+	delete global.LIMITED_DEVICES;
+	r = A.create_instance(uci, 'first', 'limited1');
+	check('a provider that cannot say does not block: the instances here decide, as before',
+		r.ok === true && global.LIMITED_ASKED == 4, sprintf('%J', r));
+	r = A.create_instance(uci, 'second', 'limited1');
+	check('and they still bound it', r.code == 'device_limit' &&
+		sprintf('%J', r.devices) == sprintf('%J', { used: 1, max: 1, source: 'local' }), sprintf('%J', r));
+
+	// Moves.
+	uci = config({ limited1: LIM, local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+		main: { '.type': 'instance', interface: 'burrow', account: 'local1' } });
+	global.LIMITED_DEVICES = { used: 1, max: 1 };
+	let pv = ACC.set_instance_account(uci, 'main', 'limited1', { preview: true });
+	let mv = ACC.set_instance_account(uci, 'main', 'limited1', {});
+	check('a full account refuses a move, the preview first, by number', pv.code == 'device_limit' &&
+		mv.code == 'device_limit' && index(pv.error || '', '1 of 1 devices are in use') >= 0 &&
+		uci.get('burrow', 'main', 'account') == 'local1' && uci.get('burrow', 'main', 'account_pending') == null,
+		sprintf('%J / %J', pv, mv));
+	global.LIMITED_DEVICES = { used: 0, max: 1 };
+	pv = ACC.set_instance_account(uci, 'main', 'limited1', { preview: true });
+	check('with a slot free the preview passes and says how many are in use', pv.code != 'device_limit' &&
+		pv.plan && sprintf('%J', pv.plan.devices) == sprintf('%J', { used: 0, max: 1, source: 'provider' }),
+		sprintf('%J', pv));
+
+	// An instance that already holds a device on the account: a move back,
+	// a reconnect, a renewal.
+	R.record('main', 'limited', { id: 'dev-main', addresses: [ '10.64.0.2/32' ] }, null, null, null, 'limited1');
+	global.LIMITED_DEVICES = { used: 1, max: 1 };
+	pv = ACC.set_instance_account(uci, 'main', 'limited1', { preview: true });
+	check('an instance that holds a device on the account is never refused for it', pv.code != 'device_limit' &&
+		pv.plan && pv.plan.devices.used == 1, sprintf('%J', pv));
+	R.forget('main');
+	uci = config({ limited1: LIM, main: { '.type': 'instance', interface: 'burrow', account: 'limited1',
+		hop_mode: 'standard' } });
+	let res = I.resolve(uci, 'main');
+	let reg = R.ensure(uci, res);
+	let doc = SV.doc([ SV.server('NL#1', { country: 'nl' }) ]);
+	A.connect_one(uci, 'burrow', S.by_id(doc, 'NL#1'), { res: res, cache: doc, reg: reg.registration, uci: uci });
+	let peer = null;
+	uci.foreach('network', 'wireguard_burrow', function(sec) { peer = sec; });
+	check('nor is a reconnect on a full account: connecting asks no count', reg.ok === true && peer != null &&
+		peer.burrow_gateway == 'NL#1', sprintf('%J', [ reg, peer ]));
+	R.forget('main');
+	delete global.LIMITED_DEVICES;
+	delete global.LIMITED_ASKED;
+}
+
 // ── rpcd relays a provider's own calls by access level ───────────────────
 {
 	let rpc = loadfile(RPCD)().burrow;

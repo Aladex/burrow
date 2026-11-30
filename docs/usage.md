@@ -166,8 +166,16 @@ run side by side.
 
 **Add instance** asks for a name (1 to 12 letters, digits or underscores) and
 the account, each offered with its state (*Work (Proton VPN), not signed
-in*). With no account added yet it offers **Add account** instead. The new
-instance is created on that account and **Save and reconnect** connects it. Clicking a row, or its **Edit** button, selects the instance the
+in*). With no account added yet it offers **Add account** instead. For an
+account whose provider limits its devices (Mullvad: five), the dialog asks
+the provider how many are in use when you pick the account and says so
+(*3 of 5 devices in use*). That count includes your phones and other
+routers. An account with no free device is refused before anything is
+created, with the numbers and **Devices of …**, which opens the account's row
+and its device list; the instances on this router that have no device yet
+count as taking one. When the provider cannot be asked (offline, signed out),
+the instances on this router decide, as before. The new instance is created on
+that account and **Save and reconnect** connects it. Clicking a row, or its **Edit** button, selects the instance the
 form and the status card show; the selected row then says **Editing** where the
 others offer **Edit**.
 
@@ -195,7 +203,11 @@ new account lacks the hop mode, IPv6 in that mode or the VPN DNS, the dialog
 says what it becomes and **Change account** agrees to it. Its key is taken
 off the old account and registered with the new one at the next connection;
 if the old account's device could not be removed, the page says so, since it
-still takes one of that account's device slots.
+still takes one of that account's device slots. On a provider that limits
+devices, the preview says how many of the new account's are in use, asked of
+the provider then, and a move to an account with none free is refused with
+the numbers and **Devices of …**. An instance that already has a device on
+that account is never refused for it.
 An enabled instance reconnects right away; until it does, its kill switch, if
 it is on, keeps its networks offline. A change that stops part of the way
 says so on the status card, with **Finish**. Unsaved changes in the form are
@@ -215,7 +227,8 @@ switching mode starts the location set empty: pick again for the new mode.
 tunnel enters through:
 
 - **Automatic (near this router)**, the default: a relay in the city nearest to
-  this router, or in another city at most 500 km further, so the detour costs
+  this router, or in another city at most 500 km further from the router than
+  that one, so the detour costs
   a few milliseconds rather than a continent. Where the router is comes from
   its time zone (**System → System → Timezone**); burrow asks no service for
   it. A router left on UTC has no known place, and then any relay may be the
@@ -269,8 +282,8 @@ there are several), the server and where it is, and the endpoint. Under it
 come the facts as labelled pairs: the entry of a multihop tunnel (where it is,
 and its server), handshake age, IPv6, rotation, key registration (days left),
 external IP and plan. When the entry is in the exit's country, or was picked
-anywhere because the router's time zone is not set, a sentence under the facts
-says so. The external IP as seen
+anywhere because the router's time zone names no place (UTC, for example), a
+sentence under the facts says so. The external IP as seen
 through the tunnel is the one check that proves traffic really leaves through
 the VPN, which a handshake alone does not.
 

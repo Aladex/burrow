@@ -95,21 +95,28 @@ function head(path) {
 // 'busy' or 'invalid' when an `out` object is given. Takes a reader slot for
 // the walk (`wait_ms`, default READER_WAIT_MS) and gives it back however the
 // walk ends — an exception in fn included, which is raised again after.
+// With `out.fh` (hold), the walk reads that open file from its start instead
+// of opening `path`, and leaves it open.
 function scan(path, fn, codes, wait_ms, out) {
 	out = out || {};
-	let fh = path ? open(path, 'r') : null;
-	if (!fh) {
+	let held = out.fh != null;
+	let fh = held ? out.fh : (path ? open(path, 'r') : null);
+	if (!fh || (held && fh.seek(0) !== true)) {
 		out.error = 'missing';
 		return null;
 	}
+	let done = function() {
+		if (!held)
+			fh.close();
+	};
 	let slot = take_reader_slot(wait_ms);
 	if (!slot) {
-		fh.close();
+		done();
 		out.error = 'busy';
 		return null;
 	}
 	let fail = function(why) {
-		fh.close();
+		done();
 		_common.release_owned_lock(slot);
 		out.error = why;
 		return null;
@@ -153,7 +160,7 @@ function scan(path, fn, codes, wait_ms, out) {
 		if (stop)
 			break;
 	}
-	fh.close();
+	done();
 	_common.release_owned_lock(slot);
 	if (raised)
 		die(raised);
@@ -179,6 +186,28 @@ function each_country(src, fn, codes) {
 		return false;
 	src.error = null;
 	return scan(src.path, fn, codes, src.wait_ms, src) != null;
+}
+
+// Keep the list of a source on disk ({ path }) open as it is now, so every
+// walk of `src` until release() reads this one file: a refresh publishes a
+// new list by renaming it over the path, which leaves an open file as it was.
+// For a reader that walks twice and must see one list both times. Returns
+// `src`; a list that cannot be opened leaves `src` as it was, and its walks
+// then fail as they would have.
+function hold(src) {
+	if (type(src) == 'object' && type(src.path) == 'string' && src.fh == null) {
+		let fh = open(src.path, 'r');
+		if (fh)
+			src.fh = fh;
+	}
+	return src;
+}
+
+function release(src) {
+	if (type(src) == 'object' && src.fh != null) {
+		src.fh.close();
+		delete src.fh;
+	}
 }
 
 // The whole document at `path` in memory, header fields and countries, the
@@ -260,4 +289,4 @@ function write_lines(doc, put) {
 }
 
 return { READER_SLOTS, READER_WAIT_MS, RPC_READER_WAIT_MS, LINE_SERVERS, reader_slot_path, take_reader_slot,
-	head, scan, each_country, read_whole, write_lines };
+	head, scan, each_country, hold, release, read_whole, write_lines };

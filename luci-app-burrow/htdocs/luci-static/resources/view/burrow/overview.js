@@ -1272,6 +1272,43 @@ return view.extend({
 		return _('%s, %s').format(this.accountTitle(aid), s.brief || s.short);
 	},
 
+	// Whether the account's provider limits its devices (capabilities
+	// device_limit).
+	accountLimited: function (aid) {
+		var lim = this.caps(this.accountProvider(aid)).device_limit;
+		return typeof lim === 'number' && lim > 0;
+	},
+
+	// The account's devices as the provider counts them now, asked fresh:
+	// { used, max }, or null when it cannot say (signed out, offline) or
+	// limits nothing.
+	askDevices: function (aid) {
+		if (!aid || !this.accountLimited(aid))
+			return Promise.resolve(null);
+		return Promise.resolve(callAccount(aid)).then(function (res) {
+			var a = (res && typeof res === 'object' && res.ok && res.account) || null;
+			if (!a || typeof a.devices_used !== 'number')
+				return null;
+			return { used: a.devices_used, max: (typeof a.devices_max === 'number') ? a.devices_max : null };
+		}).catch(function () { return null; });
+	},
+
+	devicesText: function (d) {
+		return (d && d.max != null) ? _('%d of %d devices in use').format(d.used, d.max) : '';
+	},
+
+	// The way to free a device: the account's row on the Providers tab,
+	// where its devices are listed.
+	devicesLead: function (aid) {
+		return E('button', { type: 'button', class: 'cbi-button', 'data-bw-focus': 'devices-lead',
+			click: L.bind(function (ev) {
+				if (ev && ev.preventDefault)
+					ev.preventDefault();
+				ui.hideModal();
+				return this.openAccount(aid);
+			}, this) }, nodes(_('Devices of %s').format(this.accountTitle(aid))));
+	},
+
 	// The account choice. `keep`: an account to show even though it cannot
 	// be picked (the one an instance has, while it is unavailable).
 	accountSelect: function (selected, attrs, keep) {
@@ -1342,11 +1379,27 @@ return view.extend({
 		var account = none ? null : this.accountSelect(this.accountUsable(this.accountId()) ? this.accountId() : '',
 			{ id: 'bw-add-inst-account', 'data-bw-focus': 'add-account' });
 		var err = E('div', { class: 'cbi-value-description bw-err' });
+		// How many of the chosen account's devices are in use, asked of the
+		// provider each time an account is picked; an answer for an account
+		// no longer chosen is dropped.
+		var devs = E('div', { class: 'cbi-value-description bw-add-devices' });
+		var showDevices = L.bind(function () {
+			var aid = account ? account.value : '';
+			dom.content(devs, nodes(''));
+			return this.askDevices(aid).then(L.bind(function (d) {
+				if (account && account.value === aid)
+					dom.content(devs, nodes(this.devicesText(d)));
+			}, this));
+		}, this);
+		if (account)
+			account.addEventListener('change', showDevices);
+		this._addDevices = showDevices();
 		ui.showModal(_('Add VPN instance'), [
 			E('p', {}, nodes(_('A new instance runs its own tunnel, with its own locations and schedule. Instances of one account share its sign-in.'))),
 			E('div', { class: 'bw-field' }, nodes([ E('label', { for: 'bw-add-inst-name' }, nodes(_('Name'))), input ])),
 			E('div', { class: 'bw-field' }, nodes([ E('label', account ? { for: 'bw-add-inst-account' } : {}, nodes(_('Account'))),
 				account || this.noAccountNote() ])),
+			devs,
 			err,
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
@@ -1376,7 +1429,9 @@ return view.extend({
 				return;
 			}
 			if (res.error) {
-				dom.content(err, nodes(res.error));
+				// A full account: the numbers, and the way to its devices.
+				dom.content(err, nodes(res.code === 'device_limit'
+					? [ String(res.error), ' ', this.devicesLead(aid) ] : res.error));
 				return;
 			}
 			ui.hideModal();
@@ -3429,8 +3484,9 @@ return view.extend({
 	},
 
 	// Why the entry is where it is, when that is worth a sentence: it shares
-	// the exit's country, or it could not be chosen near this router. Null
-	// otherwise.
+	// the exit's country, or it could not be chosen near this router. The
+	// reason is the one recorded when the entry was picked (the zone it was
+	// picked by), not today's settings. Null otherwise.
 	entryNote: function (ed) {
 		if (ed.same_country) {
 			var cname = this.countryLabel(ed.country);
@@ -3441,7 +3497,7 @@ return view.extend({
 		if (ed.basis === 'anywhere')
 			return ed.zone
 				? _('The entry was picked anywhere outside the exit\'s country: the server list gives no positions to find a near one by.')
-				: _('The entry was picked anywhere outside the exit\'s country: this router\'s time zone is not set, so where it is is not known. Set the time zone under System to enter near it.');
+				: _('The entry was picked anywhere outside the exit\'s country: this router\'s time zone did not say where it is. Set a time zone named after a place under System to enter near it.');
 		return null;
 	},
 
@@ -5215,6 +5271,11 @@ return view.extend({
 				return null;
 			if (res && typeof res === 'object' && (res.ok === true || res.code === 'confirm') && res.plan)
 				return self.showAccountChangeModal(inst, aid, res.plan, Array.isArray(res.needs) ? res.needs : []);
+			if (res && typeof res === 'object' && res.code === 'device_limit') {
+				self.notice([ _('The change of account was not started: %s').format(String(res.error)), ' ',
+					self.devicesLead(aid) ], 'error');
+				return null;
+			}
 			throw new Error((typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
 				: (res && res.error) ? String(res.error) : _('no response'));
 		}).catch(function (e) {
@@ -5304,6 +5365,10 @@ return view.extend({
 		var reg = st.registration || {};
 		if (reg.present)
 			lines.push(E('p', {}, nodes(_('Its key is taken off the old account and registered with %s at the next connection.').format(title))));
+		// The target's devices as its provider counted them for this preview.
+		var devs = plan && plan.devices;
+		if (devs && devs.max != null)
+			lines.push(E('p', { class: 'bw-move-devices' }, nodes(_('%s: %s.').format(title, this.devicesText(devs)))));
 		if (say.changes.length)
 			lines.push(E('ul', { class: 'bw-plan' }, nodes(say.changes.map(function (t) {
 				return E('li', {}, nodes(t));
@@ -5370,7 +5435,9 @@ return view.extend({
 			// the target gone) changed nothing; a later stage left the change
 			// part done, and the state card offers to finish it.
 			if (!ok && res && typeof res === 'object' && res.stage === 0)
-				self.notice(_('The account of %s was not changed: %s').format(inst, why), 'error');
+				self.notice(res.code === 'device_limit'
+					? [ _('The account of %s was not changed: %s').format(inst, why), ' ', self.devicesLead(aid) ]
+					: _('The account of %s was not changed: %s').format(inst, why), 'error');
 			else if (!ok)
 				self.notice(_('The change of account did not finish: %s').format(why), 'error');
 			uci.unload('burrow');

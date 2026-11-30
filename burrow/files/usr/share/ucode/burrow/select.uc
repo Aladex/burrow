@@ -295,12 +295,28 @@ function distance_km(a, b) {
 // Drawn uniformly among the servers that qualify. What a walk keeps is a few
 // numbers and the server drawn so far, as in every other selection here,
 // never a record per city: a near entry takes two walks, the first only to
-// find how far the nearest city is. { server, basis, shared }, or null when
+// find how far the nearest city is. A list on disk is held open for both
+// (burrow.cachefile hold), so a refresh in between cannot hand the second
+// walk another list than the first measured. { server, basis, shared }, or null when
 // there is none: the exit cannot be reached in that mode then, and the caller
 // says so rather than connecting single-hop.
 function pick_entry(cache, settings, exit, place) {
 	if (!settings || !exit)
 		return null;
+	if (type(cache) == 'object' && type(cache.path) == 'string' && cache.fh == null) {
+		let src = _file.hold({ path: cache.path, wait_ms: cache.wait_ms });
+		let r = null;
+		try {
+			r = pick_entry(src, settings, exit, place);
+		} catch (e) {
+			_file.release(src);
+			die(e);
+		}
+		_file.release(src);
+		if (src.error)
+			cache.error = src.error;
+		return r;
+	}
 	let chosen = type(settings.entry_locations) == 'array' && length(settings.entry_locations) > 0;
 	let m = chosen
 		? matcher({ locations: settings.entry_locations, hop_mode: settings.hop_mode, tier: settings.tier })

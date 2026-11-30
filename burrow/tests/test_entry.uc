@@ -246,6 +246,65 @@ const same = (a, b) => sprintf('%J', a) == sprintf('%J', b);
 	check('the exit itself is never its own entry', d.none == 20 && length(keys(d.ids)) == 0, sprintf('%J', d));
 }
 
+// ── the edge of the reach ────────────────────────────────────────────────
+// A router at 50N 10E with a city on it, one 499.5 km north and one 500.5 km
+// north, all outside the exit's country: the first two are in reach, the
+// third is not.
+{
+	let home = { latitude: 50, longitude: 10 };
+	let at = function(id, cc, lat) {
+		let s = SV.server(id, { country: substr(cc, 0, 2), city: cc, city_code: cc, hop_modes: [ 'multi' ],
+			hop_port: 3300 });
+		s.latitude = lat;
+		s.longitude = 10;
+		return s;
+	};
+	let doc = SV.doc([ at('AA#1', 'aa-one', 50), at('BB#1', 'bb-two', 54.4921), at('CC#1', 'cc-three', 54.5011),
+		at('XX#1', 'xx-exit', 0) ]);
+	let inside = S.distance_km(home, { latitude: 54.4921, longitude: 10 });
+	let outside = S.distance_km(home, { latitude: 54.5011, longitude: 10 });
+	check('the two cities lie half a kilometre either side of the edge', inside > 499 && inside < 500 &&
+		outside > 500 && outside < 501, sprintf('%.3f and %.3f km', inside, outside));
+	let d = draws(doc, SETTINGS, S.by_id(doc, 'XX#1'), home, 300);
+	check('a city 499.5 km further than the nearest is in reach, one 500.5 km further is not',
+		d.ids['AA#1'] > 0 && d.ids['BB#1'] > 0 && !d.ids['CC#1'], sprintf('%J', d.ids));
+}
+
+// ── one list for both walks ──────────────────────────────────────────────
+// A near entry reads the list twice: once for how far the nearest city is,
+// once to draw. A refresh that replaces the file in between must not mix the
+// two: the reach of one list applied to the cities of another can leave no
+// entry at all although each list has one.
+{
+	let path = RUN + '/entry_generations.json';
+	let first = SV.doc([ relay('DE#1', 'de-ber', 'Berlin'), relay('CZ#1', 'cz-prg', 'Prague') ]);
+	let second = SV.doc([ relay('DE#1', 'de-ber', 'Berlin'), relay('US#1', 'us-nyc', 'New York') ]);
+	check('the first list is published', SV.write(first, path));
+	let walk = FILE.each_country, walks = 0, published = null;
+	FILE.each_country = function(src, fn, codes) {
+		let ran = walk(src, fn, codes);
+		if (++walks == 1)
+			published = SV.write(second, path);
+		return ran;
+	};
+	let e = null;
+	try {
+		e = S.pick_entry({ path: path }, SETTINGS, relay('DE#1', 'de-ber', 'Berlin'), BERLIN);
+	} catch (err) {
+		e = { error: '' + err };
+	}
+	FILE.each_country = walk;
+	check('a refresh lands between the two walks', walks == 2 && published === true, sprintf('%d walks', walks));
+	check('the entry still comes, from the list the first walk read', e != null && e.server &&
+		e.server.id == 'CZ#1' && e.basis == 'near', sprintf('%J', e));
+	let again = S.pick_entry({ path: path }, SETTINGS, relay('DE#1', 'de-ber', 'Berlin'), BERLIN);
+	check('and the next pick reads the new list', again != null && again.server.id == 'US#1', sprintf('%J', again));
+	let held = { path: path };
+	FILE.hold(held);
+	check('a held list is released again', held.fh != null && (FILE.release(held), held.fh == null));
+	unlink(path);
+}
+
 // ── the peer and the status ──────────────────────────────────────────────
 {
 	global.MOCK_UCI = {
@@ -286,6 +345,24 @@ const same = (a, b) => sprintf('%J', a) == sprintf('%J', b);
 		peer.burrow_entry_country == saved.entry_country && peer.burrow_entry_city == saved.entry_city &&
 		peer.burrow_entry_basis == 'near', sprintf('%J', peer));
 
+	// A failed attempt at an exit in another country, rolled back: the exit's
+	// place comes back with the exit, so the status compares the entry with
+	// the exit it really goes with.
+	let before = ST.status(uci, 'main');
+	let cz = S.by_id(doc, 'CZ#1');
+	let tried = A.build_peer(env, cz);
+	A.write_relay(uci, 'burrow', cz, tried.peer, res.s, tried.entry, tried.entry_basis);
+	check('the attempt stamps its own exit', uci.get('network', 'burrow', 'burrow_country_code') == 'cz');
+	A.restore_peer(uci, 'burrow', saved);
+	let after = ST.status(uci, 'main');
+	check('a rollback puts the exit\'s place back with the exit', after.gateway == 'DE#1' &&
+		uci.get('network', 'burrow', 'burrow_country_code') == 'de' &&
+		uci.get('network', 'burrow', 'burrow_city_code') == 'de-ber',
+		sprintf('%J', [ after.gateway, after.location ]));
+	check('so the status after it is the status before the attempt', sprintf('%J', [ after.entry, after.entry_detail,
+		after.location ]) == sprintf('%J', [ before.entry, before.entry_detail, before.location ]) &&
+		after.entry_detail.same_country === false, sprintf('%J', [ after.entry_detail, after.location ]));
+
 	global.MOCK_UCI.burrow.main.entry_locations = [ 'de' ];
 	res = I.resolve(uci, 'main');
 	env.res = res;
@@ -304,6 +381,19 @@ const same = (a, b) => sprintf('%J', a) == sprintf('%J', b);
 	check('a router on UTC enters anywhere but the exit\'s country, and the status says its zone is no place',
 		st.entry_detail.basis == 'anywhere' && st.entry_detail.zone == null && st.entry_detail.country != 'de',
 		sprintf('%J', st.entry_detail));
+	// The reason is the one the entry was chosen for: setting the zone
+	// afterwards changes the next choice, not the account of this one.
+	global.MOCK_UCI.system.cfg01.zonename = 'Europe/Berlin';
+	st = ST.status(uci, 'main');
+	check('a zone set after the connect does not rewrite why this entry was picked anywhere',
+		st.entry_detail.basis == 'anywhere' && st.entry_detail.zone == null, sprintf('%J', st.entry_detail));
+	env.cache = SV.doc(fleet(false));
+	A.connect_one(uci, 'burrow', S.by_id(env.cache, 'DE#1'), env);
+	global.MOCK_UCI.system.cfg01.zonename = 'UTC';
+	st = ST.status(uci, 'main');
+	check('nor does a zone cleared after it: a list without positions stays the reason',
+		st.entry_detail.basis == 'anywhere' && st.entry_detail.zone == 'Europe/Berlin', sprintf('%J', st.entry_detail));
+	env.cache = doc;
 
 	global.MOCK_UCI.burrow.main.hop_mode = 'standard';
 	res = I.resolve(uci, 'main');
