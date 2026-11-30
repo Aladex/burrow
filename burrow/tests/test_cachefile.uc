@@ -224,12 +224,14 @@ ok('a list is published', SV.write(SV.doc(servers), path) == true);
 	eq('a pin by alias', S.by_id(src, 'se-alias-2').id, 'SE#2');
 	ok('an unknown pin', S.by_id(src, 'XX#1') == null);
 	let exit = S.by_id(src, 'CH#1');
-	let seen = {};
+	let seen = {}, shared = {};
 	for (let i = 0; i < 300; i++) {
 		let e = S.pick_entry(src, { hop_mode: 'double' }, exit);
-		seen[e ? e.id : 'none'] = true;
+		seen[e ? e.server.id : 'none'] = true;
+		shared[e ? '' + e.shared : 'none'] = true;
 	}
 	eq('an entry is another server of the mode, any of them', sort(keys(seen)), [ 'CH#2', 'CH#3' ]);
+	eq('in the exit\'s country, the only one there is, and said so', keys(shared), [ 'true' ]);
 	ok('none when the exit is the only one', S.pick_entry(src, { hop_mode: 'double',
 		entry_locations: [ 'ch-second' ] }, S.by_id(src, 'CH#3')) == null);
 }

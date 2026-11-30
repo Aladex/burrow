@@ -3428,6 +3428,23 @@ return view.extend({
 			? cls + ' bw-acts-open' : cls;
 	},
 
+	// Why the entry is where it is, when that is worth a sentence: it shares
+	// the exit's country, or it could not be chosen near this router. Null
+	// otherwise.
+	entryNote: function (ed) {
+		if (ed.same_country) {
+			var cname = this.countryLabel(ed.country);
+			return (ed.basis === 'chosen')
+				? _('The entry and the exit are both in %s: the chosen entry locations leave no other country.').format(cname)
+				: _('The entry and the exit are both in %s: no other country has a server for this mode.').format(cname);
+		}
+		if (ed.basis === 'anywhere')
+			return ed.zone
+				? _('The entry was picked anywhere outside the exit\'s country: the server list gives no positions to find a near one by.')
+				: _('The entry was picked anywhere outside the exit\'s country: this router\'s time zone is not set, so where it is is not known. Set the time zone under System to enter near it.');
+		return null;
+	},
+
 	// A labelled fact. Label and value are separate elements, so the value
 	// can ellipsise on its own.
 	fact: function (label, value) {
@@ -4708,6 +4725,14 @@ return view.extend({
 		// client until it is known which networks go through it.
 		if (st.configured !== false && this.instance)
 			facts.push(this.fact(_('Networks'), this.instanceNetworks(this.instance) || _('none yet')));
+		// The entry of a multi-hop tunnel: where it is, and its server.
+		var ed = st.entry ? (st.entry_detail || {}) : null;
+		if (ed) {
+			var ewhere = this.locationNames(ed.country || '', ed.city || null).filter(Boolean).join(' / ');
+			var eflag = ed.country ? this.countryFlag(ed.country) : '';
+			facts.push(this.fact(_('Entry'), ewhere
+				? (eflag ? eflag + ' ' : '') + ewhere + ' (' + st.entry + ')' : st.entry));
+		}
 		var hs = this.fmtHandshake(st.latest_handshake_seconds);
 		if (hs)
 			facts.push(this.fact(_('Handshake'), hs));
@@ -4770,6 +4795,9 @@ return view.extend({
 			this.plugin(pid).hopModes[st.hop_mode] && this.plugin(pid).hopModes[st.hop_mode].statusNote;
 		if (hopNote)
 			notes.push(hopNote);
+		var enote = ed ? this.entryNote(ed) : null;
+		if (enote)
+			notes.push(enote);
 		// An instance that routes nothing passes no traffic, connected or
 		// not: said plainly, with the way to the controls that change it.
 		var rmode = (st.routing || {}).mode;
@@ -5223,7 +5251,9 @@ return view.extend({
 		var pin = uci.get('burrow', inst, 'fixed_server');
 		if (unset.indexOf('fixed_server') >= 0)
 			out.changes.push(_('The pinned server %s is dropped: a server belongs to one account\'s list. Rotation can be switched on again afterwards.').format(pin || ''));
-		[ [ 'locations', _('locations') ], [ 'entry_locations', _('entry locations') ] ].forEach(L.bind(function (w) {
+		[ [ 'locations', _('locations'), _('Until you pick new ones, any of its servers may be used.') ],
+			[ 'entry_locations', _('entry locations'), _('Until you pick new ones, the entry is chosen automatically, near this router.') ]
+		].forEach(L.bind(function (w) {
 			var had = list(uci.get('burrow', inst, w[0]));
 			if (!had.length)
 				return;
@@ -5236,8 +5266,8 @@ return view.extend({
 				out.changes.push(_('The %s keep %s and drop %s, which %s does not offer.').format(w[1],
 					names(kept), names(dropped), title));
 			else
-				out.changes.push(_('The %s (%s) are dropped: %s does not offer them, or has no server list yet. Until you pick new ones, any of its servers may be used.')
-					.format(w[1], names(dropped), title));
+				out.changes.push(_('The %s (%s) are dropped: %s does not offer them, or has no server list yet.')
+					.format(w[1], names(dropped), title) + ' ' + w[2]);
 		}, this));
 		if (unset.indexOf('country_code') >= 0 || unset.indexOf('city_code') >= 0)
 			out.changes.push(_('The country and city chosen in an older version of the settings are cleared.'));
@@ -5509,20 +5539,37 @@ return view.extend({
 	},
 
 	// Where the tunnel may enter, for a hop mode whose entry server the core
-	// selects (contract: hop mode entry 'select'). A native multiple select
-	// of the countries that carry the mode; nothing selected means any.
+	// selects (contract: hop mode entry 'select'). One choice: Automatic
+	// (no `entry_locations`: the backend enters near this router, by its time
+	// zone), or chosen countries and cities from a native multiple select.
 	buildEntryRow: function () {
 		var saved = uci.get('burrow', this.instance, 'entry_locations') || [];
 		if (typeof saved === 'string')
 			saved = saved.length ? [ saved ] : [];
-		this.entrySel = E('select', { class: 'cbi-input-select', multiple: 'multiple', size: '6',
+		this.entryMode = E('select', { class: 'cbi-input-select', 'data-bw-focus': 'entry-mode',
+			change: L.bind(function () {
+				this.updateEntryMode();
+				this.markDirty();
+			}, this) }, nodes([
+			E('option', { value: 'auto' }, nodes(_('Automatic (near this router)'))),
+			E('option', { value: 'chosen' }, nodes(_('Chosen locations')))
+		]));
+		this.entryMode.value = saved.length ? 'chosen' : 'auto';
+		this.entrySel = E('select', { class: 'cbi-input-select', multiple: 'multiple', size: '8',
 			'data-bw-focus': 'entry-locations',
 			change: L.bind(this.markDirty, this) });
 		this._entrySaved = saved;
 		this._entryFilled = false;
-		var row = this.row(_('Entry locations'), [ this.entrySel ],
-			_('Where the tunnel enters before it reaches the exit. Nothing selected lets any country carry it.'));
+		var row = this.row(_('Entry'), [ E('div', {}, nodes(this.entryMode)), E('div', {}, nodes(this.entrySel)) ],
+			_('Where the tunnel enters before it reaches the exit. Automatic enters in a city near this router, by the time zone set under System; chosen locations enter only there. Neither enters in the exit\'s own country while another one is left.'));
+		this.updateEntryMode();
 		return row;
+	},
+
+	// The list of locations shows only for chosen locations.
+	updateEntryMode: function () {
+		if (this.entrySel && this.entryMode)
+			this.entrySel.classList.toggle('hidden', this.entryMode.value !== 'chosen');
 	},
 
 	updateEntryRow: function () {
@@ -5532,17 +5579,28 @@ return view.extend({
 		var on = !!(info && info.entry === 'select');
 		this.entryRow.classList.toggle('hidden', !on);
 		// The saved set on the first fill, what is selected on every later one.
-		var keep = this._entryFilled ? this.entryValues() : (this._entrySaved || []);
+		var keep = this._entryFilled ? this.entryPicked() : (this._entrySaved || []);
 		this._entryFilled = true;
-		var opts = this.filteredCountries().map(L.bind(function (c) {
+		// Each country that carries the mode, then its cities that do.
+		var opts = [];
+		this.filteredCountries().forEach(L.bind(function (c) {
 			var o = E('option', { value: c.code }, nodes(c.name));
 			o.selected = keep.indexOf(c.code) >= 0;
-			return o;
+			opts.push(o);
+			(c.cities || []).slice().sort(function (a, b) {
+				return String(a.name || a.code).localeCompare(String(b.name || b.code));
+			}).forEach(function (city) {
+				var co = E('option', { value: city.code, 'data-bw-city': '1' },
+					nodes('\u00a0\u00a0\u00a0' + (city.name || city.code)));
+				co.selected = keep.indexOf(city.code) >= 0;
+				opts.push(co);
+			});
 		}, this));
 		dom.content(this.entrySel, nodes(opts));
 	},
 
-	entryValues: function () {
+	// What the list has selected, whatever the mode.
+	entryPicked: function () {
 		var out = [];
 		var opts = this.entrySel ? (this.entrySel.options || this.entrySel.children || []) : [];
 		Array.prototype.forEach.call(opts, function (o) {
@@ -5550,6 +5608,19 @@ return view.extend({
 				out.push(o.value);
 		});
 		return out;
+	},
+
+	// The entry locations to save: none for Automatic.
+	entryValues: function () {
+		if (this.entryMode && this.entryMode.value !== 'chosen')
+			return [];
+		return this.entryPicked();
+	},
+
+	// Whether the entry choice is on screen and asks for chosen locations.
+	entryChosen: function () {
+		return !!(this.entryRow && !this.entryRow.classList.contains('hidden') && this.entryMode &&
+			this.entryMode.value === 'chosen');
 	},
 
 	// The instance's form, from uci. The provider settings on the Providers
@@ -6316,6 +6387,8 @@ return view.extend({
 			if (!valid.length)
 				return _('Pick at least one location that has servers in this mode.');
 		}
+		if (this.entryChosen() && !this.entryPicked().length)
+			return _('Pick at least one entry location, or set the entry to Automatic.');
 		var ib = this._instSettings;
 		return (ib && typeof ib.validate === 'function') ? (ib.validate() || null) : null;
 	},

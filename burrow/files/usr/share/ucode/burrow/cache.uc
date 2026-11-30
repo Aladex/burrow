@@ -60,7 +60,7 @@ function read_fetch_status(id) {
 // ── The document ─────────────────────────────────────────────────────────
 // { provider, countries: [ { code, name, display_name, gateway_count,
 //     cities: [ { code, name, country, country_code, gateway_count,
-//       relays: [ Server… ] } ] } ],
+//       latitude?, longitude?, relays: [ Server… ] } ] } ],
 //   stats: { countries, cities, gateways, endpoints, servers_seen } }
 // `relays` are the provider's Server records themselves, not copies: the
 // list is the largest thing a refresh holds, and building the tree around
@@ -88,6 +88,17 @@ function build_document(id, servers, seen) {
 				relays: [], gateway_count: 0 };
 			city_index[s.city_code] = city;
 			push(c.cities, city);
+		}
+		// A position is the city's, kept once on the city: the first
+		// server to carry one gives it, and no server keeps its own (a
+		// copy per server would cost the list a few hundred kB for nothing).
+		if (s.latitude != null || s.longitude != null) {
+			if (city.latitude == null && s.latitude != null && s.longitude != null) {
+				city.latitude = s.latitude;
+				city.longitude = s.longitude;
+			}
+			delete s.latitude;
+			delete s.longitude;
 		}
 		push(city.relays, s);
 		endpoints += length(s.endpoints);

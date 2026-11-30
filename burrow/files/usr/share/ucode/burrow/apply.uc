@@ -77,7 +77,8 @@ function ensure_registration(uci, res, held) {
 }
 
 // Snapshot the current peer { public_key, endpoint_host, endpoint_port,
-// preshared_key, gateway, entry, ipv6 } for rollback, or null.
+// preshared_key, gateway, entry, entry_country, entry_city, entry_basis,
+// ipv6 } for rollback, or null.
 function current_peer(uci, iface) {
 	let peer = find_peer(uci, iface);
 	if (!peer)
@@ -90,6 +91,9 @@ function current_peer(uci, iface) {
 		allowed_ips: uci.get('network', peer, 'allowed_ips'),
 		gateway: uci.get('network', peer, 'burrow_gateway'),
 		entry: uci.get('network', peer, 'burrow_entry'),
+		entry_country: uci.get('network', peer, 'burrow_entry_country'),
+		entry_city: uci.get('network', peer, 'burrow_entry_city'),
+		entry_basis: uci.get('network', peer, 'burrow_entry_basis'),
 		ipv6: uci.get('network', iface, 'burrow_ipv6')
 	};
 }
@@ -109,10 +113,11 @@ function restore_peer(uci, iface, saved) {
 			uci.delete('network', peer, k);
 	if (saved.gateway)
 		uci.set('network', peer, 'burrow_gateway', saved.gateway);
-	if (saved.entry)
-		uci.set('network', peer, 'burrow_entry', saved.entry);
-	else
-		uci.delete('network', peer, 'burrow_entry');
+	for (let k in [ 'entry', 'entry_country', 'entry_city', 'entry_basis' ])
+		if (saved[k])
+			uci.set('network', peer, 'burrow_' + k, saved[k]);
+		else
+			uci.delete('network', peer, 'burrow_' + k);
 	if (saved.ipv6 != null)
 		uci.set('network', iface, 'burrow_ipv6', saved.ipv6);
 	else
@@ -121,13 +126,14 @@ function restore_peer(uci, iface, saved) {
 
 // Write one server's peer onto the managed interface: the provider's Peer,
 // and the core's normalized stamps — burrow_gateway (Server.id),
-// burrow_entry (the entry server of a 'select' mode), country and city
-// codes, and burrow_ipv6 ('1' when the server forwards IPv6 in the
+// burrow_entry (the entry server of a 'select' mode) with its country, city
+// code and how it was chosen (`basis`, burrow.select pick_entry), country
+// and city codes, and burrow_ipv6 ('1' when the server forwards IPv6 in the
 // instance's hop mode). Never a provider's raw data. The key and addresses
 // are not written here: burrow.registration writes them, under the
 // instance's lock, so a renewal in between cannot leave the interface with
 // the addresses of one registration and the key of another.
-function write_relay(uci, iface, server, peer, s, entry) {
+function write_relay(uci, iface, server, peer, s, entry, basis) {
 	uci.set('network', iface, 'proto', 'wireguard');
 	uci.set('network', iface, 'vpn_type', 'burrow');
 	uci.set('network', iface, 'auto', '1');
@@ -169,24 +175,36 @@ function write_relay(uci, iface, server, peer, s, entry) {
 	else
 		uci.delete('network', sec, 'preshared_key');
 	uci.set('network', sec, 'burrow_gateway', server.id);
-	if (entry)
-		uci.set('network', sec, 'burrow_entry', entry.id);
-	else
-		uci.delete('network', sec, 'burrow_entry');
+	let stamps = entry ? { entry: entry.id, entry_country: entry.country, entry_city: entry.city_code,
+		entry_basis: basis } : {};
+	for (let k in [ 'entry', 'entry_country', 'entry_city', 'entry_basis' ])
+		if (stamps[k])
+			uci.set('network', sec, 'burrow_' + k, stamps[k]);
+		else
+			uci.delete('network', sec, 'burrow_' + k);
 }
 
 // The peer for one candidate server, from the instance's provider. For a hop
 // mode whose entry the core selects, an entry server is chosen first
-// (burrow.select pick_entry); without one there is no way into this exit in
-// that mode, and the candidate is skipped rather than connected single-hop.
-// `env` is { res, cache, reg, uci }. Returns { peer, entry } or { error }.
+// (burrow.select pick_entry, near the router's time zone unless the instance
+// names entry locations); without one there is no way into this exit in that
+// mode, and the candidate is skipped rather than connected single-hop. The
+// apply, a rotation and the watchdog all come through here, so they all
+// choose by the same rule. `env` is { res, cache, reg, uci }. Returns
+// { peer, entry, entry_basis } or { error }.
 function build_peer(env, server) {
 	let s = env.res.s;
-	let entry = null;
+	let entry = null, basis = null;
 	if (s.mode_entry == 'select') {
-		entry = _select.pick_entry(env.cache, s, server);
-		if (!entry)
+		// The zone table is loaded only here, by a process that picks an
+		// entry near the router.
+		let place = (type(s.entry_locations) == 'array' && length(s.entry_locations)) ? null
+			: require('burrow.zones').router_place(env.uci || cursor());
+		let e = _select.pick_entry(env.cache, s, server, place);
+		if (!e)
 			return { error: sprintf('no entry server for hop mode "%s"', s.hop_mode) };
+		entry = e.server;
+		basis = e.basis;
 	}
 	let r = _instance.call(env.res.provider, 'peer',
 		{ instance: s.name, settings: s, uci: env.uci }, [ server, s.hop_mode, entry ]);
@@ -195,7 +213,7 @@ function build_peer(env, server) {
 	let problems = C.validate_peer(r.peer);
 	if (length(problems))
 		return { error: 'the provider\'s peer is not usable: ' + problems[0] };
-	return { peer: r.peer, entry: entry };
+	return { peer: r.peer, entry: entry, entry_basis: basis };
 }
 
 // How an endpoint is shown: host:port, with an IPv6 literal in brackets.
@@ -330,7 +348,7 @@ function connect_one(uci, iface, server, env) {
 		log(sprintf('%s: %s: %s', env.res.s.name, server.id, b.error));
 		return false;
 	}
-	write_relay(uci, iface, server, b.peer, env.res.s, b.entry);
+	write_relay(uci, iface, server, b.peer, env.res.s, b.entry, b.entry_basis);
 	uci.commit('network');
 	return bring_up(iface, uci);
 }

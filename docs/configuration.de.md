@@ -83,7 +83,7 @@ einer Zeile im Log.
 | `mtu` | — | Interface-MTU, 1280 bis 1500; leer ist der netifd-Standard (1420). Die Seite empfiehlt WAN-MTU − 80 |
 | `hop_mode` | der erste des Anbieters | Eine der Verbindungsarten des Anbieters: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. Ein Modus, den der Anbieter nicht anbietet, macht die Instanz nicht lauffähig; auf einen anderen fällt sie nie zurück |
 | `locations` (Liste) | — | Länder (`ch`) und/oder Städte (`nl-amsterdam`) zum Verbinden und Rotieren. Leer: Das Paar `country_code`/`city_code` unten wird benutzt |
-| `entry_locations` (Liste) | — | Für einen Hop-Modus, dessen Eintritt burrow wählt (Mullvad Multihop): Wo der Tunnel eintreten darf, in denselben Codes. Leer: Jeder Server, der den Modus trägt |
+| `entry_locations` (Liste) | — | Für einen Hop-Modus, dessen Eintritt burrow wählt (Mullvad Multihop): Wo der Tunnel eintreten darf, in denselben Codes. Leer: automatisch, ein Server nahe dem Router (nach `system.@system[0].zonename`, höchstens 500 km weiter als die nächste Stadt). In beiden Fällen nie im Land des Ausgangs, solange ein anderes bleibt |
 | `country_code`, `city_code` | — | Die Ein-Land-Auswahl der frühesten Versionen; wird nur gelesen, wenn `locations` leer ist |
 | `fixed_server` | — | Einen Server namentlich anpinnen (Proton `NL#85`, NordVPN und Mullvad: der Hostname; WireGuard: `<name>.<n>`, der Name des Imports und die Nummer des Peers, `home.1`). Deaktiviert Rotation und Watchdog |
 | `rotation_enabled` | `0` | Automatische Rotation |
@@ -156,7 +156,7 @@ Von burrow geschrieben, nicht von dir:
 
 - Am Interface der Instanz in `/etc/config/network`: `proto 'wireguard'`,
   `vpn_type 'burrow'`, `private_key`, `addresses`, `ip4table`/`ip6table`,
-  `mtu`, `dns` und die Stempel `burrow_gateway` (die Server-ID), `burrow_entry`,
+  `mtu`, `dns` und die Stempel `burrow_gateway` (die Server-ID),
   `burrow_country_code`, `burrow_city_code`, `burrow_ipv6`, `burrow_ipv6_unmet`,
   `burrow_last_applied`, `burrow_registration`, `burrow_managed_routing`,
   `burrow_managed_dns`; und der Weg des Tunnels selbst: `tunlink` mit
@@ -169,7 +169,10 @@ Von burrow geschrieben, nicht von dir:
 - Der Peer, ein `wireguard_<interface>`-Abschnitt je Instanz: `public_key`,
   `endpoint_host`, `endpoint_port`, `allowed_ips`, `persistent_keepalive`,
   `preshared_key` (ein importierter WireGuard-Peer, der einen trägt),
-  `route_allowed_ips`.
+  `route_allowed_ips`; für einen Multihop-Eintritt die Stempel `burrow_entry`
+  (der Eintrittsserver), `burrow_entry_country`, `burrow_entry_city` und
+  `burrow_entry_basis` (`near`, `chosen` oder `anywhere`: wie er gewählt
+  wurde).
 - In `/etc/config/firewall` und `/etc/config/dhcp`: Zone, Forwardings und Regeln
   des verwalteten Routings und die `dhcp`-Optionen von IPv6 `auto`, jeweils
   gestempelt mit `burrow_managed '1'`, einer `burrow_role` und dem `burrow_iface`,

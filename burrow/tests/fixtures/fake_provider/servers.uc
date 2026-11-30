@@ -30,6 +30,10 @@ function normalize(r) {
 		s.endpoints[0].host6 = r.ip6;
 	if (r.entry_cc)
 		s.entry_country = lc(r.entry_cc);
+	if (r.lat != null && r.lon != null) {
+		s.latitude = r.lat;
+		s.longitude = r.lon;
+	}
 	return s;
 }
 

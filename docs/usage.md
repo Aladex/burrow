@@ -208,9 +208,25 @@ the provider offers: Standard, Secure Core (entry through a Proton-owned server
 in a privacy-friendly country) and Tor for Proton; Standard, Double VPN (the
 country you pick is the exit; each server row shows where it enters) and Onion
 over VPN for NordVPN; Standard and Multihop (one relay in, another out) for
-Mullvad, where **Entry locations** says where the tunnel may enter. The modes
-are different fleets rather than filters over one list, so switching mode
-starts the location set empty: pick again for the new mode.
+Mullvad. The modes are different fleets rather than filters over one list, so
+switching mode starts the location set empty: pick again for the new mode.
+
+**Entry** appears for Mullvad's Multihop, where burrow picks the relay the
+tunnel enters through:
+
+- **Automatic (near this router)**, the default: a relay in the city nearest to
+  this router, or in another city at most 500 km further, so the detour costs
+  a few milliseconds rather than a continent. Where the router is comes from
+  its time zone (**System → System → Timezone**); burrow asks no service for
+  it. A router left on UTC has no known place, and then any relay may be the
+  entry.
+- **Chosen locations**: the countries and cities you pick in the list below.
+
+Either way the entry is never in the exit's own country while another country
+is left, since two hops in one country stay under one jurisdiction. If your
+chosen locations hold only the exit's country, burrow uses it and the status
+card says that both hops share a country. Rotation and the watchdog pick each
+new entry the same way.
 
 **Locations** is the set the instance connects and rotates across. Picking a
 country adds the whole country; **Show cities** on its right expands that
@@ -250,8 +266,11 @@ get rid of it.
 
 The status card is one line while all is well: the state, the instance (when
 there are several), the server and where it is, and the endpoint. Under it
-come the facts as labelled pairs: handshake age, IPv6, rotation, key
-registration (days left), external IP and plan. The external IP as seen
+come the facts as labelled pairs: the entry of a multihop tunnel (where it is,
+and its server), handshake age, IPv6, rotation, key registration (days left),
+external IP and plan. When the entry is in the exit's country, or was picked
+anywhere because the router's time zone is not set, a sentence under the facts
+says so. The external IP as seen
 through the tunnel is the one check that proves traffic really leaves through
 the VPN, which a handshake alone does not.
 

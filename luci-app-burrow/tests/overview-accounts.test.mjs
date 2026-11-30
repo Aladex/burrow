@@ -405,6 +405,17 @@ test('the preview says what is kept, dropped and changed, in sentences, with the
 	assert.deepEqual(htmlAssignments(lastModal(L).children), []);
 });
 
+test('dropped locations and entry locations each say what takes their place', async () => {
+	const { L, ctx } = await page({ uci: { main: { '.type': 'instance', account: 'acme1', enabled: '1',
+		hop_mode: 'double', locations: [ 'de' ], entry_locations: [ 'de' ], auto_routing: '1' } },
+		rpc: { set_instance_account: { ok: true, preview: true, plan: plan({
+			unset: [ 'locations', 'entry_locations' ] }) } } });
+	await ctx.changeAccount('main', 'acme2');
+	const t = text(lastModal(L).children);
+	assert.match(t, /The locations \(Germany\) are dropped: .* Until you pick new ones, any of its servers may be used\./);
+	assert.match(t, /The entry locations \(Germany\) are dropped: .* Until you pick new ones, the entry is chosen automatically, near this router\./);
+});
+
 test('what needs a yes is said apart, and Change account sends exactly those answers', async () => {
 	const needs = [ { what: 'hop_mode', current: 'double', proposed: 'standard' },
 		{ what: 'require_ipv6', current: true, proposed: false },

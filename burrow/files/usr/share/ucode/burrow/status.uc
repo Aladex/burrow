@@ -147,6 +147,27 @@ function plan_info(s) {
 	return { tier: s.tier, known: s.tier_known === true, note: note };
 }
 
+// The entry of a multi-hop peer, beyond its id: { country, city, basis,
+// same_country, zone }. `basis` is how it was chosen (burrow.select
+// pick_entry: 'near', 'chosen' or 'anywhere'); `same_country` that it is in
+// the exit's own country, which happens only when nothing else was left;
+// `zone` the router's time zone the automatic choice goes by, null when it
+// names no place. Null without an entry.
+function entry_detail(uci, peer, iface) {
+	let id = peer ? uci.get('network', peer, 'burrow_entry') : null;
+	if (!id)
+		return null;
+	let country = uci.get('network', peer, 'burrow_entry_country');
+	let place = require('burrow.zones').router_place(uci);
+	return {
+		country: country,
+		city: uci.get('network', peer, 'burrow_entry_city'),
+		basis: uci.get('network', peer, 'burrow_entry_basis'),
+		same_country: (country != null && country == uci.get('network', iface, 'burrow_country_code')),
+		zone: place ? place.zone : null
+	};
+}
+
 function status(uci, instance) {
 	let res = _instance.resolve(uci, instance);
 	let s = res.s;
@@ -188,6 +209,7 @@ function status(uci, instance) {
 		},
 		gateway: peer ? uci.get('network', peer, 'burrow_gateway') : null,
 		entry: peer ? uci.get('network', peer, 'burrow_entry') : null,
+		entry_detail: entry_detail(uci, peer, iface),
 		// Whether IPv6 goes through the tunnel and, when it does not, why —
 		// the answer depends on the gateway, so it cannot be read off the
 		// configuration alone. Re-answered below once the state machine has

@@ -12,7 +12,7 @@
 
 'use strict';
 
-import { rand } from 'math';
+import { rand, sin, cos, atan2, sqrt } from 'math';
 const _common = require('burrow.common');
 const _file = require('burrow.cachefile');
 const require_ipv6_active = _common.require_ipv6_active;
@@ -254,28 +254,104 @@ function pick(list, exclude) {
 	return pool[rand() % length(pool)];
 }
 
+// How far past the nearest entry city an automatic entry may still be, in
+// km: about 5 ms more round trip through fibre. The cities inside it share
+// the draw, so a router near a border does not always enter in the same one.
+const NEAR_KM = 500;
+const EARTH_KM = 6371.0;
+const RAD = 3.141592653589793 / 180;
+
+function is_degrees(v, max) {
+	return (type(v) == 'int' || type(v) == 'double') && v >= -max && v <= max;
+}
+
+// Whether `p` holds a position ({ latitude, longitude } in degrees).
+function placed(p) {
+	return type(p) == 'object' && is_degrees(p.latitude, 90) && is_degrees(p.longitude, 180);
+}
+
+// Great-circle distance in km between two positions (haversine).
+function distance_km(a, b) {
+	let dlat = (b.latitude - a.latitude) * RAD, dlon = (b.longitude - a.longitude) * RAD;
+	let h = sin(dlat / 2) * sin(dlat / 2) +
+		cos(a.latitude * RAD) * cos(b.latitude * RAD) * sin(dlon / 2) * sin(dlon / 2);
+	return 2 * EARTH_KM * atan2(sqrt(h), sqrt(1 - h));
+}
+
 // The entry server for a hop mode whose entry the core selects
-// (capabilities.hop_modes[].entry 'select', a multi-hop through two relays): a
-// DIFFERENT server that carries the same mode, in the instance's entry
-// locations when it has any, drawn uniformly at random in one walk that
-// keeps one server. Null when there is none — the exit cannot be reached in
-// that mode then, and the caller says so rather than connecting single-hop.
-function pick_entry(cache, settings, exit) {
+// (capabilities.hop_modes[].entry 'select', a multi-hop through two relays):
+// a DIFFERENT server that carries the same mode and that the plan includes.
+//
+// - With entry locations, it is one of them ('chosen').
+// - Without, it is near the router ('near'): in the city nearest to `place`
+//   (burrow.zones router_place) or in another city at most NEAR_KM further.
+//   With no place for the router, or no positions in the list, it is any
+//   server ('anywhere').
+// - Either way, never in the exit's country while another country is left:
+//   two hops in one country are one jurisdiction. When nothing else is left
+//   (the chosen locations are that country alone) the choice is honoured
+//   and `shared` says so.
+//
+// Drawn uniformly among the servers that qualify. What a walk keeps is a few
+// numbers and the server drawn so far, as in every other selection here,
+// never a record per city: a near entry takes two walks, the first only to
+// find how far the nearest city is. { server, basis, shared }, or null when
+// there is none: the exit cannot be reached in that mode then, and the caller
+// says so rather than connecting single-hop.
+function pick_entry(cache, settings, exit, place) {
 	if (!settings || !exit)
 		return null;
-	let m = (type(settings.entry_locations) == 'array' && length(settings.entry_locations))
+	let chosen = type(settings.entry_locations) == 'array' && length(settings.entry_locations) > 0;
+	let m = chosen
 		? matcher({ locations: settings.entry_locations, hop_mode: settings.hop_mode, tier: settings.tier })
 		: matcher({ hop_mode: settings.hop_mode, tier: settings.tier });
-	let chosen = null, n = 0;
-	each_relay(cache, function(r, country, city) {
-		if (!m.test(r, country, city) || r.id == exit.id)
+	let exit_cc = lc('' + exit.country);
+	let near = !chosen && placed(place);
+	// The side of the exit's country a city is on ('away' outside it,
+	// 'home' in it) and how far it is from the router (null: unknown),
+	// worked out once per city: a walk hands over a city's servers together.
+	let at = null, at_side = null, at_km = null;
+	let locate = function(country, city) {
+		if (city === at)
 			return;
-		n++;
-		if (rand() % n == 0)
-			chosen = r;
+		at = city;
+		at_side = (lc('' + country.code) == exit_cc) ? 'home' : 'away';
+		at_km = (near && placed(city)) ? distance_km(place, city) : null;
+	};
+
+	// How far each side may reach: the nearest city with a position plus
+	// NEAR_KM, or null for no limit.
+	let reach = { away: null, home: null };
+	if (near) {
+		each_relay(cache, function(r, country, city) {
+			if (r.id == exit.id || !m.test(r, country, city))
+				return;
+			locate(country, city);
+			if (at_km != null && (reach[at_side] == null || at_km + NEAR_KM < reach[at_side]))
+				reach[at_side] = at_km + NEAR_KM;
+		}, m.codes);
+		at = null;
+	}
+
+	let n = { away: 0, home: 0 }, drawn = { away: null, home: null };
+	each_relay(cache, function(r, country, city) {
+		if (r.id == exit.id || !m.test(r, country, city))
+			return;
+		locate(country, city);
+		let limit = reach[at_side];
+		if (limit != null && (at_km == null || at_km > limit))
+			return;
+		n[at_side]++;
+		if (rand() % n[at_side] == 0)
+			drawn[at_side] = r;
 	}, m.codes);
-	return chosen;
+	at = null;
+	let s = n.away ? 'away' : 'home';
+	if (!n[s])
+		return null;
+	return { server: drawn[s], basis: chosen ? 'chosen' : ((reach[s] != null) ? 'near' : 'anywhere'),
+		shared: s == 'home' };
 }
 
 return { PLAN_MAX, eligible, candidates, location_candidates, geographic_candidates, forwards_ipv6,
-	selection_report, selection_candidates, names, by_id, pick, pick_entry, sample, each_relay };
+	selection_report, selection_candidates, names, by_id, pick, pick_entry, sample, each_relay, NEAR_KM, distance_km };

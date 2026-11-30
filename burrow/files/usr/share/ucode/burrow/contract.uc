@@ -539,6 +539,14 @@ function validate_server(s, caps) {
 		push(out, at + ': score must be a number when present (lower is better)');
 	if (!is_bool(s.ipv6))
 		push(out, at + ': ipv6 must be a boolean');
+	// Where the server is, in degrees: both or neither. The core keeps one
+	// position per city and selects a multi-hop entry near the router by it.
+	if ((s.latitude != null) != (s.longitude != null))
+		push(out, at + ': latitude and longitude come together or not at all');
+	if (s.latitude != null && !(is_number(s.latitude) && s.latitude >= -90 && s.latitude <= 90))
+		push(out, at + ': latitude must be a number from -90 to 90 when present');
+	if (s.longitude != null && !(is_number(s.longitude) && s.longitude >= -180 && s.longitude <= 180))
+		push(out, at + ': longitude must be a number from -180 to 180 when present');
 
 	if (!is_list(s.hop_modes) || !length(s.hop_modes))
 		push(out, at + ': hop_modes must be a non-empty array');

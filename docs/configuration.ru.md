@@ -80,7 +80,7 @@ config globals 'globals'
 | `mtu` | — | MTU интерфейса, от 1280 до 1500; пусто = значение netifd по умолчанию (1420). Страница рекомендует MTU WAN − 80 |
 | `hop_mode` | первый режим провайдера | Один из режимов подключения провайдера: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. Режим, которого провайдер не предлагает, делает инстанс нерабочим; на другой он никогда не переходит |
 | `locations` (list) | — | Страны (`ch`) и/или города (`nl-amsterdam`) для подключения и ротации. Пусто — используется пара `country_code`/`city_code` ниже |
-| `entry_locations` (list) | — | Для режима, где вход выбирает burrow (Multihop у Mullvad): где туннель может входить, в тех же кодах. Пусто — любой сервер с этим режимом |
+| `entry_locations` (list) | — | Для режима, где вход выбирает burrow (Multihop у Mullvad): где туннель может входить, в тех же кодах. Пусто — автоматически, сервер рядом с роутером (по `system.@system[0].zonename`, не дальше 500 км от ближайшего города). В обоих случаях не в стране выхода, пока есть другая |
 | `country_code`, `city_code` | — | Выбор одной страны из первых версий; читается, только когда `locations` пуст |
 | `fixed_server` | — | Закрепить один сервер по имени (Proton `NL#85`, NordVPN и Mullvad — hostname; WireGuard — `<name>.<n>`, имя импорта и номер пира, `home.1`). Отключает ротацию и watchdog |
 | `rotation_enabled` | `0` | Автоматическая ротация |
@@ -150,7 +150,7 @@ config globals 'globals'
 
 - На интерфейсе инстанса в `/etc/config/network`: `proto 'wireguard'`,
   `vpn_type 'burrow'`, `private_key`, `addresses`, `ip4table`/`ip6table`,
-  `mtu`, `dns` и отметки `burrow_gateway` (id сервера), `burrow_entry`,
+  `mtu`, `dns` и отметки `burrow_gateway` (id сервера),
   `burrow_country_code`, `burrow_city_code`, `burrow_ipv6`, `burrow_ipv6_unmet`,
   `burrow_last_applied`, `burrow_registration`, `burrow_managed_routing`,
   `burrow_managed_dns`; и путь самого туннеля: `tunlink` с `burrow_tunlink`,
@@ -162,7 +162,9 @@ config globals 'globals'
 - Пир, одна секция `wireguard_<interface>` на инстанс: `public_key`,
   `endpoint_host`, `endpoint_port`, `allowed_ips`, `persistent_keepalive`,
   `preshared_key` (импортированный пир WireGuard, у которого он есть),
-  `route_allowed_ips`.
+  `route_allowed_ips`; для входа Multihop — отметки `burrow_entry` (сервер
+  входа), `burrow_entry_country`, `burrow_entry_city` и `burrow_entry_basis`
+  (`near`, `chosen` или `anywhere`: как он выбран).
 - В `/etc/config/firewall` и `/etc/config/dhcp`: зона, forwarding и правила
   управляемой маршрутизации и параметры `dhcp` для IPv6 `auto`, каждые с
   отметкой `burrow_managed '1'`, `burrow_role` и `burrow_iface`, к которому

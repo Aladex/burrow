@@ -105,15 +105,15 @@ function config(sections) {
 	let entries = {};
 	for (let i = 0; i < 20; i++) {
 		let e = S.pick_entry(doc, res.s, exit);
-		entries[e ? e.id : 'none'] = true;
+		entries[e ? e.server.id : 'none'] = true;
 	}
 	check('the entry is a different server in the entry locations', sprintf('%J', keys(entries)) == '[ "SE#1" ]',
 		sprintf('%J', keys(entries)));
 	let anywhere = { ...res.s, entry_locations: [] };
 	let seen = {};
 	for (let i = 0; i < 40; i++)
-		seen[S.pick_entry(doc, anywhere, exit).id] = true;
-	check('without entry locations any other server of the mode may be the entry',
+		seen[S.pick_entry(doc, anywhere, exit).server.id] = true;
+	check('without entry locations, and with no place for the router, any server of the mode in another country may be the entry',
 		seen['SE#1'] && seen['FR#1'] && !seen['DE#1']);
 	check('with no other server of the mode there is no entry', S.pick_entry(SV.doc([ exit ]), anywhere, exit) == null);
 
