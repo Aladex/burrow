@@ -67,15 +67,15 @@ unlink(CTX.store_path('rpcauth'));
 	global.MOCK_UBUS = {};
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local' } },
 		network: {} };
-	eq('no key means not_configured', status(cursor()).state, 'not_configured');
+	eq('no key means not_configured', status(cursor(), 'main').state, 'not_configured');
 
 	global.MOCK_UCI = base_uci();
-	eq('interface down means disconnected', status(cursor()).state, 'disconnected');
+	eq('interface down means disconnected', status(cursor(), 'main').state, 'disconnected');
 
 	global.MOCK_UBUS = { 'network.interface.burrow~status': { up: true, l3_device: 'burrow' } };
-	eq('up without a handshake means connecting', status(cursor()).state, 'connecting');
+	eq('up without a handshake means connecting', status(cursor(), 'main').state, 'connecting');
 
-	let st = status(cursor());
+	let st = status(cursor(), 'main');
 	// No hop_mode option: the provider's first declared mode applies.
 	eq('hop mode is reported', st.hop_mode, 'standard');
 	eq('the provider is reported', [ st.provider, st.runnable ], [ 'local', true ]);
@@ -87,7 +87,7 @@ unlink(CTX.store_path('rpcauth'));
 	// An instance without a provider still reports its state machine, but
 	// says it cannot run and what to do about it.
 	global.MOCK_UCI = base_uci({ provider: null });
-	let np = status(cursor());
+	let np = status(cursor(), 'main');
 	eq('an instance without an account is not runnable',
 		[ np.provider, np.account, np.runnable, np.state ], [ null, null, false, 'connecting' ]);
 	eq('and asks for an account', [ np.session.action, np.action_required ],
@@ -100,13 +100,13 @@ unlink(CTX.store_path('rpcauth'));
 	global.MOCK_UBUS = { 'network.interface.burrow~status': { up: true, l3_device: 'burrow' } };
 	global.MOCK_UBUS_OPEN = 0;
 	for (let i = 0; i < 25; i++)
-		status(cursor());
+		status(cursor(), 'main');
 	eq('status leaves no ubus connection open', global.MOCK_UBUS_OPEN, 0);
 
 	// Also when the netifd call itself fails.
 	global.MOCK_UBUS = {};
 	global.MOCK_UBUS_OPEN = 0;
-	status(cursor());
+	status(cursor(), 'main');
 	eq('status closes ubus even when the call fails', global.MOCK_UBUS_OPEN, 0);
 }
 
@@ -140,7 +140,7 @@ unlink(CTX.store_path('rpcauth'));
 	eq('a field outside the contract is not passed on', si.extra, null);
 	let token = CTX.make({ provider: res.provider, scope: res.s.scope }).secrets.get('session').token;
 	ok('session_info never returns the tokens',
-		length(token) > 0 && index(sprintf('%J', status(c)), token) < 0);
+		length(token) > 0 && index(sprintf('%J', status(c, 'main')), token) < 0);
 	call('logout', []);
 	eq('signed out again', session_info(c, res).logged_in, false);
 	unlink(CTX.store_path('rpcauth'));
@@ -148,7 +148,7 @@ unlink(CTX.store_path('rpcauth'));
 	// A provider without sign-in is always logged in.
 	use('local');
 	eq('a provider without sign-in is always logged in',
-		[ session_info(c, res).logged_in, status(c).action_required ], [ true, null ]);
+		[ session_info(c, res).logged_in, status(c, 'main').action_required ], [ true, null ]);
 }
 
 // 4. registration info and the resulting action
@@ -204,7 +204,7 @@ unlink(CTX.store_path('rpcauth'));
 	ri = registration_info('main', now);
 	eq('an expired registration is reported as such', [ ri.expired, ri.days_left ], [ true, 0 ]);
 	global.MOCK_UCI = base_uci();
-	eq('and the status asks to renew the key', status(cursor()).action_required, 'renew_key');
+	eq('and the status asks to renew the key', status(cursor(), 'main').action_required, 'renew_key');
 	_registration.forget('main');
 }
 

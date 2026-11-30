@@ -20,7 +20,7 @@ function check(label, cond) {
 // blocks when the implementation fills in.
 let modules = {
 	'burrow.common': [
-		'VERSION', 'DEFAULT_INTERFACE', 'DEFAULT_CACHE_DIR',
+		'VERSION', 'INTERFACE_PREFIX', 'DEFAULT_CACHE_DIR',
 		'fetch_status_path', 'cache_lock_path',
 		'validate_hop_mode', 'validate_dns_mode', 'validate_ipv6_mode',
 		'validate_provider_id', 'iface_ipv6_capable', 'validate_instance',

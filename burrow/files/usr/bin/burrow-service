@@ -78,7 +78,7 @@ function tick() {
 	// account has is refreshed at once (burrow.service due_lists); a list
 	// that needs a session skips the refresh without one and keeps its
 	// previous cache.
-	let shared = load_settings(uci);
+	let shared = _common.load_shared(uci);
 	if (!running(maintain_task)) {
 		let upkeep = [];
 		for (let id in _instance.accounts_in_use(uci)) {

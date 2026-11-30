@@ -185,7 +185,7 @@ function sel(over) {
 // A configured, registered instance whose apply()/rotate() can run to the
 // selection step. `opts` go straight into the burrow instance section.
 function device(opts) {
-	let inst = { '.type': 'instance', provider: 'local', interface: 'burrow', cache_dir: cdir,
+	let inst = { '.type': 'instance', provider: 'local', interface: 'burrow',
 		enabled: '1', hop_mode: 'standard', ipv6_mode: 'auto',
 		// Same reason as sel(): steered, with a routing table, so 'auto' can
 		// deliver IPv6 and the requirement is live.
@@ -193,7 +193,7 @@ function device(opts) {
 	for (let k in opts)
 		inst[k] = opts[k];
 	global.MOCK_UCI = {
-		burrow: { main: inst },
+		burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: inst },
 		network: { burrow: { '.type': 'interface', proto: 'wireguard',
 			private_key: KEY, vpn_type: 'burrow' } },
 		firewall: {}
@@ -202,7 +202,7 @@ function device(opts) {
 	// so apply takes the registration fast path and registers nothing.
 	_registration.record('main', 'local', { public_key: KEY, addresses: [ '10.64.1.2/32' ],
 		id: 'dev-main-1', expires_at: time() + 86400 }, KEY, null, null, 'local1');
-	unlink(RUN + '/burrow_rotate.lock');
+	unlink(RUN + '/burrow_rotate_main.lock');
 	return cursor();
 }
 
@@ -223,7 +223,7 @@ function ifdowns() {
 
 function cleanup() {
 	_registration.forget('main');
-	unlink(RUN + '/burrow_rotate.lock');
+	unlink(RUN + '/burrow_rotate_main.lock');
 	unlink(STATE + '/ifdown.log');
 }
 
@@ -232,13 +232,13 @@ function cleanup() {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local',
 		interface: 'burrow' } } };
 	let uci = cursor();
-	eq('require_ipv6 is off by default', load_settings(uci).require_ipv6, false);
+	eq('require_ipv6 is off by default', load_settings(uci, 'main').require_ipv6, false);
 	global.MOCK_UCI.burrow.main.require_ipv6 = '1';
-	eq('require_ipv6 is read from the config', load_settings(uci).require_ipv6, true);
+	eq('require_ipv6 is read from the config', load_settings(uci, 'main').require_ipv6, true);
 	// Anything that is not the literal '1' is off, like every other boolean
 	// the backend reads.
 	global.MOCK_UCI.burrow.main.require_ipv6 = 'yes';
-	eq('a non-1 value is off', load_settings(uci).require_ipv6, false);
+	eq('a non-1 value is off', load_settings(uci, 'main').require_ipv6, false);
 
 	// The raw option survives a hop mode that cannot honour it, so flipping
 	// out and back does not silently forget what the user asked for — also
@@ -382,7 +382,7 @@ function cleanup() {
 // ── 7. apply(): refuse rather than downgrade ─────────────────────────────
 {
 	let uci = device({ require_ipv6: '1', locations: [ 'de' ] });
-	let r = _apply.apply(uci);
+	let r = _apply.apply(uci, 'main');
 	eq('apply refuses when no gateway in the set forwards IPv6', r.state, 'failure');
 	eq('and flags the reason for the UI', r.ipv6_required, true);
 	ok('and says so in words',
@@ -392,14 +392,14 @@ function cleanup() {
 	// The generic "nothing matched" message stays generic: blaming IPv6 for
 	// an empty location set would send the user to fix the wrong thing.
 	uci = device({ require_ipv6: '1', locations: [ 'is' ] });
-	let r2 = _apply.apply(uci);
+	let r2 = _apply.apply(uci, 'main');
 	eq('an empty location set is not blamed on IPv6', r2.ipv6_required, null);
 	eq('and keeps the generic message', r2.error,
 		'no matching server found for the current selection');
 
 	// With the requirement off the very same set connects.
 	uci = device({ require_ipv6: '0', locations: [ 'de' ] });
-	let r3 = _apply.apply(uci);
+	let r3 = _apply.apply(uci, 'main');
 	eq('with the option off the same set is usable', r3.state, 'success');
 	ok('and it landed on a gateway without IPv6',
 		r3.gateway == 'DE#1' || r3.gateway == 'DE#2');
@@ -413,7 +413,7 @@ function cleanup() {
 	let landed = {}, connected = 0;
 	for (let i = 0; i < 5; i++) {
 		let uci = device({ require_ipv6: '1', locations: [ 'pl' ] });
-		let r = _apply.apply(uci);
+		let r = _apply.apply(uci, 'main');
 		if (r.state == 'success')
 			connected++;
 		landed[r.gateway || '?'] = true;
@@ -435,7 +435,7 @@ function cleanup() {
 {
 	let uci = device({ require_ipv6: '1', locations: [ 'nl' ],
 		fixed_server: 'NL#2' });
-	let r = _apply.apply(uci);
+	let r = _apply.apply(uci, 'main');
 	eq('a pin without IPv6 is refused', r.state, 'failure');
 	eq('and flagged', r.ipv6_required, true);
 	ok('and the message names both ways out',
@@ -444,13 +444,13 @@ function cleanup() {
 
 	// A pin that does carry the bit is honoured exactly as before.
 	uci = device({ require_ipv6: '1', locations: [ 'nl' ], fixed_server: 'NL#1' });
-	let r2 = _apply.apply(uci);
+	let r2 = _apply.apply(uci, 'main');
 	eq('a pin with IPv6 still connects', r2.state, 'success');
 	eq('to the pinned gateway', r2.gateway, 'NL#1');
 
 	// And with the requirement off, the same pin the first case refused works.
 	uci = device({ require_ipv6: '0', locations: [ 'nl' ], fixed_server: 'NL#2' });
-	let r3 = _apply.apply(uci);
+	let r3 = _apply.apply(uci, 'main');
 	eq('without the requirement the same pin is fine', r3.state, 'success');
 	eq('and connects to it', r3.gateway, 'NL#2');
 	cleanup();
@@ -479,7 +479,7 @@ function cleanup() {
 		global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 			interface: 'burrow', public_key: KEY, endpoint_host: '50.0.0.1',
 			endpoint_port: '51820', burrow_gateway: 'PL#1' };
-		let r = rotate(uci);
+		let r = rotate(uci, 'main');
 		if (r.ok) {
 			rotated++;
 			landed[r.server] = true;
@@ -503,7 +503,7 @@ function cleanup() {
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
 		endpoint_port: '51820', burrow_gateway: 'DE#1' };
-	let r = rotate(uci);
+	let r = rotate(uci, 'main');
 	ok('rotation reports the unsatisfiable requirement',
 		index(r.error || '', 'no IPv6 gateways in the selected locations') == 0);
 	eq('and flags it', r.ipv6_required, true);
@@ -531,7 +531,7 @@ function cleanup() {
 	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
 		interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
 		endpoint_port: '51820', burrow_gateway: 'NL#1' };
-	let r = rotate(uci);
+	let r = rotate(uci, 'main');
 	ok('rotation off the only eligible gateway is a routine skip',
 		r.skipped === true && r.reason == 'no other server for the current selection', sprintf('%J', r));
 	ok('not an IPv6 refusal', r.ipv6_required == null && r.error == null);
@@ -598,7 +598,7 @@ function cleanup() {
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
 		endpoint_port: '51820', burrow_gateway: 'DE#1' };
 	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
-	let r = _apply.apply(uci);
+	let r = _apply.apply(uci, 'main');
 	eq('apply still refuses', r.state, 'failure');
 	eq('and still flags IPv6 as the reason', r.ipv6_required, true);
 	eq('the non-compliant peer is gone', global.MOCK_UCI.network.peer0, null);
@@ -617,7 +617,7 @@ function cleanup() {
 		interface: 'burrow', public_key: KEY, endpoint_host: '5.6.7.8',
 		endpoint_port: '51820', burrow_gateway: 'NL#2' };
 	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
-	let rp = _apply.apply(uci);
+	let rp = _apply.apply(uci, 'main');
 	eq('a pin without IPv6 is still refused', rp.state, 'failure');
 	eq('the peer it was running on is gone', global.MOCK_UCI.network.peer0, null);
 	eq('and the tunnel went down', rp.tunnel_down, true);
@@ -632,7 +632,7 @@ function cleanup() {
 		interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
 		endpoint_port: '51820', burrow_gateway: 'NL#1' };
 	global.MOCK_UCI.network.burrow.burrow_ipv6 = '1';
-	let rc = _apply.apply(uci);
+	let rc = _apply.apply(uci, 'main');
 	eq('the refusal still stands', rc.state, 'failure');
 	ok('but a compliant tunnel is kept', global.MOCK_UCI.network.peer0 != null);
 	eq('and nothing claims to have gone down', rc.tunnel_down, null);
@@ -646,7 +646,7 @@ function cleanup() {
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
 		endpoint_port: '51820', burrow_gateway: 'DE#1' };
 	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
-	let ro = _apply.apply(uci);
+	let ro = _apply.apply(uci, 'main');
 	eq('the apply fails for its own reason', ro.state, 'failure');
 	ok('and the tunnel is left exactly as it was',
 		global.MOCK_UCI.network.peer0 != null);
@@ -667,7 +667,7 @@ function cleanup() {
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
 		endpoint_port: '51820', burrow_gateway: 'DE#1' };
 	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
-	let r = _apply.apply(uci);
+	let r = _apply.apply(uci, 'main');
 	eq('the apply failed', r.state, 'failure');
 	eq('the non-compliant peer was not restored',
 		global.MOCK_UCI.network.peer0, null);
@@ -684,7 +684,7 @@ function cleanup() {
 		interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
 		endpoint_port: '51820', burrow_gateway: 'NL#1' };
 	global.MOCK_UCI.network.burrow.burrow_ipv6 = '1';
-	let rc = _apply.apply(uci);
+	let rc = _apply.apply(uci, 'main');
 	eq('the apply still failed', rc.state, 'failure');
 	eq('but the compliant peer was restored', rc.restored, true);
 	eq('to the gateway it was on',
@@ -837,7 +837,7 @@ function cleanup() {
 {
 	// (a) nothing eligible in the selected locations.
 	let uci = device({ require_ipv6: '1', locations: [ 'de' ] });
-	_apply.apply(uci);
+	_apply.apply(uci, 'main');
 	eq('an empty eligible set records no_gateway',
 		global.MOCK_UCI.network.burrow.burrow_ipv6_unmet, 'no_gateway');
 	cleanup();
@@ -845,7 +845,7 @@ function cleanup() {
 	// (b) a pinned server that does not forward IPv6 — not a location problem,
 	//     and saying it is would send the user to change the wrong thing.
 	uci = device({ require_ipv6: '1', locations: [ 'nl' ], fixed_server: 'NL#2' });
-	_apply.apply(uci);
+	_apply.apply(uci, 'main');
 	eq('a pinned server without IPv6 records pinned',
 		global.MOCK_UCI.network.burrow.burrow_ipv6_unmet, 'pinned');
 	cleanup();
@@ -858,7 +858,7 @@ function cleanup() {
 		interface: 'burrow', public_key: KEY, endpoint_host: '20.0.0.1',
 		endpoint_port: '51820', burrow_gateway: 'DE#1' };
 	global.MOCK_UCI.network.burrow.burrow_ipv6 = '0';
-	_apply.apply(uci);
+	_apply.apply(uci, 'main');
 	eq('unreachable eligible gateways record unreachable',
 		global.MOCK_UCI.network.burrow.burrow_ipv6_unmet, 'unreachable');
 	cleanup();
@@ -868,7 +868,7 @@ function cleanup() {
 	//     band explain a refusal that is no longer happening.
 	uci = device({ require_ipv6: '1', locations: [ 'nl' ] });
 	global.MOCK_UCI.network.burrow.burrow_ipv6_unmet = 'no_gateway';
-	let ok_res = _apply.apply(uci);
+	let ok_res = _apply.apply(uci, 'main');
 	eq('the connect succeeded', ok_res.state, 'success');
 	eq('and the stale cause is gone',
 		global.MOCK_UCI.network.burrow.burrow_ipv6_unmet, null);

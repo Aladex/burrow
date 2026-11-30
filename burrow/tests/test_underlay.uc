@@ -220,10 +220,11 @@ function config(over) {
 	}
 	return {
 		burrow: {
+			globals: { '.type': 'globals', cache_dir: CDIR },
 			main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1',
-				cache_dir: CDIR, country_code: 'de', routing_table: 'guest' },
+				country_code: 'de', routing_table: 'guest' },
 			media: { '.type': 'instance', provider: 'local', interface: 'pv_media', enabled: '1',
-				cache_dir: CDIR, country_code: 'nl', routing_table: 'pv_media', max_retries: '3',
+				country_code: 'nl', routing_table: 'pv_media', max_retries: '3',
 				verify_timeout: '2' }
 		},
 		network: net, firewall: {}, dhcp: {}
@@ -260,7 +261,7 @@ function reset(cfg, dump, k, routes) {
 		unlink(RUN + '/burrow_uplink_' + n + '.json');
 		unlink(RUN + '/burrow_rotate_' + n + '.lock');
 	}
-	unlink(RUN + '/burrow_rotate.lock');
+	unlink(RUN + '/burrow_rotate_main.lock');
 	unlink(RUN + '/burrow_uplink.lock');
 	unlink(RUN + '/burrow_network_pending');
 	// What netifd runs with at the start: exactly what the config holds.

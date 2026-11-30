@@ -522,7 +522,16 @@ export function loadView(opts) {
 			// load/unload model a config already in memory: the tests own
 			// uciData and change it directly.
 			load: () => Promise.resolve(), unload: () => {},
-			add: () => 'new', remove: () => {}, save: () => Promise.resolve(),
+			// A named add creates that section, as LuCI's does; an anonymous
+			// one only answers a name.
+			add: (cfg, type, name) => {
+				if (!name)
+					return 'new';
+				uciData[cfg] = uciData[cfg] || {};
+				uciData[cfg][name] = uciData[cfg][name] || { '.type': type };
+				return name;
+			},
+			remove: () => {}, save: () => Promise.resolve(),
 			apply: () => Promise.resolve(), changes: () => Promise.resolve({})
 		},
 		ui: {

@@ -181,11 +181,10 @@ function resolved(uci, name) {
 
 	uci.set('burrow', 'main', 'locations', 'de');
 	let m = _apply.delete_instance(uci, 'main');
-	// Symmetric with `deleted`: the field names the instance it acted on.
-	check('deleting main resets instead', m.reset == 'main' && m.deleted == null);
-	check('main survives as a section', uci.get('burrow', 'main') == 'instance');
-	check('but its settings are back to default',
-		uci.get('burrow', 'main', 'locations') == null);
+	// No name is special: main is deleted like any other instance.
+	check('deleting main deletes it', m.deleted == 'main' && m.reset == null);
+	check('and its section is gone', uci.get('burrow', 'main') == null);
+	check('the globals section stays', uci.get('burrow', 'globals') == 'globals');
 
 	check('an unknown instance is an error',
 		(_apply.delete_instance(uci, 'nope') || {}).error != null);
@@ -218,9 +217,7 @@ function resolved(uci, name) {
 		m.create_instance.call({ args: { instance: 'solo', account: 'rotlimit1' } });
 		check('the device_limit code reaches the caller',
 			(m.create_instance.call({ args: { instance: 'duo', account: 'rotlimit1' } }) || {}).code == 'device_limit');
-		// Unlike every other method, delete must not silently fall back to
-		// 'main' when the caller passes nothing — that would wipe the wrong
-		// instance's settings.
+		// A delete that names nothing deletes nothing.
 		check('delete refuses an empty name',
 			(m.delete_instance.call({ args: { instance: '' } }) || {}).error != null);
 		let d = m.delete_instance.call({ args: { instance: 'media' } });

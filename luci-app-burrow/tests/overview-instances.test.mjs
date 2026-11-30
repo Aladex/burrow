@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Choosing the account: creating an instance asks for it, from the accounts
 // that can actually be used (two of one service among them), and sends it to
-// the backend; an instance that has none yet (a fresh install's 'main')
-// chooses it in the form, and the save writes it; with no account added the
-// way to add one is offered instead.
+// the backend; an instance that has none yet chooses it in the form, and the
+// save writes it; with no account added the way to add one is offered
+// instead.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

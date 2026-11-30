@@ -72,23 +72,26 @@ for (let v in ANCHORED) {
 // ── what that means for the one the migration turns on ───────────────────
 //
 // instance_interface() is the single definition of the name an instance owns.
-// A multiline option is not a name, so the instance owns the default — the
-// same answer it gives for every other value validate_interface refuses. The
-// alternative is an interface name with a newline in it being stamped onto
-// objects and handed to ifup.
+// A multiline option is not a name, so the instance owns the default,
+// pv_<instance> — the same answer it gives for every other value
+// validate_interface refuses. The alternative is an interface name with a
+// newline in it being stamped onto objects and handed to ifup.
 eq('a multiline interface option owns the default name',
-	_cmn.instance_interface('pv_home\njunk'), 'burrow');
+	_cmn.instance_interface('pv_home\njunk', 'media'), 'pv_media');
 eq('so does one with a trailing newline',
-	_cmn.instance_interface('pv_home\n'), 'burrow');
+	_cmn.instance_interface('pv_home\n', 'media'), 'pv_media');
 eq('and a well-formed one still owns itself',
-	_cmn.instance_interface('pv_home'), 'pv_home');
+	_cmn.instance_interface('pv_home', 'media'), 'pv_home');
 
 // A non-string is not a name either. uci hands back an ARRAY for a list
 // option, and `list interface 'pv_home'` is a perfectly ordinary thing to
 // find in a config someone edited by hand.
 eq('a list-valued interface option owns the default name',
-	_cmn.instance_interface([ 'pv_home' ]), 'burrow');
-eq('and an empty list does too', _cmn.instance_interface([]), 'burrow');
+	_cmn.instance_interface([ 'pv_home' ], 'media'), 'pv_media');
+eq('and an empty list does too', _cmn.instance_interface([], 'media'), 'pv_media');
+eq('an instance whose name is too long for an interface owns none',
+	_cmn.instance_interface(null, 'a_very_long_instance_name'), null);
+eq('and no name owns no default', _cmn.instance_interface(null, null), null);
 
 // ── the guard has to be on the PATH, not merely in the file ─────────────
 //

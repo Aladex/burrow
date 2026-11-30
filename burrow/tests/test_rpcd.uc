@@ -73,7 +73,7 @@ for (let id in [ 'local', 'rpcauth' ]) {
 }
 unlink(_common.APPLY_STATUS_FILE);
 unlink(_common.APPLY_LOCK_FILE);
-unlink(RUN + '/burrow_rotate_state.json');
+unlink(RUN + '/burrow_rotate_state_main.json');
 for (let n in [ 'main', 'extra', 'bare' ])
 	_registration.forget(n);
 
@@ -233,13 +233,13 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 
 // 2. status / instances against an unconfigured instance.
 {
-	global.MOCK_UCI = { burrow: {
-		main: { '.type': 'instance', interface: 'burrow', provider: 'local', cache_dir: cdir },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir },
+		main: { '.type': 'instance', interface: 'burrow', provider: 'local' },
 		rpcauth1: { '.type': 'account', provider: 'rpcauth', label: 'Auth', n: '1' } },
 		network: {} };
 	global.MOCK_UBUS = {};
 
-	eq('status not_configured', m.status.call().state, 'not_configured');
+	eq('status not_configured', m.status.call({ args: { instance: 'main' } }).state, 'not_configured');
 	// An unknown instance must be rejected rather than silently defaulted to
 	// 'main' — the UI would otherwise show another tunnel's state.
 	eq('status rejects an unknown instance',
@@ -247,12 +247,13 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	// A name that cannot be a section at all fails the same way.
 	eq('status rejects an invalid instance name',
 		m.status.call({ args: { instance: 'no way' } }).error, 'no such instance');
-	// An empty argument is the documented way of saying 'main'.
-	eq('status defaults to main', m.status.call({ args: { instance: '' } }).instance, 'main');
+	// There is no default instance: an empty argument is refused, and says
+	// what is missing.
+	eq('status without an instance is refused', m.status.call({ args: { instance: '' } }).code, 'invalid_input');
 
 	// build_status() is what the UI polls; it must always carry the rotation
 	// block with a resolved next_run, which plain status() leaves null.
-	let st = m.status.call();
+	let st = m.status.call({ args: { instance: 'main' } });
 	eq('status carries the rotation block', type(st.rotation), 'object');
 	eq('status resolves next_run for the UI', st.rotation.next_run, null); // rotation off
 	eq('status carries routing detection', type(st.routing), 'object');
@@ -279,7 +280,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 
 // 3. locations / servers read straight from the provider's cache document.
 {
-	let loc = m.locations.call();
+	let loc = m.locations.call({ args: { instance: 'main' } });
 	eq('locations available', loc.available, true);
 	eq('locations ready', loc.state, 'ready');
 	eq('locations name the provider they come from', loc.provider, 'local');
@@ -307,32 +308,32 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 
 	// Legacy single country/city call.
 	eq('servers legacy city call',
-		length(m.servers.call({ args: { country: 'nl', city: 'nl-amsterdam',
+		length(m.servers.call({ args: { instance: 'main', country: 'nl', city: 'nl-amsterdam',
 			hop_mode: 'standard' } }).relays), 2);
 	// A location set wins over country/city, mirroring how the backend selects.
 	eq('servers union of two countries',
-		length(m.servers.call({ args: { locations: [ 'nl', 'jp' ], country: 'fr',
+		length(m.servers.call({ args: { instance: 'main', locations: [ 'nl', 'jp' ], country: 'fr',
 			hop_mode: 'standard' } }).relays), 4);
 	// A city inside an already-requested country must not be counted twice.
 	eq('servers union dedups a city inside its country',
-		length(m.servers.call({ args: { locations: [ 'nl', 'nl-amsterdam' ],
+		length(m.servers.call({ args: { instance: 'main', locations: [ 'nl', 'nl-amsterdam' ],
 			hop_mode: 'standard' } }).relays), 2);
 	// Hop mode is a hard filter: picking a server of another mode would build
 	// a peer the instance cannot actually use.
 	eq('servers filter the fixed-entry hop mode',
-		length(m.servers.call({ args: { locations: [ 'jp' ],
+		length(m.servers.call({ args: { instance: 'main', locations: [ 'jp' ],
 			hop_mode: 'double' } }).relays), 1);
 	eq('servers filter the selected-entry hop mode',
-		length(m.servers.call({ args: { locations: [ 'fr' ], hop_mode: 'multi' } }).relays), 1);
+		length(m.servers.call({ args: { instance: 'main', locations: [ 'fr' ], hop_mode: 'multi' } }).relays), 1);
 	// Garbage entries in the set are dropped, not passed through to the cache.
 	eq('servers ignore malformed location entries',
-		length(m.servers.call({ args: { locations: [ 'nl', 'not a code', 42 ],
+		length(m.servers.call({ args: { instance: 'main', locations: [ 'nl', 'not a code', 42 ],
 			hop_mode: 'standard' } }).relays), 2);
 	eq('servers with no selection return nothing',
-		length(m.servers.call({ args: { hop_mode: 'standard' } }).relays), 0);
+		length(m.servers.call({ args: { instance: 'main', hop_mode: 'standard' } }).relays), 0);
 	// The endpoints stay in the cache: the browser has no use for them and
 	// they are what would let a compromised view build a tunnel.
-	let rel = m.servers.call({ args: { locations: [ 'nl' ], hop_mode: 'standard' } }).relays;
+	let rel = m.servers.call({ args: { instance: 'main', locations: [ 'nl' ], hop_mode: 'standard' } }).relays;
 	ok('servers never expose the endpoints or the public key',
 		rel[0].endpoints == null && index(sprintf('%J', rel), SV.KEY) < 0);
 	ok('servers carry the grouping fields the UI needs',
@@ -341,18 +342,18 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 		m.servers.call({ args: { account: 'rpcauth1', locations: [ 'nl' ] } }).available, false);
 
 	// With no cache on disk the UI must be told to fetch, not shown an empty list.
-	global.MOCK_UCI.burrow.main.cache_dir = RUN + '/pvrpcd_absent';
-	let none = m.locations.call();
+	global.MOCK_UCI.burrow.globals = { '.type': 'globals', cache_dir: RUN + '/pvrpcd_absent' };
+	let none = m.locations.call({ args: { instance: 'main' } });
 	eq('locations missing without a cache', none.state, 'missing');
 	eq('locations unavailable without a cache', none.available, false);
 	eq('servers unavailable without a cache',
-		m.servers.call({ args: { locations: [ 'nl' ] } }).available, false);
-	global.MOCK_UCI.burrow.main.cache_dir = cdir;
+		m.servers.call({ args: { instance: 'main', locations: [ 'nl' ] } }).available, false);
+	global.MOCK_UCI.burrow.globals = { '.type': 'globals', cache_dir: cdir };
 
 	// Without an account there is no list to read.
 	global.MOCK_UCI.burrow.main.account = null;
 	ok('locations need an account or an instance that has one', m.locations.call().error != null);
-	eq('servers need one too', m.servers.call({ args: { locations: [ 'nl' ] } }).available, false);
+	eq('servers need one too', m.servers.call({ args: { instance: 'main', locations: [ 'nl' ] } }).available, false);
 	global.MOCK_UCI.burrow.main.account = 'local1';
 }
 
@@ -424,7 +425,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	ok('large fixture cache written',
 		_cache.write_cache(big, bdir + '/burrow_servers_local.json') == true);
 	big = _cache.read_cache(bdir + '/burrow_servers_local.json');
-	global.MOCK_UCI.burrow.main.cache_dir = bdir;
+	global.MOCK_UCI.burrow.globals = { '.type': 'globals', cache_dir: bdir };
 
 	// What the old single reply would have weighed: the reason for the paging.
 	let unpaged = [];
@@ -438,7 +439,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	function walk(args) {
 		let names = [], pages = 0, offset = 0, oversized = 0, stamps = {}, bad = null;
 		while (pages < 1000) {
-			let a = {};
+			let a = { instance: 'main' };
 			for (let k, v in args)
 				a[k] = v;
 			a.offset = offset;
@@ -482,17 +483,17 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 		eq(`servers ${c[0]}: every page names the same cache`, w.stamps, 1);
 	}
 
-	let first = m.servers.call({ args: { locations: [ 'us' ], hop_mode: 'standard', offset: 0 } });
+	let first = m.servers.call({ args: { instance: 'main', locations: [ 'us' ], hop_mode: 'standard', offset: 0 } });
 	eq('servers report the size of the whole selection', first.total, 5000);
 	eq('servers at offset 0 start at the beginning', first.offset, 0);
-	let past = m.servers.call({ args: { locations: [ 'us' ], offset: 6000 } });
+	let past = m.servers.call({ args: { instance: 'main', locations: [ 'us' ], offset: 6000 } });
 	eq('servers past the end are an empty last page',
 		[ past.relays, past.total, past.offset, past.next, past.available ],
 		[ [], 5000, 5000, null, true ]);
 	eq('servers treat a negative offset as the beginning',
-		m.servers.call({ args: { locations: [ 'us' ], offset: -5 } }).offset, 0);
+		m.servers.call({ args: { instance: 'main', locations: [ 'us' ], offset: -5 } }).offset, 0);
 	eq('servers treat a non-numeric offset as the beginning',
-		m.servers.call({ args: { locations: [ 'us' ], offset: 'x' } }).offset, 0);
+		m.servers.call({ args: { instance: 'main', locations: [ 'us' ], offset: 'x' } }).offset, 0);
 
 	// Paging is opt-in. A caller that sends no offset is a client written
 	// before it existed — an already-open LuCI page, a script — and reads
@@ -500,7 +501,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	// "these are all the servers", and the view drops a pin it cannot find in
 	// the list. So it gets an explicit error it can act on instead, small
 	// enough to cross the bus.
-	let legacy_big = m.servers.call({ args: { locations: [ 'us' ], hop_mode: 'standard' } });
+	let legacy_big = m.servers.call({ args: { instance: 'main', locations: [ 'us' ], hop_mode: 'standard' } });
 	ok('servers without an offset refuse a selection too large for one reply',
 		type(legacy_big.error) == 'string' && length(legacy_big.error) > 0);
 	eq('servers without an offset never send a partial list', legacy_big.relays, null);
@@ -508,7 +509,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	ok('the refusal is small', ubus_reply_len(legacy_big) < 4096);
 	ok('the refusal says what to do',
 		index(legacy_big.error, 'reload') >= 0 || index(legacy_big.error, 'Reload') >= 0);
-	let legacy_cc = m.servers.call({ args: { country: 'us' } });
+	let legacy_cc = m.servers.call({ args: { instance: 'main', country: 'us' } });
 	eq('servers country call without an offset refuses too', legacy_cc.paged, true);
 
 	// The page budget is not the last line of defence: whatever a page ends up
@@ -517,7 +518,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	// the rpcd program, so it pages with the raised value.
 	let saved_budget = _cache.SERVERS_PAGE_BUDGET;
 	_cache.SERVERS_PAGE_BUDGET = 4 * UBUS_MAX_MSGLEN;
-	let unguarded = m.servers.call({ args: { locations: [ 'us' ], offset: 0 } });
+	let unguarded = m.servers.call({ args: { instance: 'main', locations: [ 'us' ], offset: 0 } });
 	_cache.SERVERS_PAGE_BUDGET = saved_budget;
 	ok('an oversized page is never sent, whatever the budget',
 		ubus_reply_len(unguarded) <= UBUS_MAX_MSGLEN);
@@ -528,7 +529,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	// published within one second must not look like one. Replace the cache
 	// with another list, then give it the timestamp of the old one — the walk
 	// has to see a different generation all the same.
-	let gen1 = m.servers.call({ args: { locations: [ 'us' ], offset: 0 } }).generation;
+	let gen1 = m.servers.call({ args: { instance: 'main', locations: [ 'us' ], offset: 0 } }).generation;
 	let again = SV.doc([ server_of('us', 9001, 'Austin') ]);
 	ok('replacement cache written',
 		_cache.write_cache(again, bdir + '/burrow_servers_local.json') == true);
@@ -540,7 +541,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	header.cached_at = big.cached_at;
 	let raw = sprintf('%J', header) + substr(text, nl);
 	_common.atomic_write(bdir + '/burrow_servers_local.json', raw);
-	let gen2 = m.servers.call({ args: { locations: [ 'us' ], offset: 0 } }).generation;
+	let gen2 = m.servers.call({ args: { instance: 'main', locations: [ 'us' ], offset: 0 } }).generation;
 	ok('a generation is a non-empty string', type(gen1) == 'string' && length(gen1) > 0);
 	ok('a cache replaced within the same second has another generation', gen1 != gen2);
 	// The same document published at another path is another cache: the
@@ -548,20 +549,20 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	let bdir2 = bdir + '_copy';
 	mkdir(bdir2);
 	_common.atomic_write(bdir2 + '/burrow_servers_local.json', raw);
-	global.MOCK_UCI.burrow.main.cache_dir = bdir2;
+	global.MOCK_UCI.burrow.globals = { '.type': 'globals', cache_dir: bdir2 };
 	ok('the same cache at another path has another generation',
-		m.servers.call({ args: { locations: [ 'us' ], offset: 0 } }).generation != gen2);
+		m.servers.call({ args: { instance: 'main', locations: [ 'us' ], offset: 0 } }).generation != gen2);
 
 	// A selection that fits is answered as before: the whole list, nothing
 	// added, which is exactly what a client from before the paging expects.
-	global.MOCK_UCI.burrow.main.cache_dir = cdir;
-	let small = m.servers.call({ args: { locations: [ 'nl' ], hop_mode: 'standard' } });
+	global.MOCK_UCI.burrow.globals = { '.type': 'globals', cache_dir: cdir };
+	let small = m.servers.call({ args: { instance: 'main', locations: [ 'nl' ], hop_mode: 'standard' } });
 	let small_list = [];
 	for (let r in _cache.pool_relays(cache, [ 'nl' ], 'standard'))
 		push(small_list, _cache.trim_relay(r));
 	eq('servers without an offset answer a small selection in the old shape',
 		small, { relays: small_list, available: true });
-	let small_paged = m.servers.call({ args: { locations: [ 'nl' ], hop_mode: 'standard', offset: 0 } });
+	let small_paged = m.servers.call({ args: { instance: 'main', locations: [ 'nl' ], hop_mode: 'standard', offset: 0 } });
 	eq('servers fitting one page carry no continuation', small_paged.next, null);
 	eq('servers fitting one page carry the whole selection',
 		length(small_paged.relays), small_paged.total);
@@ -592,11 +593,11 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 		let hdir = sprintf('%s/pvrpcd_hostile_%d_%d', RUN, time(), length(bad[0]));
 		mkdir(hdir);
 		_cache.write_cache(doc, hdir + '/burrow_servers_local.json');
-		global.MOCK_UCI.burrow.main.cache_dir = hdir;
+		global.MOCK_UCI.burrow.globals = { '.type': 'globals', cache_dir: hdir };
 		for (let args in [ { country: 'us' }, { country: 'us', offset: 0 },
 		                   { locations: [ 'us' ] }, { locations: [ 'us' ], offset: 0 },
 		                   { locations: [ 'us' ], offset: 1 } ]) {
-			let rep = m.servers.call({ args: args });
+			let rep = m.servers.call({ args: { instance: 'main', ...args } });
 			let what = sprintf('%s, %J', bad[0], keys(args));
 			ok(`servers with ${what}: the reply fits one ubus message`,
 				ubus_reply_len(rep) <= UBUS_MAX_MSGLEN);
@@ -604,30 +605,30 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 				type(rep.error) == 'string' && rep.relays == null);
 		}
 	}
-	global.MOCK_UCI.burrow.main.cache_dir = cdir;
+	global.MOCK_UCI.burrow.globals = { '.type': 'globals', cache_dir: cdir };
 }
 
 // 4. refresh_status: the UI polls this while a fetch runs, so the idle answer
 //    must be a state object rather than null. One status per provider.
 {
-	eq('refresh_status idle without a job file', m.refresh_status.call().state, 'idle');
+	eq('refresh_status idle without a job file', m.refresh_status.call({ args: { instance: 'main' } }).state, 'idle');
 	_cache.write_fetch_status('local', { state: 'running', progress: 10 });
-	eq('refresh_status reports a running job', m.refresh_status.call().state, 'running');
+	eq('refresh_status reports a running job', m.refresh_status.call({ args: { instance: 'main' } }).state, 'running');
 	eq('refresh_status is per provider',
 		m.refresh_status.call({ args: { account: 'rpcauth1' } }).state, 'idle');
 	// A refresh cannot even be started while one is in flight.
 	eq('refresh_locations refuses to stack jobs',
-		m.refresh_locations.call({}).already_running, true);
+		m.refresh_locations.call({ args: { instance: 'main' } }).already_running, true);
 	unlink(_common.fetch_status_path('local'));
-	eq('refresh_status idle again', m.refresh_status.call().state, 'idle');
+	eq('refresh_status idle again', m.refresh_status.call({ args: { instance: 'main' } }).state, 'idle');
 }
 
 // 4b. apply_start / apply_status: the pair the UI uses instead of the blocking
 //     `apply`. The synchronous method stays, but the page must be able to
 //     start an apply and poll it, and a poll must never come back null.
 {
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance',
-		interface: 'burrow', provider: 'local', cache_dir: cdir }, rpcauth1: { '.type': 'account', provider: 'rpcauth', label: 'Auth', n: '1' } }, network: {} };
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance',
+		interface: 'burrow', provider: 'local' }, rpcauth1: { '.type': 'account', provider: 'rpcauth', label: 'Auth', n: '1' } }, network: {} };
 
 	eq('apply_status idle without a job file', m.apply_status.call({}).state, 'idle');
 	eq('apply_start rejects an unknown instance',
@@ -903,8 +904,8 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	eq('refresh_locations with a session starts', m.refresh_locations.call(P).started, true);
 
 	// Signing out takes the provider's tunnels down first, and only those.
-	global.MOCK_UCI = { burrow: {
-		main: { '.type': 'instance', interface: 'burrow', provider: 'local', enabled: '1', cache_dir: cdir },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir },
+		main: { '.type': 'instance', interface: 'burrow', provider: 'local', enabled: '1' },
 		extra: { '.type': 'instance', interface: 'pv_extra', provider: 'rpcauth', enabled: '1' } },
 		network: { burrow: { '.type': 'interface', auto: '1' }, pv_extra: { '.type': 'interface', auto: '1' } },
 		firewall: {} };
@@ -919,8 +920,8 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	// The provider follows the instance when none is named.
 	eq('the instance\'s provider is used when none is named',
 		m.session_state.call({ args: { instance: 'extra' } }).provider, 'rpcauth');
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'local', cache_dir: cdir } }, network: {} };
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow',
+		provider: 'local' } }, network: {} };
 	unlink(CTX.store_path('rpcauth'));
 }
 
@@ -940,12 +941,12 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 
 // 7. apply / rotate_now on a configured-but-logged-out instance.
 {
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'rpcauth', country_code: 'nl', hop_mode: 'standard', cache_dir: cdir } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow',
+		provider: 'rpcauth', country_code: 'nl', hop_mode: 'standard' } },
 		network: {} };
 	// Without a session there is no key to register, so apply must fail
 	// loudly with the actionable error rather than half-configure the interface.
-	let ap = m.apply.call({});
+	let ap = m.apply.call({ args: { instance: 'main' } });
 	eq('apply fails without a session', ap.state, 'failure');
 	eq('apply names the missing session', [ ap.error, ap.code ], [ 'not logged in', 'not_logged_in' ]);
 	ok('apply wrote no interface', global.MOCK_UCI.network.burrow == null);
@@ -953,32 +954,32 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 
 	// An instance without an account is not runnable, and says so.
 	global.MOCK_UCI.burrow.main.account = null;
-	ap = m.apply.call({});
+	ap = m.apply.call({ args: { instance: 'main' } });
 	eq('apply refuses an instance without an account', [ ap.state, ap.runnable ], [ 'failure', false ]);
 
 	// A pinned server turns rotation into a no-op instead of an error.
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'local', fixed_server: 'NL#1', cache_dir: cdir } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow',
+		provider: 'local', fixed_server: 'NL#1' } },
 		network: { burrow: { '.type': 'interface', private_key: KEY } } };
-	let rn = m.rotate_now.call({});
+	let rn = m.rotate_now.call({ args: { instance: 'main' } });
 	eq('rotate_now skipped with a pinned server', rn.skipped, true);
 	eq('rotate_now explains the skip', rn.reason, 'fixed server configured');
 
 	// Without a key there is nothing to rotate; say so instead of burning
 	// max_retries on candidates that cannot possibly hand shake.
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'local', cache_dir: cdir } }, network: {} };
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow',
+		provider: 'local' } }, network: {} };
 	eq('rotate_now skipped without a keypair',
-		m.rotate_now.call({}).reason, 'instance has no keypair yet; apply first');
+		m.rotate_now.call({ args: { instance: 'main' } }).reason, 'instance has no keypair yet; apply first');
 }
 
 // 7b. key_renew: renew the instance's registration in place, through its
 //     provider. Never a new slot: without a registration there is nothing
 //     to renew.
 {
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'local', cache_dir: cdir } }, network: {} };
-	let kr = m.key_renew.call({});
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow',
+		provider: 'local' } }, network: {} };
+	let kr = m.key_renew.call({ args: { instance: 'main' } });
 	eq('key_renew without a registration says to apply first',
 		[ kr.ok, kr.code, index(kr.error || '', 'apply first') >= 0 ], [ false, 'invalid_input', true ]);
 	let res = _instance.resolve(cursor(), 'main');
@@ -997,8 +998,8 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 //    objects; leaving a steering rule behind sends LAN traffic into a dead
 //    table, which looks like a total loss of internet.
 {
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'local', enabled: '1', routing_table: 'pvx', source_network: 'lan', cache_dir: cdir } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow',
+		provider: 'local', enabled: '1', routing_table: 'pvx', source_network: 'lan' } },
 		network: {
 			burrow: { '.type': 'interface', private_key: KEY, auto: '1',
 				burrow_managed_routing: '1' },
@@ -1006,7 +1007,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 				burrow_managed: '1', burrow_role: 'steer_lookup',
 				burrow_iface: 'burrow' }
 		}, firewall: {} };
-	let dc = m.disconnect.call({});
+	let dc = m.disconnect.call({ args: { instance: 'main' } });
 	eq('disconnect ok', dc.ok, true);
 	eq('disconnect flips the master switch off', global.MOCK_UCI.burrow.main.enabled, '0');
 	eq('disconnect keeps the interface down', global.MOCK_UCI.network.burrow.auto, '0');
@@ -1017,15 +1018,15 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	// the instance reports 'not_configured' again, but must keep the interface
 	// section and the settings — otherwise "log out" would silently destroy a
 	// configured tunnel the user only wanted to re-key.
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'local', country_code: 'nl', cache_dir: cdir } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow',
+		provider: 'local', country_code: 'nl' } },
 		network: {
 			burrow: { '.type': 'interface', private_key: KEY, auto: '1' },
 			pvpeer: { '.type': 'wireguard_burrow', interface: 'burrow',
 				endpoint_host: '1.2.3.4' }
 		} };
 	let unreg0 = calls('local').unregister || 0;
-	eq('clear_credentials ok', m.clear_credentials.call({}).ok, true);
+	eq('clear_credentials ok', m.clear_credentials.call({ args: { instance: 'main' } }).ok, true);
 	ok('clear_credentials removes the key',
 		global.MOCK_UCI.network.burrow.private_key == null);
 	ok('clear_credentials removes the peer', global.MOCK_UCI.network.pvpeer == null);
@@ -1038,14 +1039,14 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	// The registration goes too, or the dropped key keeps a device slot.
 	eq('clear_credentials unregisters the key through the provider',
 		[ _registration.read('main'), calls('local').unregister ], [ null, unreg0 + 1 ]);
-	eq('the instance is back to not_configured', m.status.call().state, 'not_configured');
+	eq('the instance is back to not_configured', m.status.call({ args: { instance: 'main' } }).state, 'not_configured');
 }
 
 // 9. Instance lifecycle. create/delete deliberately do NOT default to 'main',
 //    because deleting 'main' resets every one of its settings.
 {
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'rpcauth', cache_dir: cdir },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow',
+		provider: 'rpcauth' },
 		local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
 		nosuch1: { '.type': 'account', provider: 'nosuch', label: 'Gone', n: '1' } }, network: {} };
 
@@ -1103,34 +1104,32 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	eq('instances back to one', length(m.instances.call().instances), 1);
 }
 
-// 10. Deleting 'main' resets it to defaults instead of removing the section —
-//     the UI has no way to recreate it, and the migration stamp must survive so
-//     uci-defaults does not re-run an old migration.
+// 10. Deleting 'main' deletes it like any other instance; the schema stamp
+//     lives in globals and stays.
 {
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'local', country_code: 'nl', rotation_enabled: '1', config_version: '1', cache_dir: cdir } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir, config_version: '4' },
+		main: { '.type': 'instance', interface: 'burrow', provider: 'local', country_code: 'nl',
+		rotation_enabled: '1' } },
 		network: { burrow: { '.type': 'interface', private_key: KEY,
 			vpn_type: 'burrow' } } };
 	let rr = m.delete_instance.call({ args: { instance: 'main' } });
-	ok('main reset ok', rr.ok == true && rr.reset == 'main');
-	ok('main section kept', global.MOCK_UCI.burrow.main != null);
-	ok('main options wiped', global.MOCK_UCI.burrow.main.country_code == null &&
-		global.MOCK_UCI.burrow.main.rotation_enabled == null &&
-		global.MOCK_UCI.burrow.main.provider == null);
-	eq('migration stamp kept', global.MOCK_UCI.burrow.main.config_version, '1');
+	ok('main deleted', rr.ok == true && rr.deleted == 'main' && rr.reset == null);
+	ok('main section gone', global.MOCK_UCI.burrow.main == null);
+	eq('migration stamp kept', global.MOCK_UCI.burrow.globals.config_version, '4');
 	ok('main network interface removed', global.MOCK_UCI.network.burrow == null);
+	eq('no instance is left', m.instances.call().instances, []);
 }
 
 // The rpcd object opens ubus connections through status(); none may survive the
 // call, or a polling UI exhausts ubusd's descriptors.
 {
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'local', cache_dir: cdir } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow',
+		provider: 'local' } },
 		network: { burrow: { '.type': 'interface', private_key: KEY } } };
 	global.MOCK_UBUS = { 'network.interface.burrow~status': { up: true, l3_device: 'burrow' } };
 	global.MOCK_UBUS_OPEN = 0;
 	for (let i = 0; i < 10; i++)
-		m.status.call({});
+		m.status.call({ args: { instance: 'main' } });
 	eq('rpcd status leaves no ubus connection open', global.MOCK_UBUS_OPEN, 0);
 }
 
@@ -1164,7 +1163,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 		probe('not an address').ip == null);
 }
 
-unlink(RUN + '/burrow_rotate_state.json');
+unlink(RUN + '/burrow_rotate_state_main.json');
 for (let id in [ 'local', 'rpcauth' ])
 	unlink(CTX.store_path(id));
 for (let n in [ 'main', 'extra', 'bare' ])

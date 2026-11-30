@@ -349,20 +349,29 @@ test('deleting another instance keeps unsaved edits on the selected one', async 
 	assert.equal(ctx.formNode.children, form);
 });
 
+// The selection moves to the row that takes the deleted one's place: media,
+// on the other account, whose locations the page then asks for.
 test('deleting the selected instance moves to another and rebuilds', async () => {
 	let deleted = false;
-	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
-		delete_instance: () => { deleted = true; return { ok: true }; },
+	let uciRef = null;
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
+		delete_instance: (name) => { deleted = true; delete uciRef.burrow[name]; return { ok: true }; },
 		instances: () => ({ instances: [ { instance: 'main', provider: 'acme', account: 'acme1' },
 			...(deleted ? [] : [ { instance: 'spare', provider: 'acme', account: 'acme1' } ]),
 			{ instance: 'media', provider: 'zeta', account: 'zeta1' } ] })
 	} });
+	uciRef = L.uciData;
 	ctx.instance = 'spare';
 	ctx.formNode.children = ctx.buildFormSections();
 	ctx.markDirty();
 	const form = ctx.formNode.children;
-	await ctx.deleteInstance('spare');
-	assert.equal(ctx.instance, 'main');
+	const del = ctx.deleteInstance('spare');
+	await flush();
+	assert.equal(queue.length, 1, 'the next instance\'s locations were not asked for');
+	assert.equal(queue[0].aid, 'zeta1');
+	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await del;
+	assert.equal(ctx.instance, 'media');
 	assert.equal(ctx._dirty, false);
 	assert.equal(ctx.saveBtn.disabled, true);
 	assert.notEqual(ctx.formNode.children, form, 'the form of the deleted instance stayed on screen');

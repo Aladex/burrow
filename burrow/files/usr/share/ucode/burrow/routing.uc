@@ -3207,7 +3207,7 @@ function uninstall(uci) {
 	return out;
 }
 
-return { detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
+return { MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
 	ra_budget_ms,
 	is_lan_side, v6_decline_reason, net_is_way_out, way_out_reason,
 	device_is_lan_side, device_way_out_reason, networks_on_device,

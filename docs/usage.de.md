@@ -64,9 +64,17 @@ dauern. Die Seite folgt dem Verbinden und meldet sein Ergebnis.
 
 ## Anmeldung
 
-Eine frische Installation bringt eine Instanz mit, `main`, ohne Konto. Füge
-zuerst unter **Providers** das Konto hinzu; das Formular von `main` bietet es
-dann unter **Account** an, schon gewählt, wenn es das einzige ist. Ein Konto,
+Eine frische Installation bringt keine Instanz und kein Konto mit. Füge
+zuerst unter **Providers** das Konto hinzu, dann die Instanz mit **Add
+instance** im Reiter Instances; der Dialog bietet das Konto an, schon gewählt,
+wenn es das einzige ist. Bis dahin sagt der Reiter Instances, dass es noch
+keine Instanz gibt, und verweist auf **Add instance**. Wähle danach unter
+**Traffic routing**, was die Instanz trägt: Hake **Route all LAN traffic
+through the VPN** an oder die Netze unter **Steered networks**. Eine neue
+Instanz trägt nichts, bis du das tust, sodass eine erste Einrichtung das LAN
+nicht versehentlich vom Internet trennen kann; bis dahin sagen Statuskarte und
+Formular, dass kein Traffic durch sie geht, verbunden oder nicht, und
+**Choose routing** auf der Karte führt zu diesen Einstellungen. Ein Konto,
 dessen Liste oder Schlüssel eine Anmeldung braucht, zeigt in seiner Zeile
 unter Providers **Sign in**, und der Reiter Instances sagt, wenn eine Instanz
 darauf wartet. Fügst du eine Instanz auf einem Konto hinzu, bei dem du noch
@@ -145,7 +153,7 @@ Servern eines Anbieters. Drei Dinge sind zu wissen:
   Identität hält. Das Entfernen der letzten Datei gibt die Identität nicht
   frei: Die Registrierung hält sie, und die Instanz behält ihren Schlüssel
   und ihre Adressen. Die Ablehnung nennt diese Instanzen: Drücke bei jeder
-  **Reset settings** (bei `main`) oder **Delete** und richte sie neu ein —
+  **Delete** und richte sie neu ein —
   oder drücke **Replace the identity** in der Ablehnung und bestätige. Die
   Notiz wird dann vergessen, die Datei importiert, und die genannten
   Instanzen bekommen bei ihrer nächsten Schlüsselerneuerung (innerhalb eines
@@ -158,8 +166,8 @@ Servern eines Anbieters. Drei Dinge sind zu wissen:
 
 ![Eine Instanz hinzufügen](screenshots/provider-choice.png)
 
-Jede Instanz betreibt ihre eigene WireGuard-Schnittstelle (`burrow` für `main`,
-`pv_<name>` für die übrigen), ihren eigenen Schlüssel und ihre eigene
+Jede Instanz betreibt ihre eigene WireGuard-Schnittstelle (`pv_<name>`),
+ihren eigenen Schlüssel und ihre eigene
 Registrierung bei ihrem Anbieter, ihre eigenen Standorte und ihren eigenen
 Zeitplan und, sofern sie Traffic steuert, ihre eigene Routing-Tabelle und
 Firewall-Zone. Instanzen eines Kontos teilen dessen Sitzung und Serverliste;
@@ -180,11 +188,11 @@ Statuskarte zeigen; die gewählte Zeile schreibt statt der Schaltfläche
 **Delete** in einer Zeile nimmt den Tunnel herunter, entfernt seine
 Schlüsselregistrierung beim Anbieter und beseitigt Schnittstelle,
 Firewall-Objekte und Einstellungen; Netze, die über ihn liefen, fallen auf
-deine übrigen Routen zurück. Bei `main` heißt die Schaltfläche **Reset
-settings**: Der Abschnitt bleibt, weil er die gemeinsamen Cache-Einstellungen
-verankert, und jede Option kehrt zu ihrem Standard zurück.
+deine übrigen Routen zurück. Jede Instanz wird auf dieselbe Weise gelöscht,
+auch die letzte; die Seite wählt dann die Zeile, die an die Stelle der
+gelöschten getreten ist, oder sagt, dass keine Instanz mehr da ist.
 
-Typischer Einsatz: `main` für das LAN und eine zweite Instanz für ein
+Typischer Einsatz: eine Instanz für das LAN und eine zweite für ein
 Gastnetzwerk oder ein Mediengerät, das in einem anderen Land oder über einen
 anderen Anbieter austreten soll.
 

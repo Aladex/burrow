@@ -27,7 +27,31 @@
 //
 // Exits non-zero if the configuration cannot be read, so a caller can tell
 // "could not find out" from "nothing is configured" — the two must never be
-// the same answer to anything that deletes. Any CLI arguments are ignored.
+// the same answer to anything that deletes.
+//
+// `--interface <instance>` prints the one interface that instance owns, the
+// same answer the list gives for it; it exits non-zero when there is no such
+// instance or it owns none.
+//
+// `--owned <instance>` answers a different question, for the same caller:
+// what that instance owns outside its own section. One line per object, then
+// "# owned <n>". An object is owned when it is
+//
+//   * the network interface the instance owns (load_settings' name) and it
+//     is marked vpn_type 'burrow' — the WireGuard key lives on it — or a
+//     wireguard_<interface> peer section of it;
+//   * a network, firewall or dhcp section stamped burrow_managed with that
+//     interface in burrow_iface, or claimed for it (burrow_managed_v6: a
+//     network, device or dhcp section whose IPv6 it switched on);
+//   * a routing-table line this package registered under the instance's
+//     routing_table or its interface name;
+//   * a registration recorded for the instance (it holds a device slot at
+//     the provider).
+//
+// The migration deletes a section only on "# owned 0": anything owned would
+// be left with nothing to release it. A store that cannot be read, a name
+// that is not an instance, or anything else that keeps the question from
+// being answered exits non-zero, which the caller reads as "keep it".
 //
 // The output is FRAMED: the names, then a final "# owners <n>" line. That
 // line is what lets a caller verify it received the whole answer and nothing
@@ -44,6 +68,56 @@ import { cursor } from 'uci';
 const _common = require('burrow.common');
 
 let uci = cursor();
+
+if (length(ARGV) > 0 && ARGV[0] == '--interface') {
+	let name = _common.validate_instance(ARGV[1]);
+	let s = (name && uci.get('burrow', name) == 'instance') ? _common.load_settings(uci, name) : null;
+	if (!s || !s.interface)
+		exit(1);
+	print(s.interface, '\n');
+	exit(0);
+}
+
+if (length(ARGV) > 0 && ARGV[0] == '--owned') {
+	let name = _common.validate_instance(ARGV[1]);
+	if (!name || uci.get('burrow', name) != 'instance')
+		exit(1);
+	let s = _common.load_settings(uci, name);
+	let found = [];
+	let iface = s.interface;
+	// The markers are the ones burrow.routing writes, read from it: a copy
+	// here would drift from them.
+	const _routing = require('burrow.routing');
+	if (iface) {
+		if (uci.get('network', iface) != null && uci.get('network', iface, 'vpn_type') == 'burrow')
+			push(found, 'network.' + iface);
+		for (let conf in [ 'network', 'firewall', 'dhcp' ])
+			uci.foreach(conf, null, function(sec) {
+				if (sec['.type'] == 'wireguard_' + iface ||
+				    (sec[_routing.MARK] == '1' && sec.burrow_iface == iface) || sec[_routing.V6_MARK] == iface)
+					push(found, conf + '.' + sec['.name']);
+			});
+	}
+	let fs = require('fs');
+	let tables = fs.readfile(_routing.RT_TABLES);
+	if (tables == null && fs.stat(_routing.RT_TABLES) != null)
+		exit(1);
+	for (let line in split(tables || '', '\n')) {
+		let t = _routing.rt_table_ours(line);
+		if (t != null && (t == iface || (s.routing_table != '' && t == s.routing_table)))
+			push(found, 'rt_tables ' + t);
+	}
+	let reg = require('burrow.registration').load_all();
+	if (reg.error)
+		exit(1);
+	if (reg.all[name] != null)
+		push(found, 'registration ' + name);
+	for (let f in found)
+		print(f, '\n');
+	print('# owned ', length(found), '\n');
+	exit(0);
+}
+
 let names = _common.list_instances(uci);
 for (let name in names)
 	print(_common.load_settings(uci, name).interface, '\n');

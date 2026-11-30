@@ -210,7 +210,7 @@ function account_with_state(uci, label) {
 	let a = A.create(uci, 'local', label).account;
 	let ctx = I.context(I.provider('local').provider, { uci: uci, scope: { kind: 'account', id: a.id } });
 	ctx.secrets.set('token', 'secret-' + a.id + '-Kq81');
-	let path = C.cache_file_path(C.load_settings(uci), { kind: 'account', id: a.id });
+	let path = C.cache_file_path(C.load_shared(uci), { kind: 'account', id: a.id });
 	SV.write(SV.doc([ SV.server('NL#1') ]), path);
 	CACHE.write_fetch_status({ kind: 'account', id: a.id }, { state: 'done' });
 	return { id: a.id, ctx: ctx, list: path, store: CTX.store_path({ kind: 'account', id: a.id }) };

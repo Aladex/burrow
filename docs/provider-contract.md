@@ -744,8 +744,8 @@ offered as a filter.
 - **Instances:** creating one asks for its account, from the accounts that
   can be used (their provider is loaded and has a plugin, and they are not
   being removed), each with its state. With no account added the dialog
-  offers to add one instead. An instance without an account (a fresh
-  install's `main`) picks one in its form and saves it; with exactly one
+  offers to add one instead. An instance without an account (one kept from
+  an earlier version, say) picks one in its form and saves it; with exactly one
   usable account, that one is the form's choice from the start. An instance
   that has an account moves to another through `set_instance_account`: the
   page asks for a preview, says in sentences what is kept, dropped and

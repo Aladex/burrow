@@ -148,13 +148,13 @@ test('the selected row is tinted enough to see, not a 1% wash', () => {
 
 // ── 2. destructive buttons that say what they do ─────────────────────────
 
-test('main offers Reset settings and the others Delete, each with what it does', async () => {
+test('every instance offers Delete, main included, with what it does', async () => {
 	const { ctx } = await page();
 	const rm = (name) => findAllClass(instRow(ctx, name), 'cbi-button-remove')[0];
-	assert.equal(text(rm('main')), 'Reset settings');
-	assert.match(rm('main').attrs.title, /returns every setting of main to its default/);
-	assert.equal(text(rm('media')), 'Delete');
-	assert.match(rm('media').attrs.title, /Deletes the instance/);
+	for (const name of [ 'main', 'media' ]) {
+		assert.equal(text(rm(name)), 'Delete');
+		assert.match(rm(name).attrs.title, /Deletes the instance/);
+	}
 });
 
 test('deleting a running instance names the networks that lose the VPN', async () => {
@@ -166,15 +166,15 @@ test('deleting a running instance names the networks that lose the VPN', async (
 		'a disabled instance takes nothing down');
 });
 
-test('resetting main says why it is reset rather than deleted, and what stops', async () => {
+test('deleting main is a delete like any other, and says what stops', async () => {
 	const { view, ctx } = await page();
 	ctx.showDeleteInstanceModal('main', EV);
 	const m = lastModal(view);
-	assert.equal(m.title, 'Reset the settings of "main"?');
-	assert.match(text(m.children), /cannot be deleted; this clears it instead/);
+	assert.equal(m.title, 'Delete instance "main"?');
+	assert.match(text(m.children), /its interface, firewall objects and settings are removed/);
 	assert.match(text(m.children), /lan and guest go back to your internet connection/);
 	const confirm = findAllClass(m.children, 'cbi-button-negative')[0];
-	assert.equal(text(confirm), 'Reset settings');
+	assert.equal(text(confirm), 'Delete');
 });
 
 test('Disable is not drawn like Delete, and says it can be undone', async () => {

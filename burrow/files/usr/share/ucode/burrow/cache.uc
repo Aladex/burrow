@@ -790,7 +790,7 @@ function refresh(uci, id, opts) {
 	}
 	for (let k, v in (opts || {}))
 		o[k] = v;
-	let path = _common.cache_file_path(_common.load_settings(uci), id);
+	let path = _common.cache_file_path(_common.load_shared(uci), id);
 	let res = fetch_and_build(r.provider, path, o);
 	res.path = path;
 	return res;

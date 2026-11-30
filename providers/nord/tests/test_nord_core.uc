@@ -63,10 +63,10 @@ function api(credentials_status) {
 
 function config(extra) {
 	let main = { '.type': 'instance', provider: 'nord', interface: 'burrow', enabled: '1', hop_mode: 'single',
-		country_code: 'ee', cache_dir: RUN, auto_routing: '1', vpn_dns: 'threat' };
+		country_code: 'ee', auto_routing: '1', vpn_dns: 'threat' };
 	for (let k, v in (extra || {}))
 		main[k] = v;
-	global.MOCK_UCI = { burrow: { main: main }, network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: RUN }, main: main }, network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } },
 		firewall: {}, dhcp: {} };
 	return cursor();
 }

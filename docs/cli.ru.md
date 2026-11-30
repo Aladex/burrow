@@ -12,14 +12,18 @@
 Сессии, списки серверов и параметры провайдера принадлежат **аккаунту**
 (`config account` в `/etc/config/burrow`; у одного провайдера на роутере их
 может быть несколько). Метод, который работает с аккаунтом, принимает
-`account`. Если он не задан, используется аккаунт инстанса `instance` (по
-умолчанию `main`); `provider` вместо него называет аккаунт провайдера, пока он
-у провайдера ровно один, и отклоняется с `code: 'invalid_input'`, когда их
-несколько (`no_account`, когда нет ни одного).
+`account`. Если он не задан, используется аккаунт инстанса `instance`;
+`provider` вместо него называет аккаунт провайдера, пока он у провайдера ровно
+один, и отклоняется с `code: 'invalid_input'`, когда их несколько
+(`no_account`, когда нет ни одного).
+
+Инстанса по умолчанию нет: метод, который работает с инстансом, требует
+`instance`, а без него отвечает `code: 'invalid_input'` с ошибкой, которая так
+и говорит; несуществующий инстанс — это `no such instance`. В примерах
+используется инстанс с именем `home`.
 
 ```bash
-ubus call burrow status                    # состояние 'main' в рантайме
-ubus call burrow status '{"instance":"media"}'
+ubus call burrow status '{"instance":"home"}'   # состояние одного инстанса в рантайме
 ubus call burrow instances                 # состояние всех настроенных инстансов
 ubus call burrow providers                 # установленные провайдеры и то, что они предлагают
 ubus call burrow accounts                  # аккаунты: провайдер, имя, инстансы, уровень тарифа
@@ -40,18 +44,18 @@ ubus call burrow locations '{"account":"nord1"}'        # кэшированно
 ubus call burrow servers '{"account":"proton1","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
 ubus call burrow refresh_locations '{"account":"proton1"}'   # асинхронное обновление списка серверов
 ubus call burrow refresh_status '{"account":"proton1"}'      # ход этого обновления
-ubus call burrow external_ip '{"instance":"main"}'       # публичный IP, видимый через туннель
-ubus call burrow key_renew '{"instance":"main"}'         # продлить регистрацию ключа сейчас
-ubus call burrow apply '{"instance":"main"}'             # перестроить пира, поднять туннель; ждёт
-ubus call burrow apply_start '{"instance":"main"}'       # то же отдельно; возвращается сразу
+ubus call burrow external_ip '{"instance":"home"}'       # публичный IP, видимый через туннель
+ubus call burrow key_renew '{"instance":"home"}'         # продлить регистрацию ключа сейчас
+ubus call burrow apply '{"instance":"home"}'             # перестроить пира, поднять туннель; ждёт
+ubus call burrow apply_start '{"instance":"home"}'       # то же отдельно; возвращается сразу
 ubus call burrow apply_status                          # ход и результат этого подключения
-ubus call burrow rotate_now '{"instance":"main"}'       # разовая ротация
-ubus call burrow disconnect '{"instance":"main"}'       # инстанс выключен, туннель вниз, маршрутизация отпущена
-ubus call burrow clear_credentials '{"instance":"main"}' # ключ и регистрация удалены, настройки остались
+ubus call burrow rotate_now '{"instance":"home"}'       # разовая ротация
+ubus call burrow disconnect '{"instance":"home"}'       # инстанс выключен, туннель вниз, маршрутизация отпущена
+ubus call burrow clear_credentials '{"instance":"home"}' # ключ и регистрация удалены, настройки остались
 ubus call burrow create_instance '{"instance":"media","account":"nord1"}'
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","preview":true}'  # что изменит перенос
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","confirm":{"vpn_dns":"off"}}'
-ubus call burrow delete_instance '{"instance":"media"}'  # 'main' сбрасывается, а не удаляется
+ubus call burrow delete_instance '{"instance":"media"}'  # туннель, регистрация, интерфейс и секция
 ubus call burrow provider_rpc '{"account":"proton1","method":"client_versions"}'
 ubus call burrow provider_rpc_write '{"account":"wireguard1","method":"...","args":{...}}'
 ubus call burrow set_provider_options '{"account":"proton1","values":{"app_version":""}}'
@@ -119,10 +123,10 @@ WAN. Выключенный инстанс остаётся опущенным, 
 
 ```json
 {
-  "instance": "main", "provider": "proton", "account": "proton1", "account_label": "Home",
+  "instance": "home", "provider": "proton", "account": "proton1", "account_label": "Home",
   "account_pending": null, "plan": { "tier": 2, "known": true, "note": null },
   "runnable": true, "hop_mode": "standard",
-  "enabled": true, "configured": true, "fixed": false, "interface": "burrow",
+  "enabled": true, "configured": true, "fixed": false, "interface": "pv_home",
   "state": "connected", "gateway": "NL#112", "entry": null,
   "location": { "country": "nl", "city": "nl-amsterdam" },
   "endpoint": "185.107.56.180:51820", "latest_handshake_seconds": 38,
@@ -174,12 +178,14 @@ ubus call burrow servers '{"account":"proton1","locations":["us"],"hop_mode":"st
 
 ```sh
 burrow-apply [instance]        # подключить инстанс сейчас; печатает результат, код выхода 1 при неудаче
-burrow-rotate [instance]       # ротировать инстанс сейчас
+burrow-rotate [instance]       # ротировать инстанс сейчас, код выхода 1 при неудаче
 burrow-cache-update [list]     # обновить один список серверов или все используемые
 burrow-uplink                  # один проход по пути самих туннелей; печатает, что сделал с каждым инстансом
 ```
 
-`instance` по умолчанию `main`. Список серверов называется по своему провайдеру
+Без `instance` `burrow-apply` и `burrow-rotate` работают с единственным
+инстансом; если инстансов нет или их несколько, они завершаются с кодом 2 и
+называют существующие инстансы. Список серверов называется по своему провайдеру
 (`proton`, общий для всех аккаунтов Proton) или `account:<id>` для аккаунта, у
 которого свой список (`account:wireguard1`). `burrow-apply` — тот воркер, который запускает
 асинхронное подключение со страницы; `burrow-rotate` и `burrow-cache-update` —

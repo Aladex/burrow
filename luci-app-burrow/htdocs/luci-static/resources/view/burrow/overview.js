@@ -559,9 +559,9 @@ return view.extend({
 			var known = function (id) {
 				return data.accounts.some(function (a) { return a.id === id; });
 			};
-			// An instance without an account (a fresh install's 'main') with
-			// exactly one account to give it: that one is the form's choice
-			// from the start, as the account select shows it.
+			// An instance without an account with exactly one account to give
+			// it: that one is the form's choice from the start, as the account
+			// select shows it.
 			if (!aid || !known(aid)) {
 				aid = '';
 				var usable = data.accounts.filter(function (a) {
@@ -766,7 +766,7 @@ return view.extend({
 	// more, and its form rebuilt when either changes, or when the first
 	// usable account appears where the form had none to offer.
 	syncFormAccounts: function () {
-		if (!this.formNode || this._formLoading || this._building)
+		if (!this.formNode || this._formLoading || this._building || !this.instance)
 			return null;
 		if (this.boundAccount()) {
 			this.fillAccountSelect();
@@ -825,8 +825,8 @@ return view.extend({
 	// built from uci: none for an instance bound to an account, and for one
 	// that is not, the only account it can use when there is exactly one. A
 	// select with a single option has nothing to change, so the choice it
-	// shows has to be the form's state from the start, or the shipped
-	// accountless 'main' could never be configured.
+	// shows has to be the form's state from the start, or an accountless
+	// instance could never be configured.
 	defaultFormAccount: function () {
 		if (this.boundAccount())
 			return '';
@@ -1106,16 +1106,12 @@ return view.extend({
 								return this.selectInstance(st.instance)
 									.then(L.bind(this.focusFormHeading, this, st.instance));
 							}, this) }, nodes(_('Edit'))),
-					// main cannot be deleted, only returned to its defaults:
-					// the label says which of the two this button does.
 					E('button', {
 						class: 'cbi-button cbi-button-remove',
 						'data-bw-focus': 'del:' + st.instance,
-						title: st.instance === 'main'
-							? _('Removes the key registration and returns every setting of main to its default')
-							: _('Deletes the instance, its tunnel and its settings'),
+						title: _('Deletes the instance, its tunnel and its settings'),
 						click: L.bind(this.showDeleteInstanceModal, this, st.instance)
-					}, nodes(st.instance === 'main' ? _('Reset settings') : _('Delete')))
+					}, nodes(_('Delete')))
 				]))
 			])));
 		}, this));
@@ -1126,7 +1122,8 @@ return view.extend({
 			dom.content(this.instancesNode, nodes(E('fieldset', { class: 'cbi-section' }, nodes([
 				E('legend', {}, nodes(_('VPN instances'))),
 				E('div', { class: 'cbi-section-node' }, nodes([
-					E('div', {}, nodes(rows)),
+					E('div', {}, nodes(rows.length ? rows : [ E('p', { class: 'bw-inst-none' },
+						nodes(_('No VPN instance yet. Add instance creates one: it runs its own tunnel on one of your accounts.'))) ])),
 					E('div', { style: 'margin-top:.6em' }, nodes([
 						E('button', {
 							class: 'cbi-button cbi-button-add',
@@ -1432,10 +1429,8 @@ return view.extend({
 		// The row underneath selects; the button must not trigger it.
 		if (ev)
 			ev.stopPropagation();
-		var main = (name === 'main');
-		var lines = [ E('p', {}, nodes(main
-			? _('main is the default instance and cannot be deleted; this clears it instead. The tunnel is taken down, its key registration is removed at the provider, the key, interface and firewall objects are removed, and every setting returns to its default. Other instances are not affected.')
-			: _('The tunnel is taken down, its key registration is removed at the provider, and its interface, firewall objects and settings are removed. Networks routed through it fall back to your other routes.'))) ];
+		var lines = [ E('p', {}, nodes(
+			_('The tunnel is taken down, its key registration is removed at the provider, and its interface, firewall objects and settings are removed. Networks routed through it fall back to your other routes.'))) ];
 		// What stops right now, when the tunnel is up: said by name.
 		var st = this.statusOf(name) || {};
 		var nets = this.instanceNetworks(name);
@@ -1443,14 +1438,13 @@ return view.extend({
 			lines.push(E('p', {}, nodes(this.instanceNetworkCount(name) > 1
 				? _('%s go back to your internet connection without the VPN.').format(nets)
 				: _('%s goes back to your internet connection without the VPN.').format(nets))));
-		ui.showModal(main ? _('Reset the settings of "main"?')
-			: _('Delete instance "%s"?').format(name), lines.concat([
+		ui.showModal(_('Delete instance "%s"?').format(name), lines.concat([
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
 				' ',
 				E('button', { class: 'cbi-button cbi-button-negative',
 					click: L.bind(this.deleteInstance, this, name) },
-					nodes(main ? _('Reset settings') : _('Delete')))
+					nodes(_('Delete')))
 			]))
 		]));
 	},
@@ -1503,6 +1497,11 @@ return view.extend({
 		// user may select another instance or edit meanwhile: then the answer
 		// updates the instance list and the status, and leaves that form alone.
 		var still = this.formTicket();
+		// The rows as they are now: the selection moves to the row that takes
+		// the deleted one's place, or to the one before it when it was the
+		// last.
+		var before = (this.instances || []).map(function (x) { return x.instance; });
+		var at = before.indexOf(name);
 		var n = this.notice(_('Deleting instance "%s"…').format(name), 'info');
 		return callDeleteInstance(name).then(L.bind(function (res) {
 			this.dismiss(n);
@@ -1510,26 +1509,29 @@ return view.extend({
 				this.notice(_('Delete failed: %s').format(res.error), 'error');
 				return;
 			}
-			this.notice(res && res.reset
-				? _('Instance "%s" was reset to defaults.').format(name)
-				: _('Instance "%s" deleted.').format(name), 'info', 6000);
+			this.notice(_('Instance "%s" deleted.').format(name), 'info', 6000);
 			uci.unload('burrow');
 			return uci.load('burrow').then(L.bind(function () {
-				return this.refreshStatus();
-			}, this)).then(L.bind(function () {
+				// The user moved on meanwhile: the list and the status follow,
+				// the form they are on is left alone.
 				if (!still())
-					return false;
-				// The form is rebuilt when its instance went away or was the
-				// one reset, and otherwise only when it holds no edits: the
-				// steered-network locks it shows may have changed, but an
-				// unrelated delete must not throw away unsaved changes.
-				var gone = !this.statusOf(this.instance);
-				if (!gone && this.instance !== name && this._dirty)
-					return false;
-				if (gone)
-					this.instance = (this.instances && this.instances.length)
-						? this.instances[0].instance : 'main';
-				still = this.formTicket();
+					return this.refreshStatus();
+				// The form is rebuilt when its instance went away, and
+				// otherwise only when it holds no edits: the steered-network
+				// locks it shows may have changed, but an unrelated delete must
+				// not throw away unsaved changes.
+				var gone = (this.instance === name) || uci.get('burrow', this.instance, '.type') !== 'instance';
+				if (!gone && this._dirty)
+					return this.refreshStatus();
+				// Settled here, before the status poll's account sync runs: on
+				// a form whose section is gone it would rebuild that form.
+				if (gone) {
+					var left = before.filter(function (x) {
+						return x !== name && uci.get('burrow', x, '.type') === 'instance';
+					});
+					var i = Math.min(Math.max(at, 0), left.length - 1);
+					this.instance = (i >= 0) ? left[i] : null;
+				}
 				this._dirty = false;
 				if (this.saveBtn) this.saveBtn.disabled = true;
 				if (this.discardBtn) this.discardBtn.disabled = true;
@@ -1538,12 +1540,26 @@ return view.extend({
 				this.forgetExternalIp();
 				this.updateInstancesTable();
 				this.updateStatusBand();
-				return this.ensureLocations();
-			}, this)).then(L.bind(function (current) {
-				if (!current || !still())
-					return;
-				// The deleted or reset instance's own form is rebuilt.
-				dom.content(this.formNode, nodes(this.buildFormSections()));
+				still = this.formTicket();
+				// The form on screen is the deleted instance's, or one about to
+				// be rebuilt: it goes now, before anything is awaited, and a
+				// Save is refused until the new one is built (saveProblem). An
+				// edit to the old widgets would otherwise be saved into the
+				// instance now selected.
+				if (this.instance) {
+					this.showFormLoading();
+				} else {
+					this._formLoading = false;
+					dom.content(this.formNode, nodes(this.buildFormSections()));
+				}
+				return this.refreshStatus().catch(function () { return null; }).then(L.bind(function () {
+					return (still() && this.instance) ? this.ensureLocations() : false;
+				}, this)).then(L.bind(function (current) {
+					if (!current || !still())
+						return;
+					// The form of the instance now selected is rebuilt.
+					dom.content(this.formNode, nodes(this.buildFormSections()));
+				}, this));
 			}, this));
 		}, this)).catch(L.bind(function (e) {
 			this.dismiss(n);
@@ -4230,11 +4246,10 @@ return view.extend({
 
 	// ── an account's provider settings ───────────────────────────────────
 
-	// The section that holds shared options (the cache directory): 'globals'
-	// when the config has one, 'main' otherwise, the same rule the backend
-	// reads by.
+	// The section that holds the shared options (the cache directory): the
+	// backend reads them from `globals` and nowhere else.
 	globalsSection: function () {
-		return uci.get('burrow', 'globals') ? 'globals' : 'main';
+		return 'globals';
 	},
 
 	// The declaration of one of a provider's options (§11 of the contract).
@@ -4616,6 +4631,12 @@ return view.extend({
 	updateStatusBand: function () {
 		if (!this.stateEl)
 			return;
+		// No instance, no state to show: the instances list says what to do.
+		if (!this.instance) {
+			this.stateEl.className = 'bw-state';
+			dom.content(this.stateEl, nodes([]));
+			return;
+		}
 		var st = this.status || {};
 		var cls = 'bw-card bw-state';
 
@@ -4732,6 +4753,18 @@ return view.extend({
 			this.plugin(pid).hopModes[st.hop_mode] && this.plugin(pid).hopModes[st.hop_mode].statusNote;
 		if (hopNote)
 			notes.push(hopNote);
+		// An instance that routes nothing passes no traffic, connected or
+		// not: said plainly, with the way to the controls that change it.
+		var rmode = (st.routing || {}).mode;
+		if (this.instance && rmode !== 'manual' && !this.instanceNetworks(this.instance))
+			notes.push([ this.noRouteText(((st.routing || {}).networks || []).length > 0), ' ',
+				E('button', { class: 'cbi-button bw-choose-routing', 'data-bw-focus': 'choose-routing',
+					click: L.bind(function (ev) {
+						if (ev && ev.preventDefault)
+							ev.preventDefault();
+						if (this.autoRouting && this.autoRouting.focus)
+							this.autoRouting.focus();
+					}, this) }, nodes(_('Choose routing'))) ]);
 		if (v6note)
 			notes.push(v6note);
 		// Said only while it is true, and only while IPv6 really is on the
@@ -4833,7 +4866,7 @@ return view.extend({
 		var inst = this.instance;
 		var seq = this.accountsRequest();
 		return Promise.all([
-			callStatus(inst).catch(function () { return null; }),
+			inst ? callStatus(inst).catch(function () { return null; }) : null,
 			callInstances().catch(function () { return null; }),
 			callAccounts().catch(function () { return null; }),
 			Promise.all(ids.map(function (id) {
@@ -5056,7 +5089,7 @@ return view.extend({
 	},
 
 	// The account row: always a select. For an instance without an account
-	// (a fresh install's 'main') the choice is part of the form and saved
+	// the choice is part of the form and saved
 	// with it; for one that has an account, picking another moves it there
 	// through set_instance_account, after a preview of what that changes.
 	buildAccountRow: function () {
@@ -5484,6 +5517,9 @@ return view.extend({
 	buildFormSections: function () {
 		this.refs = {};
 		this._formLoading = false;
+		// Nothing to edit until an instance exists.
+		if (!this.instance)
+			return [];
 		// Building the form fires the same change paths as user input; the
 		// guard keeps programmatic construction from marking it dirty.
 		this._building = true;
@@ -5540,13 +5576,14 @@ return view.extend({
 		var rt = (this.status || {}).routing || {};
 		var body = E('div', { class: 'cbi-section-node' });
 		this.autoRouting = null;
+		this.noRouteNote = null;
 		this.steerBoxes = {};
 		this.steerRow = null;
 		this.v6Sel = null;
 		this.v6Only = null;
 		this.v6OnlyRow = null;
 
-		var iface = (this.status || {}).interface || g('interface', 'burrow');
+		var iface = (this.status || {}).interface || g('interface', 'pv_' + this.instance);
 		var tbl = g('routing_table', '') || iface;
 		body.appendChild(this.row(_('Interface and table'), [
 			E('span', { class: 'bw-inline-note' },
@@ -5636,6 +5673,12 @@ return view.extend({
 				_('Without "Route all LAN traffic", only the networks ticked here go through this instance; the others keep using your internet connection directly.'));
 			if (nets.length)
 				body.appendChild(this.steerRow);
+			// Nothing is routed until the user picks it: said under the
+			// controls that change it, while it is true.
+			this.noRouteNote = this.row('', [ E('div', { class: 'cbi-value-description bw-inline-note' },
+				nodes(this.noRouteText(nets.length > 0))) ]);
+			this.noRouteNote.classList.add('bw-noroute');
+			body.appendChild(this.noRouteNote);
 			// The label names the networks it covers, kept current by
 			// onRoutingToggle(): this instance's, never another's.
 			this.ksLabel = E('span', {}, nodes(_('Block LAN internet access while the VPN is down')));
@@ -5665,6 +5708,14 @@ return view.extend({
 			E('legend', {}, nodes(_('Traffic routing'))),
 			body
 		]));
+	},
+
+	// What an instance that routes nothing is told, naming the controls that
+	// change it; `steer` when there are networks to steer.
+	noRouteText: function (steer) {
+		return steer
+			? _('No traffic goes through this instance yet. Tick "Route all LAN traffic through the VPN" or choose Steered networks under Traffic routing.')
+			: _('No traffic goes through this instance yet. Tick "Route all LAN traffic through the VPN" under Traffic routing.');
 	},
 
 	// Logical networks another instance already steers, mapped to its name.
@@ -5714,6 +5765,7 @@ return view.extend({
 		var on = auto || this.steeredNetworks().length > 0;
 		if (this.steerRow) this.steerRow.classList.toggle('hidden', !!auto);
 		if (this.ksRow) this.ksRow.classList.toggle('hidden', !on);
+		if (this.noRouteNote) this.noRouteNote.classList.toggle('hidden', !!on);
 		if (this.ksLabel) {
 			var steered = this.steeredNetworks();
 			dom.content(this.ksLabel, nodes(auto
@@ -5926,11 +5978,9 @@ return view.extend({
 		var self = this;
 		var g = function (o, d) { return uci.get('burrow', self.instance, o) || d; };
 		var gs = function (o, d) { return uci.get('burrow', self.globalsSection(), o) || d; };
-		// The server-list cache options are shared by all instances. Said on
-		// the other instances: editing them here changes something global.
+		// The server-list cache options are shared by all instances: editing
+		// them here changes something global, and the form says so.
 		var shared = function (text) {
-			if (self.instance === self.globalsSection())
-				return text;
 			var note = _('Shared by all instances.');
 			return text ? text + ' ' + note : note;
 		};
@@ -5987,7 +6037,7 @@ return view.extend({
 		var aid = this.accountId();
 		var listed = this.accountUsable(aid);
 		var body = E('div', { class: 'cbi-section-node' }, nodes([
-			this.row(_('Interface name'), [ this.input('interface', 'text', g('interface', 'burrow')) ],
+			this.row(_('Interface name'), [ this.input('interface', 'text', g('interface', 'pv_' + this.instance)) ],
 				_('Name of the managed WireGuard interface. Changing it after setup recreates the tunnel under the new name and leaves the old interface\'s firewall and routing objects behind.')),
 			this.row(_('Routing table'), [ this.input('routing_table', 'text', g('routing_table', ''), { placeholder: 'main' }) ],
 				_('Custom routing table. Empty means the interface name when steering, otherwise the main table.')),
@@ -6110,8 +6160,12 @@ return view.extend({
 		[ 'interface', 'routing_table', 'verify_timeout', 'max_retries', 'mtu' ].forEach(L.bind(function (k) {
 			if (this.refs[k]) setv(k, (this.refs[k].value || '').trim());
 		}, this));
-		if (this.refs.cache_dir)
+		if (this.refs.cache_dir) {
+			// LuCI sets options only in a section that exists.
+			if (!uci.get('burrow', this.globalsSection()))
+				uci.add('burrow', 'globals', this.globalsSection());
 			setv('cache_dir', (this.refs.cache_dir.value || '').trim(), this.globalsSection());
+		}
 
 		// The provider's options of this instance write their own `<id>_*`.
 		var ib = this._instSettings;
@@ -6312,8 +6366,9 @@ return view.extend({
 		this._provRows = {};
 		this._provOrder = [];
 		this._provOpen = {};
-		// The first instance is the one the page opens on.
-		this.instance = this.instances.length ? this.instances[0].instance : 'main';
+		// The first instance is the one the page opens on; with none there is
+		// nothing to edit, and the instances list says how to add one.
+		this.instance = this.instances.length ? this.instances[0].instance : null;
 		this.status = this.statusOf(this.instance) || {};
 		this.formAccount = data.formAccount || '';
 		this.locations = data.locations || {};
