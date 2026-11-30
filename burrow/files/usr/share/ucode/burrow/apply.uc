@@ -251,6 +251,10 @@ function saved_fits_entry(saved, s, pin_id) {
 // reason stamped (not for a list that could not be read, which is no fault
 // of the pin); null when there is nothing in the way.
 function entry_pin_refusal(uci, cache, s) {
+	// Chosen locations with none chosen: there is no entry to pick, and
+	// picking anywhere would be an entry nobody asked for.
+	if (s.mode_entry == 'select' && s.entry_mode == 'locations' && !length(s.entry_locations || []))
+		return { error: 'the entry is set to chosen locations, but none is chosen' };
 	let pin = pinned_entry(cache, s);
 	if (!pin || !pin.error)
 		return null;
@@ -284,6 +288,8 @@ function build_peer(env, server) {
 		// zone table is loaded only here, by a process that picks an entry
 		// near it), whatever locations stay stored.
 		let chosen = s.entry_mode == 'locations';
+		if (chosen && !length(s.entry_locations || []))
+			return { error: 'the entry is set to chosen locations, but none is chosen' };
 		let place = chosen ? null : require('burrow.zones').router_place(env.uci || cursor());
 		let e = _select.pick_entry(env.cache, chosen ? s : { ...s, entry_locations: [] }, server, place);
 		if (!e)
@@ -436,6 +442,9 @@ function connect_one(uci, iface, server, env) {
 	}
 	write_relay(uci, iface, server, b.peer, env.res.s, b.entry, b.entry_basis, b.entry_zone);
 	uci.commit('network');
+	// Something of this attempt is on the interface now (a rollback that
+	// declines to restore leaves it, burrow.apply saved_fits_entry).
+	env.written = true;
 	return bring_up(iface, uci);
 }
 
@@ -1284,6 +1293,14 @@ function apply_inner(uci, instance) {
 	// a pinned exit stays when it does not answer.
 	if (saved && !saved_fits_entry(saved, s, pin_id)) {
 		settle_ipv6(uci, s);
+		// Nothing of the configured entry got written (the provider refused
+		// every peer before that): the old peer is still the one up, and is
+		// left so rather than taken down. The status says it is not the
+		// configured entry; the next attempt tries again.
+		if (!env.written)
+			return { state: 'failure', restored: false,
+				error: 'could not reach any server for the current selection; nothing was changed, the previous ' +
+					'connection is still up' };
 		return { state: 'failure', restored: false,
 			error: 'could not reach any server for the current selection; the previous connection did not ' +
 				'enter as configured, so it was not restored' };

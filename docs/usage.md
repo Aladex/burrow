@@ -256,7 +256,12 @@ status card says why until you pick another or choose another kind of entry.
 A failed connect never falls back to a previous connection that entered
 elsewhere, or not at all. Save refuses a specific server with none picked, or
 the same server as the pinned exit. A move to another account drops the pin,
-since a server belongs to one account's list.
+since a server belongs to one account's list; when that leaves the entry
+nothing to enter by (the pin of a specific server, or every chosen location),
+the entry goes back to Automatic and the move's preview says so. If a connect
+cannot set up the configured entry at all (the provider refuses before
+anything is written), the previous connection stays up and the status card
+says the configured entry is not in use yet; the next attempt tries again.
 
 **Locations** is the set the instance connects and rotates across. Picking a
 country adds the whole country; **Show cities** on its right expands that

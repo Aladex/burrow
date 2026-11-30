@@ -214,10 +214,17 @@ function status(uci, instance) {
 		// The pinned entry server of a mode whose entry the core selects, and
 		// why it cannot be used when the last apply or rotation found so
 		// (burrow.apply entry_pin_refusal); null without a pin.
+		// The reason is the stamped one, or 'not_applied' while the peer up is
+		// not entered through the pin (nothing of it could be written yet:
+		// the previous connection is still the one up).
 		entry_pin: (s.mode_entry == 'select' && s.entry_mode == 'server' && s.entry_fixed_server != null &&
 			s.entry_fixed_server != '')
-			? { server: s.entry_fixed_server, unmet: uci.get('network', iface, 'burrow_entry_pin_unmet') }
+			? { server: s.entry_fixed_server, unmet: uci.get('network', iface, 'burrow_entry_pin_unmet') ||
+				((peer && uci.get('network', peer, 'burrow_entry') != s.entry_fixed_server) ? 'not_applied' : null) }
 			: null,
+		// A mode whose entry the core selects, on a peer without an entry: the
+		// one-hop connection from before is still the one up.
+		entry_missing: (s.mode_entry == 'select' && peer != null && !uci.get('network', peer, 'burrow_entry')) ? true : null,
 		// Whether IPv6 goes through the tunnel and, when it does not, why —
 		// the answer depends on the gateway, so it cannot be read off the
 		// configuration alone. Re-answered below once the state machine has

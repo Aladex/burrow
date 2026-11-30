@@ -358,8 +358,10 @@ function rotate_inner(uci, instance) {
 	// A saved peer that does not enter as configured is not put back (see
 	// apply.saved_fits_entry): the last candidate stays for the next attempt.
 	if (saved && !_apply.saved_fits_entry(saved, s, pin_id))
-		return { error: 'no working server found; the previous connection did not enter as configured, ' +
-			'so it was not restored', restored: false };
+		return env.written ? { error: 'no working server found; the previous connection did not enter as ' +
+				'configured, so it was not restored', restored: false }
+			: { error: 'no working server found; nothing was changed, the previous connection is still up',
+				restored: false };
 	// The rollback runs against what is left of the whole budget (the
 	// reserve): an ifup that blocks is killed at the end of it, and said so.
 	let back_up = null;

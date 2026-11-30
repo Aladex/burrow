@@ -274,7 +274,13 @@ gescheiterter Verbindungsaufbau kehrt nie zu einer früheren Verbindung zurück,
 die anderswo oder gar nicht eintrat. Save lehnt einen bestimmten Server ab,
 wenn keiner gewählt ist oder er der festgelegte Ausgangsserver ist. Ein Umzug
 auf ein anderes Konto hebt die Festlegung auf, denn ein Server gehört zur
-Liste eines Kontos.
+Liste eines Kontos; bleibt dem Eintritt danach nichts, worüber er eintreten
+kann (der festgelegte Server oder alle gewählten Standorte fallen weg), geht er
+auf Automatic zurück, und die Vorschau des Umzugs sagt das. Kann eine
+Verbindung den eingestellten Eintritt gar nicht einrichten (der Anbieter lehnt
+ab, bevor etwas geschrieben ist), bleibt die vorige Verbindung bestehen, und
+die Statuskarte sagt, dass der eingestellte Eintritt noch nicht genutzt wird;
+der nächste Versuch probiert es erneut.
 
 **Locations** ist die Menge, innerhalb derer die Instanz verbindet und rotiert.
 Ein Klick auf ein Land wählt es komplett aus, und **Show cities** rechts daneben

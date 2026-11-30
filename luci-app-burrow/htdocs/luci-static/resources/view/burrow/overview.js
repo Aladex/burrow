@@ -1955,10 +1955,13 @@ return view.extend({
 					return false;
 				return !onlyV6 || this.relayHasV6(r);
 			}, this));
-			if (userEdit && !reachable) {
+			// The entry's pin is kept whatever the list says: unused while its
+			// mode is inactive, and shown missing and refused on Save while it
+			// is active (saveProblem).
+			if (exit && userEdit && !reachable) {
 				v._serverChosen = '';
 				this.markDirty();
-			} else {
+			} else if (exit) {
 				v._serverChosen = pinned;
 			}
 			repaint();
@@ -5094,9 +5097,14 @@ return view.extend({
 			notes.push(enote);
 		// A pinned entry server the last apply or rotation could not use:
 		// nothing connects until it can, or the entry server is Automatic.
-		if (st.entry_pin && st.entry_pin.unmet)
+		if (st.entry_pin && st.entry_pin.unmet === 'not_applied')
+			notes.push(_('The pinned entry is not in use yet; the previous connection is still up.'));
+		else if (st.entry_pin && st.entry_pin.unmet)
 			notes.push(_('The pinned entry server %s cannot be used: %s. Nothing connects until it can, or until the entry server is set to Automatic.')
 				.format(st.entry_pin.server, st.entry_pin.unmet));
+		// Multihop asked for, a one-hop connection still up.
+		if (st.entry_missing)
+			notes.push(_('Multihop is not in use yet; the previous one-hop connection is still up.'));
 		// An instance that routes nothing passes no traffic, connected or
 		// not: said plainly, with the way to the controls that change it.
 		var rmode = (st.routing || {}).mode;
@@ -5558,6 +5566,8 @@ return view.extend({
 		if (unset.indexOf('entry_fixed_server') >= 0)
 			out.changes.push(_('The pinned entry server %s is dropped: a server belongs to one account\'s list.')
 				.format(uci.get('burrow', inst, 'entry_fixed_server') || ''));
+		if (set.entry_mode === 'auto')
+			out.changes.push(_('The entry goes back to Automatic.'));
 		[ [ 'locations', _('locations'), _('Until you pick new ones, any of its servers may be used.') ],
 			[ 'entry_locations', _('entry locations'), _('Until you pick new ones, the entry is chosen automatically, near this router.') ]
 		].forEach(L.bind(function (w) {
@@ -6770,6 +6780,10 @@ return view.extend({
 				return _('Pick the entry server, or set the entry to Automatic.');
 			if (this._serverChosen && this._serverChosen === epin)
 				return _('The entry and the exit are the same server. Pick another entry or exit server.');
+			var es = this.entrySrv;
+			if (es._serverData && !es._serverError && !this.skRelayByHost(es, epin))
+				return _('The entry server %s is not in the server list. Pick another, or set the entry to Automatic.')
+					.format(epin);
 		}
 		var ib = this._instSettings;
 		return (ib && typeof ib.validate === 'function') ? (ib.validate() || null) : null;

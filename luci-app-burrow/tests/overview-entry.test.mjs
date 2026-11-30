@@ -313,6 +313,27 @@ test('a list that arrives after sign-in makes the entry server control usable, a
 	assert.ok(ctx.entrySrv._serverData && ctx.entrySrv._serverData.relays.length > 0);
 });
 
+test('a pinned entry gone from the list is kept while its mode is inactive, and saved as it was', async () => {
+	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_mode: 'auto',
+		entry_fixed_server: 'GONE#1', entry_locations: [ 'se' ] });
+	await tick();
+	ctx.setHopMode('standard');
+	ctx.setHopMode('multihop');
+	await ctx.skRefresh(ctx.entrySrv);
+	assert.equal(ctx.entrySrv._serverChosen, 'GONE#1', 'a list refresh dropped the inactive pin');
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.entry_fixed_server, 'GONE#1', 'Save unset the inactive pin');
+});
+
+test('an active pinned entry gone from the list shows as missing and Save is refused', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_mode: 'server', entry_fixed_server: 'GONE#1' });
+	await tick();
+	await ctx.skRefresh(ctx.entrySrv);
+	assert.equal(ctx.entrySrv._serverChosen, 'GONE#1');
+	assert.match(text(ctx.entrySrv.srvTrigger), /GONE#1 \(not in the set\)/);
+	assert.match(ctx.saveProblem() || '', /entry server GONE#1 is not in the server list/);
+});
+
 test('a pinned entry server leaves rotation on, unlike a pinned exit', async () => {
 	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], rotation_enabled: '1', entry_mode: 'server' });
 	await tick();
@@ -407,6 +428,15 @@ test('a pinned entry reads as pinned on the card, and one that cannot be used sa
 	({ notes } = card(null, { entry_pin: { server: 'xx-gone-wg-9',
 		unmet: 'the pinned entry server xx-gone-wg-9 is not in the server list' } }));
 	assert.match(notes, /pinned entry server xx-gone-wg-9 cannot be used: the pinned entry server xx-gone-wg-9 is not in the server list/);
+});
+
+test('a configured entry not in use yet says the previous connection is still up', () => {
+	let { notes } = card({ country: 'se', city: 'se-sto', basis: 'chosen', same_country: false, zone: null },
+		{ entry_pin: { server: 'us-nyc-wg-001', unmet: 'not_applied' } });
+	assert.match(notes, /pinned entry is not in use yet; the previous connection is still up/);
+	assert.doesNotMatch(notes, /cannot be used/);
+	({ notes } = card(null, { entry_missing: true }));
+	assert.match(notes, /Multihop is not in use yet; the previous one-hop connection is still up/);
 });
 
 test('a one-hop tunnel has no entry on the card', () => {

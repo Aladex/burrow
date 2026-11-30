@@ -655,7 +655,8 @@ SV.write(SV.doc(SERVERS), cpath);
 		ap = apply(uci, 'main');
 		let p = global.MOCK_UCI.network.peer0;
 		ok(sprintf('an apply does not roll back to a peer entered %s', before ? 'through ' + before : 'nowhere (one-hop)'),
-			ap.state == 'failure' && ap.restored === false && p.burrow_entry == 'US#1');
+			ap.state == 'failure' && ap.restored === false && p.burrow_entry == 'US#1' &&
+			index(ap.error || '', 'so it was not restored') >= 0);
 		unlink(RUN + '/burrow_rotate_main.lock');
 		global.MOCK_UCI.network.peer0.burrow_entry = before;
 		if (!before)
@@ -672,6 +673,115 @@ SV.write(SV.doc(SERVERS), cpath);
 	ok('a previous peer through the pinned entry is restored as before', ap.state == 'failure' && ap.restored === true &&
 		global.MOCK_UCI.network.peer0.burrow_gateway == 'DE#1');
 	unlink(STATE + '/wg-no-handshake');
+	unlink(STATE + '/ifup-ok');
+	_registration.forget('main');
+}
+
+// ── 8e. entry_mode edges: a move that drops what the mode needs, an empty
+//        chosen set, a failure before anything is written, and Standard ──
+{
+	let mdir = RUN + '/pvtest_edges_' + time();
+	mkdir(mdir);
+	let at = function(id, cc, city) {
+		return SV.server(id, { country: substr(cc, 0, 2), city: city, city_code: cc, key: KEY,
+			hop_modes: [ 'standard', 'multi' ], hop_port: 3100 });
+	};
+	SV.write(SV.doc([ at('DE#1', 'de-ber', 'Berlin'), at('US#1', 'us-nyc', 'New York'), at('US#2', 'us-nyc', 'New York') ]),
+		mdir + '/burrow_servers_local.json');
+	let setup = function(main, peer_entry) {
+		global.MOCK_UCI = {
+			burrow: { globals: { '.type': 'globals', cache_dir: mdir }, main: { '.type': 'instance', interface: 'burrow',
+				provider: 'local', hop_mode: 'multi', enabled: '1', verify_timeout: '1', locations: [ 'de' ], ...main },
+				local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+				local2: { '.type': 'account', provider: 'local', label: 'Other', n: '2' } },
+			network: {
+				burrow: { '.type': 'interface', proto: 'wireguard', private_key: KEY, vpn_type: 'burrow',
+					burrow_country_code: 'de' },
+				peer0: { '.type': 'wireguard_burrow', interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
+					endpoint_port: '51820', burrow_gateway: 'DE#1' }
+			},
+			firewall: {}, dhcp: {},
+			system: { cfg01: { '.type': 'system', '.anonymous': true, zonename: 'Europe/Berlin' } }
+		};
+		if (peer_entry)
+			global.MOCK_UCI.network.peer0.burrow_entry = peer_entry;
+		let uci = cursor();
+		ensure_registration(uci, _instance.resolve(uci, 'main'));
+		return uci;
+	};
+	let ACC = require('burrow.account'), ST = require('burrow.status');
+
+	// A move that drops the value the active mode depends on sends the entry
+	// back to Automatic, and the preview says so.
+	let fw = _routing.activate_firewall, net = _routing.activate_network;
+	_routing.activate_firewall = function() { return true; };
+	_routing.activate_network = function() { return true; };
+	let uci = setup({ entry_mode: 'server', entry_fixed_server: 'US#1', account: 'local1' });
+	let pv = ACC.set_instance_account(uci, 'main', 'local2', { preview: true });
+	ok('a move dropping the pinned entry of a specific-server entry says the entry goes back to Automatic',
+		pv.plan && pv.plan.set.entry_mode == 'auto' && index(pv.plan.unset, 'entry_fixed_server') >= 0 &&
+		length(filter(pv.plan.notes, (n) => index(n, 'the entry goes back to Automatic') >= 0)) == 1);
+	let mv = ACC.set_instance_account(uci, 'main', 'local2', {});
+	ok('and the moved instance is on Automatic, not on a specific server with none pinned', mv.ok === true &&
+		global.MOCK_UCI.burrow.main.entry_mode == 'auto' && global.MOCK_UCI.burrow.main.entry_fixed_server == null);
+	uci = setup({ entry_mode: 'locations', entry_locations: [ 'fr' ], account: 'local1' });
+	mv = ACC.set_instance_account(uci, 'main', 'local2', {});
+	ok('so does one that drops every chosen entry location', mv.ok === true &&
+		global.MOCK_UCI.burrow.main.entry_mode == 'auto');
+	uci = setup({ entry_mode: 'auto', entry_fixed_server: 'US#1', account: 'local1' });
+	pv = ACC.set_instance_account(uci, 'main', 'local2', { preview: true });
+	ok('a move dropping an inactive pin leaves the mode as it is', pv.plan && pv.plan.set.entry_mode == null);
+	_routing.activate_firewall = fw;
+	_routing.activate_network = net;
+
+	writefile(STATE + '/ifup-ok', '');
+	// Chosen locations with none chosen: refused, never anywhere. An empty
+	// list without the mode is Automatic, as it always was.
+	uci = setup({ entry_mode: 'locations' });
+	let ap = apply(uci, 'main');
+	ok('chosen locations with none chosen are refused, saying so', ap.state == 'failure' &&
+		index(ap.error || '', 'the entry is set to chosen locations, but none is chosen') >= 0);
+	uci = setup({});
+	ap = apply(uci, 'main');
+	ok('an empty list without the mode is Automatic', ap.state == 'success');
+
+	// A provider that refuses the peer before anything is written: the old
+	// peer stays up, the apply fails saying nothing changed, and the status
+	// does not pass the old peer off as the configured entry.
+	let provider = _instance.provider('local').provider, real_peer = provider.peer;
+	for (let before in [ null, 'US#2' ]) {
+		uci = setup({ entry_mode: before ? 'server' : 'auto', entry_fixed_server: 'US#1', locations: [ 'de', 'us' ] },
+			before);
+		let old = { ...global.MOCK_UCI.network.peer0 };
+		provider.peer = function() { return { ok: false, error: { code: 'provider', message: 'no peer today' } }; };
+		ap = apply(uci, 'main');
+		unlink(RUN + '/burrow_rotate_main.lock');
+		let r = rotate(cursor(), 'main');
+		provider.peer = real_peer;
+		let st = ST.status(cursor(), 'main');
+		let what = before ? 'a pinned entry not written' : 'multihop not written';
+		ok(sprintf('%s: the apply and the rotation fail, saying nothing changed', what), ap.state == 'failure' &&
+			index(ap.error || '', 'nothing was changed') >= 0 && r.error != null && index(r.error, 'nothing was changed') >= 0);
+		ok(sprintf('%s: the old peer is left as it was', what),
+			sprintf('%J', global.MOCK_UCI.network.peer0) == sprintf('%J', old));
+		if (before)
+			ok('and the status says the pin is not in use yet', st.entry_pin && st.entry_pin.unmet == 'not_applied');
+		else
+			ok('and the status says multihop is not in use yet', st.entry_missing === true);
+	}
+	// Once the configured entry is written, the status says nothing of it.
+	uci = setup({ entry_mode: 'server', entry_fixed_server: 'US#1' }, 'US#2');
+	ap = apply(uci, 'main');
+	let st = ST.status(cursor(), 'main');
+	ok('once the pinned entry is up the status has nothing against it', ap.state == 'success' &&
+		st.entry_pin.unmet == null && st.entry_missing !== true);
+
+	// Standard: a stored specific-server pin gives no entry.
+	uci = setup({ hop_mode: 'standard', entry_mode: 'server', entry_fixed_server: 'US#1' });
+	ap = apply(uci, 'main');
+	st = ST.status(cursor(), 'main');
+	ok('Standard with a stored server-mode pin connects one-hop, with no entry', ap.state == 'success' &&
+		st.entry == null && global.MOCK_UCI.network.peer0.burrow_entry == null && st.entry_pin == null);
 	unlink(STATE + '/ifup-ok');
 	_registration.forget('main');
 }
