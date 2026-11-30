@@ -187,10 +187,12 @@ jobs:
           git remote add origin https://github.com/openwrt/libubox.git
           git fetch -q --depth 1 origin "$LIBUBOX_COMMIT"
           git checkout -q FETCH_HEAD
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_LUA=OFF -DBUILD_EXAMPLES=OFF \
-            -DCMAKE_INSTALL_PREFIX="$UBOX_PREFIX"
-          cmake --build build -j"$(nproc)"
-          cmake --install build
+          # Built in its source tree: its install step takes libubox.pc from
+          # there, not from a separate build directory.
+          cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_LUA=OFF -DBUILD_EXAMPLES=OFF \
+            -DCMAKE_INSTALL_PREFIX="$UBOX_PREFIX" .
+          cmake --build . -j"$(nproc)"
+          cmake --install .
           cd "$UCODE_DIR"
           cmake -B build-uloop -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$UBOX_PREFIX" -DCMAKE_C_FLAGS="-I$UBOX_PREFIX/include" \
