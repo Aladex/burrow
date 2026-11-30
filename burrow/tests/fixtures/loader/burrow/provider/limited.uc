@@ -6,7 +6,8 @@
 // says ({ used, max }), counting every call in global.LIMITED_ASKED; with
 // nothing set it cannot say, as a provider that is offline or signed out.
 // global.LIMITED_DURING, when set, runs while the provider is being asked
-// (whatever else happens on the router meanwhile).
+// (whatever else happens on the router meanwhile), after the answer was
+// made: what it changes is in the next answer, not this one.
 
 'use strict';
 
@@ -19,9 +20,9 @@ return {
 	capabilities: { ...local.capabilities, device_limit: 1 },
 	account_info: function(ctx) {
 		global.LIMITED_ASKED = (global.LIMITED_ASKED || 0) + 1;
+		let d = global.LIMITED_DEVICES;
 		if (type(global.LIMITED_DURING) == 'function')
 			global.LIMITED_DURING();
-		let d = global.LIMITED_DEVICES;
 		if (type(d) != 'object')
 			return { ok: false, error: { code: 'network', message: 'the account could not be reached' } };
 		return { ok: true, account: { devices_used: d.used, devices_max: d.max } };

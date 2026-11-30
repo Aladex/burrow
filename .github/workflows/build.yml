@@ -176,10 +176,11 @@ jobs:
   build-packages:
     name: Build packages (${{ matrix.flavor }})
     runs-on: ubuntu-24.04
-    # The build step fetches its feeds within a 10-minute budget
-    # (feeds-update.sh) and then builds; the rest of the job takes a few
-    # minutes. 35 minutes leave room for a fetch that has to be retried.
-    timeout-minutes: 35
+    # Up to about 27 minutes for the whole job, measured when the feeds came
+    # from git.openwrt.org (about 4 from the mirrors), plus at most 10 for
+    # feeds that have to be fetched again (feeds-update.sh, 600 s): 37, and
+    # 45 leaves 8 minutes over.
+    timeout-minutes: 45
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once: a package is added by adding a line

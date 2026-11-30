@@ -398,10 +398,15 @@ that account that hold no device there yet must be below `devices_max`, or
 the change is refused with `device_limit`. A `devices_max` of 0 means the
 account has no maximum of its own; one that is absent or not a positive
 integer is the `device_limit`. The count is asked before the core takes its
-lock and checked under it: an instance of the router that registered in
-between counts as taking a slot, since the provider may have answered before
-it registered. An instance that already holds a device on the account is
-never refused. When `account_info` fails or gives no `devices_used`, the core
+lock and checked under it, and belongs to what the router had on the account
+while it was asked (which instances hold a device there, which wait for one).
+When that changes during the request or before the check (an instance
+registers, is deleted or moved), the count is asked again, three times at
+most for one create or move; one that does not settle leaves the decision to
+the router's own instances. The check is advisory: the provider refuses a
+registration past its limit itself, so the core never refuses on a count its
+own changes made stale. An instance that already holds a device on the
+account is never refused. When `account_info` fails or gives no `devices_used`, the core
 counts the router's instances on the account against `device_limit`, as it
 always has.
 

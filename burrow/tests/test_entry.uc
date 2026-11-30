@@ -14,7 +14,7 @@
 // provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
 global.MOCK_UCI_ADOPT = true;
 
-import { unlink, symlink } from 'fs';
+import { unlink, symlink, writefile } from 'fs';
 import { cursor } from 'uci';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
@@ -325,6 +325,32 @@ const same = (a, b) => sprintf('%J', a) == sprintf('%J', b);
 	}
 	check('so does one that cannot be opened', none == null && looped.error == 'missing',
 		sprintf('%J / %J', none, looped.error));
+	unlink(path);
+
+	// A hold that fails although the list is there (it was being replaced):
+	// no entry, and the list is not walked unheld, where its two walks could
+	// read two lists.
+	check('a list is published again', SV.write(first, path));
+	let hold = FILE.hold, scans = 0;
+	FILE.hold = function(src) { return src; };
+	FILE.each_country = function(src, fn, codes) {
+		scans++;
+		return walk(src, fn, codes);
+	};
+	let unheld = { path: path };
+	none = S.pick_entry(unheld, SETTINGS, exit, BERLIN);
+	FILE.hold = hold;
+	FILE.each_country = walk;
+	check('a list that could not be held gives no entry, unread, and says why', none == null && scans == 0 &&
+		unheld.error == 'missing', sprintf('%J, %d walks, %J', none, scans, unheld.error));
+
+	// A held list that is damaged: the walk's reason comes out of the held
+	// reader to the caller.
+	writefile(path, 'not a server list\n');
+	let damaged = { path: path };
+	none = S.pick_entry(damaged, SETTINGS, exit, BERLIN);
+	check('a held list that is damaged gives no entry and says it is invalid', none == null &&
+		damaged.error == 'invalid', sprintf('%J / %J', none, damaged.error));
 	unlink(path);
 }
 

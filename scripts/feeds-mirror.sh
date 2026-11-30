@@ -19,13 +19,14 @@ conf=$1
 tmp="$conf.mirror.$$"
 trap 'rm -f "$tmp"' EXIT
 
-# A URL is swapped only whole: followed by its pin, a space or the end.
+# A URL is swapped only whole: followed by its pin, a space or the end. Lines
+# that are comments are not touched at all.
 end='([;^[:space:]]|$)'
-sed -E -e "s#https://git\\.openwrt\\.org/openwrt/openwrt\\.git$end#https://github.com/openwrt/openwrt.git\\1#" \
-	-e "s#https://git\\.openwrt\\.org/feed/packages\\.git$end#https://github.com/openwrt/packages.git\\1#" \
-	-e "s#https://git\\.openwrt\\.org/project/luci\\.git$end#https://github.com/openwrt/luci.git\\1#" \
-	-e "s#https://git\\.openwrt\\.org/feed/routing\\.git$end#https://github.com/openwrt/routing.git\\1#" \
-	-e "s#https://git\\.openwrt\\.org/feed/telephony\\.git$end#https://github.com/openwrt/telephony.git\\1#" \
+sed -E -e "/^[[:space:]]*#/!s#https://git\\.openwrt\\.org/openwrt/openwrt\\.git$end#https://github.com/openwrt/openwrt.git\\1#" \
+	-e "/^[[:space:]]*#/!s#https://git\\.openwrt\\.org/feed/packages\\.git$end#https://github.com/openwrt/packages.git\\1#" \
+	-e "/^[[:space:]]*#/!s#https://git\\.openwrt\\.org/project/luci\\.git$end#https://github.com/openwrt/luci.git\\1#" \
+	-e "/^[[:space:]]*#/!s#https://git\\.openwrt\\.org/feed/routing\\.git$end#https://github.com/openwrt/routing.git\\1#" \
+	-e "/^[[:space:]]*#/!s#https://git\\.openwrt\\.org/feed/telephony\\.git$end#https://github.com/openwrt/telephony.git\\1#" \
 	"$conf" > "$tmp"
 
 left=$(grep -v '^[[:space:]]*#' "$tmp" | grep 'git\.openwrt\.org' || true)

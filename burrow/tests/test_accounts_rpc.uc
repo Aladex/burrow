@@ -511,10 +511,24 @@ let lnew = m.create_account.call({ args: { provider: 'local', label: 'New' } }).
 	// provider's default limit of one.
 	global.MOCK_UCI.burrow.holder = { '.type': 'instance', account: lim, interface: 'pv_holder', enabled: '0' };
 	_registration.record('holder', 'limited', { id: 'dev-holder', addresses: [ '10.64.0.9/32' ] }, null, null, null, lim);
-	global.LIMITED_DEVICES = { used: 1, max: 2 };
+	global.LIMITED_DEVICES = { used: 1, max: 3 };
+	// And an instance waiting on the account goes between the first check and
+	// the one under the lock: the count is asked again there, not replaced by
+	// the instances here (which fill the declared limit of one).
+	global.MOCK_UCI.burrow.idle = { '.type': 'instance', account: lim, interface: 'pv_idle', enabled: '0' };
+	let R3 = require('burrow.routing'), real_fw3 = R3.activate_firewall;
+	R3.activate_firewall = function() {
+		R3.activate_firewall = real_fw3;
+		delete global.MOCK_UCI.burrow.idle;
+		return real_fw3();
+	};
+	global.LIMITED_ASKED = 0;
 	let roomy = m.set_instance_account.call({ args: { instance: 'side', account: lim } });
+	R3.activate_firewall = real_fw3;
 	ok('with the provider counting a free slot the move is made, checked again where the slot is taken',
-		roomy.code != 'device_limit' && global.MOCK_UCI.burrow.side.account == lim, sprintf('%J', roomy));
+		roomy.code != 'device_limit' && global.MOCK_UCI.burrow.side.account == lim && global.LIMITED_ASKED == 2,
+		sprintf('%J asked %d', roomy, global.LIMITED_ASKED));
+	delete global.LIMITED_ASKED;
 	delete global.LIMITED_DEVICES;
 	_registration.forget('holder');
 	_registration.forget('side');

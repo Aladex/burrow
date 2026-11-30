@@ -1682,6 +1682,20 @@ function clear_credentials(uci, instance, wait_ms) {
 	return out;
 }
 
+// The instance's section, written and committed (under the accounts lock).
+function create_locked(uci, name, iface, acct, prov) {
+	uci.set('burrow', name, 'instance');
+	uci.set('burrow', name, 'interface', iface);
+	if (acct)
+		uci.set('burrow', name, 'account', acct);
+	uci.set('burrow', name, 'enabled', acct ? '1' : '0');
+	if (!uci.commit('burrow')) {
+		uci.revert('burrow');
+		return { error: 'the configuration could not be written' };
+	}
+	return { ok: true, instance: name, interface: iface, account: acct, provider: prov ? prov.id : null };
+}
+
 // Create an additional VPN instance (interface pv_<name>) on `account`.
 // Committed atomically here (not via the UI's staged-apply machinery, whose
 // rollback window makes programmatic section creation fragile).
@@ -1717,7 +1731,9 @@ function create_instance(uci, name, account, wait_ms) {
 			prov = r.provider;
 		}
 		// Online, so before the accounts lock.
-		let fresh = prov ? require('burrow.account').devices_now(uci, acct, prov) : null;
+		const ACC = require('burrow.account');
+		let tries = { left: ACC.COUNT_ATTEMPTS };
+		let fresh = prov ? ACC.devices_now(uci, acct, prov, null, tries) : null;
 
 		let iface = validate_interface('pv_' + name);
 		if (!iface)
@@ -1729,26 +1745,27 @@ function create_instance(uci, name, account, wait_ms) {
 		if (taken || uci.get('network', iface) != null)
 			return { error: 'interface ' + iface + ' already exists' };
 
-		return _common.with_accounts_lock(function() {
-			reread(uci);
-			if (acct) {
-				if (_common.account_dead(acct) || uci.get('burrow', acct) != 'account')
-					return { error: 'the account is being removed', code: 'account_removed' };
-				let room = require('burrow.account').device_room(uci, null, acct, prov, fresh);
-				if (room.full)
-					return { error: room.full.error, code: 'device_limit', devices: room.devices };
-			}
-			uci.set('burrow', name, 'instance');
-			uci.set('burrow', name, 'interface', iface);
-			if (acct)
-				uci.set('burrow', name, 'account', acct);
-			uci.set('burrow', name, 'enabled', acct ? '1' : '0');
-			if (!uci.commit('burrow')) {
-				uci.revert('burrow');
-				return { error: 'the configuration could not be written' };
-			}
-			return { ok: true, instance: name, interface: iface, account: acct, provider: prov ? prov.id : null };
-		});
+		// A count the router's own changes made stale before the lock was
+		// taken is asked again, out of the lock, within the same bound
+		// (burrow.account device_room).
+		for (;;) {
+			let made = _common.with_accounts_lock(function() {
+				reread(uci);
+				if (acct) {
+					if (_common.account_dead(acct) || uci.get('burrow', acct) != 'account')
+						return { error: 'the account is being removed', code: 'account_removed' };
+					let room = ACC.device_room(uci, null, acct, prov, fresh);
+					if (room.stale)
+						return room;
+					if (room.full)
+						return { error: room.full.error, code: 'device_limit', devices: room.devices };
+				}
+				return create_locked(uci, name, iface, acct, prov);
+			});
+			if (!(type(made) == 'object' && made.stale))
+				return made;
+			fresh = ACC.devices_now(uci, acct, prov, null, tries);
+		}
 	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (type(out.error) == 'object')
 		return { error: out.error.message, code: out.error.code };

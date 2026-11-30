@@ -360,10 +360,13 @@ function pick_entry(cache, settings, exit, place) {
 	if (type(cache) != 'object' || type(cache.path) != 'string' || cache.fh != null)
 		return pick_entry_in(cache, settings, exit, place);
 	let src = _file.hold({ path: cache.path, wait_ms: cache.wait_ms });
-	// Not held (gone, or not to be opened): walked as it is, once, and the
-	// walk fails with its reason, as any other reader's would.
-	if (src.fh == null)
-		return pick_entry_in(cache, settings, exit, place);
+	// Not held (gone, or not to be opened): no entry, for the reason a walk
+	// that cannot open the list gives. Never walked unheld: two walks of the
+	// path could read two lists.
+	if (src.fh == null) {
+		cache.error = 'missing';
+		return null;
+	}
 	let r = null;
 	try {
 		r = pick_entry_in(src, settings, exit, place);

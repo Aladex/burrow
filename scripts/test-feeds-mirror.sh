@@ -67,5 +67,19 @@ timeout -k 5 30 sh "$here/feeds-mirror.sh" "$conf" >/dev/null 2>&1
 check "a commented-out feed is left as it is" \
 	"$( [ "$?" = 0 ] && grep -q '^#src-git old https://git.openwrt.org/feed/old.git$' "$conf" && echo 0 || echo 1)"
 
+# A commented-out known feed is left byte for byte as well: only the feeds
+# that are fetched are rewritten.
+conf="$work/feeds.conf.default.known-comment"
+cp "$here/fixtures/feeds.conf.default.24.10" "$conf"
+printf '%s\n' '# src-git packages https://git.openwrt.org/feed/packages.git;openwrt-23.05' \
+	'	#src-git luci https://git.openwrt.org/project/luci.git' >> "$conf"
+tail -n 2 "$conf" > "$work/comments-before"
+timeout -k 5 30 sh "$here/feeds-mirror.sh" "$conf" >/dev/null 2>&1
+rc=$?
+tail -n 2 "$conf" > "$work/comments-after"
+check "a commented-out known feed is left byte for byte" \
+	"$( [ "$rc" = 0 ] && cmp -s "$work/comments-before" "$work/comments-after" &&
+		grep -q '^src-git packages https://github.com/openwrt/packages.git' "$conf" && echo 0 || echo 1)"
+
 [ "$fails" = 0 ] && echo "ALL FEEDS-MIRROR TESTS PASSED" || echo "$fails FAILED"
 [ "$fails" = 0 ]

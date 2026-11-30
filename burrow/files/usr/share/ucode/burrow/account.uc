@@ -504,64 +504,96 @@ function holds_device(n, target) {
 
 // The instances here other than `name` that will take one of account
 // `target`'s slots without holding one yet: on that account, or being moved
-// to it, with no device there. By name.
+// to it, with no device there. A count.
 function waiting_for(uci, target, name) {
-	let out = {};
+	let n_waiting = 0;
 	for (let n in _common.list_instances(uci))
 		if (n != name && (uci.get('burrow', n, 'account') == target ||
 		    uci.get('burrow', n, 'account_pending') == target) && !holds_device(n, target))
-			out[n] = true;
-	return out;
+			n_waiting++;
+	return n_waiting;
 }
 
+// What this router has on account `target`, apart from instance `name`, as
+// one string: each instance that holds a device there or waits for one, and
+// which. Read afresh (configuration and registrations): equal strings mean
+// nothing here took, gave up or reserved a slot in between.
+function ownership(uci, target, name) {
+	_apply.reread(uci);
+	let parts = [];
+	for (let n in _common.list_instances(uci)) {
+		if (n == name)
+			continue;
+		let held = holds_device(n, target);
+		if (held || uci.get('burrow', n, 'account') == target || uci.get('burrow', n, 'account_pending') == target)
+			push(parts, n + (held ? ' holds' : ' waits'));
+	}
+	return join(', ', sort(parts));
+}
+
+// How many times a count is asked for at most, for one create or move.
+const COUNT_ATTEMPTS = 3;
+
 // The provider's own count of account `target`'s devices, asked now (its
-// account_info: devices_used and devices_max), as { used, max, waiting };
+// account_info: devices_used and devices_max), as { used, max, ownership };
 // null when the provider has no device limit or cannot say (no account_info,
 // signed out, offline, rate limited, or an answer without a count). `max` is
 // null when the provider says 0: it sets no maximum of its own; one it does
 // not give, or gives as anything but a positive integer, is its declared
-// device_limit. `waiting` is waiting_for() as it was just BEFORE the
-// provider was asked (device_room). Online: asked before any lock is taken,
-// never under one.
-function devices_now(uci, target, prov) {
+// device_limit.
+//
+// The count belongs to what this router had on the account while it was
+// asked (`ownership`): taken before and after the request, and asked again
+// when the two differ (an instance registered, was deleted or moved
+// meanwhile), so the provider's number and the router's instances describe
+// one moment. `tries` ({ left }) bounds the requests across a whole create or
+// move (COUNT_ATTEMPTS); when it runs out, null: the instances here decide.
+// Online: never under a lock.
+function devices_now(uci, target, prov, name, tries) {
 	let limit = prov.capabilities.device_limit;
 	if (type(limit) != 'int' || limit <= 0 || type(prov.account_info) != 'function')
 		return null;
-	let waiting = waiting_for(uci, target, null);
-	let r = _instance.call(prov, 'account_info', { uci: uci, scope: { kind: 'account', id: target } }, []);
-	let a = (type(r) == 'object' && r.ok === true && type(r.account) == 'object') ? r.account : null;
-	if (!a || type(a.devices_used) != 'int' || a.devices_used < 0)
-		return null;
-	let max = a.devices_max;
-	return { used: a.devices_used, waiting: waiting,
-		max: (max === 0) ? null : ((type(max) == 'int' && max > 0) ? max : limit) };
+	while (tries.left > 0) {
+		tries.left--;
+		let before = ownership(uci, target, name);
+		let r = _instance.call(prov, 'account_info', { uci: uci, scope: { kind: 'account', id: target } }, []);
+		let a = (type(r) == 'object' && r.ok === true && type(r.account) == 'object') ? r.account : null;
+		if (!a || type(a.devices_used) != 'int' || a.devices_used < 0)
+			return null;
+		if (ownership(uci, target, name) != before)
+			continue;
+		let max = a.devices_max;
+		return { used: a.devices_used, ownership: before,
+			max: (max === 0) ? null : ((type(max) == 'int' && max > 0) ? max : limit) };
+	}
+	return null;
 }
 
 // Whether instance `name` (null: a new one) would take account `target` past
-// its provider's device limit. { full, devices }: `full` the refusal, or null
-// when it has a slot; `devices` { used, max, source } as the page shows it
-// ("3 of 5 devices in use"; max null: no maximum), or null without a limit.
+// its provider's device limit. { full, devices } or { stale: true }: `full`
+// the refusal, or null when it has a slot; `devices` { used, max, source } as
+// the page shows it ("3 of 5 devices in use"; max null: no maximum), or null
+// without a limit.
 //
 // `fresh` is devices_now()'s answer. With it, what is in use is the
-// provider's count plus the instances here that will take a slot: those
-// waiting for one now, and those that were waiting when the count was asked
-// and hold a device now. They registered between the count and this check
-// (which runs under the accounts lock, after it): the count may not have
-// them, so they are counted here, at worst once too often. Without `fresh`,
-// as before: the instances here on that account ('local'). An instance that
-// already holds a device on the account (a reconnect, a key renewal, a move
-// back) is never refused for it.
+// provider's count plus the instances here waiting for a slot, provided what
+// this router has on the account is still what it had when the count was
+// asked; if not, the answer is { stale: true } and the caller, out of its
+// lock, asks again (devices_now) or, once it may not, decides without a
+// count. A count that changes here made stale is never refused on: the
+// check is advisory, the provider refuses a registration past its limit
+// itself. Without `fresh`, as before: the instances here on that account
+// ('local'). An instance that already holds a device on the account (a
+// reconnect, a key renewal, a move back) is never refused for it.
 function device_room(uci, name, target, prov, fresh) {
 	let limit = prov.capabilities.device_limit;
 	if (type(limit) != 'int' || limit <= 0)
 		return { full: null, devices: null };
 	let devices;
 	if (fresh) {
-		let now = waiting_for(uci, target, name), taking = 0;
-		for (let n in _common.list_instances(uci))
-			if (n != name && (now[n] || (fresh.waiting && fresh.waiting[n] && holds_device(n, target))))
-				taking++;
-		devices = { used: fresh.used + taking, max: fresh.max, source: 'provider' };
+		if (ownership(uci, target, name) != fresh.ownership)
+			return { stale: true };
+		devices = { used: fresh.used + waiting_for(uci, target, name), max: fresh.max, source: 'provider' };
 	} else {
 		devices = { used: _common.account_slots_used(uci, target, name), max: limit, source: 'local' };
 	}
@@ -570,6 +602,17 @@ function device_room(uci, name, target, prov, fresh) {
 	return { full: fail('device_limit', sprintf('%d of %d devices are in use on this %s account; ' +
 		'remove a device or an instance first', devices.used, devices.max, prov.name),
 		{ stage: 0, devices: devices }), devices: devices };
+}
+
+// device_room() on a count asked now: asked again while it comes stale, as
+// long as `tries` allows, then decided without one. { room, fresh }.
+function room_now(uci, name, target, prov, tries) {
+	for (;;) {
+		let fresh = devices_now(uci, target, prov, name, tries);
+		let room = device_room(uci, name, target, prov, fresh);
+		if (!room.stale)
+			return { room: room, fresh: fresh };
+	}
 }
 
 // What an instance's settings become on another account (pure). `raw` is the
@@ -723,8 +766,9 @@ function set_instance_account(uci, instance, target, opts) {
 			return fail('invalid_input', 'the account\'s provider is not installed', { stage: 0 });
 		// The provider's count, asked now: a slot another router or a phone
 		// took since the page loaded counts too.
-		let fresh = devices_now(uci, target, tp.provider);
-		let room = device_room(uci, name, target, tp.provider, fresh);
+		let tries = { left: COUNT_ATTEMPTS };
+		let now = room_now(uci, name, target, tp.provider, tries);
+		let room = now.room, fresh = now.fresh;
 		if (room.full)
 			return room.full;
 		let from = cur ? account(uci, cur) : null;
@@ -752,22 +796,33 @@ function set_instance_account(uci, instance, target, opts) {
 		if (!_routing.activate_firewall() || !_routing.activate_network())
 			return fail('state', 'a firewall or network reload owed from earlier did not go through; ' +
 				'nothing was changed', { stage: 0 });
-		let marked = with_config(function() {
-			_apply.reread(uci);
-			if (account(uci, target) == null || _common.account_dead(target))
-				return fail('account_removed', 'no such account', { stage: 0 });
-			// Checked again where the slot is taken: under the accounts lock,
-			// as create_instance takes one.
-			let taken = device_room(uci, name, target, tp.provider, fresh).full;
-			if (taken)
-				return taken;
-			uci.set('burrow', name, 'account_pending', target);
-			if (!uci.commit('burrow')) {
-				uci.revert('burrow');
-				return fail('state', 'the configuration could not be written; nothing was changed', { stage: 0 });
-			}
-			return { ok: true };
-		});
+		// The count is checked again where the slot is taken. One that the
+		// router's own changes made stale since is asked again, out of the
+		// lock, within the same bound.
+		let marked;
+		for (;;) {
+			marked = with_config(function() {
+				_apply.reread(uci);
+				if (account(uci, target) == null || _common.account_dead(target))
+					return fail('account_removed', 'no such account', { stage: 0 });
+				// Checked again where the slot is taken: under the accounts lock,
+				// as create_instance takes one.
+				let r = device_room(uci, name, target, tp.provider, fresh);
+				if (r.stale)
+					return r;
+				if (r.full)
+					return r.full;
+				uci.set('burrow', name, 'account_pending', target);
+				if (!uci.commit('burrow')) {
+					uci.revert('burrow');
+					return fail('state', 'the configuration could not be written; nothing was changed', { stage: 0 });
+				}
+				return { ok: true };
+			});
+			if (!(type(marked) == 'object' && marked.stale))
+				break;
+			fresh = devices_now(uci, target, tp.provider, name, tries);
+		}
 		if (!marked.ok)
 			return marked;
 
@@ -825,5 +880,6 @@ return {
 	MAX_ACCOUNTS, SEQ_MAX, CONFIG_LOCK, DRAIN_WAIT_S,
 	validate_label, with_config, accounts, account, next_number, create, rename, references, remove, set_options,
 	describe, read_tier,
-	record_deleted, location_codes, switch_plan, set_instance_account, devices_now, device_room
+	record_deleted, location_codes, switch_plan, set_instance_account, COUNT_ATTEMPTS, devices_now, device_room,
+	room_now
 };
