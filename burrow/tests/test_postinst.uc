@@ -11,6 +11,12 @@
 // (post-install and post-upgrade run the same script, PKG_UPGRADE telling
 // them apart), and never into a staging root (IPKG_INSTROOT), where there is
 // no rpcd to reload.
+//
+// The same holds the other way: a provider package removed would go on being
+// served by rpcd from memory. Its postrm, which runs once the files are gone,
+// reloads rpcd on a removal (opkg remove, apk del: post-deinstall), never on
+// an upgrade (opkg passes "upgrade", apk runs no post-deinstall then and
+// exports PKG_UPGRADE anyway) and never into a staging root.
 
 'use strict';
 
@@ -36,9 +42,9 @@ const STUB = RUN + '/postinst-rpcd';
 writefile(STUB, '#!/bin/sh\necho "$*" >> ' + REC + '\n');
 chmod(STUB, 0o755);
 
-function script_of(makefile, pkg) {
+function script_of(makefile, pkg, kind) {
 	let mk = readfile(makefile) || '';
-	let head = sprintf('define Package/%s/postinst\n', pkg);
+	let head = sprintf('define Package/%s/%s\n', pkg, kind || 'postinst');
 	let at = index(mk, head);
 	if (at < 0)
 		return null;
@@ -83,6 +89,39 @@ for (let pkg in [ [ 'burrow', 'burrow' ], [ 'burrow-proton', 'providers/proton' 
 	ok(sprintf('%s: without rpcd the install still succeeds', name), r.out == 'rc=0', sprintf('%J', r));
 	writefile(script, replace(body, /\/etc\/init\.d\/rpcd/g, '/bin/false'));
 	r = run(script, 'IPKG_INSTROOT=', '');
+	ok(sprintf('%s: and with an rpcd that refuses the reload', name), r.out == 'rc=0', sprintf('%J', r));
+	unlink(script);
+}
+
+// The postrm of every provider package.
+for (let pkg in [ [ 'burrow-proton', 'providers/proton' ], [ 'burrow-nord', 'providers/nord' ],
+                  [ 'burrow-mullvad', 'providers/mullvad' ], [ 'burrow-wireguard', 'providers/wireguard' ] ]) {
+	let name = pkg[0];
+	let body = script_of(ROOT + '/' + pkg[1] + '/Makefile', name, 'postrm');
+	ok(sprintf('%s has a postrm', name), body != null);
+	if (body == null)
+		continue;
+	let script = RUN + '/postrm-' + name + '.sh';
+	writefile(script, replace(body, /\/etc\/init\.d\/rpcd/g, STUB));
+
+	let r = run(script, 'IPKG_INSTROOT=', 'remove');
+	ok(sprintf('%s: opkg remove reloads rpcd once, quietly', name), r.calls == 'reload' && r.out == 'rc=0',
+		sprintf('%J', r));
+	r = run(script, 'IPKG_INSTROOT= PKG_UPGRADE=0', '');
+	ok(sprintf('%s: so does apk del', name), r.calls == 'reload' && r.out == 'rc=0', sprintf('%J', r));
+	r = run(script, 'IPKG_INSTROOT=', 'upgrade 0.1.0-r1');
+	ok(sprintf('%s: an opkg upgrade reloads nothing here (the new postinst does)', name),
+		r.calls == '' && r.out == 'rc=0', sprintf('%J', r));
+	r = run(script, 'IPKG_INSTROOT= PKG_UPGRADE=1', '');
+	ok(sprintf('%s: nor an apk upgrade', name), r.calls == '' && r.out == 'rc=0', sprintf('%J', r));
+	r = run(script, 'IPKG_INSTROOT=' + RUN + '/staging', 'remove');
+	ok(sprintf('%s: a staging root reloads nothing', name), r.calls == '' && r.out == 'rc=0', sprintf('%J', r));
+
+	writefile(script, replace(body, /\/etc\/init\.d\/rpcd/g, RUN + '/no-such-rpcd'));
+	r = run(script, 'IPKG_INSTROOT=', 'remove');
+	ok(sprintf('%s: without rpcd the removal still succeeds', name), r.out == 'rc=0', sprintf('%J', r));
+	writefile(script, replace(body, /\/etc\/init\.d\/rpcd/g, '/bin/false'));
+	r = run(script, 'IPKG_INSTROOT=', 'remove');
 	ok(sprintf('%s: and with an rpcd that refuses the reload', name), r.out == 'rc=0', sprintf('%J', r));
 	unlink(script);
 }

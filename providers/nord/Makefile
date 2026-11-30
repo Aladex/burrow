@@ -42,6 +42,23 @@ define Package/burrow-nord/postinst
 exit 0
 endef
 
+# Removed, the provider's modules would go on being served by rpcd from
+# memory: reloaded once the files are gone. Only on a removal of the live
+# system: never into a staging root, never on an upgrade (opkg passes
+# "upgrade"; apk runs no post-deinstall then and exports PKG_UPGRADE), where
+# the new version's postinst reloads it. A reload rpcd refuses does not fail
+# the removal.
+define Package/burrow-nord/postrm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ "$${PKG_UPGRADE}" = "1" ] && exit 0
+case "$$1" in
+	upgrade) exit 0 ;;
+esac
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+exit 0
+endef
+
 # Script-only package: nothing to compile.
 define Build/Configure
 endef
