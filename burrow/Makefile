@@ -108,6 +108,10 @@ case "$$1" in
 	upgrade) exit 0 ;;
 esac
 rm -rf /etc/burrow
+# rpcd keeps the burrow object it loaded: reloaded now that its files are gone,
+# so the page is no longer answered by the removed package. A reload rpcd
+# refuses does not fail the removal.
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
 exit 0
 endef
 
