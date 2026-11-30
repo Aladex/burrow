@@ -67,8 +67,12 @@ function public_key(raw) {
 }
 
 // The location code of a city, as the list has always been keyed.
+// A line break is dropped too, named apart from the class: whether a [^...]
+// class takes a line break depends on the ucode (upstream 8a8b4d1 compiles a
+// regex without the `s` flag with REG_NEWLINE, the ucode of OpenWrt 24.10
+// without), and the code must be the same on all of them.
 function city_code(cc, city) {
-	let slug = replace(lc(city), /[^a-z0-9]/g, '');
+	let slug = replace(lc(city), /[^a-z0-9]|\n/g, '');
 	return cc + '-' + (length(slug) ? slug : 'unknown');
 }
 

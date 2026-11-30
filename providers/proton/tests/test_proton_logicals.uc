@@ -71,6 +71,11 @@ const ESCAPES = readfile(FIX + '/logicals_escapes.json');
 		sprintf('%J / %J', s['JP-FREE#1'].aliases, s['SE-JP#1'].aliases));
 	check('city codes keep the slug of stored locations', s['IL#14'].city_code == 'il-telaviv' &&
 		s['JP-FREE#3'].city_code == 'jp-sopaulo', sprintf('%s %s', s['IL#14'].city_code, s['JP-FREE#3'].city_code));
+	// A line break is dropped like any other character outside a-z0-9, on
+	// every ucode: whether a [^...] class takes a line break changed upstream
+	// (8a8b4d1, after the ucode of OpenWrt 24.10).
+	check('a line break in a city name is dropped too', L.city_code_of('us', 'New\nYork') == 'us-newyork',
+		L.city_code_of('us', 'New\nYork'));
 	check('load and score are carried', type(s['NL#85'].load) == 'int' && type(s['NL#85'].score) == 'double');
 
 	let whole = L.normalize(json(SAMPLE).LogicalServers);

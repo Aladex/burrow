@@ -85,8 +85,12 @@ function country_of(cc) {
 // lists were written with ('Tel Aviv' -> 'telaviv', 'São Paulo' -> 'sopaulo'),
 // so existing configurations keep matching; a name with no ASCII letter at all
 // would give an empty slug, which is no code, so it becomes 'unknown'.
+// A line break is dropped too, named apart from the class: whether a [^...]
+// class takes a line break depends on the ucode (upstream 8a8b4d1 compiles a
+// regex without the `s` flag with REG_NEWLINE, the ucode of OpenWrt 24.10
+// without), and the code must be the same on all of them.
 function city_code_of(country, city) {
-	let slug = replace(lc(city || 'unknown'), /[^a-z0-9]/g, '');
+	let slug = replace(lc(city || 'unknown'), /[^a-z0-9]|\n/g, '');
 	return country + '-' + (length(slug) ? slug : 'unknown');
 }
 

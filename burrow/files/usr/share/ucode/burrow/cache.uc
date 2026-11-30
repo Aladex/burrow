@@ -623,15 +623,16 @@ function write_streamed(path, doc) {
 	}
 	if (!fh)
 		return false;
-	let ok = true;
+	let ok = true, size = 0;
 	let put = function(text) {
 		if (ok && fh.write(text) !== length(text))
 			ok = false;
+		size += length(text);
 	};
 	_file.write_lines(doc, put);
-	if (!fh.flush())
+	// Every byte must be on disk before the rename (burrow.common write_landed).
+	if (!_common.write_landed(fh, tmp, size))
 		ok = false;
-	fh.close();
 	if (!ok || !rename(tmp, path)) {
 		unlink(tmp);
 		return false;

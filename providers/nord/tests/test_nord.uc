@@ -242,6 +242,10 @@ function refusing_deletes(ctx) {
 	eq('the exit\'s country, city and the city code saved choices use', [ ee.country, ee.city, ee.city_code ],
 		[ 'ee', 'Tallinn', 'ee-tallinn' ]);
 	eq('a city with a space keeps its old code', us.city_code, 'us-newyork');
+	// A line break in a name is dropped like any other character outside
+	// a-z0-9, on every ucode: which ones a [^...] class takes in a line break
+	// changed upstream (8a8b4d1, after the ucode of OpenWrt 24.10).
+	eq('a line break in a city name is dropped too', SERVERS.city_code('us', 'New\nYork'), 'us-newyork');
 	eq('its load', ee.load, 12);
 	ok('no server forwards IPv6', length(filter(list, (s) => s.ipv6 !== false)) == 0);
 	eq('ordinary servers are single hop', [ ee.hop_modes, us.hop_modes ], [ [ 'single' ], [ 'single' ] ]);

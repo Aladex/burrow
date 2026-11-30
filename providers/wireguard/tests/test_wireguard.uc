@@ -102,7 +102,10 @@ function leaks(v) {
 	eq('two peers, repeated AllowedIPs adding up, an IPv6 endpoint', map(s.peers, (p) => [ p.host, p.port, p.allowed_ips ]),
 		[ [ '2001:db8:7::1', 51820, [ '0.0.0.0/1', '128.0.0.0/1', '::/1', '8000::/1' ] ],
 		  [ '203.0.113.9', 443, [ '0.0.0.0/0' ] ] ]);
-	let bom = CONF.parse('\xef\xbb\xbf' + conf());
+	// The mark's three bytes, as a file carries them. Built with chr(): before
+	// upstream 754590d (the 24.10 release) a '\xHH' escape above 0x7f in a
+	// literal is the UTF-8 form of that code point, two bytes, not the byte.
+	let bom = CONF.parse(chr(0xef, 0xbb, 0xbf) + conf());
 	ok('a byte-order mark is skipped', bom.error == null, bom.error);
 	let bare = CONF.parse(conf(null, null, { address: '10.66.66.2' }));
 	eq('a bare address is a host address', bare.iface.addresses, [ '10.66.66.2/32' ]);
@@ -448,7 +451,7 @@ function refusing(ctx) {
 		map(WG.fetch_servers(v4.account()).servers, (s) => s.ipv6), [ false, false ]);
 	eq('a city with letters outside a-z keeps what it can', WG.fetch_servers(v4.account()).servers[1].city_code, 'se-g-teborg');
 	let cyr = env();
-	imp(cyr, 'msk', 'ru', conf(), '\xd0\x9c\xd0\xbe\xd1\x81\xd0\xba\xd0\xb2\xd0\xb0');
+	imp(cyr, 'msk', 'ru', conf(), 'Москва');
 	eq('and one with none falls back to the file\'s name for its code', WG.fetch_servers(cyr.account()).servers[0].city_code,
 		'ru-msk');
 	eq('an empty store is an empty list', WG.fetch_servers(env().account()), { ok: true, servers: [] });

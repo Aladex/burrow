@@ -37,9 +37,10 @@ const REQUEST_TIMEOUT = 60;
 const MAX_MESSAGE = 512;
 const LOG_MSG_MAX = 240;
 
-// ucode compiles regexes with REG_NEWLINE, so an anchored test alone only
-// says "some line has the right shape": a value is checked to be one line
-// first, and only then does the anchored test constrain all of it.
+// ucode since upstream 8a8b4d1 (OpenWrt 25.12 on; not 24.10) compiles a regex
+// without the `s` flag with REG_NEWLINE, so an anchored test alone only says
+// "some line has the right shape": a value is checked to be one line first,
+// and only then does the anchored test constrain all of it, on every ucode.
 function one_line(v) {
 	return type(v) == 'string' && index(v, '\n') < 0 && index(v, '\r') < 0;
 }

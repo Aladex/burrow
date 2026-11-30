@@ -88,6 +88,12 @@ function endpoint(v, at) {
 	return { host: host, port: p };
 }
 
+// The UTF-8 byte-order mark some editors put first. Built with chr(), not
+// written as '\xef\xbb\xbf': before upstream 754590d (the ucode of OpenWrt
+// 24.10) such an escape is the UTF-8 form of the code point, two bytes each,
+// and would never match the mark a file carries.
+const BOM = chr(0xef, 0xbb, 0xbf);
+
 // The whole file: { iface: { private_key, addresses, dns, ignored }, peers }
 // or { error }.
 function parse(text) {
@@ -95,7 +101,7 @@ function parse(text) {
 		return fail('the configuration is empty');
 	if (length(text) > MAX_BYTES)
 		return fail(sprintf('the configuration is larger than %d bytes', MAX_BYTES));
-	if (substr(text, 0, 3) == '\xef\xbb\xbf')
+	if (substr(text, 0, 3) == BOM)
 		text = substr(text, 3);
 
 	let iface = null, peers = [], cur = null, section = null;
