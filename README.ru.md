@@ -35,9 +35,8 @@ CI собирает подписанные пакеты для каждого р
 **OpenWrt 24.10 (opkg):**
 
 ```sh
-# <id> — файл ключа usign, который будет опубликован в keys/ этого репозитория
-# с первым релизом; имя из 16 шестнадцатеричных символов в нижнем регистре
-wget -O /etc/opkg/keys/<id> https://aladex.github.io/burrow/keys/<id>
+# ключ usign фида, он же лежит в keys/ этого репозитория
+wget -O /etc/opkg/keys/9e948a869cc83e31 https://aladex.github.io/burrow/keys/9e948a869cc83e31
 echo 'src/gz burrow https://aladex.github.io/burrow/packages/opkg' \
   >> /etc/opkg/customfeeds.conf
 opkg update
@@ -68,8 +67,7 @@ apk add luci-app-burrow burrow-proton
 пакет провайдера и работайте через [Конфигурацию](docs/configuration.ru.md) и
 [Командную строку](docs/cli.ru.md).
 
-Feed заработает с первым релизом. До него, и для собственной сборки, см.
-[Установку](docs/installation.ru.md).
+Для собственной сборки см. [Установку](docs/installation.ru.md).
 
 ## Пакеты провайдеров
 

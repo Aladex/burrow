@@ -5,15 +5,13 @@
 ## Из подписанного feed-репозитория пакетов (рекомендуется)
 
 CI собирает подписанные, архитектурно-независимые пакеты для каждого релиза и
-публикует их на <https://aladex.github.io/burrow/>. Feed заработает с первым
-релизом.
+публикует их на <https://aladex.github.io/burrow/>.
 
 **OpenWrt 24.10 (opkg):**
 
 ```sh
-# <id> — файл ключа usign, который будет опубликован в keys/ репозитория с
-# первым релизом; имя из 16 шестнадцатеричных символов в нижнем регистре
-wget -O /etc/opkg/keys/<id> https://aladex.github.io/burrow/keys/<id>
+# ключ usign фида, он же лежит в keys/ репозитория
+wget -O /etc/opkg/keys/9e948a869cc83e31 https://aladex.github.io/burrow/keys/9e948a869cc83e31
 echo 'src/gz burrow https://aladex.github.io/burrow/packages/opkg' \
   >> /etc/opkg/customfeeds.conf
 opkg update

@@ -36,10 +36,8 @@ Die CI baut für jeden Release signierte Pakete und veröffentlicht sie unter
 **OpenWrt 24.10 (opkg):**
 
 ```sh
-# <id> ist die usign-Schlüsseldatei, die mit dem ersten Release unter keys/ in
-# diesem Repository veröffentlicht wird, benannt nach 16 Hexadezimalzeichen
-# in Kleinbuchstaben
-wget -O /etc/opkg/keys/<id> https://aladex.github.io/burrow/keys/<id>
+# der usign-Schlüssel des Feeds, auch unter keys/ in diesem Repository
+wget -O /etc/opkg/keys/9e948a869cc83e31 https://aladex.github.io/burrow/keys/9e948a869cc83e31
 echo 'src/gz burrow https://aladex.github.io/burrow/packages/opkg' \
   >> /etc/opkg/customfeeds.conf
 opkg update
@@ -70,8 +68,7 @@ Ohne LuCI installiere nur `burrow` und das
 Anbieterpaket und arbeite über die [Konfiguration](docs/configuration.de.md)
 und die [Befehlszeile](docs/cli.de.md).
 
-Der Feed geht mit dem ersten Release live. Bis dahin, und für einen eigenen
-Build, siehe [Installation](docs/installation.de.md).
+Für einen eigenen Build siehe [Installation](docs/installation.de.md).
 
 ## Anbieterpakete
 

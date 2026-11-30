@@ -5,16 +5,13 @@
 ## Aus dem signierten Paket-Feed (empfohlen)
 
 Die CI baut für jeden Release signierte, architekturunabhängige Pakete und
-veröffentlicht sie unter <https://aladex.github.io/burrow/>. Der Feed geht mit
-dem ersten Release live.
+veröffentlicht sie unter <https://aladex.github.io/burrow/>.
 
 **OpenWrt 24.10 (opkg):**
 
 ```sh
-# <id> ist die usign-Schlüsseldatei, die mit dem ersten Release unter keys/ im
-# Repository veröffentlicht wird, benannt nach 16 Hexadezimalzeichen in
-# Kleinbuchstaben
-wget -O /etc/opkg/keys/<id> https://aladex.github.io/burrow/keys/<id>
+# der usign-Schlüssel des Feeds, auch unter keys/ im Repository
+wget -O /etc/opkg/keys/9e948a869cc83e31 https://aladex.github.io/burrow/keys/9e948a869cc83e31
 echo 'src/gz burrow https://aladex.github.io/burrow/packages/opkg' \
   >> /etc/opkg/customfeeds.conf
 opkg update
