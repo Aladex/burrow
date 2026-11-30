@@ -1541,8 +1541,19 @@ return view.extend({
 				this.updateInstancesTable();
 				this.updateStatusBand();
 				still = this.formTicket();
-				return this.refreshStatus().then(L.bind(function () {
-					return still() ? this.ensureLocations() : false;
+				// The form on screen is the deleted instance's, or one about to
+				// be rebuilt: it goes now, before anything is awaited, and a
+				// Save is refused until the new one is built (saveProblem). An
+				// edit to the old widgets would otherwise be saved into the
+				// instance now selected.
+				if (this.instance) {
+					this.showFormLoading();
+				} else {
+					this._formLoading = false;
+					dom.content(this.formNode, nodes(this.buildFormSections()));
+				}
+				return this.refreshStatus().catch(function () { return null; }).then(L.bind(function () {
+					return (still() && this.instance) ? this.ensureLocations() : false;
 				}, this)).then(L.bind(function (current) {
 					if (!current || !still())
 						return;

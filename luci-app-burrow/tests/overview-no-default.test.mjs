@@ -133,6 +133,60 @@ test('a selection made while the delete is still settling is left alone, edits a
 	assert.equal(ctx.formNode.children, form, 'the form the user moved to was rebuilt');
 });
 
+// The form of the instance left behind must not save into the one selected:
+// edited and saved while the page waits, it writes nothing.
+test('after a delete the old form cannot save into the newly selected instance', async () => {
+	let release;
+	const gate = { p: new Promise((r) => { release = r; }) };
+	const { view, ctx } = await page([ 'alpha', 'beta', 'gamma' ], [ 'beta', 'gamma' ], gate);
+	const old = ctx.refs.interface;
+	assert.equal(old.value, 'pv_alpha');
+	const del = ctx.deleteInstance('alpha');
+	await tick();
+	assert.equal(ctx.instance, 'beta');
+	assert.equal(findAllClass(ctx.formNode, 'bw-form-head').length, 0, 'alpha\'s form is still on screen');
+	assert.ok(ctx.saveProblem(), 'a Save would be accepted while beta\'s form is not built');
+	old.value = 'pv_alpha_edit';
+	ctx.markDirty();
+	await ctx.save();
+	assert.notEqual(view.uciData.burrow.beta.interface, 'pv_alpha_edit', 'alpha\'s widgets were saved into beta');
+	release();
+	await del;
+	await tick();
+	assert.equal(text(findOneClass(ctx.formNode, 'bw-form-head')), 'Settings of beta (Acme VPN)');
+	assert.doesNotMatch(String(ctx.saveProblem()), /still loading/, 'beta\'s own form stays locked once built');
+});
+
+test('Edit and an account pick retarget the form the same way: the old one cannot save', async () => {
+	const { view, ctx } = await page([ 'alpha', 'beta' ]);
+	let old = ctx.refs.interface;
+	const sel = ctx.selectInstance('beta');
+	assert.ok(ctx.saveProblem(), 'Edit left the old form saveable');
+	old.value = 'pv_alpha_edit';
+	ctx.markDirty();
+	await ctx.save();
+	await sel;
+	assert.notEqual(view.uciData.burrow.beta.interface, 'pv_alpha_edit');
+	old = ctx.refs.interface;
+	const pick = ctx.onAccountPick(F.AID);
+	assert.ok(ctx.saveProblem(), 'an account pick left the old form saveable');
+	await pick;
+});
+
+test('a failed status refresh after a delete still builds the selected form', async () => {
+	const { ctx } = await page([ 'alpha', 'beta' ], [ 'beta' ]);
+	const real = ctx.refreshStatus;
+	ctx.refreshStatus = function () {
+		ctx.refreshStatus = real;
+		return Promise.reject(new Error('rpc gone'));
+	};
+	await ctx.deleteInstance('alpha');
+	await tick();
+	assert.equal(ctx.instance, 'beta');
+	assert.equal(text(findOneClass(ctx.formNode, 'bw-form-head')), 'Settings of beta (Acme VPN)');
+	assert.ok(!ctx._notes.some((n) => /Delete failed/.test(n.text)), 'a failed refresh was reported as a failed delete');
+});
+
 test('deleting the only instance leaves the empty state', async () => {
 	const { ctx } = await page([ 'main' ], []);
 	await ctx.deleteInstance('main');
@@ -199,6 +253,17 @@ test('the state card says when an instance routes nothing, connected too, and po
 	assert.match(t, /Steered networks/);
 	const go = findAllClass(ctx.stateEl, 'bw-choose-routing');
 	assert.equal(go.length, 1, 'no way from the card to the routing controls');
+});
+
+test('Choose routing on the card takes the keyboard to the whole-LAN box', async () => {
+	const { ctx } = await page([ 'home' ]);
+	let focused = null;
+	ctx.autoRouting.focus = () => { focused = ctx.autoRouting; };
+	ctx.updateStatusBand();
+	let prevented = false;
+	findAllClass(ctx.stateEl, 'bw-choose-routing')[0].attrs.click({ preventDefault: () => { prevented = true; } });
+	assert.equal(focused, ctx.autoRouting, 'the button does not lead to the routing controls');
+	assert.ok(prevented);
 });
 
 test('the form says it under the routing controls until one is ticked', async () => {

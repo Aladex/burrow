@@ -4,15 +4,19 @@
 # tests: `get`, `set`, `delete`, `show`, `changes`, `commit` and `revert`,
 # which is all the migration uses.
 #
-# Like uci, it stages: `set` and `delete` change a copy of the file
-# ($FAKE_UCI_DB.stage), `get`, `show` and `changes` read that copy, `commit`
-# writes it to $FAKE_UCI_DB and `revert` drops it. The config the backend
-# reads through its own cursor is $FAKE_UCI_DB alone, as on a router.
+# Like uci (openwrt/uci cli.c and delta.c), it stages: `set` and `delete`
+# change a copy of the file ($FAKE_UCI_DB.stage), the saved deltas; `get` and
+# `show` read that copy. `commit <package>`, `revert <package>` and
+# `changes <package>` act on that one package only, as uci does: committing
+# `burrow` leaves a staged change of `network` staged. A cursor the backend
+# opens sees the staged copy too, as a fresh libuci cursor loads the saved
+# deltas. Dropping the staged copy is a reboot: the deltas live on tmpfs, and
+# $FAKE_UCI_DB is what is left.
 #
 # FAKE_UCI_REFUSE names writes that fail, space separated: `set:<key>`
-# (the option or section being set), `delete:<key>`, or `commit#<n>` for the
-# n-th commit of the run. A refused write changes nothing, like a uci that
-# cannot write its delta or its config.
+# (the option or section being set), `delete:<key>`, `commit#<n>` for the
+# n-th commit of the run, or `commit:<package>`. A refused write changes
+# nothing, like a uci that cannot write its delta or its config.
 
 db="$FAKE_UCI_DB"
 st="$db.stage"
@@ -59,14 +63,23 @@ delete)
 show)
 	grep "^$(esc "$1")\." "$st" || true ;;
 changes)
-	cmp -s "$db" "$st" || echo "$1: changed" ;;
+	[ -n "$1" ] || exit 1
+	p="$(esc "$1")"
+	[ "$(grep "^$p\." "$db" | sort)" = "$(grep "^$p\." "$st" | sort)" ] || echo "$1: changed" ;;
 commit)
+	[ -n "$1" ] || exit 1
 	n=$(( $(cat "$db.commits" 2>/dev/null || echo 0) + 1 ))
 	echo "$n" > "$db.commits"
 	refused "commit#$n" && exit 1
-	cp "$st" "$db" ;;
+	refused "commit:$1" && exit 1
+	p="$(esc "$1")"
+	{ grep -v "^$p\." "$db"; grep "^$p\." "$st"; } > "$db.new"
+	mv "$db.new" "$db" ;;
 revert)
-	cp "$db" "$st" ;;
+	[ -n "$1" ] || exit 1
+	p="$(esc "$1")"
+	{ grep -v "^$p\." "$st"; grep "^$p\." "$db"; } > "$st.new"
+	mv "$st.new" "$st" ;;
 *)
 	exit 1 ;;
 esac

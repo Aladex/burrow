@@ -47,8 +47,9 @@ chmod(bindir + '/uci', 0o755);
 // The ucode cursor's view of the configuration, derived from the SAME flat
 // database the `uci` CLI stand-in reads — one fixture, both sides, so a test
 // cannot accidentally describe two different routers. The script changes
-// that database as it goes (and commits what the helper has to see), so the
-// view is rebuilt from it every time the helper runs, by the program below.
+// that database as it goes, so the view is rebuilt from it every time the
+// helper runs, by the program below: the committed file with the staged
+// changes on top, as a fresh libuci cursor loads the saved deltas.
 //
 // `over` replaces individual options with values the flat format cannot
 // carry, and that is the whole point of it: on a real router `uci get` and the
@@ -77,7 +78,8 @@ writefile(conv_src, "'use strict';\n" +
 "	let m = match(name, /^@([A-Za-z0-9_]+)\\[([0-9]+)\\]$/);\n" +
 "	return m ? [ 'anon_' + m[1] + '_' + m[2], true ] : [ name, false ];\n" +
 "}\n" +
-"let db = flat(readfile(getenv('FAKE_UCI_DB')));\n" +
+"let staged = readfile(getenv('FAKE_UCI_DB') + '.stage');\n" +
+"let db = flat((staged != null) ? staged : readfile(getenv('FAKE_UCI_DB')));\n" +
 "let orig = flat(readfile(getenv('MIGRATE_ORIG')));\n" +
 "let over = json(readfile(getenv('MIGRATE_OVER')) || '{}') || {};\n" +
 "let cfg = {};\n" +
@@ -957,6 +959,13 @@ function enforced_stamps() {
 // safely in `globals`, the placeholder is never weighed on an interface pin
 // that did not land, and the stamp is written only with the work it records.
 
+// Whether the saved deltas hold nothing the files do not: every package
+// committed or reverted. The line order is the stand-in's, not the data.
+function staged_nothing() {
+	let a = split(readfile(db + '.stage') || readfile(db) || '', '\n'), b = split(readfile(db) || '', '\n');
+	return sprintf('%J', sort(a)) == sprintf('%J', sort(b));
+}
+
 // What a router keeps when the run gives up: the database as it started.
 function unchanged(s, lines) {
 	let want = {};
@@ -997,7 +1006,7 @@ for (let c in [
 	ok('v4: when ' + c[2] + ' the script fails', s['.code'] != 0);
 	// Nothing is left staged: on a router a pending change is committed by
 	// whatever commits next.
-	ok('v4: when ' + c[2] + ' nothing is left staged', readfile(db + '.stage') == readfile(db));
+	ok('v4: when ' + c[2] + ' nothing is left staged', staged_nothing());
 	if (c[0] == DISK && c[1] != 'set:burrow.globals.cache_dir' && c[1] != 'commit#1')
 		// Past the first commit the value is in globals already; main keeps
 		// its own, and everything else.
@@ -1026,6 +1035,42 @@ for (let c in [
 	s = migrate(DISK);
 	eq('v4: the control: the cache moves and the placeholder goes', [ s['burrow.globals.cache_dir'],
 		keys_of(s, 'main'), stamp(s) ], [ '/mnt/sda2', [], '4' ]);
+}
+
+// ── durable across a reboot ──────────────────────────────────────────────
+//
+// uci commits per package, and what is not committed lives in the saved
+// deltas on tmpfs. The sweep changes `network`; it has to be committed before
+// the stamp in `burrow` says it was done, or a reboot brings the orphan back
+// with nothing left to retry it.
+{
+	const ORPHAN = 'burrow.main=instance\nburrow.main.interface=pv_home\nburrow.main.enabled=1\n' +
+		'burrow.main.config_version=2\n' +
+		rule('rule6', 0, { 'in': 'lan', lookup: '101', burrow_managed: '1', burrow_iface: 'pv_home' }) +
+		rule('rule6', 1, { 'in': 'lan', action: 'prohibit', priority: '21000',
+			burrow_managed: '1', burrow_role: 'steer_v6', burrow_iface: 'pv_ournet' });
+	let s = migrate(ORPHAN);
+	ok('reboot: the run succeeds', s['.code'] == 0);
+	ok('reboot: and leaves nothing staged in any package', staged_nothing());
+	// The reboot: the saved deltas are gone, the files are what is left.
+	unlink(db + '.stage');
+	eq('reboot: the orphaned prohibit stays gone', sect(s, 'rule6', 1), []);
+	eq('reboot: the live rule stays', s['network.@rule6[0].burrow_iface'], 'pv_home');
+	eq('reboot: at v4', stamp(s), '4');
+
+	// The network commit refused: the step is not done, and says so.
+	s = migrate(ORPHAN, null, 'commit:network');
+	ok('reboot: a refused network commit fails the run', s['.code'] != 0);
+	ok('reboot: and leaves nothing staged', staged_nothing());
+	eq('reboot: the orphan is still there to be swept', s['network.@rule6[1].burrow_iface'], 'pv_ournet');
+	ok('reboot: and the stamp did not move past the sweep', int(stamp(s) || 0) < 3);
+	let lines = '';
+	for (let k in sort(keys(s)))
+		if (k != '.code')
+			lines += k + '=' + s[k] + '\n';
+	let again = migrate(lines);
+	ok('reboot: the next run sweeps it and finishes',
+		again['.code'] == 0 && length(sect(again, 'rule6', 1)) == 0 && stamp(again) == '4');
 }
 
 // ── the shipped config ───────────────────────────────────────────────────

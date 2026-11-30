@@ -20,19 +20,42 @@ confdir="${BURROW_CONFIG_DIR:-/etc/config}"
 # script, and the next boot runs it again. Nothing is taken from a section
 # before what replaces it is committed, and a stamp is only ever written in
 # the same commit as the work it records.
+#
+# uci stages per package and commits per package: `uci commit burrow` leaves
+# a change to `network` in the saved deltas on tmpfs, where a reboot drops
+# it. So every package a step touches is recorded, and committed before
+# `burrow`, whose stamp says the step is done: a stamp that went out without
+# the network change it records would never be retried.
+touched=''
+mark() {
+	case " $touched " in
+		*" $1 "*) ;;
+		*) touched="$touched $1" ;;
+	esac
+}
 abort() {
-	uci -q revert "$pkg"
+	for p in $touched "$pkg"; do
+		uci -q revert "$p"
+	done
 	exit 1
 }
 put() {
+	mark "${1%%.*}"
 	uci -q set "$1" || abort
 }
 # Delete what is there; an option or section already gone is not an error.
 drop() {
 	uci -q get "$1" >/dev/null || return 0
+	mark "${1%%.*}"
 	uci -q delete "$1" || abort
 }
 save() {
+	for p in $touched "$pkg"; do
+		[ "$p" = "$pkg" ] && continue
+		if [ -n "$(uci -q changes "$p")" ]; then
+			uci -q commit "$p" || abort
+		fi
+	done
 	if [ -n "$(uci -q changes "$pkg")" ]; then
 		uci -q commit "$pkg" || abort
 	fi
