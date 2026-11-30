@@ -35,14 +35,17 @@ es lädt, und es gibt eine Testreihe, die jeder Anbieter bestehen muss.
 ## Prozesse
 
 - **`burrow-service`**, der Daemon unter procd, tickt alle 30 Sekunden
-  ([Befehlszeile](cli.de.md#dienste-und-logs)): Sitzungspflege je Anbieter, die
-  Aktualisierung der Serverlisten (jede Liste, wenn seit ihrem Laden das
+  ([Befehlszeile](cli.de.md#dienste-und-logs)): Sitzungspflege für jedes Konto,
+  das eine Instanz benutzt (und bei einem Anbieter, dessen Tarife sich
+  unterscheiden, das erneute Lesen des Kontotarifs höchstens einmal pro
+  `cache_refresh_interval`), alles in einem Pflege-Werker; die Aktualisierung
+  der Serverlisten (jede Liste in Gebrauch, wenn seit ihrem Laden das
   Intervall abgelaufen ist; beim Start, der bei jeder Konfigurationsänderung
   erfolgt, nur eine Liste, die fehlt, nicht lesbar oder älter als das
-  Intervall ist), Schlüsselerneuerungen, die Rotationsuhr, der
-  Watchdog und ein Durchlauf über den Weg der Tunnel selbst. Jede Aufgabe läuft
-  in einem kurzlebigen Kindprozess, sodass eine langsame die Schleife nie
-  aufhält.
+  Intervall ist), die fälligen Listen in einem Werker; Schlüsselerneuerungen,
+  die Rotationsuhr und den Watchdog je Instanz; und ein Durchlauf über den
+  Weg der Tunnel selbst. Jede Aufgabe läuft in einem kurzlebigen
+  Kindprozess, sodass eine langsame die Schleife nie aufhält.
 - **`burrow-apply`**, **`burrow-rotate`**, **`burrow-cache-update`** sind
   Einmal-Werker, die der Daemon oder die Seite starten; die rpcd-Methode
   `apply` führt denselben Code für Skripte inline aus.
@@ -57,13 +60,19 @@ es lädt, und es gibt eine Testreihe, die jeder Anbieter bestehen muss.
 Jede Operation auf einer Instanz (Verbinden, Rotation, Erneuerung, Abbau, der
 Abgleich des Routings) hält die Sperre dieser Instanz von ihrem ersten bis zu
 ihrem letzten Schritt, sodass sich zwei nie verzahnen; die Rotation, die
-Cache-Aktualisierung und der Uplink-Durchlauf haben eigene Sperren. Die
-Instanzsperre und die Rotationssperre nennen den Prozess, der sie hält, und
-gelten nur dann als verwaist, wenn dieser Prozess nicht mehr existiert; die
-übrigen (Cache-Aktualisierung, Uplink-Durchlauf, Verbinden, die Sperren der
-Registrierungs- und Geheimnisspeicher) werden nach Alter freigegeben, sodass
-ein Prozess, der ohne Freigabe abgebrochen wurde, den nächsten nicht für immer
-blockiert.
+Cache-Aktualisierung und der Uplink-Durchlauf haben eigene Sperren. Eine
+Aktualisierung hält zwei: die der Liste selbst für die ganze Aktualisierung
+(eine zweite Aktualisierung derselben Liste wird übersprungen, nicht
+angestaut) und danach den einen Aktualisierungs-Slot des Routers, auf den sie
+wartet, sodass eine Liste nach der anderen geladen und gebaut wird. Die
+Instanzsperre, die Rotationssperre, die Kontosperre, die rpc-Schreibsperre und
+die zwei Cache-Sperren nennen den Prozess, der sie hält, und gelten nur dann
+als verwaist, wenn dieser Prozess nicht mehr existiert (eine Sperrdatei, die
+keinen überprüfbaren Prozess nennt, wird nach Alter beurteilt, nach 900
+Sekunden); die übrigen (Uplink-Durchlauf, Verbinden, die Sperren der
+Registrierungs- und Geheimnisspeicher, das eigene `ctx.lock` eines
+Anbieters) werden nach Alter freigegeben, sodass ein Prozess, der ohne
+Freigabe abgebrochen wurde, den nächsten nicht für immer blockiert.
 
 ## Wo der Zustand liegt
 
@@ -92,7 +101,7 @@ Vier Arten, vom Anbieter erklärt:
 | `browser_srp` | Proton VPN | Der Browser führt SRP-6a aus (und bcrypt für die SRP-Version des Kontos) mit nativem `BigInt`, weil das ucode des Routers keine 2048-Bit-Modexp bewältigt, und der Router leitet lediglich die HTTP-Schritte weiter. Das Passwort erreicht den Router nie. Ein Zwei-Faktor-Code, wenn das Konto einen hat, ist ein zweiter Schritt. Danach hält der Router die Sitzung von selbst aufrecht (30 Tage Horizont, rotierende Refresh-Token) |
 | `token` | NordVPN | Das Access-Token aus dem Dashboard wird einmal gegen den Dienst geprüft und nur für root lesbar als Sitzung aufbewahrt. Es holt für jede Instanz den Schlüssel des Kontos |
 | `account_number` | Mullvad | Die Kontonummer wird gegen ein Access-Token getauscht, das der Daemon erneuert; die Nummer ist die Sitzung. Verbleibende bezahlte Zeit ist eine Eigenschaft des Kontos, nicht der Sitzung, und wird als solche gemeldet |
-| `none` | `burrow-wireguard` | Kein Konto, keine Anmeldung; die `.conf` wird über eine Schreibmethode des Anbieters importiert |
+| `none` | `burrow-wireguard` | Keine Anmeldung: Es gibt nichts, womit man sich anmelden könnte. Ein Konto wird trotzdem hinzugefügt, beim Anbieter `wireguard`, und die `.conf` wird über eine Schreibmethode des Anbieters in dieses importiert |
 
 Anmeldungen gehören zu Konten: Ein Router kann mehrere Konten eines Anbieters
 haben (ein kostenloses und ein bezahltes, zwei WireGuard-Dienste), jedes für
@@ -127,10 +136,12 @@ macht, sagt der Anbieter:
   die Adressen des Geräts. Ein Konto hält fünf Geräte, also belegt jede Instanz
   eines, und das Löschen einer Instanz löscht ihr Gerät.
 - **WireGuard** (`burrow-wireguard`): Der Schlüssel ist der `PrivateKey` der
-  importierten Datei, derselbe für jede Instanz, mit einem `[Interface]` je
-  Router. Bei keinem Dienst wird etwas registriert; eine Erneuerung gibt die
-  Identität zurück, die zu dem Zeitpunkt importiert ist — denselben Schlüssel,
-  sofern sie inzwischen nicht ersetzt wurde
+  importierten Datei, derselbe für jede Instanz des Kontos, mit einem
+  `[Interface]` je Konto: Jedes WireGuard-Konto hält genau eine importierte
+  Identität und die Liste seiner Dateien, und eine andere Identität ist ein
+  anderes Konto. Bei keinem Dienst wird etwas registriert; eine Erneuerung
+  gibt die Identität zurück, die zu dem Zeitpunkt importiert ist — denselben
+  Schlüssel, sofern sie inzwischen nicht ersetzt wurde
   ([Verwendung](usage.de.md#wireguard-konfigurationen)), sonst gelangen bei
   dieser Erneuerung der neue Schlüssel, die Adressen und der DNS auf das
   Interface.

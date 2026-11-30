@@ -33,12 +33,15 @@ before the core loads it, and a test suite every provider must pass.
 ## Processes
 
 - **`burrow-service`**, the daemon under procd, ticks every 30 seconds
-  ([Command line](cli.md#services-and-logs)): session upkeep per provider,
-  the server-list refresh (each list when its interval has elapsed since it
-  was fetched; on a start, which every config change causes, only a list that
-  is missing, unreadable or older than that), key renewals, the rotation
-  clock, the watchdog and one pass over the tunnels' own path. Each job runs
-  in a short-lived child so a slow one never stalls the loop.
+  ([Command line](cli.md#services-and-logs)): session upkeep for each account
+  an instance uses (and, for a provider whose plans differ, the account's
+  plan read again at most once per `cache_refresh_interval`), all of it in
+  one upkeep worker; the server-list refresh (each list in use when its
+  interval has elapsed since it was fetched; on a start, which every config
+  change causes, only a list that is missing, unreadable or older than
+  that), the due lists in one worker; key renewals, the rotation clock and
+  the watchdog, per instance; and one pass over the tunnels' own path. Each
+  job runs in a short-lived child so a slow one never stalls the loop.
 - **`burrow-apply`**, **`burrow-rotate`**, **`burrow-cache-update`** are
   one-shot workers the daemon or the page spawn; the rpcd `apply` method runs
   the same code in line for scripts.
@@ -51,11 +54,16 @@ before the core loads it, and a test suite every provider must pass.
 Every operation on an instance (apply, rotation, renewal, teardown, the
 routing reconcile) takes that instance's lock from its first step to its last,
 so two of them never interleave; the rotation, the cache refresh and the uplink
-pass have locks of their own. The instance lock and the rotation lock name the
-process holding them and are only judged stale when that process is gone; the
-others (cache refresh, uplink pass, apply, the registration and secret-store
-locks) are reclaimed by age, so a process killed without releasing one cannot
-block the next one for good.
+pass have locks of their own. A refresh holds two locks: the list's own for
+the whole refresh (a second refresh of the same list is skipped, never queued
+behind it) and, then, the router's one refresh slot, waited for, so one list
+is downloaded and built at a time. The instance lock, the rotation lock, the
+accounts lock, the rpc write lock and the two cache locks name the process
+holding them and are only judged stale when that process is gone (a lock file
+that names no process that can be checked is judged by age, after 900
+seconds); the others (uplink pass, apply, the registration and secret-store
+locks, a provider's own `ctx.lock`) are reclaimed by age, so a process killed
+without releasing one cannot block the next one for good.
 
 ## Where state lives
 
@@ -83,7 +91,7 @@ Four kinds, declared by the provider:
 | `browser_srp` | Proton VPN | The browser runs SRP-6a (and bcrypt for the account's SRP version) with native `BigInt`, because the router's ucode cannot do 2048-bit modular exponentiation, and the router only relays the HTTP steps. The password never reaches the router. A two-factor code, when the account has one, is a second step. Afterwards the router keeps the session alive on its own (a 30-day horizon, rotating refresh tokens) |
 | `token` | NordVPN | The access token from the dashboard is checked once against the service and kept root-only as the session. It is what fetches the account's key for every instance |
 | `account_number` | Mullvad | The account number is exchanged for an access token the daemon renews; the number is the session. Paid time left is the account's, not the session's, and is reported as such |
-| `none` | `burrow-wireguard` | No account, nothing to sign in to; the `.conf` is imported through a write method of the provider |
+| `none` | `burrow-wireguard` | No sign-in: nothing to sign in to. An account is still added, of the `wireguard` provider, and the `.conf` is imported into it through a write method of the provider |
 
 Sign-ins belong to accounts: a router may hold several accounts of one
 provider (a free and a paid one, two WireGuard services), each signed in on
@@ -115,8 +123,10 @@ provider's to say:
   addresses. An account holds five devices, so every instance takes one, and
   deleting an instance deletes its device.
 - **WireGuard** (`burrow-wireguard`): the key is the imported file's
-  `PrivateKey`, the same for every instance, with one `[Interface]` per
-  router. Nothing is registered at a service; a renewal returns the identity
+  `PrivateKey`, the same for every instance of the account, with one
+  `[Interface]` per account: each WireGuard account holds one imported
+  identity and the list of its files, and another identity is another
+  account. Nothing is registered at a service; a renewal returns the identity
   that is imported at the time — the same key, unless it was replaced in the
   meantime ([Usage](usage.md#wireguard-configurations)), in which case the
   new key, addresses and DNS reach the interface at that renewal.

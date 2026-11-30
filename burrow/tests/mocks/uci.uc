@@ -6,12 +6,13 @@
 // ── Fidelity ─────────────────────────────────────────────────────────────
 // This mock stands in for libuci, so where it is more permissive than libuci
 // it does not simplify the system under test, it DIVERGES from it — and a
-// divergence invents failures the product cannot have. One already did: `set`
-// used to create a section that did not exist, so a routing stamp written for
-// a deleted interface brought a bare section into being, the next reconcile
-// read that back as proof of an interface, and a whole round went to a defect
-// that cannot occur on hardware. Measured on the device (ImmortalWrt 24.10.3,
-// ucode's own uci module against a scratch config dir):
+// divergence invents failures the product cannot have. A permissive `set`
+// that creates a section that does not exist, for one: a routing stamp
+// written for a deleted interface then brings a bare section into being, the
+// next reconcile reads that back as proof of an interface, and the suite
+// fails on a defect that cannot occur on hardware. Measured on the device
+// (ImmortalWrt 24.10.3, ucode's own uci module against a scratch config
+// dir):
 //
 //   set('demo', 'ghost', 'opt', '1')  -> null, error() "Entry not found",
 //                                        and NOTHING is created

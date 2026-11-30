@@ -54,8 +54,10 @@ apk add luci-app-burrow burrow-proton
 ```
 
 Log out of LuCI and back in after installing, then open **VPN → burrow**.
-Press **Sign in** on your provider's row under **Providers**, pick the locations of
-the `main` instance and press **Save and reconnect**. Without LuCI, install
+Under **Providers** press **+ Add account**, choose the provider and a name
+for the account, and sign in as it asks (for WireGuard, import a `.conf` from
+the new account's row). Pick that account for the `main` instance, choose
+its locations and press **Save and reconnect**. Without LuCI, install
 `burrow` and the provider package alone and work through
 [Configuration](docs/configuration.md) and the
 [Command line](docs/cli.md).
