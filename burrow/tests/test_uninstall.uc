@@ -629,7 +629,7 @@ function nothing_owed() {
 	let cfgfile = STATE + '/uninstall-uci.json';
 	writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
 	let p = popen('BURROW_MOCK_UCI=' + cfgfile + ' ' + (getenv('UCODE') || 'ucode') + ' ' +
-		(getenv('PVT_UCODE_L') || '') + ' ' + getenv('PVT_TESTS') +
+		(getenv('PVT_UCODE_L') || '') + ' -- ' + getenv('PVT_TESTS') +
 		'/../files/usr/bin/burrow-uplink --uninstall 2>/dev/null; echo "rc=$?"', 'r');
 	let out = p ? trim(p.read('all') || '') : '';
 	if (p)
@@ -658,7 +658,7 @@ function nothing_owed() {
 		let cfgfile = STATE + '/uninstall-uci.json';
 		writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
 		let p = popen('BURROW_MOCK_UCI=' + cfgfile + ' ' + (getenv('UCODE') || 'ucode') + ' ' +
-			(getenv('PVT_UCODE_L') || '') + ' ' + getenv('PVT_TESTS') +
+			(getenv('PVT_UCODE_L') || '') + ' -- ' + getenv('PVT_TESTS') +
 			'/../files/usr/bin/burrow-uplink --uninstall 2>/dev/null; echo "rc=$?"', 'r');
 		let out = p ? trim(p.read('all') || '') : '';
 		if (p)
@@ -796,8 +796,12 @@ for (let c in [ [ 'firewall', RT.FIREWALL_PENDING, function(on) { on ? writefile
 // process.
 const I = require('burrow.instance');
 const R = require('burrow.registration');
+// `--` ends ucode's own options. Without it, a glibc build of ucode before
+// upstream aebdb2c (the one OpenWrt 24.10 ships) moves `--uninstall` ahead
+// of the script and refuses it as an option of its own; musl, which the
+// router runs, never reordered them.
 function removal(cfgfile, wait_s) {
-	return sprintf('BURROW_MOCK_UCI=%s BURROW_UNINSTALL_WAIT_S=%d %s %s %s/../files/usr/bin/burrow-uplink --uninstall',
+	return sprintf('BURROW_MOCK_UCI=%s BURROW_UNINSTALL_WAIT_S=%d %s %s -- %s/../files/usr/bin/burrow-uplink --uninstall',
 		cfgfile, wait_s, getenv('UCODE') || 'ucode', getenv('PVT_UCODE_L') || '', getenv('PVT_TESTS'));
 }
 {
@@ -1111,7 +1115,7 @@ $action "$@"
 	let rec = STATE + '/prerm.log';
 	let script = STATE + '/prerm.sh';
 	let cfgfile = RUN + '/prerm-uci.json';
-	let uplink = (getenv('UCODE') || 'ucode') + ' ' + (getenv('PVT_UCODE_L') || '') + ' ' +
+	let uplink = (getenv('UCODE') || 'ucode') + ' ' + (getenv('PVT_UCODE_L') || '') + ' -- ' +
 		getenv('PVT_TESTS') + '/../files/usr/bin/burrow-uplink';
 	writefile(script, replace(replace(body, '/usr/bin/burrow-uplink', uplink),
 		'/etc/init.d/burrow', 'echo init >> ' + rec + ' #'));

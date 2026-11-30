@@ -30,12 +30,16 @@ function unusable(name) {
 		'burrow-service can be compile-checked, and models no behaviour');
 }
 
-export function init() { unusable('init'); }
-export function run() { unusable('run'); }
-export function task() { unusable('task'); }
-export function interval() { unusable('interval'); }
-export function timer() { unusable('timer'); }
-export function handle() { unusable('handle'); }
-export function process() { unusable('process'); }
-export function end() { unusable('end'); }
-export function done() { unusable('done'); }
+function init() { unusable('init'); }
+function run() { unusable('run'); }
+function task() { unusable('task'); }
+function interval() { unusable('interval'); }
+function timer() { unusable('timer'); }
+function handle() { unusable('handle'); }
+function process() { unusable('process'); }
+function end() { unusable('end'); }
+function done() { unusable('done'); }
+
+// Exported by list, not with `export function`: the ucode OpenWrt 24.10
+// ships needs a semicolon after an exported function declaration.
+export { init, run, task, interval, timer, handle, process, end, done };

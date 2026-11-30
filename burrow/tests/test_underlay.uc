@@ -1021,12 +1021,13 @@ function env_of(uci, name) {
 
 	// The command the prerm runs, as its own process — where the in-suite
 	// reload model does not reach, so the ubus stub's opt-in decides whether
-	// `network reload` works (stubs/ubus, ubus-reload-ok).
+	// `network reload` works (stubs/ubus, ubus-reload-ok). The `--` is
+	// explained in test_uninstall.uc removal().
 	let cfgfile = STATE + '/uninstall-uci.json';
 	let uninstall = function(c) {
 		writefile(cfgfile, sprintf('%J', c));
 		let p = popen('BURROW_MOCK_UCI=' + cfgfile + ' ' + (getenv('UCODE') || 'ucode') + ' ' +
-			(getenv('PVT_UCODE_L') || '') + ' ' + getenv('PVT_TESTS') +
+			(getenv('PVT_UCODE_L') || '') + ' -- ' + getenv('PVT_TESTS') +
 			'/../files/usr/bin/burrow-uplink --uninstall 2>/dev/null; echo "rc=$?"', 'r');
 		let out = p ? trim(p.read('all') || '') : '';
 		if (p)

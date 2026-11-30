@@ -118,12 +118,13 @@ const UCODE_RUN = (getenv('UCODE') || 'ucode') + ' ' + (getenv('PVT_UCODE_L') ||
 // it is on PATH and those modules are on the default search path, so `owners`
 // there is this same script with neither wrapper nor flags. Before it runs,
 // the cursor's view is rebuilt from the database the script has been editing.
+// The `--` is explained in test_uninstall.uc removal().
 const owners_bin = bindir + '/burrow-instance-owners';
 const owners_src = replace(script, /etc\/uci-defaults\/[^\/]+$/,
 	'usr/bin/burrow-instance-owners');
 const owners_real = '#!/bin/sh\n' +
 	'[ -n "$FAKE_UCI_DB" ] && { ' + UCODE_RUN + ' -S ' + conv_src + ' || exit 1; }\n' +
-	'exec ' + UCODE_RUN + ' -S ' + owners_src + ' "$@"\n';
+	'exec ' + UCODE_RUN + ' -S -- ' + owners_src + ' "$@"\n';
 writefile(owners_bin, owners_real);
 chmod(owners_bin, 0o755);
 
