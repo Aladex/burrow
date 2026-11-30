@@ -85,8 +85,9 @@ nicht anbietet und der der übliche des alten Anbieters war (er wird der
 übliche des neuen; einen Modus, den der neue Anbieter anbietet, behält die
 Instanz), und eine DNS-Variante, die
 der neue Anbieter nicht anbietet (sie wird die erste des neuen). Drei
-Änderungen werden ohne deine Antwort nicht gemacht: ein Hop-Modus, der weder
-der neue Anbieter anbietet noch das übliche des alten ist; eine
+Änderungen werden ohne deine Antwort nicht gemacht: ein Hop-Modus, den der
+neue Anbieter nicht anbietet und der auch nicht der übliche Modus des alten
+Anbieters ist; eine
 IPv6-Anforderung, die der neue Anbieter nicht halten kann; eine DNS-Variante,
 wenn der neue Anbieter keine anbietet (DNS wird `off`). Der Wechsel wird mit
 `code: 'confirm'` und `needs` (`[ { what, current, proposed } ]`)
