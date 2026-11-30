@@ -8,7 +8,8 @@
 // returns contract Servers; this module validates them, groups them into the
 // country/city tree the UI and the selection read, and stores them as they
 // are — the endpoints stay in the file because peer() needs them, and only
-// the trimmed form (trim_relay) leaves for the UI.
+// the trimmed form (trim_relay) leaves for the UI. The file format, and the
+// walk every reader takes over it, are burrow.cachefile's.
 
 'use strict';
 
@@ -16,29 +17,37 @@ import { readfile, unlink, open, rename } from 'fs';
 const _common = require('burrow.common');
 const C = require('burrow.contract');
 const _instance = require('burrow.instance');
+const _file = require('burrow.cachefile');
 const CACHE_MAX_AGE = _common.CACHE_MAX_AGE,
       CACHE_SCHEMA_VERSION = _common.CACHE_SCHEMA_VERSION,
       atomic_write = _common.atomic_write,
-      acquire_lock = _common.acquire_lock,
-      release_lock = _common.release_lock,
       iso_ts = _common.iso_ts,
       log = _common.log;
 
 // ── Fetch-status file (progress for the UI) ──────────────────────────────
 
-// Stamp `updated_at` and atomically write one provider's fetch-status file.
-function write_fetch_status(id, status) {
-	if (type(status) != 'object' || !_common.validate_provider_id(id))
-		return false;
-	status.updated_at = iso_ts();
-	return atomic_write(_common.fetch_status_path(id), sprintf('%J', status));
+// Whether `key` is the list of an account that is being removed or was
+// (burrow.common account_dead): nothing is published or reported for it.
+function dead_list(key) {
+	return type(key) == 'object' && key.kind == 'account' && _common.account_dead(key.id);
 }
 
-// One provider's parsed fetch-status object, or null.
+// Stamp `updated_at` and atomically write one list's fetch-status file (`id`
+// a list key: a provider id or an account key, burrow.common list_stem).
+function write_fetch_status(id, status) {
+	let path = _common.fetch_status_path(id);
+	if (type(status) != 'object' || !path || dead_list(id))
+		return false;
+	status.updated_at = iso_ts();
+	return atomic_write(path, sprintf('%J', status));
+}
+
+// One list's parsed fetch-status object, or null.
 function read_fetch_status(id) {
-	if (!_common.validate_provider_id(id))
+	let path = _common.fetch_status_path(id);
+	if (!path)
 		return null;
-	let raw = readfile(_common.fetch_status_path(id));
+	let raw = readfile(path);
 	if (!raw)
 		return null;
 	try {
@@ -107,15 +116,14 @@ function build_document(id, servers, seen) {
 	};
 }
 
-// Every server in a document, in tree order.
+// Every server in a document or a list on disk ({ path }), in tree order.
 function all_servers(cache) {
 	let out = [];
-	if (!cache || type(cache.countries) != 'array')
-		return out;
-	for (let c in cache.countries)
+	_file.each_country(cache, function(c) {
 		for (let city in c.cities)
 			for (let r in city.relays)
 				push(out, r);
+	});
 	return out;
 }
 
@@ -155,10 +163,10 @@ function serves_ipv6(r, v6modes) {
 // Per-country and per-city counts for the location picker: how many servers
 // each declared hop mode has there, their mean load (null when the provider
 // publishes none), and how many forward IPv6 in a mode that can carry it.
+// `cache` is a document or a list on disk ({ path }), walked one country at
+// a time; null when that walk fails (its reason in `cache.error`).
 function locations_tree(cache, caps) {
 	let out = [];
-	if (!cache || type(cache.countries) != 'array')
-		return out;
 	let mode_ids = [];
 	for (let m in ((type(caps) == 'object' && type(caps.hop_modes) == 'array') ? caps.hop_modes : []))
 		push(mode_ids, m.id);
@@ -187,20 +195,41 @@ function locations_tree(cache, caps) {
 		}
 		return modes;
 	};
-	for (let c in cache.countries) {
+	// A list on disk comes in pieces (burrow.cachefile): a country's pieces
+	// are consecutive, and so are a city's; their counts are added up here,
+	// and only the counts are kept.
+	let cur = null;
+	let finish = function() {
+		if (!cur)
+			return;
 		let cities = [];
-		let total = { modes: {}, ipv6: 0 };
-		for (let city in c.cities) {
-			let n = tally(city.relays, { modes: {}, ipv6: 0 });
-			tally(city.relays, total);
-			push(cities, { code: city.code, name: city.name, gateway_count: length(city.relays),
-				modes: shape(n), ipv6_count: n.ipv6 });
-		}
-		push(out, { code: c.code, name: c.name, display_name: c.display_name,
-			gateway_count: c.gateway_count, modes: shape(total), ipv6_count: total.ipv6,
+		for (let city in cur.cities)
+			push(cities, { code: city.code, name: city.name, gateway_count: city.n,
+				modes: shape(city.acc), ipv6_count: city.acc.ipv6 });
+		push(out, { code: cur.code, name: cur.name, display_name: cur.display_name,
+			gateway_count: cur.gateway_count, modes: shape(cur.total), ipv6_count: cur.total.ipv6,
 			cities: cities });
-	}
-	return out;
+		cur = null;
+	};
+	let walked = _file.each_country(cache, function(c) {
+		if (!cur || cur.code != c.code) {
+			finish();
+			cur = { code: c.code, name: c.name, display_name: c.display_name, gateway_count: c.gateway_count,
+				total: { modes: {}, ipv6: 0 }, cities: [] };
+		}
+		for (let city in c.cities) {
+			let last = length(cur.cities) ? cur.cities[-1] : null;
+			if (!last || last.code != city.code) {
+				last = { code: city.code, name: city.name, n: 0, acc: { modes: {}, ipv6: 0 } };
+				push(cur.cities, last);
+			}
+			last.n += length(city.relays);
+			tally(city.relays, last.acc);
+			tally(city.relays, cur.total);
+		}
+	});
+	finish();
+	return walked ? out : null;
 }
 
 // What the UI gets of a server: everything but how to reach it. Endpoints
@@ -217,18 +246,25 @@ function carries(r, hop_mode) {
 	return !hop_mode || index(r.hop_modes || [], hop_mode) >= 0;
 }
 
-// Full server records for a location set (country codes and/or 'cc-city'
-// codes), deduplicated on Server.id, filtered to one hop mode when given.
-function pool_relays(cache, locations, hop_mode) {
-	let out = [], seen = {};
-	if (!cache || type(cache.countries) != 'array' || type(locations) != 'array')
-		return out;
-	let set = {};
-	for (let e in locations)
-		if (type(e) == 'string' && e != '')
-			set[lc(e)] = true;
+// The country of a location code: 'ch' for 'ch' and for 'ch-zurich'.
+function country_of(code) {
+	return lc(split('' + code, '-')[0]);
+}
 
-	for (let c in cache.countries) {
+// Server records for a location set (country codes and/or 'cc-city' codes),
+// deduplicated on Server.id, filtered to one hop mode when given; trimmed
+// for the UI when `trim` is set. Only the countries the set names are read.
+function pool_relays(cache, locations, hop_mode, trim) {
+	let out = [], seen = {};
+	if (type(locations) != 'array')
+		return out;
+	let set = {}, codes = {};
+	for (let e in locations)
+		if (type(e) == 'string' && e != '') {
+			set[lc(e)] = true;
+			codes[country_of(e)] = true;
+		}
+	_file.each_country(cache, function(c) {
 		let whole = set[c.code] ? true : false;
 		for (let city in c.cities) {
 			if (!whole && !set[city.code])
@@ -237,22 +273,26 @@ function pool_relays(cache, locations, hop_mode) {
 				if (!carries(r, hop_mode) || seen[r.id])
 					continue;
 				seen[r.id] = true;
-				push(out, r);
+				push(out, trim ? trim_relay(r) : r);
 			}
 		}
-	}
+	}, codes);
 	return out;
 }
 
-// Trimmed server list for one city; hop_mode null/'' = no filter.
+// Trimmed server list for one city, or one country when `city_code` is
+// empty; hop_mode null/'' = no filter. Only that country is read.
 function city_relays(cache, country_code, city_code, hop_mode) {
 	let out = [];
-	if (!cache || type(cache.countries) != 'array')
-		return out;
 	let cc = lc(country_code || ''), target = lc(city_code || '');
-	for (let c in cache.countries) {
-		if (cc && c.code != cc)
-			continue;
+	if (!cc && target)
+		cc = country_of(target);
+	let codes = null;
+	if (cc) {
+		codes = {};
+		codes[cc] = true;
+	}
+	_file.each_country(cache, function(c) {
 		for (let city in c.cities) {
 			if (target && city.code != target)
 				continue;
@@ -260,7 +300,7 @@ function city_relays(cache, country_code, city_code, hop_mode) {
 				if (carries(r, hop_mode))
 					push(out, trim_relay(r));
 		}
-	}
+	}, codes);
 	return out;
 }
 
@@ -341,6 +381,104 @@ function page_relays(list, offset, budget) {
 	return page;
 }
 
+// What a `servers` request selects: a location set (country codes and
+// 'cc-city' codes), or one country and/or city, and a hop mode ('' or null:
+// any). { codes, test(relay, country, city) }; `codes` names the countries
+// to read.
+function relay_filter(locations, country_code, city_code, hop_mode) {
+	let codes = {};
+	if (type(locations) == 'array' && length(locations)) {
+		let set = {};
+		for (let e in locations)
+			if (type(e) == 'string' && e != '') {
+				set[lc(e)] = true;
+				codes[country_of(e)] = true;
+			}
+		return { codes: codes, test: function(r, c, city) {
+			return (set[lc('' + c.code)] || set[city.code]) && carries(r, hop_mode);
+		} };
+	}
+	let cc = lc(country_code || ''), target = lc(city_code || '');
+	if (!cc && target)
+		cc = country_of(target);
+	codes[cc] = true;
+	return { codes: codes, test: function(r, c, city) {
+		return (!target || city.code == target) && carries(r, hop_mode);
+	} };
+}
+
+// One page of what `filter` selects, built while the list is walked: the
+// trimmed servers from `offset` on that fit `budget` blobmsg bytes, the
+// total, and `next` when servers remain — page_relays' answer, holding no
+// more than that page whatever the selection's size. A server that cannot
+// fit even an empty page makes the page an error. null when the walk
+// failed (its reason in `cache.error`).
+function page_scan(cache, filter, offset, budget) {
+	let start = (type(offset) == 'int' && offset > 0) ? offset : 0;
+	let relays = [], used = 0, total = 0, next = null, err = null;
+	let walked = _file.each_country(cache, function(c) {
+		for (let city in c.cities)
+			for (let r in city.relays) {
+				if (!filter.test(r, c, city))
+					continue;
+				let i = total++;
+				if (i < start || next != null)
+					continue;
+				let t = trim_relay(r);
+				let n = blob_size('', t);
+				if (n > budget) {
+					err = sprintf('server entry %d is too large to send', i);
+					return false;
+				}
+				if (used + n > budget) {
+					next = i;
+					continue;
+				}
+				push(relays, t);
+				used += n;
+			}
+	}, filter.codes);
+	if (!walked)
+		return null;
+	if (err)
+		return { error: err };
+	let page = { relays: relays, total: total, offset: (start > total) ? total : start };
+	if (next != null)
+		page.next = next;
+	return page;
+}
+
+// Every server `filter` selects, trimmed, in one reply of at most `limit`
+// bytes (with `base` bytes of the reply's own fields): { list }, or
+// { too_large: true } as soon as it cannot fit (the walk stops there), or
+// { error } for a server that cannot fit a page on its own. null when the
+// walk failed.
+function collect_scan(cache, filter, limit, base, budget) {
+	let list = [], size = base, out = null;
+	let walked = _file.each_country(cache, function(c) {
+		for (let city in c.cities)
+			for (let r in city.relays) {
+				if (!filter.test(r, c, city))
+					continue;
+				let t = trim_relay(r);
+				let n = blob_size('', t);
+				if (n > budget) {
+					out = { error: sprintf('server entry %d is too large to send', length(list)) };
+					return false;
+				}
+				size += n;
+				if (size > limit) {
+					out = { too_large: true };
+					return false;
+				}
+				push(list, t);
+			}
+	}, filter.codes);
+	if (!walked)
+		return null;
+	return out || { list: list };
+}
+
 // ── Refresh through the provider ─────────────────────────────────────────
 
 // Keep only records the contract accepts: one malformed server must not cost
@@ -366,9 +504,10 @@ function valid_servers(list, caps) {
 }
 
 // Fetch one provider's list and build its document. Returns the document or
-// { error } / { skipped, reason }. opts: { uci, now } and ctx relocations.
+// { error } / { skipped, reason }. opts: { uci, now, key? } and ctx
+// relocations; `key` is the list's key (default the provider's id).
 function fetch_servers(prov, opts) {
-	let id = prov.id;
+	let id = (opts && opts.key) || prov.id;
 	let caps = prov.capabilities;
 	// A list that depends on the account is fetched only with a session; the
 	// refresh after a sign-in brings it.
@@ -408,31 +547,22 @@ function fetch_servers(prov, opts) {
 
 // ── Cache read/write ─────────────────────────────────────────────────────
 
-// Read a cache; reject a foreign schema_version. Object or null.
+// A whole cache in memory, or null when it is missing, damaged or of another
+// schema version (treated as missing, so it is rebuilt rather than half
+// understood). For small lists and tests: a provider's list is walked
+// (burrow.cachefile) or read for its header (cache_head) instead.
 function read_cache(path) {
-	if (!path)
-		return null;
-	let raw = readfile(path);
-	if (!raw)
-		return null;
-	let doc;
-	try {
-		doc = json(raw);
-	} catch (e) {
-		return null;
-	}
-	if (type(doc) != 'object' || type(doc.countries) != 'array')
-		return null;
-	// A cache written by another schema version is not readable — treat it as
-	// missing so it gets rebuilt instead of half-understood.
-	if (doc.schema_version != CACHE_SCHEMA_VERSION)
-		return null;
-	return doc;
+	return _file.read_whole(path);
+}
+
+// The cache's header alone: its timestamps, generation and stats. One line.
+function cache_head(path) {
+	return _file.head(path);
 }
 
 // True when the cache is missing/malformed or older than CACHE_MAX_AGE.
 function cache_is_stale(path) {
-	let doc = read_cache(path);
+	let doc = cache_head(path);
 	if (!doc || !doc.cached_at_epoch)
 		return true;
 	return (time() - doc.cached_at_epoch) > CACHE_MAX_AGE;
@@ -461,12 +591,12 @@ function cache_generation(path, doc) {
 	return sprintf('%s#%s', path, g);
 }
 
-// Write a document as JSON without ever holding its whole text: every
-// top-level field but the country list is serialized as it is, and the
-// country list one country at a time. For a large provider the list is
-// already the biggest thing in memory, and one sprintf() of all of it added
-// another full copy on top (about 7 MB of text, 20 MB of peak, for 18k
-// servers) — enough to push a refresh past what small routers have.
+// Write a document without ever holding its whole text, in the line format
+// of burrow.cachefile: the header, then one country per line. For a large
+// provider the list is already the biggest thing in memory, and one sprintf()
+// of all of it added another full copy on top (about 7 MB of text, 20 MB of
+// peak, for 18k servers) — enough to push a refresh past what small routers
+// have.
 // Atomic like atomic_write(): a temp file, renamed over the old one once it
 // is complete, so readers never see a partial cache.
 function write_streamed(path, doc) {
@@ -482,18 +612,7 @@ function write_streamed(path, doc) {
 		if (ok && fh.write(text) !== length(text))
 			ok = false;
 	};
-	put('{');
-	let first = true;
-	for (let k, v in doc) {
-		if (k == 'countries')
-			continue;
-		put((first ? '' : ',') + sprintf('%J', k) + ':' + sprintf('%J', v));
-		first = false;
-	}
-	put((first ? '' : ',') + '"countries":[');
-	for (let i, c in doc.countries)
-		put((i ? ',' : '') + sprintf('%J', c));
-	put(']}');
+	_file.write_lines(doc, put);
 	if (!fh.flush())
 		ok = false;
 	fh.close();
@@ -520,36 +639,100 @@ function write_cache(response, path) {
 	return write_streamed(path, response);
 }
 
-// Fetch one provider's list under its single-writer lock and publish it;
-// keep the old cache on any failure: a stale list still lets rotation work,
-// an empty one does not.
-function fetch_and_build(prov, path, opts) {
-	let lock = acquire_lock(_common.cache_lock_path(prov.id), 600);
-	if (!lock)
-		return { skipped: true, reason: 'cache refresh already running' };
-
-	let doc = fetch_servers(prov, opts);
-	if (doc.error || doc.skipped) {
-		release_lock(lock);
-		return doc;
-	}
-	let ok = write_cache(doc, path);
-	release_lock(lock);
-	if (!ok)
-		return { error: 'could not write the cache' };
-	log(sprintf('cache updated (%s): %d countries, %d cities, %d servers',
-		prov.id, doc.stats.countries, doc.stats.cities, doc.stats.gateways));
-	return { ok: true, stats: doc.stats };
+// A monotonic clock in seconds: a wait measured on it is not stretched by
+// the wall clock being stepped back meanwhile.
+function monotonic() {
+	let c = clock(true);
+	return c ? c[0] + c[1] / 1e9 : time();
 }
 
-// Refresh the list of provider `id` into its cache file (the shared cache
-// options come from the globals section). Returns fetch_and_build()'s answer,
-// or { error } when the provider cannot be loaded.
+// Wait for the router's one refresh slot (burrow.common REFRESH_SLOT), up to
+// `wait_s`; while it waits, the list's fetch status says 'queued'. The token
+// or null.
+function take_refresh_slot(key, wait_s) {
+	let deadline = monotonic() + wait_s;
+	let queued = false;
+	for (;;) {
+		let t = _common.acquire_owned_lock(_common.REFRESH_SLOT);
+		if (t)
+			return t;
+		if (!queued) {
+			write_fetch_status(key, { state: 'queued' });
+			queued = true;
+		}
+		if (monotonic() >= deadline)
+			return null;
+		sleep(1000);
+	}
+}
+
+// Fetch one list and publish it; keep the old cache on any failure: a stale
+// list still lets rotation work, an empty one does not.
+//
+// Two locks, in this order. The list's own lock (owner-aware) is held for
+// the whole refresh and is never waited for: a second refresh of the same
+// list, while one runs or waits, is skipped, so each list has at most one
+// worker. Then the router's refresh slot, waited for (opts.slot_wait_s,
+// default REFRESH_SLOT_WAIT_S): one list downloads and publishes at a time,
+// so the router never holds two of the large ones being built at once.
+// opts.key is the list's key (default the provider's id).
+function fetch_and_build(prov, path, opts) {
+	let key = (opts && opts.key) || prov.id;
+	let lock = _common.acquire_owned_lock(_common.cache_lock_path(key));
+	if (!lock)
+		return { skipped: true, reason: 'a refresh of this list is already running or waiting' };
+	if (dead_list(key)) {
+		_common.release_owned_lock(lock);
+		return { skipped: true, reason: 'the account is being removed or was removed' };
+	}
+	let wait = (opts && type(opts.slot_wait_s) == 'int') ? opts.slot_wait_s : _common.REFRESH_SLOT_WAIT_S;
+	let slot = take_refresh_slot(key, wait);
+	if (!slot) {
+		_common.release_owned_lock(lock);
+		write_fetch_status(key, { state: 'error', error: 'another list was being refreshed for too long; try again' });
+		return { skipped: true, reason: 'another list is being refreshed', busy: true };
+	}
+	let done = function(res) {
+		_common.release_owned_lock(slot);
+		_common.release_owned_lock(lock);
+		return res;
+	};
+
+	let doc = fetch_servers(prov, opts);
+	if (doc.error || doc.skipped)
+		return done(doc);
+	// The account may have been removed while the list was downloading: the
+	// list is dropped, not published under an id nobody owns any more.
+	if (dead_list(key))
+		return done({ skipped: true, reason: 'the account is being removed or was removed' });
+	if (!write_cache(doc, path)) {
+		// The old list stays usable (write_streamed never touches it on a
+		// failure); the status says why the new one is not there, and the
+		// next refresh is at its usual time.
+		write_fetch_status(key, { state: 'error', error: 'the new list could not be written; the previous one is kept' });
+		return done({ error: 'could not write the cache' });
+	}
+	log(sprintf('cache updated (%s): %d countries, %d cities, %d servers',
+		_common.list_stem(key), doc.stats.countries, doc.stats.cities, doc.stats.gateways));
+	return done({ ok: true, stats: doc.stats });
+}
+
+// Refresh the list `id` into its cache file (the shared cache options come
+// from the globals section). `id` is a list key: a provider id, or an
+// account key that carries its `provider`. Returns fetch_and_build()'s
+// answer, or { error } when the provider cannot be loaded.
 function refresh(uci, id, opts) {
-	let r = _instance.provider(id);
+	let pid = (type(id) != 'object') ? id : ((id.kind == 'provider') ? id.id : id.provider);
+	if (!_common.list_stem(id))
+		return { error: 'no such list' };
+	let r = _instance.provider(pid);
 	if (!r.ok)
 		return { error: join('; ', r.problems) };
-	let o = { uci: uci };
+	let o = { uci: uci, key: id };
+	// An account's list is fetched in that account's context (its secrets,
+	// its locks): burrow.ctx `scope`.
+	if (type(id) == 'object' && id.kind == 'account')
+		o.scope = { kind: 'account', id: id.id };
 	for (let k, v in (opts || {}))
 		o[k] = v;
 	let path = _common.cache_file_path(_common.load_settings(uci), id);
@@ -563,5 +746,6 @@ return {
 	locations_tree, trim_relay, pool_relays, city_relays, ipv6_modes, serves_ipv6,
 	MAX_TEXT, blob_size, reply_size, REPLY_LIMIT, SERVERS_PAGE_BUDGET, page_relays,
 	cache_generation, valid_servers,
-	fetch_servers, read_cache, cache_is_stale, write_cache, fetch_and_build
+	fetch_servers, read_cache, cache_head, cache_is_stale, write_cache, fetch_and_build, country_of,
+	take_refresh_slot, monotonic, relay_filter, page_scan, collect_scan
 };

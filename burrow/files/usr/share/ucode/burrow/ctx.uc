@@ -207,7 +207,8 @@ function remember(id, v) {
 
 // ── Secret stores ────────────────────────────────────────────────────────
 //
-// One file per provider, /etc/burrow/<id>.json:
+// One file per scope: a provider's, /etc/burrow/<id>.json, or an account's,
+// /etc/burrow/accounts/<id>.json (burrow.common list_stem names them):
 //   { "provider": { key: value }, "instances": { "<instance>": { key: value } } }
 // The provider scope holds the account, the instance scopes what belongs to
 // one instance's key. Each set/delete re-reads the file under the store lock
@@ -220,8 +221,19 @@ function remember(id, v) {
 // exactly as it is, reads answer null and writes fail, and the log says why,
 // so the owner can repair or remove it.
 
+// The stem a scope's files go by: a provider id, an account key, or a stem
+// itself ('acct_<id>' for an account), as burrow.common list_stem gives it.
+function scope_key(scope) {
+	if (type(scope) == 'string' && substr(scope, 0, 5) == 'acct_')
+		return _common.validate_account_id(substr(scope, 5)) ? scope : null;
+	return _common.list_stem(scope);
+}
+
 function store_path(id, opts) {
-	return state_dir(opts) + '/' + id + '.json';
+	let k = scope_key(id);
+	if (k != null && substr(k, 0, 5) == 'acct_')
+		return state_dir(opts) + '/accounts/' + substr(k, 5) + '.json';
+	return state_dir(opts) + '/' + k + '.json';
 }
 
 // { doc } or { error }.
@@ -256,9 +268,23 @@ function store_update(id, opts, say, fn) {
 	let dir = state_dir(opts);
 	if (!stat(dir))
 		mkdir(dir, 0o700);
+	let sub = replace(store_path(id, opts), /\/[^\/]+$/, '');
+	if (sub != dir && !stat(sub))
+		mkdir(sub, 0o700);
 	let lock = wait_lock(run_dir(opts) + '/burrow_secrets_' + id + '.lock', 30, 5000);
 	if (!lock) {
 		say('the secret store is locked by another process; nothing was written');
+		return false;
+	}
+	// An account that is being removed, or was, gets nothing written, by any
+	// process, whenever its context was made — except the removal's own
+	// sign-out, while it runs (opts.removal_pass: the token the hold carries
+	// then; never for an id already recorded as removed). Checked under the
+	// store lock, which the removal takes before it deletes the store.
+	if (substr(id, 0, 5) == 'acct_' &&
+	    !_common.account_write_allowed(substr(id, 5), (opts || {}).removal_pass)) {
+		_common.release_lock(lock);
+		say('the account is being removed or was removed; nothing was written');
 		return false;
 	}
 	let l = store_load(id, opts);
@@ -321,8 +347,11 @@ function make_store(id, instance, opts, say) {
 }
 
 // Forget one instance's scope, after unregister_key when the core discards
-// that instance's key.
+// that instance's key. `id` is a provider id or a scope (scope_key).
 function drop_instance_secrets(id, instance, opts) {
+	id = scope_key(id);
+	if (id == null)
+		return false;
 	return store_update(id, opts, function() {}, function(doc) {
 		remember(id, doc.instances[instance]);
 		delete doc.instances[instance];
@@ -721,7 +750,10 @@ function read_options(uci, provider, instance) {
 // ── The context ──────────────────────────────────────────────────────────
 
 // opts: {
-//   provider:  the loaded provider module (its id names every file and lock)
+//   provider:  the loaded provider module
+//   scope:     whose files the context uses (burrow.common list_stem): the
+//              provider's (the default), or an account key { kind:
+//              'account', id }. Its stem names every file and lock.
 //   instance:  instance name, or null for an account-wide call
 //   settings:  the core settings of that instance (copied in)
 //   options:   resolved provider options; when absent they are read from
@@ -741,20 +773,25 @@ function make(opts) {
 	let instance = opts.instance;
 	if (instance != null && !_common.validate_instance(instance))
 		die('ctx: invalid instance name');
+	let key = scope_key(opts.scope || id);
+	if (key == null)
+		die('ctx: invalid scope');
+	// The log names whose context it is: the provider, or the account.
+	let tag = (type(opts.scope) == 'object' && opts.scope.kind == 'account') ? opts.scope.id : id;
 
 	// What the store holds when the call starts and what the login payload
 	// carries are secrets for the rest of this process, whatever the call
 	// does to them (see remember()).
-	let start = store_load(id, opts);
-	remember(id, start.doc || {});
+	let start = store_load(key, opts);
+	remember(key, start.doc || {});
 	if (type(opts.payload) == 'object')
 		for (let k, v in opts.payload)
 			if (k != 'step')
-				remember(id, v);
+				remember(key, v);
 
 	let sink = opts.sink || function(line) { warn(line + '\n'); };
 	let log = function(msg) {
-		sink('burrow: ' + id + ': ' + clean_line(id, opts, msg));
+		sink('burrow: ' + tag + ': ' + clean_line(key, opts, msg));
 	};
 	let options = opts.options;
 	if (options == null)
@@ -771,13 +808,13 @@ function make(opts) {
 		http: function(req) {
 			return http_request(opts, req);
 		},
-		secrets: make_store(id, null, opts, log),
-		instance_secrets: (instance != null) ? make_store(id, instance, opts, log) : null,
+		secrets: make_store(key, null, opts, log),
+		instance_secrets: (instance != null) ? make_store(key, instance, opts, log) : null,
 		lock: function(name, max_age, fn) {
 			if (type(name) != 'string' || !match(name, /^[a-z0-9_]{1,32}$/) || type(fn) != 'function')
 				return { ok: false, error: { code: 'invalid_input', message: 'lock: a name and a function are required' } };
 			let age = (type(max_age) == 'int' && max_age > 0) ? max_age : 60;
-			let l = wait_lock(run_dir(opts) + '/burrow_' + id + '.' + name + '.lock', age, lock_wait);
+			let l = wait_lock(run_dir(opts) + '/burrow_' + key + '.' + name + '.lock', age, lock_wait);
 			if (!l)
 				return { ok: false, error: { code: 'busy',
 					message: 'another process holds the ' + name + ' lock; try again shortly' } };
@@ -806,8 +843,10 @@ function make(opts) {
 				opts.progress(rec);
 				return;
 			}
+			if (substr(key, 0, 5) == 'acct_' && _common.account_dead(substr(key, 5)))
+				return;
 			rec.updated_at = _common.iso_ts();
-			write_private(run_dir(opts) + '/burrow_' + id + '_fetch_status.json', sprintf('%J', rec));
+			write_private(run_dir(opts) + '/burrow_' + key + '_fetch_status.json', sprintf('%J', rec));
 		},
 		now: function() {
 			return opts.now ? opts.now() : time();
@@ -820,6 +859,6 @@ function make(opts) {
 
 return {
 	MAX_RESPONSE, MAX_LARGE, MAX_REQUEST_BODY, MAX_EXEC_STDIN, NAME_TRIES, files,
-	make, store_path, drop_instance_secrets, resolve_options, read_options,
+	make, store_path, scope_key, drop_instance_secrets, resolve_options, read_options,
 	typed_option, run_tool, http_request, parse_headers
 };

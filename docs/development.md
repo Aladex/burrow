@@ -105,6 +105,34 @@ can block is started once it has passed. Two things are outside the bound:
   asynchronously anyway; the instance lock serializes burrow's own
   decisions, not netifd's work.
 
+## Memory of the server lists
+
+A server list is kept on tmpfs in lines of at most 100 servers
+(`burrow/files/usr/share/ucode/burrow/cachefile.uc`), and every reader walks
+it a line at a time, keeping only what it needs: a draw of a few servers, one
+page for the location picker, a count for each location. At most two walks run
+at once on the router; a third waits, and gives up as busy after its wait.
+Only one list is downloaded at a time.
+
+What one reader adds to its process, measured by
+`providers/proton/tests/test_proton_reader.uc` on a **synthetic** Proton fleet
+shaped like the live one (18,000 logicals, 90 countries, the largest with
+2,968 and a city of 900; a 7 MB list) on the build host, not on a router:
+
+| reader | grows by | budget the test holds |
+|---|---|---|
+| connecting, a rotation plan, a pinned server (the largest country) | 1.1–1.3 MB | 3 MB |
+| the location picker's tree | 3.9 MB | 6 MB |
+| one page of servers for all 90 countries | 5.6 MB | 8 MB |
+| the same unpaged, refused as too large | 8.6 MB | 12 MB |
+| the list's header (the daemon) | 0 MB | 1 MB |
+
+A process keeps its peak until it exits (ucode's `gc()` does not lower it):
+the daemon's workers are short-lived, rpcd keeps at most the largest row
+above. Eight rotations at once, each holding its plan, kept 1.3 MB each.
+Before this, every one of these readers decoded the whole list: about 70 MB
+for this list, and 156 MB for an evenly spread one of the same size.
+
 ## Screenshots
 
 `docs/screenshots/*.png` are taken from the real page with the LuCI bootstrap

@@ -51,6 +51,23 @@ function cache_refresh_due(seen, pid, settings, now, read_doc) {
 	return true;
 }
 
+// The lists due for a refresh on this tick, in order (cache_refresh_due for
+// each list key of `ids`; `read_head(id)` reads one list's header). None
+// while the daemon's previous refresh task is still running (`busy`): the
+// daemon keeps at most one refresh worker, which takes the due lists one
+// after another, and a tick never starts a second one beside it. Nothing is
+// recorded for a tick that refreshes nothing, so a list skipped for that
+// reason is still due on the next.
+function due_lists(seen, ids, settings, now, read_head, busy) {
+	let out = [];
+	if (busy)
+		return out;
+	for (let id in ids)
+		if (cache_refresh_due(seen, id, settings, now, function() { return read_head(id); }))
+			push(out, id);
+	return out;
+}
+
 // `hm` is the current local time as "HH:MM". Rotation only runs when the
 // instance is enabled, rotation is on, and no fixed server is pinned.
 function should_rotate(settings, last_rotate, now, hm) {
@@ -165,7 +182,7 @@ function watchdog_result_update(result, fails) {
 }
 
 return {
-	should_refresh, cache_refreshed_at, cache_refresh_due, should_rotate, next_rotation, should_recover,
+	should_refresh, cache_refreshed_at, cache_refresh_due, due_lists, should_rotate, next_rotation, should_recover,
 	watchdog_update, watchdog_result_update,
 	should_renew_registration
 };

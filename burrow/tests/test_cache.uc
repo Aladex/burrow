@@ -19,7 +19,7 @@ const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
 
-import { readfile, writefile, unlink, popen } from 'fs';
+import { readfile, writefile, unlink, popen, stat } from 'fs';
 import { cursor } from 'uci';
 const _common = require('burrow.common');
 const _instance = require('burrow.instance');
@@ -608,16 +608,101 @@ function find(d, id) {
 	ok('with a session it is fetched and published', r.ok === true && fetched == 1 &&
 		(read_cache(path) || {}).generation != gen);
 
-	// One writer per provider: a refresh that finds the lock taken stands back.
-	let lock = _common.acquire_lock(_common.cache_lock_path('local'), 600);
-	r = _cache.refresh(uci, 'local');
-	ok('a refresh while another one runs is skipped', r.skipped === true);
-	_common.release_lock(lock);
+	// One worker per list: a refresh that finds the list's lock held by a
+	// live process stands back at once, without waiting (pid 1 always runs).
+	let lockp = _common.cache_lock_path('local');
+	writefile(lockp, _common.process_identity('1') + '\n');
+	let g0 = (read_cache(path) || {}).generation;
+	r = _cache.refresh(uci, 'local', { slot_wait_s: 0 });
+	ok('a refresh while another one runs or waits is skipped', r.skipped === true &&
+		index(r.reason, 'already running or waiting') >= 0);
+	eq('and changes nothing', (read_cache(path) || {}).generation, g0);
+	ok('and leaves the live owner\'s lock alone', trim(readfile(lockp) || '') == _common.process_identity('1'));
+	// A lock left by a process that is gone is taken over.
+	writefile(lockp, '1 1\n');
+	r = _cache.refresh(uci, 'local', { slot_wait_s: 0 });
+	ok('a lock whose owner is gone does not stop the refresh', r.ok === true);
+	ok('and the refresh lets its own lock go', stat(lockp) == null);
+
+	// One download at a time on the router: a refresh waits for the slot,
+	// saying so, and gives up after its wait.
+	writefile(_common.REFRESH_SLOT, _common.process_identity('1') + '\n');
+	let states = [];
+	let real_wfs = _cache.write_fetch_status;
+	g0 = (read_cache(path) || {}).generation;
+	r = _cache.refresh(uci, 'local', { slot_wait_s: 1 });
+	ok('a refresh that cannot get the slot in time is skipped as busy', r.skipped === true && r.busy === true);
+	eq('and changes nothing', (read_cache(path) || {}).generation, g0);
+	eq('its status says why', (_cache.read_fetch_status('local') || {}).state, 'error');
+	ok('it let its list\'s lock go, and left the slot to its owner', stat(lockp) == null &&
+		trim(readfile(_common.REFRESH_SLOT) || '') == _common.process_identity('1'));
+	unlink(_common.REFRESH_SLOT);
+	r = _cache.refresh(uci, 'local', { slot_wait_s: 0 });
+	ok('with the slot free it runs', r.ok === true && stat(_common.REFRESH_SLOT) == null);
+	// While it waits, the status says queued (seen from another process).
+	writefile(_common.REFRESH_SLOT, _common.process_identity('1') + '\n');
+	let child = popen(sprintf('(sleep 1; cat %s) 2>/dev/null', _common.fetch_status_path('local')), 'r');
+	r = _cache.refresh(uci, 'local', { slot_wait_s: 2 });
+	let mid = child ? child.read('all') : '';
+	if (child)
+		child.close();
+	ok('while it waits for the slot, the status says queued', index(mid, '"queued"') >= 0, mid);
+	unlink(_common.REFRESH_SLOT);
+
+	// A new list that cannot be written leaves the old one in place.
+	let dir = RUN + '/ro_cache';
+	system([ 'mkdir', '-p', dir ]);
+	let rpath = dir + '/burrow_servers_local.json';
+	writefile(resp, '200\n' + sprintf('%J', { servers: fleet() }));
+	ok('setup: a list in a directory of its own', _cache.fetch_and_build(LOCAL.provider, rpath, { uci: uci }).ok === true);
+	let rgen = (read_cache(rpath) || {}).generation;
+	system([ 'chmod', '0555', dir ]);
+	let trial = dir + '/trial';
+	if (writefile(trial, 'x')) {
+		unlink(trial);
+		printf('ok   (skipped: the directory stays writable for this user)\n');
+	} else {
+		r = _cache.fetch_and_build(LOCAL.provider, rpath, { uci: uci });
+		ok('a list that cannot be written is an error', type(r.error) == 'string');
+		eq('the previous list stays as it was', (read_cache(rpath) || {}).generation, rgen);
+		eq('and the status says so', (_cache.read_fetch_status('local') || {}).error,
+			'the new list could not be written; the previous one is kept');
+	}
+	system([ 'chmod', '0755', dir ]);
+	system([ 'rm', '-rf', dir ]);
 
 	ok('refreshing a provider that is not installed is an error',
 		type(_cache.refresh(uci, 'nosuch').error) == 'string');
 	unlink(resp);
 	unlink(path);
+}
+
+// Whose list: a provider's or an account's, never the same file, lock or
+// status even when the ids are the same text; and a command-line name is
+// read as what it says, never guessed from the shape of the id.
+{
+	let p = 'wireguard1', a = { kind: 'account', id: 'wireguard1', provider: 'wireguard' };
+	let s = { cache_dir: RUN };
+	ok('provider wireguard1 and account wireguard1 have two lists',
+		_common.cache_file_path(s, p) == RUN + '/burrow_servers_wireguard1.json' &&
+		_common.cache_file_path(s, a) == RUN + '/burrow_servers_acct_wireguard1.json');
+	ok('two refresh locks', _common.cache_lock_path(p) != _common.cache_lock_path(a) &&
+		_common.cache_lock_path(a) == _common.RUN_DIR + '/burrow_acct_wireguard1_cache.lock');
+	ok('two fetch statuses', _common.fetch_status_path(p) != _common.fetch_status_path(a));
+	_cache.write_fetch_status(p, { state: 'done' });
+	_cache.write_fetch_status(a, { state: 'queued' });
+	eq('each list reads its own status', [ _cache.read_fetch_status(p).state, _cache.read_fetch_status(a).state ],
+		[ 'done', 'queued' ]);
+	unlink(_common.fetch_status_path(p));
+	unlink(_common.fetch_status_path(a));
+	ok('a key that names no list has no path', _common.cache_file_path(s, { kind: 'account', id: 'x' }) == null &&
+		_common.fetch_status_path({ kind: 'other', id: 'wireguard1' }) == null &&
+		_common.list_stem('Bad_Id') == null);
+	eq('a bare provider id', _common.parse_list_arg('wireguard1'), 'wireguard1');
+	eq('provider: names a provider', _common.parse_list_arg('provider:wireguard1'), 'wireguard1');
+	eq('account: names an account', _common.parse_list_arg('account:wireguard1'), { kind: 'account', id: 'wireguard1' });
+	eq('anything else names nothing', [ _common.parse_list_arg('account:wireguard'),
+		_common.parse_list_arg('acct_wireguard1'), _common.parse_list_arg('') ], [ null, null, null ]);
 }
 
 print(failures ? sprintf('\nFAILURES: %d\n', failures) : '\nALL CACHE TESTS PASSED\n');

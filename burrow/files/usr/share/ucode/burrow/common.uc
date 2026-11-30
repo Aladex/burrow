@@ -38,7 +38,9 @@ const DEFAULT_CACHE_DIR = RUN_DIR;
 const APPLY_STATUS_FILE = RUN_DIR + '/burrow_apply_status.json';
 const APPLY_LOCK_FILE = RUN_DIR + '/burrow_apply.lock';
 const CACHE_MAX_AGE = 86400;          // 24h staleness threshold
-const CACHE_SCHEMA_VERSION = 2;
+// 4: one JSON object per line, at most burrow.cachefile LINE_SERVERS servers
+// on a line.
+const CACHE_SCHEMA_VERSION = 4;
 
 const MIN_ROTATION_INTERVAL = 5;      // minutes
 const MAX_ROTATION_INTERVAL = 44640;  // 31 days
@@ -217,6 +219,46 @@ function validate_dns_mode(m) {
 // Provider id: the shape of `option provider` (contract §2).
 function validate_provider_id(p) {
 	return (one_line(p) && match(p, /^[a-z][a-z0-9]{1,15}$/)) ? p : null;
+}
+
+// An account id: the provider's id and a number (`wireguard1`).
+function validate_account_id(id) {
+	return (one_line(id) && match(id, /^[a-z][a-z0-9]{1,15}[0-9]{1,5}$/)) ? id : null;
+}
+
+// ── Lists, and whose they are ──────────────────────────────────────────
+//
+// A server list, its refresh lock and its fetch status — and a provider
+// context's secret store and locks (burrow.ctx) — belong either to a provider
+// or to one account. `key` is a provider id (a string), or
+// { kind: 'provider'|'account', id } (an account key may also carry its
+// `provider`). Their files are named by list_stem(): a provider's id, as
+// they always were, or 'acct_' and an account's id. A provider id never
+// contains '_', so the two kinds never share a name, even where the ids are
+// the same text: provider `wireguard1` and account `wireguard1`.
+function list_stem(key) {
+	if (type(key) == 'object') {
+		if (key.kind == 'account') {
+			let id = validate_account_id(key.id);
+			return id ? 'acct_' + id : null;
+		}
+		return (key.kind == 'provider') ? validate_provider_id(key.id) : null;
+	}
+	return validate_provider_id(key);
+}
+
+// The list a command-line argument names: `account:<id>`, `provider:<id>`
+// or a bare provider id. Null for anything else; nothing is guessed from
+// the shape of an id.
+function parse_list_arg(arg) {
+	arg = '' + (arg || '');
+	if (substr(arg, 0, 8) == 'account:') {
+		let id = validate_account_id(substr(arg, 8));
+		return id ? { kind: 'account', id: id } : null;
+	}
+	if (substr(arg, 0, 9) == 'provider:')
+		arg = substr(arg, 9);
+	return validate_provider_id(arg);
 }
 
 // IPv6 handling for an instance: 'block' (prohibit IPv6 on the steered
@@ -600,26 +642,38 @@ function load_settings(uci, instance) {
 // there is no list to name, and the answer is null. Callers reach for this
 // on paths where the settings may not have been loaded (an unknown instance,
 // a failed load), so a missing object must not throw.
+//
+// `provider` is a list key (list_stem): a provider id, or an account key.
 function cache_file_path(settings, provider) {
-	let id = validate_provider_id(provider || (settings ? settings.provider : null));
-	if (!id)
+	let stem = list_stem(provider || (settings ? settings.provider : null));
+	if (!stem)
 		return null;
 	let dir = validate_dir(settings ? settings.cache_dir : '');
 	if (!dir)
 		dir = DEFAULT_CACHE_DIR;
-	return dir + '/burrow_servers_' + id + '.json';
+	return dir + '/burrow_servers_' + stem + '.json';
 }
 
-// The refresh progress the UI polls, per provider. burrow.ctx writes the
-// provider's ctx.progress() into the same file.
-function fetch_status_path(id) {
-	return RUN_DIR + '/burrow_' + id + '_fetch_status.json';
+// The refresh progress the UI polls, per list (a list key). burrow.ctx
+// writes the provider's ctx.progress() into the same file. Null for a key
+// that names no list.
+function fetch_status_path(key) {
+	let stem = list_stem(key);
+	return stem ? RUN_DIR + '/burrow_' + stem + '_fetch_status.json' : null;
 }
 
-// The single-writer lock of one provider's cache refresh.
-function cache_lock_path(id) {
-	return RUN_DIR + '/burrow_' + id + '_cache.lock';
+// The single-writer lock of one list's refresh (a list key), held by the
+// refreshing process for the whole refresh (owner-aware).
+function cache_lock_path(key) {
+	let stem = list_stem(key);
+	return stem ? RUN_DIR + '/burrow_' + stem + '_cache.lock' : null;
 }
+
+// Held by whichever refresh is downloading and publishing a list: one at a
+// time on the router (burrow.cache fetch_and_build).
+const REFRESH_SLOT = RUN_DIR + '/burrow_refresh_slot.lock';
+// How long a refresh waits for the slot before it gives up.
+const REFRESH_SLOT_WAIT_S = 600;
 
 // ── Logging ──────────────────────────────────────────────────────────────
 
@@ -996,11 +1050,103 @@ function hold_for_uninstall() {
 	return atomic_write(UNINSTALL_MARK, sprintf('%d\n', time()));
 }
 
+// ── Accounts on disk ─────────────────────────────────────────────────────
+//
+// An account's secret store is ACCOUNTS_DIR/<id>.json (burrow.ctx). While
+// the account is being removed it has a hold, ACCOUNTS_DIR/<id>.hold; once
+// removed, its id is in ACCOUNTS_DELETED, one "<id> <n>" line per account
+// ever removed (n: the number it was given out with), and stays there: ids
+// are never reused, and no process — however long it was stopped, whatever
+// context it saved — writes for a removed account again (burrow.account).
+const ACCOUNTS_DIR = STATE_DIR + '/accounts';
+const ACCOUNTS_DELETED = ACCOUNTS_DIR + '/deleted';
+
+function account_hold_path(id) {
+	return ACCOUNTS_DIR + '/' + id + '.hold';
+}
+
+// The deleted-ids record: { ok: true, ids: { <id>: n } }, or { ok: false }
+// when it is there but cannot be read or does not parse.
+function deleted_accounts() {
+	let st = stat(ACCOUNTS_DELETED);
+	if (!st)
+		return { ok: true, ids: {} };
+	let raw = (st.type == 'file') ? readfile(ACCOUNTS_DELETED) : null;
+	if (raw == null)
+		return { ok: false };
+	let ids = {};
+	for (let line in split(raw, '\n')) {
+		if (line == '')
+			continue;
+		let m = match(line, /^([a-z][a-z0-9]{1,15}[0-9]{1,5}) ([0-9]{1,5})$/);
+		if (!m)
+			return { ok: false };
+		ids[m[1]] = int(m[2]);
+	}
+	return { ok: true, ids: ids };
+}
+
+// The token a removal in progress gives its own sign-out (the second word of
+// the hold), or null.
+function account_hold_token(id) {
+	let raw = readfile(account_hold_path(id));
+	let m = raw ? match(raw, /^[0-9]+ ([0-9a-f]{16})\n?$/) : null;
+	return m ? m[1] : null;
+}
+
+// The passes of sign-outs running in this process right now: token -> the
+// account. A removal opens one just before its sign-out and closes it as
+// soon as the sign-out returns, whatever happened (burrow.account remove).
+// A context only lives in the process that made it, so a context saved from
+// the sign-out finds its pass closed afterwards, here, whatever the hold on
+// disk still says.
+let open_passes = {};
+
+function open_removal_pass(id, token) {
+	open_passes[token] = id;
+}
+
+function close_removal_pass(token) {
+	delete open_passes[token];
+}
+
+// Whether a write for account `id` may happen, with `pass` the token a
+// removal gave its own sign-out (or null). Never for a removed account,
+// whatever the caller holds. During a removal only with a pass that is still
+// open in this process (the sign-out has not returned yet) and is the token
+// the hold carries. Fails closed.
+function account_write_allowed(id, pass) {
+	if (!validate_account_id(id))
+		return false;
+	let d = deleted_accounts();
+	if (!d.ok || d.ids[id] != null)
+		return false;
+	if (stat(account_hold_path(id)) == null)
+		return true;
+	if (pass == null || open_passes[pass] !== id)
+		return false;
+	let token = account_hold_token(id);
+	return token != null && pass === token;
+}
+
+// Whether account `id` is being removed or was removed: nothing may be
+// written for it any more. Fails closed: a record that cannot be read
+// counts every account as removed.
+function account_dead(id) {
+	if (!validate_account_id(id))
+		return true;
+	if (stat(account_hold_path(id)) != null)
+		return true;
+	let d = deleted_accounts();
+	return !d.ok || d.ids[id] != null;
+}
+
 return {
 	VERSION,
 	RUN_DIR,
 	DEFAULT_INTERFACE, DEFAULT_KEEPALIVE,
-	DEFAULT_CACHE_DIR, fetch_status_path, cache_lock_path,
+	DEFAULT_CACHE_DIR, fetch_status_path, cache_lock_path, REFRESH_SLOT, REFRESH_SLOT_WAIT_S,
+	validate_account_id, list_stem, parse_list_arg,
 	APPLY_STATUS_FILE, APPLY_LOCK_FILE, APPLY_MAX_RUNTIME,
 	CACHE_MAX_AGE, CACHE_SCHEMA_VERSION,
 	MIN_ROTATION_INTERVAL, MAX_ROTATION_INTERVAL, MIN_CACHE_REFRESH, MAX_CACHE_REFRESH,
@@ -1016,7 +1162,10 @@ return {
 	ip_words, ip_in_prefix,
 	load_settings, list_instances, globals_section, cache_file_path, iso_ts, redact, log,
 	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
+	process_identity,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
-	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall
+	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
+	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
+	account_write_allowed, open_removal_pass, close_removal_pass
 };

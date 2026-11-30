@@ -17,7 +17,7 @@ const load_settings = _common.load_settings,
       cache_file_path = _common.cache_file_path,
       log = _common.log;
 const _cache = require('burrow.cache');
-const read_cache = _cache.read_cache;
+const cache_head = _cache.cache_head;
 const _instance = require('burrow.instance');
 const _registration = require('burrow.registration');
 const _rotate = require('burrow.rotate');
@@ -27,7 +27,7 @@ const rotate = _rotate.rotate,
       read_state = _rotate.read_state,
       record = _rotate.record;
 const _service = require('burrow.service');
-const cache_refresh_due = _service.cache_refresh_due,
+const due_lists = _service.due_lists,
       should_rotate = _service.should_rotate,
       should_recover = _service.should_recover,
       should_renew_registration = _service.should_renew_registration,
@@ -44,6 +44,14 @@ uloop.init();
 // provider is seen (burrow.service cache_refresh_due).
 let last_cache = {};
 
+// The session upkeep and the list refresh each run in one worker at a time:
+// a tick starts neither while the previous one is alive, so a slow refresh
+// never has a second one stacked beside it (burrow.service due_lists).
+let maintain_task = null, refresh_task = null;
+function running(task) {
+	return task != null && !task.finished();
+}
+
 function tick() {
 	// Fresh cursor each tick so committed config changes are picked up.
 	let uci = cursor();
@@ -58,23 +66,32 @@ function tick() {
 	// refreshed on its schedule; a provider whose list needs a session skips
 	// the refresh without one and keeps its previous cache.
 	let shared = load_settings(uci);
-	for (let id in _instance.providers_in_use(uci)) {
-		let pid = id; // fresh binding for the task closures
-		let pr = _instance.provider(pid);
-		if (!pr.ok)
-			continue;
-		if (pr.provider.maintain)
-			uloop.task(function() {
-				let r = _instance.call(pr.provider, 'maintain', { uci: cursor() }, []);
-				if (!r.ok && r.error.code == 'session_expired')
-					log(pid + ': the session ended; a new sign-in is required');
-				else if (!r.ok && r.error.code != 'network' && r.error.code != 'busy')
-					log(pid + ': session upkeep failed: ' + r.error.message);
+	let ids = _instance.providers_in_use(uci);
+	if (!running(maintain_task)) {
+		let upkeep = [];
+		for (let id in ids) {
+			let pr = _instance.provider(id);
+			if (pr.ok && pr.provider.maintain)
+				push(upkeep, pr.provider);
+		}
+		if (length(upkeep))
+			maintain_task = uloop.task(function() {
+				for (let prov in upkeep) {
+					let r = _instance.call(prov, 'maintain', { uci: cursor() }, []);
+					if (!r.ok && r.error.code == 'session_expired')
+						log(prov.id + ': the session ended; a new sign-in is required');
+					else if (!r.ok && r.error.code != 'network' && r.error.code != 'busy')
+						log(prov.id + ': session upkeep failed: ' + r.error.message);
+				}
 			});
-		let path = cache_file_path(shared, pid);
-		if (cache_refresh_due(last_cache, pid, shared, now, function() { return read_cache(path); }))
-			uloop.task(function() { _cache.refresh(cursor(), pid); });
 	}
+	let due = due_lists(last_cache, ids, shared, now,
+		function(pid) { return cache_head(cache_file_path(shared, pid)); }, running(refresh_task));
+	if (length(due))
+		refresh_task = uloop.task(function() {
+			for (let pid in due)
+				_cache.refresh(cursor(), pid);
+		});
 
 	// Endpoint underlay (burrow.underlay): bring back what the gate parked,
 	// take down a tunnel whose endpoint is routed through another one. Every

@@ -474,10 +474,14 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	let again = SV.doc([ server_of('us', 9001, 'Austin') ]);
 	ok('replacement cache written',
 		_cache.write_cache(again, bdir + '/burrow_servers_local.json') == true);
-	let raw = json(readfile(bdir + '/burrow_servers_local.json'));
-	raw.cached_at_epoch = big.cached_at_epoch;
-	raw.cached_at = big.cached_at;
-	_common.atomic_write(bdir + '/burrow_servers_local.json', sprintf('%J', raw));
+	// The timestamps live on the list's header line (burrow.cachefile).
+	let text = readfile(bdir + '/burrow_servers_local.json');
+	let nl = index(text, '\n');
+	let header = json(substr(text, 0, nl));
+	header.cached_at_epoch = big.cached_at_epoch;
+	header.cached_at = big.cached_at;
+	let raw = sprintf('%J', header) + substr(text, nl);
+	_common.atomic_write(bdir + '/burrow_servers_local.json', raw);
 	let gen2 = m.servers.call({ args: { locations: [ 'us' ], offset: 0 } }).generation;
 	ok('a generation is a non-empty string', type(gen1) == 'string' && length(gen1) > 0);
 	ok('a cache replaced within the same second has another generation', gen1 != gen2);
@@ -485,7 +489,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	// setting that picks the directory can change between two pages.
 	let bdir2 = bdir + '_copy';
 	mkdir(bdir2);
-	_common.atomic_write(bdir2 + '/burrow_servers_local.json', sprintf('%J', raw));
+	_common.atomic_write(bdir2 + '/burrow_servers_local.json', raw);
 	global.MOCK_UCI.burrow.main.cache_dir = bdir2;
 	ok('the same cache at another path has another generation',
 		m.servers.call({ args: { locations: [ 'us' ], offset: 0 } }).generation != gen2);

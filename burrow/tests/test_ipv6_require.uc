@@ -514,6 +514,29 @@ function cleanup() {
 	cleanup();
 }
 
+// ── 12b. only the current gateway qualifies: a routine no-op ─────────────
+// The refusal above is about a set nothing in can satisfy. A set where the
+// one eligible gateway is the one the tunnel is already on is satisfied, by
+// the running tunnel: rotation has nowhere else to go and says so, and the
+// tunnel stays up. Telling the two apart is why the refusal is judged on
+// what the selection allows before the current gateway is left out.
+{
+	let path = _cmn.cache_file_path({ cache_dir: cdir }, 'local');
+	SV.write(SV.doc([ mkrelay('NL#1', '1.2.3.4'), mkrelay('NL#2', '5.6.7.8', { ipv6: false }) ]), path);
+	let uci = device({ require_ipv6: '1', locations: [ 'nl' ] });
+	global.MOCK_UCI.network.peer0 = { '.type': 'wireguard_burrow',
+		interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
+		endpoint_port: '51820', burrow_gateway: 'NL#1' };
+	let r = rotate(uci);
+	ok('rotation off the only eligible gateway is a routine skip',
+		r.skipped === true && r.reason == 'no other server for the current selection', sprintf('%J', r));
+	ok('not an IPv6 refusal', r.ipv6_required == null && r.error == null);
+	eq('and the tunnel stays on its compliant gateway', (global.MOCK_UCI.network.peer0 || {}).burrow_gateway, 'NL#1');
+	eq('nothing was brought down', ifdowns(), []);
+	SV.write(cache, path);
+	cleanup();
+}
+
 // ── 13. the watchdog inherits all of it ──────────────────────────────────
 // The watchdog's recovery IS rotate(), so it cannot connect to a gateway the
 // requirement excludes. What is specific to the watchdog is the aftermath: a

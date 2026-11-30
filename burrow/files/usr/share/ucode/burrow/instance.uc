@@ -85,6 +85,12 @@ function provider(id, opts) {
 // or whose provider is missing or broken, is not runnable and says why.
 function resolve(uci, name, opts) {
 	let s = _common.load_settings(uci, name);
+	// An instance whose account is being changed runs nothing until the change
+	// is finished (burrow.account set_instance_account): no apply, catch-up,
+	// renewal, repair or rotation brings its old tunnel or key back.
+	if (uci.get('burrow', s.name, 'account_pending') != null)
+		return { ok: false, runnable: false, s: s, action: 'account_change',
+			error: 'the change of account is not finished' };
 	let r = P.for_instance(s.name, s.provider, opts);
 	if (!r.ok)
 		return { ok: false, runnable: false, s: s, error: join('; ', r.problems) };

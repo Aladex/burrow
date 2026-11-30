@@ -1,9 +1,14 @@
 #!/usr/bin/ucode -S
 // SPDX-License-Identifier: MIT
 // One-shot burrow server-list cache updater. Invoked by the burrow
-// procd service and safe to run manually: `burrow-cache-update [provider]`
-// refreshes that provider's list, or the list of every provider an instance
-// uses. A provider whose list needs a session skips without one.
+// procd service and safe to run manually: `burrow-cache-update [list]`
+// refreshes that list, or the list of every provider an instance uses. A
+// list is named `provider:<id>` or by the bare provider id, or
+// `account:<id>` for a list of its own an account keeps; nothing is guessed
+// from the shape of an id. A provider whose list needs a session skips
+// without one. A refresh of a list that is already being refreshed, or is
+// waiting for its turn, is skipped; otherwise this waits for the router's
+// refresh slot (burrow.cache fetch_and_build).
 
 'use strict';
 
@@ -14,7 +19,22 @@ const _cache = require('burrow.cache');
 const _instance = require('burrow.instance');
 
 let uci = cursor();
-let ids = (length(ARGV) && _common.validate_provider_id(ARGV[0])) ? [ ARGV[0] ] : _instance.providers_in_use(uci);
+let ids = [];
+if (length(ARGV)) {
+	let key = _common.parse_list_arg(ARGV[0]);
+	if (type(key) == 'object' && key.kind == 'account') {
+		key.provider = _common.validate_provider_id(uci.get('burrow', key.id, 'provider'));
+		if (uci.get('burrow', key.id) != 'account' || !key.provider)
+			key = null;
+	}
+	if (!key) {
+		warn(sprintf('burrow-cache-update: no such list: %s\n', ARGV[0]));
+		exit(2);
+	}
+	ids = [ key ];
+} else {
+	ids = _instance.providers_in_use(uci);
+}
 if (!length(ids)) {
 	log('cache update: no instance has a provider yet');
 	exit(0);
@@ -22,14 +42,15 @@ if (!length(ids)) {
 let rc = 0;
 for (let id in ids) {
 	let res = _cache.refresh(uci, id);
+	let name = _common.list_stem(id);
 	if (res.error) {
-		log(sprintf('cache update failed (%s): %s', id, res.error));
+		log(sprintf('cache update failed (%s): %s', name, res.error));
 		rc = 1;
 	} else if (res.skipped) {
-		printf('burrow-cache-update: %s: skipped (%s)\n', id, res.reason);
+		printf('burrow-cache-update: %s: skipped (%s)\n', name, res.reason);
 	} else {
 		printf('burrow-cache-update: %s: cached %d servers in %d cities across %d countries -> %s\n',
-			id, res.stats.gateways, res.stats.cities, res.stats.countries, res.path);
+			name, res.stats.gateways, res.stats.cities, res.stats.countries, res.path);
 	}
 }
 exit(rc);

@@ -34,6 +34,15 @@ const _rotate = require('burrow.rotate');
 const next_rotation = require('burrow.service').next_rotation;
 const detect_routing = require('burrow.routing').detect;
 const _cache = require('burrow.cache');
+const _cachefile = require('burrow.cachefile');
+
+// A provider's list as rpcd reads it: walked a country at a time, never held
+// whole, waiting less for a reader slot than background work does, since
+// rpcd answers one call at a time (burrow.cachefile).
+function list_source(path) {
+	return { path: path, wait_ms: _cachefile.RPC_READER_WAIT_MS };
+}
+const LIST_BUSY = 'the server list is being read by other work; try again shortly';
 const _instance = require('burrow.instance');
 const _loader = require('burrow.provider');
 
@@ -171,18 +180,22 @@ methods.locations = {
 			return { error: p.error };
 		let id = p.provider.id;
 		let path = cache_file_path(load_settings(uci), id);
-		let cache = _cache.read_cache(path);
-		if (!cache)
+		let head = _cache.cache_head(path);
+		let src = list_source(path);
+		let countries = head ? _cache.locations_tree(src, p.provider.capabilities) : null;
+		if (head && !countries && src.error == 'busy')
+			return { error: LIST_BUSY, provider: id };
+		if (!countries)
 			return { available: false, state: 'missing', provider: id,
 				fetch: _cache.read_fetch_status(id) };
 		return {
 			available: true,
 			provider: id,
 			state: _cache.cache_is_stale(path) ? 'stale' : 'ready',
-			countries: _cache.locations_tree(cache, p.provider.capabilities),
-			stats: cache.stats,
-			cache_info: cache.cache_info,
-			cached_at: cache.cached_at,
+			countries: countries,
+			stats: head.stats,
+			cache_info: head.cache_info,
+			cached_at: head.cached_at,
 			fetch: _cache.read_fetch_status(id)
 		};
 	}
@@ -211,31 +224,39 @@ methods.servers = {
 		if (p.error)
 			return { error: p.error, relays: [], available: false };
 		let path = cache_file_path(load_settings(uci), p.provider.id);
-		let cache = _cache.read_cache(path);
-		if (!cache)
+		let head = _cache.cache_head(path);
+		if (!head)
 			return { relays: [], available: false };
+		let src = list_source(path);
+		let busy = function() {
+			return (src.error == 'busy') ? { error: LIST_BUSY, available: true }
+				: (src.error ? { relays: [], available: false } : null);
+		};
 
-		let answer = function(list) {
+		// Built while the list is walked, holding no more than the reply:
+		// one page, or the whole selection only as long as it fits one reply.
+		let reply = function(filter) {
 			let budget = _cache.SERVERS_PAGE_BUDGET;
 			if (a.offset == null) {
-				// One pass over the exact wire size of { relays, available }.
-				let size = _cache.reply_size({ available: true }) + _cache.blob_size('relays', []);
-				for (let i = 0; i < length(list); i++) {
-					let n = _cache.blob_size('', list[i]);
-					if (n > budget)
-						return { error: sprintf('server entry %d is too large to send', i),
-							available: true };
-					size += n;
-				}
-				if (size > _cache.REPLY_LIMIT)
+				// The exact wire size of { relays, available }, counted as the
+				// servers are collected.
+				let base = _cache.reply_size({ available: true }) + _cache.blob_size('relays', []);
+				let r = _cache.collect_scan(src, filter, _cache.REPLY_LIMIT, base, budget);
+				if (!r)
+					return busy() || { relays: [], available: false };
+				if (r.error)
+					return { error: r.error, available: true };
+				if (r.too_large)
 					return { error: SERVERS_TOO_LARGE, paged: true, available: true };
-				return { relays: list, available: true };
+				return { relays: r.list, available: true };
 			}
-			let p = _cache.page_relays(list, a.offset, budget);
+			let p = _cache.page_scan(src, filter, a.offset, budget);
+			if (!p)
+				return busy() || { relays: [], available: false };
 			if (p.error)
 				return { error: p.error, available: true };
 			p.available = true;
-			p.generation = _cache.cache_generation(path, cache);
+			p.generation = _cache.cache_generation(path, head);
 			// The page budget leaves room for these fields; this is the check
 			// that holds whatever they turn out to weigh.
 			if (_cache.reply_size(p) > _cache.REPLY_LIMIT)
@@ -259,17 +280,16 @@ methods.servers = {
 				if (lc_)
 					push(set, lc_);
 			}
-			let out = [];
-			for (let r in _cache.pool_relays(cache, set, hop))
-				push(out, _cache.trim_relay(r));
-			return answer(out);
+			if (!length(set))
+				return { relays: [], available: true };
+			return reply(_cache.relay_filter(set, null, null, hop));
 		}
 
 		let cc = validate_country_code('' + (a.country || ''));
 		let city = a.city ? validate_location_code('' + a.city) : '';
 		if (!cc && !city)
 			return { relays: [], available: true };
-		return answer(_cache.city_relays(cache, cc || '', city || '', hop));
+		return reply(_cache.relay_filter(null, cc || '', city || '', hop));
 	}
 };
 
