@@ -730,6 +730,9 @@ function run(module_or_path, fixture) {
 	}
 
 	// ── account info ─────────────────────────────────────────────────────
+	// A tiered provider says each account's plan through account_info.
+	if (caps.tiered === true)
+		ok('a tiered provider has account_info()', type(provider.account_info) == 'function');
 	if (provider.account_info) {
 		section('account info');
 		let e = fresh();

@@ -905,7 +905,9 @@ function registration_dns(res) {
 // that debt could not be recorded, a DNS variant bound to the registration
 // whose resolvers are not the ones in force there.
 function owes(uci, res, rec) {
-	if (type(rec) != 'object' || rec.pending != null)
+	// A record of another account is not this instance's to activate: its
+	// resolvers and its device are that account's.
+	if (type(rec) != 'object' || rec.pending != null || !_registration.same_owner(rec, res))
 		return false;
 	if (_registration.owed(rec))
 		return true;
@@ -1683,10 +1685,7 @@ function create_instance(uci, name, account, wait_ms) {
 					return { error: 'the account is being removed', code: 'account_removed' };
 				let limit = prov.capabilities.device_limit;
 				if (type(limit) == 'int' && limit > 0) {
-					let used = 0;
-					for (let other in _common.list_instances(uci))
-						if (uci.get('burrow', other, 'account') == acct || uci.get('burrow', other, 'account_pending') == acct)
-							used++;
+					let used = _common.account_slots_used(uci, acct, null);
 					if (used >= limit)
 						return { error: sprintf('%s allows %d device(s) per account and %d instance(s) of this ' +
 							'account already use them; remove a device or an instance first', prov.name, limit, used),

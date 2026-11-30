@@ -92,7 +92,7 @@ if (mode == 'whole') {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow', account: 'proton1',
 		cache_dir: dir }, proton1: { '.type': 'account', provider: 'proton', label: 'Proton', n: '1' } },
 		network: {} };
-	require('burrow.common').write_account_tier('proton1', 2);
+	require('burrow.common').write_account_tier('proton1', 2, require('burrow.common').account_session('proton1'));
 	let all = [];
 	_file_codes(path, all);
 	let rpc = loadfile(global.rpcd)().burrow;

@@ -482,6 +482,10 @@ function validate_provider(mod) {
 		for (let f in [ 'list_devices', 'remove_device' ])
 			if (!fn(mod[f]))
 				push(out, 'capabilities.device_limit is set, so function ' + f + '() is required');
+	// A plan's tier is known only from account_info: without it every
+	// account of a tiered provider would be offered the free servers only.
+	if (type(c) == 'object' && c.tiered === true && !fn(mod.account_info))
+		push(out, 'capabilities.tiered is set, so function account_info() is required');
 	return out;
 }
 

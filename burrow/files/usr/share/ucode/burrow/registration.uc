@@ -590,12 +590,18 @@ function renew(uci, res, held) {
 		if (!rd.ok)
 			return rd;
 		let rec = rd.rec;
+		// A record of another account (the instance's account changed by
+		// hand) is no renewal of this one's, whatever the repair found: the
+		// device is on the other account.
+		if (rec && !same_owner(rec, res))
+			return fail('invalid_input', 'the registration of ' + res.s.name + ' was made on another account; ' +
+				'apply to register one on ' + (res.s.account || 'this account'));
 		// The repair found the renewal it was marked for on the interface: it
 		// is done, and the next one is not due yet.
 		if (rd.repaired == 'kept' && rec)
 			return { ok: true, registration: rec.registration, repaired: 'kept', key_changed: false,
 				addresses_changed: false, dns_changed: false, gen: rec.gen };
-		if (!rec || !same_owner(rec, res)) {
+		if (!rec) {
 			let r = fail('invalid_input', (rd.repaired == 'reverted')
 				? 'a registration that never reached the interface was given up; apply again to register one'
 				: 'this instance has no registration to renew yet; apply first');
@@ -771,5 +777,5 @@ return {
 	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, read, record, settle, mark_active, owe_routing, routing_done,
 	owed, restore, forget, all,
 	core_keypair,
-	with_instance, instance_lock_path, ensure, renew, unregister, renew_at, due, expired
+	with_instance, instance_lock_path, ensure, renew, unregister, renew_at, due, expired, same_owner
 };

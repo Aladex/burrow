@@ -91,6 +91,11 @@ for (let fname in C.REQUIRED_FUNCTIONS) {
 	p.capabilities.device_limit = 5;
 	caught('a device limit without list_devices() is caught', C.validate_provider(p), 'list_devices()');
 	p = provider();
+	p.capabilities.tiered = true;
+	caught('a tiered provider without account_info() is caught', C.validate_provider(p), 'account_info()');
+	p.account_info = function() {};
+	clean('with account_info() it is valid', C.validate_provider(p));
+	p = provider();
 	p.rpc = { client_versions: { access: 'read', call: function() {} } };
 	clean('a provider rpc table is valid', C.validate_provider(p));
 	p.rpc.client_versions.access = 'admin';

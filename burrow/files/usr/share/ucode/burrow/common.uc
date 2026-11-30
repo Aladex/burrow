@@ -1195,6 +1195,19 @@ function account_dead(id) {
 	return !d.ok || d.ids[id] != null;
 }
 
+// The device slots account `id` has given out: each instance that uses it,
+// or is being moved to it, once — all but instance `except`. A caller that
+// adds one checks this against the provider's device_limit under the
+// accounts lock (with_accounts_lock), so two additions never both see a
+// free slot.
+function account_slots_used(uci, id, except) {
+	let used = 0;
+	for (let n in list_instances(uci))
+		if (n != except && (uci.get('burrow', n, 'account') == id || uci.get('burrow', n, 'account_pending') == id))
+			used++;
+	return used;
+}
+
 // The accounts of provider `pid` that are not being removed, by id.
 function provider_accounts(uci, pid) {
 	let out = [];
@@ -1228,20 +1241,83 @@ function account_tier(id) {
 	return { tier: m.tier, at: m.at };
 }
 
-// Record the tier read for account `id`; nothing for an account that is
-// being removed.
-function write_account_tier(id, tier) {
-	if (type(tier) != 'int' || tier < 0 || tier > 99 || !account_write_allowed(id, null))
-		return false;
-	if (!stat(ACCOUNTS_DIR))
-		mkdir(ACCOUNTS_DIR, 0o700);
-	return atomic_write(account_tier_path(id), sprintf('%J', { tier: tier, at: time() }), 0o600);
+// A tier is the answer of one sign-in. Each sign-in and each sign-out
+// starts a new session generation of the account (a counter in
+// <id>.session); a tier read under one generation is recorded only while it
+// is still the current one, so an answer that arrives after a sign-out, or
+// after the account signed in again (perhaps on another plan), is dropped.
+// The generation, the tier and the check between them are under one lock.
+function account_session_path(id) {
+	return ACCOUNTS_DIR + '/' + id + '.session';
 }
 
-// Forget account `id`'s tier (its session ended, or the account is gone).
-function forget_account_tier(id) {
-	if (validate_account_id(id))
+function account_session(id) {
+	let raw = validate_account_id(id) ? readfile(account_session_path(id)) : null;
+	let n = raw ? int(trim(raw)) : 0;
+	return (type(n) == 'int' && n > 0) ? n : 0;
+}
+
+function with_tier_lock(id, fn) {
+	let path = RUN_DIR + '/burrow_tier_' + id + '.lock';
+	let l = null;
+	for (let i = 0; i < 50 && !l; i++) {
+		l = acquire_lock(path, 30);
+		if (!l)
+			sleep(100);
+	}
+	if (!l)
+		return false;
+	let r, raised = null;
+	try {
+		r = fn();
+	} catch (e) {
+		raised = e;
+	}
+	release_lock(l);
+	if (raised)
+		die(raised);
+	return r;
+}
+
+// Record the tier read for account `id` under session generation `session`
+// (account_session, taken before the read); nothing for an account that is
+// being removed, nor once another session has begun.
+function write_account_tier(id, tier, session) {
+	if (type(tier) != 'int' || tier < 0 || tier > 99 || type(session) != 'int' || !account_write_allowed(id, null))
+		return false;
+	return with_tier_lock(id, function() {
+		if (account_session(id) != session)
+			return false;
+		if (!stat(ACCOUNTS_DIR))
+			mkdir(ACCOUNTS_DIR, 0o700);
+		return atomic_write(account_tier_path(id), sprintf('%J', { tier: tier, at: time() }), 0o600);
+	}) === true;
+}
+
+// Begin a new session generation of account `id` (a sign-in or a sign-out):
+// the tier of the one before is forgotten, and a read still under way for it
+// is no longer recorded. True when both are done.
+function new_account_session(id) {
+	if (!validate_account_id(id) || !account_write_allowed(id, null))
+		return false;
+	return with_tier_lock(id, function() {
+		if (!stat(ACCOUNTS_DIR))
+			mkdir(ACCOUNTS_DIR, 0o700);
+		if (!atomic_write(account_session_path(id), sprintf('%d\n', account_session(id) + 1), 0o600))
+			return false;
 		unlink(account_tier_path(id));
+		return stat(account_tier_path(id)) == null;
+	}) === true;
+}
+
+// Forget account `id`'s tier and session generation (the account is being
+// deleted). True when neither is left.
+function forget_account_tier(id) {
+	if (!validate_account_id(id))
+		return false;
+	unlink(account_tier_path(id));
+	unlink(account_session_path(id));
+	return stat(account_tier_path(id)) == null && stat(account_session_path(id)) == null;
 }
 
 return {
@@ -1272,5 +1348,6 @@ return {
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
 	account_write_allowed, open_removal_pass, close_removal_pass,
 	account_provider, provider_accounts, account_tier_path, account_tier, write_account_tier, forget_account_tier,
+	account_session, new_account_session, account_slots_used,
 	ACCOUNTS_LOCK, with_accounts_lock
 };

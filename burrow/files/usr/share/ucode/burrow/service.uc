@@ -61,25 +61,45 @@ function cache_refresh_due(seen, pid, settings, now, read_doc) {
 //
 // `want_tier(id)`, when given, is the highest tier among the signed-in
 // accounts sharing list `id` (null for a list that is not tiered): a list
-// fetched with a lower one is incomplete for that account, and due at once
-// — at most every COVERAGE_RETRY seconds, so a fetch that keeps failing does
-// not run every tick.
+// fetched with a lower one is incomplete for that account. `cover` is the
+// daemon's memory of its coverage attempts, per list { tier, at }, kept
+// apart from `seen`: a tier the list has not been fetched for yet is due on
+// the first tick that sees it, whenever the list was last refreshed; a
+// second attempt for the same tier waits COVERAGE_RETRY seconds, so a fetch
+// that keeps falling short does not run every tick.
 const COVERAGE_RETRY = 300;
 
-function due_lists(seen, ids, settings, now, read_head, busy, want_tier) {
+// Whether the daemon reads an account's plan tier on this tick: at most once
+// per `interval` (cache_refresh_interval), counted both from the tier last
+// recorded (`snapshot`, burrow.common account_tier) and from the last
+// attempt (`tried_at`, the daemon's own memory), so a plan that cannot be
+// read — unknown, or known and stale — is asked for again no sooner than a
+// known one would be. The tier already recorded stays in use meanwhile.
+function tier_read_due(snapshot, tried_at, now, interval) {
+	if (type(tried_at) == 'int' && now - tried_at < interval)
+		return false;
+	return type(snapshot) != 'object' || now - snapshot.at >= interval;
+}
+
+function due_lists(seen, ids, settings, now, read_head, busy, want_tier, cover) {
 	let out = [];
 	if (busy)
 		return out;
+	cover = cover || {};
 	for (let id in ids) {
 		let want = want_tier ? want_tier(id) : null;
-		if (type(want) == 'int') {
-			let h = read_head(id);
-			let got = h ? h.fetched_tier : null;
-			if (h && (type(got) != 'int' || got < want) && (seen[id] == null || now - seen[id] >= COVERAGE_RETRY)) {
+		let h = (type(want) == 'int') ? read_head(id) : null;
+		let got = h ? h.fetched_tier : null;
+		if (h && (type(got) != 'int' || got < want)) {
+			let c = cover[id];
+			if (type(c) != 'object' || c.tier !== want || now - c.at >= COVERAGE_RETRY) {
+				cover[id] = { tier: want, at: now };
 				seen[id] = now;
 				push(out, id);
 				continue;
 			}
+		} else {
+			delete cover[id];
 		}
 		if (cache_refresh_due(seen, id, settings, now, function() { return read_head(id); }))
 			push(out, id);
@@ -201,7 +221,7 @@ function watchdog_result_update(result, fails) {
 }
 
 return {
-	should_refresh, cache_refreshed_at, cache_refresh_due, due_lists, COVERAGE_RETRY, should_rotate, next_rotation,
+	should_refresh, cache_refreshed_at, cache_refresh_due, due_lists, COVERAGE_RETRY, tier_read_due, should_rotate, next_rotation,
 	should_recover,
 	watchdog_update, watchdog_result_update,
 	should_renew_registration

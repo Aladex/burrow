@@ -109,7 +109,16 @@ function req_account(uci, request) {
 		let pid = _common.validate_provider_id('' + a.provider);
 		if (!pid)
 			return { error: 'invalid provider id', code: 'invalid_input' };
-		let list = _common.provider_accounts(uci, pid);
+		// Which account a provider stands for is decided on every account
+		// section of it, one being removed included: with two configured,
+		// it names neither, even while one of them is held. A held or
+		// deleted one is refused below, never swapped for the other.
+		let list = [];
+		uci.foreach('burrow', 'account', function(sec) {
+			let aid = _common.validate_account_id(sec['.name']);
+			if (aid && sec.provider == pid)
+				push(list, aid);
+		});
 		if (!length(list)) {
 			let r = _instance.provider(pid);
 			return r.ok ? { error: 'there is no account of this provider; add one first', code: 'no_account' }
@@ -440,8 +449,11 @@ methods.login = {
 			return { error: 'the login payload must be an object', code: 'invalid_input' };
 		let res = _instance.call(p.provider, 'login', { uci: uci, scope: p.scope, payload: payload }, [ payload ]);
 		if (res.ok) {
-			// The plan's tier, read once the account is signed in, for the
-			// servers it is offered (contract capabilities.tiered).
+			// A new session: the tier of any earlier one is not this one's,
+			// and an answer still under way for it is dropped. Then the
+			// plan's tier, read for the servers it is offered (contract
+			// capabilities.tiered); until it is read, the lowest plan's.
+			_common.new_account_session(p.account);
 			_account.read_tier(uci, p.account);
 			if (p.provider.capabilities.servers_need_login)
 				_common.run([ 'sh', '-c', '/usr/bin/burrow-cache-update ' + _common.sh_quote(list_arg(p.list)) +
@@ -495,7 +507,7 @@ methods.logout = {
 		}
 		let res = _instance.call(p.provider, 'logout', { uci: uci, scope: p.scope }, []);
 		if (res.ok)
-			_common.forget_account_tier(p.account);
+			_common.new_account_session(p.account);
 		return answer_of(res);
 	}
 };

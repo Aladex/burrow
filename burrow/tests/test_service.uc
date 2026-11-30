@@ -141,6 +141,14 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 		index(daemon, '_instance.lists_in_use(uci)') >= 0);
 	ok('and nothing else in it starts a refresh', length(split(daemon, '_cache.refresh(')) == 2 &&
 		index(daemon, 'should_refresh(') < 0 && index(daemon, 'cache_refresh_due(') < 0);
+	ok('coverage attempts are remembered apart from refreshes, across ticks',
+		index(daemon, 'let last_cover = {};') >= 0 && index(daemon, '}, last_cover);') >= 0);
+	// The upkeep task is a child process: what it would remember is lost
+	// when it exits, so the daemon decides the plan reads and records them.
+	ok('plan reads are decided and recorded by the daemon, before the task starts',
+		index(daemon, 'tier_read_due(_common.account_tier(id), tier_tried[id], now, shared.cache_refresh_interval)') >= 0 &&
+		index(daemon, 'if (tier)\n\t\t\t\ttier_tried[id] = now;') >= 0 && index(daemon, 'if (u.tier)\n\t\t\t\t\t\t_account.read_tier(') >= 0 &&
+		length(split(daemon, 'read_tier(')) == 2);
 	ok('it keeps one refresh worker and one upkeep worker, each started only when the last one ended',
 		length(split(daemon, 'refresh_task = uloop.task(')) == 2 &&
 		length(split(daemon, 'maintain_task = uloop.task(')) == 2 &&

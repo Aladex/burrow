@@ -367,6 +367,9 @@ function remove(uci, id, opts) {
 			let gone = drop_list(uci, scope, opts);
 			if (!gone.ok)
 				return gone;
+			if (!_common.forget_account_tier(id))
+				return fail('state', 'the account\'s plan record could not be deleted; the removal is retried',
+					{ stage: 5 });
 			unlink(hold);
 			return { ok: true, notes: [] };
 		}
@@ -439,11 +442,12 @@ function remove(uci, id, opts) {
 		return fail('busy', 'the account\'s secrets are in use; the removal is retried', { stage: 5 });
 	if (stat(store))
 		unlink(store);
-	_common.forget_account_tier(id);
 	let left = stat(store) != null;
 	_common.release_lock(sl);
 	if (left)
 		return fail('state', 'the account\'s secrets could not be deleted; the removal is retried', { stage: 5 });
+	if (!_common.forget_account_tier(id))
+		return fail('state', 'the account\'s plan record could not be deleted; the removal is retried', { stage: 5 });
 
 	let fin = with_config(function() {
 		_apply.reread(uci);
@@ -489,6 +493,21 @@ function as_list(v) {
 	if (v == null || v == '')
 		return [];
 	return (type(v) == 'array') ? v : [ v ];
+}
+
+// Whether instance `name` would take account `target` past its provider's
+// device limit: the refusal, or null when it has a slot. The instance's own
+// claim on the account (it uses it, or was being moved to it) is not
+// counted against it.
+function no_slot(uci, name, target, prov) {
+	let limit = prov.capabilities.device_limit;
+	if (type(limit) != 'int' || limit <= 0)
+		return null;
+	let used = _common.account_slots_used(uci, target, name);
+	if (used < limit)
+		return null;
+	return fail('device_limit', sprintf('%s allows %d device(s) per account and %d instance(s) of this account ' +
+		'already use them; remove a device or an instance first', prov.name, limit, used), { stage: 0 });
 }
 
 // What an instance's settings become on another account (pure). `raw` is the
@@ -640,6 +659,9 @@ function set_instance_account(uci, instance, target, opts) {
 		let tp = to.provider ? _instance.provider(to.provider) : { ok: false };
 		if (!tp.ok)
 			return fail('invalid_input', 'the account\'s provider is not installed', { stage: 0 });
+		let full = no_slot(uci, name, target, tp.provider);
+		if (full)
+			return full;
 		let from = cur ? account(uci, cur) : null;
 		let old_provider = from ? from.provider : _common.validate_provider_id(uci.get('burrow', name, 'provider'));
 		let fp = old_provider ? _instance.provider(old_provider) : { ok: false };
@@ -667,6 +689,11 @@ function set_instance_account(uci, instance, target, opts) {
 			_apply.reread(uci);
 			if (account(uci, target) == null || _common.account_dead(target))
 				return fail('account_removed', 'no such account', { stage: 0 });
+			// Checked again where the slot is taken: under the accounts lock,
+			// as create_instance takes one.
+			let taken = no_slot(uci, name, target, tp.provider);
+			if (taken)
+				return taken;
 			uci.set('burrow', name, 'account_pending', target);
 			if (!uci.commit('burrow')) {
 				uci.revert('burrow');

@@ -178,7 +178,7 @@ are optional and their absence means the default given below.
 | `key_source` | `'core' \| 'provider'` | Who makes the WireGuard keypair (§8.1). | `'core'`: the core runs `wg genkey`, keeps the private key and passes only the public key to `register_key`. `'provider'`: `register_key` gets `null` and returns the private key in the registration. |
 | `servers_need_login` | bool | Whether `fetch_servers` needs a session. | If true, the core refreshes the cache only while logged in, and again after a login, because the list may depend on the account. If false, the server picker works before sign-in. |
 | `servers_scope` | `'provider' \| 'account'`, optional (default `'provider'`) | Whose list `fetch_servers` returns. `'provider'`: the same servers for every account of the service. `'account'`: each account has its own (the generic WireGuard provider: the configurations imported into it). | `'provider'`: one list per provider, shared by all its accounts and fetched with one of them (§7). `'account'`: one list per account, fetched in that account's context. |
-| `tiered` | bool, optional (default `false`) | Whether the service's plans differ in which servers they may use. A tiered provider puts `tier` on every server (§7) and reports the account's `tier` in `account_info` (§6.5). Not with `servers_scope: 'account'`. | Each account is offered and selects only the servers its plan includes (`Server.tier <= account tier`); an account whose tier was never read gets the tier-0 servers only, and an error never widens a known tier. Without `tiered` there is no such filter, whatever fields happen to be on the servers. |
+| `tiered` | bool, optional (default `false`) | Whether the service's plans differ in which servers they may use. A tiered provider puts `tier` on every server (§7) and reports the account's `tier` in `account_info` (§6.5), which it must therefore have. Not with `servers_scope: 'account'`. | Each account is offered and selects only the servers its plan includes (`Server.tier <= account tier`); an account whose tier was never read gets the tier-0 servers only, and an error never widens a known tier. Without `tiered` there is no such filter, whatever fields happen to be on the servers. |
 | `features` | array of ids | Server feature tags this provider may put in `Server.features` (`p2p`, `streaming`, `free`, `owned`, …). | Filter chips and badges in the server list, labelled by the plugin. The core never acts on a feature. Anything that changes behaviour must be a hop mode or a capability. |
 | `options` | array of option declarations | Provider-specific UCI options (§11). | The core reads, type-checks and passes them as `ctx.options`. The plugin renders them in "provider settings". |
 
@@ -394,9 +394,12 @@ With no session it returns `not_logged_in`.
 A tiered provider (§4) reports `tier`, an integer 0..99: the highest
 `Server.tier` the plan includes. The core reads it after a sign-in, when it
 fetches a provider list with the account, and at most once per
-`cache_refresh_interval` otherwise, and keeps the last valid answer. A
-failed call, or an answer without a valid `tier`, changes nothing: a known
-plan is never widened by an error.
+`cache_refresh_interval` otherwise (a failed read included), and keeps the
+last valid answer of the current sign-in. A failed call, or an answer without
+a valid `tier`, changes nothing: a known plan is never widened by an error.
+An answer belongs to the sign-in it was asked under: one that arrives after a
+sign-out or a new sign-in is dropped, and a new sign-in starts without a tier
+until its own is read.
 
 ## 7. Servers
 

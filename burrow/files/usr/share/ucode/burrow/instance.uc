@@ -304,11 +304,14 @@ function set_provider_options(uci, prov, values, account, wait_ms) {
 function read_account_tier(uci, prov, id) {
 	if (prov.capabilities.tiered !== true || type(prov.account_info) != 'function')
 		return null;
+	// The answer belongs to the session it was asked in (burrow.common
+	// write_account_tier): taken before the call.
+	let session = _common.account_session(id);
 	let r = call(prov, 'account_info', { uci: uci, scope: { kind: 'account', id: id } }, []);
 	let t = (type(r) == 'object' && r.ok === true && type(r.account) == 'object') ? r.account.tier : null;
 	if (type(t) != 'int' || t < 0 || t > 99)
 		return null;
-	return _common.write_account_tier(id, t) ? t : null;
+	return _common.write_account_tier(id, t, session) ? t : null;
 }
 
 // The accounts the instances use, each once, in instance order; none that is

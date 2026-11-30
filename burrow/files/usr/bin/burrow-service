@@ -32,7 +32,8 @@ const due_lists = _service.due_lists,
       should_recover = _service.should_recover,
       should_renew_registration = _service.should_renew_registration,
       watchdog_update = _service.watchdog_update,
-      watchdog_result_update = _service.watchdog_result_update;
+      watchdog_result_update = _service.watchdog_result_update,
+      tier_read_due = _service.tier_read_due;
 const status = require('burrow.status').status;
 const _apply = require('burrow.apply');
 const _account = require('burrow.account');
@@ -44,6 +45,10 @@ uloop.init();
 // provider id. Seeded from the list's own timestamp the first time a
 // provider is seen (burrow.service cache_refresh_due).
 let last_cache = {};
+// Coverage refreshes of the shared lists (burrow.service due_lists) and plan
+// reads (tier_read_due) the daemon has started, by list and by account.
+let last_cover = {};
+let tier_tried = {};
 
 // The session upkeep and the list refresh each run in one worker at a time:
 // a tick starts neither while the previous one is alive, so a slow refresh
@@ -65,7 +70,9 @@ function tick() {
 	// itself; a refusal it reports has already dropped the session, network
 	// trouble never does (contract §6.4). An account of a tiered provider has
 	// its plan's tier read again at most once per cache_refresh_interval
-	// (burrow.account read_tier). Then each list in use — a provider's,
+	// (burrow.account read_tier; burrow.service tier_read_due), decided here
+	// in the daemon, which remembers its attempts, not in the task, a child
+	// process that forgets them. Then each list in use — a provider's,
 	// shared by its accounts, or an account's own — is refreshed on its
 	// schedule, and a shared list fetched with a lower tier than a signed-in
 	// account has is refreshed at once (burrow.service due_lists); a list
@@ -76,8 +83,14 @@ function tick() {
 		let upkeep = [];
 		for (let id in _instance.accounts_in_use(uci)) {
 			let pr = _instance.provider(_common.account_provider(uci, id));
-			if (pr.ok)
-				push(upkeep, { id: id, prov: pr.provider });
+			if (!pr.ok)
+				continue;
+			let tier = pr.provider.capabilities.tiered === true &&
+				tier_read_due(_common.account_tier(id), tier_tried[id], now, shared.cache_refresh_interval);
+			if (tier)
+				tier_tried[id] = now;
+			if (pr.provider.maintain || tier)
+				push(upkeep, { id: id, prov: pr.provider, tier: tier });
 		}
 		if (length(upkeep))
 			maintain_task = uloop.task(function() {
@@ -91,8 +104,7 @@ function tick() {
 						else if (!r.ok && r.error.code != 'network' && r.error.code != 'busy')
 							log(u.id + ': session upkeep failed: ' + r.error.message);
 					}
-					let t = _common.account_tier(u.id);
-					if (u.prov.capabilities.tiered === true && (!t || now - t.at >= shared.cache_refresh_interval))
+					if (u.tier)
 						_account.read_tier(c, u.id);
 				}
 			});
@@ -111,7 +123,7 @@ function tick() {
 				return null;
 			let best = _cache.fetch_account(uci, pr.provider);
 			return best ? best.tier : null;
-		});
+		}, last_cover);
 	if (length(due))
 		refresh_task = uloop.task(function() {
 			for (let stem in due)

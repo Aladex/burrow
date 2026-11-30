@@ -60,6 +60,19 @@ function num_field(v) {
 	return (t == 'int' || t == 'double') ? v : 0;
 }
 
+// A logical's plan tier: a number that is a whole 0..99, or null. Anything
+// else Proton might send (text, a boolean, an object, a fraction, a number
+// out of range) is no tier, so the server is dropped, never taken for a free
+// one.
+function plan_tier(v) {
+	let t = type(v);
+	if (t != 'int' && t != 'double')
+		return null;
+	if (v < 0 || v > 99 || v != int(v))
+		return null;
+	return int(v);
+}
+
 // Proton's country codes are ISO 3166 except for the United Kingdom.
 function country_of(cc) {
 	let c = lc(cc || '');
@@ -145,7 +158,8 @@ function add_logical(acc, logical) {
 		push(feats, 'p2p');
 	if (features & FEATURE_STREAMING)
 		push(feats, 'streaming');
-	if (num_field(logical.Tier) == 0 && logical.Tier != null)
+	let tier = plan_tier(logical.Tier);
+	if (tier === 0)
 		push(feats, 'free');
 	feats = shared_list(acc, 'f:' + join(',', feats), feats);
 
@@ -178,9 +192,8 @@ function add_logical(acc, logical) {
 	// The plan tier the server needs (capabilities.tiered): 0 for the free
 	// servers, the higher plans above. A server without one is dropped by the
 	// core, never offered to everybody.
-	let tier = num_field(logical.Tier);
-	if (logical.Tier != null && tier >= 0 && tier <= 99 && tier == int(tier))
-		s.tier = int(tier);
+	if (tier != null)
+		s.tier = tier;
 	push(acc.servers, s);
 }
 

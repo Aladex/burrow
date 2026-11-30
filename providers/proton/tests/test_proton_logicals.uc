@@ -147,6 +147,26 @@ for (let pair in [ [ 'sample', SAMPLE, 'logicals_sample' ], [ 'escapes', ESCAPES
 	};
 	let norm = function(list) { return by_id(L.normalize(list).servers); };
 
+	// The plan tier is taken only as Proton's whole number 0..99. Anything
+	// else is no tier: the core drops such a server, and it is never free.
+	{
+		const CAPS = require('burrow.provider.proton').capabilities;
+		const CACHE = require('burrow.cache');
+		for (let t in [ '2', '0', 'invalid', true, false, {}, [ 2 ], -1, 100, 1.5, null ]) {
+			let n = L.normalize([ logical('T#1', { Tier: t }) ]).servers;
+			let kept = CACHE.valid_servers(n, CAPS).servers;
+			check(sprintf('Tier %J is no tier: the server is dropped, never free', t), length(n) == 1 &&
+				n[0].tier == null && index(n[0].features, 'free') < 0 && length(kept) == 0,
+				sprintf('%J / kept %d', n[0], length(kept)));
+		}
+		for (let t in [ [ 0, 0 ], [ 2, 2 ], [ 2.0, 2 ], [ 99, 99 ] ]) {
+			let n = L.normalize([ logical('T#1', { Tier: t[0] }) ]).servers;
+			check(sprintf('Tier %J is tier %d', t[0], t[1]), length(n) == 1 && n[0].tier === t[1] &&
+				(index(n[0].features, 'free') >= 0) == (t[1] == 0) &&
+				length(CACHE.valid_servers(n, CAPS).servers) == 1, sprintf('%J', n[0]));
+		}
+	}
+
 	let s = norm([ logical('A#1', { Status: 0 }) ]);
 	check('an offline logical is skipped', s['A#1'] == null);
 	s = norm([ logical('A#1', null, [ phys('10.0.0.1', { Status: 0 }), phys('10.0.0.2') ]) ]);

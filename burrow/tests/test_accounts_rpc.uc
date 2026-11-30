@@ -10,7 +10,7 @@
 
 'use strict';
 
-import { readfile, writefile, unlink, stat } from 'fs';
+import { readfile, writefile, unlink, stat, mkdir, rmdir } from 'fs';
 import { cursor } from 'uci';
 const _common = require('burrow.common');
 const _cache = require('burrow.cache');
@@ -206,10 +206,45 @@ ok('the outage switch is a write of the provider', m.provider_rpc_write.call({ a
 eq('account_info failing leaves the tier as it was', [ _account.read_tier(cursor(), 'planned1'), tier_of('planned1') ],
 	[ null, 0 ]);
 m.provider_rpc_write.call({ args: { account: 'planned1', method: 'outage', args: { on: false } } });
+// A new sign-in is a new session: an earlier one's tier is not its tier, and
+// a nonsense answer is no tier either. Until one is read, the lowest plan.
 for (let t in [ 'huge', 'odd', 'none' ]) {
+	m.login.call({ args: { account: 'planned1', payload: { token: 'plus' } } });
 	m.login.call({ args: { account: 'planned1', payload: { token: t } } });
-	eq(sprintf('a tier answered as %s is not taken', t), [ _account.read_tier(cursor(), 'planned1'), tier_of('planned1') ],
-		[ null, 0 ]);
+	eq(sprintf('a tier answered as %s is not taken, nor the last sign-in\'s kept', t),
+		[ _account.read_tier(cursor(), 'planned1'), tier_of('planned1'), _instance.resolve(cursor(), 'main').s.tier ],
+		[ null, null, 0 ]);
+}
+
+// An answer that comes back after the session it was asked in has ended.
+{
+	let prov = _instance.provider('planned').provider;
+	let real = prov.account_info;
+	m.login.call({ args: { account: 'planned1', payload: { token: 'plus' } } });
+	let late = function(between) {
+		prov.account_info = function(ctx) {
+			let answer = real(ctx);
+			between();
+			return answer;
+		};
+		let t = _instance.read_account_tier(cursor(), prov, 'planned1');
+		prov.account_info = real;
+		return t;
+	};
+	eq('a paid answer that arrives after a sign-out is dropped', [ late(function() {
+		m.logout.call({ args: { account: 'planned1' } });
+	}), tier_of('planned1') ], [ null, null ]);
+	m.provider_rpc_write.call({ args: { account: 'planned1', method: 'outage', args: { on: true } } });
+	m.login.call({ args: { account: 'planned1', payload: { token: 'free' } } });
+	eq('so a sign-in whose own plan read fails is not given it', tier_of('planned1'), null);
+	m.provider_rpc_write.call({ args: { account: 'planned1', method: 'outage', args: { on: false } } });
+	m.login.call({ args: { account: 'planned1', payload: { token: 'plus' } } });
+	eq('a paid answer that arrives after another sign-in is dropped', [ late(function() {
+		m.login.call({ args: { account: 'planned1', payload: { token: 'free' } } });
+	}), tier_of('planned1') ], [ null, 0 ]);
+	eq('an answer within the same session is recorded', [ late(function() {}), tier_of('planned1') ], [ 0, 0 ]);
+	// The sign-out above took the account's instance down: up again.
+	ok('the instance connects again', m.apply.call({ args: { instance: 'main' } }).state == 'success');
 }
 eq('so the account is still offered its own plan', codes(m.locations.call({ args: { account: 'planned1' } })),
 	[ [ 'nl', 1 ], [ 'se', 1 ] ]);
@@ -278,8 +313,9 @@ p2.secrets.set('session', kept);
 	eq('the paid account sees the list as being completed', m.status.call({ args: { instance: 'media' } }).plan,
 		{ tier: 2, known: true, note: 'the server list is being completed for this plan' });
 	let want = _cache.fetch_account(cursor(), prov);
-	eq('the list is due at once, with the paid account', [ want, _service.due_lists({}, [ 'planned' ],
-		{ cache_refresh_interval: 21600 }, time(), (id) => _cache.cache_head(LIST), false, (id) => want.tier) ],
+	eq('the list is due at once, with the paid account', [ want, _service.due_lists({ planned: time() },
+		[ 'planned' ], { cache_refresh_interval: 21600 }, time(), (id) => _cache.cache_head(LIST), false,
+		(id) => want.tier, {}) ],
 		[ { id: 'planned2', tier: 2 }, [ 'planned' ] ]);
 	_cache.refresh(cursor(), 'planned');
 	eq('and once fetched, the paid account has the full view', [ _cache.cache_head(LIST).fetched_tier,
@@ -303,13 +339,47 @@ p2.secrets.set('session', kept);
 	h = { ...fresh };
 	eq('so is one that does not say (a list of an older version)',
 		_service.due_lists({}, [ 'planned' ], settings, now, head(h), false, want(0)), [ 'planned' ]);
-	let seen = { planned: now - 10 };
-	eq('but not again before COVERAGE_RETRY when the fetch keeps falling short',
-		_service.due_lists(seen, [ 'planned' ], settings, now, head({ ...fresh, fetched_tier: 0 }), false, want(2)), []);
-	eq('and again after it', _service.due_lists({ planned: now - _service.COVERAGE_RETRY },
-		[ 'planned' ], settings, now, head({ ...fresh, fetched_tier: 0 }), false, want(2)), [ 'planned' ]);
+	// The daemon's own memory: an ordinary refresh started 10 seconds ago,
+	// before the paid account signed in.
+	let seen = { planned: now - 10 }, cover = {};
+	let low = head({ ...fresh, fetched_tier: 0 });
+	eq('a tier the list was not fetched for is due on the next tick, however recent the last refresh',
+		_service.due_lists(seen, [ 'planned' ], settings, now, low, false, want(2), cover), [ 'planned' ]);
+	eq('but not again for that tier before COVERAGE_RETRY when the fetch keeps falling short',
+		_service.due_lists(seen, [ 'planned' ], settings, now + 30, low, false, want(2), cover), []);
+	eq('and again after it', _service.due_lists(seen, [ 'planned' ], settings, now + _service.COVERAGE_RETRY, low,
+		false, want(2), cover), [ 'planned' ]);
+	eq('a higher tier still is a new need, due at once', _service.due_lists(seen, [ 'planned' ], settings,
+		now + _service.COVERAGE_RETRY + 30, low, false, want(3), cover), [ 'planned' ]);
+	_service.due_lists(seen, [ 'planned' ], settings, now + _service.COVERAGE_RETRY + 60,
+		head({ ...fresh, fetched_tier: 3 }), false, want(3), cover);
+	eq('once the list has it, the need is forgotten', cover, {});
+	eq('nothing is due while a refresh runs', _service.due_lists({}, [ 'planned' ], settings, now, low, true, want(2), {}),
+		[]);
 	eq('an untiered list is due on its schedule only',
-		_service.due_lists({}, [ 'local' ], settings, now, head({ ...fresh }), false, want(null)), []);
+		_service.due_lists({}, [ 'local' ], settings, now, head({ ...fresh }), false, want(null), {}), []);
+
+	// The plan read's pacing (burrow.service tier_read_due), on successive
+	// ticks of one daemon: an unknown plan and a stale known one alike are
+	// asked for once per interval, however often the read fails.
+	let iv = 21600, tried = null, asks = 0;
+	for (let tick = 0; tick < 4; tick++)
+		if (_service.tier_read_due(null, tried, now + tick * 30, iv)) {
+			tried = now + tick * 30;
+			asks++;
+		}
+	eq('an unknown plan whose read fails is asked for once per interval, not every tick', asks, 1);
+	eq('and again once the interval has passed', _service.tier_read_due(null, tried, tried + iv, iv), true);
+	let stale = { tier: 1, at: now - iv - 5 };
+	tried = null;
+	asks = 0;
+	for (let tick = 0; tick < 4; tick++)
+		if (_service.tier_read_due(stale, tried, now + tick * 30, iv)) {
+			tried = now + tick * 30;
+			asks++;
+		}
+	eq('a stale known plan whose read fails likewise, keeping its tier', [ asks, stale.tier ], [ 1, 1 ]);
+	eq('a fresh known plan is not asked for', _service.tier_read_due({ tier: 1, at: now - 60 }, null, now, iv), false);
 }
 
 // ── moving an instance to another account ────────────────────────────────
@@ -362,9 +432,133 @@ eq('a call naming it is refused', m.session_state.call({ args: { account: 'plann
 let a4 = m.create_account.call({ args: { provider: 'planned', label: 'Again' } });
 eq('its id is not given out again', a4.account.id, 'planned4');
 
+// ── a record of another account is never this account's ─────────────────
+// The instance's account changed by hand while its record was unfinished:
+// whatever the interface shows, the record is the old account's.
+const WGKEY = 'Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=';
+let lold = m.create_account.call({ args: { provider: 'local', label: 'Old' } }).account.id;
+let lnew = m.create_account.call({ args: { provider: 'local', label: 'New' } }).account.id;
+{
+	global.MOCK_UCI.burrow.side = { '.type': 'instance', account: lnew, interface: 'pv_side', enabled: '1' };
+	let foreign = (tag) => {
+		let iface = { '.type': 'interface', proto: 'wireguard', private_key: WGKEY, auto: '1' };
+		iface[_registration.IFACE_TAG] = 'old-tag';
+		global.MOCK_UCI.network.pv_side = iface;
+		let prev = { provider: 'local', account: lold, public_key: WGKEY, gen: 1, active_gen: 1,
+			registration: { id: 'old-account-device', addresses: [ '10.77.0.2/32' ], expires_at: time() + 86400 } };
+		_registration.restore('side', { ...prev, gen: 2, pending: { tag: tag, stage: 'renew', previous: prev,
+			since: time() } });
+	};
+	for (let t in [ [ 'old-tag', 'on the interface' ], [ 'other-tag', 'not on the interface' ] ]) {
+		foreign(t[0]);
+		let r = m.key_renew.call({ args: { instance: 'side' } });
+		ok(sprintf('a renewal of another account\'s unfinished record (%s) is refused', t[1]), r.ok !== true &&
+			r.registration == null && r.repaired == null && (_registration.read('side') || {}).account == lold,
+			sprintf('%J', r));
+	}
+	let settled = { provider: 'local', account: lold, public_key: WGKEY, gen: 3, active_gen: 2,
+		registration: { id: 'old-account-device', addresses: [ '10.77.0.2/32' ], expires_at: time() + 86400 } };
+	_registration.restore('side', settled);
+	eq('another account\'s record owes this instance no activation', [ _registration.owed(settled),
+		require('burrow.apply').owes_activation(cursor(), 'side') ], [ true, false ]);
+	_registration.forget('side');
+	delete global.MOCK_UCI.burrow.side;
+	delete global.MOCK_UCI.network.pv_side;
+}
+
+// ── moving an instance takes a slot of the target account ──────────────
+{
+	let lim = m.create_account.call({ args: { provider: 'limited', label: 'One device' } }).account.id;
+	global.MOCK_UCI.burrow.side = { '.type': 'instance', account: lnew, interface: 'pv_side', enabled: '0' };
+	ok('precondition: the target\'s one slot is taken',
+		m.create_instance.call({ args: { instance: 'occupied', account: lim } }).ok === true);
+	let pv = m.set_instance_account.call({ args: { instance: 'side', account: lim, preview: true } });
+	let mv = m.set_instance_account.call({ args: { instance: 'side', account: lim } });
+	ok('a move to a full account is refused, the preview says so too', pv.code == 'device_limit' &&
+		mv.code == 'device_limit' && global.MOCK_UCI.burrow.side.account == lnew &&
+		global.MOCK_UCI.burrow.side.account_pending == null, sprintf('%J / %J', pv, mv));
+	m.delete_instance.call({ args: { instance: 'occupied' } });
+	// A create that takes the slot while the move is under way: the move
+	// checks again where it takes the slot.
+	let R2 = require('burrow.routing');
+	let real_fw = R2.activate_firewall;
+	// (Another process: the rpc write lock this call holds does not stop it.)
+	let raced = null;
+	R2.activate_firewall = function() {
+		R2.activate_firewall = real_fw;
+		raced = require('burrow.apply').create_instance(cursor(), 'occupied', lim);
+		return real_fw();
+	};
+	mv = m.set_instance_account.call({ args: { instance: 'side', account: lim } });
+	R2.activate_firewall = real_fw;
+	ok('a slot taken while the move runs is not taken twice', raced && raced.ok === true && mv.code == 'device_limit' &&
+		global.MOCK_UCI.burrow.occupied.account == lim && global.MOCK_UCI.burrow.side.account_pending == null,
+		sprintf('%J', mv));
+	m.delete_instance.call({ args: { instance: 'occupied' } });
+	// An unfinished move holds the slot: nobody else gets it, and the same
+	// move asked again is not refused for its own claim.
+	global.MOCK_UCI.burrow.side.account_pending = lim;
+	eq('an unfinished move holds the slot', m.create_instance.call({ args: { instance: 'occupied', account: lim } }).code,
+		'device_limit');
+	let again = m.set_instance_account.call({ args: { instance: 'side', account: lim, preview: true } });
+	ok('the same move asked again is not refused for its own claim', again.code != 'device_limit', sprintf('%J', again));
+	delete global.MOCK_UCI.burrow.side;
+	m.delete_account.call({ args: { account: lim } });
+}
+
+// ── a provider names its account only while it has one configured ───────
+{
+	writefile(_common.account_hold_path(lold), '1\n');
+	let calls_of = (id) => CTX.make({ provider: _instance.provider('local').provider,
+		scope: { kind: 'account', id: id } }).secrets.get('calls') || {};
+	let before = calls_of(lnew).maintain_forced || 0;
+	eq('two configured, one being removed: the provider names neither, for a read',
+		m.session_state.call({ args: { provider: 'local' } }).code, 'invalid_input');
+	eq('nor for a write, and the other account is not touched', [ m.refresh_session.call({ args: { provider: 'local' } }).code,
+		calls_of(lnew).maintain_forced || 0 ], [ 'invalid_input', before ]);
+	let del = m.delete_account.call({ args: { account: lold } });
+	ok('once the removal is done', del.ok === true, sprintf('%J', del));
+	eq('the provider names the one left', m.session_state.call({ args: { provider: 'local' } }).account_id, lnew);
+}
+
+// ── a plan record that cannot be deleted keeps the deletion unfinished ──
+{
+	let id = m.create_account.call({ args: { provider: 'local', label: 'Stuck' } }).account.id;
+	mkdir(_common.account_tier_path(id));
+	writefile(_common.account_tier_path(id) + '/block', 'x');
+	let d = m.delete_account.call({ args: { account: id } });
+	ok('a plan record left behind fails the deletion, to be retried', d.ok !== true && d.code == 'state' &&
+		stat(_common.account_tier_path(id)) != null, sprintf('%J', d));
+	unlink(_common.account_tier_path(id) + '/block');
+	rmdir(_common.account_tier_path(id));
+	d = m.delete_account.call({ args: { account: id } });
+	ok('the retry finishes it', d.ok === true && stat(_common.account_tier_path(id)) == null &&
+		global.MOCK_UCI.burrow[id] == null, sprintf('%J', d));
+}
+
+// ── session counts are never reused ─────────────────────────────────────
+{
+	let P = _instance.provider('planned').provider, REAL = P.account_info;
+	// Sessions are counted on, never from the start again: a sign-out and a
+	// sign-in after it are two new sessions, so the first sign-in's count is
+	// not met again by the next one's.
+	let fresh = m.create_account.call({ args: { provider: 'planned', label: 'Fresh' } }).account.id;
+	m.login.call({ args: { account: fresh, payload: { token: 'plus' } } });
+	P.account_info = function(ctx) {
+		let answer = REAL(ctx);
+		m.logout.call({ args: { account: fresh } });
+		m.login.call({ args: { account: fresh, payload: { token: 'free' } } });
+		return answer;
+	};
+	let t = _instance.read_account_tier(cursor(), P, fresh);
+	P.account_info = REAL;
+	eq('a paid answer that arrives after a sign-out and a new sign-in is dropped', [ t, tier_of(fresh) ], [ null, 0 ]);
+	m.delete_account.call({ args: { account: fresh } });
+}
+
 _registration.forget('main');
 _registration.forget('media');
-for (let id in [ 'planned1', 'planned2', 'planned3', 'planned4' ]) {
+for (let id in [ 'planned1', 'planned2', 'planned3', 'planned4', 'planned5', 'local1', 'local2', 'local3', 'limited1' ]) {
 	unlink(STATE + '/accounts/' + id + '.json');
 	_common.forget_account_tier(id);
 	unlink(_common.account_hold_path(id));
