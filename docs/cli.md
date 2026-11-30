@@ -77,8 +77,9 @@ takes the account by name only, never from an instance.
 `"preview": true` it answers the plan and changes nothing: what of the
 instance's settings changes on the other account. A pinned server and
 locations the other account's list does not have are dropped, with a note.
-Two more changes are made with a note: a hop mode that was the old
-provider's usual one becomes the new provider's usual one, and a DNS
+Two more changes are made with a note: a hop mode the new provider does
+not offer, when it was the old provider's usual one, becomes the new
+provider's usual one (a mode the new provider offers is kept), and a DNS
 variant the new provider does not offer becomes its first. Three changes
 are not made without your answer: a hop mode that is neither offered by the
 new provider nor the old one's usual, an IPv6 requirement the new provider
@@ -98,10 +99,12 @@ done: the instance stays pending, `status` says `action_required:
 Repeat the same call (or one with another target) to finish it; do not
 clear `account_pending` by hand. After a successful move nothing connects
 the instance by itself: call `apply` (the page does so for you). While the
-move is pending an enabled instance keeps its protection: with the kill
-switch on, its networks stay offline until the new account connects;
-without it, they use the WAN. A disabled instance stays down until you
-connect it.
+move is pending, burrow starts nothing for the instance and keeps its
+kill switch and IPv6 block in place. If stopping the old tunnel failed,
+that tunnel may still be up and carry traffic until the move is finished;
+once it is stopped, networks behind a kill switch stay offline until the
+new account connects, and without one they use the WAN. A disabled
+instance stays down until you connect it.
 
 `delete_account` signs the account out at the service and forgets its
 session, list and settings; it is refused with `code: 'in_use'` and the

@@ -72,7 +72,7 @@ einer Zeile im Log.
 | Option | Standard | Bedeutung |
 |---|---|---|
 | `account` | — | Das Konto dieser Instanz: die ID eines `config account`-Abschnitts. Es gibt keinen Standard; bis sie gesetzt ist, ist die Instanz nicht lauffähig, und burrow sagt das, statt ein Konto zu raten. Ein `option provider` aus einer früheren Version wird ignoriert, und der Status verlangt ein Konto |
-| `account_pending` | — | Intern: das Ziel eines Kontowechsels, der nicht abgeschlossen wurde (`set_instance_account`), die ID des neuen Kontos. Solange es gesetzt ist, läuft die Instanz nichts und ihr Schutz bleibt in Kraft; burrow entfernt es, wenn der Wechsel abgeschlossen ist ([Befehlszeile](cli.de.md)). Nicht bearbeiten |
+| `account_pending` | — | Intern: das Ziel eines Kontowechsels, der nicht abgeschlossen wurde (`set_instance_account`), die ID des neuen Kontos. Solange es gesetzt ist, startet burrow für die Instanz nichts, und Kill Switch und IPv6-Sperre bleiben bestehen; burrow entfernt es, wenn der Wechsel abgeschlossen ist ([Befehlszeile](cli.de.md)). Nicht bearbeiten |
 | `enabled` | `0` | Hauptschalter; eine frische Installation wird deaktiviert ausgeliefert. Verbinden schaltet sie ein, **Disable** aus |
 | `interface` | `burrow` | Verwaltetes WireGuard-Interface, 1 bis 15 Zeichen; eine hinzugefügte Instanz bekommt `pv_<name>` |
 | `routing_table` | — | Eigene Routing-Tabelle (`ip4table`/`ip6table` am Interface); leer heißt die Haupttabelle. Gelenktes Routing braucht eine: Die Seite trägt den Namen des Interfaces ein, wenn du gelenkte Netze ankreuzt, während sie leer ist. Eine eigene Tabelle mit eigenen Routen oder Regeln wird als manuelles Routing erkannt und nicht angefasst ([Traffic-Routing](routing.de.md)) |

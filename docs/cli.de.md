@@ -80,10 +80,12 @@ beim Namen, nie über eine Instanz.
 `"preview": true` antwortet es mit dem Plan und ändert nichts: was sich an den
 Einstellungen der Instanz auf dem anderen Konto ändert. Ein angepinnter Server
 und Standorte, die die Liste des anderen Kontos nicht hat, entfallen, mit einem
-Hinweis. Mit einem Hinweis ändern sich auch ein Hop-Modus, das der übliche des
-alten Anbieters war (es wird das übliche des neuen), und eine DNS-Variante, die
+Hinweis. Mit einem Hinweis ändern sich auch ein Hop-Modus, den der neue Anbieter
+nicht anbietet und der der übliche des alten Anbieters war (er wird der
+übliche des neuen; einen Modus, den der neue Anbieter anbietet, behält die
+Instanz), und eine DNS-Variante, die
 der neue Anbieter nicht anbietet (sie wird die erste des neuen). Drei
-Änderungen werden ohne deine Antwort nicht gemacht: ein Hop-Modus, das weder
+Änderungen werden ohne deine Antwort nicht gemacht: ein Hop-Modus, der weder
 der neue Anbieter anbietet noch das übliche des alten ist; eine
 IPv6-Anforderung, die der neue Anbieter nicht halten kann; eine DNS-Variante,
 wenn der neue Anbieter keine anbietet (DNS wird `off`). Der Wechsel wird mit
@@ -92,8 +94,8 @@ abgelehnt, bis die Antwort als `confirm` zurückkommt, z. B.
 `{ "hop_mode": "standard", "vpn_dns": "off" }`.
 
 Ein Wechsel, der den Plan besteht, ist nicht ein Schritt. Zuerst wird die
-Instanz mit `account_pending` markiert, der ID des Ziels, und läuft von da an
-nichts; dann wird ihr Tunnel gestoppt und ihre Schlüsselregistrierung beim
+Instanz mit `account_pending` markiert, der ID des Ziels, und burrow startet
+von da an nichts mehr für sie; dann wird ihr Tunnel gestoppt und ihre Schlüsselregistrierung beim
 alten Konto aufgegeben; erst dann ändert sich `account`, und `account_pending`
 verschwindet. Ein Fehlschlag antwortet mit seiner `stage`. Stage 0 hat nichts
 geändert (das Gerätelimit des Ziels, das Ziel ist weg, eine geschuldete
@@ -104,9 +106,11 @@ denselben Aufruf (oder einen mit einem anderen Ziel), um ihn
 abzuschließen; lösche `account_pending` nicht von Hand. Nach einem
 erfolgreichen Wechsel verbindet sich die Instanz nicht von selbst: Rufe
 `apply` auf (die Seite tut es für dich). Während der Wechsel ausstehend ist,
-behält eine aktivierte Instanz ihren Schutz: Mit eingeschaltetem Kill Switch
-bleiben ihre Netze offline, bis das neue Konto verbindet; ohne ihn gehen sie
-über das WAN. Eine deaktivierte Instanz bleibt unten, bis du sie verbindest.
+startet burrow für die Instanz nichts und lässt Kill Switch und IPv6-Sperre
+bestehen. Konnte der alte Tunnel nicht gestoppt werden, kann er noch aktiv
+sein und Verkehr tragen, bis der Wechsel abgeschlossen ist; ist er gestoppt,
+bleiben Netze hinter einem Kill Switch offline, bis das neue Konto verbindet,
+ohne Kill Switch gehen sie über das WAN. Eine deaktivierte Instanz bleibt unten, bis du sie verbindest.
 
 `delete_account` meldet das Konto beim Dienst ab und vergisst seine Sitzung,
 Liste und Einstellungen; es wird mit `code: 'in_use'` und den `instances`

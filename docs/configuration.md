@@ -68,7 +68,7 @@ number is ignored and rebuilt from the numbers in use, with a log line.
 | Option | Default | Meaning |
 |---|---|---|
 | `account` | — | The account this instance uses: the id of a `config account` section. There is no default; until it is set the instance is not runnable, and burrow says so instead of guessing. An `option provider` left from an earlier version is ignored, and the status asks for an account |
-| `account_pending` | — | Internal: the target of a change of account that did not finish (`set_instance_account`), the new account's id. While it is set the instance runs nothing and its protection stays in force; burrow removes it when the change finishes ([Command line](cli.md)). Do not edit |
+| `account_pending` | — | Internal: the target of a change of account that did not finish (`set_instance_account`), the new account's id. While it is set burrow starts nothing for the instance and keeps its kill switch and IPv6 block; burrow removes it when the change finishes ([Command line](cli.md)). Do not edit |
 | `enabled` | `0` | Master switch; a fresh install ships disabled. A connect turns it on, **Disable** turns it off |
 | `interface` | `burrow` | Managed WireGuard interface, 1 to 15 characters; an added instance gets `pv_<name>` |
 | `routing_table` | — | Custom routing table (`ip4table`/`ip6table` on the interface); empty means the main table. Steered routing needs one: the page fills in the interface name when you tick steered networks with it empty. A table of your own with your own routes or rules is detected as manual routing and left alone ([Traffic routing](routing.md)) |
