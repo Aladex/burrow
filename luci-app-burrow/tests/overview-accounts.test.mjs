@@ -405,6 +405,17 @@ test('the preview says what is kept, dropped and changed, in sentences, with the
 	assert.deepEqual(htmlAssignments(lastModal(L).children), []);
 });
 
+test('dropped locations and entry locations each say what takes their place', async () => {
+	const { L, ctx } = await page({ uci: { main: { '.type': 'instance', account: 'acme1', enabled: '1',
+		hop_mode: 'double', locations: [ 'de' ], entry_locations: [ 'de' ], auto_routing: '1' } },
+		rpc: { set_instance_account: { ok: true, preview: true, plan: plan({
+			unset: [ 'locations', 'entry_locations' ] }) } } });
+	await ctx.changeAccount('main', 'acme2');
+	const t = text(lastModal(L).children);
+	assert.match(t, /The locations \(Germany\) are dropped: .* Until you pick new ones, any of its servers may be used\./);
+	assert.match(t, /The entry locations \(Germany\) are dropped: .* Until you pick new ones, the entry is chosen automatically, near this router\./);
+});
+
 test('what needs a yes is said apart, and Change account sends exactly those answers', async () => {
 	const needs = [ { what: 'hop_mode', current: 'double', proposed: 'standard' },
 		{ what: 'require_ipv6', current: true, proposed: false },
@@ -644,6 +655,39 @@ test('a device limit on the preview is said, and nothing opens', async () => {
 	await ctx.changeAccount('main', 'acme2');
 	assert.equal(L.modals.length, before);
 	assert.ok(ctx._notes.some((n) => /was not started: Family allows 1 device/.test(n.text)));
+});
+
+test('the move preview says how many of the target\'s devices are in use', async () => {
+	const { L, ctx } = await page({ rpc: { set_instance_account: { ok: true, preview: true,
+		plan: plan({ devices: { used: 4, max: 5, source: 'provider' } }) } } });
+	await ctx.changeAccount('main', 'acme2');
+	const lines = findAllClass(lastModal(L).children, 'bw-move-devices').map(text);
+	assert.deepEqual(lines, [ 'Family (Acme VPN): 4 of 5 devices in use.' ]);
+});
+
+test('a full target, refused at the preview or at the move, leads to its devices', async () => {
+	for (const atPreview of [ true, false ]) {
+		const full = { ok: false, code: 'device_limit', stage: 0,
+			error: '5 of 5 devices are in use on this Acme VPN account; remove a device or an instance first' };
+		const { L, ctx } = await page({ rpc: { set_instance_account: (inst, aid, confirm, preview) =>
+			((preview && !atPreview) ? { ok: true, preview: true, plan: plan() } : full) } });
+		const raw = [];
+		ctx.notice = function (t, kind) { raw.push({ kind, t }); return {}; };
+		let opened = null;
+		ctx.openAccount = (aid) => { opened = aid; };
+		await ctx.changeAccount('main', 'acme2');
+		if (!atPreview) {
+			await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+			await tick();
+		}
+		const n = raw.find((x) => x.kind === 'error');
+		assert.ok(n && Array.isArray(n.t), 'the refusal came without a way to the devices');
+		assert.match(String(n.t[0]), /5 of 5 devices are in use/);
+		const lead = n.t.find((x) => x && x.attrs && x.attrs['data-bw-focus'] === 'devices-lead');
+		assert.ok(lead);
+		lead.attrs.click({ preventDefault() {} });
+		assert.equal(opened, 'acme2');
+	}
 });
 
 // ── names for assistive technology ────────────────────────────────────────

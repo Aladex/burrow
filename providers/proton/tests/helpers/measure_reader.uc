@@ -10,6 +10,8 @@
 //          plan      a rotation plan: 32 candidates, the current one left out
 //          country   an apply's draw within one country
 //          pin       a pinned server looked up by id
+//          entry     a multi-hop entry near the router, from every server (the
+//                    exit looked up by `pin` first)
 //          locations the picker's country/city tree
 //          servers   one country's servers, trimmed for the page
 //          head      the header alone (the daemon's refresh decision)
@@ -79,6 +81,10 @@ if (mode == 'whole') {
 } else if (mode == 'pin') {
 	let r = _select.by_id(src, global.pin || 'IS#17999');
 	result = r ? 1 : 0;
+} else if (mode == 'entry') {
+	let exit = _select.by_id(src, global.pin || 'IS#17999');
+	let e = exit ? _select.pick_entry(src, settings, exit, { latitude: 50.11, longitude: 8.68 }) : null;
+	result = e ? 1 : 0;
 } else if (mode == 'locations') {
 	let t = _cache.locations_tree(src, caps);
 	result = t ? length(t) : -1;

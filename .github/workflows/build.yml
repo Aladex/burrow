@@ -44,6 +44,12 @@ jobs:
       # Outside the payload trees list-sources.sh reads, so checked by name.
       - name: sh -n on the package check
         run: sh -n scripts/check-packages.sh
+      - name: Feed fetch tests
+        run: |
+          sh -n scripts/feeds-update.sh
+          sh -n scripts/feeds-mirror.sh
+          timeout -k 10 120 sh scripts/test-feeds-update.sh
+          timeout -k 10 120 sh scripts/test-feeds-mirror.sh
       - name: Validate all JSON
         run: |
           fail=0
@@ -170,7 +176,11 @@ jobs:
   build-packages:
     name: Build packages (${{ matrix.flavor }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Up to about 27 minutes for the whole job, measured when the feeds came
+    # from git.openwrt.org (about 4 from the mirrors), plus at most 10 for
+    # feeds that have to be fetched again (feeds-update.sh, 600 s): 37, and
+    # 45 leaves 8 minutes over.
+    timeout-minutes: 45
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once: a package is added by adding a line
@@ -254,8 +264,14 @@ jobs:
         run: |
           cd "$SDKDIR"
           # Install every feed: luci-app-burrow is built through luci.mk,
-          # which lives in the luci feed.
-          ./scripts/feeds update -a
+          # which lives in the luci feed. They come from their GitHub mirrors,
+          # at the commits the SDK pins: git.openwrt.org has taken ten minutes
+          # for one clone, and answers 502 now and then (feeds-mirror.sh). A
+          # feed the build needs that still did not come is fetched again on
+          # its own until it is there, within 10 minutes (600 s), or the step
+          # fails naming it (feeds-update.sh).
+          sh "$GITHUB_WORKSPACE/scripts/feeds-mirror.sh" feeds.conf.default
+          sh "$GITHUB_WORKSPACE/scripts/feeds-update.sh" 600 packages luci
           rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-mullvad package/burrow-wireguard
           cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
           cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton

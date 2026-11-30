@@ -105,15 +105,15 @@ function config(sections) {
 	let entries = {};
 	for (let i = 0; i < 20; i++) {
 		let e = S.pick_entry(doc, res.s, exit);
-		entries[e ? e.id : 'none'] = true;
+		entries[e ? e.server.id : 'none'] = true;
 	}
 	check('the entry is a different server in the entry locations', sprintf('%J', keys(entries)) == '[ "SE#1" ]',
 		sprintf('%J', keys(entries)));
 	let anywhere = { ...res.s, entry_locations: [] };
 	let seen = {};
 	for (let i = 0; i < 40; i++)
-		seen[S.pick_entry(doc, anywhere, exit).id] = true;
-	check('without entry locations any other server of the mode may be the entry',
+		seen[S.pick_entry(doc, anywhere, exit).server.id] = true;
+	check('without entry locations, and with no place for the router, any server of the mode in another country may be the entry',
 		seen['SE#1'] && seen['FR#1'] && !seen['DE#1']);
 	check('with no other server of the mode there is no entry', S.pick_entry(SV.doc([ exit ]), anywhere, exit) == null);
 
@@ -215,6 +215,326 @@ function config(sections) {
 		uci.get('burrow', 'loose', 'enabled') == '0' && (uci.get('burrow', 'loose', 'account') || '') == '');
 	r = A.create_instance(uci, 'ghost', 'nosuch1');
 	check('an account whose provider is not installed gets nothing', r.error != null && uci.get('burrow', 'ghost') == null);
+}
+
+// ── the provider's own device count decides, asked at that moment ────────
+// The limited provider's account_info answers what LIMITED_DEVICES says, and
+// counts the calls in LIMITED_ASKED.
+{
+	const ACC = require('burrow.account');
+	let LIM = { '.type': 'account', provider: 'limited', label: 'Limited', n: '1' };
+	let uci = config({ limited1: LIM });
+	global.LIMITED_ASKED = 0;
+	global.LIMITED_DEVICES = { used: 5, max: 5 };
+	let r = A.create_instance(uci, 'phones', 'limited1');
+	check('an account its other devices fill refuses a new instance, by number', r.code == 'device_limit' &&
+		index(r.error || '', '5 of 5 devices are in use') >= 0 && uci.get('burrow', 'phones') == null &&
+		sprintf('%J', r.devices) == sprintf('%J', { used: 5, max: 5, source: 'provider' }), sprintf('%J', r));
+	check('the provider was asked for it', global.LIMITED_ASKED == 1, global.LIMITED_ASKED);
+	global.LIMITED_DEVICES = { used: 4, max: 5 };
+	r = A.create_instance(uci, 'phones', 'limited1');
+	check('asked again, a free slot is taken', r.ok === true && global.LIMITED_ASKED == 2, sprintf('%J', r));
+	r = A.create_instance(uci, 'third', 'limited1');
+	check('an instance here without a device yet counts: it takes one when it connects', r.code == 'device_limit' &&
+		index(r.error || '', '5 of 5 devices are in use') >= 0, sprintf('%J', r));
+
+	uci = config({ limited1: LIM });
+	delete global.LIMITED_DEVICES;
+	r = A.create_instance(uci, 'first', 'limited1');
+	check('a provider that cannot say does not block: the instances here decide, as before',
+		r.ok === true && global.LIMITED_ASKED == 4, sprintf('%J', r));
+	r = A.create_instance(uci, 'second', 'limited1');
+	check('and they still bound it', r.code == 'device_limit' &&
+		sprintf('%J', r.devices) == sprintf('%J', { used: 1, max: 1, source: 'local' }), sprintf('%J', r));
+
+	// Moves.
+	uci = config({ limited1: LIM, local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+		main: { '.type': 'instance', interface: 'burrow', account: 'local1' } });
+	global.LIMITED_DEVICES = { used: 1, max: 1 };
+	let pv = ACC.set_instance_account(uci, 'main', 'limited1', { preview: true });
+	let mv = ACC.set_instance_account(uci, 'main', 'limited1', {});
+	check('a full account refuses a move, the preview first, by number', pv.code == 'device_limit' &&
+		mv.code == 'device_limit' && index(pv.error || '', '1 of 1 devices are in use') >= 0 &&
+		uci.get('burrow', 'main', 'account') == 'local1' && uci.get('burrow', 'main', 'account_pending') == null,
+		sprintf('%J / %J', pv, mv));
+	global.LIMITED_DEVICES = { used: 0, max: 1 };
+	pv = ACC.set_instance_account(uci, 'main', 'limited1', { preview: true });
+	check('with a slot free the preview passes and says how many are in use', pv.code != 'device_limit' &&
+		pv.plan && sprintf('%J', pv.plan.devices) == sprintf('%J', { used: 0, max: 1, source: 'provider' }),
+		sprintf('%J', pv));
+
+	// An instance that already holds a device on the account: a move back,
+	// a reconnect, a renewal.
+	R.record('main', 'limited', { id: 'dev-main', addresses: [ '10.64.0.2/32' ] }, null, null, null, 'limited1');
+	global.LIMITED_DEVICES = { used: 1, max: 1 };
+	pv = ACC.set_instance_account(uci, 'main', 'limited1', { preview: true });
+	check('an instance that holds a device on the account is never refused for it', pv.code != 'device_limit' &&
+		pv.plan && pv.plan.devices.used == 1, sprintf('%J', pv));
+	R.forget('main');
+	uci = config({ limited1: LIM, main: { '.type': 'instance', interface: 'burrow', account: 'limited1',
+		hop_mode: 'standard' } });
+	let res = I.resolve(uci, 'main');
+	let reg = R.ensure(uci, res);
+	let doc = SV.doc([ SV.server('NL#1', { country: 'nl' }) ]);
+	A.connect_one(uci, 'burrow', S.by_id(doc, 'NL#1'), { res: res, cache: doc, reg: reg.registration, uci: uci });
+	let peer = null;
+	uci.foreach('network', 'wireguard_burrow', function(sec) { peer = sec; });
+	check('nor is a reconnect on a full account: connecting asks no count', reg.ok === true && peer != null &&
+		peer.burrow_gateway == 'NL#1', sprintf('%J', [ reg, peer ]));
+	R.forget('main');
+	delete global.LIMITED_DEVICES;
+	delete global.LIMITED_ASKED;
+}
+
+// ── the count and the instances that will take a slot, from one moment ──
+// The count is asked before the accounts lock and checked under it. What
+// this router has on the account (which instances hold a device there,
+// which wait for one) is taken with it: when it changes meanwhile, the count
+// is asked again, at most COUNT_ATTEMPTS times; one that stays unsettled
+// leaves the decision to the instances here. The scripted provider answers
+// what LIMITED_DEVICES said when it was asked: a registration in between is
+// in its next answer.
+{
+	const COMMON = require('burrow.common');
+	let LIM = { '.type': 'account', provider: 'limited', label: 'Limited', n: '1' };
+	let uci = config({ limited1: LIM, first: { '.type': 'instance', account: 'limited1', interface: 'pv_first',
+		hop_mode: 'standard' } });
+	R.forget('first');
+	global.LIMITED_DEVICES = { used: 0, max: 1 };
+	let lock = COMMON.with_accounts_lock, registered = null;
+	COMMON.with_accounts_lock = function(fn, wait_ms) {
+		COMMON.with_accounts_lock = lock;
+		// The first instance connects: its key is registered for real, and
+		// the provider counts it from now on.
+		registered = R.ensure(uci, I.resolve(uci, 'first'));
+		global.LIMITED_DEVICES = { used: 1, max: 1 };
+		return lock(fn, wait_ms);
+	};
+	let r = A.create_instance(uci, 'second', 'limited1');
+	COMMON.with_accounts_lock = lock;
+	check('the first instance registers between the count and the check', registered && registered.ok === true,
+		sprintf('%J', registered));
+	check('so it still holds the only slot: the second is refused', r.code == 'device_limit' &&
+		uci.get('burrow', 'second') == null, sprintf('%J', r));
+
+	// It registers while the provider is being asked: in one timing the
+	// answer was made before (and lacks it), in the other after (and has
+	// it). Both end in the same refusal.
+	for (let after in [ false, true ]) {
+		R.forget('first');
+		global.LIMITED_COUNT_AFTER = after;
+		global.LIMITED_DEVICES = { used: 0, max: 1 };
+		global.LIMITED_ASKED = 0;
+		global.LIMITED_DURING = function() {
+			delete global.LIMITED_DURING;
+			registered = R.ensure(uci, I.resolve(uci, 'first'));
+			global.LIMITED_DEVICES = { used: 1, max: 1 };
+		};
+		r = A.create_instance(uci, 'second', 'limited1');
+		delete global.LIMITED_DURING;
+		check(sprintf('nor when it registers while the provider is asked (answer made %s it)', after ? 'after' : 'before'),
+			registered && registered.ok === true && r.code == 'device_limit' && uci.get('burrow', 'second') == null &&
+			global.LIMITED_ASKED == 2, sprintf('%J asked %d', r, global.LIMITED_ASKED));
+	}
+	delete global.LIMITED_COUNT_AFTER;
+
+	// The same with an instance that registered before the count: it is in
+	// the provider's count once, not twice.
+	global.LIMITED_DEVICES = { used: 1, max: 2 };
+	r = A.create_instance(uci, 'third', 'limited1');
+	check('an instance registered before the count is counted once', r.ok === true, sprintf('%J', r));
+	R.forget('first');
+
+	// A registration during the request on a two-slot account is counted
+	// once, whether the answer was made before or after it: one device
+	// leaves room for a second instance.
+	A.delete_instance(uci, 'third');
+	for (let after in [ false, true ]) {
+		R.forget('first');
+		global.LIMITED_COUNT_AFTER = after;
+		global.LIMITED_DEVICES = { used: 0, max: 2 };
+		global.LIMITED_ASKED = 0;
+		global.LIMITED_DURING = function() {
+			delete global.LIMITED_DURING;
+			registered = R.ensure(uci, I.resolve(uci, 'first'));
+			global.LIMITED_DEVICES = { used: 1, max: 2 };
+		};
+		let locks = 0;
+		COMMON.with_accounts_lock = function(fn, wait_ms) {
+			locks++;
+			return lock(fn, wait_ms);
+		};
+		r = A.create_instance(uci, 'fourth', 'limited1');
+		COMMON.with_accounts_lock = lock;
+		delete global.LIMITED_DURING;
+		let when = after ? 'after' : 'before';
+		check(sprintf('a registration during the request is counted once, after asking again (answer made %s it)',
+			when), registered.ok === true && r.ok === true && global.LIMITED_ASKED == 2,
+			sprintf('%J asked %d', r, global.LIMITED_ASKED));
+		check(sprintf('asked again before the accounts lock is taken, which is taken once (answer made %s it)', when),
+			locks == 1, locks);
+		A.delete_instance(uci, 'fourth');
+	}
+	delete global.LIMITED_COUNT_AFTER;
+	R.forget('first');
+
+	// A slot given up after the count (the instance deleted, or moved to
+	// another account) is not counted against the new one.
+	let fw = RT.activate_firewall, net = RT.activate_network;
+	RT.activate_firewall = function() { return true; };
+	RT.activate_network = function() { return true; };
+	for (let how in [ 'deleted', 'moved' ]) {
+		uci = config({ limited1: LIM, local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+			first: { '.type': 'instance', account: 'limited1', interface: 'pv_first', hop_mode: 'standard' } });
+		R.ensure(uci, I.resolve(uci, 'first'));
+		global.LIMITED_DEVICES = { used: 1, max: 1 };
+		let freed = null;
+		COMMON.with_accounts_lock = function(fn, wait_ms) {
+			COMMON.with_accounts_lock = lock;
+			freed = (how == 'deleted') ? A.delete_instance(uci, 'first')
+				: require('burrow.account').set_instance_account(uci, 'first', 'local1', {});
+			global.LIMITED_DEVICES = { used: 0, max: 1 };
+			return lock(fn, wait_ms);
+		};
+		r = A.create_instance(uci, 'second', 'limited1');
+		COMMON.with_accounts_lock = lock;
+		check(sprintf('the only slot, freed by an instance %s after the count, is given to the new one', how),
+			freed && freed.ok === true && R.read('first') == null && r.ok === true, sprintf('%J / %J', freed, r));
+		R.forget('first');
+		R.forget('second');
+	}
+	RT.activate_firewall = fw;
+	RT.activate_network = net;
+
+	// A count made stale before the lock is asked for again, not replaced by
+	// the instances here: the provider allows two, the instances here would
+	// say one is all there is.
+	uci = config({ limited1: LIM, first: { '.type': 'instance', account: 'limited1', interface: 'pv_first',
+		hop_mode: 'standard' }, idle: { '.type': 'instance', account: 'limited1', interface: 'pv_idle' } });
+	R.ensure(uci, I.resolve(uci, 'first'));
+	global.LIMITED_DEVICES = { used: 1, max: 2 };
+	global.LIMITED_ASKED = 0;
+	COMMON.with_accounts_lock = function(fn, wait_ms) {
+		COMMON.with_accounts_lock = lock;
+		A.delete_instance(uci, 'idle');
+		return lock(fn, wait_ms);
+	};
+	r = A.create_instance(uci, 'second', 'limited1');
+	COMMON.with_accounts_lock = lock;
+	check('a count made stale before the lock is asked for again, and decides', r.ok === true &&
+		global.LIMITED_ASKED == 2 && r.account == 'limited1', sprintf('%J asked %d', r, global.LIMITED_ASKED));
+	R.forget('first');
+	R.forget('second');
+
+	// A device held on the account by an instance that is no longer on it
+	// (its key still registered there) is part of what the router has there:
+	// when that instance goes, the count is asked again.
+	uci = config({ limited1: LIM, local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+		odd: { '.type': 'instance', account: 'limited1', interface: 'pv_odd', hop_mode: 'standard' } });
+	R.ensure(uci, I.resolve(uci, 'odd'));
+	global.MOCK_UCI.burrow.odd.account = 'local1';
+	global.LIMITED_DEVICES = { used: 1, max: 1 };
+	COMMON.with_accounts_lock = function(fn, wait_ms) {
+		COMMON.with_accounts_lock = lock;
+		R.forget('odd');
+		global.LIMITED_DEVICES = { used: 0, max: 1 };
+		return lock(fn, wait_ms);
+	};
+	r = A.create_instance(uci, 'second', 'limited1');
+	COMMON.with_accounts_lock = lock;
+	check('a device given up by an instance no longer on the account frees its slot', r.ok === true,
+		sprintf('%J', r));
+	R.forget('second');
+
+	// What this router has on the account changes every time the accounts
+	// lock is taken (another instance's device comes and goes): every count
+	// comes stale to the check under the lock. Through create and through a
+	// move, the provider is asked COUNT_ATTEMPTS times in all, then the
+	// instances here decide; the provider stops answering after eight, so a
+	// bound that broke ends rather than hangs.
+	for (let op in [ 'create', 'move' ]) {
+		uci = config({ limited1: LIM, local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+			odd: { '.type': 'instance', account: 'local1', interface: 'pv_odd' },
+			main: { '.type': 'instance', account: 'local1', interface: 'pv_main' } });
+		R.forget('odd');
+		// Full by the provider's count where the lock is taken, free before
+		// (so a move gets that far): only a count the bound gave up on lets
+		// either through.
+		global.LIMITED_DEVICES = { used: (op == 'create') ? 1 : 0, max: 1 };
+		global.LIMITED_ASKED = 0;
+		global.LIMITED_ASK_LIMIT = 8;
+		let flips = 0;
+		COMMON.with_accounts_lock = function(fn, wait_ms) {
+			if (flips++ % 2 == 0)
+				R.record('odd', 'limited', { id: 'dev-odd', addresses: [ '10.64.0.7/32' ] }, null, null, null, 'limited1');
+			else
+				R.forget('odd');
+			global.LIMITED_DEVICES = { used: 1, max: 1 };
+			return lock(fn, wait_ms);
+		};
+		RT.activate_firewall = function() { return true; };
+		RT.activate_network = function() { return true; };
+		r = (op == 'create') ? A.create_instance(uci, 'second', 'limited1')
+			: require('burrow.account').set_instance_account(uci, 'main', 'limited1', {});
+		COMMON.with_accounts_lock = lock;
+		RT.activate_firewall = fw;
+		RT.activate_network = net;
+		check(sprintf('a count that stays stale at the lock is asked three times in all through %s, then the ' +
+			'instances here decide', op), r.ok === true && global.LIMITED_ASKED == 3,
+			sprintf('%J asked %d', r, global.LIMITED_ASKED));
+		delete global.LIMITED_ASK_LIMIT;
+		R.forget('odd');
+		R.forget('main');
+		R.forget('second');
+	}
+
+	// What this router has on the account changes during every request: the
+	// count is asked COUNT_ATTEMPTS times, then the instances here decide.
+	uci = config({ limited1: LIM });
+	global.LIMITED_DEVICES = { used: 1, max: 1 };
+	global.LIMITED_ASKED = 0;
+	let churn = 0;
+	global.LIMITED_DURING = function() {
+		churn++;
+		global.MOCK_UCI.burrow['w' + churn] = { '.type': 'instance', account: 'local1', account_pending: 'limited1',
+			interface: 'pv_w' + churn };
+		delete global.MOCK_UCI.burrow['w' + (churn - 1)];
+	};
+	let settled = require('burrow.account').room_now(uci, null, 'limited1', I.provider('limited').provider,
+		{ left: require('burrow.account').COUNT_ATTEMPTS });
+	delete global.LIMITED_DURING;
+	check('a count that never settles is asked three times, then the instances here decide',
+		global.LIMITED_ASKED == 3 && settled.fresh == null && settled.room.devices.source == 'local',
+		sprintf('asked %d, %J', global.LIMITED_ASKED, settled.room));
+	delete global.LIMITED_ASKED;
+
+	// A move under way to the account reserves a slot in the provider's
+	// count as well as in the instances here.
+	uci = config({ limited1: LIM, local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+		first: { '.type': 'instance', account: 'local1', account_pending: 'limited1', interface: 'pv_first' } });
+	global.LIMITED_DEVICES = { used: 0, max: 1 };
+	r = A.create_instance(uci, 'second', 'limited1');
+	check('an unfinished move to the account holds its slot against the provider\'s count too',
+		r.code == 'device_limit' && r.devices.source == 'provider', sprintf('%J', r));
+
+	// A maximum of 0 from the provider: it sets no limit of its own. One it
+	// does not give, or gives as something else, is the provider's declared
+	// limit.
+	uci = config({ limited1: LIM });
+	global.LIMITED_DEVICES = { used: 7, max: 0 };
+	r = A.create_instance(uci, 'unlimited', 'limited1');
+	check('an account the provider sets no maximum for is not refused', r.ok === true, sprintf('%J', r));
+	let room = require('burrow.account').room_now(uci, 'other', 'limited1', I.provider('limited').provider,
+		{ left: 3 }).room;
+	check('and there is no "N of 0" to show', room.full == null && room.devices.max == null, sprintf('%J', room));
+	for (let d in [ { used: 1 }, { used: 1, max: -1 }, { used: 1, max: '5' } ]) {
+		uci = config({ limited1: LIM });
+		global.LIMITED_DEVICES = d;
+		r = A.create_instance(uci, 'capped', 'limited1');
+		check(sprintf('a maximum given as %J is the declared limit of one', d.max), r.code == 'device_limit' &&
+			r.devices.max == 1, sprintf('%J', r));
+	}
+	delete global.LIMITED_DEVICES;
 }
 
 // ── rpcd relays a provider's own calls by access level ───────────────────

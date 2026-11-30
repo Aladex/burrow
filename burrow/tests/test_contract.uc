@@ -286,6 +286,17 @@ for (let f in [ 'id', 'name', 'country', 'city', 'city_code', 'hop_modes', 'ipv6
 	s.load = null;
 	delete s.score;
 	clean('load and score are optional', C.validate_server(s, CAPS));
+	clean('so is a position', C.validate_server({ ...s, latitude: 47.37, longitude: 8.54 }, CAPS));
+	clean('a position may be whole degrees, and on the edge of the globe',
+		C.validate_server({ ...s, latitude: -90, longitude: 180 }, CAPS));
+	caught('a latitude needs a longitude', C.validate_server({ ...s, latitude: 47.37 }, CAPS), 'come together');
+	caught('and a longitude a latitude', C.validate_server({ ...s, longitude: 8.54 }, CAPS), 'come together');
+	caught('a latitude past a pole is refused', C.validate_server({ ...s, latitude: 90.5, longitude: 8 }, CAPS),
+		'latitude must be');
+	caught('a longitude past the date line is refused', C.validate_server({ ...s, latitude: 47, longitude: -180.5 },
+		CAPS), 'longitude must be');
+	caught('a position in text is refused', C.validate_server({ ...s, latitude: '47.37', longitude: '8.54' }, CAPS),
+		'latitude must be');
 }
 {
 	let a = copy(SERVER), b = copy(SERVER);

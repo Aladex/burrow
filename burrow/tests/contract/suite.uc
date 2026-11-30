@@ -95,17 +95,24 @@ const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 const C = require('burrow.contract');
 const CTX = loadfile(HERE + '/ctx.uc')();
 
-function run(module_or_path, fixture) {
-	let fails = 0, checks = 0;
+// `opts.quiet`: print nothing, and return the labels of the failed checks
+// as `failed` (a run that is meant to fail, checking that the suite bites).
+function run(module_or_path, fixture, opts) {
+	let fails = 0, checks = 0, failed = [];
 	let pid = '?';
+	let quiet = (type(opts) == 'object' && opts.quiet === true);
 
 	let ok = function(label, cond, problems) {
 		checks++;
 		if (cond) {
-			printf('ok   [%s] %s\n', pid, label);
+			if (!quiet)
+				printf('ok   [%s] %s\n', pid, label);
 			return true;
 		}
 		fails++;
+		push(failed, label);
+		if (quiet)
+			return false;
 		printf('FAIL [%s] %s\n', pid, label);
 		for (let p in (problems || []))
 			printf('       - %s\n', p);
@@ -115,7 +122,8 @@ function run(module_or_path, fixture) {
 		return ok(label, length(problems) == 0, problems);
 	};
 	let section = function(name) {
-		printf('-- %s\n', name);
+		if (!quiet)
+			printf('-- %s\n', name);
 	};
 
 	// What the provider did to UCI and ubus, and every message it returned,
@@ -162,7 +170,7 @@ function run(module_or_path, fixture) {
 	if (!ok('the suite is given the provider module by path', type(module_or_path) == 'string',
 			[ 'a module loaded elsewhere could hold a cursor or connection taken unwatched' ])) {
 		printf('[%s] stopping: give suite.run() the path of the module\n', pid);
-		return { fails, checks };
+		return { fails, checks, failed };
 	}
 	// Every file the provider owns: the entry module and everything under the
 	// directory of the same name (burrow/provider/<id>.uc and
@@ -198,7 +206,7 @@ function run(module_or_path, fixture) {
 	if (!valid('the module satisfies validate_provider()', problems)) {
 		// Nothing below can be driven safely without the required functions.
 		printf('[%s] stopping: the module is not a provider\n', pid);
-		return { fails, checks };
+		return { fails, checks, failed };
 	}
 	let caps = provider.capabilities;
 	let needs_login = (caps.login != 'none');
@@ -409,6 +417,18 @@ function run(module_or_path, fixture) {
 		servers = (r && type(r.servers) == 'array') ? r.servers : [];
 		ok('and returns servers', length(servers) > 0);
 		valid('every server is normalized', C.validate_servers(servers, caps));
+		// A position is the city's (the core keeps one per city_code): the
+		// servers of one city that give one give the same.
+		let at = {}, apart = [];
+		for (let s in servers)
+			if (type(s) == 'object' && s.latitude != null) {
+				let p = sprintf('%J', [ s.latitude, s.longitude ]);
+				if (at[s.city_code] == null)
+					at[s.city_code] = p;
+				else if (at[s.city_code] != p && length(apart) < 5)
+					push(apart, sprintf('%s: %s and %s', s.city_code, at[s.city_code], p));
+			}
+		ok('the servers of one city give one position', length(apart) == 0, apart);
 		if (fixture.local_servers)
 			ok('fetch_servers() of a local server list makes no network request', length(e.j.requests) == 0,
 				[ sprintf('%d request(s)', length(e.j.requests)) ]);
@@ -824,7 +844,7 @@ function run(module_or_path, fixture) {
 	}
 
 	printf('[%s] %d checks, %d failed\n', pid, checks, fails);
-	return { fails, checks };
+	return { fails, checks, failed };
 }
 
 return { run };

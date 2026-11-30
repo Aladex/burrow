@@ -68,16 +68,21 @@ test('IPv6 on every relay: Automatic is offered, and nothing is decided per serv
 	assert.ok(findAllClass(ctx.srvPanel, 'bw-feat-badge').map(text).includes('owned'));
 });
 
-test('multihop offers the entry locations from Mullvad\'s relay countries, and saves them', async () => {
+test('multihop offers the entry locations from Mullvad\'s relay countries and cities, and saves them', async () => {
 	const { ctx, L } = await mullvadPage({ instance: { hop_mode: 'multihop', entry_locations: [ 'de' ] } });
 	assert.ok(!ctx.entryRow.classList.contains('hidden'), 'no entry choice in a select-entry mode');
+	assert.equal(ctx.entryMode.value, 'chosen');
 	const opts = ctx.entrySel.children.map((o) => [ o.value, o.selected === true ]);
+	const cities = { al: [ 'al-tia' ], fr: [ 'fr-par' ], de: [ 'de-dus' ], se: [ 'se-got', 'se-mma' ] };
 	assert.deepEqual(opts.map((o) => o[0]), [ 'al', 'fr', 'de', 'se' ].sort((a, b) =>
-		ctx.countryLabel(a).localeCompare(ctx.countryLabel(b))));
+		ctx.countryLabel(a).localeCompare(ctx.countryLabel(b))).flatMap((c) => [ c ].concat(cities[c])));
 	assert.deepEqual(opts.filter((o) => o[1]).map((o) => o[0]), [ 'de' ]);
 	ctx.entrySel.children.forEach((o) => { o.selected = (o.value === 'se'); });
 	ctx.collectIntoUci();
 	assert.deepEqual(L.uciData.burrow.main.entry_locations, [ 'se' ]);
+	ctx.entryMode.value = 'auto';
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.entry_locations, undefined, 'Automatic kept the entry locations');
 	ctx.setHopMode('standard');
 	assert.ok(ctx.entryRow.classList.contains('hidden'), 'the entry choice stays in the standard mode');
 });

@@ -61,12 +61,12 @@ ok('the list is published', b.code == 0 && size > 5000000, b.out);
 
 // mode: [ budget in MB, what it must find ]
 let budget = {
-	select: [ 3, 4 ], plan: [ 3, 32 ], country: [ 3, 4 ], pin: [ 3, 1 ], head: [ 1, 1 ],
+	select: [ 3, 4 ], plan: [ 3, 32 ], country: [ 3, 4 ], pin: [ 3, 1 ], entry: [ 3, 1 ], head: [ 1, 1 ],
 	locations: [ 6, 90 ],
 	rpc_page: [ 8, null ],
 	rpc_whole: [ 12, 1 ]
 };
-for (let mode in [ 'select', 'plan', 'country', 'pin', 'head', 'locations', 'rpc_page', 'rpc_whole' ]) {
+for (let mode in [ 'select', 'plan', 'country', 'pin', 'entry', 'head', 'locations', 'rpc_page', 'rpc_whole' ]) {
 	let r = run(sprintf('-D mode=%s -D list=%s -D cc=us -D pin=US#909 -D rpcd=%s', mode, list, RPCD),
 		HERE + '/helpers/measure_reader.uc');
 	let m = match(r.out, /hwm_kB (\d+) base_kB (\d+) result (-?\d+)/);

@@ -177,8 +177,16 @@ nebeneinander.
 **Add instance** fragt nach einem Namen (1 bis 12 Buchstaben, Ziffern oder
 Unterstriche) und dem Konto, jedes mit seinem Zustand (*Work (Proton VPN),
 not signed in*). Solange kein Konto hinzugefügt ist, bietet der Dialog
-stattdessen **Add account** an. Die neue Instanz wird auf diesem Konto
-angelegt, und **Save and reconnect** verbindet sie. Ein Klick auf eine
+stattdessen **Add account** an. Bei einem Konto, dessen Anbieter die Geräte
+begrenzt (Mullvad: fünf), fragt der Dialog den Anbieter beim Wählen des Kontos,
+wie viele belegt sind, und sagt es (*3 of 5 devices in use*); darin zählen
+auch deine Telefone und andere Router. Ein Konto ohne freies Gerät wird
+abgelehnt, bevor etwas angelegt wird, mit den Zahlen und **Devices of …**, das
+die Zeile des Kontos mit seiner Geräteliste öffnet; Instanzen auf diesem
+Router, die noch kein Gerät haben, zählen als je eines. Lässt sich der
+Anbieter nicht fragen (offline, abgemeldet), entscheiden wie bisher die
+Instanzen auf diesem Router. Die neue Instanz wird auf diesem Konto angelegt,
+und **Save and reconnect** verbindet sie. Ein Klick auf eine
 Zeile oder auf ihre Schaltfläche **Edit** wählt die Instanz, die Formular und
 Statuskarte zeigen; die gewählte Zeile schreibt statt der Schaltfläche
 **Editing**.
@@ -209,7 +217,11 @@ oder das VPN-DNS fehlt, sagt der Dialog, was daraus wird, und **Change
 account** stimmt dem zu. Der Schlüssel wird vom alten Konto genommen und beim
 nächsten Verbinden beim neuen registriert; ließ sich das Gerät des alten
 Kontos nicht entfernen, sagt die Seite das, denn es belegt weiter einen
-Geräteplatz jenes Kontos. Eine eingeschaltete Instanz
+Geräteplatz jenes Kontos. Bei einem Anbieter mit Gerätegrenze sagt die
+Vorschau, wie viele Geräte des neuen Kontos belegt sind (in dem Moment beim
+Anbieter erfragt), und ein Umzug auf ein Konto ohne freies Gerät wird mit den
+Zahlen und **Devices of …** abgelehnt. Eine Instanz, die auf diesem Konto
+schon ein Gerät hat, wird deswegen nie abgelehnt. Eine eingeschaltete Instanz
 verbindet sofort neu; bis dahin hält ihr Kill Switch, sofern er an ist, ihre
 Netze offline. Ein Wechsel, der auf halbem Weg stehen bleibt, sagt das auf der
 Statuskarte, mit **Finish**. Ungespeicherte Änderungen im Formular verwirft
@@ -222,11 +234,29 @@ die der Anbieter anbietet: Standard, Secure Core (Eintritt über einen
 Proton-eigenen Server in einem datenschutzfreundlichen Land) und
 Tor bei Proton; Standard, Double VPN (das gewählte Land ist der Ausgang; jede
 Serverzeile zeigt, wo eingetreten wird) und Onion over VPN bei NordVPN;
-Standard und Multihop (ein Relay hinein, ein anderes hinaus) bei Mullvad, wo
-**Entry locations** sagt, wo der Tunnel eintreten darf. Die Modi sind
-eigenständige Flotten und keine Filter über einer gemeinsamen Liste, deshalb
-beginnt ein Moduswechsel mit leerem Standort-Set: wähle für den neuen Modus neu
-aus.
+Standard und Multihop (ein Relay hinein, ein anderes hinaus) bei Mullvad. Die
+Modi sind eigenständige Flotten und keine Filter über einer gemeinsamen Liste,
+deshalb beginnt ein Moduswechsel mit leerem Standort-Set: wähle für den neuen
+Modus neu aus.
+
+**Entry** erscheint bei Mullvads Multihop, wo burrow das Relay wählt, über das
+der Tunnel eintritt:
+
+- **Automatic (near this router)**, die Voreinstellung: ein Relay in der Stadt,
+  die dem Router am nächsten liegt, oder in einer anderen, die höchstens
+  500 km weiter vom Router entfernt ist als diese, sodass der Umweg ein paar
+  Millisekunden kostet und keinen Kontinent.
+  Wo der Router steht, entnimmt burrow seiner Zeitzone (**System → System →
+  Timezone**) und fragt dafür keinen Dienst. Ein Router auf UTC hat keinen
+  bekannten Ort; dann kann jedes Relay der Eintritt sein.
+- **Chosen locations**: die Länder und Städte, die du in der Liste darunter
+  auswählst.
+
+In beiden Fällen liegt der Eintritt nie im Land des Ausgangs, solange ein
+anderes Land bleibt, denn zwei Hops in einem Land unterliegen einer
+Rechtsordnung. Enthalten die gewählten Standorte nur das Land des Ausgangs,
+nimmt burrow es, und die Statuskarte sagt, dass beide Hops in einem Land
+liegen. Rotation und Watchdog wählen jeden neuen Eintritt genauso.
 
 **Locations** ist die Menge, innerhalb derer die Instanz verbindet und rotiert.
 Ein Klick auf ein Land wählt es komplett aus, und **Show cities** rechts daneben
@@ -270,9 +300,12 @@ gezeigt statt versteckt; **Remove** ist der Weg, ihn loszuwerden.
 
 Die Statuskarte ist eine einzige Zeile, solange alles in Ordnung ist: der
 Zustand, die Instanz (wenn es mehrere gibt), der Server und sein Standort, der
-Endpoint. Darunter kommen die Fakten als beschriftete Paare: Handshake-Alter,
-IPv6, Rotation, Schlüsselregistrierung (verbleibende Tage), externe IP und
-Tarif. Die durch den Tunnel sichtbare externe IP ist die einzige Prüfung, die
+Endpoint. Darunter kommen die Fakten als beschriftete Paare: der Eintritt eines
+Multihop-Tunnels (wo er liegt, und sein Server), Handshake-Alter, IPv6,
+Rotation, Schlüsselregistrierung (verbleibende Tage), externe IP und Tarif.
+Liegt der Eintritt im Land des Ausgangs oder wurde er beliebig gewählt, weil
+die Zeitzone des Routers keinen Ort nennt (etwa UTC), sagt das ein Satz unter
+den Fakten. Die durch den Tunnel sichtbare externe IP ist die einzige Prüfung, die
 belegt, dass der Traffic wirklich über das VPN hinausgeht, was ein Handshake
 allein nicht tut.
 

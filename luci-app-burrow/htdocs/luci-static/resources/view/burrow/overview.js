@@ -1272,6 +1272,48 @@ return view.extend({
 		return _('%s, %s').format(this.accountTitle(aid), s.brief || s.short);
 	},
 
+	// Whether the account's provider limits its devices (capabilities
+	// device_limit).
+	accountLimited: function (aid) {
+		var lim = this.caps(this.accountProvider(aid)).device_limit;
+		return typeof lim === 'number' && lim > 0;
+	},
+
+	// The account's devices as the provider counts them now, asked fresh:
+	// { used, max }, or null when it cannot say (signed out, offline) or
+	// limits nothing. As the core reads them (burrow.account devices_now): a
+	// maximum of 0 is none of the provider's own (max null, nothing shown),
+	// one not given, or not a positive whole number, is the declared limit.
+	askDevices: function (aid) {
+		if (!aid || !this.accountLimited(aid))
+			return Promise.resolve(null);
+		var limit = this.caps(this.accountProvider(aid)).device_limit;
+		return Promise.resolve(callAccount(aid)).then(function (res) {
+			var a = (res && typeof res === 'object' && res.ok && res.account) || null;
+			if (!a || typeof a.devices_used !== 'number' || a.devices_used % 1 !== 0 || a.devices_used < 0)
+				return null;
+			var max = a.devices_max;
+			return { used: a.devices_used, max: (max === 0) ? null
+				: ((typeof max === 'number' && max % 1 === 0 && max > 0) ? max : limit) };
+		}).catch(function () { return null; });
+	},
+
+	devicesText: function (d) {
+		return (d && d.max != null) ? _('%d of %d devices in use').format(d.used, d.max) : '';
+	},
+
+	// The way to free a device: the account's row on the Providers tab,
+	// where its devices are listed.
+	devicesLead: function (aid) {
+		return E('button', { type: 'button', class: 'cbi-button', 'data-bw-focus': 'devices-lead',
+			click: L.bind(function (ev) {
+				if (ev && ev.preventDefault)
+					ev.preventDefault();
+				ui.hideModal();
+				return this.openAccount(aid);
+			}, this) }, nodes(_('Devices of %s').format(this.accountTitle(aid))));
+	},
+
 	// The account choice. `keep`: an account to show even though it cannot
 	// be picked (the one an instance has, while it is unavailable).
 	accountSelect: function (selected, attrs, keep) {
@@ -1342,11 +1384,27 @@ return view.extend({
 		var account = none ? null : this.accountSelect(this.accountUsable(this.accountId()) ? this.accountId() : '',
 			{ id: 'bw-add-inst-account', 'data-bw-focus': 'add-account' });
 		var err = E('div', { class: 'cbi-value-description bw-err' });
+		// How many of the chosen account's devices are in use, asked of the
+		// provider each time an account is picked; an answer for an account
+		// no longer chosen is dropped.
+		var devs = E('div', { class: 'cbi-value-description bw-add-devices' });
+		var showDevices = L.bind(function () {
+			var aid = account ? account.value : '';
+			dom.content(devs, nodes(''));
+			return this.askDevices(aid).then(L.bind(function (d) {
+				if (account && account.value === aid)
+					dom.content(devs, nodes(this.devicesText(d)));
+			}, this));
+		}, this);
+		if (account)
+			account.addEventListener('change', showDevices);
+		this._addDevices = showDevices();
 		ui.showModal(_('Add VPN instance'), [
 			E('p', {}, nodes(_('A new instance runs its own tunnel, with its own locations and schedule. Instances of one account share its sign-in.'))),
 			E('div', { class: 'bw-field' }, nodes([ E('label', { for: 'bw-add-inst-name' }, nodes(_('Name'))), input ])),
 			E('div', { class: 'bw-field' }, nodes([ E('label', account ? { for: 'bw-add-inst-account' } : {}, nodes(_('Account'))),
 				account || this.noAccountNote() ])),
+			devs,
 			err,
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
@@ -1376,7 +1434,9 @@ return view.extend({
 				return;
 			}
 			if (res.error) {
-				dom.content(err, nodes(res.error));
+				// A full account: the numbers, and the way to its devices.
+				dom.content(err, nodes(res.code === 'device_limit'
+					? [ String(res.error), ' ', this.devicesLead(aid) ] : res.error));
 				return;
 			}
 			ui.hideModal();
@@ -3428,6 +3488,24 @@ return view.extend({
 			? cls + ' bw-acts-open' : cls;
 	},
 
+	// Why the entry is where it is, when that is worth a sentence: it shares
+	// the exit's country, or it could not be chosen near this router. The
+	// reason is the one recorded when the entry was picked (the zone it was
+	// picked by), not today's settings. Null otherwise.
+	entryNote: function (ed) {
+		if (ed.same_country) {
+			var cname = this.countryLabel(ed.country);
+			return (ed.basis === 'chosen')
+				? _('The entry and the exit are both in %s: the chosen entry locations leave no other country.').format(cname)
+				: _('The entry and the exit are both in %s: no other country has a server for this mode.').format(cname);
+		}
+		if (ed.basis === 'anywhere')
+			return ed.zone
+				? _('The entry was picked anywhere outside the exit\'s country: the server list gives no positions to find a near one by.')
+				: _('The entry was picked anywhere outside the exit\'s country: this router\'s time zone did not say where it is. Set a time zone named after a place under System to enter near it.');
+		return null;
+	},
+
 	// A labelled fact. Label and value are separate elements, so the value
 	// can ellipsise on its own.
 	fact: function (label, value) {
@@ -4708,6 +4786,14 @@ return view.extend({
 		// client until it is known which networks go through it.
 		if (st.configured !== false && this.instance)
 			facts.push(this.fact(_('Networks'), this.instanceNetworks(this.instance) || _('none yet')));
+		// The entry of a multi-hop tunnel: where it is, and its server.
+		var ed = st.entry ? (st.entry_detail || {}) : null;
+		if (ed) {
+			var ewhere = this.locationNames(ed.country || '', ed.city || null).filter(Boolean).join(' / ');
+			var eflag = ed.country ? this.countryFlag(ed.country) : '';
+			facts.push(this.fact(_('Entry'), ewhere
+				? (eflag ? eflag + ' ' : '') + ewhere + ' (' + st.entry + ')' : st.entry));
+		}
 		var hs = this.fmtHandshake(st.latest_handshake_seconds);
 		if (hs)
 			facts.push(this.fact(_('Handshake'), hs));
@@ -4770,6 +4856,9 @@ return view.extend({
 			this.plugin(pid).hopModes[st.hop_mode] && this.plugin(pid).hopModes[st.hop_mode].statusNote;
 		if (hopNote)
 			notes.push(hopNote);
+		var enote = ed ? this.entryNote(ed) : null;
+		if (enote)
+			notes.push(enote);
 		// An instance that routes nothing passes no traffic, connected or
 		// not: said plainly, with the way to the controls that change it.
 		var rmode = (st.routing || {}).mode;
@@ -5187,6 +5276,11 @@ return view.extend({
 				return null;
 			if (res && typeof res === 'object' && (res.ok === true || res.code === 'confirm') && res.plan)
 				return self.showAccountChangeModal(inst, aid, res.plan, Array.isArray(res.needs) ? res.needs : []);
+			if (res && typeof res === 'object' && res.code === 'device_limit') {
+				self.notice([ _('The change of account was not started: %s').format(String(res.error)), ' ',
+					self.devicesLead(aid) ], 'error');
+				return null;
+			}
 			throw new Error((typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
 				: (res && res.error) ? String(res.error) : _('no response'));
 		}).catch(function (e) {
@@ -5223,7 +5317,9 @@ return view.extend({
 		var pin = uci.get('burrow', inst, 'fixed_server');
 		if (unset.indexOf('fixed_server') >= 0)
 			out.changes.push(_('The pinned server %s is dropped: a server belongs to one account\'s list. Rotation can be switched on again afterwards.').format(pin || ''));
-		[ [ 'locations', _('locations') ], [ 'entry_locations', _('entry locations') ] ].forEach(L.bind(function (w) {
+		[ [ 'locations', _('locations'), _('Until you pick new ones, any of its servers may be used.') ],
+			[ 'entry_locations', _('entry locations'), _('Until you pick new ones, the entry is chosen automatically, near this router.') ]
+		].forEach(L.bind(function (w) {
 			var had = list(uci.get('burrow', inst, w[0]));
 			if (!had.length)
 				return;
@@ -5236,8 +5332,8 @@ return view.extend({
 				out.changes.push(_('The %s keep %s and drop %s, which %s does not offer.').format(w[1],
 					names(kept), names(dropped), title));
 			else
-				out.changes.push(_('The %s (%s) are dropped: %s does not offer them, or has no server list yet. Until you pick new ones, any of its servers may be used.')
-					.format(w[1], names(dropped), title));
+				out.changes.push(_('The %s (%s) are dropped: %s does not offer them, or has no server list yet.')
+					.format(w[1], names(dropped), title) + ' ' + w[2]);
 		}, this));
 		if (unset.indexOf('country_code') >= 0 || unset.indexOf('city_code') >= 0)
 			out.changes.push(_('The country and city chosen in an older version of the settings are cleared.'));
@@ -5274,6 +5370,10 @@ return view.extend({
 		var reg = st.registration || {};
 		if (reg.present)
 			lines.push(E('p', {}, nodes(_('Its key is taken off the old account and registered with %s at the next connection.').format(title))));
+		// The target's devices as its provider counted them for this preview.
+		var devs = plan && plan.devices;
+		if (devs && devs.max != null)
+			lines.push(E('p', { class: 'bw-move-devices' }, nodes(_('%s: %s.').format(title, this.devicesText(devs)))));
 		if (say.changes.length)
 			lines.push(E('ul', { class: 'bw-plan' }, nodes(say.changes.map(function (t) {
 				return E('li', {}, nodes(t));
@@ -5340,7 +5440,9 @@ return view.extend({
 			// the target gone) changed nothing; a later stage left the change
 			// part done, and the state card offers to finish it.
 			if (!ok && res && typeof res === 'object' && res.stage === 0)
-				self.notice(_('The account of %s was not changed: %s').format(inst, why), 'error');
+				self.notice(res.code === 'device_limit'
+					? [ _('The account of %s was not changed: %s').format(inst, why), ' ', self.devicesLead(aid) ]
+					: _('The account of %s was not changed: %s').format(inst, why), 'error');
 			else if (!ok)
 				self.notice(_('The change of account did not finish: %s').format(why), 'error');
 			uci.unload('burrow');
@@ -5509,20 +5611,37 @@ return view.extend({
 	},
 
 	// Where the tunnel may enter, for a hop mode whose entry server the core
-	// selects (contract: hop mode entry 'select'). A native multiple select
-	// of the countries that carry the mode; nothing selected means any.
+	// selects (contract: hop mode entry 'select'). One choice: Automatic
+	// (no `entry_locations`: the backend enters near this router, by its time
+	// zone), or chosen countries and cities from a native multiple select.
 	buildEntryRow: function () {
 		var saved = uci.get('burrow', this.instance, 'entry_locations') || [];
 		if (typeof saved === 'string')
 			saved = saved.length ? [ saved ] : [];
-		this.entrySel = E('select', { class: 'cbi-input-select', multiple: 'multiple', size: '6',
+		this.entryMode = E('select', { class: 'cbi-input-select', 'data-bw-focus': 'entry-mode',
+			change: L.bind(function () {
+				this.updateEntryMode();
+				this.markDirty();
+			}, this) }, nodes([
+			E('option', { value: 'auto' }, nodes(_('Automatic (near this router)'))),
+			E('option', { value: 'chosen' }, nodes(_('Chosen locations')))
+		]));
+		this.entryMode.value = saved.length ? 'chosen' : 'auto';
+		this.entrySel = E('select', { class: 'cbi-input-select', multiple: 'multiple', size: '8',
 			'data-bw-focus': 'entry-locations',
 			change: L.bind(this.markDirty, this) });
 		this._entrySaved = saved;
 		this._entryFilled = false;
-		var row = this.row(_('Entry locations'), [ this.entrySel ],
-			_('Where the tunnel enters before it reaches the exit. Nothing selected lets any country carry it.'));
+		var row = this.row(_('Entry'), [ E('div', {}, nodes(this.entryMode)), E('div', {}, nodes(this.entrySel)) ],
+			_('Where the tunnel enters before it reaches the exit. Automatic enters in a city near this router, by the time zone set under System; chosen locations enter only there. Neither enters in the exit\'s own country while another one is left.'));
+		this.updateEntryMode();
 		return row;
+	},
+
+	// The list of locations shows only for chosen locations.
+	updateEntryMode: function () {
+		if (this.entrySel && this.entryMode)
+			this.entrySel.classList.toggle('hidden', this.entryMode.value !== 'chosen');
 	},
 
 	updateEntryRow: function () {
@@ -5532,17 +5651,28 @@ return view.extend({
 		var on = !!(info && info.entry === 'select');
 		this.entryRow.classList.toggle('hidden', !on);
 		// The saved set on the first fill, what is selected on every later one.
-		var keep = this._entryFilled ? this.entryValues() : (this._entrySaved || []);
+		var keep = this._entryFilled ? this.entryPicked() : (this._entrySaved || []);
 		this._entryFilled = true;
-		var opts = this.filteredCountries().map(L.bind(function (c) {
+		// Each country that carries the mode, then its cities that do.
+		var opts = [];
+		this.filteredCountries().forEach(L.bind(function (c) {
 			var o = E('option', { value: c.code }, nodes(c.name));
 			o.selected = keep.indexOf(c.code) >= 0;
-			return o;
+			opts.push(o);
+			(c.cities || []).slice().sort(function (a, b) {
+				return String(a.name || a.code).localeCompare(String(b.name || b.code));
+			}).forEach(function (city) {
+				var co = E('option', { value: city.code, 'data-bw-city': '1' },
+					nodes('\u00a0\u00a0\u00a0' + (city.name || city.code)));
+				co.selected = keep.indexOf(city.code) >= 0;
+				opts.push(co);
+			});
 		}, this));
 		dom.content(this.entrySel, nodes(opts));
 	},
 
-	entryValues: function () {
+	// What the list has selected, whatever the mode.
+	entryPicked: function () {
 		var out = [];
 		var opts = this.entrySel ? (this.entrySel.options || this.entrySel.children || []) : [];
 		Array.prototype.forEach.call(opts, function (o) {
@@ -5550,6 +5680,19 @@ return view.extend({
 				out.push(o.value);
 		});
 		return out;
+	},
+
+	// The entry locations to save: none for Automatic.
+	entryValues: function () {
+		if (this.entryMode && this.entryMode.value !== 'chosen')
+			return [];
+		return this.entryPicked();
+	},
+
+	// Whether the entry choice is on screen and asks for chosen locations.
+	entryChosen: function () {
+		return !!(this.entryRow && !this.entryRow.classList.contains('hidden') && this.entryMode &&
+			this.entryMode.value === 'chosen');
 	},
 
 	// The instance's form, from uci. The provider settings on the Providers
@@ -6316,6 +6459,8 @@ return view.extend({
 			if (!valid.length)
 				return _('Pick at least one location that has servers in this mode.');
 		}
+		if (this.entryChosen() && !this.entryPicked().length)
+			return _('Pick at least one entry location, or set the entry to Automatic.');
 		var ib = this._instSettings;
 		return (ib && typeof ib.validate === 'function') ? (ib.validate() || null) : null;
 	},

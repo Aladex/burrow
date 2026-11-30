@@ -443,6 +443,7 @@ function servers_of(e) {
 		load: null, hop_modes: [ 'standard', 'multihop' ], ipv6: true,
 		endpoints: [ { host: '185.213.154.66', host6: '2a03:1b20:5:f011:31::a03f', port: 51820,
 			public_key: g.endpoints[0].public_key, hop_port: 3020 } ],
+		latitude: 57.70887, longitude: 11.97456,
 		features: [ 'owned' ] });
 	ok('the endpoints are address literals, IPv4 in host and IPv6 in host6', length(filter(s, (x) =>
 		!C.is_ip(x.endpoints[0].host) || index(x.endpoints[0].host, ':') >= 0 ||
@@ -471,6 +472,18 @@ function servers_of(e) {
 		[ 'fr-par-wg-001', 'se-got-wg-001', 'se-mma-wg-001' ]);
 	ok('and an expiry with one is no time', API.epoch('2026-12-31T23:59:59Z' + chr(0)) == null &&
 		API.epoch('2026-12-31T23:59:59Z') != null);
+
+	// A location without a usable position: the relay stays, without one.
+	let e7 = env();
+	e7.world.relays.locations['se-got'].latitude = '57.7';
+	e7.world.relays.locations['fr-par'].longitude = 181;
+	delete e7.world.relays.locations['al-tia'].latitude;
+	let s7 = servers_of(e7);
+	eq('a location without a usable position keeps its relays, with none',
+		map(filter(s7, (x) => index([ 'se-got-wg-001', 'fr-par-wg-001', 'al-tia-wg-001' ], x.id) >= 0),
+			(x) => [ x.id, x.latitude, x.longitude ]),
+		[ [ 'al-tia-wg-001', null, null ], [ 'fr-par-wg-001', null, null ], [ 'se-got-wg-001', null, null ] ]);
+	eq('and they are valid contract servers', C.validate_servers(s7, MV.capabilities), []);
 
 	// A well-formed location the list does not describe.
 	let e5 = env();

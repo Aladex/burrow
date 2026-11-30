@@ -427,6 +427,62 @@ SV.write(SV.doc(SERVERS), cpath);
 	unlink(RUN + '/burrow_rotate_main.lock');
 }
 
+// ── 8b. a multi-hop rotation picks its entry by the apply's rule: near the
+//        router's time zone, and outside the exit's country ───────────────
+{
+	unlink(RUN + '/burrow_rotate_main.lock');
+	let mdir = RUN + '/pvtest_multi_' + time();
+	mkdir(mdir);
+	let at = function(id, cc, city, lat, lon) {
+		let s = SV.server(id, { country: substr(cc, 0, 2), city: city, city_code: cc, key: KEY,
+			hop_modes: [ 'multi' ], hop_port: 3100 });
+		s.latitude = lat;
+		s.longitude = lon;
+		return s;
+	};
+	// Berlin and Prague, and six servers in New York.
+	let fleet = [ at('DE#1', 'de-ber', 'Berlin', 52.52, 13.40), at('CZ#1', 'cz-prg', 'Prague', 50.08, 14.42) ];
+	for (let i = 1; i <= 6; i++)
+		push(fleet, at('US#' + i, 'us-nyc', 'New York', 40.71, -74.01));
+	SV.write(SV.doc(fleet), mdir + '/burrow_servers_local.json');
+	global.MOCK_UCI = {
+		burrow: { globals: { '.type': 'globals', cache_dir: mdir }, main: { '.type': 'instance', interface: 'burrow',
+			provider: 'local', hop_mode: 'multi', enabled: '1' } },
+		network: {
+			burrow: { '.type': 'interface', proto: 'wireguard', private_key: KEY, vpn_type: 'burrow' },
+			peer0: { '.type': 'wireguard_burrow', interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
+				endpoint_port: '51820', burrow_gateway: 'US#1', burrow_entry: 'CZ#1' }
+		},
+		system: { cfg01: { '.type': 'system', '.anonymous': true, zonename: 'Europe/Berlin' } }
+	};
+	let uci = cursor();
+	ensure_registration(uci, _instance.resolve(uci, 'main'));
+	writefile(STATE + '/ifup-ok', '');
+	let entries = {}, gateways = {}, bases = {};
+	for (let i = 0; i < 12; i++) {
+		unlink(RUN + '/burrow_rotate_main.lock');
+		let r = rotate(cursor(), 'main');
+		let p = global.MOCK_UCI.network.peer0;
+		if (r.error || r.skipped) {
+			entries['(' + (r.error || r.reason) + ')'] = true;
+			continue;
+		}
+		entries[p.burrow_entry] = true;
+		gateways[p.burrow_gateway] = true;
+		bases[p.burrow_entry_basis] = true;
+		ok(sprintf('a rotation never enters in its exit\'s country (%s through %s)', p.burrow_gateway, p.burrow_entry),
+			p.burrow_entry != null && substr(p.burrow_entry, 0, 2) != substr(p.burrow_gateway, 0, 2) &&
+			p.burrow_entry_country == lc(substr(p.burrow_entry, 0, 2)));
+	}
+	unlink(STATE + '/ifup-ok');
+	// From Berlin the entry is Prague for a German exit, and Berlin or Prague
+	// for any other; never New York, where most of the fleet is.
+	ok('rotations enter near the router, never across the ocean', length(keys(entries)) > 0 &&
+		length(filter(keys(entries), (k) => k != 'DE#1' && k != 'CZ#1')) == 0, sprintf('%J', entries));
+	eq('and say so', keys(bases), [ 'near' ]);
+	_registration.forget('main');
+}
+
 // ── 9. routing detection: none vs manual vs steered vs auto ──────────────
 {
 	let mks = function(over) {

@@ -391,6 +391,25 @@ Online, on demand, for the account line of the status card and the Providers tab
 `account: { name?, plan?, tier?, expires_at?, devices_used?, devices_max? }`.
 With no session it returns `not_logged_in`.
 
+For a provider with a `device_limit`, the core also asks it when an instance
+is created on an account or moved to one: `devices_used` (all the account's
+devices, other routers and phones included) plus the router's instances on
+that account that hold no device there yet must be below `devices_max`, or
+the change is refused with `device_limit`. A `devices_max` of 0 means the
+account has no maximum of its own; one that is absent or not a positive
+integer is the `device_limit`. The count is asked before the core takes its
+lock and checked under it, and belongs to what the router had on the account
+while it was asked (which instances hold a device there, which wait for one).
+When that changes during the request or before the check (an instance
+registers, is deleted or moved), the count is asked again, three times at
+most for one create or move; one that does not settle leaves the decision to
+the router's own instances. The check is advisory: the provider refuses a
+registration past its limit itself, so the core never refuses on a count its
+own changes made stale. An instance that already holds a device on the
+account is never refused. When `account_info` fails or gives no `devices_used`, the core
+counts the router's instances on the account against `device_limit`, as it
+always has.
+
 A tiered provider (§4) reports `tier`, an integer 0..99: the highest
 `Server.tier` the plan includes. The core reads it after a sign-in, when it
 fetches a provider list with the account, and at most once per
@@ -442,6 +461,7 @@ until its own is read.
 | `score` | number | no | Provider ranking hint, lower is better (Proton `Score`). Informational: core selection is uniform random within the filters. |
 | `hop_modes` | array of declared hop-mode ids, non-empty | yes | Which modes this server serves. Proton and Nord servers serve exactly one. A Mullvad relay serves both `standard` and `multihop`. |
 | `ipv6` | bool | yes | Whether the server forwards IPv6 through the tunnel. It must agree with `capabilities.ipv6`. |
+| `latitude`, `longitude` | numbers, degrees: -90..90 and -180..180 | no | Where the server is: both or neither. The core keeps one position per `city_code` (the first server of a city that gives one), so the servers of one city give the same; the contract suite checks that. It selects the entry of an `entry: 'select'` mode near the router by it (§15). Mullvad: its city's `latitude`/`longitude` from `/app/v1/relays`. Proton and Nord do not give it: their entries are fixed by the server, so nothing would read it. |
 | `features` | array of declared feature ids | no | Tags for the UI (§4). |
 | `aliases` | array of ids | no | Other names that should match a pin, e.g. Proton per-server domains. They must not collide with another server's `id`. |
 | `tier` | int 0..99 | for a tiered provider (§4) | The lowest plan tier that may use this server (0: every plan). An account is offered, and the core selects, pins and enters through, only servers with `tier <= ` the account's tier (§6.5). In a tiered list a server without a valid `tier` is invalid and dropped. Proton: `logical.Tier`. |
@@ -935,6 +955,7 @@ as a build-only dependency.
 |---|---|
 | 1 | First version. |
 | 2 | Accounts: several per provider, each with its own session, stores and locks; `ctx.account`. Option scope `globals` becomes `account`, read from the account's section. Optional `capabilities.servers_scope` (a list per provider or per account) and `capabilities.tiered` with `Server.tier` and `account_info`'s `tier`. rpc and plugin calls name the account; the plugin `api` gains `account`, `devices()`, `removeDevice()`, `refreshSession()`. |
+| 2 | Optional `Server.latitude` and `Server.longitude` (§7). Additive: a provider that does not set them is unchanged, so the version stays. |
 
 ## 15. What the core guarantees
 
@@ -952,8 +973,17 @@ the Nord and Mullvad providers can rely on them without a core change:
   belongs to is a filter like the others, applied to the connect, to rotation,
   to pins and to entry selection alike. Every hop mode is a separate fleet.
 - Entry selection for `'select'` hop modes. The entry is a different server
-  that carries the mode, filtered by the instance's entry locations. This is
-  needed by Mullvad and unused by Proton and Nord. **The core builds it.**
+  that carries the mode and that the plan includes. With entry locations, it
+  is one of them. Without, it is near the router: the router's position is
+  the principal city of its time zone (`system.@system[0].zonename`, from the
+  IANA table in `burrow.zones`), and the entry is drawn from the city nearest
+  to it by the servers' positions, or from another city at most 500 km
+  further from the router than that one. With no position for the router or none in the list, any server
+  may be the entry. In every case it is never in the exit's country while
+  another country is left; when none is, the entry is there and the status
+  says so (`entry_detail.same_country`). The draw is uniform over the servers
+  that qualify. This is needed by Mullvad and unused by Proton and Nord.
+  **The core builds it.**
 - The IPv6 policy (`ipv6_mode`, `require_ipv6`) is derived from
   `capabilities.ipv6` and the hop-mode descriptors. No hop-mode name is
   hard-coded. The old "only `standard` can carry IPv6" rule becomes the
@@ -1090,7 +1120,7 @@ registration with the contract's own validators.
 | login | `POST https://api.mullvad.net/auth/v1/token { account_number }` → `{ access_token, expiry }` (source). An invalid account → `400 {"code":"INVALID_ACCOUNT","error":"Bad account number"}` (**verified live**, one call) → `bad_credentials`. |
 | maintain | Renew the access token before `expiry`. `INVALID_ACCESS_TOKEN` → fetch a new one and retry once (source). `INVALID_ACCOUNT` → `session_expired`. |
 | account_info | `GET /accounts/v1/accounts/me` → `{ id, expiry }` (source). |
-| fetch_servers | `GET /app/v1/relays` (public: **verified live**: 200, about 680 KB, ETag, 304 on `If-None-Match`) merged by hostname with `GET /www/relays/wireguard/` (public, **verified live**) for `multihop_port`. Inactive relays are dropped. `id` = hostname, `country` = location prefix, `city_code` = location key (already `cc-city`), `city` from `locations`, `load: null`, `ipv6: true`, `endpoints: [{ host: ipv4_addr_in, host6: ipv6_addr_in, port: 51820, public_key, hop_port: multihop_port }]`, `features` from `owned`; no `raw` (the selection `weight` is not kept). |
+| fetch_servers | `GET /app/v1/relays` (public: **verified live**: 200, about 680 KB, ETag, 304 on `If-None-Match`) merged by hostname with `GET /www/relays/wireguard/` (public, **verified live**) for `multihop_port`. Inactive relays are dropped. `id` = hostname, `country` = location prefix, `city_code` = location key (already `cc-city`), `city`, `latitude` and `longitude` from `locations`, `load: null`, `ipv6: true`, `endpoints: [{ host: ipv4_addr_in, host6: ipv6_addr_in, port: 51820, public_key, hop_port: multihop_port }]`, `features` from `owned`; no `raw` (the selection `weight` is not kept). |
 | register_key | `POST /accounts/v1/devices { pubkey, hijack_dns: false }` → 201 `{ id, name, pubkey, ipv4_address, ipv6_address, … }` (source) → `{ id, name, addresses: [ipv4_address, ipv6_address] }`. With `prev`: `PUT /accounts/v1/devices/{id}/pubkey { pubkey }` → 200 (source). `MAX_DEVICES_REACHED` → `device_limit` (code in source). 429 → `rate_limited` (source treats 429 as throttling). |
 | unregister_key | `DELETE /accounts/v1/devices/{id}` → 204. `DEVICE_NOT_FOUND`/404 → `ok` (source). |
 | list/remove_device | `GET /accounts/v1/devices` → `{ id, name, pubkey, created, … }`, **without addresses** (source). That is why the core persists the registration's addresses. `remove_device` = `DELETE`. |
@@ -1228,7 +1258,19 @@ Decisions the implementation made:
   `locations` is dropped (`capabilities.ipv6` is
   `'all'`). Without the www list the relays still come, for the standard
   mode only, and the log says multihop is unavailable until the next
-  refresh.
+  refresh. A location without a usable position (numbers on the globe)
+  keeps its relays, without one.
+- **Multihop entry.** The app, left on any entry, takes the relays nearest
+  to the exit by haversine distance (only the nearest, the exit itself left
+  out) and draws one by weight
+  (`mullvad-relay-selector/src/relay_selector/mod.rs`,
+  `select_from_multihop_partitions`, at `1ef67515`); the same city as the
+  exit is allowed and preferred. Its default entry is not "any" but a
+  country: Sweden, replaced once at install by the country the user's
+  address is in. burrow enters near the router instead, and never in the
+  exit's country while another is left (§15). Either rule keeps the detour
+  short; the second keeps the two hops out of one jurisdiction, which an
+  entry in the exit's own city does not.
 - **Port.** The `port` option (instance, default 51820) moves a standard
   peer to any port of the five ranges; `validate_options` refuses the
   others. Multihop always uses the exit relay's `multihop_port`.

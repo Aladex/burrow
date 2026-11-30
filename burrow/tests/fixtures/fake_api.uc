@@ -33,8 +33,9 @@ const TWOFA_TOKEN = 'fake-token-2fa-Aq7Wn3Ex9Rc5Tv1Yb8Uz4Im6Ok0';
 const GOOD_CODE = '424242';
 const DEVICE_LIMIT = 3;
 
+// The list the API serves: the file, or the one a test puts in its place.
 function servers() {
-	return json(readfile(HERE + '/fake_servers.json')).servers;
+	return global.FAKE_SERVERS || json(readfile(HERE + '/fake_servers.json')).servers;
 }
 
 function make(env, opts) {

@@ -76,8 +76,14 @@ function ensure_registration(uci, res, held) {
 	return _registration.ensure(uci, res, held);
 }
 
+// The stamps of a multi-hop entry, on the peer (write_relay): burrow_<name>.
+const ENTRY_STAMPS = [ 'entry', 'entry_country', 'entry_city', 'entry_basis', 'entry_zone' ];
+
 // Snapshot the current peer { public_key, endpoint_host, endpoint_port,
-// preshared_key, gateway, entry, ipv6 } for rollback, or null.
+// preshared_key, gateway, the entry stamps, country, city, ipv6 } for
+// rollback, or null. The exit's place on the interface goes with the peer:
+// a rollback that brought the peer back without it would leave the place of
+// the server it failed to reach, and compare the entry with that.
 function current_peer(uci, iface) {
 	let peer = find_peer(uci, iface);
 	if (!peer)
@@ -90,6 +96,12 @@ function current_peer(uci, iface) {
 		allowed_ips: uci.get('network', peer, 'allowed_ips'),
 		gateway: uci.get('network', peer, 'burrow_gateway'),
 		entry: uci.get('network', peer, 'burrow_entry'),
+		entry_country: uci.get('network', peer, 'burrow_entry_country'),
+		entry_city: uci.get('network', peer, 'burrow_entry_city'),
+		entry_basis: uci.get('network', peer, 'burrow_entry_basis'),
+		entry_zone: uci.get('network', peer, 'burrow_entry_zone'),
+		country: uci.get('network', iface, 'burrow_country_code'),
+		city: uci.get('network', iface, 'burrow_city_code'),
 		ipv6: uci.get('network', iface, 'burrow_ipv6')
 	};
 }
@@ -109,10 +121,16 @@ function restore_peer(uci, iface, saved) {
 			uci.delete('network', peer, k);
 	if (saved.gateway)
 		uci.set('network', peer, 'burrow_gateway', saved.gateway);
-	if (saved.entry)
-		uci.set('network', peer, 'burrow_entry', saved.entry);
-	else
-		uci.delete('network', peer, 'burrow_entry');
+	for (let k in ENTRY_STAMPS)
+		if (saved[k])
+			uci.set('network', peer, 'burrow_' + k, saved[k]);
+		else
+			uci.delete('network', peer, 'burrow_' + k);
+	for (let k in [ 'country', 'city' ])
+		if (saved[k])
+			uci.set('network', iface, 'burrow_' + k + '_code', saved[k]);
+		else
+			uci.delete('network', iface, 'burrow_' + k + '_code');
 	if (saved.ipv6 != null)
 		uci.set('network', iface, 'burrow_ipv6', saved.ipv6);
 	else
@@ -121,13 +139,15 @@ function restore_peer(uci, iface, saved) {
 
 // Write one server's peer onto the managed interface: the provider's Peer,
 // and the core's normalized stamps — burrow_gateway (Server.id),
-// burrow_entry (the entry server of a 'select' mode), country and city
-// codes, and burrow_ipv6 ('1' when the server forwards IPv6 in the
+// burrow_entry (the entry server of a 'select' mode) with its country, city
+// code, how it was chosen (`basis`, burrow.select pick_entry) and the
+// router's time zone it was chosen by (`zone`: none, for chosen locations or
+// a zone that names no place), country and city codes, and burrow_ipv6 ('1' when the server forwards IPv6 in the
 // instance's hop mode). Never a provider's raw data. The key and addresses
 // are not written here: burrow.registration writes them, under the
 // instance's lock, so a renewal in between cannot leave the interface with
 // the addresses of one registration and the key of another.
-function write_relay(uci, iface, server, peer, s, entry) {
+function write_relay(uci, iface, server, peer, s, entry, basis, zone) {
 	uci.set('network', iface, 'proto', 'wireguard');
 	uci.set('network', iface, 'vpn_type', 'burrow');
 	uci.set('network', iface, 'auto', '1');
@@ -169,24 +189,37 @@ function write_relay(uci, iface, server, peer, s, entry) {
 	else
 		uci.delete('network', sec, 'preshared_key');
 	uci.set('network', sec, 'burrow_gateway', server.id);
-	if (entry)
-		uci.set('network', sec, 'burrow_entry', entry.id);
-	else
-		uci.delete('network', sec, 'burrow_entry');
+	let stamps = entry ? { entry: entry.id, entry_country: entry.country, entry_city: entry.city_code,
+		entry_basis: basis, entry_zone: zone } : {};
+	for (let k in ENTRY_STAMPS)
+		if (stamps[k])
+			uci.set('network', sec, 'burrow_' + k, stamps[k]);
+		else
+			uci.delete('network', sec, 'burrow_' + k);
 }
 
 // The peer for one candidate server, from the instance's provider. For a hop
 // mode whose entry the core selects, an entry server is chosen first
-// (burrow.select pick_entry); without one there is no way into this exit in
-// that mode, and the candidate is skipped rather than connected single-hop.
-// `env` is { res, cache, reg, uci }. Returns { peer, entry } or { error }.
+// (burrow.select pick_entry, near the router's time zone unless the instance
+// names entry locations); without one there is no way into this exit in that
+// mode, and the candidate is skipped rather than connected single-hop. The
+// apply, a rotation and the watchdog all come through here, so they all
+// choose by the same rule. `env` is { res, cache, reg, uci }. Returns
+// { peer, entry, entry_basis, entry_zone } or { error }.
 function build_peer(env, server) {
 	let s = env.res.s;
-	let entry = null;
+	let entry = null, basis = null, zone = null;
 	if (s.mode_entry == 'select') {
-		entry = _select.pick_entry(env.cache, s, server);
-		if (!entry)
+		// The zone table is loaded only here, by a process that picks an
+		// entry near the router.
+		let place = (type(s.entry_locations) == 'array' && length(s.entry_locations)) ? null
+			: require('burrow.zones').router_place(env.uci || cursor());
+		let e = _select.pick_entry(env.cache, s, server, place);
+		if (!e)
 			return { error: sprintf('no entry server for hop mode "%s"', s.hop_mode) };
+		entry = e.server;
+		basis = e.basis;
+		zone = place ? place.zone : null;
 	}
 	let r = _instance.call(env.res.provider, 'peer',
 		{ instance: s.name, settings: s, uci: env.uci }, [ server, s.hop_mode, entry ]);
@@ -195,7 +228,7 @@ function build_peer(env, server) {
 	let problems = C.validate_peer(r.peer);
 	if (length(problems))
 		return { error: 'the provider\'s peer is not usable: ' + problems[0] };
-	return { peer: r.peer, entry: entry };
+	return { peer: r.peer, entry: entry, entry_basis: basis, entry_zone: zone };
 }
 
 // How an endpoint is shown: host:port, with an IPv6 literal in brackets.
@@ -330,7 +363,7 @@ function connect_one(uci, iface, server, env) {
 		log(sprintf('%s: %s: %s', env.res.s.name, server.id, b.error));
 		return false;
 	}
-	write_relay(uci, iface, server, b.peer, env.res.s, b.entry);
+	write_relay(uci, iface, server, b.peer, env.res.s, b.entry, b.entry_basis, b.entry_zone);
 	uci.commit('network');
 	return bring_up(iface, uci);
 }
@@ -1649,15 +1682,31 @@ function clear_credentials(uci, instance, wait_ms) {
 	return out;
 }
 
+// The instance's section, written and committed (under the accounts lock).
+function create_locked(uci, name, iface, acct, prov) {
+	uci.set('burrow', name, 'instance');
+	uci.set('burrow', name, 'interface', iface);
+	if (acct)
+		uci.set('burrow', name, 'account', acct);
+	uci.set('burrow', name, 'enabled', acct ? '1' : '0');
+	if (!uci.commit('burrow')) {
+		uci.revert('burrow');
+		return { error: 'the configuration could not be written' };
+	}
+	return { ok: true, instance: name, interface: iface, account: acct, provider: prov ? prov.id : null };
+}
+
 // Create an additional VPN instance (interface pv_<name>) on `account`.
 // Committed atomically here (not via the UI's staged-apply machinery, whose
 // rollback window makes programmatic section creation fragile).
 //
 // Every instance takes one of its account's device slots, so a provider that
 // declares a device_limit gets no more instances on one account than it has
-// slots — an unfinished move to the account counts toward it too: the
-// refusal carries code 'device_limit', which leads the UI to the device
-// list. Without an account the instance is created but not runnable until
+// slots: by the provider's count, asked now, plus the instances here that
+// will take one, or by the instances here alone when the provider cannot say
+// (burrow.account device_room); an unfinished move to the account counts
+// toward it too. The refusal carries code 'device_limit' and the numbers,
+// which lead the UI to the account's device list. Without an account the instance is created but not runnable until
 // one is set. Under the instance's lock, then the accounts lock for the
 // check and the commit: an account being removed is never taken.
 function create_instance(uci, name, account, wait_ms) {
@@ -1681,6 +1730,10 @@ function create_instance(uci, name, account, wait_ms) {
 				return { error: join('; ', r.problems), code: 'account_unavailable' };
 			prov = r.provider;
 		}
+		// Online, so before the accounts lock.
+		const ACC = require('burrow.account');
+		let tries = { left: ACC.COUNT_ATTEMPTS };
+		let fresh = prov ? ACC.devices_now(uci, acct, prov, null, tries) : null;
 
 		let iface = validate_interface('pv_' + name);
 		if (!iface)
@@ -1692,31 +1745,27 @@ function create_instance(uci, name, account, wait_ms) {
 		if (taken || uci.get('network', iface) != null)
 			return { error: 'interface ' + iface + ' already exists' };
 
-		return _common.with_accounts_lock(function() {
-			reread(uci);
-			if (acct) {
-				if (_common.account_dead(acct) || uci.get('burrow', acct) != 'account')
-					return { error: 'the account is being removed', code: 'account_removed' };
-				let limit = prov.capabilities.device_limit;
-				if (type(limit) == 'int' && limit > 0) {
-					let used = _common.account_slots_used(uci, acct, null);
-					if (used >= limit)
-						return { error: sprintf('%s allows %d device(s) per account and %d instance(s) of this ' +
-							'account already use them; remove a device or an instance first', prov.name, limit, used),
-							code: 'device_limit' };
+		// A count the router's own changes made stale before the lock was
+		// taken is asked again, out of the lock, within the same bound
+		// (burrow.account device_room).
+		for (;;) {
+			let made = _common.with_accounts_lock(function() {
+				reread(uci);
+				if (acct) {
+					if (_common.account_dead(acct) || uci.get('burrow', acct) != 'account')
+						return { error: 'the account is being removed', code: 'account_removed' };
+					let room = ACC.device_room(uci, null, acct, prov, fresh);
+					if (room.stale)
+						return room;
+					if (room.full)
+						return { error: room.full.error, code: 'device_limit', devices: room.devices };
 				}
-			}
-			uci.set('burrow', name, 'instance');
-			uci.set('burrow', name, 'interface', iface);
-			if (acct)
-				uci.set('burrow', name, 'account', acct);
-			uci.set('burrow', name, 'enabled', acct ? '1' : '0');
-			if (!uci.commit('burrow')) {
-				uci.revert('burrow');
-				return { error: 'the configuration could not be written' };
-			}
-			return { ok: true, instance: name, interface: iface, account: acct, provider: prov ? prov.id : null };
-		});
+				return create_locked(uci, name, iface, acct, prov);
+			});
+			if (!(type(made) == 'object' && made.stale))
+				return made;
+			fresh = ACC.devices_now(uci, acct, prov, null, tries);
+		}
 	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (type(out.error) == 'object')
 		return { error: out.error.message, code: out.error.code };

@@ -107,6 +107,14 @@ function normalize(relay, locations, ports) {
 		ipv6: true,
 		endpoints: [ ep ]
 	};
+	// The city's position, which the core selects a multihop entry near the
+	// router by. A location without a usable one only loses that.
+	let lat = place.latitude, lon = place.longitude;
+	if (index([ 'int', 'double' ], type(lat)) >= 0 && lat >= -90 && lat <= 90 &&
+	    index([ 'int', 'double' ], type(lon)) >= 0 && lon >= -180 && lon <= 180) {
+		s.latitude = lat;
+		s.longitude = lon;
+	}
 	if (relay.owned === true)
 		s.features = [ 'owned' ];
 	return s;
