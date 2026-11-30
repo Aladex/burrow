@@ -33,6 +33,15 @@ luci-app-burrow (token sign-in, labels); it is unused without LuCI.
 Unofficial; not affiliated with Nord Security.
 endef
 
+# The provider's modules are loaded into rpcd too (burrow/Makefile postinst):
+# reload it so the new code is what answers.
+define Package/burrow-nord/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+exit 0
+endef
+
 # Script-only package: nothing to compile.
 define Build/Configure
 endef

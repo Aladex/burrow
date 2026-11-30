@@ -34,6 +34,15 @@ LuCI plugin for luci-app-burrow (import, list, remove); it is unused without
 LuCI.
 endef
 
+# The provider's modules are loaded into rpcd too (burrow/Makefile postinst):
+# reload it so the new code is what answers.
+define Package/burrow-wireguard/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+exit 0
+endef
+
 # Script-only package: nothing to compile.
 define Build/Configure
 endef
