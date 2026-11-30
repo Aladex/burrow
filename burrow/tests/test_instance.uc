@@ -317,19 +317,26 @@ function config(sections) {
 	check('so it still holds the only slot: the second is refused', r.code == 'device_limit' &&
 		uci.get('burrow', 'second') == null, sprintf('%J', r));
 
-	// It registers while the provider is being asked, and the provider's
-	// answer does not have it yet.
-	R.forget('first');
-	global.LIMITED_DEVICES = { used: 0, max: 1 };
-	global.LIMITED_DURING = function() {
+	// It registers while the provider is being asked: in one timing the
+	// answer was made before (and lacks it), in the other after (and has
+	// it). Both end in the same refusal.
+	for (let after in [ false, true ]) {
+		R.forget('first');
+		global.LIMITED_COUNT_AFTER = after;
+		global.LIMITED_DEVICES = { used: 0, max: 1 };
+		global.LIMITED_ASKED = 0;
+		global.LIMITED_DURING = function() {
+			delete global.LIMITED_DURING;
+			registered = R.ensure(uci, I.resolve(uci, 'first'));
+			global.LIMITED_DEVICES = { used: 1, max: 1 };
+		};
+		r = A.create_instance(uci, 'second', 'limited1');
 		delete global.LIMITED_DURING;
-		registered = R.ensure(uci, I.resolve(uci, 'first'));
-		global.LIMITED_DEVICES = { used: 1, max: 1 };
-	};
-	r = A.create_instance(uci, 'second', 'limited1');
-	delete global.LIMITED_DURING;
-	check('nor when it registers while the provider is asked', registered && registered.ok === true &&
-		r.code == 'device_limit' && uci.get('burrow', 'second') == null, sprintf('%J', r));
+		check(sprintf('nor when it registers while the provider is asked (answer made %s it)', after ? 'after' : 'before'),
+			registered && registered.ok === true && r.code == 'device_limit' && uci.get('burrow', 'second') == null &&
+			global.LIMITED_ASKED == 2, sprintf('%J asked %d', r, global.LIMITED_ASKED));
+	}
+	delete global.LIMITED_COUNT_AFTER;
 
 	// The same with an instance that registered before the count: it is in
 	// the provider's count once, not twice.
@@ -338,29 +345,37 @@ function config(sections) {
 	check('an instance registered before the count is counted once', r.ok === true, sprintf('%J', r));
 	R.forget('first');
 
-	// A registration the provider's answer already has is counted once: one
-	// device on a two-slot account leaves room for a second instance.
+	// A registration during the request on a two-slot account is counted
+	// once, whether the answer was made before or after it: one device
+	// leaves room for a second instance.
 	A.delete_instance(uci, 'third');
-	R.forget('first');
-	global.LIMITED_DEVICES = { used: 0, max: 2 };
-	global.LIMITED_ASKED = 0;
-	global.LIMITED_DURING = function() {
+	for (let after in [ false, true ]) {
+		R.forget('first');
+		global.LIMITED_COUNT_AFTER = after;
+		global.LIMITED_DEVICES = { used: 0, max: 2 };
+		global.LIMITED_ASKED = 0;
+		global.LIMITED_DURING = function() {
+			delete global.LIMITED_DURING;
+			registered = R.ensure(uci, I.resolve(uci, 'first'));
+			global.LIMITED_DEVICES = { used: 1, max: 2 };
+		};
+		let locks = 0;
+		COMMON.with_accounts_lock = function(fn, wait_ms) {
+			locks++;
+			return lock(fn, wait_ms);
+		};
+		r = A.create_instance(uci, 'fourth', 'limited1');
+		COMMON.with_accounts_lock = lock;
 		delete global.LIMITED_DURING;
-		registered = R.ensure(uci, I.resolve(uci, 'first'));
-		global.LIMITED_DEVICES = { used: 1, max: 2 };
-	};
-	let locks = 0;
-	COMMON.with_accounts_lock = function(fn, wait_ms) {
-		locks++;
-		return lock(fn, wait_ms);
-	};
-	r = A.create_instance(uci, 'fourth', 'limited1');
-	COMMON.with_accounts_lock = lock;
-	delete global.LIMITED_DURING;
-	check('a registration during the request is counted once, after asking again', registered.ok === true &&
-		r.ok === true && global.LIMITED_ASKED == 2, sprintf('%J asked %d', r, global.LIMITED_ASKED));
-	check('asked again before the accounts lock is taken, which is taken once', locks == 1, locks);
-	A.delete_instance(uci, 'fourth');
+		let when = after ? 'after' : 'before';
+		check(sprintf('a registration during the request is counted once, after asking again (answer made %s it)',
+			when), registered.ok === true && r.ok === true && global.LIMITED_ASKED == 2,
+			sprintf('%J asked %d', r, global.LIMITED_ASKED));
+		check(sprintf('asked again before the accounts lock is taken, which is taken once (answer made %s it)', when),
+			locks == 1, locks);
+		A.delete_instance(uci, 'fourth');
+	}
+	delete global.LIMITED_COUNT_AFTER;
 	R.forget('first');
 
 	// A slot given up after the count (the instance deleted, or moved to
@@ -430,6 +445,48 @@ function config(sections) {
 	check('a device given up by an instance no longer on the account frees its slot', r.ok === true,
 		sprintf('%J', r));
 	R.forget('second');
+
+	// What this router has on the account changes every time the accounts
+	// lock is taken (another instance's device comes and goes): every count
+	// comes stale to the check under the lock. Through create and through a
+	// move, the provider is asked COUNT_ATTEMPTS times in all, then the
+	// instances here decide; the provider stops answering after eight, so a
+	// bound that broke ends rather than hangs.
+	for (let op in [ 'create', 'move' ]) {
+		uci = config({ limited1: LIM, local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+			odd: { '.type': 'instance', account: 'local1', interface: 'pv_odd' },
+			main: { '.type': 'instance', account: 'local1', interface: 'pv_main' } });
+		R.forget('odd');
+		// Full by the provider's count where the lock is taken, free before
+		// (so a move gets that far): only a count the bound gave up on lets
+		// either through.
+		global.LIMITED_DEVICES = { used: (op == 'create') ? 1 : 0, max: 1 };
+		global.LIMITED_ASKED = 0;
+		global.LIMITED_ASK_LIMIT = 8;
+		let flips = 0;
+		COMMON.with_accounts_lock = function(fn, wait_ms) {
+			if (flips++ % 2 == 0)
+				R.record('odd', 'limited', { id: 'dev-odd', addresses: [ '10.64.0.7/32' ] }, null, null, null, 'limited1');
+			else
+				R.forget('odd');
+			global.LIMITED_DEVICES = { used: 1, max: 1 };
+			return lock(fn, wait_ms);
+		};
+		RT.activate_firewall = function() { return true; };
+		RT.activate_network = function() { return true; };
+		r = (op == 'create') ? A.create_instance(uci, 'second', 'limited1')
+			: require('burrow.account').set_instance_account(uci, 'main', 'limited1', {});
+		COMMON.with_accounts_lock = lock;
+		RT.activate_firewall = fw;
+		RT.activate_network = net;
+		check(sprintf('a count that stays stale at the lock is asked three times in all through %s, then the ' +
+			'instances here decide', op), r.ok === true && global.LIMITED_ASKED == 3,
+			sprintf('%J asked %d', r, global.LIMITED_ASKED));
+		delete global.LIMITED_ASK_LIMIT;
+		R.forget('odd');
+		R.forget('main');
+		R.forget('second');
+	}
 
 	// What this router has on the account changes during every request: the
 	// count is asked COUNT_ATTEMPTS times, then the instances here decide.

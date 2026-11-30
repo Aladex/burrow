@@ -6,8 +6,11 @@
 // says ({ used, max }), counting every call in global.LIMITED_ASKED; with
 // nothing set it cannot say, as a provider that is offline or signed out.
 // global.LIMITED_DURING, when set, runs while the provider is being asked
-// (whatever else happens on the router meanwhile), after the answer was
-// made: what it changes is in the next answer, not this one.
+// (whatever else happens on the router meanwhile). By default the answer was
+// made before it ran, so what it changes is in the next answer; with
+// global.LIMITED_COUNT_AFTER the answer is made after it, and already has it.
+// After global.LIMITED_ASK_LIMIT answers it cannot say any more (a bound on a
+// test whose bound broke).
 
 'use strict';
 
@@ -23,6 +26,10 @@ return {
 		let d = global.LIMITED_DEVICES;
 		if (type(global.LIMITED_DURING) == 'function')
 			global.LIMITED_DURING();
+		if (global.LIMITED_COUNT_AFTER)
+			d = global.LIMITED_DEVICES;
+		if (type(global.LIMITED_ASK_LIMIT) == 'int' && global.LIMITED_ASKED > global.LIMITED_ASK_LIMIT)
+			d = null;
 		if (type(d) != 'object')
 			return { ok: false, error: { code: 'network', message: 'the account could not be reached' } };
 		return { ok: true, account: { devices_used: d.used, devices_max: d.max } };
