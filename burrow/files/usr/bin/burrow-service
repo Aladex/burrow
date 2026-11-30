@@ -99,19 +99,30 @@ function ended(pid) {
 	return !st || match(st, /^[0-9]+ \(.*\) Z /) != null;
 }
 
-// The curl processes job child `pid` is running. A child cannot end its
-// curl itself: its handler runs only once its read of curl's output
-// returns, which is when curl ends (up to the request's timeout).
+// The curl processes job child `pid` is running, directly or through the
+// shell that started it (which execs curl or not, depending on the shell).
+// A child cannot end its curl itself: its handler runs only once its read
+// of curl's output returns, which is when curl ends (up to the request's
+// timeout).
 function curls_of(pid) {
-	let out = [];
+	let parent = {}, curls = [];
 	for (let d in (lsdir('/proc') || [])) {
 		if (!match(d, /^[0-9]+$/))
 			continue;
 		let m = match(readfile('/proc/' + d + '/stat') || '', /^([0-9]+) \((.*)\) [A-Za-z] ([0-9]+) /);
-		if (m && m[2] == 'curl' && m[3] == '' + pid)
-			push(out, m[1]);
+		if (!m)
+			continue;
+		parent[m[1]] = m[3];
+		if (m[2] == 'curl')
+			push(curls, m[1]);
 	}
-	return out;
+	return filter(curls, function(c) {
+		let p = parent[c];
+		for (let depth = 0; p != null && depth < 4; depth++, p = parent[p])
+			if (p == '' + pid)
+				return true;
+		return false;
+	});
 }
 
 // When this daemon last started a refresh of each provider's list, by
