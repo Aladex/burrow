@@ -564,6 +564,16 @@ function account_provider(uci, id) {
 	return validate_provider_id(uci.get('burrow', id, 'provider'));
 }
 
+// Whether the exit is pinned (load_settings exit_mode): rotation and the
+// watchdog stop. Settings without the mode (built by hand) go by the pin.
+function exit_pinned(s) {
+	if (!s)
+		return false;
+	if (s.exit_mode != null)
+		return s.exit_mode == 'server';
+	return s.fixed_server != null && s.fixed_server != '';
+}
+
 function load_settings(uci, instance) {
 	let name = validate_instance(instance);
 	if (!name)
@@ -621,6 +631,17 @@ function load_settings(uci, instance) {
 	// (capabilities.hop_modes[].entry 'select') may enter: the same location
 	// codes as `locations`. Empty = any server that carries the mode.
 	let entry_locations = location_list('entry_locations');
+	// How the exit (in a one-hop mode: the server) is chosen, `option
+	// exit_mode`: 'locations' (a server of `locations`, rotating) or
+	// 'server' (the pin, `fixed_server`; rotation and the watchdog stop).
+	// Named and valued like entry_mode, its counterpart. Only the mode's own
+	// value is in effect, so `fixed_server` here is the pin of the 'server'
+	// mode and '' otherwise; the stored one stays for a switch back. A
+	// configuration from before the option means what it meant then: a pin
+	// is 'server', anything else 'locations'.
+	let stored_pin = g('fixed_server', '');
+	let exit_mode = (index([ 'locations', 'server' ], g('exit_mode', '')) >= 0) ? g('exit_mode', '')
+		: ((stored_pin != '') ? 'server' : 'locations');
 
 	return {
 		name: name,
@@ -659,7 +680,8 @@ function load_settings(uci, instance) {
 		mode_ipv6: null,
 		country_code: g('country_code', ''),
 		city_code: g('city_code', ''),
-		fixed_server: g('fixed_server', ''),
+		exit_mode: exit_mode,
+		fixed_server: (exit_mode == 'server') ? stored_pin : '',
 		// The pinned entry server of a hop mode whose entry the core selects
 		// (burrow.apply pinned_entry); '' for none. Unlike fixed_server it
 		// does not stop rotation: the exit rotates, the entry stays.
@@ -1444,7 +1466,7 @@ return {
 	validate_rotation_mode, validate_interval, validate_time,
 	validate_country_code, validate_location_code, validate_instance, validate_routing_table, validate_dir,
 	ip_words, ip_in_prefix,
-	load_settings, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log, log_write, log_to,
+	load_settings, exit_pinned, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log, log_write, log_to,
 	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
 	process_identity,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_merged, run_ip,

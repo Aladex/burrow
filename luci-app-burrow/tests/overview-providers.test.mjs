@@ -199,7 +199,7 @@ test('a feature filter stays with its provider and never narrows another provide
 	assert.equal(ctx.srvOffered(plain), true, 'Acme\'s P2P filter rejected a Zeta server');
 	ctx.srvOpenPanel();
 	const labels = findAllClass(ctx.srvPanel, 'bw-feat').map(text);
-	assert.deepEqual(labels, [ 'Streaming' ]);
+	assert.deepEqual(labels, [ 'Streaming only' ]);
 	ctx.srvClosePanel();
 
 	await ctx.selectInstance('main');

@@ -46,7 +46,12 @@ config globals 'globals'
 #	# Two-letter country code and 'cc-cityslug' city code for server selection.
 #	option country_code ''
 #	option city_code ''
-#	# When set, pin this specific server name and disable rotation.
+#	# How the exit (in a one-hop mode: the server) is chosen: locations
+#	# (a server of `locations`, rotating) or server (fixed_server, which
+#	# disables rotation and the watchdog). Unset: server with a fixed_server,
+#	# locations without one. Only the mode's own value is in effect.
+#	# option exit_mode 'locations'
+#	# The pinned server of exit_mode server, by its name.
 #	option fixed_server ''
 #	# Automatic rotation.
 #	option rotation_enabled '0'

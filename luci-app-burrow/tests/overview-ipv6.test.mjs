@@ -412,7 +412,7 @@ function serverRows(capsOver) {
 		v6Sel: { value: 'auto' },
 		_serverData: { relays: [ { id: 'AC#1', name: 'AC#1', country: 'nl', city: 'Amsterdam',
 			load: 10, hop_modes: [ 'standard' ], ipv6: true } ] },
-		_srvListEl: El('div', {})
+		_srvListEl: El('div', {}), _srvExp: { nl: true }
 	}, rec);
 	ctx.srvRenderList();
 	return ctx._srvListEl;

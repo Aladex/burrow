@@ -230,7 +230,8 @@ function status(uci, instance) {
 		// disabled instance is deliberately down, not merely disconnected.
 		enabled: s.enabled,
 		// A pinned server disables rotation, so the UI hides "Rotate now".
-		fixed: (s.fixed_server && s.fixed_server != '') ? true : false,
+		fixed: _common.exit_pinned(s),
+		exit_mode: s.exit_mode,
 		state: has_key ? 'disconnected' : 'not_configured',
 		interface: iface,
 		provider: s.provider,

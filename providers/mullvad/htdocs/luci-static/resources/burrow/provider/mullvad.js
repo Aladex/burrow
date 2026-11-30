@@ -51,12 +51,12 @@ return baseclass.extend({
 		standard: { label: _('Standard') },
 		multihop: {
 			label: _('Multihop'),
-			description: _('Traffic enters through one relay and leaves through another. Locations are where it leaves; Entry below is where it enters.')
+			description: _('Traffic enters through one relay and leaves through another.')
 		}
 	},
 
 	features: {
-		owned: { label: _('Mullvad-owned'), badge: _('owned') }
+		owned: { label: _('Mullvad-owned') }
 	},
 
 	dns: {

@@ -112,7 +112,7 @@ function due_lists(seen, ids, settings, now, read_head, busy, want_tier, cover) 
 function should_rotate(settings, last_rotate, now, hm) {
 	if (!settings.enabled || !settings.rotation_enabled)
 		return false;
-	if (settings.fixed_server && settings.fixed_server != '')
+	if (_common.exit_pinned(settings))
 		return false;
 	if (settings.rotation_mode == 'time')
 		return (hm == settings.rotation_time && (now - last_rotate) > 90);
@@ -124,7 +124,7 @@ function should_rotate(settings, last_rotate, now, hm) {
 function next_rotation(settings, last_rotate, now) {
 	if (!settings.enabled || !settings.rotation_enabled)
 		return null;
-	if (settings.fixed_server && settings.fixed_server != '')
+	if (_common.exit_pinned(settings))
 		return null;
 	if (settings.rotation_mode == 'time') {
 		let hm = split(settings.rotation_time, ':');
@@ -172,7 +172,7 @@ function is_unhealthy(state) {
 function should_recover(settings, state, degraded_since, last_recover, fails, now) {
 	if (!settings.enabled || !settings.watchdog)
 		return false;
-	if (settings.fixed_server && settings.fixed_server != '')
+	if (_common.exit_pinned(settings))
 		return false;
 	if (!is_unhealthy(state))
 		return false;

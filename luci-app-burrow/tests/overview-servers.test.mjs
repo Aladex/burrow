@@ -51,9 +51,12 @@ function srvCtx(servers, state, uci, rec) {
 	const loaded = loadView({ rpc: { servers }, uci: uci || F.uciWith() });
 	const ctx = F.ctxWith(loaded.spec, Object.assign({
 		srvTrigger: El('button', { class: 'cbi-button bw-srv-trigger' }),
-		poolEntries: [ { code: 'us' } ], _serversReq: 0, _building: false,
+		catalogue: [ 'us' ], _serversReq: 0, _building: false,
 		_serverChosen: '', _srvOpen: false, _serverData: null
 	}, state), rec);
+	// The countries the list is asked for: every one with servers of the mode
+	// (a specific server is chosen from the whole catalogue).
+	ctx.filteredCountries = () => ctx.catalogue.map((code) => ({ code }));
 	// Rendering and rotation gating are covered elsewhere; here only the data
 	// the list is built from matters.
 	ctx.srvRenderTrigger = () => {};
@@ -278,32 +281,46 @@ function relaysIn(cc, n, extra) {
 	return out;
 }
 
-// Render the panel's list and press every row that picks a server, the way a
-// user could. "Automatic" is left alone: it unpins, which is always allowed.
+// Every branch of the chooser's tree open, so every server row is drawn.
+function expandAll(ctx) {
+	ctx._srvExp = {};
+	for (const c of ctx.skTree(ctx)) {
+		ctx._srvExp[c.cc] = true;
+		for (const ci of c.cities)
+			ctx._srvExp[ci.key] = true;
+	}
+}
+
+// The radio of a server row.
+const radioOf = (row) => (row.children || []).find((c) => c && c.tag === 'input');
+
+// Render the panel's list with every branch open and pick every server row
+// with "Use server", the way a user could.
 function pressEveryServerRow(ctx) {
 	ctx._srvListEl = El('div', {});
 	ctx._srvFilter = ctx._srvFilter || '';
 	ctx.srvClosePanel = () => {};
+	expandAll(ctx);
 	ctx.srvRenderList();
-	const rows = findAllClass(ctx._srvListEl, 'bw-rowbtn')
-		.filter((r) => r.attrs['data-bw-focus'] !== 'srv:auto');
-	for (const r of rows)
-		r.attrs.click({ stopPropagation() {}, preventDefault() {} });
+	const rows = findAllClass(ctx._srvListEl, 'bw-tree-srv');
+	for (const r of rows) {
+		radioOf(r).attrs.change();
+		ctx.srvSetChosen(ctx._srvDraft);
+	}
 	return { rows, rendered: text(ctx._srvListEl) };
 }
 
-test('a failed load for other locations offers none of the old servers', async () => {
+test('a failed load for other countries offers none of the old servers', async () => {
 	const servers = (_p, locations) => locations[0] === 'ch'
 		? { relays: relaysIn('ch', 3), available: true }
 		: Promise.reject(new Error('page unavailable'));
-	const { ctx } = srvCtx(servers, { poolEntries: [ { code: 'ch' } ], _serverChosen: 'US#2400' },
+	const { ctx } = srvCtx(servers, { catalogue: [ 'ch' ], _serverChosen: 'US#2400' },
 		PIN);
 	await initialLoad(ctx);
 	assert.equal(ctx._serverData.relays.length, 3, 'the CH list did not load');
-	ctx.poolEntries = [ { code: 'us' } ];
+	ctx.catalogue = [ 'us' ];
 	await ctx.refreshServerList();
 	assert.match(ctx._serverError, /page unavailable/);
-	assert.equal(ctx.srvLowestLoad(), null, 'Lowest load still offers a CH server');
 	const { rows, rendered } = pressEveryServerRow(ctx);
 	assert.equal(rows.length, 0, 'server rows from the old selection are still on offer');
 	assert.doesNotMatch(rendered, /CH#/);
@@ -316,13 +333,12 @@ test('a failed load for another hop mode offers none of the old servers', async 
 	const servers = (_p, _l, h) => h === 'standard'
 		? { relays: relaysIn('ch', 3), available: true }
 		: Promise.reject(new Error('page unavailable'));
-	const { ctx } = srvCtx(servers, { poolEntries: [ { code: 'ch' } ], _serverChosen: '' });
+	const { ctx } = srvCtx(servers, { catalogue: [ 'ch' ], _serverChosen: '' });
 	ctx.hopMode = () => hop;
 	await initialLoad(ctx);
 	assert.equal(ctx._serverData.relays.length, 3);
 	hop = 'double';
 	await ctx.refreshServerList();
-	assert.equal(ctx.srvLowestLoad(), null, 'Lowest load still offers a standard server');
 	const { rows } = pressEveryServerRow(ctx);
 	assert.equal(rows.length, 0, 'standard servers stay on offer for a double-hop tunnel');
 	assert.equal(ctx._serverChosen, '', 'a stale server was pinned');
@@ -336,7 +352,7 @@ test('a failed load for another account offers none of the old account\'s server
 	const servers = (a) => a === 'acme1'
 		? { relays: relaysIn('ch', 3), available: true }
 		: Promise.reject(new Error('page unavailable'));
-	const { ctx, calls } = srvCtx(servers, { poolEntries: [ { code: 'ch' } ], _serverChosen: '' });
+	const { ctx, calls } = srvCtx(servers, { catalogue: [ 'ch' ], _serverChosen: '' });
 	ctx.accountId = () => aid;
 	await initialLoad(ctx);
 	assert.equal(ctx._serverData.relays.length, 3);
@@ -344,7 +360,7 @@ test('a failed load for another account offers none of the old account\'s server
 	await ctx.refreshServerList();
 	assert.equal(calls().slice(-1)[0].args[0], 'acme2', 'the list was not asked of the new account');
 	assert.equal(ctx._serverData, null, 'the other account\'s list is kept on offer');
-	assert.equal(ctx.srvLowestLoad(), null);
+	assert.deepEqual(ctx.skTree(ctx), [], 'the other account\'s servers are still in the chooser');
 });
 
 test('a failed reload of the same selection keeps its servers on offer', async () => {
@@ -357,9 +373,8 @@ test('a failed reload of the same selection keeps its servers on offer', async (
 	await initialLoad(ctx);
 	fail = true;
 	await ctx.refreshServerList();
-	assert.equal(ctx.srvLowestLoad().name, 'US#0');
 	const { rows } = pressEveryServerRow(ctx);
-	assert.ok(rows.some((r) => r.attrs['data-bw-focus'] === 'srv:US#1'));
+	assert.ok(rows.some((r) => radioOf(r).attrs['data-bw-focus'] === 'srv:US#1'));
 });
 
 test('a successful load clears an earlier error', async () => {
@@ -405,8 +420,9 @@ test('a newer refresh supersedes a walk that is still paging', async () => {
 	const { ctx } = srvCtx(slow);
 	const first = ctx.refreshServerList();
 	await new Promise((r) => setTimeout(r, 0));
-	// The user picks another location: a new refresh starts and finishes.
-	ctx.poolEntries = [];
+	// The catalogue changes (another hop mode, say): a new refresh starts
+	// and finishes.
+	ctx.catalogue = [];
 	ctx.refreshServerList();
 	release();
 	await first;
@@ -425,6 +441,7 @@ async function panelOver(list, state, rec) {
 	await initialLoad(ctx);
 	ctx.srvClosePanel = () => {};
 	ctx.srvPanel = El('div', { class: 'bw-pool-panel' });
+	expandAll(ctx);
 	ctx.srvRenderPanelBody(ctx.srvPanel);
 	return ctx;
 }
@@ -437,13 +454,13 @@ function featureBoxes(panel) {
 }
 
 function serverRow(ctx, id) {
-	return findAllClass(ctx._srvListEl, 'bw-rowbtn')
-		.find((r) => r.attrs['data-bw-focus'] === 'srv:' + id) || null;
+	return findAllClass(ctx._srvListEl, 'bw-tree-srv')
+		.find((r) => radioOf(r).attrs['data-bw-focus'] === 'srv:' + id) || null;
 }
 
 test('the panel offers a filter for each declared feature, labelled by the plugin', async () => {
 	const ctx = await panelOver(relaysIn('us', 2));
-	assert.deepEqual(featureBoxes(ctx.srvPanel).map((f) => f.label), [ 'P2P', 'Free' ],
+	assert.deepEqual(featureBoxes(ctx.srvPanel).map((f) => f.label), [ 'P2P only', 'Free only' ],
 		'the feature filters are not the declared features with the plugin\'s labels');
 	featureBoxes(ctx.srvPanel).forEach((f) => assert.equal(f.box.attrs.type, 'checkbox'));
 });
@@ -465,19 +482,21 @@ test('badges render for declared features only; an undeclared tag renders nothin
 	assert.doesNotMatch(text(row), /weird/, 'an undeclared feature tag reached the page');
 });
 
-test('a feature filter narrows the list and the Lowest-load pick', async () => {
-	// US#0 has the lowest load but no p2p; US#2 is the best p2p server.
+test('a feature filter narrows the tree and a search alike', async () => {
 	const ctx = await panelOver(relaysIn('us', 3, (i) => ({ features: i === 0 ? [] : [ 'p2p' ] })));
-	assert.equal(ctx.srvLowestLoad().id, 'US#0', 'setup: the unfiltered best');
-	const p2p = featureBoxes(ctx.srvPanel).find((f) => f.label === 'P2P').box;
+	const p2p = featureBoxes(ctx.srvPanel).find((f) => f.label === 'P2P only').box;
 	p2p.checked = true;
 	p2p.attrs.change();
+	expandAll(ctx);
+	ctx.srvRenderList();
 	assert.equal(serverRow(ctx, 'US#0'), null, 'a server without the feature is still listed');
 	assert.ok(serverRow(ctx, 'US#1') && serverRow(ctx, 'US#2'), 'the p2p servers stay');
-	assert.equal(ctx.srvLowestLoad().id, 'US#1',
-		'Lowest load hands out a server the filter excludes');
+	assert.deepEqual(ctx.skSearch(ctx, 'us').map((r) => r.id), [ 'US#1', 'US#2' ],
+		'a search finds a server the filter excludes');
 	p2p.checked = false;
 	p2p.attrs.change();
+	expandAll(ctx);
+	ctx.srvRenderList();
 	assert.ok(serverRow(ctx, 'US#0'), 'turning the filter off restores the list');
 });
 
@@ -488,6 +507,7 @@ test('the IPv6 badge shows only where the provider decides IPv6 per server', asy
 		const { ctx } = srvCtx(() => ({ relays: v6list(), available: true }), {}, auto);
 		await initialLoad(ctx);
 		ctx._srvListEl = El('div', {});
+		expandAll(ctx);
 		ctx.srvRenderList();
 		return ctx;
 	})();
@@ -497,6 +517,7 @@ test('the IPv6 badge shows only where the provider decides IPv6 per server', asy
 		F.record({ caps: F.caps({ ipv6: 'all' }) }));
 	await initialLoad(all);
 	all._srvListEl = El('div', {});
+	expandAll(all);
 	all.srvRenderList();
 	assert.equal(findAllClass(all._srvListEl, 'bw-srv-v6').length, 0,
 		'a badge that every server would carry is noise');

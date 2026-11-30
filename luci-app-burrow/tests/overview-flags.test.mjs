@@ -203,8 +203,8 @@ const RELAYS = [
 test('the server picker heads each country group with its flag', () => {
 	const c = serverCtx(RELAYS);
 	c.srvOpenPanel();
-	const heads = findAllClass(c._srvListEl, 'bw-srv-grp').map(text);
-	assert.ok(heads.some((h) => h.startsWith(indicators('NL') + ' ')), JSON.stringify(heads));
+	const heads = findAllClass(c._srvListEl, 'bw-tree-exp').map(text);
+	assert.ok(heads.some((h) => h.includes(indicators('NL') + ' Netherlands')), JSON.stringify(heads));
 	// A group header is one line of text; a code without a flag is named
 	// by the country label alone, never by an invented flag.
 	const xk = heads.find((h) => /XK|Kosovo/.test(h));
@@ -214,11 +214,12 @@ test('the server picker heads each country group with its flag', () => {
 test('a pinned server shows its flag on the trigger', () => {
 	const c = serverCtx(RELAYS, 'NL#1');
 	c.srvRenderTrigger();
-	assert.ok(text(c.srvTrigger).includes(indicators('NL') + ' Amsterdam / NL#1'), text(c.srvTrigger));
+	assert.ok(text(c.srvTrigger).startsWith(indicators('NL') + 'Netherlands, Amsterdam'), text(c.srvTrigger));
+	assert.ok(text(c.srvTrigger).endsWith('NL#1'), text(c.srvTrigger));
 	const x = serverCtx(RELAYS, 'XK#1');
 	x.srvRenderTrigger();
 	assert.ok(!text(x.srvTrigger).includes(indicators('XK')));
-	assert.ok(text(x.srvTrigger).includes('Pristina / XK#1'));
+	assert.ok(text(x.srvTrigger).includes('Pristina') && text(x.srvTrigger).endsWith('XK#1'), text(x.srvTrigger));
 });
 
 test('the status card puts the flag before the country of the tunnel', async () => {
