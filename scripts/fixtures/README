@@ -1,0 +1,4 @@
+feeds.conf.default.<release>: the feeds an OpenWrt SDK of that release ships,
+for test-feeds-mirror.sh. The base line is the one the SDK adds; the others
+are the release's feeds.buildinfo (24.10.8, 25.12.6) and the snapshot SDK's
+own file as CI fetched it, with its feeds unpinned.

@@ -30,6 +30,8 @@ providers/<id>/                 # one provider package per service, built as bur
                                 # test_target_commands.uc, and (proton) test_stamp.sh
   tests/luci/                   # node tests of the plugin, run inside the real page
 scripts/check-packages.sh       # the built packages, by name and Depends, from their own metadata
+scripts/feeds-mirror.sh         # the SDK's feeds from their GitHub mirrors, pins kept
+                                # (test-feeds-mirror.sh tests it on fixtures/ of real SDKs)
 scripts/feeds-update.sh         # the SDK's feeds for CI, the ones the build needs fetched again
                                 # after a failure (test-feeds-update.sh tests it)
 docs/provider-contract.md       # the provider contract
@@ -68,6 +70,7 @@ UCODE=$UC/ucode UCODE_EXTRA_L="$UC/*.so" sh burrow/tests/run.sh
 sh providers/proton/tests/test_stamp.sh
 sh -n scripts/check-packages.sh
 sh scripts/test-feeds-update.sh
+sh scripts/test-feeds-mirror.sh
 node --test luci-app-burrow/tests/*.test.mjs
 node --test providers/*/tests/luci/*.test.mjs
 npm install --no-save eslint@9 @eslint/js@9 globals@15 && npx eslint --max-warnings 0 luci-app-burrow providers/*/htdocs
