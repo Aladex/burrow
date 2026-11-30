@@ -495,23 +495,6 @@ function as_list(v) {
 	return (type(v) == 'array') ? v : [ v ];
 }
 
-// The provider's own count of account `target`'s devices, asked now (its
-// account_info: devices_used and devices_max), as { used, max }; null when the
-// provider has no device limit or cannot say (no account_info, signed out,
-// offline, rate limited, or an answer without a count). Online: asked before
-// any lock is taken, never under one.
-function devices_now(uci, target, prov) {
-	let limit = prov.capabilities.device_limit;
-	if (type(limit) != 'int' || limit <= 0 || type(prov.account_info) != 'function')
-		return null;
-	let r = _instance.call(prov, 'account_info', { uci: uci, scope: { kind: 'account', id: target } }, []);
-	let a = (type(r) == 'object' && r.ok === true && type(r.account) == 'object') ? r.account : null;
-	if (!a || type(a.devices_used) != 'int' || a.devices_used < 0)
-		return null;
-	return { used: a.devices_used,
-		max: (type(a.devices_max) == 'int' && a.devices_max > 0) ? a.devices_max : limit };
-}
-
 // Whether instance `n` holds a device on account `target`: its key is
 // registered there.
 function holds_device(n, target) {
@@ -519,33 +502,70 @@ function holds_device(n, target) {
 	return rec != null && rec.account == target && rec.registration != null;
 }
 
+// The instances here other than `name` that will take one of account
+// `target`'s slots without holding one yet: on that account, or being moved
+// to it, with no device there. By name.
+function waiting_for(uci, target, name) {
+	let out = {};
+	for (let n in _common.list_instances(uci))
+		if (n != name && (uci.get('burrow', n, 'account') == target ||
+		    uci.get('burrow', n, 'account_pending') == target) && !holds_device(n, target))
+			out[n] = true;
+	return out;
+}
+
+// The provider's own count of account `target`'s devices, asked now (its
+// account_info: devices_used and devices_max), as { used, max, waiting };
+// null when the provider has no device limit or cannot say (no account_info,
+// signed out, offline, rate limited, or an answer without a count). `max` is
+// null when the provider says 0: it sets no maximum of its own; one it does
+// not give, or gives as anything but a positive integer, is its declared
+// device_limit. `waiting` is waiting_for() as it was just BEFORE the
+// provider was asked (device_room). Online: asked before any lock is taken,
+// never under one.
+function devices_now(uci, target, prov) {
+	let limit = prov.capabilities.device_limit;
+	if (type(limit) != 'int' || limit <= 0 || type(prov.account_info) != 'function')
+		return null;
+	let waiting = waiting_for(uci, target, null);
+	let r = _instance.call(prov, 'account_info', { uci: uci, scope: { kind: 'account', id: target } }, []);
+	let a = (type(r) == 'object' && r.ok === true && type(r.account) == 'object') ? r.account : null;
+	if (!a || type(a.devices_used) != 'int' || a.devices_used < 0)
+		return null;
+	let max = a.devices_max;
+	return { used: a.devices_used, waiting: waiting,
+		max: (max === 0) ? null : ((type(max) == 'int' && max > 0) ? max : limit) };
+}
+
 // Whether instance `name` (null: a new one) would take account `target` past
 // its provider's device limit. { full, devices }: `full` the refusal, or null
 // when it has a slot; `devices` { used, max, source } as the page shows it
-// ("3 of 5 devices in use"), or null without a limit.
+// ("3 of 5 devices in use"; max null: no maximum), or null without a limit.
 //
 // `fresh` is devices_now()'s answer. With it, what is in use is the
-// provider's count plus the instances here on that account (or being moved
-// to it) that hold no device there yet: each will take one when it
-// connects. Without it, as before: the instances here on that account
-// ('local'). An instance that already holds a device on the account (a
-// reconnect, a key renewal, a move back) is never refused for it.
+// provider's count plus the instances here that will take a slot: those
+// waiting for one now, and those that were waiting when the count was asked
+// and hold a device now. They registered between the count and this check
+// (which runs under the accounts lock, after it): the count may not have
+// them, so they are counted here, at worst once too often. Without `fresh`,
+// as before: the instances here on that account ('local'). An instance that
+// already holds a device on the account (a reconnect, a key renewal, a move
+// back) is never refused for it.
 function device_room(uci, name, target, prov, fresh) {
 	let limit = prov.capabilities.device_limit;
 	if (type(limit) != 'int' || limit <= 0)
 		return { full: null, devices: null };
 	let devices;
 	if (fresh) {
-		let waiting = 0;
+		let now = waiting_for(uci, target, name), taking = 0;
 		for (let n in _common.list_instances(uci))
-			if (n != name && (uci.get('burrow', n, 'account') == target ||
-			    uci.get('burrow', n, 'account_pending') == target) && !holds_device(n, target))
-				waiting++;
-		devices = { used: fresh.used + waiting, max: fresh.max, source: 'provider' };
+			if (n != name && (now[n] || (fresh.waiting && fresh.waiting[n] && holds_device(n, target))))
+				taking++;
+		devices = { used: fresh.used + taking, max: fresh.max, source: 'provider' };
 	} else {
 		devices = { used: _common.account_slots_used(uci, target, name), max: limit, source: 'local' };
 	}
-	if ((name != null && holds_device(name, target)) || devices.used < devices.max)
+	if ((name != null && holds_device(name, target)) || devices.max == null || devices.used < devices.max)
 		return { full: null, devices: devices };
 	return { full: fail('device_limit', sprintf('%d of %d devices are in use on this %s account; ' +
 		'remove a device or an instance first', devices.used, devices.max, prov.name),

@@ -14,7 +14,7 @@
 // provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
 global.MOCK_UCI_ADOPT = true;
 
-import { unlink } from 'fs';
+import { unlink, symlink } from 'fs';
 import { cursor } from 'uci';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
@@ -302,6 +302,29 @@ const same = (a, b) => sprintf('%J', a) == sprintf('%J', b);
 	let held = { path: path };
 	FILE.hold(held);
 	check('a held list is released again', held.fh != null && (FILE.release(held), held.fh == null));
+
+	// A list that cannot be held: no entry, and the reason the walk gives,
+	// as for any other reader of a list that is not there.
+	let exit = S.by_id({ path: path }, 'DE#1');
+	unlink(path);
+	let gone = { path: path };
+	let none = null;
+	try {
+		none = S.pick_entry(gone, SETTINGS, exit, BERLIN);
+	} catch (err) {
+		none = { error: '' + err };
+	}
+	check('a list removed after the exit was picked gives no entry, and says it is missing', none == null &&
+		gone.error == 'missing', sprintf('%J / %J', none, gone.error));
+	symlink(path, path);
+	let looped = { path: path };
+	try {
+		none = S.pick_entry(looped, SETTINGS, exit, BERLIN);
+	} catch (err) {
+		none = { error: '' + err };
+	}
+	check('so does one that cannot be opened', none == null && looped.error == 'missing',
+		sprintf('%J / %J', none, looped.error));
 	unlink(path);
 }
 

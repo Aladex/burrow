@@ -394,11 +394,16 @@ With no session it returns `not_logged_in`.
 For a provider with a `device_limit`, the core also asks it when an instance
 is created on an account or moved to one: `devices_used` (all the account's
 devices, other routers and phones included) plus the router's instances on
-that account that hold no device there yet must be below `devices_max` (the
-`device_limit` when absent), or the change is refused with `device_limit`. An
-instance that already holds a device on the account is never refused. When
-`account_info` fails or gives no `devices_used`, the core counts the router's
-instances on the account against `device_limit`, as it always has.
+that account that hold no device there yet must be below `devices_max`, or
+the change is refused with `device_limit`. A `devices_max` of 0 means the
+account has no maximum of its own; one that is absent or not a positive
+integer is the `device_limit`. The count is asked before the core takes its
+lock and checked under it: an instance of the router that registered in
+between counts as taking a slot, since the provider may have answered before
+it registered. An instance that already holds a device on the account is
+never refused. When `account_info` fails or gives no `devices_used`, the core
+counts the router's instances on the account against `device_limit`, as it
+always has.
 
 A tiered provider (§4) reports `tier`, an integer 0..99: the highest
 `Server.tier` the plan includes. The core reads it after a sign-in, when it

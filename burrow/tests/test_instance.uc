@@ -286,6 +286,80 @@ function config(sections) {
 	delete global.LIMITED_ASKED;
 }
 
+// ── the count and the instances that will take a slot, from one moment ──
+// The count is asked before the accounts lock and checked under it. An
+// instance here that registers in between is in the provider's count only
+// if it registered before the provider answered; it still takes a slot.
+{
+	const COMMON = require('burrow.common');
+	let LIM = { '.type': 'account', provider: 'limited', label: 'Limited', n: '1' };
+	let uci = config({ limited1: LIM, first: { '.type': 'instance', account: 'limited1', interface: 'pv_first',
+		hop_mode: 'standard' } });
+	R.forget('first');
+	global.LIMITED_DEVICES = { used: 0, max: 1 };
+	let lock = COMMON.with_accounts_lock, registered = null;
+	COMMON.with_accounts_lock = function(fn, wait_ms) {
+		COMMON.with_accounts_lock = lock;
+		// The first instance connects: its key is registered for real.
+		registered = R.ensure(uci, I.resolve(uci, 'first'));
+		return lock(fn, wait_ms);
+	};
+	let r = A.create_instance(uci, 'second', 'limited1');
+	COMMON.with_accounts_lock = lock;
+	check('the first instance registers between the count and the check', registered && registered.ok === true,
+		sprintf('%J', registered));
+	check('so it still holds the only slot: the second is refused', r.code == 'device_limit' &&
+		uci.get('burrow', 'second') == null, sprintf('%J', r));
+
+	// It registers while the provider is being asked, and the provider's
+	// answer does not have it yet.
+	R.forget('first');
+	global.LIMITED_DEVICES = { used: 0, max: 1 };
+	global.LIMITED_DURING = function() {
+		delete global.LIMITED_DURING;
+		registered = R.ensure(uci, I.resolve(uci, 'first'));
+	};
+	r = A.create_instance(uci, 'second', 'limited1');
+	delete global.LIMITED_DURING;
+	check('nor when it registers while the provider is asked', registered && registered.ok === true &&
+		r.code == 'device_limit' && uci.get('burrow', 'second') == null, sprintf('%J', r));
+
+	// The same with an instance that registered before the count: it is in
+	// the provider's count once, not twice.
+	global.LIMITED_DEVICES = { used: 1, max: 2 };
+	r = A.create_instance(uci, 'third', 'limited1');
+	check('an instance registered before the count is counted once', r.ok === true, sprintf('%J', r));
+	R.forget('first');
+
+	// A move under way to the account reserves a slot in the provider's
+	// count as well as in the instances here.
+	uci = config({ limited1: LIM, local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+		first: { '.type': 'instance', account: 'local1', account_pending: 'limited1', interface: 'pv_first' } });
+	global.LIMITED_DEVICES = { used: 0, max: 1 };
+	r = A.create_instance(uci, 'second', 'limited1');
+	check('an unfinished move to the account holds its slot against the provider\'s count too',
+		r.code == 'device_limit' && r.devices.source == 'provider', sprintf('%J', r));
+
+	// A maximum of 0 from the provider: it sets no limit of its own. One it
+	// does not give, or gives as something else, is the provider's declared
+	// limit.
+	uci = config({ limited1: LIM });
+	global.LIMITED_DEVICES = { used: 7, max: 0 };
+	r = A.create_instance(uci, 'unlimited', 'limited1');
+	check('an account the provider sets no maximum for is not refused', r.ok === true, sprintf('%J', r));
+	let room = require('burrow.account').device_room(uci, 'other', 'limited1',
+		I.provider('limited').provider, { used: 7, max: null, waiting: {} });
+	check('and there is no "N of 0" to show', room.full == null && room.devices.max == null, sprintf('%J', room));
+	for (let d in [ { used: 1 }, { used: 1, max: -1 }, { used: 1, max: '5' } ]) {
+		uci = config({ limited1: LIM });
+		global.LIMITED_DEVICES = d;
+		r = A.create_instance(uci, 'capped', 'limited1');
+		check(sprintf('a maximum given as %J is the declared limit of one', d.max), r.code == 'device_limit' &&
+			r.devices.max == 1, sprintf('%J', r));
+	}
+	delete global.LIMITED_DEVICES;
+}
+
 // ── rpcd relays a provider's own calls by access level ───────────────────
 {
 	let rpc = loadfile(RPCD)().burrow;

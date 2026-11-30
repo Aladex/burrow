@@ -5,6 +5,8 @@
 // Its account_info reports the account's devices as global.LIMITED_DEVICES
 // says ({ used, max }), counting every call in global.LIMITED_ASKED; with
 // nothing set it cannot say, as a provider that is offline or signed out.
+// global.LIMITED_DURING, when set, runs while the provider is being asked
+// (whatever else happens on the router meanwhile).
 
 'use strict';
 
@@ -17,6 +19,8 @@ return {
 	capabilities: { ...local.capabilities, device_limit: 1 },
 	account_info: function(ctx) {
 		global.LIMITED_ASKED = (global.LIMITED_ASKED || 0) + 1;
+		if (type(global.LIMITED_DURING) == 'function')
+			global.LIMITED_DURING();
 		let d = global.LIMITED_DEVICES;
 		if (type(d) != 'object')
 			return { ok: false, error: { code: 'network', message: 'the account could not be reached' } };

@@ -300,23 +300,7 @@ function distance_km(a, b) {
 // walk another list than the first measured. { server, basis, shared }, or null when
 // there is none: the exit cannot be reached in that mode then, and the caller
 // says so rather than connecting single-hop.
-function pick_entry(cache, settings, exit, place) {
-	if (!settings || !exit)
-		return null;
-	if (type(cache) == 'object' && type(cache.path) == 'string' && cache.fh == null) {
-		let src = _file.hold({ path: cache.path, wait_ms: cache.wait_ms });
-		let r = null;
-		try {
-			r = pick_entry(src, settings, exit, place);
-		} catch (e) {
-			_file.release(src);
-			die(e);
-		}
-		_file.release(src);
-		if (src.error)
-			cache.error = src.error;
-		return r;
-	}
+function pick_entry_in(cache, settings, exit, place) {
 	let chosen = type(settings.entry_locations) == 'array' && length(settings.entry_locations) > 0;
 	let m = chosen
 		? matcher({ locations: settings.entry_locations, hop_mode: settings.hop_mode, tier: settings.tier })
@@ -367,6 +351,30 @@ function pick_entry(cache, settings, exit, place) {
 		return null;
 	return { server: drawn[s], basis: chosen ? 'chosen' : ((reach[s] != null) ? 'near' : 'anywhere'),
 		shared: s == 'home' };
+}
+
+// pick_entry_in() over a list on disk held open for both its walks.
+function pick_entry(cache, settings, exit, place) {
+	if (!settings || !exit)
+		return null;
+	if (type(cache) != 'object' || type(cache.path) != 'string' || cache.fh != null)
+		return pick_entry_in(cache, settings, exit, place);
+	let src = _file.hold({ path: cache.path, wait_ms: cache.wait_ms });
+	// Not held (gone, or not to be opened): walked as it is, once, and the
+	// walk fails with its reason, as any other reader's would.
+	if (src.fh == null)
+		return pick_entry_in(cache, settings, exit, place);
+	let r = null;
+	try {
+		r = pick_entry_in(src, settings, exit, place);
+	} catch (e) {
+		_file.release(src);
+		die(e);
+	}
+	_file.release(src);
+	if (src.error)
+		cache.error = src.error;
+	return r;
 }
 
 return { PLAN_MAX, eligible, candidates, location_candidates, geographic_candidates, forwards_ipv6,

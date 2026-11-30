@@ -1281,15 +1281,20 @@ return view.extend({
 
 	// The account's devices as the provider counts them now, asked fresh:
 	// { used, max }, or null when it cannot say (signed out, offline) or
-	// limits nothing.
+	// limits nothing. As the core reads them (burrow.account devices_now): a
+	// maximum of 0 is none of the provider's own (max null, nothing shown),
+	// one not given, or not a positive whole number, is the declared limit.
 	askDevices: function (aid) {
 		if (!aid || !this.accountLimited(aid))
 			return Promise.resolve(null);
+		var limit = this.caps(this.accountProvider(aid)).device_limit;
 		return Promise.resolve(callAccount(aid)).then(function (res) {
 			var a = (res && typeof res === 'object' && res.ok && res.account) || null;
-			if (!a || typeof a.devices_used !== 'number')
+			if (!a || typeof a.devices_used !== 'number' || a.devices_used % 1 !== 0 || a.devices_used < 0)
 				return null;
-			return { used: a.devices_used, max: (typeof a.devices_max === 'number') ? a.devices_max : null };
+			var max = a.devices_max;
+			return { used: a.devices_used, max: (max === 0) ? null
+				: ((typeof max === 'number' && max % 1 === 0 && max > 0) ? max : limit) };
 		}).catch(function () { return null; });
 	},
 

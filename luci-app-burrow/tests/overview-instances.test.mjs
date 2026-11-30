@@ -167,6 +167,23 @@ test('the add dialog says how many of a limited account\'s devices are in use, a
 	assert.equal(text(line), '', 'the count of an account no longer picked was shown');
 });
 
+test('the dialog reads a provider\'s maximum as the core does: 0 is none, a missing one the declared limit', async () => {
+	for (const [ account, want ] of [
+		[ { devices_used: 7, devices_max: 0 }, '' ],
+		[ { devices_used: 2 }, '2 of 5 devices in use' ],
+		[ { devices_used: 2, devices_max: '9' }, '2 of 5 devices in use' ],
+		[ { devices_used: 2, devices_max: 8 }, '2 of 8 devices in use' ]
+	]) {
+		const L = loadView({ uci: F.uciWith(), rpc: { account: { ok: true, account } } });
+		const ctx = ctxFor(L, limitedProviders());
+		ctx.showAddInstanceModal();
+		const body = L.modals[0].children;
+		pick(findAllClass(body, 'cbi-input-select')[0], 'zeta1');
+		await tick();
+		assert.equal(text(findAllClass(body, 'bw-add-devices')[0]), want, JSON.stringify(account));
+	}
+});
+
 test('a count that cannot be had shows nothing and blocks nothing', async () => {
 	const L = loadView({ uci: F.uciWith(), rpc: { account: { ok: false, error: 'offline' },
 		create_instance: { ok: true, instance: 'media' } } });
