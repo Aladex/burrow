@@ -4,6 +4,9 @@
 
 **English** · [Русский](README.ru.md) · [Deutsch](README.de.md)
 
+**Supported: Proton VPN, NordVPN, Mullvad VPN and any WireGuard `.conf`. More
+providers are planned.**
+
 burrow is a WireGuard client for OpenWrt that talks to several VPN services
 through one core and one LuCI page. The core is provider-independent: it owns
 the instances (each with its own WireGuard interface and key), the routing
