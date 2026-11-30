@@ -15,7 +15,8 @@ import { open, stat, unlink, rename, popen, readfile, mkdir } from 'fs';
 
 const VERSION = 'dev';                    // stamped with PKG_VERSION-rPKG_RELEASE at install time by the Makefile
 
-const DEFAULT_INTERFACE = 'burrow';
+// An instance's interface when its section names none: pv_<instance>.
+const INTERFACE_PREFIX = 'pv_';
 // WireGuard's keepalive when a provider's peer does not set one.
 const DEFAULT_KEEPALIVE = 25;
 
@@ -160,25 +161,6 @@ function validate_interface(name) {
 	return match(name, /^[A-Za-z0-9_]+$/) ? name : null;
 }
 
-// The interface an instance OWNS, from the raw `interface` option: the name
-// every stamped routing/firewall object is tagged with, and the name netifd
-// knows the tunnel by. A value validate_interface refuses is not an error the
-// user is stopped on — the option is simply not honoured and the instance
-// falls back to the default name — so the raw option and the owned name are
-// not the same string, and anything that reasons about ownership has to ask
-// for the second.
-//
-// This is the ONLY place that conversion lives. load_settings() below reads
-// the option through it, and so does the uci-defaults migration, which shells
-// out to `ucode -e` rather than reimplementing the rule: the migration decides
-// what is an orphan by this name, and a second copy of the rule would be one
-// edit to validate_interface away from calling a live instance's objects
-// orphaned — starting with its IPv6 prohibit, which is a leak.
-function instance_interface(raw) {
-	let want = (raw == null || raw == '') ? DEFAULT_INTERFACE : raw;
-	return validate_interface(want) || DEFAULT_INTERFACE;
-}
-
 // WireGuard key: 44 chars, base64 with '=' padding (char-by-char, no regex).
 function validate_wg_key(k) {
 	// substr(), not k[i]: ucode strings are not indexable as arrays, and the
@@ -302,6 +284,31 @@ function validate_instance(n) {
 	if (!one_line(n) || length(n) < 1 || length(n) > 32)
 		return null;
 	return match(n, /^[A-Za-z0-9_]+$/) ? n : null;
+}
+
+// The interface an instance OWNS, from the raw `interface` option: the name
+// every stamped routing/firewall object is tagged with, and the name netifd
+// knows the tunnel by. A value validate_interface refuses is not an error the
+// user is stopped on — the option is simply not honoured and the instance
+// falls back to the default name — so the raw option and the owned name are
+// not the same string, and anything that reasons about ownership has to ask
+// for the second.
+//
+// This is the ONLY place that conversion lives. load_settings() below reads
+// the option through it, and so does the uci-defaults migration, which asks
+// burrow-instance-owners rather than reimplementing the rule: the migration decides
+// what is an orphan by this name, and a second copy of the rule would be one
+// edit to validate_interface away from calling a live instance's objects
+// orphaned — starting with its IPv6 prohibit, which is a leak.
+//
+// The default is pv_<instance>, for every instance alike: the name the
+// instance was created with (burrow.apply create_instance). A name too long
+// for one owns no interface (null), and an operation on it is refused.
+function instance_interface(raw, instance) {
+	let n = validate_instance(instance);
+	let dflt = n ? validate_interface(INTERFACE_PREFIX + n) : null;
+	let want = (raw == null || raw == '') ? dflt : raw;
+	return validate_interface(want) || dflt;
 }
 
 // Routing table name; empty stays empty.
@@ -488,29 +495,55 @@ function iface_ipv6_unmet(uci, iface) {
 
 // ── Settings ─────────────────────────────────────────────────────────────
 
-// All `config instance` section names, 'main' first.
+// All `config instance` section names, in the order of the names. No name
+// comes first: every instance is one the user created.
 function list_instances(uci) {
 	let out = [];
 	uci.foreach('burrow', 'instance', function(s) {
-		if (s['.name'] != 'main')
-			push(out, s['.name']);
+		push(out, s['.name']);
 	});
-	sort(out);
-	if (uci.get('burrow', 'main') == 'instance')
-		return [ 'main', ...out ];
-	return out;
+	return sort(out);
 }
 
-// Section carrying the shared (cache) options: 'globals' when present.
-function globals_section(uci) {
-	return uci.get('burrow', 'globals') ? 'globals' : 'main';
+// The instance a command-line program acts on: the one it is given, or the
+// only one there is. { name } or { error }, the error naming the instances
+// that exist so the caller can pick one.
+function cli_instance(uci, args) {
+	let names = list_instances(uci);
+	let have = length(names) ? 'instances: ' + join(', ', names) : 'no instance is configured';
+	if (type(args) == 'array' && length(args) > 0) {
+		let n = validate_instance(args[0]);
+		if (n && index(names, n) >= 0)
+			return { name: n };
+		return { error: sprintf('no such instance: %s (%s)', args[0], have) };
+	}
+	if (length(names) == 1)
+		return { name: names[0] };
+	if (!length(names))
+		return { error: 'no instance is configured; create one first (Add instance on the page, ' +
+			'or ubus call burrow create_instance)' };
+	return { error: 'several instances are configured; name one (' + have + ')' };
 }
 
-// Load and normalize the non-secret settings of one VPN instance from
-// /etc/config/burrow (`instance` defaults to 'main'). `uci` is a connected
-// uci cursor. Numeric/bounded fields fall back to the documented defaults
-// when missing or invalid. The server-list cache options are shared between
-// instances and always come from the globals/'main' section.
+// The options every instance shares, from `config globals 'globals'` and from
+// nowhere else; a config without that section gets the defaults.
+function load_shared(uci) {
+	let gs = function(opt, dflt) {
+		let v = uci.get('burrow', 'globals', opt);
+		return (v == null || v == '') ? dflt : v;
+	};
+	let refresh = bounded_int(gs('cache_refresh_interval', '21600'), MIN_CACHE_REFRESH, MAX_CACHE_REFRESH);
+	return {
+		cache_dir: gs('cache_dir', ''),
+		cache_refresh_interval: (refresh == null) ? 21600 : refresh
+	};
+}
+
+// Load and normalize the non-secret settings of instance `instance` from
+// /etc/config/burrow; null when the name is not a valid one (there is no
+// default instance). `uci` is a connected uci cursor. Numeric/bounded
+// fields fall back to the documented defaults when missing or invalid. The
+// shared options come along from load_shared().
 // An account id an option names, when it is one.
 function account_of(uci, id) {
 	return validate_account_id(id);
@@ -525,7 +558,9 @@ function account_provider(uci, id) {
 }
 
 function load_settings(uci, instance) {
-	let name = validate_instance(instance) || 'main';
+	let name = validate_instance(instance);
+	if (!name)
+		return null;
 	let g = function(opt, dflt) {
 		let v = uci.get('burrow', name, opt);
 		return (v == null || v == '') ? dflt : v;
@@ -534,11 +569,7 @@ function load_settings(uci, instance) {
 		let v = bounded_int(g(opt, dflt), min, max);
 		return (v == null) ? int(dflt) : v;
 	};
-	let shared = globals_section(uci);
-	let gs = function(opt, dflt) {
-		let v = uci.get('burrow', shared, opt);
-		return (v == null || v == '') ? dflt : v;
-	};
+	let shared = load_shared(uci);
 
 	// `list source_network` — logical networks steered through this instance.
 	let sn = uci.get('burrow', name, 'source_network');
@@ -599,7 +630,7 @@ function load_settings(uci, instance) {
 		locations: locations,
 		entry_locations: entry_locations,
 		enabled: g('enabled', '0') == '1',
-		interface: instance_interface(g('interface', null)),
+		interface: instance_interface(g('interface', null), name),
 		// Through the validator, not raw. This value is written into
 		// /etc/iproute2/rt_tables one line at a time (ensure_rt_table), so a
 		// multiline one is a second table entry there, under an id nothing
@@ -631,9 +662,9 @@ function load_settings(uci, instance) {
 		watchdog: g('watchdog', '0') == '1',
 		verify_timeout: bi('verify_timeout', '8', MIN_VERIFY_TIMEOUT, MAX_VERIFY_TIMEOUT),
 		max_retries: bi('max_retries', '10', 1, 50),
-		// Automatic traffic routing (zone + default route via the tunnel). The
-		// shipped config enables it for fresh installs; the load-time default
-		// stays off so upgraded/migrated setups keep their manual scheme.
+		// Automatic traffic routing (zone + default route via the tunnel). Off
+		// unless the instance's section turns it on (the page's routing
+		// choice writes it), so a setup with its own scheme keeps it.
 		auto_routing: g('auto_routing', '0') == '1',
 		killswitch: g('killswitch', '0') == '1',
 		// IPv6 handling: 'block' (default), 'auto' or 'off'. The boolean
@@ -647,11 +678,8 @@ function load_settings(uci, instance) {
 		// provider declares pushes that variant's resolvers while the tunnel
 		// is up.
 		vpn_dns: validate_dns_mode(g('vpn_dns', '')) || 'off',
-		cache_dir: gs('cache_dir', ''),
-		cache_refresh_interval: (function() {
-			let v = bounded_int(gs('cache_refresh_interval', '21600'), MIN_CACHE_REFRESH, MAX_CACHE_REFRESH);
-			return (v == null) ? 21600 : v;
-		})(),
+		cache_dir: shared.cache_dir,
+		cache_refresh_interval: shared.cache_refresh_interval,
 	};
 }
 
@@ -1323,7 +1351,7 @@ function forget_account_tier(id) {
 return {
 	VERSION,
 	RUN_DIR,
-	DEFAULT_INTERFACE, DEFAULT_KEEPALIVE,
+	INTERFACE_PREFIX, DEFAULT_KEEPALIVE,
 	DEFAULT_CACHE_DIR, fetch_status_path, cache_lock_path, REFRESH_SLOT, REFRESH_SLOT_WAIT_S,
 	validate_account_id, list_stem, parse_list_arg,
 	APPLY_STATUS_FILE, APPLY_LOCK_FILE, APPLY_MAX_RUNTIME,
@@ -1339,7 +1367,7 @@ return {
 	validate_rotation_mode, validate_interval, validate_time,
 	validate_country_code, validate_location_code, validate_instance, validate_routing_table, validate_dir,
 	ip_words, ip_in_prefix,
-	load_settings, list_instances, globals_section, cache_file_path, iso_ts, redact, log,
+	load_settings, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log,
 	atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
 	process_identity,
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,

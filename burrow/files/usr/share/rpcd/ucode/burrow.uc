@@ -47,12 +47,16 @@ const _instance = require('burrow.instance');
 const _loader = require('burrow.provider');
 const _account = require('burrow.account');
 
+// The instance a request names: { name } or the error to answer with. There
+// is no default instance, so a request that names none is refused.
 function req_instance(uci, request) {
 	let a = (request && request.args) ? request.args : {};
-	let name = (a.instance == null || a.instance == '') ? 'main' : validate_instance(a.instance);
-	if (!name || uci.get('burrow', name) == null)
-		return null;
-	return name;
+	if (a.instance == null || a.instance == '')
+		return { error: 'no instance given: pass "instance"', code: 'invalid_input' };
+	let name = validate_instance(a.instance);
+	if (!name || uci.get('burrow', name) != 'instance')
+		return { error: 'no such instance' };
+	return { name: name };
 }
 
 // Full status object: runtime status + rotation.last_success/next_run +
@@ -76,9 +80,10 @@ methods.status = {
 	args: { instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let name = req_instance(uci, request);
-		if (!name)
-			return { error: 'no such instance' };
+		let req = req_instance(uci, request);
+		if (req.error)
+			return req;
+		let name = req.name;
 		return build_status(uci, name);
 	}
 };
@@ -94,7 +99,7 @@ methods.instances = {
 };
 
 // The account a request is about, and its provider: `account` when given;
-// else the account of `instance` (default 'main'); else `provider`, standing
+// else the account of `instance`; else `provider`, standing
 // for that provider's account while it has exactly one — so a page that
 // still names providers keeps working, and is told to name the account as
 // soon as there are two. { account, provider, scope, list } or { error, code }.
@@ -128,8 +133,8 @@ function req_account(uci, request) {
 			return { error: 'this provider has several accounts; name the account', code: 'invalid_input' };
 		id = list[0];
 	} else {
-		let name = req_instance(uci, request);
-		id = name ? load_settings(uci, name).account : null;
+		let req = req_instance(uci, request);
+		id = req.name ? load_settings(uci, req.name).account : null;
 		if (!id)
 			return { error: 'no account: pass "account" or an instance that has one', code: 'invalid_input' };
 	}
@@ -230,7 +235,7 @@ methods.locations = {
 		if (p.error)
 			return { error: p.error, code: p.code };
 		let id = p.provider.id;
-		let path = cache_file_path(load_settings(uci), p.list);
+		let path = cache_file_path(_common.load_shared(uci), p.list);
 		let head = _cache.cache_head(path);
 		let src = list_source(path);
 		// What the account's plan includes, counted alone.
@@ -276,7 +281,7 @@ methods.servers = {
 		let p = req_account(uci, request);
 		if (p.error)
 			return { error: p.error, code: p.code, relays: [], available: false };
-		let path = cache_file_path(load_settings(uci), p.list);
+		let path = cache_file_path(_common.load_shared(uci), p.list);
 		let tier = account_tier_limit(p);
 		let head = _cache.cache_head(path);
 		if (!head)
@@ -351,9 +356,10 @@ methods.external_ip = {
 	args: { instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let name = req_instance(uci, request);
-		if (!name)
-			return { error: 'no such instance' };
+		let req = req_instance(uci, request);
+		if (req.error)
+			return req;
+		let name = req.name;
 		let iface = load_settings(uci, name).interface;
 		// Bound to the tunnel device on purpose: this is the one check that
 		// proves traffic really leaves through the VPN, which a handshake
@@ -542,9 +548,10 @@ methods.key_renew = {
 	args: { instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let name = req_instance(uci, request);
-		if (!name)
-			return { error: 'no such instance' };
+		let req = req_instance(uci, request);
+		if (req.error)
+			return req;
+		let name = req.name;
 		return answer_of(_apply.renew_registration(uci, name, RPC_WAIT_MS));
 	}
 };
@@ -553,9 +560,10 @@ methods.apply = {
 	args: { instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let name = req_instance(uci, request);
-		if (!name)
-			return { error: 'no such instance' };
+		let req = req_instance(uci, request);
+		if (req.error)
+			return req;
+		let name = req.name;
 		return _apply.apply(uci, name, RPC_WAIT_MS);
 	}
 };
@@ -569,9 +577,10 @@ methods.apply_start = {
 	args: { instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let name = req_instance(uci, request);
-		if (!name)
-			return { error: 'no such instance' };
+		let req = req_instance(uci, request);
+		if (req.error)
+			return req;
+		let name = req.name;
 		return _apply.start_apply(name);
 	}
 };
@@ -587,9 +596,10 @@ methods.rotate_now = {
 	args: { instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let name = req_instance(uci, request);
-		if (!name)
-			return { error: 'no such instance' };
+		let req = req_instance(uci, request);
+		if (req.error)
+			return req;
+		let name = req.name;
 		return _rotate.rotate(uci, name, RPC_WAIT_MS);
 	}
 };
@@ -598,9 +608,10 @@ methods.disconnect = {
 	args: { instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let name = req_instance(uci, request);
-		if (!name)
-			return { error: 'no such instance' };
+		let req = req_instance(uci, request);
+		if (req.error)
+			return req;
+		let name = req.name;
 		return _apply.disconnect(uci, name, RPC_WAIT_MS);
 	}
 };
@@ -613,17 +624,16 @@ methods.clear_credentials = {
 	args: { instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let name = req_instance(uci, request);
-		if (!name)
-			return { error: 'no such instance' };
+		let req = req_instance(uci, request);
+		if (req.error)
+			return req;
+		let name = req.name;
 		return _apply.clear_credentials(uci, name, RPC_WAIT_MS);
 	}
 };
 
-// Instance management. These deliberately do NOT go through req_instance():
-// it defaults an empty argument to 'main', and a create/delete that quietly
-// acts on 'main' because the caller sent nothing is not a mistake worth being
-// forgiving about — deleting 'main' resets every one of its settings.
+// Instance management: a create or a delete takes a valid name, whether or
+// not a section of that name exists yet.
 function named_instance(request) {
 	let a = (request && request.args) ? request.args : {};
 	if (a.instance == null || a.instance == '')

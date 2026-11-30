@@ -399,15 +399,15 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 //    clock — losing last_attempt would make the daemon rotate again on the very
 //    next tick.
 {
-	let state_path = RUN + '/burrow_rotate_state.json';
+	let state_path = RUN + '/burrow_rotate_state_main.json';
 	unlink(state_path);
-	_rotate.mark_attempt(1000);
-	_rotate.record({ degraded_since: 2000 });
-	_rotate.record({ last_recover: 3000, recover_fails: 1 });
-	let st = _rotate.read_state();
+	_rotate.mark_attempt(1000, 'main');
+	_rotate.record({ degraded_since: 2000 }, 'main');
+	_rotate.record({ last_recover: 3000, recover_fails: 1 }, 'main');
+	let st = _rotate.read_state('main');
 	eq('watchdog: recovery keys persisted',
 		[ st.last_recover, st.recover_fails, st.degraded_since ], [ 3000, 1, 2000 ]);
-	eq('watchdog: rotation clock untouched', _rotate.last_attempt_ts(), 1000);
+	eq('watchdog: rotation clock untouched', _rotate.last_attempt_ts('main'), 1000);
 	unlink(state_path);
 }
 
@@ -417,21 +417,21 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 //    silently drops the other one's field. Proven with a REAL second ucode
 //    process, because an in-process test cannot exercise flock() at all.
 {
-	let state_path = RUN + '/burrow_rotate_state.json';
-	let state_lock_path = RUN + '/burrow_rotate_state.lock';
+	let state_path = RUN + '/burrow_rotate_state_main.json';
+	let state_lock_path = RUN + '/burrow_rotate_state_main.lock';
 	let child_script = RUN + '/burrow_record_child.uc';
 	unlink(state_path);
 	unlink(state_lock_path);
 
-	_rotate.record({ base: 1 });
+	_rotate.record({ base: 1 }, 'main');
 	// Snapshot taken BEFORE the child runs: this is exactly the stale view a
 	// racing writer would hold.
-	let parent_snapshot = _rotate.read_state();
+	let parent_snapshot = _rotate.read_state('main');
 
 	let state_lock = _cmn.acquire_lock(state_lock_path, 30);
 	ok('concurrent: test acquired the state lock', state_lock != null);
 	writefile(child_script,
-		"'use strict';\nrequire('burrow.rotate').record({ child_writer: 1 });\n");
+		"'use strict';\nrequire('burrow.rotate').record({ child_writer: 1 }, 'main');\n");
 
 	let libdir = replace(RPCD, /\/rpcd\/ucode\/burrow\.uc$/, '/ucode');
 	let mocks = replace(sourcepath(), /\/[^\/]+$/, '') + '/mocks';
@@ -457,7 +457,7 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	child.read('all');
 	child.close();
 
-	let concurrent = _rotate.read_state();
+	let concurrent = _rotate.read_state('main');
 	eq('concurrent: both writers survive the race',
 		[ concurrent.parent_writer, concurrent.child_writer ], [ 1, 1 ]);
 	eq('concurrent: the pre-existing field survives too', concurrent.base, 1);

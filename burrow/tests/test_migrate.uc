@@ -86,21 +86,11 @@ writefile(bindir + '/uci',
 'exit 0\n');
 chmod(bindir + '/uci', 0o755);
 
-// The shipped ownership program, run through the built interpreter with the
-// -L flags the dev build needs to find /usr/share/ucode/burrow. On a router
-// it is on PATH and those modules are on the default search path, so `owners`
-// there is this same script with neither wrapper nor flags.
-const owners_bin = bindir + '/burrow-instance-owners';
-const owners_src = replace(script, /etc\/uci-defaults\/[^\/]+$/,
-	'usr/bin/burrow-instance-owners');
-const owners_real = '#!/bin/sh\nexec ' + (getenv('UCODE') || 'ucode') + ' ' +
-	(getenv('PVT_UCODE_L') || '') + ' -S ' + owners_src + ' "$@"\n';
-writefile(owners_bin, owners_real);
-chmod(owners_bin, 0o755);
-
-// The ucode cursor's view of the `burrow` config, derived from the SAME
-// flat database the `uci` CLI stand-in reads — one fixture, both sides, so a
-// test cannot accidentally describe two different routers.
+// The ucode cursor's view of the configuration, derived from the SAME flat
+// database the `uci` CLI stand-in reads — one fixture, both sides, so a test
+// cannot accidentally describe two different routers. The script changes
+// that database as it goes (and commits what the helper has to see), so the
+// view is rebuilt from it every time the helper runs, by the program below.
 //
 // `over` replaces individual options with values the flat format cannot
 // carry, and that is the whole point of it: on a real router `uci get` and the
@@ -108,34 +98,85 @@ chmod(owners_bin, 0o755);
 // in it prints as two lines through the CLI and arrives whole at the cursor; a
 // one-item list prints as a bare word and arrives as an array. Those are the
 // cases where a shell-marshalled answer and the runtime's own answer part
-// company, so the fixture has to be able to state them.
-function mock_config(lines, over) {
-	let cfg = {};
-	for (let line in split(lines, '\n')) {
-		let m = match(line, /^burrow\.([^.=]+)=(.*)$/);
-		if (m) {
-			cfg[m[1]] = { '.type': m[2], '.name': m[1] };
-			continue;
-		}
-		m = match(line, /^burrow\.([^.=]+)\.([^=]+)=(.*)$/);
-		if (m && cfg[m[1]])
-			cfg[m[1]][m[2]] = m[3];
-	}
-	for (let sec in (over || {}))
-		if (cfg[sec])
-			for (let k in over[sec])
-				cfg[sec][k] = over[sec][k];
-	return { burrow: cfg };
-}
+// company, so the fixture has to be able to state them. An override stands
+// for the value the fixture started with: once the script has written that
+// option, the view shows what it wrote.
+const overfile = workdir + '/over.json';
+const origdb = workdir + '/uci.orig';
+const conv_src = bindir + '/mockcfg.uc';
+writefile(conv_src, "'use strict';\n" +
+"import { readfile, writefile } from 'fs';\n" +
+"function flat(text) {\n" +
+"	let out = {};\n" +
+"	for (let line in split(text || '', '\\n')) {\n" +
+"		let i = index(line, '=');\n" +
+"		if (i > 0)\n" +
+"			out[substr(line, 0, i)] = substr(line, i + 1);\n" +
+"	}\n" +
+"	return out;\n" +
+"}\n" +
+"function section_key(name) {\n" +
+"	let m = match(name, /^@([A-Za-z0-9_]+)\\[([0-9]+)\\]$/);\n" +
+"	return m ? [ 'anon_' + m[1] + '_' + m[2], true ] : [ name, false ];\n" +
+"}\n" +
+"let db = flat(readfile(getenv('FAKE_UCI_DB')));\n" +
+"let orig = flat(readfile(getenv('MIGRATE_ORIG')));\n" +
+"let over = json(readfile(getenv('MIGRATE_OVER')) || '{}') || {};\n" +
+"let cfg = {};\n" +
+"for (let k, v in db) {\n" +
+"	let m = match(k, /^([a-z]+)\\.([^.]+)$/);\n" +
+"	if (!m)\n" +
+"		continue;\n" +
+"	let sk = section_key(m[2]);\n" +
+"	if (!cfg[m[1]])\n" +
+"		cfg[m[1]] = {};\n" +
+"	cfg[m[1]][sk[0]] = { '.type': v, '.name': sk[0], '.anonymous': sk[1] };\n" +
+"}\n" +
+"for (let k, v in db) {\n" +
+"	let m = match(k, /^([a-z]+)\\.([^.]+)\\.([^.]+)$/);\n" +
+"	if (!m)\n" +
+"		continue;\n" +
+"	let sk = section_key(m[2]);\n" +
+"	if (cfg[m[1]] && cfg[m[1]][sk[0]])\n" +
+"		cfg[m[1]][sk[0]][m[3]] = v;\n" +
+"}\n" +
+"for (let sec, opts in over)\n" +
+"	for (let o, v in opts) {\n" +
+"		let key = 'burrow.' + sec + '.' + o;\n" +
+"		if (cfg.burrow && cfg.burrow[sec] && db[key] == orig[key])\n" +
+"			cfg.burrow[sec][o] = v;\n" +
+"	}\n" +
+"for (let c in [ 'burrow', 'network', 'firewall', 'dhcp' ])\n" +
+"	if (!cfg[c])\n" +
+"		cfg[c] = {};\n" +
+"writefile(getenv('BURROW_MOCK_UCI'), sprintf('%J', cfg));\n");
+
+const UCODE_RUN = (getenv('UCODE') || 'ucode') + ' ' + (getenv('PVT_UCODE_L') || '');
+
+// The shipped ownership program, run through the built interpreter with the
+// -L flags the dev build needs to find /usr/share/ucode/burrow. On a router
+// it is on PATH and those modules are on the default search path, so `owners`
+// there is this same script with neither wrapper nor flags. Before it runs,
+// the cursor's view is rebuilt from the database the script has been editing.
+const owners_bin = bindir + '/burrow-instance-owners';
+const owners_src = replace(script, /etc\/uci-defaults\/[^\/]+$/,
+	'usr/bin/burrow-instance-owners');
+const owners_real = '#!/bin/sh\n' +
+	'[ -n "$FAKE_UCI_DB" ] && { ' + UCODE_RUN + ' -S ' + conv_src + ' || exit 1; }\n' +
+	'exec ' + UCODE_RUN + ' -S ' + owners_src + ' "$@"\n';
+writefile(owners_bin, owners_real);
+chmod(owners_bin, 0o755);
 
 // Run the migration once against the given starting database.
 function migrate(lines, over) {
 	writefile(db, lines);
-	writefile(mockdb, sprintf('%J', mock_config(lines, over)));
-	let r = _cmn.run([ 'env', 'PATH=' + bindir + ':' + (getenv('PATH') || '/bin:/usr/bin'),
+	writefile(origdb, lines);
+	writefile(overfile, sprintf('%J', over || {}));
+	let env = [ 'env', 'PATH=' + bindir + ':' + (getenv('PATH') || '/bin:/usr/bin'),
 		'FAKE_UCI_DB=' + db, 'BURROW_CONFIG_DIR=' + confdir,
-		'BURROW_MOCK_UCI=' + mockdb,
-		'sh', script ]);
+		'BURROW_MOCK_UCI=' + mockdb, 'MIGRATE_OVER=' + overfile, 'MIGRATE_ORIG=' + origdb ];
+	_cmn.run([ ...env, 'sh', '-c', UCODE_RUN + ' -S ' + conv_src ]);
+	let r = _cmn.run([ ...env, 'sh', script ]);
 	let out = {};
 	for (let line in split(readfile(db) || '', '\n')) {
 		let i = index(line, '=');
@@ -146,27 +187,33 @@ function migrate(lines, over) {
 	return out;
 }
 
+// The schema stamp, where the script reads it: `globals`, or before v4 the
+// instance `main`.
+function stamp(s) {
+	return s['burrow.globals.config_version'] || s['burrow.main.config_version'];
+}
+
 // ── a config from before the option existed ──────────────────────────────
 {
-	let s = migrate('burrow.main=instance\nburrow.main.block_ipv6=1\n');
+	let s = migrate('burrow.main=instance\nburrow.main.enabled=1\nburrow.main.block_ipv6=1\n');
 	eq('the script succeeds', s['.code'], 0);
 	eq('block_ipv6=1 becomes ipv6_mode=block', s['burrow.main.ipv6_mode'], 'block');
 	ok('and the old key is removed', s['burrow.main.block_ipv6'] == null);
-	eq('the schema version is bumped', s['burrow.main.config_version'], '3');
+	eq('the schema version is bumped', stamp(s), '4');
 }
 
 // block_ipv6='0' meant "leave IPv6 alone", which is the new 'off' — NOT the
 // new default. Mapping it to 'block' would start blocking traffic on a router
 // that deliberately had IPv6 running.
 {
-	let s = migrate('burrow.main=instance\nburrow.main.block_ipv6=0\n');
+	let s = migrate('burrow.main=instance\nburrow.main.enabled=1\nburrow.main.block_ipv6=0\n');
 	eq('block_ipv6=0 becomes ipv6_mode=off', s['burrow.main.ipv6_mode'], 'off');
 	ok('and the old key is removed', s['burrow.main.block_ipv6'] == null);
 }
 
 // ── every instance is migrated, not just 'main' ──────────────────────────
 {
-	let s = migrate('burrow.main=instance\nburrow.main.block_ipv6=1\n' +
+	let s = migrate('burrow.main=instance\nburrow.main.enabled=1\nburrow.main.block_ipv6=1\n' +
 		'burrow.media=instance\nburrow.media.block_ipv6=0\n' +
 		'burrow.globals=globals\n');
 	eq('main is migrated', s['burrow.main.ipv6_mode'], 'block');
@@ -176,29 +223,27 @@ function migrate(lines, over) {
 
 // ── nothing to convert ───────────────────────────────────────────────────
 {
-	let s = migrate('burrow.main=instance\n');
+	let s = migrate('burrow.main=instance\nburrow.main.enabled=1\n');
 	ok('a config without the old key gets no ipv6_mode', s['burrow.main.ipv6_mode'] == null);
-	eq('but is still stamped', s['burrow.main.config_version'], '3');
+	eq('but is still stamped', stamp(s), '4');
 }
 
 // ── idempotence: running twice must not undo the second run's settings ───
 {
-	let s = migrate('burrow.main=instance\nburrow.main.block_ipv6=1\n');
+	let s = migrate('burrow.main=instance\nburrow.main.enabled=1\nburrow.main.block_ipv6=1\n');
 	// Second pass over the already-migrated database, with the user having
 	// since chosen 'auto'. A migration that re-fires would push it back to
 	// 'block' and silently turn IPv6 off again.
-	writefile(db, 'burrow.main=instance\nburrow.main.config_version=2\n' +
-		'burrow.main.ipv6_mode=auto\n');
-	let again = migrate('burrow.main=instance\nburrow.main.config_version=2\n' +
+	let again = migrate('burrow.main=instance\nburrow.main.enabled=1\nburrow.main.config_version=2\n' +
 		'burrow.main.ipv6_mode=auto\n');
 	eq('a migrated config is left alone', again['burrow.main.ipv6_mode'], 'auto');
-	eq('and keeps its version', again['burrow.main.config_version'], '3');
+	eq('and keeps its version', stamp(again), '4');
 }
 
 // An explicit ipv6_mode always wins over the boolean it replaced, even when
 // the version stamp says the migration has not run yet.
 {
-	let s = migrate('burrow.main=instance\nburrow.main.block_ipv6=1\n' +
+	let s = migrate('burrow.main=instance\nburrow.main.enabled=1\nburrow.main.block_ipv6=1\n' +
 		'burrow.main.ipv6_mode=auto\n');
 	eq('an existing ipv6_mode is not overwritten', s['burrow.main.ipv6_mode'], 'auto');
 	ok('but the stale boolean is still cleaned up', s['burrow.main.block_ipv6'] == null);
@@ -252,7 +297,7 @@ function sect(s, cfgtype, idx) {
 		sect(s, 'rule6', 1), []);
 	eq('v3: the live instance keeps its rule',
 		s['network.@rule6[0].burrow_iface'], 'pv_home');
-	eq('v3: and the schema version is bumped', s['burrow.main.config_version'], '3');
+	eq('v3: and the schema version is bumped', stamp(s), '4');
 }
 
 {
@@ -351,7 +396,7 @@ function sect(s, cfgtype, idx) {
 			burrow_managed: '1', burrow_iface: 'pv_stale' }));
 	eq('v3: an already-migrated config is not swept again',
 		s['network.@rule6[0].burrow_iface'], 'pv_stale');
-	eq('v3: and keeps its version', s['burrow.main.config_version'], '3');
+	eq('v3: and keeps its version', stamp(s), '4');
 }
 
 {
@@ -359,7 +404,7 @@ function sect(s, cfgtype, idx) {
 	// than trip over an empty listing.
 	let s = migrate('burrow.main=instance\n');
 	eq('v3: nothing to sweep is not an error', s['.code'], 0);
-	eq('v3: the version is bumped anyway', s['burrow.main.config_version'], '3');
+	eq('v3: the version is bumped anyway', stamp(s), '4');
 }
 
 // ── v3: whose interface is it — the backend's answer, not a shell copy ───
@@ -394,7 +439,13 @@ const RAW_IFACES = [ null, 'burrow', 'pv_home', 'a', 'A1_b2', 'abcdefghijklmno',
 	'bad-name', 'dot.name', 'has space', 'abcdefghijklmnop', 'né', 'pv/home' ];
 
 for (let raw in RAW_IFACES) {
+	// An option the backend does not honour (absent, or refused) is what
+	// left `main` on `burrow` before v4, and the migration writes that name
+	// down for it before it asks who owns what: the expectation is the
+	// backend's answer for the value the instance ends up with.
 	let owned = owned_interface(raw);
+	if (owned != raw)
+		owned = owned_interface('burrow');
 	let cfg = 'burrow.main=instance\nburrow.main.enabled=1\n' +
 		((raw != null) ? ('burrow.main.interface=' + raw + '\n') : '');
 	let shown = sprintf('%J', raw);
@@ -460,7 +511,7 @@ for (let raw in RAW_IFACES) {
 	eq('v3: an unanswerable ownership question deletes nothing',
 		s['network.@rule6[0].burrow_iface'], 'pv_gone');
 	ok('v3: and the step is left un-stamped so it runs again',
-		s['burrow.main.config_version'] != '3');
+		int(stamp(s) || 0) < 3);
 	writefile(owners_bin, saved);
 	chmod(owners_bin, 0o755);
 }
@@ -561,7 +612,7 @@ function sweep_run() {
 	eq('v3: a helper that prints an answer and then fails is not believed',
 		s['network.@rule6[0].burrow_iface'], 'pv_gone');
 	ok('v3: and the step stays un-stamped after a failed helper',
-		s['burrow.main.config_version'] != '3');
+		int(stamp(s) || 0) < 3);
 }
 
 {
@@ -577,7 +628,7 @@ function sweep_run() {
 	eq('v3: fewer answers than instances is not a complete answer',
 		s['network.@rule6[0].burrow_iface'], 'pv_gone');
 	ok('v3: and that leaves the step un-stamped too',
-		s['burrow.main.config_version'] != '3');
+		int(stamp(s) || 0) < 3);
 }
 
 {
@@ -587,7 +638,7 @@ function sweep_run() {
 	eq('v3: an extra line on stdout is not a new owner',
 		s['network.@rule6[0].burrow_iface'], 'pv_gone');
 	ok('v3: and the step stays un-stamped',
-		s['burrow.main.config_version'] != '3');
+		int(stamp(s) || 0) < 3);
 }
 
 {
@@ -602,7 +653,7 @@ function sweep_run() {
 	eq('v3: a diagnostic is not an owner',
 		s['network.@rule6[0].burrow_iface'], 'pv_gone');
 	ok('v3: and a run that produced no name leaves the step un-stamped',
-		s['burrow.main.config_version'] != '3');
+		int(stamp(s) || 0) < 3);
 
 	// A diagnostic ALONGSIDE the real answer is refused too, and that is a
 	// deliberate tightening: it used to be filtered out by matching each line
@@ -617,7 +668,7 @@ function sweep_run() {
 	eq('v3: an extra line breaks the frame even beside a complete answer',
 		s2['network.@rule6[0].burrow_iface'], 'pv_gone');
 	ok('v3: and that leaves the step un-stamped',
-		s2['burrow.main.config_version'] != '3');
+		int(stamp(s2) || 0) < 3);
 
 	// A frame that claims more than it delivered: the run stopped after the
 	// names it did print, and the ones it never reached would be swept.
@@ -647,7 +698,7 @@ function sweep_run() {
 	eq('v3: a frame that is not last does not sweep pv_media as an orphan',
 		s6['network.@rule6[0].burrow_iface'], 'pv_media');
 	ok('v3: and leaves the step un-stamped',
-		s6['burrow.main.config_version'] != '3');
+		int(stamp(s6) || 0) < 3);
 
 	// And a frame with no sentinel at all — the shape every pre-frame helper
 	// would have produced.
@@ -672,11 +723,247 @@ function sweep_run() {
 	let s = sweep_run();
 	eq('v3: a clean and complete answer does let the sweep run',
 		sect(s, 'rule6', 0), []);
-	eq('v3: and stamps the step', s['burrow.main.config_version'], '3');
+	eq('v3: and stamps the step', stamp(s), '4');
+}
+
+// ── v4: no instance is special ───────────────────────────────────────────
+//
+// The shared options and the stamp move to `globals`, and the `main` every
+// install used to get is removed while it is still that placeholder: no
+// account, no unfinished change of account, not enabled — and nothing owned
+// outside its section, as the backend reports it.
+
+// Every key of section `sec` still in the result.
+function keys_of(s, sec) {
+	let pre = 'burrow.' + sec, out = [];
+	for (let k in s)
+		if (k == pre || substr(k, 0, length(pre) + 1) == (pre + '.'))
+			push(out, k);
+	return sort(out);
+}
+
+// The owner's router as it runs today: a disabled, account-less `main` with
+// the stamp, and `globals` holding cache_dir.
+const OWNER = 'burrow.globals=globals\nburrow.globals.cache_dir=/srv/burrow\n' +
+	'burrow.main=instance\nburrow.main.account=\nburrow.main.enabled=0\n' +
+	'burrow.main.interface=burrow\nburrow.main.auto_routing=1\nburrow.main.ipv6_mode=block\n' +
+	'burrow.main.cache_dir=\nburrow.main.cache_refresh_interval=7200\nburrow.main.config_version=3\n';
+
+{
+	let s = migrate(OWNER);
+	eq('v4: the script succeeds', s['.code'], 0);
+	eq('v4: the placeholder main is deleted, options and all', keys_of(s, 'main'), []);
+	eq('v4: globals keeps its own cache_dir', s['burrow.globals.cache_dir'], '/srv/burrow');
+	eq('v4: and gets the refresh period main held', s['burrow.globals.cache_refresh_interval'], '7200');
+	eq('v4: the stamp is in globals', s['burrow.globals.config_version'], '4');
+
+	// Run again on what the first run left: nothing changes.
+	let lines = '';
+	for (let k in sort(keys(s)))
+		if (k != '.code')
+			lines += k + '=' + s[k] + '\n';
+	let again = migrate(lines);
+	delete s['.code'];
+	delete again['.code'];
+	eq('v4: a second run changes nothing', again, s);
+}
+
+{
+	// globals has a value of its own: it wins, and main's copy goes anyway.
+	let s = migrate('burrow.globals=globals\nburrow.globals.cache_dir=/a\n' +
+		'burrow.main=instance\nburrow.main.account=proton1\nburrow.main.interface=pv_home\n' +
+		'burrow.main.cache_dir=/b\nburrow.main.config_version=3\n' +
+		'burrow.proton1=account\nburrow.proton1.provider=proton\n');
+	eq('v4: a value globals already has is not overwritten', s['burrow.globals.cache_dir'], '/a');
+	ok('v4: and main no longer carries it', s['burrow.main.cache_dir'] == null);
+	ok('v4: nor the stamp', s['burrow.main.config_version'] == null);
+	eq('v4: a main with an account stays, an ordinary instance', s['burrow.main'], 'instance');
+	eq('v4: with the interface it had', s['burrow.main.interface'], 'pv_home');
+}
+
+{
+	// No globals at all: it is created, and the stamp lands there.
+	let s = migrate('burrow.main=instance\nburrow.main.enabled=0\nburrow.main.interface=burrow\n' +
+		'burrow.main.cache_dir=/c\nburrow.main.config_version=3\n');
+	eq('v4: a missing globals is created', s['burrow.globals'], 'globals');
+	eq('v4: with the shared option main held', s['burrow.globals.cache_dir'], '/c');
+	eq('v4: and the stamp', s['burrow.globals.config_version'], '4');
+	eq('v4: the placeholder goes', keys_of(s, 'main'), []);
+}
+
+{
+	// Not the placeholder: enabled, or in the middle of a change of account.
+	let s = migrate('burrow.globals=globals\nburrow.main=instance\nburrow.main.enabled=1\n' +
+		'burrow.main.interface=burrow\nburrow.main.config_version=3\n');
+	eq('v4: an enabled main without an account stays', s['burrow.main'], 'instance');
+	s = migrate('burrow.globals=globals\nburrow.main=instance\nburrow.main.enabled=0\n' +
+		'burrow.main.account_pending=proton1\nburrow.main.interface=burrow\nburrow.main.config_version=3\n');
+	eq('v4: a main with a change of account under way stays', s['burrow.main'], 'instance');
+}
+
+// A placeholder that owns something keeps its section: removing it would
+// leave that object with nothing that knows about it.
+const PLACEHOLDER = 'burrow.globals=globals\nburrow.main=instance\nburrow.main.enabled=0\n' +
+	'burrow.main.interface=burrow\nburrow.main.config_version=3\n';
+{
+	let s = migrate(PLACEHOLDER + 'network.burrow=interface\nnetwork.burrow.proto=wireguard\n' +
+		'network.burrow.vpn_type=burrow\n');
+	eq('v4: a placeholder with its WireGuard interface is kept', s['burrow.main'], 'instance');
+	eq('v4: and still stamped done', s['burrow.globals.config_version'], '4');
+
+	s = migrate(PLACEHOLDER + 'network.burrow=interface\nnetwork.burrow.proto=static\n');
+	eq('v4: a network section of that name that is not ours owns nothing', keys_of(s, 'main'), []);
+
+	s = migrate(PLACEHOLDER + 'network.@wireguard_burrow[0]=wireguard_burrow\n');
+	eq('v4: a placeholder with a peer section is kept', s['burrow.main'], 'instance');
+
+	s = migrate(PLACEHOLDER + rule('rule6', 0, { 'in': 'lan', action: 'prohibit',
+		burrow_managed: '1', burrow_iface: 'burrow' }));
+	eq('v4: a placeholder with a stamped rule is kept', s['burrow.main'], 'instance');
+
+	s = migrate(PLACEHOLDER + rule('rule6', 0, { 'in': 'lan', action: 'prohibit',
+		burrow_managed: '1', burrow_iface: 'pv_other' }));
+	eq('v4: a stamped rule of another interface is not the placeholder\'s', keys_of(s, 'main'), []);
+
+	s = migrate(PLACEHOLDER + 'network.lan=interface\nnetwork.lan.burrow_v6=burrow\n');
+	eq('v4: a placeholder that claimed a network\'s IPv6 is kept', s['burrow.main'], 'instance');
+}
+
+{
+	// A routing table this package registered for it.
+	const rt = getenv('BURROW_RT_TABLES');
+	let saved = readfile(rt);
+	writefile(rt, '255\tlocal\n254\tmain\n200\tburrow # burrow_managed\n');
+	let s = migrate(PLACEHOLDER);
+	eq('v4: a placeholder with a registered routing table is kept', s['burrow.main'], 'instance');
+	writefile(rt, '255\tlocal\n200\tburrow\n');
+	s = migrate(PLACEHOLDER);
+	eq('v4: a table line the user wrote is not ours', keys_of(s, 'main'), []);
+	if (saved != null)
+		writefile(rt, saved);
+	else
+		unlink(rt);
+}
+
+{
+	// A registration still recorded for it holds a device slot at the provider.
+	const store = statedir + '/registrations.json';
+	let saved = readfile(store);
+	writefile(store, sprintf('%J', { main: { provider: 'local', account: 'local1',
+		registration: { public_key: 'x' } } }));
+	let s = migrate(PLACEHOLDER);
+	eq('v4: a placeholder with a registration is kept', s['burrow.main'], 'instance');
+	writefile(store, 'not json');
+	s = migrate(PLACEHOLDER);
+	eq('v4: a registration store that cannot be read keeps it too', s['burrow.main'], 'instance');
+	if (saved != null)
+		writefile(store, saved);
+	else
+		unlink(store);
+}
+
+{
+	// The helper's answer is trusted only when it is clean and complete.
+	let s = with_owners('#!/bin/sh\nexit 1\n', function() { return migrate(PLACEHOLDER); });
+	eq('v4: a helper that fails keeps the placeholder', s['burrow.main'], 'instance');
+	s = with_owners('#!/bin/sh\necho "# owned 0"\nexit 1\n', function() { return migrate(PLACEHOLDER); });
+	eq('v4: "nothing owned" from a run that failed is not believed', s['burrow.main'], 'instance');
+	s = with_owners('#!/bin/sh\necho warning\necho "# owned 0"\n', function() { return migrate(PLACEHOLDER); });
+	eq('v4: an extra line breaks the frame', s['burrow.main'], 'instance');
+	s = with_owners('#!/bin/sh\necho "# owned"\n', function() { return migrate(PLACEHOLDER); });
+	eq('v4: a frame without a count is not believed', s['burrow.main'], 'instance');
+	s = with_owners('#!/bin/sh\necho "# owned 0"\n', function() { return migrate(PLACEHOLDER); });
+	eq('v4: the control: a clean "# owned 0" deletes it', keys_of(s, 'main'), []);
+}
+
+{
+	// The producer's half: what the real helper prints.
+	migrate(PLACEHOLDER + 'network.burrow=interface\nnetwork.burrow.vpn_type=burrow\n' +
+		rule('rule6', 0, { burrow_managed: '1', burrow_iface: 'burrow' }));
+	let env = [ 'env', 'BURROW_MOCK_UCI=' + mockdb ];
+	let r = _cmn.run([ ...env, owners_bin, '--owned', 'main' ]);
+	eq('the helper lists what main owns, then the count', [ r.code, r.stdout ],
+		[ 0, 'network.burrow\nnetwork.anon_rule6_0\n# owned 2\n' ]);
+	r = _cmn.run([ ...env, owners_bin, '--owned', 'nope' ]);
+	ok('and refuses a name that is not an instance', r.code != 0);
+	r = _cmn.run([ ...env, owners_bin, '--interface', 'main' ]);
+	eq('--interface prints the owned interface', [ r.code, r.stdout ], [ 0, 'burrow\n' ]);
+}
+
+{
+	// The interface a kept main owns stays the one it had. Before v4 an
+	// absent or refused option meant `burrow`; the default is pv_<name> now.
+	let base = 'burrow.globals=globals\nburrow.main=instance\nburrow.main.account=proton1\n' +
+		'burrow.proton1=account\nburrow.proton1.provider=proton\nburrow.main.config_version=3\n';
+	let s = migrate(base);
+	eq('v4: a kept main without an interface option keeps burrow', s['burrow.main.interface'], 'burrow');
+	s = migrate(base + 'burrow.main.interface=bad-name\n');
+	eq('v4: so does one whose option is refused', s['burrow.main.interface'], 'burrow');
+	s = migrate(base + 'burrow.main.interface=pv_home\n', { main: { interface: 'pv_home\njunk' } });
+	eq('v4: and one whose value the CLI cannot even show whole', s['burrow.main.interface'], 'burrow');
+	s = migrate(base + 'burrow.main.interface=pv_home\n');
+	eq('v4: an honoured option is left as it is', s['burrow.main.interface'], 'pv_home');
+	s = migrate('burrow.globals=globals\nburrow.globals.config_version=4\nburrow.main=instance\n' +
+		'burrow.main.account=proton1\n');
+	ok('v4: a config already at v4 is not touched', s['burrow.main.interface'] == null);
+}
+
+{
+	// v3 skipped means v4 waits: the stamp may not jump past a sweep that is
+	// still owed, and the placeholder stays until it has run.
+	let s = with_owners('#!/bin/sh\nexit 1\n', function() {
+		return migrate('burrow.main=instance\nburrow.main.interface=pv_home\nburrow.main.config_version=2\n');
+	});
+	ok('v4: does not run while v3 is owed', int(stamp(s) || 0) < 3 && s['burrow.main'] == 'instance');
+}
+
+{
+	// A config with no instance at all, from before v3: everything stamped
+	// with an interface is an orphan, and the sweep may say so.
+	let s = migrate('burrow.globals=globals\n' + rule('rule6', 0, { 'in': 'lan', action: 'prohibit',
+		burrow_managed: '1', burrow_iface: 'pv_gone' }));
+	eq('v3: with no instance the orphaned rule goes', sect(s, 'rule6', 0), []);
+	eq('v4: and the config ends at v4', stamp(s), '4');
+	ok('v4: no instance is created', length(filter(keys(s), (k) => s[k] == 'instance')) == 0);
+}
+
+// ── the shipped config ───────────────────────────────────────────────────
+{
+	let path = replace(script, /etc\/uci-defaults\/[^\/]+$/, 'etc/config/burrow');
+	let sections = [], opts = {};
+	for (let line in split(readfile(path), '\n')) {
+		let m = match(line, /^config ([a-z]+) '([^']+)'$/);
+		if (m)
+			push(sections, m[1] + ' ' + m[2]);
+		m = match(line, /^\toption ([a-z_]+) '([^']*)'$/);
+		if (m)
+			opts[m[1]] = m[2];
+	}
+	eq('a fresh install ships globals and no instance', sections, [ 'globals globals' ]);
+	let latest = 0;
+	for (let m in match(readfile(script), /config_version=([0-9]+)/g))
+		if (int(m[1]) > latest)
+			latest = int(m[1]);
+	eq('stamped with the latest schema version', opts.config_version, '' + latest);
+	let lines = 'burrow.globals=globals\n';
+	for (let k, v in opts)
+		lines += 'burrow.globals.' + k + '=' + v + '\n';
+	let s = migrate(lines);
+	delete s['.code'];
+	let want = {};
+	for (let line in split(lines, '\n')) {
+		let i = index(line, '=');
+		if (i > 0)
+			want[substr(line, 0, i)] = substr(line, i + 1);
+	}
+	eq('and the migration leaves it exactly as shipped', s, want);
 }
 
 unlink(db);
 unlink(mockdb);
+unlink(origdb);
+unlink(overfile);
+unlink(conv_src);
 unlink(bindir + '/uci');
 unlink(owners_bin);
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL MIGRATION TESTS PASSED');

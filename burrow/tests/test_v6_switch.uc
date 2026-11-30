@@ -388,7 +388,7 @@ const WEDGE_S = 10;
 	const _apply = require('burrow.apply');
 	// Claim it first — there is nothing to release otherwise, and an empty
 	// plan correctly nudges nobody.
-	enforce_routing(uci, _cmn.load_settings(uci));
+	enforce_routing(uci, _cmn.load_settings(uci, 'main'));
 	reset_stubs();
 	_apply.disconnect(uci, 'main');
 	eq('wiring: releasing a network asks odhcpd to advertise',
@@ -836,7 +836,7 @@ const WEDGE_S = 10;
 		source_network: [ 'media' ] } };
 	let uci = cursor();
 	const _apply = require('burrow.apply');
-	enforce_routing(uci, _cmn.load_settings(uci));
+	enforce_routing(uci, _cmn.load_settings(uci, 'main'));
 	// Our prefix stays on the bridge, so the release can never be observed.
 	netifd_says({ media: [ hinted('media') ] });
 	capture_log();

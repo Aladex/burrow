@@ -59,8 +59,9 @@ Melde dich nach der Installation bei LuCI ab und wieder an, dann öffne
 **VPN → burrow**. Drücke unter **Providers** auf **+ Add account**, wähle den
 Anbieter und einen Namen für das Konto und melde dich an, wie es verlangt wird
 (bei WireGuard importierst du eine `.conf` in der Zeile des neuen Kontos).
-Wähle dieses Konto für die Instanz `main`, ihre Standorte und drücke
-**Save and reconnect**. Ohne LuCI installiere nur `burrow` und das
+Drücke unter **Instances** auf **Add instance**, gib ihr einen Namen und
+wähle dieses Konto, dann ihre Standorte, und drücke **Save and reconnect**.
+Ohne LuCI installiere nur `burrow` und das
 Anbieterpaket und arbeite über die [Konfiguration](docs/configuration.de.md)
 und die [Befehlszeile](docs/cli.de.md).
 

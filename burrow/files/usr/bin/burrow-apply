@@ -7,13 +7,20 @@
 
 'use strict';
 
+import { cursor } from 'uci';
+
 const _apply = require('burrow.apply');
 const _common = require('burrow.common');
-const log = _common.log,
-      validate_instance = _common.validate_instance;
+const log = _common.log;
 
-// Optional argument: the instance to apply (default 'main').
-let instance = (length(ARGV) > 0 ? validate_instance(ARGV[0]) : null) || 'main';
+// The instance to apply: the argument, or the only instance there is. With
+// none or several and no argument it says which exist and exits non-zero.
+let pick = _common.cli_instance(cursor(), ARGV);
+if (pick.error) {
+	warn('burrow-apply: ' + pick.error + '\n');
+	exit(2);
+}
+let instance = pick.name;
 let res = _apply.run_apply(instance);
 
 if (res.skipped) {

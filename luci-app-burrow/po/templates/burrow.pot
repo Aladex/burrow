@@ -810,10 +810,6 @@ msgstr ""
 msgid "Instance \"%s\" deleted."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1514
-msgid "Instance \"%s\" was reset to defaults."
-msgstr ""
-
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4993
 msgid ""
 "Instance disabled. Its networks are back on normal routing, IPv6 included. "
@@ -940,6 +936,12 @@ msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2831
 msgid "No %s server forwards IPv6, so this would empty the list."
+msgstr ""
+
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1128
+msgid ""
+"No VPN instance yet. Add instance creates one: it runs its own tunnel on one "
+"of your accounts."
 msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:2947
@@ -1116,11 +1118,6 @@ msgid ""
 "routing from here."
 msgstr ""
 
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1115
-msgid ""
-"Removes the key registration and returns every setting of main to its default"
-msgstr ""
-
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4203
 msgid "Removing %s…"
 msgstr ""
@@ -1140,15 +1137,6 @@ msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5006
 msgid "Renewing the key registration…"
-msgstr ""
-
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1118
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1453
-msgid "Reset settings"
-msgstr ""
-
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1446
-msgid "Reset the settings of \"main\"?"
 msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3572
@@ -1745,14 +1733,6 @@ msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5161
 msgid "locations"
-msgstr ""
-
-#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1437
-msgid ""
-"main is the default instance and cannot be deleted; this clears it instead. "
-"The tunnel is taken down, its key registration is removed at the provider, "
-"the key, interface and firewall objects are removed, and every setting "
-"returns to its default. Other instances are not affected."
 msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:1073

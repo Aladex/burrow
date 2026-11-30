@@ -6,23 +6,30 @@
 
 'use strict';
 
+import { cursor } from 'uci';
+
 const rotate = require('burrow.rotate').rotate;
 const _common = require('burrow.common');
-const log = _common.log,
-      validate_instance = _common.validate_instance;
+const log = _common.log;
 
-// Optional argument: the instance to rotate (default 'main').
-let instance = (length(ARGV) > 0 ? validate_instance(ARGV[0]) : null) || 'main';
+// The instance to rotate: the argument, or the only instance there is. With
+// none or several and no argument it says which exist and exits non-zero.
+let pick = _common.cli_instance(cursor(), ARGV);
+if (pick.error) {
+	warn('burrow-rotate: ' + pick.error + '\n');
+	exit(2);
+}
+let instance = pick.name;
 let res = rotate(null, instance);
 
 if (res.ok) {
-	printf('burrow-rotate: connected to %s\n', res.server);
+	printf('burrow-rotate: %s connected to %s\n', instance, res.server);
 	exit(0);
 }
 if (res.skipped) {
-	printf('burrow-rotate: skipped (%s)\n', res.reason);
+	printf('burrow-rotate: %s skipped (%s)\n', instance, res.reason);
 	exit(0);
 }
 
-log('rotation failed: ' + (res.error || 'unknown error'));
+log(instance + ': rotation failed: ' + (res.error || 'unknown error'));
 exit(1);

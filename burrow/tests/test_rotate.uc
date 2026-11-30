@@ -168,23 +168,23 @@ SV.write(SV.doc(SERVERS), cpath);
 // ── 4. rotation state persistence: the daemon's attempt clock survives a
 //       restart, record() merges without clobbering, per-instance isolation ─
 {
-	unlink(RUN + '/burrow_rotate_state.json');
-	eq('last_attempt 0 when no state', _rotate.last_attempt_ts(), 0);
-	_rotate.mark_attempt(1000);
-	eq('last_attempt persisted', _rotate.last_attempt_ts(), 1000);
-	_rotate.record({ last_success: 2000, server: 'NL#1' });
-	eq('record keeps last_attempt', _rotate.last_attempt_ts(), 1000);
-	eq('record merged last_success', _rotate.read_state().last_success, 2000);
-	_rotate.mark_attempt(3000);
-	eq('mark_attempt keeps last_success', _rotate.read_state().last_success, 2000);
-	unlink(RUN + '/burrow_rotate_state.json');
+	unlink(RUN + '/burrow_rotate_state_main.json');
+	eq('last_attempt 0 when no state', _rotate.last_attempt_ts('main'), 0);
+	_rotate.mark_attempt(1000, 'main');
+	eq('last_attempt persisted', _rotate.last_attempt_ts('main'), 1000);
+	_rotate.record({ last_success: 2000, server: 'NL#1' }, 'main');
+	eq('record keeps last_attempt', _rotate.last_attempt_ts('main'), 1000);
+	eq('record merged last_success', _rotate.read_state('main').last_success, 2000);
+	_rotate.mark_attempt(3000, 'main');
+	eq('mark_attempt keeps last_success', _rotate.read_state('main').last_success, 2000);
+	unlink(RUN + '/burrow_rotate_state_main.json');
 
 	unlink(RUN + '/burrow_rotate_state_media.json');
-	_rotate.mark_attempt(1000);
+	_rotate.mark_attempt(1000, 'main');
 	_rotate.mark_attempt(2000, 'media');
-	eq('main rotate state isolated', _rotate.last_attempt_ts(), 1000);
+	eq('main rotate state isolated', _rotate.last_attempt_ts('main'), 1000);
 	eq('media rotate state isolated', _rotate.last_attempt_ts('media'), 2000);
-	unlink(RUN + '/burrow_rotate_state.json');
+	unlink(RUN + '/burrow_rotate_state_main.json');
 	unlink(RUN + '/burrow_rotate_state_media.json');
 }
 
@@ -192,8 +192,8 @@ SV.write(SV.doc(SERVERS), cpath);
 //       interface's addresses stay the registration's ───────────────────
 {
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local',
-			country_code: 'nl', city_code: '', cache_dir: cdir } },
+		burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow', provider: 'local',
+			country_code: 'nl', city_code: '' } },
 		network: { burrow: { '.type': 'interface', proto: 'wireguard',
 			private_key: KEY, vpn_type: 'burrow', addresses: [ '10.64.1.2/32', 'fd64::1:2/128' ] } }
 	};
@@ -268,7 +268,7 @@ SV.write(SV.doc(SERVERS), cpath);
 {
 	unlink(_registration.STORE);
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'rotdeny', cache_dir: cdir } },
+		burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow', provider: 'rotdeny' } },
 		network: { burrow: { '.type': 'interface', proto: 'wireguard' } }
 	};
 	let uci = cursor();
@@ -277,7 +277,7 @@ SV.write(SV.doc(SERVERS), cpath);
 	let r = ensure_registration(uci, _instance.resolve(uci, 'main'));
 	ok('ensure_registration reports the provider\'s refusal',
 		r.ok === false && r.error.code == 'not_logged_in');
-	let a = apply(uci);
+	let a = apply(uci, 'main');
 	ok('apply reports the provider\'s refusal', a.state == 'failure' && a.code == 'not_logged_in' &&
 		a.error == 'not logged in');
 	ok('no key was persisted', global.MOCK_UCI.network.burrow.private_key == null);
@@ -291,7 +291,7 @@ SV.write(SV.doc(SERVERS), cpath);
 {
 	unlink(_registration.STORE);
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local', cache_dir: cdir } },
+		burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow', provider: 'local' } },
 		network: {}
 	};
 	let uci = cursor();
@@ -350,10 +350,10 @@ SV.write(SV.doc(SERVERS), cpath);
 {
 	unlink(_registration.STORE);
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local', cache_dir: cdir } },
+		burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow', provider: 'local' } },
 		network: { burrow: { '.type': 'interface', proto: 'wireguard' } }
 	};
-	let r = rotate(cursor());
+	let r = rotate(cursor(), 'main');
 	ok('rotation skips an instance with no keypair', r.skipped == true);
 	ok('and says why', index(r.reason || '', 'keypair') >= 0);
 
@@ -361,20 +361,20 @@ SV.write(SV.doc(SERVERS), cpath);
 	global.MOCK_UCI.network.burrow.private_key = KEY;
 	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
 		expires_at: time() - 10 }, KEY, null, null, 'local1');
-	let r2 = rotate(cursor());
+	let r2 = rotate(cursor(), 'main');
 	ok('rotation reports an expired registration', r2.registration_expired == true);
 	ok('and does not pretend it merely failed', index(r2.error || '', 'expired') >= 0);
 
 	// A valid registration lets it get as far as needing the server list.
 	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
 		expires_at: time() + 86400 }, KEY, null, null, 'local1');
-	let r3 = rotate(cursor());
+	let r3 = rotate(cursor(), 'main');
 	ok('a valid registration passes the guard', r3.registration_expired == null);
 	unlink(_registration.STORE);
 
 	// Without an account there is nothing to rotate with.
 	delete global.MOCK_UCI.burrow.main.account;
-	let r4 = rotate(cursor());
+	let r4 = rotate(cursor(), 'main');
 	ok('rotation skips an instance without an account', r4.skipped == true && r4.runnable === false);
 	global.MOCK_UCI.burrow.main.provider = 'local';
 
@@ -398,10 +398,10 @@ SV.write(SV.doc(SERVERS), cpath);
 // ── 8. rotate(): every candidate fails off-device (ifup fails), so the
 //       previous peer must be restored untouched ───────────────────────────
 {
-	unlink(RUN + '/burrow_rotate.lock');
+	unlink(RUN + '/burrow_rotate_main.lock');
 	global.MOCK_UCI = {
-		burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'local',
-			country_code: 'nl', city_code: '', cache_dir: cdir, enabled: '1' } },
+		burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance', interface: 'burrow', provider: 'local',
+			country_code: 'nl', city_code: '', enabled: '1' } },
 		network: {
 			burrow: { '.type': 'interface', proto: 'wireguard',
 				private_key: KEY, vpn_type: 'burrow' },
@@ -411,7 +411,7 @@ SV.write(SV.doc(SERVERS), cpath);
 		}
 	};
 	let uci = cursor();
-	let res = rotate(uci);
+	let res = rotate(uci, 'main');
 	ok('rotate reports total failure', res.error != null);
 	eq('rotate restored the previous peer', res.restored, true);
 	let peer = global.MOCK_UCI.network.peer0;
@@ -422,9 +422,9 @@ SV.write(SV.doc(SERVERS), cpath);
 
 	// A pinned fixed server skips rotation entirely.
 	global.MOCK_UCI.burrow.main.fixed_server = 'NL#2';
-	eq('rotate skips a pinned server', rotate(cursor()).reason, 'fixed server configured');
+	eq('rotate skips a pinned server', rotate(cursor(), 'main').reason, 'fixed server configured');
 	delete global.MOCK_UCI.burrow.main.fixed_server;
-	unlink(RUN + '/burrow_rotate.lock');
+	unlink(RUN + '/burrow_rotate_main.lock');
 }
 
 // ── 9. routing detection: none vs manual vs steered vs auto ──────────────

@@ -53,10 +53,10 @@ function eq(label, got, want) {
 
 function config(extra) {
 	let main = { '.type': 'instance', provider: 'wireguard', interface: 'burrow', enabled: '1', hop_mode: 'standard',
-		cache_dir: RUN, auto_routing: '1', vpn_dns: 'config', locations: [ 'de' ] };
+		auto_routing: '1', vpn_dns: 'config', locations: [ 'de' ] };
 	for (let k, v in (extra || {}))
 		main[k] = v;
-	global.MOCK_UCI = { burrow: { main: main }, network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: RUN }, main: main }, network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } },
 		firewall: {}, dhcp: {} };
 	return cursor();
 }
@@ -266,7 +266,7 @@ stuck_then_replaced('unregister busy during the reset', function() {
 	let u = config();
 	global.MOCK_UCI.burrow.wireguard2 = { '.type': 'account', provider: 'wireguard', label: 'Office', n: '2' };
 	global.MOCK_UCI.burrow.media = { '.type': 'instance', account: 'wireguard2', interface: 'pv_media', enabled: '1',
-		hop_mode: 'standard', cache_dir: RUN, auto_routing: '0', vpn_dns: 'config', locations: [ 'de' ] };
+		hop_mode: 'standard', auto_routing: '0', vpn_dns: 'config', locations: [ 'de' ] };
 	global.MOCK_UCI.network.pv_media = { '.type': 'interface', nohostroute: '1', auto: '1' };
 	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' },
 		{ interface: 'pv_media', up: true, proto: 'wireguard' } ] }; };

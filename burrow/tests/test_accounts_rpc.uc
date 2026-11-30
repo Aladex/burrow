@@ -48,10 +48,11 @@ const deleted_before = readfile(DELETED);
 _registration.forget('main');
 _registration.forget('media');
 
-// The configuration a fresh install ships: the 'main' instance, no account.
+// An instance 'main' with no account yet, next to the shared options.
 global.MOCK_UCI = {
-	burrow: { main: { '.type': 'instance', account: '', enabled: '0', interface: 'burrow', auto_routing: '1',
-		ipv6_mode: 'block', vpn_dns: 'off', cache_dir: RUN, cache_refresh_interval: '21600' } },
+	burrow: { globals: { '.type': 'globals', cache_dir: RUN, cache_refresh_interval: '21600' },
+		main: { '.type': 'instance', account: '', enabled: '0', interface: 'burrow', auto_routing: '1',
+		ipv6_mode: 'block', vpn_dns: 'off' } },
 	network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } },
 	firewall: {}, dhcp: {}
 };

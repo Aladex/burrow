@@ -24,6 +24,8 @@ const _common = require('burrow.common');
 // apply, the rpcd request behind it and the page in front of that, with no
 // bound anywhere on the path.
 const UBUS_TIMEOUT_S = '5';
+// Every operation is on a named instance: there is no default one.
+const NO_INSTANCE = 'a valid instance name is required; there is no default instance';
 const DEFAULT_KEEPALIVE = _common.DEFAULT_KEEPALIVE,
       APPLY_STATUS_FILE = _common.APPLY_STATUS_FILE,
       APPLY_LOCK_FILE = _common.APPLY_LOCK_FILE,
@@ -1266,7 +1268,9 @@ function catch_up_locked(uci, name) {
 // Returns { ok, caught_up, dns_applied?, restarted?, waiting_for_uplink?,
 // activation_pending?, error? }; caught_up is false when nothing was owed.
 function catch_up(uci, instance, res, held) {
-	let name = validate_instance(instance) || 'main';
+	let name = validate_instance(instance);
+	if (!name)
+		return { ok: false, caught_up: false, error: { code: 'invalid_input', message: NO_INSTANCE } };
 	// Cheap first look without the lock, for a caller that does not hold it.
 	if (!held) {
 		res = res || _instance.resolve(uci, name);
@@ -1301,7 +1305,9 @@ function owes_activation(uci, name) {
 // change has still not been brought up (catch_up). A tunnel left running on
 // the old key would stop working the moment the provider dropped it.
 function renew_registration(uci, instance, wait_ms, due_only) {
-	let name = validate_instance(instance) || 'main';
+	let name = validate_instance(instance);
+	if (!name)
+		return { ok: false, error: { code: 'invalid_input', message: NO_INSTANCE } };
 	// The renewal and its catch-up are one operation under the instance lock.
 	let out = _registration.with_instance(name, function() {
 		let cur = current(uci, name);
@@ -1331,7 +1337,9 @@ function renew_registration(uci, instance, wait_ms, due_only) {
 }
 
 function apply(uci, instance, wait_ms) {
-	let name = validate_instance(instance) || 'main';
+	let name = validate_instance(instance);
+	if (!name)
+		return { state: 'failure', error: NO_INSTANCE, code: 'invalid_input' };
 	// The whole apply under the instance lock: no renewal, catch-up,
 	// rotation, disconnect or teardown of this instance runs in the middle of
 	// it, and it starts from the settings as they are once it has the lock.
@@ -1445,7 +1453,9 @@ function apply_status_report(now) {
 // (the status file is only what the UI reads), and its own stale reclamation
 // is the second recovery path for a killed worker.
 function run_apply(instance) {
-	let name = validate_instance(instance) || 'main';
+	let name = validate_instance(instance);
+	if (!name)
+		return { state: 'failure', error: NO_INSTANCE };
 	let lock = _common.acquire_lock(APPLY_LOCK_FILE, APPLY_MAX_RUNTIME);
 	if (!lock) {
 		// The lock ages out on its own, but the status record knows sooner: a
@@ -1533,7 +1543,9 @@ function start_apply(instance) {
 // for no IPv6 guard while the instance keeps running; this is the other thing.
 // The next apply re-enables everything.
 function disconnect(uci, instance, wait_ms) {
-	let name = validate_instance(instance) || 'main';
+	let name = validate_instance(instance);
+	if (!name)
+		return { error: NO_INSTANCE, code: 'invalid_input' };
 	// The whole disconnect under the instance lock, from the settings as they
 	// are once it has it: the DNS override goes with the rest of the
 	// enforcement, and a catch-up must not put it back or bring the tunnel up
@@ -1586,7 +1598,9 @@ function disconnect(uci, instance, wait_ms) {
 // secret store. Both go too (burrow.registration unregister), or the dropped
 // key keeps occupying a device slot.
 function clear_credentials(uci, instance, wait_ms) {
-	let name = validate_instance(instance) || 'main';
+	let name = validate_instance(instance);
+	if (!name)
+		return { error: NO_INSTANCE, code: 'invalid_input' };
 	// One operation under the instance lock, from taking the tunnel down to
 	// removing the key: a registration cannot land between giving the old one
 	// up and removing its key, and a clear that has to wait for another
@@ -1710,17 +1724,15 @@ function create_instance(uci, name, account, wait_ms) {
 }
 
 // Delete an instance: stamped routing/firewall objects, the netifd
-// interface + peer, and the config section. 'main' is special — it anchors
-// the shared cache options and the UI, so instead of deleting the section
-// its options are reset to the shipped defaults (the migration stamp is
-// kept).
+// interface + peer, and the config section. Every instance is deleted the
+// same way; the shared options and the schema stamp live in `globals`.
 function delete_instance(uci, name, wait_ms) {
 	if (!validate_instance(name) || validate_instance(name) != name)
 		return { error: 'no such instance' };
 	// One operation under the instance lock, from giving the registration up
-	// to removing (or, for 'main', resetting) the configuration: nothing can
-	// register for the instance, catch it up or bring it back in between,
-	// and whatever waited for the lock finds it gone (or reset) afterwards.
+	// to removing the configuration: nothing can register for the instance,
+	// catch it up or bring it back in between, and whatever waited for the
+	// lock finds it gone afterwards.
 	let out = _registration.with_instance(name, function() {
 		let cur = current(uci, name);
 		if (!cur.ok)
@@ -1754,19 +1766,8 @@ function delete_instance(uci, name, wait_ms) {
 				uci.delete('network', iface);
 			uci.commit('network');
 
-			// The configuration last. 'main' is reset to the shipped defaults
-			// instead (the migration stamp is kept): it anchors the shared
-			// cache options and the UI.
-			if (name == 'main') {
-				let all = uci.get_all('burrow', 'main');
-				for (let k in all) {
-					if (substr(k, 0, 1) == '.' || k == 'config_version')
-						continue;
-					uci.delete('burrow', 'main', k);
-				}
-			} else {
-				uci.delete('burrow', name);
-			}
+			// The configuration last.
+			uci.delete('burrow', name);
 			uci.commit('burrow');
 			return { guard: guard };
 		}, true);
@@ -1775,8 +1776,7 @@ function delete_instance(uci, name, wait_ms) {
 		}
 		_underlay.unpark(name);
 		restore_wan_default(snap);
-		return (name == 'main') ? { ok: true, reset: name, interface: iface } :
-			{ ok: true, deleted: name, interface: iface };
+		return { ok: true, deleted: name, interface: iface };
 	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (type(out.error) == 'object')
 		return { error: out.error.message, code: out.error.code };

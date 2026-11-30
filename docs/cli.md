@@ -12,13 +12,17 @@ line, as root, all of them are open.
 Sessions, server lists and provider options belong to an **account**
 (`config account` in `/etc/config/burrow`; a router may hold several of one
 provider). A method that acts on one takes `account`. Left out, the account
-of `instance` (default `main`) is used; `provider` instead names the
-provider's account while it has exactly one, and is refused with
-`code: 'invalid_input'` when it has several (`no_account` when it has none).
+of `instance` is used; `provider` instead names the provider's account while
+it has exactly one, and is refused with `code: 'invalid_input'` when it has
+several (`no_account` when it has none).
+
+There is no default instance: a method that acts on an instance needs
+`instance`, and without it answers `code: 'invalid_input'` with an error
+that says so; an instance that does not exist is `no such instance`. The
+examples use an instance named `home`.
 
 ```bash
-ubus call burrow status                    # runtime state of 'main'
-ubus call burrow status '{"instance":"media"}'
+ubus call burrow status '{"instance":"home"}'   # runtime state of one instance
 ubus call burrow instances                 # status of every configured instance
 ubus call burrow providers                 # the installed providers and what they offer
 ubus call burrow accounts                  # the accounts: provider, label, instances, plan tier
@@ -39,18 +43,18 @@ ubus call burrow locations '{"account":"nord1"}'        # the cached country/cit
 ubus call burrow servers '{"account":"proton1","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
 ubus call burrow refresh_locations '{"account":"proton1"}'   # async server-list refresh
 ubus call burrow refresh_status '{"account":"proton1"}'      # progress of that refresh
-ubus call burrow external_ip '{"instance":"main"}'       # public IP as seen through the tunnel
-ubus call burrow key_renew '{"instance":"main"}'         # renew the key registration now
-ubus call burrow apply '{"instance":"main"}'             # rebuild the peer, bring the tunnel up; waits
-ubus call burrow apply_start '{"instance":"main"}'       # the same, detached; returns at once
+ubus call burrow external_ip '{"instance":"home"}'       # public IP as seen through the tunnel
+ubus call burrow key_renew '{"instance":"home"}'         # renew the key registration now
+ubus call burrow apply '{"instance":"home"}'             # rebuild the peer, bring the tunnel up; waits
+ubus call burrow apply_start '{"instance":"home"}'       # the same, detached; returns at once
 ubus call burrow apply_status                          # progress/outcome of that apply
-ubus call burrow rotate_now '{"instance":"main"}'       # one-shot rotation
-ubus call burrow disconnect '{"instance":"main"}'       # instance off, tunnel down, routing released
-ubus call burrow clear_credentials '{"instance":"main"}' # key and registration gone, settings kept
+ubus call burrow rotate_now '{"instance":"home"}'       # one-shot rotation
+ubus call burrow disconnect '{"instance":"home"}'       # instance off, tunnel down, routing released
+ubus call burrow clear_credentials '{"instance":"home"}' # key and registration gone, settings kept
 ubus call burrow create_instance '{"instance":"media","account":"nord1"}'
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","preview":true}'  # what the move changes
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","confirm":{"vpn_dns":"off"}}'
-ubus call burrow delete_instance '{"instance":"media"}'  # 'main' is reset, not deleted
+ubus call burrow delete_instance '{"instance":"media"}'  # tunnel, registration, interface and section
 ubus call burrow provider_rpc '{"account":"proton1","method":"client_versions"}'
 ubus call burrow provider_rpc_write '{"account":"wireguard1","method":"...","args":{...}}'
 ubus call burrow set_provider_options '{"account":"proton1","values":{"app_version":""}}'
@@ -118,10 +122,10 @@ out again.
 
 ```json
 {
-  "instance": "main", "provider": "proton", "account": "proton1", "account_label": "Home",
+  "instance": "home", "provider": "proton", "account": "proton1", "account_label": "Home",
   "account_pending": null, "plan": { "tier": 2, "known": true, "note": null },
   "runnable": true, "hop_mode": "standard",
-  "enabled": true, "configured": true, "fixed": false, "interface": "burrow",
+  "enabled": true, "configured": true, "fixed": false, "interface": "pv_home",
   "state": "connected", "gateway": "NL#112", "entry": null,
   "location": { "country": "nl", "city": "nl-amsterdam" },
   "endpoint": "185.107.56.180:51820", "latest_handshake_seconds": 38,
@@ -173,12 +177,14 @@ ubus call burrow servers '{"account":"proton1","locations":["us"],"hop_mode":"st
 
 ```sh
 burrow-apply [instance]        # connect one instance now; prints the result, exit 1 on failure
-burrow-rotate [instance]       # rotate one instance now
+burrow-rotate [instance]       # rotate one instance now, exit 1 on failure
 burrow-cache-update [list]     # refresh one server list, or every list in use
 burrow-uplink                  # one pass of the tunnel's own path; prints what it did per instance
 ```
 
-`instance` defaults to `main`. A server list is named by its provider
+Without `instance`, `burrow-apply` and `burrow-rotate` act on the only
+instance there is; with none, or with several, they exit with status 2 and
+name the instances that exist. A server list is named by its provider
 (`proton`, shared by every Proton account) or `account:<id>` for an account
 that keeps a list of its own (`account:wireguard1`). `burrow-apply` is the worker the page's
 asynchronous apply runs; `burrow-rotate` and `burrow-cache-update` are the

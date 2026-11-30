@@ -61,9 +61,11 @@ tens of seconds. The page follows the apply and reports its outcome.
 
 ## Signing in
 
-A fresh install ships with one instance, `main`, and no account. Add the
-account on **Providers** first; the form of `main` then offers it under
-**Account**, already chosen when it is the only one. An account whose list or
+A fresh install ships with no instance and no account. Add the account on
+**Providers** first, then the instance with **Add instance** on the Instances
+tab, which offers the account, already chosen when it is the only one. Until
+then the Instances tab says there is no instance yet and points to **Add
+instance**. An account whose list or
 keys need a sign-in shows a **Sign in** button on its row on Providers, and
 the Instances tab says when an instance needs it. When you add an instance on
 an account that is not signed in yet, the page offers the sign-in right away.
@@ -137,8 +139,8 @@ know:
   empty list — but only while no instance holds a registration of the old
   identity. Removing the last file does not free the identity: a
   registration keeps it, and the instance keeps its key and addresses. The
-  refusal names the instances: press **Reset settings** (on `main`) or
-  **Delete** on each and set it up again, or press **Replace the identity** on
+  refusal names the instances: press **Delete** on each and set it up
+  again, or press **Replace the identity** on
   the refusal and confirm. The record is then forgotten, the file is imported,
   and the instances named get the new key, addresses and DNS at their next key
   renewal (within a day).
@@ -150,8 +152,8 @@ know:
 
 ![Adding an instance](screenshots/provider-choice.png)
 
-Every instance runs its own WireGuard interface (`burrow` for `main`,
-`pv_<name>` for the others), its own key and registration with its provider,
+Every instance runs its own WireGuard interface (`pv_<name>`), its own key
+and registration with its provider,
 its own locations and schedule, and, when it steers traffic, its own routing
 table and firewall zone. Instances of one account share its session and its
 server list; instances of different accounts, of one service or of several,
@@ -168,12 +170,13 @@ others offer **Edit**.
 
 **Delete** on a row takes the tunnel down, removes its key registration at the
 provider, and removes its interface, firewall objects and settings; networks
-routed through it fall back to your other routes. On `main` the button is
-**Reset settings**: the section stays, because it anchors the shared cache
-settings, and every option returns to its default.
+routed through it fall back to your other routes. Every instance is deleted
+the same way, the last one too; the page then selects the row that took the
+deleted one's place, or says there is no instance left.
 
-Typical use: `main` for the LAN and a second instance for a guest network or a
-media device that should exit in another country, or through another provider.
+Typical use: one instance for the LAN and a second one for a guest network or
+a media device that should exit in another country, or through another
+provider.
 
 ## Connection
 

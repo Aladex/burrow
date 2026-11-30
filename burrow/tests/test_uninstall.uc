@@ -645,6 +645,43 @@ function nothing_owed() {
 	unlink(ROT.UNINSTALL_MARK);
 }
 
+// ── 7b. the program with no instance, and with only `main` ────────────────
+// No instance is special and none ships, so the removal may meet a config
+// with none at all (the objects of instances deleted by hand still out
+// there), or with a single kept `main`. Both take everything back, like the
+// populated router above.
+{
+	let run_removal = function(burrow) {
+		populate();
+		global.MOCK_UCI.burrow = burrow;
+		writefile(UBUS_OK, '');
+		let cfgfile = STATE + '/uninstall-uci.json';
+		writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+		let p = popen('BURROW_MOCK_UCI=' + cfgfile + ' ' + (getenv('UCODE') || 'ucode') + ' ' +
+			(getenv('PVT_UCODE_L') || '') + ' ' + getenv('PVT_TESTS') +
+			'/../files/usr/bin/burrow-uplink --uninstall 2>/dev/null; echo "rc=$?"', 'r');
+		let out = p ? trim(p.read('all') || '') : '';
+		if (p)
+			p.close();
+		unlink(cfgfile);
+		unlink(UBUS_OK);
+		unlink(ROT.UNINSTALL_MARK);
+		return out;
+	};
+	let out = run_removal({ globals: { '.type': 'globals' } });
+	ok('with no instance the removal takes everything back and reloads',
+		match(out, /"uninstalled": true/) && match(out, /"reloaded": true/) && match(out, /rc=0$/), out);
+	ok('every tunnel it finds is an orphan, and goes',
+		match(out, /"burrow"/) && match(out, /"pv_media"/) && match(out, /"pv_old"/), out);
+	eq('its routing tables go too', readfile(RT_TABLES), '100\tmytable\n');
+
+	out = run_removal({ globals: { '.type': 'globals' }, main: instances().main });
+	ok('with only main the removal takes everything back and reloads',
+		match(out, /"uninstalled": true/) && match(out, /"reloaded": true/) && match(out, /rc=0$/), out);
+	ok('main\'s tunnel among them', match(out, /"burrow"/) && match(out, /"pv_old"/), out);
+	eq('and the routing tables', readfile(RT_TABLES), '100\tmytable\n');
+}
+
 // ── 9. a debt that cannot be recorded, a file that cannot be rewritten ────
 // What a removal is about to owe is recorded before anything is committed, so
 // a reload that fails is never forgotten: a record that cannot be written

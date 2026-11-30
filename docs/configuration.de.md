@@ -8,9 +8,12 @@ settings* (Erweiterte Einstellungen):
 ![Erweiterte Einstellungen](screenshots/advanced.png)
 
 Ein `config account`-Abschnitt pro Dienstkonto, mit dem du dich anmeldest,
-und ein `config instance`-Abschnitt pro Tunnel; `main` ist die Standardinstanz
-und die, die eine frische Installation mitbringt. Geheimnisse werden hier nie
-gespeichert: Sitzung und Token eines Kontos liegen in einer nur für root
+ein `config instance`-Abschnitt pro Tunnel und ein Abschnitt
+`config globals 'globals'` mit den Optionen, die sich alle Instanzen teilen.
+Eine frische Installation bringt nur `globals` mit: Jede Instanz fügst du selbst
+hinzu, mit **Add instance** auf der Seite oder `create_instance`
+([Befehlszeile](cli.de.md)), und kein Instanzname ist besonders. Geheimnisse
+werden hier nie gespeichert: Sitzung und Token eines Kontos liegen in einer nur für root
 lesbaren Datei unter `/etc/burrow/accounts`, die Schlüsselregistrierungen in
 einer weiteren unter `/etc/burrow`, und der private WireGuard-Schlüssel am
 verwalteten Netzwerk-Interface in `/etc/config/network`.
@@ -22,10 +25,10 @@ config account 'proton1'
 	option n '1'
 	option proton_app_version ''      # eine Anbieteroption: <provider>_<option>
 
-config instance 'main'
+config instance 'home'
 	option account 'proton1'            # kein Standard: nicht lauffähig, bis gesetzt
-	option enabled '0'
-	option interface 'burrow'
+	option enabled '1'
+	option interface 'pv_home'
 	option hop_mode 'standard'
 	list locations 'ch'
 	list locations 'nl-amsterdam'
@@ -38,6 +41,7 @@ config instance 'main'
 config globals 'globals'
 	option cache_dir ''
 	option cache_refresh_interval '21600'
+	option config_version '4'
 ```
 
 ## Konten
@@ -73,8 +77,8 @@ einer Zeile im Log.
 |---|---|---|
 | `account` | — | Das Konto dieser Instanz: die ID eines `config account`-Abschnitts. Es gibt keinen Standard; bis sie gesetzt ist, ist die Instanz nicht lauffähig, und burrow sagt das, statt ein Konto zu raten. Ein `option provider` aus einer früheren Version wird ignoriert, und der Status verlangt ein Konto |
 | `account_pending` | — | Intern: das Ziel eines Kontowechsels, der nicht abgeschlossen wurde (`set_instance_account`), die ID des neuen Kontos. Solange es gesetzt ist, startet burrow für die Instanz nichts, und Kill Switch und IPv6-Sperre bleiben bestehen; burrow entfernt es, wenn der Wechsel abgeschlossen ist ([Befehlszeile](cli.de.md)). Nicht bearbeiten |
-| `enabled` | `0` | Hauptschalter; eine frische Installation wird deaktiviert ausgeliefert. Verbinden schaltet sie ein, **Disable** aus |
-| `interface` | `burrow` | Verwaltetes WireGuard-Interface, 1 bis 15 Zeichen; eine hinzugefügte Instanz bekommt `pv_<name>` |
+| `enabled` | `0` | Hauptschalter. Eine Instanz, die mit einem Konto hinzugefügt wird, beginnt eingeschaltet, eine ohne Konto ausgeschaltet. Verbinden schaltet sie ein, **Disable** aus |
+| `interface` | `pv_<name>` | Verwaltetes WireGuard-Interface, 1 bis 15 Zeichen. **Add instance** schreibt `pv_<name>`; das ist auch der Name, der einer Instanz ohne diese Option gehört |
 | `routing_table` | — | Eigene Routing-Tabelle (`ip4table`/`ip6table` am Interface); leer heißt die Haupttabelle. Gelenktes Routing braucht eine: Die Seite trägt den Namen des Interfaces ein, wenn du gelenkte Netze ankreuzt, während sie leer ist. Eine eigene Tabelle mit eigenen Routen oder Regeln wird als manuelles Routing erkannt und nicht angefasst ([Traffic-Routing](routing.de.md)) |
 | `mtu` | — | Interface-MTU, 1280 bis 1500; leer ist der netifd-Standard (1420). Die Seite empfiehlt WAN-MTU − 80 |
 | `hop_mode` | der erste des Anbieters | Eine der Verbindungsarten des Anbieters: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. Ein Modus, den der Anbieter nicht anbietet, macht die Instanz nicht lauffähig; auf einen anderen fällt sie nie zurück |
@@ -89,27 +93,47 @@ einer Zeile im Log.
 | `watchdog` | `0` | Automatisch neu verbinden, wenn der Tunnel 60 s lang connecting, degraded oder disconnected bleibt; die Pause zwischen fehlgeschlagenen Versuchen verdoppelt sich von 2 bis 15 Minuten. Nur über den Handshake; ignoriert, solange ein Server angepinnt ist |
 | `verify_timeout` | `8` | Sekunden, die auf einen WireGuard-Handshake gewartet wird, bevor ein Server aufgegeben wird, 2 bis 30 |
 | `max_retries` | `10` | Kandidaten-Server, die eine Rotation probieren darf, 1 bis 50 (eine ganze Rotation ist ohnehin auf 300 s begrenzt) |
-| `auto_routing` | `0` | Firewall-Zone anlegen und den gesamten LAN-Traffic durch den Tunnel leiten. Das mitgelieferte `main` setzt sie auf `1`; eine über **Add instance** hinzugefügte Instanz beginnt damit ausgeschaltet. Wird ignoriert, und nichts wird berührt, wenn manuelles Routing erkannt wird |
+| `auto_routing` | `0` | Firewall-Zone anlegen und den gesamten LAN-Traffic durch den Tunnel leiten. Eine über **Add instance** hinzugefügte Instanz beginnt damit ausgeschaltet; die Routing-Wahl auf der Seite setzt sie. Wird ignoriert, und nichts wird berührt, wenn manuelles Routing erkannt wird |
 | `source_network` (Liste) | — | Nur diese Netze (logische Netzwerknamen aus `/etc/config/network`) durch die Instanz leiten, in ihre `routing_table`. Wird nur bei ausgeschaltetem `auto_routing` benutzt; Sind beide gesetzt, gewinnt `auto_routing` |
 | `killswitch` | `0` | Den geleiteten Netzen das WAN sperren, solange der Tunnel unten ist |
 | `ipv6_mode` | `block` | `block` (IPv6 verbieten), `auto` (durch den Tunnel auf Servern, die es weiterleiten, auf den übrigen verboten) oder `off` (IPv6 nicht anfassen). `auto` hängt an den netzspezifischen Regeln des gelenkten Routings und wirkt darum bei `auto_routing`, ohne `source_network` oder ohne `routing_table` wie `block`; was ein Anbieter anbietet, hängt von seinen Servern ab ([Traffic-Routing](routing.de.md)) |
 | `require_ipv6` | `0` | Nur Server berücksichtigen, die IPv6 weiterleiten, beim Verbinden, bei der Rotation und beim Watchdog gleichermaßen. Gilt nur mit `ipv6_mode` `auto`, einem Hop-Modus, der IPv6 tragen kann, und gelenktem Routing; anderswo bleibt der Wert gespeichert, ist aber wirkungslos. Enthält die gewählten Standorte keinen solchen Server, verbindet die Instanz nicht |
 | `vpn_dns` | `off` | Resolver, solange der Tunnel oben ist: `off` (der System-Resolver) oder eine Variante, die der Anbieter erklärt. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, die Resolver der importierten Datei. Die Seite listet sie mit ihren Adressen; eine Variante, die der Anbieter nicht kennt, gilt als `off` |
-| `config_version` | gestempelt | Intern: Die Schemaversion, an der burrows eigene Migrationen hängen. Nicht bearbeiten |
 
 Ein Wert außerhalb seines Bereichs oder nicht von seiner Art fällt auf den
 Standard zurück; ein Interface-Name, der kein gültiger Interface-Name ist, auf
-`burrow`.
+`pv_<name>`.
 
 ## Gemeinsame Optionen
 
-Gelesen aus dem Abschnitt `config globals 'globals'`, wenn es ihn gibt, sonst
-aus `main`. Gemeinsam für jede Instanz jedes Anbieters.
+Gelesen aus dem Abschnitt `config globals 'globals'` und von nirgends sonst;
+ein Instanzabschnitt, der noch eine davon trägt, wird dafür nicht gelesen.
+Gemeinsam für jede Instanz jedes Anbieters.
 
 | Option | Standard | Bedeutung |
 |---|---|---|
 | `cache_dir` | `/tmp` | Verzeichnis der Serverlisten: eine Datei je Anbieter (`burrow_servers_<id>.json`), die sich seine Konten teilen, oder je Konto bei einem Anbieter, dessen Liste dem Konto selbst gehört (`burrow_servers_acct_<account>.json`, WireGuard) |
 | `cache_refresh_interval` | `21600` | Sekunden zwischen Hintergrundaktualisierungen, 60 bis 604800, gezählt seit dem letzten Laden der Liste. Der Daemon startet bei jeder Konfigurationsänderung neu; beim Start aktualisiert er nur eine Liste, die fehlt, nicht lesbar oder älter als dieser Wert ist, und lässt eine jüngere in Ruhe, bis das Intervall abgelaufen ist |
+| `config_version` | gestempelt | Intern: Die Schemaversion, an der burrows eigene Migrationen hängen. Nicht bearbeiten |
+
+## Upgrade von einer Version mit eingebautem `main`
+
+Frühere Versionen brachten eine Instanz `main` mit und hielten darauf den
+Schemastempel und, ohne `globals`-Abschnitt, die gemeinsamen Optionen. Das
+Upgrade verschiebt `config_version`, `cache_dir` und `cache_refresh_interval`
+von `main` nach `globals` (ein Wert, den `globals` schon hat, gewinnt) und
+dann:
+
+- löscht es `main`, wenn es noch der Platzhalter ist, den eine frische
+  Installation bekam: kein Konto, kein unvollendeter Kontowechsel, nicht
+  aktiviert und nichts Eigenes außerhalb seines Abschnitts — kein
+  WireGuard-Interface oder Peer, kein für sein Interface gestempeltes Routing-
+  oder Firewall-Objekt, keine für es registrierte Routing-Tabelle, keine
+  Schlüsselregistrierung;
+- sonst behält es `main` als gewöhnliche Instanz mit dem Namen `main`, die du
+  wie jede andere löschen kannst. Ein behaltenes `main` behält das Interface,
+  das es hatte (`burrow`, wenn sein Abschnitt keines nannte): Sein Schlüssel
+  und die für es gestempelten Objekte tragen diesen Namen.
 
 ## Optionen der Anbieter
 

@@ -89,8 +89,9 @@ if (mode == 'whole') {
 } else if (mode == 'rpc_page' || mode == 'rpc_whole') {
 	let dir = replace(path, /\/[^\/]+$/, '');
 	// One Proton account, of the highest plan, so every server counts.
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow', account: 'proton1',
-		cache_dir: dir }, proton1: { '.type': 'account', provider: 'proton', label: 'Proton', n: '1' } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: dir },
+		main: { '.type': 'instance', interface: 'burrow', account: 'proton1' },
+		proton1: { '.type': 'account', provider: 'proton', label: 'Proton', n: '1' } },
 		network: {} };
 	require('burrow.common').write_account_tier('proton1', 2, require('burrow.common').account_session('proton1'));
 	let all = [];

@@ -611,8 +611,8 @@ function config(sections) {
 		unlink(STATE + '/ifup.log');
 		unlink(STATE + '/ifup-ok');
 		UL.unpark('main');
-		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
-			enabled: '1', cache_dir: RUN, country_code: 'nl' } },
+		global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: RUN }, main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', country_code: 'nl' } },
 			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' },
 				peer_burrow: { '.type': 'wireguard_burrow', interface: 'burrow', endpoint_host: '198.51.100.7',
 					endpoint_port: '51820', public_key: KEY } }, firewall: {}, dhcp: {} };
@@ -869,8 +869,8 @@ function config(sections) {
 		unlink(R.STORE);
 		unlink(STATE + '/accounts/local1.json');
 		UL.unpark('main');
-		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
-			enabled: '1', auto_routing: '1', vpn_dns: 'assigned', cache_dir: RUN, country_code: 'nl' } },
+		global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: RUN }, main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', auto_routing: '1', vpn_dns: 'assigned', country_code: 'nl' } },
 			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } }, firewall: {}, dhcp: {} };
 		let uci = cursor();
 		CACHE.write_cache(CACHE.build_document('local', [ SV.server('NL#1', { country: 'nl', host: '198.51.100.7' }) ]),
@@ -978,8 +978,8 @@ function config(sections) {
 		unlink(STATE + '/accounts/local1.json');
 		unlink(STATE + '/ifup.log');
 		UL.unpark('main');
-		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
-			enabled: '1', auto_routing: '1', vpn_dns: vpn_dns, cache_dir: RUN, country_code: 'nl' } },
+		global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: RUN }, main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', auto_routing: '1', vpn_dns: vpn_dns, country_code: 'nl' } },
 			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } }, firewall: {}, dhcp: {} };
 		let uci = cursor();
 		CACHE.write_cache(CACHE.build_document('local', [ SV.server('NL#1', { country: 'nl', host: '198.51.100.7' }) ]),
@@ -1150,9 +1150,9 @@ function config(sections) {
 		unlink(R.STORE);
 		unlink(STATE + '/accounts/local1.json');
 		UL.unpark('main');
-		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
-			enabled: '1', auto_routing: '1', vpn_dns: vpn_dns, cache_dir: RUN, country_code: 'nl' } },
-			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } }, firewall: {}, dhcp: {} };
+		global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: RUN }, main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', auto_routing: '1', vpn_dns: vpn_dns, country_code: 'nl' } },
+			network: { burrow: { globals: { '.type': 'globals', cache_dir: RUN }, '.type': 'interface', nohostroute: '1', auto: '1' } }, firewall: {}, dhcp: {} };
 		let uci = cursor();
 		CACHE.write_cache(CACHE.build_document('local', [ SV.server('NL#1', { country: 'nl', host: '198.51.100.7' }) ]),
 			CMN.cache_file_path(CMN.load_settings(uci, 'main'), 'local'));
@@ -1211,9 +1211,9 @@ function config(sections) {
 		ifdowns() == downs && R.read('main') != null && uci.get('network', 'burrow', 'private_key') != null,
 		sprintf('%J', [ cl, ifdowns(), downs ]));
 
-	// Resetting 'main': a registration attempted after the local teardown
-	// but before the reset waits for it, and whatever waited finds the
-	// instance reset and creates nothing.
+	// Deleting 'main': a registration attempted after the local teardown
+	// but before the section goes waits for it, and whatever waited finds
+	// the instance gone and creates nothing.
 	uci = setup('assigned');
 	A.apply(uci, 'main');
 	R.io.lock_wait_ms = 300;
@@ -1226,11 +1226,11 @@ function config(sections) {
 	let del = A.delete_instance(uci, 'main');
 	RT.reconcile_endpoint_guard = real_guard;
 	R.io.lock_wait_ms = 90000;
-	check('an apply attempted inside a reset of main waits for it', inner && inner.state == 'failure' &&
+	check('an apply attempted inside a deletion of main waits for it', inner && inner.state == 'failure' &&
 		inner.code == 'busy', sprintf('%J', inner));
-	check('and the reset leaves no registration, no key and no account behind', del.ok === true && del.reset == 'main' &&
-		R.read('main') == null && uci.get('network', 'burrow') == null && uci.get('burrow', 'main', 'account') == null &&
-		uci.get('burrow', 'main', 'provider') == null,
+	check('and the deletion leaves no registration, no key and no section behind', del.ok === true &&
+		del.deleted == 'main' && R.read('main') == null && uci.get('network', 'burrow') == null &&
+		uci.get('burrow', 'main') == null,
 		sprintf('%J', del));
 	uci = setup('assigned');
 	A.apply(uci, 'main');
@@ -1362,7 +1362,7 @@ function config(sections) {
 		unlink(STATE + '/accounts/local1.json');
 		unlink(STATE + '/ifup.log');
 		UL.unpark('main');
-		let main = { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1', cache_dir: RUN,
+		let main = { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1',
 			country_code: 'nl' };
 		for (let k, v in (extra || {}))
 			main[k] = v;
@@ -1717,8 +1717,8 @@ function config(sections) {
 		unlink(R.STORE);
 		unlink(STATE + '/accounts/local1.json');
 		UL.unpark('main');
-		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
-			enabled: '1', cache_dir: RUN, country_code: 'nl' } },
+		global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: RUN }, main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			enabled: '1', country_code: 'nl' } },
 			network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } }, firewall: {}, dhcp: {} };
 		let uci = cursor();
 		CACHE.write_cache(CACHE.build_document('local', [ SV.server('NL#1', { country: 'nl', host: '198.51.100.7' }) ]),

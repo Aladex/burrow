@@ -133,7 +133,7 @@ function next_number(uci, provider, deleted) {
 	for (let id, n in deleted)
 		if (n > floor)
 			floor = n;
-	let settings = _common.load_settings(uci);
+	let settings = _common.load_shared(uci);
 	for (let n = floor + 1; n <= SEQ_MAX; n++) {
 		let id = provider + n;
 		if (!_common.validate_account_id(id))
@@ -306,7 +306,7 @@ function drop_list(uci, scope, opts) {
 	let lock = take_until(_common.cache_lock_path(scope), monotonic() + wait);
 	if (!lock)
 		return fail('busy', 'the account\'s server list is still being refreshed; the removal is retried', { stage: 4 });
-	let list = _common.cache_file_path(_common.load_settings(uci), scope);
+	let list = _common.cache_file_path(_common.load_shared(uci), scope);
 	let status = _common.fetch_status_path(scope);
 	for (let p in [ list, status ])
 		if (p && stat(p))

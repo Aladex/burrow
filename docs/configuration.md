@@ -7,9 +7,12 @@ settings*:
 
 ![Advanced settings](screenshots/advanced.png)
 
-One `config account` section per service account you sign in with, and one
-`config instance` section per tunnel; `main` is the default instance and the
-one a fresh install ships with. Secrets are never stored here: an account's
+One `config account` section per service account you sign in with, one
+`config instance` section per tunnel, and one `config globals 'globals'`
+section with the options every instance shares. A fresh install ships only
+`globals`: each instance is one you add, with **Add instance** on the page or
+`create_instance` ([Command line](cli.md)), and no instance name is special.
+Secrets are never stored here: an account's
 session and tokens live in a root-only file under `/etc/burrow/accounts`, the
 key registrations in another one under `/etc/burrow`, and the WireGuard
 private key on the managed network interface in `/etc/config/network`.
@@ -21,10 +24,10 @@ config account 'proton1'
 	option n '1'
 	option proton_app_version ''      # a provider option: <provider>_<option>
 
-config instance 'main'
+config instance 'home'
 	option account 'proton1'            # no default: not runnable until set
-	option enabled '0'
-	option interface 'burrow'
+	option enabled '1'
+	option interface 'pv_home'
 	option hop_mode 'standard'
 	list locations 'ch'
 	list locations 'nl-amsterdam'
@@ -37,6 +40,7 @@ config instance 'main'
 config globals 'globals'
 	option cache_dir ''
 	option cache_refresh_interval '21600'
+	option config_version '4'
 ```
 
 ## Accounts
@@ -69,8 +73,8 @@ number is ignored and rebuilt from the numbers in use, with a log line.
 |---|---|---|
 | `account` | — | The account this instance uses: the id of a `config account` section. There is no default; until it is set the instance is not runnable, and burrow says so instead of guessing. An `option provider` left from an earlier version is ignored, and the status asks for an account |
 | `account_pending` | — | Internal: the target of a change of account that did not finish (`set_instance_account`), the new account's id. While it is set burrow starts nothing for the instance and keeps its kill switch and IPv6 block; burrow removes it when the change finishes ([Command line](cli.md)). Do not edit |
-| `enabled` | `0` | Master switch; a fresh install ships disabled. A connect turns it on, **Disable** turns it off |
-| `interface` | `burrow` | Managed WireGuard interface, 1 to 15 characters; an added instance gets `pv_<name>` |
+| `enabled` | `0` | Master switch. An instance added on an account starts enabled, one added without an account disabled. A connect turns it on, **Disable** turns it off |
+| `interface` | `pv_<name>` | Managed WireGuard interface, 1 to 15 characters. **Add instance** writes `pv_<name>`; that is also the name an instance without the option owns |
 | `routing_table` | — | Custom routing table (`ip4table`/`ip6table` on the interface); empty means the main table. Steered routing needs one: the page fills in the interface name when you tick steered networks with it empty. A table of your own with your own routes or rules is detected as manual routing and left alone ([Traffic routing](routing.md)) |
 | `mtu` | — | Interface MTU, 1280 to 1500; empty is the netifd default (1420). The page recommends WAN MTU − 80 |
 | `hop_mode` | the provider's first | One of the provider's connection kinds: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. A mode the provider does not offer makes the instance not runnable; it never falls back to another |
@@ -85,26 +89,45 @@ number is ignored and rebuilt from the numbers in use, with a log line.
 | `watchdog` | `0` | Reconnect automatically when the tunnel stays connecting, degraded or disconnected for 60 s; the pause between failed attempts doubles from 2 to 15 minutes. Handshake-based only; ignored while a server is pinned |
 | `verify_timeout` | `8` | Seconds to wait for a WireGuard handshake before a server is given up, 2 to 30 |
 | `max_retries` | `10` | Candidate servers one rotation may try, 1 to 50 (a whole rotation is bounded to 300 s regardless) |
-| `auto_routing` | `0` | Create the firewall zone and route all LAN traffic through the tunnel. The shipped `main` sets it to `1`; an instance added with **Add instance** starts with it off. Ignored, and nothing touched, when manual routing is detected |
+| `auto_routing` | `0` | Create the firewall zone and route all LAN traffic through the tunnel. An instance added with **Add instance** starts with it off; the page's routing choice sets it. Ignored, and nothing touched, when manual routing is detected |
 | `source_network` (list) | — | Steer only these networks (logical network names from `/etc/config/network`) through the instance, into its `routing_table`. Used only with `auto_routing` off; `auto_routing` wins when both are set |
 | `killswitch` | `0` | Block the routed networks from the WAN while the tunnel is down |
 | `ipv6_mode` | `block` | `block` (prohibit IPv6), `auto` (through the tunnel on servers that forward it, prohibited on the others) or `off` (leave IPv6 alone). `auto` rides on the per-network rules of steered routing, so it acts as `block` under `auto_routing`, with no `source_network` or with no `routing_table`; what a provider offers depends on its servers ([Traffic routing](routing.md)) |
 | `require_ipv6` | `0` | Only consider servers that forward IPv6, for the connect, the rotation and the watchdog alike. Applies only with `ipv6_mode` `auto`, a hop mode that can carry IPv6 and steered routing; elsewhere the stored value is kept but inert. When the selected locations hold no such server the instance does not connect |
 | `vpn_dns` | `off` | Resolver while the tunnel is up: `off` (the system resolver) or a variant the provider declares. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, the resolvers of the imported file. The page lists them with their addresses; a variant the provider does not know is treated as `off` |
-| `config_version` | stamped | Internal: the schema version burrow's own migrations key on. Do not edit |
 
 A value outside its range or not of its kind falls back to the default; the
-interface name falls back to `burrow` when it is not a valid interface name.
+interface name falls back to `pv_<name>` when it is not a valid interface
+name.
 
 ## Shared options
 
-Read from the `config globals 'globals'` section when there is one, otherwise
-from `main`. Shared by every instance of every provider.
+Read from the `config globals 'globals'` section and from nowhere else; an
+instance section that still carries one of them is not read for it. Shared by
+every instance of every provider.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `cache_dir` | `/tmp` | Directory of the server lists: one file per provider (`burrow_servers_<id>.json`), shared by its accounts, or per account for a provider whose list is the account's own (`burrow_servers_acct_<account>.json`, WireGuard) |
 | `cache_refresh_interval` | `21600` | Seconds between background refreshes, 60 to 604800, counted from when the list was last fetched. The daemon restarts on every config change; on a start it refreshes only a list that is missing, unreadable or older than this, and leaves a younger one alone until the interval has passed |
+| `config_version` | stamped | Internal: the schema version burrow's own migrations key on. Do not edit |
+
+## Upgrading from a version with a built-in `main`
+
+Earlier versions shipped an instance `main` and kept the schema stamp and,
+without a `globals` section, the shared options on it. The upgrade moves
+`config_version`, `cache_dir` and `cache_refresh_interval` from `main` to
+`globals` (a value `globals` already has wins) and then:
+
+- deletes `main` when it is still the placeholder a fresh install got: no
+  account, no unfinished change of account, not enabled, and nothing of its
+  own outside its section — no WireGuard interface or peer, no routing or
+  firewall object stamped for its interface, no routing table registered for
+  it, no key registration;
+- otherwise keeps it as an ordinary instance named `main`, which you can
+  delete like any other. A kept `main` keeps the interface it had (`burrow`
+  when its section named none): its key and the objects stamped for it carry
+  that name.
 
 ## Provider options
 

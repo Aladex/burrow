@@ -56,16 +56,11 @@ const bring_up = _apply.bring_up,
       restore_wan_default = _apply.restore_wan_default,
       wan_default_snapshot = _apply.wan_default_snapshot;
 
-const ROTATE_LOCK = _common.RUN_DIR + '/burrow_rotate.lock';
-const ROTATE_STATE = _common.RUN_DIR + '/burrow_rotate_state.json';
-const ROTATE_STATE_LOCK = _common.RUN_DIR + '/burrow_rotate_state.lock';
-
-// Per-instance state/lock paths. The 'main' instance keeps the historical
-// filenames so upgrades do not reset the persisted rotation clock.
+// Per-instance state/lock paths, named after the instance; null without a
+// valid name. All under RUN_DIR (tmpfs): nothing here outlives a reboot.
 function state_path(instance) {
-	let n = validate_instance(instance) || 'main';
-	return (n == 'main') ? ROTATE_STATE :
-		_common.RUN_DIR + '/burrow_rotate_state_' + n + '.json';
+	let n = validate_instance(instance);
+	return n ? _common.RUN_DIR + '/burrow_rotate_state_' + n + '.json' : null;
 }
 
 // How long one rotation may take, rollback and WAN recovery included: it
@@ -85,15 +80,13 @@ const ROTATE_MAX_RUNTIME = _common.APPLY_MAX_RUNTIME;
 const ROLLBACK_RESERVE = 60;
 
 function lock_path(instance) {
-	let n = validate_instance(instance) || 'main';
-	return (n == 'main') ? ROTATE_LOCK :
-		_common.RUN_DIR + '/burrow_rotate_' + n + '.lock';
+	let n = validate_instance(instance);
+	return n ? _common.RUN_DIR + '/burrow_rotate_' + n + '.lock' : null;
 }
 
 function state_lock_path(instance) {
-	let n = validate_instance(instance) || 'main';
-	return (n == 'main') ? ROTATE_STATE_LOCK :
-		_common.RUN_DIR + '/burrow_rotate_state_' + n + '.lock';
+	let n = validate_instance(instance);
+	return n ? _common.RUN_DIR + '/burrow_rotate_state_' + n + '.lock' : null;
 }
 
 // Fisher-Yates shuffle in a copy. Exported for testing.
@@ -130,7 +123,8 @@ function plan_candidates(cache, settings, current_gateway, limit) {
 
 // Persisted { last_attempt, last_success, server, updated_at } or null.
 function read_state(instance) {
-	let f = readfile(state_path(instance));
+	let path = state_path(instance);
+	let f = path ? readfile(path) : null;
 	if (!f)
 		return null;
 	try {
@@ -145,6 +139,9 @@ function read_state(instance) {
 // JSON; the lock protects the read-modify-write cycle from concurrent daemon
 // and worker updates. Returns the merged state or null.
 function record(fields, instance) {
+	let name = validate_instance(instance);
+	if (!name)
+		return null;
 	let lock = null;
 	// A state update normally holds the lock for only a few milliseconds.
 	// Wait through a stale lock's 30-second reclamation window instead of
@@ -155,8 +152,7 @@ function record(fields, instance) {
 			sleep(20);
 	}
 	if (!lock) {
-		log('could not lock rotation state for ' +
-			(validate_instance(instance) || 'main'));
+		log('could not lock rotation state for ' + name);
 		return null;
 	}
 
@@ -167,8 +163,7 @@ function record(fields, instance) {
 	let ok = atomic_write(state_path(instance), sprintf('%J', st));
 	release_lock(lock);
 	if (!ok) {
-		log('could not write rotation state for ' +
-			(validate_instance(instance) || 'main'));
+		log('could not write rotation state for ' + name);
 		return null;
 	}
 	return st;
@@ -372,11 +367,13 @@ function rotate_inner(uci, instance) {
 // gateway), restore the saved peer on total failure.
 function rotate(uci, instance, wait_ms) {
 	uci = uci || cursor();
-	let lock = _common.acquire_owned_lock(lock_path(instance));
+	let name = validate_instance(instance);
+	if (!name)
+		return { error: 'a valid instance name is required; there is no default instance', code: 'invalid_input' };
+	let lock = _common.acquire_owned_lock(lock_path(name));
 	if (!lock)
 		return { skipped: true, reason: 'rotation already running' };
 
-	let name = validate_instance(instance) || 'main';
 	let res;
 	try {
 		// And then the instance lock (rotation, then instance: the one

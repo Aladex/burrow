@@ -89,13 +89,15 @@ const ESCAPE = 'set nohostroute=1 on the interface if you route the endpoint you
 // the next reconcile writes the record again.
 
 function park_path(name) {
-	return _common.RUN_DIR + '/burrow_uplink_' + (_common.validate_instance(name) || 'main') + '.json';
+	let n = _common.validate_instance(name);
+	return n ? _common.RUN_DIR + '/burrow_uplink_' + n + '.json' : null;
 }
 
 // { reason, since, leaks, last_leak } or null. `reason` is null once the
 // instance is no longer waiting but its leak history is still being kept.
 function park_state(name) {
-	let raw = readfile(park_path(name));
+	let path = park_path(name);
+	let raw = path ? readfile(path) : null;
 	if (!raw)
 		return null;
 	try {
@@ -113,7 +115,8 @@ function waiting(name) {
 }
 
 function write_park(name, st) {
-	return _common.atomic_write(park_path(name), sprintf('%J', st));
+	let path = park_path(name);
+	return path ? _common.atomic_write(path, sprintf('%J', st)) : false;
 }
 
 // Record that `name` waits for an uplink. Logged when the reason changes, not
@@ -505,7 +508,7 @@ function uninstall_cleanup(uci) {
 }
 
 return {
-	TUNLINK_STAMP, NO_UPLINK,
+	TUNLINK_STAMP, NO_UPLINK, park_path,
 	pick, refusal, coverage, decide, prepare, leak, leak_hold, pin_owner, set_pin, drop_pin,
 	uninstall_cleanup,
 	park_state, waiting, park, park_leak, unpark, forget_leaks, leak_backoff,

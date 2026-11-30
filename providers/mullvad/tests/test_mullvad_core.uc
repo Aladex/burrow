@@ -76,10 +76,10 @@ function api() {
 
 function config(extra) {
 	let main = { '.type': 'instance', provider: 'mullvad', interface: 'burrow', enabled: '1', hop_mode: 'standard',
-		locations: [ 'se-got' ], cache_dir: RUN, auto_routing: '1', vpn_dns: 'block_ads' };
+		locations: [ 'se-got' ], auto_routing: '1', vpn_dns: 'block_ads' };
 	for (let k, v in (extra || {}))
 		main[k] = v;
-	global.MOCK_UCI = { burrow: { main: main }, network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } },
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: RUN }, main: main }, network: { burrow: { '.type': 'interface', nohostroute: '1', auto: '1' } },
 		firewall: {}, dhcp: {} };
 	return cursor();
 }

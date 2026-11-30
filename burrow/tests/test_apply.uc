@@ -189,11 +189,12 @@ const DEAD_PID = 1073741824;
 	ok('a finished record is not running', _apply.apply_running(st) == false);
 	ok('the worker released its lock', stat(APPLY_LOCK_FILE) == null);
 
-	// An unknown/invalid instance name falls back to 'main', like the rotation
-	// worker does — the CLI must never act on a section it made up.
-	eq('the worker defaults to main', _apply.run_apply('no way').error,
-		'instance "main" has no account, so it is not runnable');
-	eq('the defaulted record names main', _apply.read_apply_status().instance, 'main');
+	// An invalid instance name is refused: the worker never acts on a section
+	// it made up, and there is no default instance to fall back to.
+	unlink(APPLY_STATUS_FILE);
+	eq('the worker refuses an invalid name', _apply.run_apply('no way').error,
+		'a valid instance name is required; there is no default instance');
+	eq('and records no apply for it', _apply.read_apply_status(), null);
 	unlink(APPLY_STATUS_FILE);
 }
 

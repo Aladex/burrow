@@ -1,9 +1,9 @@
-# One section per VPN instance. 'main' is the default instance; additional
-# `config instance '<name>'` sections run their own tunnel on their own
-# interface with their own WireGuard key (each instance registers its own
-# key with its provider, so instances never share a device key). The
-# server-list cache options (cache_dir, cache_refresh_interval) are shared
-# and read from this section.
+# The shared options live in the `globals` section below. A fresh install
+# ships no instance: each `config instance '<name>'` section is one the user
+# adds (Add instance on the page, or `ubus call burrow create_instance`), and
+# runs its own tunnel on its own interface with its own WireGuard key (each
+# instance registers its own key with its provider, so instances never share
+# a device key). No instance name is special.
 #
 # Accounts are `config account '<id>'` sections (option provider, the id of
 # an installed provider package, and option label), added from the page or
@@ -12,112 +12,120 @@
 # Secrets are NEVER stored here: an account's session and tokens live in its
 # root-only state file under /etc/burrow/accounts, and the WireGuard private
 # key lives on the managed interface in /etc/config/network.
-config instance 'main'
-	# The account this instance uses: the id of a `config account` section.
-	# There is no default: until one is set the instance is not runnable, and
-	# burrow says so instead of guessing a service.
-	option account ''
-	# Master switch. A fresh install ships disabled so no tunnel starts and
-	# no routing changes happen before an account is chosen and signed in.
-	option enabled '0'
-	# Managed WireGuard interface (UCI section name in /etc/config/network).
-	option interface 'burrow'
-	# Optional custom routing table (ip4table/ip6table). Empty = main table.
-	option routing_table ''
-	# Optional WireGuard interface MTU. Empty = netifd default (1420); the UI
-	# recommends WAN_MTU-80 (e.g. 1412 on 1492 PPPoE). Lower for LTE/5G.
-	option mtu ''
-	# Connection kind: one of the hop modes the provider offers (its
-	# capabilities). Empty = the provider's first, its default.
-	option hop_mode ''
-	# Two-letter country code and 'cc-cityslug' city code for server selection.
-	option country_code ''
-	option city_code ''
-	# When set, pin this specific server name and disable rotation.
-	option fixed_server ''
-	# Automatic rotation.
-	option rotation_enabled '0'
-	option rotation_mode 'interval'
-	option rotation_interval '360'
-	option rotation_time '04:30'
-	# Location set: countries ('ch') and/or cities ('nl-amsterdam') that BOTH
-	# the initial connect and the rotation pick from. Empty = the legacy
-	# country_code/city_code selection above is used.
-	# list locations 'ch'
-	# list locations 'nl-amsterdam'
-	# For a hop mode whose entry server burrow picks (multi-hop with a
-	# separate entry server): where the tunnel may enter, in the same codes.
-	# Empty = any server that carries the mode.
-	# list entry_locations 'se'
-	# Seconds to wait for a WireGuard handshake when verifying a server, and
-	# how many candidate servers a rotation may try before giving up.
-	option verify_timeout '8'
-	option max_retries '10'
-	# Optional watchdog: when the tunnel stays connecting, degraded, or
-	# disconnected past a grace period, rotate to another server automatically.
-	# Detection is handshake-based only (no external egress probe); ignored
-	# when a fixed_server is pinned.
-	# option watchdog '0'
-	# Automatic traffic routing: create a firewall zone and route all LAN
-	# traffic through the tunnel. Enabled for fresh installs; ignored (never
-	# touches anything) when a custom routing table or own routes are detected.
-	option auto_routing '1'
-	# Steered routing: instead of routing everything, send only these logical
-	# networks (UCI section names from /etc/config/network) through the tunnel
-	# via routing_table. Used only when auto_routing is 0 — auto_routing wins
-	# when both are set. Empty = no steering.
-	# list source_network 'guest'
-	# list source_network 'media'
-	# Only meaningful with auto_routing or steering: block LAN->WAN when the
-	# VPN is down (kill switch).
-	option killswitch '0'
-	# How IPv6 is handled for the routed networks:
-	#   'block' — prohibit IPv6 so it cannot bypass the tunnel (default)
-	#   'auto'  — route it through the tunnel on the servers that forward
-	#             IPv6 (the provider says which), prohibit it on the others.
-	#             Steered routing only; with auto_routing it behaves as 'block'.
-	#   'off'   — do not touch IPv6 at all
-	# 'block' and 'auto' keep their prohibit rule in place while the tunnel is
-	# down — that is what stops IPv6 falling back to the provider while the
-	# clients still hold the addressing this instance gave them. Disabling the
-	# instance releases it, together with that addressing: the two are one
-	# decision, and a prohibit left above the provider's default route after
-	# the clients have their provider address back refuses every packet they
-	# send. 'off' is the way to ask for IPv6 to be left alone while the
-	# instance keeps running.
-	# 'auto' also addresses the steered networks from the router's ULA and
-	# switches on their router advertisement (ra/ra_slaac/ra_default in
-	# /etc/config/dhcp), recording whatever was there and putting it back.
-	option ipv6_mode 'block'
-	# Only consider servers that forward IPv6 (the provider says which) when picking
-	# a server — for the initial connect, for rotation and for the watchdog's
-	# recovery alike, not just in the list the UI shows. Where 'auto' follows
-	# whichever gateway the selection lands on, this narrows the selection
-	# itself.
-	#
-	# Applies only where ipv6_mode 'auto' can actually deliver IPv6: with
-	# ipv6_mode 'auto', a hop mode that can carry IPv6 at all (the provider
-	# says so per mode) and steered routing (a source_network and a
-	# routing_table). Outside 'auto' nothing is routed through the tunnel
-	# whichever server is picked; in a mode without IPv6 it cannot be
-	# satisfied; and with auto_routing (or no steered network) 'auto' behaves
-	# as 'block', so requiring IPv6 would only refuse an otherwise usable VPN
-	# over an option that changes nothing.
-	# The stored value is kept but inert in those combinations.
-	#
-	# When the selected locations hold no such gateway the instance does NOT
-	# connect, and neither does a pinned fixed_server without it. There
-	# is deliberately no fallback: asking for IPv6 and silently getting a
-	# gateway that drops it is the failure this option exists to prevent.
-	option require_ipv6 '0'
-	# DNS resolver while the tunnel is up: 'off' (system/WAN) or one of the
-	# resolver variants the provider offers (its in-tunnel resolvers).
-	option vpn_dns 'off'
-	# Server-list cache directory (empty = /tmp) and background refresh period.
+config globals 'globals'
+	# Server-list cache directory (empty = /tmp) and background refresh
+	# period in seconds, shared by every instance.
 	option cache_dir ''
 	option cache_refresh_interval '21600'
-	# A provider's own options are named <provider>_<option> and live in
-	# the account's section or in an instance section, as the provider
-	# declares them; each provider package documents its own.
-	# Stamped by the migration/uci-defaults script; gates one-shot migrations.
-	# option config_version '3'
+	# Schema version, stamped by the uci-defaults migration; gates its
+	# one-shot steps.
+	option config_version '4'
+
+# An instance as Add instance writes it, with every option it reads (shown
+# commented out; none ships):
+#
+# config instance 'home'
+#	# The account this instance uses: the id of a `config account` section.
+#	# Until one is set the instance is not runnable, and burrow says so
+#	# instead of guessing a service.
+#	option account 'proton1'
+#	# Master switch. An instance created without an account starts disabled,
+#	# so no tunnel starts and no routing changes before one is chosen.
+#	option enabled '1'
+#	# Managed WireGuard interface (UCI section name in /etc/config/network).
+#	# Empty = pv_<instance>, the name Add instance gives it.
+#	option interface 'pv_home'
+#	# Optional custom routing table (ip4table/ip6table). Empty = main table.
+#	option routing_table ''
+#	# Optional WireGuard interface MTU. Empty = netifd default (1420); the UI
+#	# recommends WAN_MTU-80 (e.g. 1412 on 1492 PPPoE). Lower for LTE/5G.
+#	option mtu ''
+#	# Connection kind: one of the hop modes the provider offers (its
+#	# capabilities). Empty = the provider's first, its default.
+#	option hop_mode ''
+#	# Two-letter country code and 'cc-cityslug' city code for server selection.
+#	option country_code ''
+#	option city_code ''
+#	# When set, pin this specific server name and disable rotation.
+#	option fixed_server ''
+#	# Automatic rotation.
+#	option rotation_enabled '0'
+#	option rotation_mode 'interval'
+#	option rotation_interval '360'
+#	option rotation_time '04:30'
+#	# Location set: countries ('ch') and/or cities ('nl-amsterdam') that BOTH
+#	# the initial connect and the rotation pick from. Empty = the legacy
+#	# country_code/city_code selection above is used.
+#	# list locations 'ch'
+#	# list locations 'nl-amsterdam'
+#	# For a hop mode whose entry server burrow picks (multi-hop with a
+#	# separate entry server): where the tunnel may enter, in the same codes.
+#	# Empty = any server that carries the mode.
+#	# list entry_locations 'se'
+#	# Seconds to wait for a WireGuard handshake when verifying a server, and
+#	# how many candidate servers a rotation may try before giving up.
+#	option verify_timeout '8'
+#	option max_retries '10'
+#	# Optional watchdog: when the tunnel stays connecting, degraded, or
+#	# disconnected past a grace period, rotate to another server automatically.
+#	# Detection is handshake-based only (no external egress probe); ignored
+#	# when a fixed_server is pinned.
+#	# option watchdog '0'
+#	# Automatic traffic routing: create a firewall zone and route all LAN
+#	# traffic through the tunnel. Off when unset; ignored (never
+#	# touches anything) when a custom routing table or own routes are detected.
+#	option auto_routing '1'
+#	# Steered routing: instead of routing everything, send only these logical
+#	# networks (UCI section names from /etc/config/network) through the tunnel
+#	# via routing_table. Used only when auto_routing is 0 — auto_routing wins
+#	# when both are set. Empty = no steering.
+#	# list source_network 'guest'
+#	# list source_network 'media'
+#	# Only meaningful with auto_routing or steering: block LAN->WAN when the
+#	# VPN is down (kill switch).
+#	option killswitch '0'
+#	# How IPv6 is handled for the routed networks:
+#	#   'block' — prohibit IPv6 so it cannot bypass the tunnel (default)
+#	#   'auto'  — route it through the tunnel on the servers that forward
+#	#             IPv6 (the provider says which), prohibit it on the others.
+#	#             Steered routing only; with auto_routing it behaves as 'block'.
+#	#   'off'   — do not touch IPv6 at all
+#	# 'block' and 'auto' keep their prohibit rule in place while the tunnel is
+#	# down — that is what stops IPv6 falling back to the provider while the
+#	# clients still hold the addressing this instance gave them. Disabling the
+#	# instance releases it, together with that addressing: the two are one
+#	# decision, and a prohibit left above the provider's default route after
+#	# the clients have their provider address back refuses every packet they
+#	# send. 'off' is the way to ask for IPv6 to be left alone while the
+#	# instance keeps running.
+#	# 'auto' also addresses the steered networks from the router's ULA and
+#	# switches on their router advertisement (ra/ra_slaac/ra_default in
+#	# /etc/config/dhcp), recording whatever was there and putting it back.
+#	option ipv6_mode 'block'
+#	# Only consider servers that forward IPv6 (the provider says which) when picking
+#	# a server — for the initial connect, for rotation and for the watchdog's
+#	# recovery alike, not just in the list the UI shows. Where 'auto' follows
+#	# whichever gateway the selection lands on, this narrows the selection
+#	# itself.
+#	#
+#	# Applies only where ipv6_mode 'auto' can actually deliver IPv6: with
+#	# ipv6_mode 'auto', a hop mode that can carry IPv6 at all (the provider
+#	# says so per mode) and steered routing (a source_network and a
+#	# routing_table). Outside 'auto' nothing is routed through the tunnel
+#	# whichever server is picked; in a mode without IPv6 it cannot be
+#	# satisfied; and with auto_routing (or no steered network) 'auto' behaves
+#	# as 'block', so requiring IPv6 would only refuse an otherwise usable VPN
+#	# over an option that changes nothing.
+#	# The stored value is kept but inert in those combinations.
+#	#
+#	# When the selected locations hold no such gateway the instance does NOT
+#	# connect, and neither does a pinned fixed_server without it. There
+#	# is deliberately no fallback: asking for IPv6 and silently getting a
+#	# gateway that drops it is the failure this option exists to prevent.
+#	option require_ipv6 '0'
+#	# DNS resolver while the tunnel is up: 'off' (system/WAN) or one of the
+#	# resolver variants the provider offers (its in-tunnel resolvers).
+#	option vpn_dns 'off'
+#	# A provider's own options are named <provider>_<option> and live in
+#	# the account's section or in an instance section, as the provider
+#	# declares them; each provider package documents its own.

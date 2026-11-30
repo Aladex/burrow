@@ -207,18 +207,18 @@ function shape() {
 
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow' } } };
 	let uci = cursor();
-	eq('ipv6_mode defaults to block', _cmn.load_settings(uci).ipv6_mode, 'block');
+	eq('ipv6_mode defaults to block', _cmn.load_settings(uci, 'main').ipv6_mode, 'block');
 	global.MOCK_UCI.burrow.main.ipv6_mode = 'auto';
-	eq('ipv6_mode is read from the config', _cmn.load_settings(uci).ipv6_mode, 'auto');
+	eq('ipv6_mode is read from the config', _cmn.load_settings(uci, 'main').ipv6_mode, 'auto');
 	// Garbage must not silently become 'auto'; the safe side is a block.
 	global.MOCK_UCI.burrow.main.ipv6_mode = 'yes please';
-	eq('an invalid ipv6_mode falls back to block', _cmn.load_settings(uci).ipv6_mode, 'block');
+	eq('an invalid ipv6_mode falls back to block', _cmn.load_settings(uci, 'main').ipv6_mode, 'block');
 	// The boolean this option replaced is gone: one source of truth.
 	global.MOCK_UCI.burrow.main.ipv6_mode = null;
 	global.MOCK_UCI.burrow.main.block_ipv6 = '0';
 	eq('the legacy block_ipv6 no longer steers anything',
-		_cmn.load_settings(uci).ipv6_mode, 'block');
-	eq('and is not carried in the settings', _cmn.load_settings(uci).block_ipv6, null);
+		_cmn.load_settings(uci, 'main').ipv6_mode, 'block');
+	eq('and is not carried in the settings', _cmn.load_settings(uci, 'main').block_ipv6, null);
 }
 
 // ── 2. the gateway stamp ─────────────────────────────────────────────────
@@ -248,7 +248,7 @@ function shape() {
 		network: { pv_media: { '.type': 'interface', proto: 'wireguard', private_key: KEY } }
 	};
 	let uci = cursor();
-	let s = _cmn.load_settings(uci);
+	let s = _cmn.load_settings(uci, 'main');
 	let peer = function(server) {
 		let ep = server.endpoints[0];
 		return { endpoint_host: ep.host, endpoint_port: ep.port, public_key: ep.public_key,
@@ -489,22 +489,23 @@ function shape() {
 
 	let setup = function(stamp) {
 		global.MOCK_UCI = mkall(stamp);
-		global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
+		global.MOCK_UCI.burrow = { globals: { '.type': 'globals', cache_dir: cdir },
+			main: { '.type': 'instance', interface: 'pv_media',
 			provider: 'local',
-			country_code: 'nl', city_code: '', cache_dir: cdir, enabled: '1',
+			country_code: 'nl', city_code: '', enabled: '1',
 			routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] } };
 		global.MOCK_UCI.network.peer_m.burrow_gateway = 'NL#1';
 		return cursor();
 	};
 
 	// Start on a gateway WITH IPv6 and rotate onto one WITHOUT.
-	unlink(RUN + '/burrow_rotate.lock');
+	unlink(RUN + '/burrow_rotate_main.lock');
 	let uci = setup(V6);
-	enforce_routing(uci, _cmn.load_settings(uci));
+	enforce_routing(uci, _cmn.load_settings(uci, 'main'));
 	eq('rotation: the lookup rule exists before rotating',
 		length(rules6('steer_v6_lookup', 'pv_media')), 1);
 	write_cache(false);
-	let r = _rotate.rotate(cursor());
+	let r = _rotate.rotate(cursor(), 'main');
 	eq('rotation: moved to the other gateway', r.server, 'NL#9');
 	eq('rotation: the new gateway has no IPv6', global.MOCK_UCI.network.pv_media.burrow_ipv6, NO_V6);
 	eq('rotation: the lookup rule is withdrawn',
@@ -513,13 +514,13 @@ function shape() {
 		length(rules6('steer_v6', 'pv_media')), 1);
 
 	// And the other way round: onto a gateway that does forward IPv6.
-	unlink(RUN + '/burrow_rotate.lock');
+	unlink(RUN + '/burrow_rotate_main.lock');
 	uci = setup(NO_V6);
-	enforce_routing(uci, _cmn.load_settings(uci));
+	enforce_routing(uci, _cmn.load_settings(uci, 'main'));
 	eq('rotation: no lookup rule on a no-bit gateway',
 		length(rules6('steer_v6_lookup', 'pv_media')), 0);
 	write_cache(true);
-	r = _rotate.rotate(cursor());
+	r = _rotate.rotate(cursor(), 'main');
 	eq('rotation: moved to the v6 gateway', r.server, 'NL#9');
 	eq('rotation: the lookup rule appears', length(rules6('steer_v6_lookup', 'pv_media')), 1);
 	eq('rotation: and the prohibit is still below it',
@@ -527,16 +528,16 @@ function shape() {
 
 	// The narrow piece rotation uses, driven directly: only the stamp moves.
 	uci = setup(V6);
-	enforce_routing(uci, _cmn.load_settings(uci));
+	enforce_routing(uci, _cmn.load_settings(uci, 'main'));
 	global.MOCK_UCI.network.pv_media.burrow_ipv6 = NO_V6;
-	ok('reconcile_ipv6 reports the change', reconcile_ipv6(uci, _cmn.load_settings(uci)) == true);
+	ok('reconcile_ipv6 reports the change', reconcile_ipv6(uci, _cmn.load_settings(uci, 'main')) == true);
 	eq('reconcile_ipv6 withdrew the lookup', length(rules6('steer_v6_lookup', 'pv_media')), 0);
-	ok('reconcile_ipv6 is idempotent', reconcile_ipv6(uci, _cmn.load_settings(uci)) == false);
+	ok('reconcile_ipv6 is idempotent', reconcile_ipv6(uci, _cmn.load_settings(uci, 'main')) == false);
 	eq('reconcile_ipv6 left the prohibit alone', length(rules6('steer_v6', 'pv_media')), 1);
 	eq('reconcile_ipv6 left the ULA addressing alone',
 		global.MOCK_UCI.network.media.ip6assign, '64');
 
-	unlink(RUN + '/burrow_rotate.lock');
+	unlink(RUN + '/burrow_rotate_main.lock');
 	unlink(cpath);
 	rmdir(cdir);
 }
@@ -603,9 +604,10 @@ function shape() {
 	let setup = function(stamp, fixed) {
 		global.MOCK_UCI = mkall(stamp);
 		global.MOCK_UCI.network.pv_media.private_key = KEY;
-		global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
+		global.MOCK_UCI.burrow = { globals: { '.type': 'globals', cache_dir: cdir },
+			main: { '.type': 'instance', interface: 'pv_media',
 			provider: 'local',
-			country_code: 'nl', city_code: '', cache_dir: cdir, enabled: '1',
+			country_code: 'nl', city_code: '', enabled: '1',
 			routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ],
 			verify_timeout: '2' } };
 		if (fixed)
@@ -613,7 +615,7 @@ function shape() {
 		let uci = cursor();
 		// The state the router is in before the apply: rules reconciled against
 		// the gateway currently stamped on the interface.
-		enforce_routing(uci, _cmn.load_settings(uci));
+		enforce_routing(uci, _cmn.load_settings(uci, 'main'));
 		return uci;
 	};
 
@@ -793,7 +795,7 @@ function shape() {
 		enabled: '1', routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] } };
 	uci = cursor();
 	let before_disconnect = sprintf('%J', global.MOCK_UCI.network);
-	enforce_routing(uci, _cmn.load_settings(uci));
+	enforce_routing(uci, _cmn.load_settings(uci, 'main'));
 	_apply.disconnect(uci, 'main');
 	eq('disconnect: the lookup is withdrawn',
 		length(rules6('steer_v6_lookup', 'pv_media')), 0);
@@ -885,7 +887,7 @@ function shape() {
 	global.MOCK_UCI.burrow = { main: { '.type': 'instance', interface: 'pv_media',
 		enabled: '1', routing_table: '101', ipv6_mode: 'auto', source_network: [ 'media' ] } };
 	let uci = cursor();
-	enforce_routing(uci, _cmn.load_settings(uci));
+	enforce_routing(uci, _cmn.load_settings(uci, 'main'));
 
 	// netifd says the interface is down: the rules are still installed, but
 	// nothing is going through the tunnel, and the card must not say it is.
@@ -897,7 +899,7 @@ function shape() {
 
 	// The configuration-only answer is unchanged for callers with no runtime
 	// view (enforce/rotate never have one).
-	let s = _cmn.load_settings(uci);
+	let s = _cmn.load_settings(uci, 'main');
 	ok('status: told the tunnel is up, it is active', ipv6_state(uci, s, null, true).active == true);
 	ok('status: asked without a runtime view, it answers from the config',
 		ipv6_state(uci, s, null).active == true);

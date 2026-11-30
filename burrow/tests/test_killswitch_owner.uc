@@ -333,7 +333,7 @@ for (let seq in [ 'ab', 'ba', 'abab', 'baab', 'abba', 'bbaabb', 'aabbba' ]) {
 	enforce('main');
 	enforce('media');
 	let d = A.delete_instance(cursor(), 'main');
-	ok('resetting the automatic main succeeds', d.reset == 'main', sprintf('%J', d));
+	ok('deleting the automatic main succeeds', d.deleted == 'main', sprintf('%J', d));
 	eq('and removes its kill switch and IPv6 block', auto_rules(), []);
 	ok('but not the steered instance\'s kill switch', steer_ks('wgb') > 0);
 }
