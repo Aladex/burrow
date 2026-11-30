@@ -31,10 +31,11 @@ on:
 jobs:
   build:
     name: Build ${{ matrix.flavor }} feed
-    # Tag/dispatch only (no untrusted PRs). The SDK stays in the
-    # (clean-checked-out) workspace, not a persistent cache, so the signing
-    # keys never linger. GitHub-hosted for now.
-    runs-on: ubuntu-24.04
+    # Tag/dispatch only (no untrusted PRs), on the owner's self-hosted runners.
+    # The SDK stays in the workspace, not a persistent cache, and the last
+    # step deletes the signing keys and the SDK whatever the outcome, so the
+    # keys never outlive the job on the runner's disk.
+    runs-on: [self-hosted, burrow-build]
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once (the same statement as build.yml):
@@ -209,13 +210,20 @@ jobs:
           path: feed-out/
           if-no-files-found: error
 
+      - name: Remove the signing keys and the SDK
+        if: always()
+        run: |
+          rm -f "$SDKDIR/key-build" "$SDKDIR/key-build.pub" \
+            "$SDKDIR/private-key.pem" "$SDKDIR/public-key.pem"
+          rm -rf "$GITHUB_WORKSPACE"/openwrt-sdk-* "$GITHUB_WORKSPACE/sdk.tar" "$GITHUB_WORKSPACE/feed-out"
+
   deploy:
     name: Publish to GitHub Pages
     # The repository is private and the feed must not be published yet: this
     # job stays off until the owner sets the repository variable PUBLISH_FEED
     # to 'true'.
     if: vars.PUBLISH_FEED == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, burrow-build]
     needs: build
     permissions:
       contents: write

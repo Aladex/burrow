@@ -16,10 +16,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Where jobs run: pushes, tags and manual runs use the owner's self-hosted
+# runners (label burrow-build); pull requests, which may come from forks, stay
+# on GitHub-hosted runners and never reach the self-hosted machine.
 jobs:
   static:
     name: Static checks (shell / JSON / whitespace)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "burrow-build"]') }}
     steps:
       - uses: actions/checkout@v7
       - name: sh -n on shell scripts
@@ -52,7 +55,7 @@ jobs:
 
   eslint:
     name: ESLint and node tests (LuCI app and provider plugins)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "burrow-build"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -79,7 +82,7 @@ jobs:
 
   ucode:
     name: ucode syntax + offline tests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "burrow-build"]') }}
     steps:
       - uses: actions/checkout@v7
       - name: Build a minimal ucode (core + fs + math)
@@ -95,6 +98,8 @@ jobs:
           # rpcd module. The regression is upstream's, not this repository's —
           # before unpinning, check that a repeated loadfile() works again.
           UCODE_COMMIT=5b4cfe154b07b77eed84435ce5e62c6f5606b589  # last good, 2026-08-08
+          # A self-hosted runner keeps /tmp between jobs: start from nothing.
+          rm -rf /tmp/ucode
           mkdir -p /tmp/ucode
           cd /tmp/ucode
           git init -q .
@@ -140,11 +145,7 @@ jobs:
 
   build-packages:
     name: Build packages (${{ matrix.flavor }})
-    runs-on: ubuntu-24.04
-    # The SDK builds are most of a run's minutes. A push to master runs the
-    # checks above only; the packages are built for tags (the release needs
-    # them), pull requests and manual runs.
-    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "burrow-build"]') }}
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once: a package is added by adding a line
@@ -295,7 +296,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, burrow-build]
     needs: [static, eslint, ucode, build-packages]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:

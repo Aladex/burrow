@@ -29,7 +29,7 @@ permissions:
 jobs:
   check:
     name: Compare PM_APPVERSION with upstream
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, burrow-build]
     steps:
       - uses: actions/checkout@v7
       - name: Compare and open an issue on drift
