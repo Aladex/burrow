@@ -58,11 +58,11 @@ function leftovers() {
 const PROVIDER = {
 	id: 'testprov',
 	capabilities: { options: [
-		{ name: 'flavour', scope: 'globals', type: 'string', default: 'plain',
+		{ name: 'flavour', scope: 'account', type: 'string', default: 'plain',
 		  pattern: /^[a-z]+$/ },
 		{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 },
-		{ name: 'fast', scope: 'globals', type: 'bool', default: false },
-		{ name: 'mode', scope: 'globals', type: 'enum', default: 'a', values: [ 'a', 'b' ] }
+		{ name: 'fast', scope: 'account', type: 'bool', default: false },
+		{ name: 'mode', scope: 'account', type: 'enum', default: 'a', values: [ 'a', 'b' ] }
 	] }
 };
 
@@ -730,18 +730,26 @@ function make(extra) {
 	check('a problem that names no option sends every option back', o.port === 51820 && o.flavour == 'plain');
 
 	global.MOCK_UCI = { burrow: {
-		globals: { '.type': 'globals', testprov_flavour: 'mint', flavour: 'unprefixed' },
-		main: { '.type': 'instance', testprov_port: '1194' }
+		globals: { '.type': 'globals', testprov_flavour: 'unused' },
+		testprov1: { '.type': 'account', provider: 'testprov', label: 'One', testprov_flavour: 'mint', flavour: 'unprefixed' },
+		testprov2: { '.type': 'account', provider: 'testprov', label: 'Two', testprov_flavour: 'sage' },
+		main: { '.type': 'instance', account: 'testprov1', testprov_port: '1194' }
 	} };
 	let uci = cursor();
-	let raw = CTX.read_options(uci, PROVIDER, 'main');
-	check('globals options come from the globals section, with the provider prefix', raw.flavour == 'mint');
+	let raw = CTX.read_options(uci, PROVIDER, 'main', 'testprov1');
+	check('account options come from the account\'s section, with the provider prefix', raw.flavour == 'mint');
 	check('instance options from the instance section', raw.port == '1194');
-	raw = CTX.read_options(uci, PROVIDER, null);
+	check('each account has its own', CTX.read_options(uci, PROVIDER, null, 'testprov2').flavour == 'sage');
+	check('no account, no account option: the globals section is not read any more',
+		CTX.read_options(uci, PROVIDER, 'main', null).flavour == null);
+	raw = CTX.read_options(uci, PROVIDER, null, 'testprov1');
 	check('an account-wide context reads no instance option', raw.port == null);
-	let ctx = CTX.make({ provider: PROVIDER, instance: 'main', uci: uci, sink: function() {} });
+	let ctx = CTX.make({ provider: PROVIDER, instance: 'main', uci: uci, scope: { kind: 'account', id: 'testprov1' },
+		sink: function() {} });
 	check('make() resolves the options from UCI when none are given',
 		ctx.options.flavour == 'mint' && ctx.options.port === 1194, sprintf('%J', ctx.options));
+	check('and names its account', ctx.account == 'testprov1');
+	check('a context of the provider names none', CTX.make({ provider: PROVIDER, uci: uci, sink: function() {} }).account === null);
 	global.MOCK_UCI = null;
 }
 
@@ -750,7 +758,7 @@ function make(extra) {
 	let recs = [];
 	let ctx = make({ instance: 'main', settings: { name: 'main', hop_mode: 'standard' },
 		now: function() { return 1234; }, progress: function(r) { push(recs, r); } });
-	check('contract_version and provider id are set', ctx.contract_version == 1 && ctx.provider == 'testprov');
+	check('contract_version and provider id are set', ctx.contract_version == 2 && ctx.provider == 'testprov');
 	check('settings are a copy', (function() { ctx.settings.hop_mode = 'x';
 		return make({ instance: 'main', settings: { hop_mode: 'standard' } }).settings.hop_mode == 'standard'; })());
 	check('now() reads the given clock', ctx.now() == 1234);

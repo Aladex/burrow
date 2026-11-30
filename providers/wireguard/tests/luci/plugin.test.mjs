@@ -302,8 +302,9 @@ test('while an import runs the file and the text are locked, and a pick then is 
 
 // ── an identity still recorded for instances: the explicit override ───────
 const IN_USE = 'this file has another [Interface] (PrivateKey, Address or DNS) than the identity instances still ' +
-	'hold, and burrow holds one WireGuard identity at a time. Reset or delete them first, or replace the identity: ' +
-	'they then get the new one at their next key renewal (in use by: main, gone)';
+	'hold, and a WireGuard account holds one identity. Import it into another WireGuard account, or reset or ' +
+	'delete them first, or replace the identity: they then get the new one at their next key renewal ' +
+	'(in use by: main, gone)';
 function refusingOnce(message) {
 	let n = 0;
 	return backend([], { import: (args) => (n++ === 0 || !args.replace_identity)
@@ -353,8 +354,9 @@ test('replacing asks first, then sends the same form with the override', async (
 
 test('no override is offered where it cannot help', async () => {
 	for (const msg of [ 'this file has another [Interface] (PrivateKey, Address or DNS) than the configurations ' +
-		'already imported, and burrow holds one WireGuard identity at a time. Remove the existing imported ' +
-		'configurations first; instances using them must be reset or deleted', 'line 3: an Address value is not an address' ]) {
+		'already imported, and a WireGuard account holds one identity. Import it into another WireGuard account, or ' +
+		'remove the existing imported configurations first; instances using them must be reset or deleted',
+		'line 3: an Address value is not an address' ]) {
 		const { plugin } = await wgPage({ backend: refusingOnce(msg) });
 		await fill(plugin, {});
 		assert.equal(replaceBtn(plugin), undefined, 'offered for: ' + msg);

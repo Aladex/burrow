@@ -26,7 +26,7 @@ export function caps(over) {
 		key_source: 'provider',
 		servers_need_login: true,
 		features: [ 'p2p', 'free' ],
-		options: [ { name: 'region', scope: 'globals', type: 'string', default: '',
+		options: [ { name: 'region', scope: 'account', type: 'string', default: '',
 			pattern: '/^[a-z]+$/' } ]
 	}, over || {});
 }
@@ -36,7 +36,7 @@ export function caps(over) {
 // recorded on the instance for the tests to read.
 export function plugin(over) {
 	const spec = {
-		contract_version: 1,
+		contract_version: 2,
 		id: PID,
 		label: 'Acme VPN',
 		hopModes: {
@@ -80,7 +80,7 @@ export function plugin(over) {
 // The view's record of one installed provider, the shape load() builds.
 export function record(over) {
 	const p = Object.assign({
-		id: PID, name: 'Acme VPN', caps: caps(), rpc: [], contract_version: 1,
+		id: PID, name: 'Acme VPN', caps: caps(), rpc: [], contract_version: 2,
 		unavailable: false, problems: [], plugin: plugin(), pluginProblem: null,
 		session: { logged_in: true, expires_at: Math.floor(Date.now() / 1000) + 86400 * 20 }
 	}, over || {});
@@ -180,7 +180,7 @@ export function fleetRpc(over) {
 				? 'connected' : 'disconnected', configured: true, enabled: true });
 	}
 	return Object.assign({
-		providers: { providers: FLEET.map((f) => ({ id: f.id, name: f.label, contract_version: 1,
+		providers: { providers: FLEET.map((f) => ({ id: f.id, name: f.label, contract_version: 2,
 			capabilities: caps(f.session === 'none' ? { login: 'none', servers_need_login: false } : {}), rpc: [] })) },
 		instances: { instances },
 		status: Object.assign({ provider: 'acme' }, instances[0]),

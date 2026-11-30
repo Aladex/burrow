@@ -9,28 +9,36 @@ ever returned. The LuCI app's access control grants the read methods to
 read-only sessions and the write methods to write sessions; from the command
 line, as root, all of them are open.
 
-Where a method takes `provider`, the provider of `instance` (default `main`) is
-used when `provider` is left out or empty.
+Sessions, server lists and provider options belong to an **account**
+(`config account` in `/etc/config/burrow`; a router may hold several of one
+provider). A method that acts on one takes `account`. Left out, the account
+of `instance` (default `main`) is used; `provider` instead names the
+provider's account while it has exactly one, and is refused with
+`code: 'invalid_input'` when it has several (`no_account` when it has none).
 
 ```bash
 ubus call burrow status                    # runtime state of 'main'
 ubus call burrow status '{"instance":"media"}'
 ubus call burrow instances                 # status of every configured instance
 ubus call burrow providers                 # the installed providers and what they offer
-ubus call burrow session_state '{"provider":"proton"}'   # signed in? until when? what is asked
-ubus call burrow login '{"provider":"nord","payload":{"token":"<64 hex>"}}'
-ubus call burrow login '{"provider":"proton","payload":{"step":"info","username":"..."}}'
-ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   # SRP relay
-ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
-ubus call burrow refresh_session '{"provider":"proton"}'  # refresh the session now
-ubus call burrow logout '{"provider":"proton"}'          # every instance of that provider switched off, session forgotten
-ubus call burrow account '{"provider":"proton"}'         # plan, devices, where the provider has an account
-ubus call burrow devices '{"provider":"mullvad"}'        # where the provider limits devices
-ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
-ubus call burrow locations '{"provider":"nord"}'        # the cached country/city tree
-ubus call burrow servers '{"provider":"proton","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
-ubus call burrow refresh_locations '{"provider":"proton"}'   # async server-list refresh
-ubus call burrow refresh_status '{"provider":"proton"}'      # progress of that refresh
+ubus call burrow accounts                  # the accounts: provider, label, instances, plan tier
+ubus call burrow create_account '{"provider":"proton","label":"Home"}'   # answers its id, e.g. proton1
+ubus call burrow rename_account '{"account":"proton1","label":"Family"}'
+ubus call burrow delete_account '{"account":"proton2"}'  # signs out at the service; refused while an instance uses it
+ubus call burrow session_state '{"account":"proton1"}'   # signed in? until when? what is asked
+ubus call burrow login '{"account":"nord1","payload":{"token":"<64 hex>"}}'
+ubus call burrow login '{"account":"proton1","payload":{"step":"info","username":"..."}}'
+ubus call burrow login '{"account":"proton1","payload":{"step":"proof",...}}'   # SRP relay
+ubus call burrow login '{"account":"proton1","payload":{"step":"totp","code":"123456"}}'
+ubus call burrow refresh_session '{"account":"proton1"}'  # refresh the session now
+ubus call burrow logout '{"account":"proton1"}'          # every instance of that account switched off, session forgotten
+ubus call burrow account '{"account":"proton1"}'         # plan, devices, where the provider has an account
+ubus call burrow devices '{"account":"mullvad1"}'        # where the provider limits devices
+ubus call burrow remove_device '{"account":"mullvad1","id":"<device id>"}'
+ubus call burrow locations '{"account":"nord1"}'        # the cached country/city tree, as this account's plan has it
+ubus call burrow servers '{"account":"proton1","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
+ubus call burrow refresh_locations '{"account":"proton1"}'   # async server-list refresh
+ubus call burrow refresh_status '{"account":"proton1"}'      # progress of that refresh
 ubus call burrow external_ip '{"instance":"main"}'       # public IP as seen through the tunnel
 ubus call burrow key_renew '{"instance":"main"}'         # renew the key registration now
 ubus call burrow apply '{"instance":"main"}'             # rebuild the peer, bring the tunnel up; waits
@@ -39,11 +47,13 @@ ubus call burrow apply_status                          # progress/outcome of tha
 ubus call burrow rotate_now '{"instance":"main"}'       # one-shot rotation
 ubus call burrow disconnect '{"instance":"main"}'       # instance off, tunnel down, routing released
 ubus call burrow clear_credentials '{"instance":"main"}' # key and registration gone, settings kept
-ubus call burrow create_instance '{"instance":"media","provider":"nord"}'
+ubus call burrow create_instance '{"instance":"media","account":"nord1"}'
+ubus call burrow set_instance_account '{"instance":"media","account":"nord2","preview":true}'  # what the move changes
+ubus call burrow set_instance_account '{"instance":"media","account":"nord2","confirm":{"vpn_dns":"off"}}'
 ubus call burrow delete_instance '{"instance":"media"}'  # 'main' is reset, not deleted
-ubus call burrow provider_rpc '{"provider":"proton","method":"client_versions"}'
-ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","args":{...}}'
-ubus call burrow set_provider_options '{"provider":"proton","values":{"app_version":""}}'
+ubus call burrow provider_rpc '{"account":"proton1","method":"client_versions"}'
+ubus call burrow provider_rpc_write '{"account":"wireguard1","method":"...","args":{...}}'
+ubus call burrow set_provider_options '{"account":"proton1","values":{"app_version":""}}'
 ```
 
 `login` relays the payload to the provider unchanged and answers with its
@@ -55,25 +65,40 @@ the contract's codes (`not_logged_in`, `bad_credentials`, `second_factor`,
 package declares them: Proton's `client_versions` (what the official client has
 released) and `app_version` (the built-in and the configured value) are read
 methods; WireGuard's `import` and `remove` (write) and `list` (read) manage
-the imported `.conf` files. `set_provider_options` writes a provider's own
-options of the scope `globals` (names without the `<provider>_` prefix; an
-empty value goes back to the default) and commits them: an option the
-provider does not declare, an instance option or a value that does not pass
-the declaration or the provider's own check refuses the whole write, with
-`code: 'invalid_input'` and the `option` it is about.
+the imported `.conf` files. `set_provider_options` writes an account's
+provider options of the scope `account` on its section (names without the
+`<provider>_` prefix; an empty value goes back to the default) and commits
+them: an option the provider does not declare, an instance option or a value
+that does not pass the declaration or the provider's own check refuses the
+whole write, with `code: 'invalid_input'` and the `option` it is about. It
+takes the account by name only, never from an instance.
+
+`set_instance_account` moves an instance to another account. With
+`"preview": true` it answers the plan and changes nothing: what of the
+instance's settings changes on the other account. A pinned server and
+locations the other account's list does not have are dropped, with a note.
+A hop mode, a DNS variant or an IPv6 requirement the other provider cannot
+keep is not changed silently: the move is refused with `code: 'confirm'` and
+`needs` (`[ { what, current, proposed } ]`) until the answer comes back as
+`confirm`, e.g. `{ "hop_mode": "standard", "vpn_dns": "off" }`. `delete_account` signs the account out at the
+service and forgets its session, list and settings; it is refused with
+`code: 'in_use'` and the `instances` while an instance uses it. An account's
+id is never given out again.
 
 `status` of one instance, and every entry of `instances`, is:
 
 ```json
 {
-  "instance": "main", "provider": "proton", "runnable": true, "hop_mode": "standard",
+  "instance": "main", "provider": "proton", "account": "proton1", "account_label": "Home",
+  "account_pending": null, "plan": { "tier": 2, "known": true, "note": null },
+  "runnable": true, "hop_mode": "standard",
   "enabled": true, "configured": true, "fixed": false, "interface": "burrow",
   "state": "connected", "gateway": "NL#112", "entry": null,
   "location": { "country": "nl", "city": "nl-amsterdam" },
   "endpoint": "185.107.56.180:51820", "latest_handshake_seconds": 38,
   "session": { "logged_in": true, "expires_at": 1797000000, "action": null },
-  "registration": { "present": true, "expires_at": 1808000000, "renew_at": 0,
-                    "expired": false, "days_left": 311 },
+  "registration": { "present": true, "provider": "proton", "account": "proton1",
+                    "expires_at": 1808000000, "renew_at": 0, "expired": false, "days_left": 311 },
   "action_required": null, "uplink_wait": null,
   "ipv6": { "mode": "auto", "active": true, "gateway_ipv6": true, "reason": null,
             "require_ipv6": false, "require_ipv6_active": false, "clients_settling": false },
@@ -89,8 +114,13 @@ the declaration or the provider's own check refuses the whole write, with
 seconds) or `degraded` (older). `enabled` is the administrative switch, apart
 from the runtime state: a disabled instance is deliberately down. `fixed` says
 a server is pinned, so rotation is off. `action_required` names what the user
-must do, if anything: `set_provider`, `login`, `second_factor`, a provider's
-own action such as `account_expired`, or `renew_key`. `uplink_wait` is
+must do, if anything: `set_account` (the instance has none, or its account
+was deleted), `account_unavailable` (the account's provider package is not
+installed), `login`, `second_factor`, a provider's own action such as
+`account_expired`, or `renew_key`. `plan` is set for a provider whose plans
+differ in which servers they may use (Proton): `tier` is what the account is
+offered, and `note` says why that may be less than the plan has (the plan has
+not been read yet, or the server list is being completed for it). `uplink_wait` is
 `{ reason, since }` while the instance is parked for want of an uplink
 ([Traffic routing](routing.md#the-tunnels-own-path)). `routing.mode` is one of
 `auto`, `steered`, `manual`, `none`.
@@ -105,7 +135,7 @@ two pages the cache was replaced, so start again at 0. An entry too large to
 send at all is reported as an `error` too:
 
 ```bash
-ubus call burrow servers '{"provider":"proton","locations":["us"],"hop_mode":"standard","offset":0}'
+ubus call burrow servers '{"account":"proton1","locations":["us"],"hop_mode":"standard","offset":0}'
 ```
 
 ## Programs
@@ -113,11 +143,13 @@ ubus call burrow servers '{"provider":"proton","locations":["us"],"hop_mode":"st
 ```sh
 burrow-apply [instance]        # connect one instance now; prints the result, exit 1 on failure
 burrow-rotate [instance]       # rotate one instance now
-burrow-cache-update [provider] # refresh one provider's server list, or of every provider in use
+burrow-cache-update [list]     # refresh one server list, or every list in use
 burrow-uplink                  # one pass of the tunnel's own path; prints what it did per instance
 ```
 
-`instance` defaults to `main`. `burrow-apply` is the worker the page's
+`instance` defaults to `main`. A server list is named by its provider
+(`proton`, shared by every Proton account) or `account:<id>` for an account
+that keeps a list of its own (`account:wireguard1`). `burrow-apply` is the worker the page's
 asynchronous apply runs; `burrow-rotate` and `burrow-cache-update` are the
 workers the daemon spawns. `burrow-uplink` is what the hotplug hook runs on
 every interface event and the daemon every 30 seconds; by hand it prints one
@@ -133,9 +165,11 @@ logread -e burrow
 
 One procd-supervised daemon (`/usr/bin/burrow-service`) re-reads
 `/etc/config/burrow` on every 30-second tick and, on each tick: lets every
-provider in use maintain its session (token refresh), refreshes each
-provider's server list when its interval has elapsed since the list on disk
-was fetched — on a start, so only a list that is missing, unreadable or older
+account in use maintain its session (token refresh) and, for a provider whose
+plans differ, reads the account's plan again at most once per
+`cache_refresh_interval`; refreshes each server list in use when its interval
+has elapsed since the list on disk was fetched, and at once when a signed-in
+account has a higher plan than the one the shared list was fetched with — on a start, so only a list that is missing, unreadable or older
 than the interval — renews key registrations ahead of their expiry, runs the
 rotation clock and the watchdog, and makes one pass over the tunnels' own
 path. A config change restarts it (`procd_add_reload_trigger`); the restart

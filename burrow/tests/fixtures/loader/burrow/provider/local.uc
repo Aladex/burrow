@@ -114,7 +114,7 @@ function peer(ctx, server, hop_mode, entry) {
 }
 
 return {
-	contract_version: 1,
+	contract_version: 2,
 	id: 'local',
 	name: 'Local test provider',
 	capabilities: {

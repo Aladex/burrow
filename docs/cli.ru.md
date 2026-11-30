@@ -9,28 +9,37 @@
 чтения сессиям только для чтения, а методы записи — сессиям с правом записи; из
 командной строки, от root, открыты все.
 
-Там, где метод принимает `provider`, когда `provider` не задан или пуст,
-используется провайдер инстанса `instance` (по умолчанию `main`).
+Сессии, списки серверов и параметры провайдера принадлежат **аккаунту**
+(`config account` в `/etc/config/burrow`; у одного провайдера на роутере их
+может быть несколько). Метод, который работает с аккаунтом, принимает
+`account`. Если он не задан, используется аккаунт инстанса `instance` (по
+умолчанию `main`); `provider` вместо него называет аккаунт провайдера, пока он
+у провайдера ровно один, и отклоняется с `code: 'invalid_input'`, когда их
+несколько (`no_account`, когда нет ни одного).
 
 ```bash
 ubus call burrow status                    # состояние 'main' в рантайме
 ubus call burrow status '{"instance":"media"}'
 ubus call burrow instances                 # состояние всех настроенных инстансов
 ubus call burrow providers                 # установленные провайдеры и то, что они предлагают
-ubus call burrow session_state '{"provider":"proton"}'   # вход выполнен? до когда? что спросят
-ubus call burrow login '{"provider":"nord","payload":{"token":"<64 hex>"}}'
-ubus call burrow login '{"provider":"proton","payload":{"step":"info","username":"..."}}'
-ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   # ретрансляция SRP
-ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
-ubus call burrow refresh_session '{"provider":"proton"}'  # обновить сессию сейчас
-ubus call burrow logout '{"provider":"proton"}'          # все инстансы провайдера выключены, сессия забыта
-ubus call burrow account '{"provider":"proton"}'         # тариф, устройства — где у провайдера есть аккаунт
-ubus call burrow devices '{"provider":"mullvad"}'        # где провайдер ограничивает устройства
-ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
-ubus call burrow locations '{"provider":"nord"}'        # кэшированное дерево стран и городов
-ubus call burrow servers '{"provider":"proton","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
-ubus call burrow refresh_locations '{"provider":"proton"}'   # асинхронное обновление списка серверов
-ubus call burrow refresh_status '{"provider":"proton"}'      # ход этого обновления
+ubus call burrow accounts                  # аккаунты: провайдер, имя, инстансы, уровень тарифа
+ubus call burrow create_account '{"provider":"proton","label":"Home"}'   # возвращает его id, например proton1
+ubus call burrow rename_account '{"account":"proton1","label":"Family"}'
+ubus call burrow delete_account '{"account":"proton2"}'  # выходит из аккаунта у сервиса; отклоняется, пока его использует инстанс
+ubus call burrow session_state '{"account":"proton1"}'   # вход выполнен? до когда? что спросят
+ubus call burrow login '{"account":"nord1","payload":{"token":"<64 hex>"}}'
+ubus call burrow login '{"account":"proton1","payload":{"step":"info","username":"..."}}'
+ubus call burrow login '{"account":"proton1","payload":{"step":"proof",...}}'   # ретрансляция SRP
+ubus call burrow login '{"account":"proton1","payload":{"step":"totp","code":"123456"}}'
+ubus call burrow refresh_session '{"account":"proton1"}'  # обновить сессию сейчас
+ubus call burrow logout '{"account":"proton1"}'          # все инстансы аккаунта выключены, сессия забыта
+ubus call burrow account '{"account":"proton1"}'         # тариф, устройства — где у провайдера есть аккаунт
+ubus call burrow devices '{"account":"mullvad1"}'        # где провайдер ограничивает устройства
+ubus call burrow remove_device '{"account":"mullvad1","id":"<device id>"}'
+ubus call burrow locations '{"account":"nord1"}'        # кэшированное дерево стран и городов, как его видит тариф этого аккаунта
+ubus call burrow servers '{"account":"proton1","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
+ubus call burrow refresh_locations '{"account":"proton1"}'   # асинхронное обновление списка серверов
+ubus call burrow refresh_status '{"account":"proton1"}'      # ход этого обновления
 ubus call burrow external_ip '{"instance":"main"}'       # публичный IP, видимый через туннель
 ubus call burrow key_renew '{"instance":"main"}'         # продлить регистрацию ключа сейчас
 ubus call burrow apply '{"instance":"main"}'             # перестроить пира, поднять туннель; ждёт
@@ -39,11 +48,13 @@ ubus call burrow apply_status                          # ход и резуль�
 ubus call burrow rotate_now '{"instance":"main"}'       # разовая ротация
 ubus call burrow disconnect '{"instance":"main"}'       # инстанс выключен, туннель вниз, маршрутизация отпущена
 ubus call burrow clear_credentials '{"instance":"main"}' # ключ и регистрация удалены, настройки остались
-ubus call burrow create_instance '{"instance":"media","provider":"nord"}'
+ubus call burrow create_instance '{"instance":"media","account":"nord1"}'
+ubus call burrow set_instance_account '{"instance":"media","account":"nord2","preview":true}'  # что изменит перенос
+ubus call burrow set_instance_account '{"instance":"media","account":"nord2","confirm":{"vpn_dns":"off"}}'
 ubus call burrow delete_instance '{"instance":"media"}'  # 'main' сбрасывается, а не удаляется
-ubus call burrow provider_rpc '{"provider":"proton","method":"client_versions"}'
-ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","args":{...}}'
-ubus call burrow set_provider_options '{"provider":"proton","values":{"app_version":""}}'
+ubus call burrow provider_rpc '{"account":"proton1","method":"client_versions"}'
+ubus call burrow provider_rpc_write '{"account":"wireguard1","method":"...","args":{...}}'
+ubus call burrow set_provider_options '{"account":"proton1","values":{"app_version":""}}'
 ```
 
 `login` передаёт payload провайдеру без изменений и возвращает его результат:
@@ -55,25 +66,40 @@ ubus call burrow set_provider_options '{"provider":"proton","values":{"app_versi
 как их объявляет его пакет: `client_versions` (что выпустил официальный клиент)
 и `app_version` (встроенное и настроенное значение) у Proton — методы чтения;
 `import` и `remove` (запись) и `list` (чтение) у WireGuard управляют
-импортированными файлами `.conf`. `set_provider_options` записывает собственные
-параметры провайдера с областью `globals` (имена без префикса `<provider>_`;
-пустое значение возвращает значение по умолчанию) и применяет их: параметр,
-который провайдер не объявляет, параметр инстанса или значение, которое не
-проходит объявление или проверку самого провайдера, отклоняют всю запись с
-`code: 'invalid_input'` и `option`, о котором речь.
+импортированными файлами `.conf`. `set_provider_options` записывает параметры
+провайдера аккаунта с областью `account` в его секцию (имена без префикса
+`<provider>_`; пустое значение возвращает значение по умолчанию) и применяет
+их: параметр, который провайдер не объявляет, параметр инстанса или значение,
+которое не проходит объявление или проверку самого провайдера, отклоняют всю
+запись с `code: 'invalid_input'` и `option`, о котором речь. Аккаунт он
+принимает только по имени и никогда не берёт из инстанса.
+
+`set_instance_account` переносит инстанс на другой аккаунт. С
+`"preview": true` он возвращает план и ничего не меняет: что из настроек
+инстанса изменится на другом аккаунте. Закреплённый сервер и локации, которых
+нет в списке другого аккаунта, отбрасываются с пояснением. Режим подключения,
+вариант DNS или требование IPv6, которые другой провайдер не может сохранить,
+молча не меняются: перенос отклоняется с `code: 'confirm'` и `needs`
+(`[ { what, current, proposed } ]`), пока ответ не вернётся как `confirm`,
+например `{ "hop_mode": "standard", "vpn_dns": "off" }`. `delete_account`
+выходит из аккаунта у сервиса и забывает его сессию, список и настройки; он
+отклоняется с `code: 'in_use'` и `instances`, пока аккаунт использует
+какой-либо инстанс. Id аккаунта никогда не выдаётся повторно.
 
 `status` одного инстанса, и каждая запись `instances`, — это:
 
 ```json
 {
-  "instance": "main", "provider": "proton", "runnable": true, "hop_mode": "standard",
+  "instance": "main", "provider": "proton", "account": "proton1", "account_label": "Home",
+  "account_pending": null, "plan": { "tier": 2, "known": true, "note": null },
+  "runnable": true, "hop_mode": "standard",
   "enabled": true, "configured": true, "fixed": false, "interface": "burrow",
   "state": "connected", "gateway": "NL#112", "entry": null,
   "location": { "country": "nl", "city": "nl-amsterdam" },
   "endpoint": "185.107.56.180:51820", "latest_handshake_seconds": 38,
   "session": { "logged_in": true, "expires_at": 1797000000, "action": null },
-  "registration": { "present": true, "expires_at": 1808000000, "renew_at": 0,
-                    "expired": false, "days_left": 311 },
+  "registration": { "present": true, "provider": "proton", "account": "proton1",
+                    "expires_at": 1808000000, "renew_at": 0, "expired": false, "days_left": 311 },
   "action_required": null, "uplink_wait": null,
   "ipv6": { "mode": "auto", "active": true, "gateway_ipv6": true, "reason": null,
             "require_ipv6": false, "require_ipv6_active": false, "clients_settling": false },
@@ -89,9 +115,14 @@ ubus call burrow set_provider_options '{"provider":"proton","values":{"app_versi
 секунд) или `degraded` (старше). `enabled` — административный выключатель, в
 отличие от состояния в рантайме: выключенный инстанс опущен намеренно. `fixed`
 говорит, что сервер закреплён, то есть ротация выключена. `action_required`
-называет, что нужно от пользователя, если нужно: `set_provider`, `login`,
-`second_factor`, собственное действие провайдера вроде `account_expired` или
-`renew_key`. `uplink_wait` — `{ reason, since }`, пока инстанс припаркован в
+называет, что нужно от пользователя, если нужно: `set_account` (у инстанса нет
+аккаунта или его аккаунт удалён), `account_unavailable` (пакет провайдера
+аккаунта не установлен), `login`, `second_factor`, собственное действие
+провайдера вроде `account_expired` или `renew_key`. `plan` задан у провайдера,
+тарифы которого различаются тем, какими серверами можно пользоваться (Proton):
+`tier` — то, что предлагается аккаунту, а `note` объясняет, почему это может
+быть меньше, чем даёт тариф (тариф ещё не прочитан или список серверов для него
+ещё дополняется). `uplink_wait` — `{ reason, since }`, пока инстанс припаркован в
 ожидании аплинка ([Маршрутизация трафика](routing.ru.md#путь-самого-туннеля)).
 `routing.mode` — одно из `auto`, `steered`, `manual`, `none`.
 
@@ -105,7 +136,7 @@ ubus call burrow set_provider_options '{"provider":"proton","values":{"app_versi
 отправки, тоже приходит как `error`:
 
 ```bash
-ubus call burrow servers '{"provider":"proton","locations":["us"],"hop_mode":"standard","offset":0}'
+ubus call burrow servers '{"account":"proton1","locations":["us"],"hop_mode":"standard","offset":0}'
 ```
 
 ## Программы
@@ -113,11 +144,13 @@ ubus call burrow servers '{"provider":"proton","locations":["us"],"hop_mode":"st
 ```sh
 burrow-apply [instance]        # подключить инстанс сейчас; печатает результат, код выхода 1 при неудаче
 burrow-rotate [instance]       # ротировать инстанс сейчас
-burrow-cache-update [provider] # обновить список серверов одного провайдера или всех используемых
+burrow-cache-update [list]     # обновить один список серверов или все используемые
 burrow-uplink                  # один проход по пути самих туннелей; печатает, что сделал с каждым инстансом
 ```
 
-`instance` по умолчанию `main`. `burrow-apply` — тот воркер, который запускает
+`instance` по умолчанию `main`. Список серверов называется по своему провайдеру
+(`proton`, общий для всех аккаунтов Proton) или `account:<id>` для аккаунта, у
+которого свой список (`account:wireguard1`). `burrow-apply` — тот воркер, который запускает
 асинхронное подключение со страницы; `burrow-rotate` и `burrow-cache-update` —
 воркеры, которые порождает демон. `burrow-uplink` запускается хуком hotplug на
 каждое событие интерфейса и демоном каждые 30 секунд; вручную он печатает один
@@ -133,9 +166,11 @@ logread -e burrow
 
 Один демон под procd (`/usr/bin/burrow-service`) перечитывает
 `/etc/config/burrow` на каждом тике раз в 30 секунд и на каждом тике: даёт
-каждому используемому провайдеру поддержать свою сессию (обновление токена),
-обновляет список серверов каждого провайдера, когда с загрузки списка на диске
-истёк его интервал (при старте — только список, которого нет, который не
+каждому используемому аккаунту поддержать свою сессию (обновление токена) и, у
+провайдера с различающимися тарифами, заново читает тариф аккаунта не чаще раза
+за `cache_refresh_interval`; обновляет каждый используемый список серверов,
+когда с загрузки списка на диске истёк его интервал, и сразу, когда у вошедшего
+аккаунта тариф выше того, с которым загружен общий список (при старте — только список, которого нет, который не
 читается или который старше интервала), продлевает регистрации ключей до
 истечения срока, ведёт часы ротации и watchdog и делает один проход по пути
 самих туннелей. Изменение конфигурации перезапускает его

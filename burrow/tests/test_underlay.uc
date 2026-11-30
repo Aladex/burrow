@@ -26,6 +26,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { readfile, writefile, unlink, mkdir, rmdir, lsdir, open, popen } from 'fs';
 import { cursor } from 'uci';
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
@@ -280,7 +284,7 @@ SV.write(SV.doc([ relay('NL#1', EP), relay('NL#2', '79.127.154.2'), relay('NL#3'
 // interface already holds the private key) and nothing here registers a key.
 function register(n) {
 	_registration.record(n, 'local', { public_key: KEY, addresses: [ '10.64.1.2/32' ],
-		id: 'dev-' + n + '-1', expires_at: time() + 86400 }, KEY);
+		id: 'dev-' + n + '-1', expires_at: time() + 86400 }, KEY, null, null, 'local1');
 }
 for (let n in [ 'main', 'media' ])
 	register(n);

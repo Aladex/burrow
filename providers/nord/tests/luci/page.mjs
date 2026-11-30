@@ -54,7 +54,7 @@ export async function nordPage(opts) {
 			opts.instance || {}) } },
 		plugins: { 'burrow.provider.nord': PLUGIN },
 		rpc: Object.assign({
-			providers: { providers: [ { id: 'nord', name: 'NordVPN', contract_version: 1, capabilities: CAPS, rpc: [] } ] },
+			providers: { providers: [ { id: 'nord', name: 'NordVPN', contract_version: 2, capabilities: CAPS, rpc: [] } ] },
 			instances: { instances: [ { instance: 'main', provider: 'nord', state: 'connected', configured: true,
 				enabled: true, gateway: 'nl900.nordvpn.com', hop_mode: opts.hop || 'single' } ] },
 			session_state: opts.session || { logged_in: true, provider: 'nord' },

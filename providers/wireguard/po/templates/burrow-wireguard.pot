@@ -42,10 +42,11 @@ msgstr ""
 
 #: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:134
 msgid ""
-"All imported files have to share one [Interface]: the same private key, "
-"addresses and DNS. To use a file with another one, remove the imported files "
-"first; instances that still use the old key are named then, and you can "
-"reset them or replace the key for them."
+"All files imported into one account have to share one [Interface]: the same "
+"private key, addresses and DNS. A file with another one goes into another "
+"WireGuard account; or remove the imported files first, and instances that "
+"still use the old key are named then, so you can reset them or replace the "
+"key for them."
 msgstr ""
 
 #: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:141

@@ -10,6 +10,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { writefile, unlink, readfile } from 'fs';
 const _cmn = require('burrow.common');
 const _rotate = require('burrow.rotate');
@@ -132,8 +136,9 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	// file. It is not run here (its event loop is not modelled; see
 	// compile-mocks/uloop.uc), so its source is held to it.
 	let daemon = readfile(replace(sourcepath(), /\/[^\/]+$/, '') + '/../files/usr/bin/burrow-service') || '';
-	ok('the daemon decides the refreshes with due_lists, seeded from each list\'s header',
-		index(daemon, 'let due = due_lists(last_cache, ids, shared, now,\n\t\tfunction(pid) { return cache_head(cache_file_path(shared, pid)); }, running(refresh_task));') >= 0);
+	ok('the daemon decides the refreshes with due_lists, per list in use, seeded from each list\'s header',
+		index(daemon, 'let due = due_lists(last_cache, keys(lists), shared, now,\n\t\tfunction(stem) { return cache_head(cache_file_path(shared, lists[stem])); }, running(refresh_task),') >= 0 &&
+		index(daemon, '_instance.lists_in_use(uci)') >= 0);
 	ok('and nothing else in it starts a refresh', length(split(daemon, '_cache.refresh(')) == 2 &&
 		index(daemon, 'should_refresh(') < 0 && index(daemon, 'cache_refresh_due(') < 0);
 	ok('it keeps one refresh worker and one upkeep worker, each started only when the last one ended',

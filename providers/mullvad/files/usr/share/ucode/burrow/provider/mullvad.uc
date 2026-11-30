@@ -424,7 +424,7 @@ function validate_options(opts) {
 }
 
 return {
-	contract_version: 1,
+	contract_version: 2,
 	id: 'mullvad',
 	name: 'Mullvad VPN',
 	capabilities: capabilities,

@@ -42,8 +42,7 @@ const CTX = require('burrow.ctx');
 const MAX_ACCOUNTS = 8;
 const SEQ_MAX = 99999;
 const LABEL_MAX = 32;
-const CONFIG_LOCK = _common.RUN_DIR + '/burrow_accounts.lock';
-const CONFIG_WAIT_MS = 5000;
+const CONFIG_LOCK = _common.ACCOUNTS_LOCK;
 // How long a removal waits for a running refresh of the account's own list.
 const DRAIN_WAIT_S = 120;
 
@@ -86,28 +85,12 @@ function validate_label(label) {
 	return l;
 }
 
-// Run fn() under the config lock, waiting up to `wait_ms`; fn's answer, or a
-// busy failure.
+// Run fn() under the config lock (burrow.common with_accounts_lock).
 function with_config(fn, wait_ms) {
-	let limit = (type(wait_ms) == 'int') ? wait_ms : CONFIG_WAIT_MS;
-	let deadline = monotonic() + limit / 1000.0;
-	let l = null;
-	for (;;) {
-		l = _common.acquire_owned_lock(CONFIG_LOCK);
-		if (l || monotonic() >= deadline)
-			break;
-		sleep(100);
-	}
-	if (!l)
-		return fail('busy', 'the accounts are being changed by other work; try again');
-	let r;
-	try {
-		r = fn();
-	} catch (e) {
-		_common.release_owned_lock(l);
-		die(e);
-	}
-	_common.release_owned_lock(l);
+	let r = _common.with_accounts_lock(fn, wait_ms);
+	if (type(r) == 'object' && r.ok === false && r.code == 'busy' && r.error != null && r.stage == null &&
+	    index(r.error, 'accounts are being changed') >= 0)
+		return fail('busy', r.error);
 	return r;
 }
 
@@ -231,6 +214,59 @@ function rename(uci, id, label) {
 		}
 		return { ok: true, account: { id: id, provider: a.provider, label: l } };
 	});
+}
+
+// Set account `id`'s provider options (burrow.instance set_provider_options:
+// its account-scope options, each checked against its declaration and the
+// provider's own validate_options(), written on the account's section).
+function set_options(uci, id, values, wait_ms) {
+	let a = account(uci, id);
+	if (!a)
+		return fail('invalid_input', 'no such account');
+	if (_common.account_dead(id))
+		return fail('account_removed', 'the account is being removed');
+	let pr = a.provider ? _instance.provider(a.provider) : { ok: false, problems: [ 'no provider' ] };
+	if (!pr.ok)
+		return fail('account_unavailable', join('; ', pr.problems));
+	let r = _instance.set_provider_options(uci, pr.provider, values, id, wait_ms);
+	if (r.ok)
+		return r;
+	return fail(r.error.code, r.error.message, (r.error.option != null) ? { option: r.error.option } : null);
+}
+
+// Read and record account `id`'s plan tier (contract: account_info's
+// `account.tier`, an integer 0..99) when its provider is tiered. The answer
+// is the tier recorded, or null when nothing new was learned: a failed call
+// or an answer without a valid tier leaves the last one as it is, so a known
+// plan is never widened by an error.
+function read_tier(uci, id) {
+	let a = account(uci, id);
+	let pr = (a && a.provider) ? _instance.provider(a.provider) : { ok: false };
+	return pr.ok ? _instance.read_account_tier(uci, pr.provider, id) : null;
+}
+
+// The accounts as the page shows them: [ { id, label, provider,
+// provider_name, available, reason?, held, login, servers_scope, tiered,
+// tier?, instances } ]. Read locally: nothing here asks a provider.
+function describe(uci) {
+	let out = [];
+	for (let a in accounts(uci)) {
+		let pr = a.provider ? _instance.provider(a.provider) : { ok: false, problems: [ 'no provider' ] };
+		let users = [];
+		for (let n in _common.list_instances(uci))
+			if (uci.get('burrow', n, 'account') == a.id || uci.get('burrow', n, 'account_pending') == a.id)
+				push(users, n);
+		let caps = pr.ok ? pr.provider.capabilities : null;
+		let t = _common.account_tier(a.id);
+		let row = { id: a.id, label: a.label, provider: a.provider, provider_name: pr.ok ? pr.provider.name : null,
+			available: pr.ok, held: _common.account_dead(a.id), instances: users,
+			login: caps ? caps.login : null, servers_scope: caps ? (caps.servers_scope || 'provider') : null,
+			tiered: caps ? (caps.tiered === true) : null, tier: t ? t.tier : null };
+		if (!pr.ok)
+			row.reason = join('; ', pr.problems);
+		push(out, row);
+	}
+	return out;
 }
 
 // The instances that name account `id`, as theirs or as the target of an
@@ -403,6 +439,7 @@ function remove(uci, id, opts) {
 		return fail('busy', 'the account\'s secrets are in use; the removal is retried', { stage: 5 });
 	if (stat(store))
 		unlink(store);
+	_common.forget_account_tier(id);
 	let left = stat(store) != null;
 	_common.release_lock(sl);
 	if (left)
@@ -432,14 +469,18 @@ function remove(uci, id, opts) {
 
 // The locations a list offers: { <country code>: true, <city code>: true },
 // or null when there is no list to look at.
-function location_codes(src) {
+function location_codes(src, tier) {
 	if (!src)
 		return null;
 	let codes = {};
 	let walked = _file.each_country(src, function(c) {
-		codes[lc('' + c.code)] = true;
 		for (let city in c.cities)
-			codes[lc('' + city.code)] = true;
+			for (let r in city.relays)
+				if (tier == null || (type(r.tier) == 'int' && r.tier <= tier)) {
+					codes[lc('' + c.code)] = true;
+					codes[lc('' + city.code)] = true;
+					break;
+				}
 	});
 	return walked ? codes : null;
 }
@@ -604,9 +645,16 @@ function set_instance_account(uci, instance, target, opts) {
 		let fp = old_provider ? _instance.provider(old_provider) : { ok: false };
 		let raw = uci.get_all('burrow', name) || {};
 		let settings = _common.load_settings(uci, name);
+		// The target's list as the target sees it: its own list key, and only
+		// what its plan includes.
+		let to_tier = null;
+		if (tp.provider.capabilities.tiered === true) {
+			let t = _common.account_tier(target);
+			to_tier = t ? t.tier : 0;
+		}
 		let plan = switch_plan(raw, fp.ok ? fp.provider.capabilities : null, tp.provider.capabilities,
-			location_codes({ path: _common.cache_file_path(settings, to.provider) }), old_provider, to.provider,
-			opts.confirm);
+			location_codes({ path: _common.cache_file_path(settings, _instance.list_key_of(uci, target)) }, to_tier),
+			old_provider, to.provider, opts.confirm);
 		if (length(plan.needs))
 			return fail('confirm', 'the change needs a confirmation', { stage: 0, needs: plan.needs, plan: plan });
 		if (opts.preview)
@@ -681,6 +729,7 @@ function set_instance_account(uci, instance, target, opts) {
 
 return {
 	MAX_ACCOUNTS, SEQ_MAX, CONFIG_LOCK, DRAIN_WAIT_S,
-	validate_label, with_config, accounts, account, next_number, create, rename, references, remove,
+	validate_label, with_config, accounts, account, next_number, create, rename, references, remove, set_options,
+	describe, read_tier,
 	record_deleted, location_codes, switch_plan, set_instance_account
 };

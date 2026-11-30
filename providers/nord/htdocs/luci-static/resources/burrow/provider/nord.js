@@ -13,7 +13,7 @@
 var TOKEN_RE = /^[0-9a-fA-F]{64}$/;
 
 return baseclass.extend({
-	contract_version: 1,
+	contract_version: 2,
 	id: 'nord',
 	label: _('NordVPN'),
 

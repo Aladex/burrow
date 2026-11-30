@@ -69,7 +69,7 @@ export async function mullvadPage(opts) {
 		uci: { burrow },
 		plugins: { 'burrow.provider.mullvad': PLUGIN },
 		rpc: Object.assign({
-			providers: { providers: [ { id: 'mullvad', name: 'Mullvad VPN', contract_version: 1, capabilities: CAPS, rpc: [] } ] },
+			providers: { providers: [ { id: 'mullvad', name: 'Mullvad VPN', contract_version: 2, capabilities: CAPS, rpc: [] } ] },
 			instances: { instances },
 			session_state: opts.session || { logged_in: true, provider: 'mullvad' },
 			locations: TREE,

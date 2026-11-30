@@ -379,3 +379,50 @@ for (const [ what, answer ] of MALFORMED) {
 		assert.equal(findAllClass(el, 'cbi-button-remove').length, 0, 'the list still offers Remove: ' + text(el));
 	});
 }
+
+// ── whose device: the account each registration was made on ──────────────
+// The status says which account an instance's device was registered on.
+// Only a valid account other than the one shown excuses a record; a record
+// without one, with a malformed one, or any record while the account shown
+// is not known, keeps its device protected.
+
+function ownedOn(account) {
+	const reg = { present: true, provider: 'mullvad', id: 'dev-main' };
+	if (account !== undefined)
+		reg.account = account;
+	return { instances: [ { instance: 'main', provider: 'mullvad', state: 'connected', configured: true,
+		enabled: true, registration: reg } ] };
+}
+
+async function devicesOf(account, instances) {
+	const { ctx, L } = await devicesPage({ instances, remove_device: { ok: true } });
+	ctx.plugin('mullvad').api.account = account;
+	const el = await openDevices(ctx);
+	return { el, L, rows: findAllClass(el, 'bw-mullvad-device') };
+}
+
+test('a device registered on another Mullvad account is not this account\'s: it can be removed', async () => {
+	const { el, rows } = await devicesOf({ id: 'mullvad1' }, ownedOn('mullvad2'));
+	assert.equal(findAllClass(rows[0], 'cbi-button-remove').length, 1, 'a device of another account was protected: ' + text(el));
+	assert.doesNotMatch(text(rows[0]), /instance main on this router/);
+});
+
+test('a device registered on this account stays protected', async () => {
+	const { el, rows } = await devicesOf({ id: 'mullvad1' }, ownedOn('mullvad1'));
+	assert.equal(findAllClass(rows[0], 'cbi-button-remove').length, 0, 'this router\'s device was offered: ' + text(el));
+	assert.match(text(rows[0]), /instance main on this router/);
+});
+
+for (const [ what, account, instances ] of [
+	[ 'a record without an account', { id: 'mullvad1' }, ownedOn(undefined) ],
+	[ 'a record whose account is malformed', { id: 'mullvad1' }, ownedOn('Mullvad 2') ],
+	[ 'a record whose account is not text', { id: 'mullvad1' }, ownedOn(2) ],
+	[ 'any record while the account shown is not known', null, ownedOn('mullvad2') ],
+	[ 'any record while the account shown is malformed', { id: '../x' }, ownedOn('mullvad2') ]
+]) {
+	test(what + ' keeps its device protected', async () => {
+		const { el, rows } = await devicesOf(account, instances);
+		assert.equal(findAllClass(rows[0], 'cbi-button-remove').length, 0, 'the device was offered: ' + text(el));
+		assert.match(text(rows[0]), /instance main on this router/);
+	});
+}

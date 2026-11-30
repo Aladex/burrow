@@ -14,6 +14,7 @@ const load_settings = _common.load_settings,
 const _instance = require('burrow.instance');
 const _registration = require('burrow.registration');
 const _routing = require('burrow.routing');
+const _file = require('burrow.cachefile');
 const ipv6_state = _routing.ipv6_state,
       detect_routing = _routing.detect;
 
@@ -54,8 +55,8 @@ function find_peer(uci, iface) {
 // report and says why.
 function session_info(uci, res) {
 	if (!res.ok)
-		return { logged_in: false, action: 'set_provider', error: res.error };
-	let st = _instance.call(res.provider, 'session_status', { uci: uci }, []);
+		return { logged_in: false, action: res.action || 'set_account', error: res.error };
+	let st = _instance.call(res.provider, 'session_status', { uci: uci, scope: res.s.scope }, []);
 	if (type(st) != 'object' || type(st.logged_in) != 'bool')
 		return { logged_in: false, action: 'login', error: 'the provider reported no session state' };
 	let out = { logged_in: st.logged_in, action: st.logged_in ? null : (st.action || 'login') };
@@ -79,6 +80,12 @@ function registration_info(instance, now) {
 	return {
 		present: true,
 		provider: rec.provider,
+		// The account the registration was made under, as its record says —
+		// never the instance's configured account, which differs while a
+		// change of account is unfinished. Null when the record names none
+		// or names something that is no account id: unknown, and treated as
+		// possibly anyone's by whoever decides on ownership.
+		account: _common.validate_account_id(rec.account),
 		id: reg.id || null,
 		expires_at: exp,
 		renew_at: _registration.renew_at(rec) || 0,
@@ -95,8 +102,8 @@ function registration_info(instance, now) {
 // the tunnel, a missing session only stops API work. The session's action
 // ('login', 'second_factor' or a provider's own id) is passed on as it is.
 function required_action(session, reg) {
-	if (session.action == 'set_provider')
-		return 'set_provider';
+	if (index([ 'set_account', 'account_unavailable', 'account_change' ], session.action) >= 0)
+		return session.action;
 	if (session.logged_in !== true)
 		return session.action || 'login';
 	if (reg.present && reg.expired)
@@ -120,6 +127,26 @@ function uplink_wait(name) {
 // State machine: no key -> 'not_configured'; interface down -> 'disconnected';
 // no handshake -> 'connecting'; handshake <= 180 s -> 'connected'; else
 // 'degraded'. `next_run` is filled in by the caller.
+// The plan of the instance's account, for a provider whose plans differ
+// (capabilities.tiered): { tier, known, note }, null otherwise. `tier` is
+// what the selection offers (the lowest plan while none is known); `note`
+// says why the servers offered may be fewer than the plan has: the plan was
+// never read, or the shared list was last fetched with a lower one and is
+// being completed (burrow.service due_lists).
+function plan_info(s) {
+	if (s.tier == null)
+		return null;
+	let note = null;
+	if (!s.tier_known) {
+		note = 'plan not known yet: free servers only';
+	} else if (s.list_key != null) {
+		let h = _file.head(_common.cache_file_path(s, s.list_key));
+		if (h && (type(h.fetched_tier) != 'int' || h.fetched_tier < s.tier))
+			note = 'the server list is being completed for this plan';
+	}
+	return { tier: s.tier, known: s.tier_known === true, note: note };
+}
+
 function status(uci, instance) {
 	let res = _instance.resolve(uci, instance);
 	let s = res.s;
@@ -149,6 +176,10 @@ function status(uci, instance) {
 		state: has_key ? 'disconnected' : 'not_configured',
 		interface: iface,
 		provider: s.provider,
+		account: s.account,
+		account_label: s.account ? uci.get('burrow', s.account, 'label') : null,
+		account_pending: s.account_pending,
+		plan: plan_info(s),
 		runnable: res.ok,
 		hop_mode: s.hop_mode,
 		location: {
@@ -222,4 +253,4 @@ function status(uci, instance) {
 	return result;
 }
 
-return { status, session_info, registration_info, required_action };
+return { status, session_info, registration_info, required_action, plan_info };

@@ -45,6 +45,7 @@ function list_source(path) {
 const LIST_BUSY = 'the server list is being read by other work; try again shortly';
 const _instance = require('burrow.instance');
 const _loader = require('burrow.provider');
+const _account = require('burrow.account');
 
 function req_instance(uci, request) {
 	let a = (request && request.args) ? request.args : {};
@@ -92,21 +93,59 @@ methods.instances = {
 	}
 };
 
-// The provider a request is about: `provider` when given, else the
-// provider of `instance` (default 'main'). { provider } or { error }.
-function req_provider(uci, request) {
+// The account a request is about, and its provider: `account` when given;
+// else the account of `instance` (default 'main'); else `provider`, standing
+// for that provider's account while it has exactly one — so a page that
+// still names providers keeps working, and is told to name the account as
+// soon as there are two. { account, provider, scope, list } or { error, code }.
+function req_account(uci, request) {
 	let a = (request && request.args) ? request.args : {};
-	let id = (a.provider != null && a.provider != '') ? _common.validate_provider_id('' + a.provider) : null;
-	if (id == null) {
-		if (a.provider != null && a.provider != '')
-			return { error: 'invalid provider id' };
+	let id = null;
+	if (a.account != null && a.account != '') {
+		id = _common.validate_account_id('' + a.account);
+		if (!id || uci.get('burrow', id) != 'account')
+			return { error: 'no such account', code: 'invalid_input' };
+	} else if (a.provider != null && a.provider != '') {
+		let pid = _common.validate_provider_id('' + a.provider);
+		if (!pid)
+			return { error: 'invalid provider id', code: 'invalid_input' };
+		let list = _common.provider_accounts(uci, pid);
+		if (!length(list)) {
+			let r = _instance.provider(pid);
+			return r.ok ? { error: 'there is no account of this provider; add one first', code: 'no_account' }
+				: { error: join('; ', r.problems), code: 'invalid_input' };
+		}
+		if (length(list) > 1)
+			return { error: 'this provider has several accounts; name the account', code: 'invalid_input' };
+		id = list[0];
+	} else {
 		let name = req_instance(uci, request);
-		id = name ? load_settings(uci, name).provider : null;
+		id = name ? load_settings(uci, name).account : null;
 		if (!id)
-			return { error: 'no provider: pass "provider" or an instance that has one' };
+			return { error: 'no account: pass "account" or an instance that has one', code: 'invalid_input' };
 	}
-	let r = _instance.provider(id);
-	return r.ok ? { provider: r.provider } : { error: join('; ', r.problems) };
+	if (_common.account_dead(id))
+		return { error: 'the account is being removed', code: 'account_removed' };
+	let pid = _common.account_provider(uci, id);
+	let r = pid ? _instance.provider(pid) : { ok: false, problems: [ 'the account names no provider' ] };
+	if (!r.ok)
+		return { error: join('; ', r.problems), code: 'account_unavailable' };
+	return { account: id, provider: r.provider, scope: { kind: 'account', id: id },
+		list: _instance.list_key_of(uci, id) };
+}
+
+// The argument burrow-cache-update takes for list `key`.
+function list_arg(key) {
+	return (type(key) == 'object') ? 'account:' + key.id : '' + key;
+}
+
+// The plan tier of account `p` the selection uses, or null for a provider
+// whose plans do not differ (burrow.instance fit does the same).
+function account_tier_limit(p) {
+	if (p.provider.capabilities.tiered !== true)
+		return null;
+	let t = _common.account_tier(p.account);
+	return t ? t.tier : 0;
 }
 
 // A provider's answer to the UI: the result as it is, or the error message
@@ -157,46 +196,51 @@ methods.providers = {
 // The provider's session, for the sign-in card. Local by contract: the page
 // polls it.
 methods.session_state = {
-	args: { provider: '', instance: '' },
+	args: { account: '', provider: '', instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
-		let st = _instance.call(p.provider, 'session_status', { uci: uci }, []);
+			return { error: p.error, code: p.code };
+		let st = _instance.call(p.provider, 'session_status', { uci: uci, scope: p.scope }, []);
 		if (type(st) != 'object')
 			return { error: 'the provider reported no session state' };
+		// `account` is the provider's own name for the signed-in user
+		// (contract session_status); the burrow account is account_id.
 		st.provider = p.provider.id;
+		st.account_id = p.account;
 		return st;
 	}
 };
 
 methods.locations = {
-	args: { provider: '', instance: '' },
+	args: { account: '', provider: '', instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
+			return { error: p.error, code: p.code };
 		let id = p.provider.id;
-		let path = cache_file_path(load_settings(uci), id);
+		let path = cache_file_path(load_settings(uci), p.list);
 		let head = _cache.cache_head(path);
 		let src = list_source(path);
-		let countries = head ? _cache.locations_tree(src, p.provider.capabilities) : null;
+		// What the account's plan includes, counted alone.
+		let countries = head ? _cache.locations_tree(src, p.provider.capabilities, account_tier_limit(p)) : null;
 		if (head && !countries && src.error == 'busy')
-			return { error: LIST_BUSY, provider: id };
+			return { error: LIST_BUSY, provider: id, account: p.account };
 		if (!countries)
-			return { available: false, state: 'missing', provider: id,
-				fetch: _cache.read_fetch_status(id) };
+			return { available: false, state: 'missing', provider: id, account: p.account,
+				fetch: _cache.read_fetch_status(p.list) };
 		return {
 			available: true,
 			provider: id,
+			account: p.account,
 			state: _cache.cache_is_stale(path) ? 'stale' : 'ready',
 			countries: countries,
 			stats: head.stats,
 			cache_info: head.cache_info,
 			cached_at: head.cached_at,
-			fetch: _cache.read_fetch_status(id)
+			fetch: _cache.read_fetch_status(p.list)
 		};
 	}
 };
@@ -216,14 +260,15 @@ const SERVERS_TOO_LARGE = 'too many servers for one reply: reload the page to lo
 	'them in pages (scripts: pass "offset", then follow "next")';
 
 methods.servers = {
-	args: { provider: '', instance: '', country: '', city: '', hop_mode: '', locations: [], offset: 0 },
+	args: { account: '', provider: '', instance: '', country: '', city: '', hop_mode: '', locations: [], offset: 0 },
 	call: function(request) {
 		let a = request.args;
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error, relays: [], available: false };
-		let path = cache_file_path(load_settings(uci), p.provider.id);
+			return { error: p.error, code: p.code, relays: [], available: false };
+		let path = cache_file_path(load_settings(uci), p.list);
+		let tier = account_tier_limit(p);
 		let head = _cache.cache_head(path);
 		if (!head)
 			return { relays: [], available: false };
@@ -282,14 +327,14 @@ methods.servers = {
 			}
 			if (!length(set))
 				return { relays: [], available: true };
-			return reply(_cache.relay_filter(set, null, null, hop));
+			return reply(_cache.relay_filter(set, null, null, hop, tier));
 		}
 
 		let cc = validate_country_code('' + (a.country || ''));
 		let city = a.city ? validate_location_code('' + a.city) : '';
 		if (!cc && !city)
 			return { relays: [], available: true };
-		return reply(_cache.relay_filter(null, cc || '', city || '', hop));
+		return reply(_cache.relay_filter(null, cc || '', city || '', hop, tier));
 	}
 };
 
@@ -320,15 +365,15 @@ methods.external_ip = {
 
 // The account card: the provider's account_info (online, on demand).
 methods.account = {
-	args: { provider: '', instance: '' },
+	args: { account: '', provider: '', instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
+			return { error: p.error, code: p.code };
 		if (!p.provider.account_info)
 			return { error: 'this provider has no account card', code: 'unsupported' };
-		return answer_of(_instance.call(p.provider, 'account_info', { uci: uci }, []));
+		return answer_of(_instance.call(p.provider, 'account_info', { uci: uci, scope: p.scope }, []));
 	}
 };
 
@@ -336,15 +381,15 @@ methods.account = {
 // UI marks which belong to which instance by matching ids against the
 // registrations; the provider only lists them.
 methods.devices = {
-	args: { provider: '', instance: '' },
+	args: { account: '', provider: '', instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
+			return { error: p.error, code: p.code };
 		if (!p.provider.list_devices)
 			return { error: 'this provider does not limit devices', code: 'unsupported' };
-		return answer_of(_instance.call(p.provider, 'list_devices', { uci: uci }, []));
+		return answer_of(_instance.call(p.provider, 'list_devices', { uci: uci, scope: p.scope }, []));
 	}
 };
 
@@ -353,7 +398,7 @@ methods.devices = {
 // reach a write method.
 function relay_rpc(request, access) {
 	let uci = cursor();
-	let p = req_provider(uci, request);
+	let p = req_account(uci, request);
 	if (p.error)
 		return { ok: false, error: p.error, code: 'invalid_input' };
 	let a = request.args;
@@ -364,13 +409,13 @@ function relay_rpc(request, access) {
 	if (r.access != access)
 		return { ok: false, error: sprintf('method "%s" needs %s access', name, r.access), code: 'invalid_input' };
 	let args = (type(a.args) == 'object') ? a.args : {};
-	let ctx = _instance.context(p.provider, { uci: uci });
+	let ctx = _instance.context(p.provider, { uci: uci, scope: p.scope });
 	let res = _loader.invoke(r, 'call', [ ctx, args ]);
 	return answer_of(res);
 }
 
 methods.provider_rpc = {
-	args: { provider: '', instance: '', method: '', args: {} },
+	args: { account: '', provider: '', instance: '', method: '', args: {} },
 	call: function(request) {
 		return relay_rpc(request, 'read');
 	}
@@ -384,54 +429,62 @@ methods.provider_rpc = {
 // provider logs during the call. A successful sign-in starts a refresh of a
 // list that needs a session, since the list may depend on the account.
 methods.login = {
-	args: { provider: '', instance: '', payload: {} },
+	args: { account: '', provider: '', instance: '', payload: {} },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
+			return { error: p.error, code: p.code };
 		let payload = request.args.payload;
 		if (type(payload) != 'object')
 			return { error: 'the login payload must be an object', code: 'invalid_input' };
-		let res = _instance.call(p.provider, 'login', { uci: uci, payload: payload }, [ payload ]);
-		if (res.ok && p.provider.capabilities.servers_need_login)
-			_common.run([ 'sh', '-c', '/usr/bin/burrow-cache-update ' + p.provider.id + ' >/dev/null 2>&1 &' ]);
+		let res = _instance.call(p.provider, 'login', { uci: uci, scope: p.scope, payload: payload }, [ payload ]);
+		if (res.ok) {
+			// The plan's tier, read once the account is signed in, for the
+			// servers it is offered (contract capabilities.tiered).
+			_account.read_tier(uci, p.account);
+			if (p.provider.capabilities.servers_need_login)
+				_common.run([ 'sh', '-c', '/usr/bin/burrow-cache-update ' + _common.sh_quote(list_arg(p.list)) +
+					' >/dev/null 2>&1 &' ]);
+		}
 		return answer_of(res);
 	}
 };
 
 // Refresh the session now (maintain with force), whatever the clock says.
 methods.refresh_session = {
-	args: { provider: '', instance: '' },
+	args: { account: '', provider: '', instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
+			return { error: p.error, code: p.code };
 		if (!p.provider.maintain)
 			return { error: 'this provider has no session to refresh', code: 'unsupported' };
-		return answer_of(_instance.call(p.provider, 'maintain', { uci: uci }, [ { force: true } ]));
+		return answer_of(_instance.call(p.provider, 'maintain', { uci: uci, scope: p.scope }, [ { force: true } ]));
 	}
 };
 
-// Signing out invalidates every credential the provider's tunnels depend
+// Signing out invalidates every credential the account's tunnels depend
 // on, so they are taken down first rather than left up on a session that no
-// longer exists. Instances of other providers are not touched. Their keys
-// stay registered: registrations outlive sessions.
+// longer exists. Instances of other accounts are not touched. Their keys
+// stay registered: registrations outlive sessions. The plan tier recorded
+// goes with the session: the next sign-in may be another plan, and until
+// its own tier is read the account is offered the servers every plan has.
 methods.logout = {
-	args: { provider: '', instance: '' },
+	args: { account: '', provider: '', instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
+			return { error: p.error, code: p.code };
 		// Every one of them stopped first, or no sign-out: an instance that
 		// could not be stopped (another operation of it still runs) would
 		// keep running on a session that no longer exists. The ones already
 		// stopped are named, and the sign-out can simply be asked again.
 		let stopped = [];
 		for (let name in list_instances(uci)) {
-			if (load_settings(uci, name).provider != p.provider.id)
+			if (load_settings(uci, name).account != p.account)
 				continue;
 			let d = _apply.disconnect(uci, name, RPC_WAIT_MS);
 			if (d.error)
@@ -440,29 +493,32 @@ methods.logout = {
 					code: d.code || 'busy', stopped: stopped };
 			push(stopped, name);
 		}
-		return answer_of(_instance.call(p.provider, 'logout', { uci: uci }, []));
+		let res = _instance.call(p.provider, 'logout', { uci: uci, scope: p.scope }, []);
+		if (res.ok)
+			_common.forget_account_tier(p.account);
+		return answer_of(res);
 	}
 };
 
 // Free one of the account's device slots (after a device_limit refusal).
 methods.remove_device = {
-	args: { provider: '', instance: '', id: '' },
+	args: { account: '', provider: '', instance: '', id: '' },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
+			return { error: p.error, code: p.code };
 		if (!p.provider.remove_device)
 			return { error: 'this provider does not limit devices', code: 'unsupported' };
 		let id = '' + (request.args.id || '');
 		if (!length(id) || !_common.one_line(id) || length(id) > 128)
 			return { error: 'invalid device id', code: 'invalid_input' };
-		return answer_of(_instance.call(p.provider, 'remove_device', { uci: uci }, [ id ]));
+		return answer_of(_instance.call(p.provider, 'remove_device', { uci: uci, scope: p.scope }, [ id ]));
 	}
 };
 
 methods.provider_rpc_write = {
-	args: { provider: '', instance: '', method: '', args: {} },
+	args: { account: '', provider: '', instance: '', method: '', args: {} },
 	call: function(request) {
 		return relay_rpc(request, 'write');
 	}
@@ -564,13 +620,97 @@ function named_instance(request) {
 }
 
 methods.create_instance = {
-	args: { instance: '', provider: '' },
+	args: { instance: '', account: '', provider: '' },
 	call: function(request) {
 		let name = named_instance(request);
 		if (!name)
 			return { error: 'invalid instance name' };
-		let p = request.args.provider;
-		return _apply.create_instance(cursor(), name, (p != null && p != '') ? '' + p : null, RPC_WAIT_MS);
+		let uci = cursor();
+		let a = request.args;
+		let account = null;
+		// The account it is created on; a provider stands for its one account
+		// (req_account), and neither creates it without one.
+		if ((a.account != null && a.account != '') || (a.provider != null && a.provider != '')) {
+			let p = req_account(uci, { args: { account: a.account, provider: a.provider } });
+			if (p.error)
+				return { error: p.error, code: p.code };
+			account = p.account;
+		}
+		return _apply.create_instance(uci, name, account, RPC_WAIT_MS);
+	}
+};
+
+// ── Accounts ─────────────────────────────────────────────────────────────
+
+// The accounts, for the Providers tab: read locally (burrow.account describe).
+methods.accounts = {
+	call: function(request) {
+		return { accounts: _account.describe(cursor()) };
+	}
+};
+
+methods.create_account = {
+	args: { provider: '', label: '' },
+	call: function(request) {
+		let a = request.args || {};
+		return _account.create(cursor(), '' + (a.provider || ''), a.label);
+	}
+};
+
+methods.rename_account = {
+	args: { account: '', label: '' },
+	call: function(request) {
+		let a = request.args || {};
+		return _account.rename(cursor(), '' + (a.account || ''), a.label);
+	}
+};
+
+methods.delete_account = {
+	args: { account: '' },
+	call: function(request) {
+		let a = request.args || {};
+		return _account.remove(cursor(), '' + (a.account || ''));
+	}
+};
+
+// Move an instance to another account (burrow.account set_instance_account):
+// `preview` answers the settings plan and changes nothing; `confirm` answers
+// what the plan asked to confirm.
+methods.set_instance_account = {
+	args: { instance: '', account: '', confirm: {}, preview: false },
+	call: function(request) {
+		let a = request.args || {};
+		let name = named_instance(request);
+		if (!name)
+			return { error: 'invalid instance name', code: 'invalid_input' };
+		return _account.set_instance_account(cursor(), name, '' + (a.account || ''),
+			{ confirm: (type(a.confirm) == 'object') ? a.confirm : null, preview: a.preview === true,
+			  wait_ms: RPC_WAIT_MS });
+	}
+};
+
+// An account's provider options (scope 'account'), checked against their
+// declarations and written on the account's section. The account is named (or its provider,
+// while that has one account): never taken from an instance, since the
+// options are the account's and every instance of it gets them. A write
+// already running answers busy at once.
+methods.set_provider_options = {
+	args: { account: '', provider: '', values: {} },
+	call: function(request) {
+		let a = (request && request.args) ? request.args : {};
+		if ((a.account == null || a.account == '') && (a.provider == null || a.provider == ''))
+			return { ok: false, error: 'name the account', code: 'invalid_input' };
+		let uci = cursor();
+		let p = req_account(uci, request);
+		if (p.error)
+			return { ok: false, error: p.error, code: p.code };
+		let res = _account.set_options(uci, p.account, a.values, 0);
+		if (res.ok)
+			return res;
+		let out = { ok: false, error: res.error, code: res.code };
+		if (res.option != null)
+			out.option = res.option;
+		return out;
 	}
 };
 
@@ -587,65 +727,39 @@ methods.delete_instance = {
 	}
 };
 
-// A provider's own options (scope 'globals'), written and committed by the
-// backend: the LuCI row that edits them sends only them, and nothing is
-// staged in the caller's uci session. `values` maps an option name without
-// the `<id>_` prefix to its value; '' removes it. The provider is named,
-// never taken from an instance: these options are the provider's, not an
-// instance's.
-methods.set_provider_options = {
-	args: { provider: '', values: {} },
-	call: function(request) {
-		let a = (request && request.args) ? request.args : {};
-		let id = (a.provider != null && a.provider != '') ? _common.validate_provider_id('' + a.provider) : null;
-		if (id == null)
-			return { ok: false, error: 'name the provider', code: 'invalid_input' };
-		let r = _instance.provider(id);
-		if (!r.ok)
-			return { ok: false, error: join('; ', r.problems), code: 'invalid_input' };
-		let res = _instance.set_provider_options(cursor(), r.provider, a.values);
-		if (res.ok)
-			return res;
-		let out = { ok: false, error: res.error.message, code: res.error.code };
-		if (res.error.option != null)
-			out.option = res.error.option;
-		return out;
-	}
-};
-
 // Start a refresh of one provider's server list. Detached: the fetch takes
 // seconds and must not block the ubus call. A list that needs a session is
 // refused without one, before anything starts.
 methods.refresh_locations = {
-	args: { provider: '', instance: '' },
+	args: { account: '', provider: '', instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
-		let id = p.provider.id;
+			return { error: p.error, code: p.code };
 		if (p.provider.capabilities.servers_need_login) {
-			let st = _instance.call(p.provider, 'session_status', { uci: uci }, []);
+			let st = _instance.call(p.provider, 'session_status', { uci: uci, scope: p.scope }, []);
 			if (type(st) != 'object' || st.logged_in !== true)
 				return { error: 'not logged in', code: 'not_logged_in' };
 		}
-		let st = _cache.read_fetch_status(id);
-		if (st && st.state == 'running')
+		let st = _cache.read_fetch_status(p.list);
+		if (st && (st.state == 'running' || st.state == 'queued'))
 			return { already_running: true, fetch: st };
-		_common.run([ 'sh', '-c', '/usr/bin/burrow-cache-update ' + id + ' >/dev/null 2>&1 &' ]);
+		_common.run([ 'sh', '-c', '/usr/bin/burrow-cache-update ' + _common.sh_quote(list_arg(p.list)) +
+			' >/dev/null 2>&1 &' ]);
 		return { started: true };
 	}
 };
 
 // Cache-refresh progress for the UI.
 methods.refresh_status = {
-	args: { provider: '', instance: '' },
+	args: { account: '', provider: '', instance: '' },
 	call: function(request) {
 		let uci = cursor();
-		let p = req_provider(uci, request);
+		let p = req_account(uci, request);
 		if (p.error)
-			return { error: p.error };
-		return _cache.read_fetch_status(p.provider.id) || { state: 'idle' };
+			return { error: p.error, code: p.code };
+		return _cache.read_fetch_status(p.list) || { state: 'idle' };
 	}
 };
 
@@ -657,7 +771,8 @@ methods.refresh_status = {
 // anything back; the removal waits for that lock. The reads are untouched.
 const WRITE_METHODS = [ 'login', 'refresh_session', 'logout', 'remove_device', 'provider_rpc_write', 'key_renew',
 	'apply', 'apply_start', 'disconnect', 'clear_credentials', 'refresh_locations', 'rotate_now', 'create_instance',
-	'delete_instance', 'set_provider_options' ];
+	'delete_instance', 'create_account', 'rename_account', 'delete_account', 'set_instance_account',
+	'set_provider_options' ];
 for (let name in WRITE_METHODS) {
 	let inner = methods[name].call;
 	methods[name].call = function(request) {

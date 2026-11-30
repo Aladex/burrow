@@ -62,11 +62,13 @@ block the next one for good.
 | Path | What | Kept across sysupgrade |
 |---|---|---|
 | `/etc/config/burrow` | the settings, no secrets | yes (conffile) |
-| `/etc/burrow/<id>.json` | a provider's secrets: session, tokens, account number, and per instance what belongs to its key (Proton's Ed25519 seed). For `burrow-wireguard`, the imported `[Interface]` identity — private key, addresses, DNS — and every imported peer's preshared key; mode 0600, directory 0700 | yes (`/lib/upgrade/keep.d/burrow`) |
+| `/etc/burrow/accounts/<account>.json` | an account's secrets: session, tokens, account number, and per instance what belongs to its key (Proton's Ed25519 seed). For a `burrow-wireguard` account, the imported `[Interface]` identity — private key, addresses, DNS — and every imported peer's preshared key; mode 0600, directory 0700 | yes (`/lib/upgrade/keep.d/burrow`) |
+| `/etc/burrow/accounts/<account>.meta` | the plan tier last read for an account of a provider whose plans differ (Proton), no secrets | yes |
+| `/etc/burrow/accounts/deleted` | the ids of deleted accounts, never given out again | yes |
 | `/etc/burrow/registrations.json` | the core's record of each instance's key registration: addresses, DNS, serial or device id, expiry, renewal time | yes |
 | `/etc/config/network` | the WireGuard interface (`private_key`, addresses) and its peer; the routing rules, the endpoint guard, `tunlink` | with the rest of the config |
 | `/etc/config/firewall`, `/etc/config/dhcp`, `/etc/iproute2/rt_tables` | the objects of managed routing and IPv6 `auto`, stamped | with the rest of the config |
-| `/tmp/burrow_servers_<id>.json` | one server list per provider (`cache_dir` when set) | no, rebuilt |
+| `/tmp/burrow_servers_<id>.json`, `/tmp/burrow_servers_acct_<account>.json` | one server list per provider, shared by its accounts, or per account for a provider whose list is the account's own (`burrow-wireguard`); `cache_dir` when set | no, rebuilt |
 | `/tmp/burrow_*.json`, `/tmp/burrow_*.lock` | fetch progress, apply progress, rotation and watchdog timers, park records, locks | no |
 
 `/etc/burrow` is removed with the package. Secrets never go into UCI, so they
@@ -83,7 +85,12 @@ Four kinds, declared by the provider:
 | `account_number` | Mullvad | The account number is exchanged for an access token the daemon renews; the number is the session. Paid time left is the account's, not the session's, and is reported as such |
 | `none` | `burrow-wireguard` | No account, nothing to sign in to; the `.conf` is imported through a write method of the provider |
 
-One account per provider per router; every instance of a provider shares it.
+Sign-ins belong to accounts: a router may hold several accounts of one
+provider (a free and a paid one, two WireGuard services), each signed in on
+its own, and every instance uses one of them. A provider's accounts share one
+server list, fetched with the highest plan among them; each account is
+offered only the servers its own plan includes. A `burrow-wireguard` account
+keeps a list of its own: what was imported into it.
 
 ## Keys
 
@@ -121,7 +128,7 @@ WireGuard key on OpenWrt does, and nowhere else in the core's own state: the
 registration record strips it. The one exception is `burrow-wireguard`, whose
 key comes from the user's file: that provider keeps the imported `PrivateKey`
 (and the peers' preshared keys) in its root-only state file
-`/etc/burrow/wireguard.json`, because that is where every renewal reads it
+`/etc/burrow/accounts/<account>.json`, because that is where every renewal reads it
 back from. The core decides when a key is renewed (at the `refresh_at` the
 provider gave, or else a margin before the expiry) and shows the deadline in
 the status.

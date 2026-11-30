@@ -536,7 +536,7 @@ test('while a picked provider\'s locations load, the previous form is gone', asy
 // `port`. The row's block edits `region`; the instance block edits `port`.
 function mixedCaps() {
 	return F.caps({ options: [
-		{ name: 'region', scope: 'globals', type: 'string', default: '', pattern: '/^[a-z]+$/' },
+		{ name: 'region', scope: 'account', type: 'string', default: '', pattern: '/^[a-z]+$/' },
 		{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 }
 	] });
 }

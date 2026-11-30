@@ -29,7 +29,7 @@ function refusal(res) {
 }
 
 return baseclass.extend({
-	contract_version: 1,
+	contract_version: 2,
 	id: 'proton',
 	label: _('Proton VPN'),
 

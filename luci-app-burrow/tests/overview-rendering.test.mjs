@@ -227,7 +227,7 @@ async function fullPage(over) {
 	};
 	const view = loadView({ uci, plugins: { 'burrow.provider.acme': F.plugin() },
 		rpc: Object.assign({
-			providers: { providers: [ { id: F.PID, name: 'Acme <vpn>', contract_version: 1,
+			providers: { providers: [ { id: F.PID, name: 'Acme <vpn>', contract_version: 2,
 				capabilities: F.caps(), rpc: [] } ] },
 			instances: { instances: [ status, { instance: 'work', provider: F.PID } ] },
 			session_state: { logged_in: true, expires_at: sessionHorizon(), account: 'me <acct>' },

@@ -57,7 +57,7 @@
 //              provider's own rpc methods (a configuration the user would
 //              have imported). api.rpc(name, args) calls a read method,
 //              api.rpcWrite(name, args) a write method, each with that
-//              environment's account-wide context, and answers the
+//              environment's account context, and answers the
 //              provider's result; a method of the other access level is
 //              refused, as the core's relay refuses it.
 //   local_servers
@@ -69,7 +69,7 @@
 //
 // Calling contexts follow the document: session_status, login, logout,
 // maintain, account_info, fetch_servers, list_devices, remove_device and rpc
-// methods get an account-wide context (instance null); register_key,
+// methods get an account context (instance null); register_key,
 // unregister_key and peer get the context of one instance. Every call gets a
 // fresh context over shared storage, as in production.
 //
@@ -253,7 +253,7 @@ function run(module_or_path, fixture) {
 	};
 
 	// Drive a full login through every step the provider asks for, each step
-	// with a fresh account-wide context.
+	// with a fresh account context.
 	let login_ok = function(e) {
 		if (!needs_login)
 			return { ok: true };
@@ -352,7 +352,7 @@ function run(module_or_path, fixture) {
 		valid('logout() returns a valid result', C.validate_result(lo));
 		ok('logout() succeeds', lo && lo.ok === true);
 		ok('and the router is logged out', status_of(e2).logged_in === false);
-		ok('logout() forgets every provider-scope secret',
+		ok('logout() forgets every account-scope secret',
 			length(keys(e2.j.secrets)) == 0, [ sprintf('left %J', keys(e2.j.secrets)) ]);
 
 		// Wrong answers to named steps, from the fixture: the suite does not
@@ -737,6 +737,11 @@ function run(module_or_path, fixture) {
 		let a = call('account_info', function() { return provider.account_info(e.A()); });
 		valid('account_info() returns a valid result', C.validate_result(a));
 		ok('account_info() succeeds when logged in', a && a.ok === true && type(a.account) == 'object');
+		// A provider whose plans differ says which servers this one includes.
+		if (caps.tiered === true)
+			ok('a tiered provider reports the account\'s tier, an integer 0..99', a && type(a.account) == 'object' &&
+				type(a.account.tier) == 'int' && a.account.tier >= 0 && a.account.tier <= 99,
+				[ sprintf('tier %J', a ? (a.account || {}).tier : null) ]);
 	}
 
 	// ── provider rpc ─────────────────────────────────────────────────────

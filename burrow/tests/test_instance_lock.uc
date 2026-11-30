@@ -8,6 +8,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { readfile, writefile, unlink, stat } from 'fs';
 const _common = require('burrow.common');
 const R = require('burrow.registration');

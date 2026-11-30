@@ -11,13 +11,15 @@
 'require dom';
 'require rpc';
 
-// The core's own rpcd methods (in luci-app-burrow's ACL): the account's
-// devices, removing one, the instances whose registrations say which device
-// is whose, and refreshing the session.
-var callDevices = rpc.declare({ object: 'burrow', method: 'devices', params: [ 'provider' ] });
-var callRemoveDevice = rpc.declare({ object: 'burrow', method: 'remove_device', params: [ 'provider', 'id' ] });
+// The instances, whose registrations say which device is whose (the core's
+// own rpcd method, in luci-app-burrow's ACL). The account's devices,
+// removing one and refreshing its session go through the page's `api`,
+// which is bound to the account this plugin object renders.
 var callInstances = rpc.declare({ object: 'burrow', method: 'instances' });
-var callRefreshSession = rpc.declare({ object: 'burrow', method: 'refresh_session', params: [ 'provider' ] });
+
+// An account id as the core gives them out (burrow.common
+// validate_account_id).
+var ACCOUNT_RE = /^[a-z][a-z0-9]{1,15}[0-9]{1,5}$/;
 
 var NUMBER_RE = /^[0-9]{16}$/;
 // Mullvad's WireGuard port ranges, the same the provider module checks.
@@ -41,7 +43,7 @@ function fmtDate(epoch) {
 }
 
 return baseclass.extend({
-	contract_version: 1,
+	contract_version: 2,
 	id: 'mullvad',
 	label: _('Mullvad VPN'),
 
@@ -118,7 +120,7 @@ return baseclass.extend({
 				var say = function (why) {
 					api.notice(_('The account could not be checked: %s').format(why), 'error');
 				};
-				return callRefreshSession('mullvad').then(function (res) {
+				return api.refreshSession().then(function (res) {
 					if (!res || res.ok === false || res.error)
 						say((res && res.error) || _('no response'));
 				}, function (e) {
@@ -211,7 +213,7 @@ return baseclass.extend({
 		var nodes = this.api.nodes;
 		dom.content(this.devicesEl, nodes(E('p', { class: 'cbi-value-description' }, nodes(_('Asking Mullvad…')))));
 		return Promise.all([
-			callDevices('mullvad'),
+			this.api.devices(),
 			this.owners()
 		]).then(function (r) {
 			var res = r[0] || {};
@@ -230,11 +232,16 @@ return baseclass.extend({
 	// { owner: { <device id>: <instance> } } from the instances' registrations,
 	// or { error } when they cannot be read. Which devices are this router's
 	// is known only from whole records: a named instance whose registration
-	// says plainly that it has none, or that it holds a device (another
-	// provider's device is never on this account). Anything else — no
-	// registration state, a device without an id, an unnamed instance —
+	// says plainly that it has none, or that it holds a device. Only a valid
+	// account other than this one excuses a record (its device is on that
+	// account); another provider's device is never on this account. A record
+	// whose account is missing or malformed, or when this account is not
+	// known, may be this account's: its device is protected. Anything else —
+	// no registration state, a device without an id, an unnamed instance —
 	// leaves it unknown, and the caller shows the list without Remove.
 	owners: function () {
+		var mine = (this.api && this.api.account && ACCOUNT_RE.test(this.api.account.id || ''))
+			? this.api.account.id : null;
 		return callInstances().then(function (res) {
 			if (!res || typeof res !== 'object' || res.error || !Array.isArray(res.instances))
 				return { error: (res && res.error) || _('the router sent no list of its instances') };
@@ -256,6 +263,9 @@ return baseclass.extend({
 					return unusable(st.instance);
 				// Another provider's device is never on this account.
 				if (reg.provider !== 'mullvad')
+					continue;
+				// Another Mullvad account's: only when both are known.
+				if (mine && typeof reg.account === 'string' && ACCOUNT_RE.test(reg.account) && reg.account !== mine)
 					continue;
 				if (typeof reg.id !== 'string' || reg.id === '')
 					return unusable(st.instance);
@@ -313,7 +323,7 @@ return baseclass.extend({
 				self.api.notice(_('The device "%s" was not removed: instance %s on this router uses it. Delete that instance instead.').format(name, own.owner[d.id]), 'error');
 				return self.loadDevices();
 			}
-			return callRemoveDevice('mullvad', d.id).then(function (res) {
+			return self.api.removeDevice(d.id).then(function (res) {
 				if (!res || res.ok !== true)
 					self.api.notice(_('The device could not be removed: %s').format((res && res.error) || _('no response')), 'error');
 				else

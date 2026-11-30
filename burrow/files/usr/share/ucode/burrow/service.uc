@@ -58,13 +58,32 @@ function cache_refresh_due(seen, pid, settings, now, read_doc) {
 // after another, and a tick never starts a second one beside it. Nothing is
 // recorded for a tick that refreshes nothing, so a list skipped for that
 // reason is still due on the next.
-function due_lists(seen, ids, settings, now, read_head, busy) {
+//
+// `want_tier(id)`, when given, is the highest tier among the signed-in
+// accounts sharing list `id` (null for a list that is not tiered): a list
+// fetched with a lower one is incomplete for that account, and due at once
+// — at most every COVERAGE_RETRY seconds, so a fetch that keeps failing does
+// not run every tick.
+const COVERAGE_RETRY = 300;
+
+function due_lists(seen, ids, settings, now, read_head, busy, want_tier) {
 	let out = [];
 	if (busy)
 		return out;
-	for (let id in ids)
+	for (let id in ids) {
+		let want = want_tier ? want_tier(id) : null;
+		if (type(want) == 'int') {
+			let h = read_head(id);
+			let got = h ? h.fetched_tier : null;
+			if (h && (type(got) != 'int' || got < want) && (seen[id] == null || now - seen[id] >= COVERAGE_RETRY)) {
+				seen[id] = now;
+				push(out, id);
+				continue;
+			}
+		}
 		if (cache_refresh_due(seen, id, settings, now, function() { return read_head(id); }))
 			push(out, id);
+	}
 	return out;
 }
 
@@ -182,7 +201,8 @@ function watchdog_result_update(result, fails) {
 }
 
 return {
-	should_refresh, cache_refreshed_at, cache_refresh_due, due_lists, should_rotate, next_rotation, should_recover,
+	should_refresh, cache_refreshed_at, cache_refresh_due, due_lists, COVERAGE_RETRY, should_rotate, next_rotation,
+	should_recover,
 	watchdog_update, watchdog_result_update,
 	should_renew_registration
 };

@@ -79,7 +79,7 @@ function says(r, text) {
 		length(P.owned_files(HERE + '/fixtures/loader/burrow/provider/badhelper.uc')) == 2);
 
 	r = P.load('oldversion');
-	check('a provider for another contract version is refused', says(r, 'contract_version is 2'),
+	check('a provider for another contract version is refused', says(r, 'contract_version is 1'),
 		sprintf('%J', r.problems));
 	r = P.load('incomplete');
 	check('a module that is not a provider is refused', says(r, 'function login() is missing'),

@@ -12,6 +12,13 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+// A WireGuard account keeps a list of its own (capabilities.servers_scope).
+const WG_LIST = { kind: 'account', id: 'wireguard1', provider: 'wireguard' };
+const SCOPE = { kind: 'account', id: 'wireguard1' };
+
 import { readfile, writefile, unlink, stat } from 'fs';
 import { cursor } from 'uci';
 
@@ -107,14 +114,14 @@ ok('a key in the wrong field is refused through rpcd without a piece of it', r.o
 	index(r.error, substr(K.PSK, 0, 8)) < 0 && index(r.error, substr(K.PSK, 20, 8)) < 0, sprintf('%J', r));
 let l = rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list', args: {} } });
 eq('the read relay lists what is imported', map(l.configs, (c) => c.name), [ 'home', 'service' ]);
-let sfile = STATE + '/wireguard.json';
+let sfile = STATE + '/accounts/wireguard1.json';
 ok('the files are in the provider\'s root-only secret file', index(readfile(sfile) || '', K.PRIVATE) >= 0 &&
 	index(readfile(sfile) || '', K.PSK) >= 0 && (stat(sfile).mode & 0o777) == 0o600);
 eq('and in no UCI configuration', in_uci_outside_wg(), []);
 
 // ── the server list, refreshed by the core ───────────────────────────────
-let rf = CACHE.refresh(uci, 'wireguard');
-ok('the core refreshes the imported peers into its cache', rf.ok === true && rf.path == RUN + '/burrow_servers_wireguard.json',
+let rf = CACHE.refresh(uci, WG_LIST);
+ok('the core refreshes the imported peers into its cache', rf.ok === true && rf.path == RUN + '/burrow_servers_acct_wireguard1.json',
 	sprintf('%J', rf));
 eq('three servers in two countries', [ rf.stats.gateways, rf.stats.countries ], [ 3, 2 ]);
 let cache = readfile(rf.path) || '';
@@ -156,7 +163,7 @@ ok('renewing the registration returns the same key and changes nothing', rn.ok =
 // ── a file removed: its servers leave the list at the next refresh ───────
 r = rpc_write('remove', { name: 'service' });
 ok('a file is removed through rpcd', r.ok === true, sprintf('%J', r));
-rf = CACHE.refresh(cursor(), 'wireguard');
+rf = CACHE.refresh(cursor(), WG_LIST);
 eq('and the refreshed list holds the other file\'s peer only', rf.stats.gateways, 1);
 
 // ── deleting the instance: nothing to unregister ─────────────────────────
@@ -173,8 +180,8 @@ ok('the imported file stays for the next instance', index(readfile(sfile) || '',
 {
 	let P = I.provider('wireguard').provider;
 	rpc_write('import', { name: 'service', country: 'nl', text: W.SERVICE });
-	let A = CTXP.make({ provider: P, options: {} });
-	let B = CTXP.make({ provider: P, options: {}, lock_wait_ms: 300 });
+	let A = CTXP.make({ provider: P, options: {}, scope: SCOPE });
+	let B = CTXP.make({ provider: P, options: {}, scope: SCOPE, lock_wait_ms: 300 });
 	let real_set = A.secrets.set;
 	let lo = null;
 	A.secrets = { get: A.secrets.get, delete: A.secrets.delete, set: function(k, v) {
@@ -187,7 +194,7 @@ ok('the imported file stays for the next instance', index(readfile(sfile) || '',
 	ok('a sign-out during it does not report success while a key stays behind', lo != null && !(lo.ok === true && left),
 		sprintf('%J', [ lo, left ]));
 	ok('it waits for the lock and says so', lo != null && lo.ok === false && lo.error.code == 'busy', sprintf('%J', lo));
-	let again = P.logout(CTXP.make({ provider: P, options: {} }));
+	let again = P.logout(CTXP.make({ provider: P, options: {}, scope: SCOPE }));
 	ok('the next sign-out forgets everything', again.ok === true && index(readfile(sfile) || '', K.PRIVATE) < 0,
 		sprintf('%J', again));
 	rpc_write('import', { name: 'home', country: 'de', city: 'Berlin', text: W.HOME });
@@ -210,7 +217,7 @@ function stuck_then_replaced(label, lose_unregister) {
 	rpc.logout.call({ args: { provider: 'wireguard' } });
 	let u = config();
 	rpc_write('import', { name: 'home', country: 'de', city: 'Berlin', text: W.HOME });
-	CACHE.refresh(u, 'wireguard');
+	CACHE.refresh(u, WG_LIST);
 	let a = A.apply(cursor(), 'main');
 	ok(label + ': the instance connects and holds the identity', a.state == 'success' &&
 		sprintf('%J', rpc.provider_rpc.call({ args: { provider: 'wireguard', method: 'list', args: {} } }).instances) ==
@@ -231,11 +238,15 @@ function stuck_then_replaced(label, lose_unregister) {
 		args: {} } }).instances, []);
 }
 stuck_then_replaced('provider absent during the reset', function() {
-	// The instance names a provider that cannot be loaded when it is reset.
+	// The account's provider cannot be loaded when the instance is reset.
 	let c = cursor();
-	c.set('burrow', 'main', 'provider', 'gone');
+	c.set('burrow', 'wireguard1', 'provider', 'gone');
 	c.commit('burrow');
-	return function() {};
+	return function() {
+		let c2 = cursor();
+		c2.set('burrow', 'wireguard1', 'provider', 'wireguard');
+		c2.commit('burrow');
+	};
 });
 stuck_then_replaced('unregister busy during the reset', function() {
 	let P = I.provider('wireguard').provider;
@@ -245,6 +256,49 @@ stuck_then_replaced('unregister busy during the reset', function() {
 	};
 	return function() { P.unregister_key = real; };
 });
+
+// ── two WireGuard accounts: an identity and a list each ──────────────────
+// One identity per account, so a second service, or a second identity of
+// the same one, is another account; each keeps its own list, and an
+// instance connects with its account's identity.
+{
+	rpc.logout.call({ args: { account: 'wireguard1' } });
+	let u = config();
+	global.MOCK_UCI.burrow.wireguard2 = { '.type': 'account', provider: 'wireguard', label: 'Office', n: '2' };
+	global.MOCK_UCI.burrow.media = { '.type': 'instance', account: 'wireguard2', interface: 'pv_media', enabled: '1',
+		hop_mode: 'standard', cache_dir: RUN, auto_routing: '0', vpn_dns: 'config', locations: [ 'de' ] };
+	global.MOCK_UCI.network.pv_media = { '.type': 'interface', nohostroute: '1', auto: '1' };
+	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' },
+		{ interface: 'pv_media', up: true, proto: 'wireguard' } ] }; };
+	let w = (account, method, args) => rpc.provider_rpc_write.call({ args: { account: account, method: method,
+		args: args } });
+	let r1 = w('wireguard1', 'import', { name: 'home', country: 'de', city: 'Berlin', text: W.HOME });
+	let r2 = w('wireguard2', 'import', { name: 'home', country: 'de', city: 'Berlin',
+		text: replace(W.HOME, K.PRIVATE, K.OTHER_PRIVATE) });
+	ok('two accounts take an identity each', r1.ok === true && r2.ok === true, sprintf('%J / %J', r1, r2));
+	let f1 = readfile(STATE + '/accounts/wireguard1.json') || '', f2 = readfile(STATE + '/accounts/wireguard2.json') || '';
+	ok('each in its own store', index(f1, K.PRIVATE) >= 0 && index(f1, K.OTHER_PRIVATE) < 0 &&
+		index(f2, K.OTHER_PRIVATE) >= 0 && index(f2, K.PRIVATE) < 0);
+	eq('the lists in use are the accounts\' own', map(I.lists_in_use(cursor()), (k) => [ k.kind, k.id ]),
+		[ [ 'account', 'wireguard1' ], [ 'account', 'wireguard2' ] ]);
+	let c1 = CACHE.refresh(cursor(), WG_LIST);
+	let c2 = CACHE.refresh(cursor(), { kind: 'account', id: 'wireguard2', provider: 'wireguard' });
+	ok('each list is refreshed into a file of its own', c1.ok === true && c2.ok === true &&
+		c1.path == RUN + '/burrow_servers_acct_wireguard1.json' && c2.path == RUN + '/burrow_servers_acct_wireguard2.json',
+		sprintf('%J / %J', c1, c2));
+	let a1 = A.apply(cursor(), 'main'), a2 = A.apply(cursor(), 'media');
+	ok('both instances connect', a1.state == 'success' && a2.state == 'success', sprintf('%J / %J', a1, a2));
+	let c = cursor();
+	eq('each with its account\'s identity', [ c.get('network', 'burrow', 'private_key'), c.get('network', 'pv_media',
+		'private_key') ], [ K.PRIVATE, K.OTHER_PRIVATE ]);
+	eq('signing one account out leaves the other\'s files', [ rpc.logout.call({ args: { account: 'wireguard1' } }).ok,
+		index(readfile(STATE + '/accounts/wireguard1.json') || '', K.PRIVATE) < 0,
+		index(readfile(STATE + '/accounts/wireguard2.json') || '', K.OTHER_PRIVATE) >= 0 ], [ true, true, true ]);
+	rpc.logout.call({ args: { account: 'wireguard2' } });
+	delete global.MOCK_UCI.burrow.media;
+	delete global.MOCK_UCI.burrow.wireguard2;
+	unlink(RUN + '/burrow_servers_acct_wireguard2.json');
+}
 
 RT.netifd_dump = real_dump;
 unlink(STATE + '/ifup-ok');

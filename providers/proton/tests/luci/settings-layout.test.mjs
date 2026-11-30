@@ -29,7 +29,7 @@ const CAPS = {
 	ipv6: 'per_server', dns: [ { id: 'standard', v4: [ '10.2.0.1' ] } ],
 	device_limit: null, key_source: 'provider', servers_need_login: true,
 	features: [ 'p2p', 'streaming', 'free' ],
-	options: [ { name: 'app_version', scope: 'globals', type: 'string', default: '',
+	options: [ { name: 'app_version', scope: 'account', type: 'string', default: '',
 		pattern: '/^linux-vpn-[a-z0-9-]+@[0-9]+\\.[0-9]+\\.[0-9]+$/' } ]
 };
 
@@ -43,7 +43,7 @@ function card(opts) {
 			? { ok: true, builtin: opts.builtin, configured: opts.builtin } : null }
 	});
 	const plugin = view.loadPlugin(PLUGIN);
-	const rec = { id: 'proton', name: 'Proton VPN', caps: CAPS, rpc: [], contract_version: 1,
+	const rec = { id: 'proton', name: 'Proton VPN', caps: CAPS, rpc: [], contract_version: 2,
 		unavailable: false, problems: [], plugin, pluginProblem: null,
 		session: { logged_in: true, expires_at: inDays(26) } };
 	const ctx = makeCtx(view.spec, { providers: { proton: rec }, providerIds: [ 'proton' ],

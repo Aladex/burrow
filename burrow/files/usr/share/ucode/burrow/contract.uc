@@ -27,7 +27,7 @@
 // changed meaning. Purely additive optional fields do not bump it; a provider
 // that does not know them simply does not set them. See "Versioning" in the
 // contract document.
-const CONTRACT_VERSION = 1;
+const CONTRACT_VERSION = 2;
 
 // ── Vocabulary ───────────────────────────────────────────────────────────
 
@@ -79,7 +79,16 @@ const ENTRY_KINDS = [ 'none', 'fixed', 'select' ];
 
 // Provider option types the core knows how to read and validate.
 const OPTION_TYPES = [ 'string', 'bool', 'int', 'enum' ];
-const OPTION_SCOPES = [ 'globals', 'instance' ];
+// Where a declared option lives: on the account's section (one value per
+// account) or on the instance's. Contract 1's 'globals' (one value per
+// router) is gone: an account is what a provider's settings belong to now.
+const OPTION_SCOPES = [ 'account', 'instance' ];
+
+// Whose a provider's server list is: one list the core shares among the
+// provider's accounts ('provider', the default), or one per account
+// ('account'), for a list that depends on the account itself (the files a
+// generic WireGuard account imported).
+const SERVERS_SCOPES = [ 'provider', 'account' ];
 
 // The error codes a provider may report, and what the core does with each
 // (the document's "Error model" has the full table). A closed list: a code the
@@ -330,7 +339,8 @@ function validate_options_decl(list, out) {
 		else
 			seen[o.name] = true;
 		if (!in_list(OPTION_SCOPES, o.scope))
-			push(out, at + '.scope must be one of ' + join(', ', OPTION_SCOPES));
+			push(out, at + '.scope must be one of ' + join(', ', OPTION_SCOPES) +
+				((o.scope == 'globals') ? ' (contract 1\'s "globals" is "account" now)' : ''));
 		if (!in_list(OPTION_TYPES, o.type)) {
 			push(out, at + '.type must be one of ' + join(', ', OPTION_TYPES));
 			continue;
@@ -418,6 +428,13 @@ function validate_capabilities(c) {
 		}
 	}
 	validate_options_decl(c.options, out);
+	// Optional, additive within contract 2.
+	if (c.servers_scope != null && !in_list(SERVERS_SCOPES, c.servers_scope))
+		push(out, 'capabilities.servers_scope must be one of ' + join(', ', SERVERS_SCOPES) + ' when present');
+	if (c.tiered != null && !is_bool(c.tiered))
+		push(out, 'capabilities.tiered must be a boolean when present');
+	if (c.tiered === true && c.servers_scope == 'account')
+		push(out, 'capabilities.tiered applies to a list shared among accounts; servers_scope is "account"');
 	if (c.login == 'none' && c.servers_need_login === true)
 		push(out, 'capabilities.servers_need_login is true but capabilities.login is "none"');
 	return out;
@@ -502,6 +519,13 @@ function validate_server(s, caps) {
 		push(out, at + ': city_code "' + s.city_code + '" does not start with its country "' + s.country + '-"');
 	if (s.entry_country != null && !matches(s.entry_country, COUNTRY_RE))
 		push(out, at + ': entry_country must be a lower-case ISO 3166 alpha-2 code when present');
+	// The plan tier a server needs (0: every plan). A tiered provider gives
+	// every server one: a server whose eligibility cannot be told is no use
+	// to any account.
+	if (s.tier != null && !(is_int(s.tier) && s.tier >= 0 && s.tier <= 99))
+		push(out, at + ': tier must be an integer from 0 to 99 when present');
+	else if (s.tier == null && type(caps) == 'object' && caps.tiered === true)
+		push(out, at + ': tier is required: the provider declares capabilities.tiered');
 	if (s.load != null && !(is_int(s.load) && s.load >= 0 && s.load <= 100))
 		push(out, at + ': load must be an integer percentage 0..100, or null');
 	if (s.score != null && !is_number(s.score))
@@ -989,7 +1013,7 @@ function validate_device(d) {
 }
 
 return {
-	CONTRACT_VERSION, REQUIRED_FUNCTIONS, OPTIONAL_FUNCTIONS, CAPABILITY_FIELDS,
+	CONTRACT_VERSION, REQUIRED_FUNCTIONS, OPTIONAL_FUNCTIONS, CAPABILITY_FIELDS, SERVERS_SCOPES,
 	LOGIN_TYPES, IPV6_KINDS, KEY_SOURCES, ENTRY_KINDS, OPTION_TYPES, OPTION_SCOPES,
 	RPC_ACCESS, ERROR_CODES, MAX_TEXT, MAX_RAW,
 	EXEC_ALLOW, FORBIDDEN_MODULES, FORBIDDEN_CALLS, validate_exec, validate_source,

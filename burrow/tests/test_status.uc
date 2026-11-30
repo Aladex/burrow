@@ -7,8 +7,12 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { cursor } from 'uci';
-import { unlink } from 'fs';
+import { unlink, readfile, writefile } from 'fs';
 const _status = require('burrow.status');
 const status = _status.status, session_info = _status.session_info,
       registration_info = _status.registration_info,
@@ -84,10 +88,10 @@ unlink(CTX.store_path('rpcauth'));
 	// says it cannot run and what to do about it.
 	global.MOCK_UCI = base_uci({ provider: null });
 	let np = status(cursor());
-	eq('an instance without a provider is not runnable',
-		[ np.provider, np.runnable, np.state ], [ null, false, 'connecting' ]);
-	eq('and asks for a provider', [ np.session.action, np.action_required ],
-		[ 'set_provider', 'set_provider' ]);
+	eq('an instance without an account is not runnable',
+		[ np.provider, np.account, np.runnable, np.state ], [ null, null, false, 'connecting' ]);
+	eq('and asks for an account', [ np.session.action, np.action_required ],
+		[ 'set_account', 'set_account' ]);
 }
 
 // 2. the ubus connection is always closed (regression guard)
@@ -119,7 +123,8 @@ unlink(CTX.store_path('rpcauth'));
 	let si = session_info(c, res);
 	eq('no session means logged out', [ si.logged_in, si.action ], [ false, 'login' ]);
 
-	let call = (fname, args) => _instance.call(res.provider, fname, { uci: c }, args);
+	// The account's context: the session is the account's.
+	let call = (fname, args) => _instance.call(res.provider, fname, { uci: c, scope: res.s.scope }, args);
 	let r = call('login', [ { token: 'twofa' } ]);
 	eq('a sign-in waiting for its code', r.next.step, 'totp');
 	si = session_info(c, res);
@@ -133,7 +138,7 @@ unlink(CTX.store_path('rpcauth'));
 		type(si.expires_at) == 'int' && si.expires_at > time());
 	eq('and the account', si.account, 'tester');
 	eq('a field outside the contract is not passed on', si.extra, null);
-	let token = CTX.make({ provider: res.provider }).secrets.get('session').token;
+	let token = CTX.make({ provider: res.provider, scope: res.s.scope }).secrets.get('session').token;
 	ok('session_info never returns the tokens',
 		length(token) > 0 && index(sprintf('%J', status(c)), token) < 0);
 	call('logout', []);
@@ -175,7 +180,7 @@ unlink(CTX.store_path('rpcauth'));
 
 	// What the store holds, as the card shows it.
 	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
-		expires_at: now + 30 * 86400 + 60 }, null);
+		expires_at: now + 30 * 86400 + 60 }, null, null, null, 'local1');
 	let ri = registration_info('main', now);
 	eq('a recorded registration is reported',
 		[ ri.present, ri.provider, ri.id, ri.expired, ri.days_left ],
@@ -183,8 +188,19 @@ unlink(CTX.store_path('rpcauth'));
 	// Without refresh_at: the renew margin before expiry (halfway through
 	// its life comes earlier here).
 	eq('with when it is renewed', ri.renew_at, now + 23 * 86400 + 60);
+	eq('and the account it was made on', ri.account, 'local1');
+	// A record whose account cannot be told says none: a reader then cannot
+	// take its device for another account's.
+	let store = json(readfile(_registration.STORE));
+	store.main.account = '../local1';
+	writefile(_registration.STORE, sprintf('%J', store));
+	eq('a malformed account is passed on as none', registration_info('main', now).account, null);
+	delete store.main.account;
+	writefile(_registration.STORE, sprintf('%J', store));
+	eq('and a missing one too', [ registration_info('main', now).present, registration_info('main', now).account ],
+		[ true, null ]);
 	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
-		expires_at: now - 1 }, null);
+		expires_at: now - 1 }, null, null, null, 'local1');
 	ri = registration_info('main', now);
 	eq('an expired registration is reported as such', [ ri.expired, ri.days_left ], [ true, 0 ]);
 	global.MOCK_UCI = base_uci();

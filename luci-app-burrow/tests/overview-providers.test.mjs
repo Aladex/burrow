@@ -34,7 +34,7 @@ function clickable(L) {
 
 function freshBackend() {
 	return {
-		providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 1,
+		providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 2,
 			capabilities: F.caps(), rpc: [] } ] },
 		instances: { instances: [ { instance: 'main', provider: null, state: 'not_configured',
 			configured: false, action_required: 'set_provider' } ] },
@@ -63,7 +63,7 @@ test('with one usable provider, a providerless instance starts on it and can be 
 
 test('with two usable providers, a providerless instance still asks', async () => {
 	const be = freshBackend();
-	be.providers.providers.push({ id: 'zeta', name: 'Zeta', contract_version: 1, capabilities: F.caps(), rpc: [] });
+	be.providers.providers.push({ id: 'zeta', name: 'Zeta', contract_version: 2, capabilities: F.caps(), rpc: [] });
 	const L = loadView({ uci: { burrow: { main: { '.type': 'instance', provider: '' } } },
 		rpc: be, plugins: { 'burrow.provider.acme': F.plugin(), 'burrow.provider.zeta': F.plugin({ id: 'zeta', label: 'Zeta' }) } });
 	const ctx = Object.create(L.spec);
@@ -294,7 +294,7 @@ test('a provider without a sign-in and without settings shows nothing', () => {
 
 function portCaps() {
 	return F.caps({ options: [
-		{ name: 'region', scope: 'globals', type: 'string', default: '', pattern: '/^[a-z]+$/' },
+		{ name: 'region', scope: 'account', type: 'string', default: '', pattern: '/^[a-z]+$/' },
 		{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 }
 	] });
 }

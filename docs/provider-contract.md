@@ -163,7 +163,9 @@ runtime tripwires (§18) for the routes it can observe.
 ## 4. Capabilities
 
 `capabilities` is a plain object. The provider states every field. None of
-them has a default, so a missing field is a defect, not an implied "no".
+them has a default, so a missing field is a defect, not an implied "no". The
+two exceptions are `servers_scope` and `tiered`, added in version 2: they
+are optional and their absence means the default given below.
 `validate_capabilities()` checks all of them.
 
 | field | type | meaning | what the core and UI do with it |
@@ -175,6 +177,8 @@ them has a default, so a missing field is a defect, not an implied "no".
 | `device_limit` | `null` or positive int | How many keys or devices the account may hold, when the service enforces a limit. | The UI shows used/free slots (`list_devices`) and warns that every instance takes one. Deleting an instance unregisters its key. A `device_limit` error leads the UI to the device list. Requires `list_devices` and `remove_device`. |
 | `key_source` | `'core' \| 'provider'` | Who makes the WireGuard keypair (§8.1). | `'core'`: the core runs `wg genkey`, keeps the private key and passes only the public key to `register_key`. `'provider'`: `register_key` gets `null` and returns the private key in the registration. |
 | `servers_need_login` | bool | Whether `fetch_servers` needs a session. | If true, the core refreshes the cache only while logged in, and again after a login, because the list may depend on the account. If false, the server picker works before sign-in. |
+| `servers_scope` | `'provider' \| 'account'`, optional (default `'provider'`) | Whose list `fetch_servers` returns. `'provider'`: the same servers for every account of the service. `'account'`: each account has its own (the generic WireGuard provider: the configurations imported into it). | `'provider'`: one list per provider, shared by all its accounts and fetched with one of them (§7). `'account'`: one list per account, fetched in that account's context. |
+| `tiered` | bool, optional (default `false`) | Whether the service's plans differ in which servers they may use. A tiered provider puts `tier` on every server (§7) and reports the account's `tier` in `account_info` (§6.5). Not with `servers_scope: 'account'`. | Each account is offered and selects only the servers its plan includes (`Server.tier <= account tier`); an account whose tier was never read gets the tier-0 servers only, and an error never widens a known tier. Without `tiered` there is no such filter, whatever fields happen to be on the servers. |
 | `features` | array of ids | Server feature tags this provider may put in `Server.features` (`p2p`, `streaming`, `free`, `owned`, …). | Filter chips and badges in the server list, labelled by the plugin. The core never acts on a feature. Anything that changes behaviour must be a hop mode or a capability. |
 | `options` | array of option declarations | Provider-specific UCI options (§11). | The core reads, type-checks and passes them as `ctx.options`. The plugin renders them in "provider settings". |
 
@@ -189,10 +193,19 @@ over one shared backing (stores, clock, log).
 
 **Which calls get which context.**
 
+Every call is made for one **account**: a `config account` section of
+`/etc/config/burrow`, named by the user, of which a router may have several
+per provider. `ctx.account` is its id; its secrets, locks and options are the
+ones the call sees.
+
 | context | `ctx.instance` | calls |
 |---|---|---|
-| account-wide | `null` | `session_status`, `login`, `logout`, `maintain`, `account_info`, `fetch_servers`, `list_devices`, `remove_device`, every `rpc` method |
+| account | `null` | `session_status`, `login`, `logout`, `maintain`, `account_info`, `fetch_servers`, `list_devices`, `remove_device`, every `rpc` method |
 | instance | the instance name | `register_key`, `unregister_key`, `peer` |
+
+An instance context is also an account context: the instance's account.
+`fetch_servers` of a provider list (`servers_scope: 'provider'`) runs in the
+context of the account the core fetches the list with (§7).
 
 A provider may refuse a call in the wrong context with `invalid_input` (the
 fake provider does, so the suite has to get this right).
@@ -201,14 +214,15 @@ fake provider does, so the suite has to get this right).
 |---|---|---|
 | `ctx.contract_version` | int | The core's contract version. |
 | `ctx.provider` | string | The provider id. |
-| `ctx.instance` | string or null | The instance this call is about, or `null` for an account-wide call (table above). |
-| `ctx.settings` | object or null, read-only | The core's settings of that instance (`name`, `hop_mode`, `locations`, …), null in an account-wide context. Informational only. The provider must not make the core's policy decisions with them. |
+| `ctx.account` | string | The id of the account this call is for (`^[a-z][a-z0-9]{1,15}[0-9]{1,5}$`, e.g. `proton2`). An identifier only: the provider never keys anything of its own on it, since its stores are already the account's. |
+| `ctx.instance` | string or null | The instance this call is about, or `null` for an account call (table above). |
+| `ctx.settings` | object or null, read-only | The core's settings of that instance (`name`, `hop_mode`, `locations`, …), null in an account context. Informational only. The provider must not make the core's policy decisions with them. |
 | `ctx.options` | object, read-only | The validated provider options (§11), keyed by name **without** the `<id>_` prefix and already typed (bool, int or string). |
 | `ctx.http(req)` | function → response | The only network access (below). |
-| `ctx.secrets` | store | Root-only secret storage, provider scope (below). |
+| `ctx.secrets` | store | Root-only secret storage, account scope (below). |
 | `ctx.instance_secrets` | store or null | The same, scoped to `ctx.instance`. Null when `ctx.instance` is null. |
-| `ctx.lock(name, max_age, fn)` | function | Runs `fn()` under an exclusive cross-process lock named `<id>.<name>`. A holder older than `max_age` seconds is treated as dead. Waits up to 30 s, then returns `{ ok: false, error: { code: 'busy', … } }` instead of calling `fn`. |
-| `ctx.log(msg)` | function | One syslog line, tagged `burrow` and the provider id. The core strips control characters, caps the length and **redacts every string that was ever in the provider's secret file (all scopes) and every value of a login payload**, as seen by the process. Redaction is decided by that provenance, and it is remembered for the life of the process: a token that a logout deleted or a refresh replaced stays redacted afterwards. Only strings of fewer than 4 characters are exempt, because they cannot carry a credential and cutting them out would shred ordinary words. Even so, never log secrets. |
+| `ctx.lock(name, max_age, fn)` | function | Runs `fn()` under an exclusive cross-process lock named `<name>`, one per account. A holder older than `max_age` seconds is treated as dead. Waits up to 30 s, then returns `{ ok: false, error: { code: 'busy', … } }` instead of calling `fn`. |
+| `ctx.log(msg)` | function | One syslog line, tagged `burrow` and the provider id. The core strips control characters, caps the length and **redacts every string that was ever in the account's secret file (all scopes) and every value of a login payload**, as seen by the process. Redaction is decided by that provenance, and it is remembered for the life of the process: a token that a logout deleted or a refresh replaced stays redacted afterwards. Only strings of fewer than 4 characters are exempt, because they cannot carry a credential and cutting them out would shred ordinary words. Even so, never log secrets. |
 | `ctx.progress(info)` | function | Optional progress of a long `fetch_servers`, e.g. `{ stage: 'download', loaded: 1250, total: 7000 }`. It lands in the provider's fetch-status file the UI polls. Only scalar fields are kept (strings single-line, at most 128 characters). |
 | `ctx.now()` | function → int | The clock in epoch seconds. Use it instead of `time()`, so tests can move it. |
 | `ctx.exec(argv, stdin)` | function → `{ code, stdout, error? }` | Runs a **local** tool for computation the core does not provide. No shell interprets anything the provider passes: the command line is one of the fixed lists below, each word quoted, and `stdin` (at most 256 KiB) reaches the tool from a 0600 file on the run directory (tmpfs), deleted when the tool exits; `stdout` comes back byte for byte. This is a **runtime boundary the core enforces**. Only these exact argument lists run (`contract.EXEC_ALLOW`, checked by `contract.validate_exec()` on every call): `openssl genpkey -algorithm ED25519` (new key, PEM on stdout) · `openssl pkey -pubout` (PEM private on stdin → PEM public) · `openssl pkey -outform DER` (PEM private → PKCS#8 DER; the seed is its last 32 bytes) · `openssl pkey -inform DER -pubout` (DER rebuilt from the seed → PEM public) · `openssl dgst -sha512 -binary` (seed → SHA-512) · `wg genkey` · `wg pubkey`. Every form reads stdin and writes stdout, so no file can be read or written: openssl's `-in`, `-out`, `-config`, `-engine`, `-pass file:` and its positional file arguments are refused, and so is any other order or extra flag. The tool is named bare (no path). Base64 and byte slicing are done in ucode, which is why `openssl enc` is not on the list. A refused command does not run and answers `code: 126` with the reason in `error`. Shells, `uci`, `ubus`, `ip`, `wg set` and anything that writes configuration or uses the network are therefore impossible. Secrets go through `stdin`, **never through `argv`** (argv is visible to every user in `ps`), and the suite fails a provider that puts one there. A pipeline such as Proton's `openssl … \| openssl dgst` becomes chained calls, each step's `stdout` passed to the next as `stdin`. Extending the allow-list is a contract change (§14). |
@@ -278,9 +292,9 @@ fake provider does, so the suite has to get this right).
 
 - Interface: `get(key)`, `set(key, value)`, `delete(key)`. Values are
   JSON-shaped.
-- The core keeps them in `/etc/burrow/<id>.json`, mode 0600 from the moment
-  the file is created, directory 0700 (`BURROW_STATE_DIR` relocates it for
-  tests). One file holds both scopes:
+- The core keeps them per account in `/etc/burrow/accounts/<account>.json`,
+  mode 0600 from the moment the file is created, directory 0700
+  (`BURROW_STATE_DIR` relocates it for tests). One file holds both scopes:
   `{ "provider": { … }, "instances": { "<instance>": { … } } }`. It is never
   stored in UCI and never shown in LuCI.
 - A missing file is an empty store. A file that exists but cannot be read
@@ -292,8 +306,9 @@ fake provider does, so the suite has to get this right).
 - Each `set`/`delete` is an atomic write under the core's own lock.
   Read-modify-write sequences that span an HTTP call (refresh-token rotation)
   need `ctx.lock`.
-- Provider scope holds the account: tokens, session, account number.
-  **`logout` must leave the provider scope empty.**
+- Account scope holds the account: tokens, session, account number.
+  **`logout` must leave the account scope empty.** Another account of the
+  same provider has a file of its own and is never touched.
 - Instance scope (`ctx.instance_secrets`, only in an instance context) holds
   what belongs to one instance's key, e.g. Proton's Ed25519 seed. It survives logout because keys outlive sessions. The core
   deletes it after `unregister_key` when the instance's key is discarded.
@@ -302,9 +317,11 @@ fake provider does, so the suite has to get this right).
 
 ## 6. Authentication
 
-Sessions are **account-wide per provider**: one account per provider per
-router, shared by all instances of that provider. This is how Proton and Nord
-work today. Several accounts of one provider would need a contract change.
+A session belongs to **one account**: each `config account` section signs
+in on its own and is shared by the instances that name it. Two accounts of
+one provider (a free and a paid Proton account, two WireGuard services) are
+two sessions in two stores; the provider sees only the one its `ctx` is
+for.
 
 ### 6.1 `session_status(ctx)` → status
 
@@ -348,10 +365,10 @@ login type:
 ### 6.3 `logout(ctx)` → result
 
 Best-effort server-side revocation, then the local session is forgotten
-**whatever the API said**. Afterwards the provider scope of `ctx.secrets` is
-empty. Before calling it, the core takes down every instance of the provider
-(today's Proton policy). Registrations are not removed: they outlive the
-session.
+**whatever the API said**. Afterwards the account scope of `ctx.secrets` is
+empty. Before calling it, the core takes down every instance of that
+account; another account's instances are not touched. Registrations are not
+removed: they outlive the session.
 
 ### 6.4 `maintain(ctx, opts?)` → result (optional)
 
@@ -371,8 +388,15 @@ due**.
 ### 6.5 `account_info(ctx)` → `{ ok, account }` (optional)
 
 Online, on demand, for the account line of the status card and the Providers tab:
-`account: { name?, plan?, expires_at?, devices_used?, devices_max? }`. With
-no session it returns `not_logged_in`.
+`account: { name?, plan?, tier?, expires_at?, devices_used?, devices_max? }`.
+With no session it returns `not_logged_in`.
+
+A tiered provider (§4) reports `tier`, an integer 0..99: the highest
+`Server.tier` the plan includes. The core reads it after a sign-in, when it
+fetches a provider list with the account, and at most once per
+`cache_refresh_interval` otherwise, and keeps the last valid answer. A
+failed call, or an answer without a valid `tier`, changes nothing: a known
+plan is never widened by an error.
 
 ## 7. Servers
 
@@ -383,8 +407,16 @@ no session it returns `not_logged_in`.
 - It may report progress with `ctx.progress`. This is optional and the suite
   does not require it; without it the UI shows only "running".
 - Returns the **whole** list, normalized. The core validates it
-  (`validate_servers`), groups it into the country/city tree, stores it (one
-  cache file per provider), serves it to the UI and selects from it.
+  (`validate_servers`), groups it into the country/city tree, stores it, serves
+  it to the UI and selects from it.
+- Whose list it is follows `capabilities.servers_scope` (§4). A provider list
+  is one cache file for all the provider's accounts. The core fetches it with
+  one of them: among the signed-in accounts (any account when the list needs
+  no session), the one of the highest tier known, ties to the lowest id. For
+  a tiered provider the list records the tier it was fetched with; when a
+  signed-in account's tier is higher, the list is fetched again with that
+  account at once. An account list (`'account'`) is one cache file per
+  account, fetched in that account's context.
 - On failure, the core keeps the previous cache: a stale list still lets
   rotation work.
 - The provider drops servers that are offline or unusable for WireGuard.
@@ -409,6 +441,7 @@ no session it returns `not_logged_in`.
 | `ipv6` | bool | yes | Whether the server forwards IPv6 through the tunnel. It must agree with `capabilities.ipv6`. |
 | `features` | array of declared feature ids | no | Tags for the UI (§4). |
 | `aliases` | array of ids | no | Other names that should match a pin, e.g. Proton per-server domains. They must not collide with another server's `id`. |
+| `tier` | int 0..99 | for a tiered provider (§4) | The lowest plan tier that may use this server (0: every plan). An account is offered, and the core selects, pins and enters through, only servers with `tier <= ` the account's tier (§6.5). In a tiered list a server without a valid `tier` is invalid and dropped. Proton: `logical.Tier`. |
 | `endpoints` | array of 1..16 `{ host, host6?, port, public_key, hop_port? }` | yes | How to reach the server. `host` is an **IPv4 or IPv6 literal, never a name**: the underlay gate, the endpoint guard and the uplink reconcile all key on the address, and a name would need a DNS lookup outside the tunnel. `host6` is an optional IPv6 entry address. `port` is the port a single-hop peer uses. `public_key` is the server's WireGuard key. `hop_port` is the port on an entry server that forwards to this server when it is the exit of an `entry: 'select'` mode (Mullvad's per-relay `multihop_port`). Proton: one endpoint per physical server of a logical. |
 | `raw` | object, ≤1 KiB as JSON | no | Provider-private data (e.g. a selection hint of the service's own). Stored for every server, so keep it small. The core and UI ignore it, and `peer()` must not need it for anything §9 checks. |
 
@@ -439,8 +472,8 @@ never calls `register_key` while choosing a server.
   same key (Proton `Renew`), upload a rotated key to the same device
   (Mullvad `PUT …/pubkey`), or fetch the assigned key again (Nord). It must
   not take another device slot.
-- `ctx.instance` names the instance. A provider may use it to name the
-  device.
+- `ctx.instance` names the instance and `ctx.account` its account. Neither
+  is sent to the service: an instance's name is the router's own business.
 
 **Registration**:
 
@@ -478,11 +511,11 @@ orphaned key on the interface.
 
 When `capabilities.device_limit` is set:
 
-- `list_devices(ctx)` (account-wide) → `{ ok, devices: [ { id, name, created_at? } ] }`.
+- `list_devices(ctx)` (the context's account) → `{ ok, devices: [ { id, name, created_at? } ] }`.
   These are the account's registrations, including other devices (phones,
   other routers). The core marks which belong to which instance by matching
   `id` against its stored registrations.
-- `remove_device(ctx, id)` (account-wide) → result. Frees a slot. The UI
+- `remove_device(ctx, id)` (the context's account) → result. Frees a slot. The UI
   offers it after a `device_limit` error.
 - `register_key` on a full account → `error.code = 'device_limit'`.
 - The suite checks that a renewal (`prev` given) leaves the account's device
@@ -591,7 +624,9 @@ that a session survives `network` and `rate_limited`.
 
 - **Declared, not discovered.** A provider lists its options in
   `capabilities.options`:
-  `{ name, scope: 'globals'|'instance', type: 'string'|'bool'|'int'|'enum', default, values? (enum), min?/max? (int), pattern? (string, a regexp) }`.
+  `{ name, scope: 'account'|'instance', type: 'string'|'bool'|'int'|'enum', default, values? (enum), min?/max? (int), pattern? (string, a regexp) }`.
+  Version 1's `globals` scope is refused: an option the whole provider
+  shared is now one per account.
   `default` is required, because it is the fallback for an invalid value.
   It must pass the declaration's own rules: inside `min`/`max`, one of
   `values`, matching `pattern` (an empty string default is allowed for a
@@ -599,9 +634,10 @@ that a session survives `network` and `rate_limited`.
   fallback that is itself invalid would hand the provider exactly what the
   check was meant to keep out.
 - **Naming.** In `/etc/config/burrow` the option is `<id>_<name>`:
-  `option proton_app_version 'linux-vpn-gtk@4.18.2'`. Scope `globals` options
-  live in `config globals 'globals'`. Scope `instance` options live in the
-  `config instance` section. The name is declared **without** the prefix, and
+  `option proton_app_version 'linux-vpn-gtk@4.18.2'`. Scope `account` options
+  live in the account's `config account` section, so two accounts of one
+  provider can differ. Scope `instance` options live in the `config instance`
+  section. The name is declared **without** the prefix, and
   the core adds it, so a provider can only reach its own options.
 - **Who validates.**
   1. The core reads the value and checks type, `values`, `min`/`max` and
@@ -627,14 +663,15 @@ Some UI needs have no contract function, such as Proton's client-version
 picker. A provider can export
 `rpc: { <name>: { access: 'read'|'write', call: function(ctx, args) → result } }`.
 
-- The core exposes two rpcd methods, `provider_rpc { provider, method, args }`
+- The core exposes two rpcd methods, `provider_rpc { account, method, args }`
   for `access: 'read'` methods and `provider_rpc_write { … }` for
   `access: 'write'` ones. rpcd's ACL grants whole ubus methods, so one method
   per access level is what lets the read half of the LuCI ACL reach read
   methods only; each relay refuses a method of the other access level.
-- `provider` may be left out when `instance` names an instance; its provider
-  is used then.
-- Calls run with an account-wide `ctx` and follow every rule here: the result
+- `account` may be left out when `instance` names an instance; its account
+  is used then. `provider` instead of `account` names the provider's one
+  account, and is refused when it has several.
+- Calls run in that account's context and follow every rule here: the result
   envelope, no UCI, `ctx` only.
 
 Anything the core must *act* on cannot be an rpc method. It needs a contract
@@ -675,8 +712,8 @@ per page, so a plugin may keep state on itself (form fields, a fetched list).
 | `dns` | yes | `{ <id>: label }` for every DNS variant. The page appends the variant's addresses. |
 | `renderLogin(api)` | when `login` is not `'none'` | Returns the form for the current step (below). |
 | `submitLogin(api)` | when `login` is not `'none'` | Runs the steps that need no input from the user and answers with one outcome (below). |
-| `renderSettings(api)` | no | The provider-settings block (below), shown in the detail of the provider's row and saved there. For the provider's `globals` options. |
-| `renderInstanceSettings(api)` | no | The block of the provider's `instance` options (Mullvad: the port), shown in the selected instance's form while that instance uses the provider, and saved with it (below). |
+| `renderSettings(api)` | no | The account-settings block (below), once per account, shown in the detail of the account's row and saved there. For the provider's `account` options. |
+| `renderInstanceSettings(api)` | no | The block of the provider's `instance` options (Mullvad: the port), shown in the selected instance's form while that instance uses an account of the provider, and saved with it (below). A plugin with `instance` options implements it: `renderSettings` never reaches them. |
 | `summary(api)` | no | For a provider whose `login` is `'none'`: the short state of its row on the Providers tab and of its entry in the provider choice, a string (WireGuard: "2 files imported"), or nothing while it is not known. Without it the row says "no sign-in needed". A plugin whose summary changes calls `api.repaintRow()`. |
 | `rowAction(api)` | no | For a provider whose `login` is `'none'`: `{ label, handler }`, one button on its row (WireGuard: Import). The handler runs with the page as `this`; `api.openDetails()` opens the row's detail, where the settings block is. |
 | `describeServer(server, api)` | no | Extra text or nodes for a server row (Proton: the entry country of a Secure Core server). `api.countryLabel(code)` gives the localized country name. |
@@ -782,19 +819,21 @@ scopes of a provider's options (§11):
   the option takes effect when the backend next reads it. Here `set()`
   fills a draft of the row's own, never LuCI's uci model or the browser's
   uci session, whose save sends everything staged in it. The row's Save
-  sends the draft to rpcd `set_provider_options { provider, values }`: the
-  core checks every name against the provider's declared `globals` options
+  sends the draft to rpcd `set_provider_options { account, values }`: the
+  core checks every name against the provider's declared `account` options
   and every value against its declaration and the provider's
   `validate_options()`, writes only those options and commits the config
-  itself, under its own lock, and answers `{ ok, options }` or an error
+  itself on the account's section, under its own lock, and answers
+  `{ ok, options }` or an error
   naming the `option`. A refused or failed save leaves nothing anywhere to
   take back, and Save shows why. `get()` reads the saved values. While a
   save runs the row's buttons are out of reach. When it
   succeeds the page calls `reset(keep)`, `keep` naming the options edited
   while it ran: those keep their newer value and the row stays unsaved.
   Discard calls `reset([])`. The instance form neither collects nor resets
-  this block. Its `api` reaches the `globals` options; an `instance` option
-  is out of its reach (`get` answers nothing, `set` does nothing).
+  this block. Its `api` reaches the account's `account` options; an
+  `instance` option is out of its reach (`get` answers nothing, `set` does
+  nothing and returns false).
 - `renderInstanceSettings(api)` is called whenever the instance form is
   built, while the selected instance uses the provider. `node` is shown in
   that form in a section named after the provider. `validate()` runs with
@@ -805,16 +844,16 @@ scopes of a provider's options (§11):
 
 `reset(keep)` puts every option's control back on uci except the options
 named in `keep`, an array, and takes what uci holds as the saved value from
-then on (a control that offers the saved value keeps offering it). A plugin written
-for the earlier single block keeps working for its `globals` options; its
-`instance` options have to move to `renderInstanceSettings`. `api` (both
-blocks):
+then on (a control that offers the saved value keeps offering it). `api`
+(both blocks):
 
 | field | meaning |
 |---|---|
-| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: `globals` for `renderSettings`, the selected instance for `renderInstanceSettings`, and only while that instance uses this provider. An option of the other scope, or of another provider's instance, is out of reach: `get` answers nothing and `set` does nothing. An empty value removes the option. |
+| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: the account's for `renderSettings`, the selected instance for `renderInstanceSettings`, and only while that instance uses an account of this provider. An option of the other scope, or of another provider's instance, is out of reach: `get` answers nothing and `set` does nothing and returns false. An empty value removes the option. |
+| `account` | `{ id, label }` of the account the block is for: the row's for `renderSettings`, the selected instance's for `renderInstanceSettings`. |
 | `valid(name, value)` | The option's declaration applied to `value`: type, `values`, `min`/`max`, `pattern` (§11). |
-| `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for this provider (§12). |
+| `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for `account` (§12). |
+| `devices()`, `removeDevice(id)`, `refreshSession()` | rpcd `devices`, `remove_device` and `refresh_session` for `account`. A plugin never calls rpcd with its provider's id: the account is what the call is for. |
 | `markDirty(name?)` | `renderSettings`: offers the row's Save and Discard. `renderInstanceSettings`: marks the instance form edited. `name` is the option whose control changed. |
 | `openDetails()`, `repaintRow()` | Open the detail of the provider's row; redraw the row after something `summary` reads has changed. |
 | `uci`, `option(name)`, `section(name)`, `declaration(name)`, `notice(…)`, `nodes(v)` | LuCI's uci model and small helpers. |
@@ -858,6 +897,7 @@ as a build-only dependency.
 | version | change |
 |---|---|
 | 1 | First version. |
+| 2 | Accounts: several per provider, each with its own session, stores and locks; `ctx.account`. Option scope `globals` becomes `account`, read from the account's section. Optional `capabilities.servers_scope` (a list per provider or per account) and `capabilities.tiered` with `Server.tier` and `account_info`'s `tier`. rpc and plugin calls name the account; the plugin `api` gains `account`, `devices()`, `removeDevice()`, `refreshSession()`. |
 
 ## 15. What the core guarantees
 
@@ -906,12 +946,12 @@ Mullvad is checked against its live API and its open-source app.
 | function | what Proton does |
 |---|---|
 | identity | `id: 'proton'`, `name: 'Proton VPN'` |
-| capabilities | `login: 'browser_srp'`; `hop_modes: [standard (none, ipv6 true), secure_core (fixed, ipv6 false), tor (none, ipv6 false)]`; `ipv6: 'per_server'` (Features bit 16); `dns: [standard: 10.2.0.1 / fd54:20a4:d33b:b10c:0:2:0:1]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: true`; `features: [p2p, streaming, free]`; `options: [app_version (globals, string, default '' = the version built into the package, pattern ^linux-vpn-[a-z0-9-]+@N.N.N$)]` |
+| capabilities | `login: 'browser_srp'`; `hop_modes: [standard (none, ipv6 true), secure_core (fixed, ipv6 false), tor (none, ipv6 false)]`; `ipv6: 'per_server'` (Features bit 16); `dns: [standard: 10.2.0.1 / fd54:20a4:d33b:b10c:0:2:0:1]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: true`; `features: [p2p, streaming, free]`; `tiered: true` (`Server.tier` from `logical.Tier`); `options: [app_version (account, string, default '' = the version built into the package, pattern ^linux-vpn-[a-z0-9-]+@N.N.N$)]` |
 | session_status | From the stored session (`session_expires_at`, `twofa`). It replaces the `no_session/needs_2fa/expired/active` states: `logged_in` plus `action` `login` / `second_factor`. |
 | login | The three SRP steps above. 8002 → `bad_credentials`. A wrong TOTP → `second_factor`. 5002/5003/2064 and 9001 → `client_rejected` with Proton's text plus today's advice. |
 | logout | `DELETE /auth` best effort, then forget the session. |
 | maintain | `{ force: true }` refreshes at once (today's rpcd `refresh_session`); otherwise the access-token refresh, under `ctx.lock('session', 90, …)` with a re-read under the lock (single-use refresh token). 400/401/422 → `session_expired`; 0/5xx → `network`. |
-| account_info | `/vpn` → `plan`, `devices_max` (MaxConnect), `devices_used` (certificates still valid), plus Proton's `tier`. |
+| account_info | `/vpn` → `plan`, `devices_max` (MaxConnect), `devices_used` (certificates still valid), and `tier` (MaxTier), which servers the plan includes. |
 | fetch_servers | `/vpn/logicals` (authenticated, about 13 MB) with `large: true` and `max_size` 24 MiB (today's cap). The raw `body` goes through today's `normalize_body()` walk unchanged (§5). One `Server` per logical: `id` = Name, `aliases` = physical Domains, `endpoints` = `Servers[]` with Status ≠ 0 (EntryIP, X25519PublicKey, 51820), `country` = ExitCountry, `entry_country` = EntryCountry, `hop_modes` from bits 1/2, `ipv6` from bit 16, `features` from bits 4/8 and Tier 0. |
 | register_key | `key = null`. Ed25519 via `ctx.exec(openssl)`, WG key = SHA-512(seed)[0:32], seed → `ctx.instance_secrets` once the API has accepted the key. `POST /vpn/v1/certificate` → `{ private_key, addresses: [10.2.0.2/32, fd54:20a4:d33b:b10c:0:2:0:2/128], id: SerialNumber, expires_at, refresh_at: RefreshTime }`; without a RefreshTime, `refresh_at` is 65 days before `expires_at` (today's renewal after 300 of 365 days). With `prev`: rebuild the PEM from the seed, `Renew: true`, then a best-effort delete of the superseded serial. |
 | unregister_key | Tombstone (renew to 10 minutes) → `{ ok: true, retained: true, message }`. Without a seed, it looks the key up via the certificate listing. |
@@ -1177,10 +1217,10 @@ imported, not fetched from a service.
 | function | what it does |
 |---|---|
 | identity | `id: 'wireguard'`, `name: 'WireGuard'` |
-| capabilities | `login: 'none'`; `hop_modes: [standard (none, ipv6 true)]`; `ipv6: 'per_server'`; `dns: [{ id: 'config', from_registration: true }]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `options: []`. |
+| capabilities | `login: 'none'`; `hop_modes: [standard (none, ipv6 true)]`; `ipv6: 'per_server'`; `dns: [{ id: 'config', from_registration: true }]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `servers_scope: 'account'`; `features: []`; `options: []`. |
 | rpc | `import` (write): `{ name, country, city?, text }`, the text of a standard WireGuard configuration file, at most 64 KiB, at most 16 peers. The file is read in full and refused with a message naming the line and key (never a value) when burrow cannot use it. Hooks (`PostUp` and the like), `MTU`, `ListenPort`, `FwMark`, `Table`, `SaveConfig` and DNS search domains are ignored and reported; a hook is never run. At most 32 files; a name that exists is replaced. `remove` (write): `{ name }`. `list` (read): names, places, peer counts and the interface addresses, never a key. |
-| where imports live | The provider scope of the secret store (`/etc/burrow/wireguard.json`, 0600), never UCI: a file carries a private key and possibly preshared keys. The import and `fetch_servers` run in account-wide contexts, which have no instance scope. |
-| session_status, login, logout | Always logged in; `login` does nothing. `logout` forgets every import, since the provider scope must be empty afterwards. The page offers no sign-out for a `login: 'none'` provider. |
+| where imports live | The account scope of the secret store (`/etc/burrow/accounts/<account>.json`, 0600), never UCI: a file carries a private key and possibly preshared keys. The import and `fetch_servers` run in account contexts, which have no instance scope. One account holds one identity; another identity, or another service, is another WireGuard account (`servers_scope: 'account'`: each keeps its own list). |
+| session_status, login, logout | Always logged in; `login` does nothing. `logout` forgets every import of the account, since the account scope must be empty afterwards. The page offers no sign-out for a `login: 'none'` provider. |
 | fetch_servers | One `Server` per imported `[Peer]`, `id` `<name>.<n>`, read from the secret store with no network. The exit `country` comes from the import form (a file does not say it); without a city, the file's name stands in, so each file is a location of its own. `load: null`. `ipv6` when the peer's AllowedIPs take all of IPv6 (`::/0`, or its two halves) and the identity has an IPv6 address. |
 | register_key | `key = null`. The imported `[Interface]`: `{ private_key, addresses, dns? }`, the same for every instance, with `refresh_at` a day ahead; a renewal then returns the identity imported at that time — the same key, unless it was replaced in the meantime. Records the instance as holding the identity (`issued`). The identity, not the file list, is what counts: it stays in the store after its last file is removed as long as any instance holds a registration, so a renewal succeeds with `list.configs` empty. Only when no identity is stored — nothing imported, or every registration given back — is it a `provider` error asking for an import. |
 | unregister_key | Forgets that the instance holds the identity (`issued`), which is what lets another identity be imported; `{ ok: true }` when there was nothing to forget. |
@@ -1268,7 +1308,7 @@ The fixture (its shape is documented at the top of `suite.uc`) provides:
   put in place through the provider's own rpc methods. The suite runs it at
   the start of every fresh environment, with `api.rpc(name, args)` and
   `api.rpcWrite(name, args)` calling the provider's read and write methods
-  in that environment's account-wide context. A method of the other access
+  in that environment's account context. A method of the other access
   level is refused, as the core's relay refuses it. A provider whose list is
   made of what the user imported needs this: a fresh store holds no server;
 - optionally, `local_servers: true`, for a provider whose server list comes

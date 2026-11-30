@@ -15,7 +15,7 @@ globalThis.document = globalThis.document || { addEventListener() {} };
 
 function backend(over) {
 	return Object.assign({
-		providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 1,
+		providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 2,
 			capabilities: F.caps(), rpc: [] } ] },
 		instances: { instances: [ { instance: 'main', provider: 'acme', state: 'connected',
 			configured: true, enabled: true, gateway: 'AC#1' } ] },
@@ -70,7 +70,7 @@ test('a provider whose plugin is missing is shown with the reason, and cannot be
 
 test('a plugin written for another contract version is refused', async () => {
 	const { ctx, node } = await page({ rpc: backend(),
-		plugins: { 'burrow.provider.acme': F.plugin({ contract_version: 2 }) } });
+		plugins: { 'burrow.provider.acme': F.plugin({ contract_version: 1 }) } });
 	assert.equal(ctx.usable('acme'), false);
 	assert.equal(ctx.prov('acme').pluginProblem, 'version');
 	assert.match(text(node), /written for another version of burrow/);
@@ -86,8 +86,8 @@ test('a provider the backend cannot load says why', async () => {
 test('instances of two providers live side by side, each named with its provider', async () => {
 	const two = backend({
 		providers: { providers: [
-			{ id: 'acme', name: 'Acme VPN', contract_version: 1, capabilities: F.caps(), rpc: [] },
-			{ id: 'zeta', name: 'Zeta', contract_version: 1, capabilities: F.caps({ login: 'account_number' }), rpc: [] }
+			{ id: 'acme', name: 'Acme VPN', contract_version: 2, capabilities: F.caps(), rpc: [] },
+			{ id: 'zeta', name: 'Zeta', contract_version: 2, capabilities: F.caps({ login: 'account_number' }), rpc: [] }
 		] },
 		instances: { instances: [
 			{ instance: 'main', provider: 'acme', state: 'connected', configured: true, enabled: true },
@@ -107,7 +107,7 @@ test('instances of two providers live side by side, each named with its provider
 
 test('a provider without a sign-in gets a row with no sign-in, and nothing asks for one', async () => {
 	const { node, ctx } = await page({ rpc: backend({ providers: { providers: [
-		{ id: 'acme', name: 'Acme VPN', contract_version: 1, capabilities: F.caps({ login: 'none' }), rpc: [] } ] } }),
+		{ id: 'acme', name: 'Acme VPN', contract_version: 2, capabilities: F.caps({ login: 'none' }), rpc: [] } ] } }),
 		plugins: { 'burrow.provider.acme': F.plugin() } });
 	const rows = findAllClass(node, 'bw-prov').filter((n) => n.attrs['data-provider']);
 	assert.equal(rows.length, 1);

@@ -33,10 +33,10 @@ if (length(ARGV)) {
 	}
 	ids = [ key ];
 } else {
-	ids = _instance.providers_in_use(uci);
+	ids = _instance.lists_in_use(uci);
 }
 if (!length(ids)) {
-	log('cache update: no instance has a provider yet');
+	log('cache update: no instance has an account yet');
 	exit(0);
 }
 let rc = 0;

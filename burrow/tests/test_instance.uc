@@ -10,6 +10,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { readfile, writefile, unlink, stat } from 'fs';
 import { cursor } from 'uci';
 
@@ -44,18 +48,18 @@ function config(sections) {
 	return cursor();
 }
 
-// ── an instance runs with the provider it names, or not at all ──────────
+// ── an instance runs with the account it names, or not at all ───────────
 {
 	let uci = config({ main: { '.type': 'instance', interface: 'burrow', enabled: '1' } });
 	let res = I.resolve(uci, 'main');
-	check('an instance without option provider is not runnable', res.ok === false && res.runnable === false);
-	check('and says why', index(res.error, 'no option provider') >= 0, res.error);
+	check('an instance without option account is not runnable', res.ok === false && res.runnable === false);
+	check('and says why', index(res.error, 'has no account') >= 0, res.error);
 	let ap = A.apply(uci, 'main');
 	check('apply refuses it as not runnable', ap.state == 'failure' && ap.runnable === false, sprintf('%J', ap));
 	check('and writes nothing to the network configuration', length(keys(global.MOCK_UCI.network)) == 0);
 	check('and registers no key for it', R.read('main') == null);
 	let st = require('burrow.status').status(uci, 'main');
-	check('the status asks for a provider', st.runnable === false && st.action_required == 'set_provider',
+	check('the status asks for an account', st.runnable === false && st.action_required == 'set_account',
 		sprintf('%J', [ st.runnable, st.action_required ]));
 
 	uci = config({ main: { '.type': 'instance', provider: 'nosuch', interface: 'burrow' } });
@@ -138,8 +142,8 @@ function config(sections) {
 // ── the routing skips come from the registered addresses ─────────────────
 {
 	unlink(R.STORE);
-	R.record('main', 'local', { addresses: [ '10.5.0.2/16', 'fd05::2/128' ] }, null);
-	R.record('second', 'local', { addresses: [ '10.64.7.2/32' ] }, null);
+	R.record('main', 'local', { addresses: [ '10.5.0.2/16', 'fd05::2/128' ] }, null, null, null, 'local1');
+	R.record('second', 'local', { addresses: [ '10.64.7.2/32' ] }, null, null, null, 'local1');
 	let own = RT.tunnel_networks();
 	check('a registered /16 puts its network into the skips', own['10.5.0.0/16'] === true, sprintf('%J', own));
 	check('a registered /32 is its own network', own['10.64.7.2/32'] === true);
@@ -157,7 +161,7 @@ function config(sections) {
 	// A provider that hands out the key returns it in the registration; the
 	// core keeps it on the interface only, never in its own store.
 	const HANDED = 'yE8eNYjsVldbvAwv3ZTDm1hSE9wKIhAGBzKUmUeDr+Y=';
-	R.record('third', 'local', { addresses: [ '10.66.0.2/32' ], private_key: HANDED, id: 'k3' }, null);
+	R.record('third', 'local', { addresses: [ '10.66.0.2/32' ], private_key: HANDED, id: 'k3' }, null, null, null, 'local1');
 	check('a handed-out private key is not stored with the registration',
 		R.read('third').registration.private_key == null && index(readfile(R.STORE) || '', HANDED) < 0 &&
 		R.read('third').registration.id == 'k3');
@@ -191,41 +195,44 @@ function config(sections) {
 
 // ── the device limit bounds instance creation ────────────────────────────
 {
-	let uci = config({ main: { '.type': 'instance', provider: 'limited', interface: 'burrow' } });
-	let r = A.create_instance(uci, 'second', 'limited');
+	let uci = config({ main: { '.type': 'instance', provider: 'limited', interface: 'burrow' },
+		local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' } });
+	let r = A.create_instance(uci, 'second', 'limited1');
 	check('an account with one device slot gets no second instance', r.error != null && r.code == 'device_limit',
 		sprintf('%J', r));
 	check('and nothing is created', uci.get('burrow', 'second') == null);
-	r = A.create_instance(uci, 'other', 'local');
-	check('another provider\'s instance is not counted against it', r.ok === true && uci.get('burrow', 'other', 'provider') == 'local',
+	r = A.create_instance(uci, 'other', 'local1');
+	check('another provider\'s instance is not counted against it', r.ok === true && uci.get('burrow', 'other', 'account') == 'local1',
 		sprintf('%J', r));
-	uci = config({ main: { '.type': 'instance', interface: 'burrow' } });
-	r = A.create_instance(uci, 'first', 'limited');
-	check('the first instance of that provider is created, enabled', r.ok === true &&
-		uci.get('burrow', 'first', 'provider') == 'limited' && uci.get('burrow', 'first', 'enabled') == '1');
+	uci = config({ main: { '.type': 'instance', interface: 'burrow' },
+		limited1: { '.type': 'account', provider: 'limited', label: 'Limited', n: '1' },
+		nosuch1: { '.type': 'account', provider: 'nosuch', label: 'Gone', n: '1' } });
+	r = A.create_instance(uci, 'first', 'limited1');
+	check('the first instance of that account is created, enabled', r.ok === true &&
+		uci.get('burrow', 'first', 'account') == 'limited1' && uci.get('burrow', 'first', 'enabled') == '1');
 	r = A.create_instance(uci, 'loose', null);
-	check('an instance without a provider is created disabled', r.ok === true &&
-		uci.get('burrow', 'loose', 'enabled') == '0' && (uci.get('burrow', 'loose', 'provider') || '') == '');
-	r = A.create_instance(uci, 'ghost', 'nosuch');
-	check('a provider that is not installed creates nothing', r.error != null && uci.get('burrow', 'ghost') == null);
+	check('an instance without an account is created disabled', r.ok === true &&
+		uci.get('burrow', 'loose', 'enabled') == '0' && (uci.get('burrow', 'loose', 'account') || '') == '');
+	r = A.create_instance(uci, 'ghost', 'nosuch1');
+	check('an account whose provider is not installed gets nothing', r.error != null && uci.get('burrow', 'ghost') == null);
 }
 
 // ── rpcd relays a provider's own calls by access level ───────────────────
 {
 	let rpc = loadfile(RPCD)().burrow;
 	config({ main: { '.type': 'instance', provider: 'gated', interface: 'burrow' } });
-	unlink(STATE + '/gated.json');
+	unlink(STATE + '/accounts/gated1.json');
 	let r = rpc.provider_rpc.call({ args: { provider: 'gated', method: 'plan', args: {} } });
 	check('a read method answers through provider_rpc', r.ok === true && r.plan == 'test plan', sprintf('%J', r));
 	r = rpc.provider_rpc.call({ args: { instance: 'main', method: 'plan' } });
 	check('the provider may come from the instance', r.ok === true && r.plan == 'test plan', sprintf('%J', r));
 	r = rpc.provider_rpc.call({ args: { provider: 'gated', method: 'reset', args: {} } });
 	check('a write method is refused on the read relay', r.ok === false && r.code == 'invalid_input', sprintf('%J', r));
-	check('and does not run', json(readfile(STATE + '/gated.json') || '{}').provider == null ||
-		json(readfile(STATE + '/gated.json')).provider.reset == null);
+	check('and does not run', json(readfile(STATE + '/accounts/gated1.json') || '{}').provider == null ||
+		json(readfile(STATE + '/accounts/gated1.json')).provider.reset == null);
 	r = rpc.provider_rpc_write.call({ args: { provider: 'gated', method: 'reset', args: {} } });
 	check('it runs through provider_rpc_write', r.ok === true &&
-		json(readfile(STATE + '/gated.json')).provider.reset === true, sprintf('%J', r));
+		json(readfile(STATE + '/accounts/gated1.json')).provider.reset === true, sprintf('%J', r));
 	r = rpc.provider_rpc_write.call({ args: { provider: 'gated', method: 'plan', args: {} } });
 	check('and a read method is refused on the write relay', r.ok === false && r.code == 'invalid_input');
 	r = rpc.provider_rpc.call({ args: { provider: 'gated', method: 'nothing' } });
@@ -233,17 +240,17 @@ function config(sections) {
 	let l = rpc.login.call({ args: { provider: 'gated', payload: { token: 'wrong-token' } } });
 	check('login relays the provider\'s refusal with its code', l.ok === false && l.code == 'bad_credentials',
 		sprintf('%J', l));
-	unlink(STATE + '/gated.json');
+	unlink(STATE + '/accounts/gated1.json');
 }
 
 // ── registration persistence: every failure point ───────────────────────
 // Store first, then the interface; a failure at either point leaves both as
 // they were and gives the new registration up with the provider again.
 {
-	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let calls = function() { return (json(readfile(STATE + '/accounts/local1.json') || '{}').provider || {}).calls || {}; };
 	let fresh = function(extra) {
 		unlink(R.STORE);
-		unlink(STATE + '/local.json');
+		unlink(STATE + '/accounts/local1.json');
 		let sec = { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1' };
 		for (let k, v in (extra || {}))
 			sec[k] = v;
@@ -308,10 +315,10 @@ function config(sections) {
 // the other way round: the interface write went through but the mark could
 // not be cleared.
 {
-	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let calls = function() { return (json(readfile(STATE + '/accounts/local1.json') || '{}').provider || {}).calls || {}; };
 	let fresh = function() {
 		unlink(R.STORE);
-		unlink(STATE + '/local.json');
+		unlink(STATE + '/accounts/local1.json');
 		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
 			enabled: '1' } }, network: {}, firewall: {}, dhcp: {} };
 		let uci = cursor();
@@ -413,18 +420,18 @@ function config(sections) {
 // ── the store survives what it cannot read or write ──────────────────────
 {
 	unlink(R.STORE);
-	unlink(STATE + '/local.json');
+	unlink(STATE + '/accounts/local1.json');
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow' } }, network: {} };
 	let uci = cursor();
 	let garbage = '{"main": {"provider": "local", "registration": {"addresses": ["10.64.1.2/32"';
 	writefile(R.STORE, garbage);
 	let r = R.ensure(uci, I.resolve(uci, 'main'));
 	check('a corrupt store refuses a registration before the provider is asked', r.ok === false &&
-		index(r.error.message, 'not valid JSON') >= 0 && readfile(STATE + '/local.json') == null, sprintf('%J', r));
+		index(r.error.message, 'not valid JSON') >= 0 && readfile(STATE + '/accounts/local1.json') == null, sprintf('%J', r));
 	check('a corrupt store is not overwritten by another instance\'s record',
-		R.record('other', 'local', { addresses: [ '10.64.2.2/32' ] }, null) === false && readfile(R.STORE) == garbage);
+		R.record('other', 'local', { addresses: [ '10.64.2.2/32' ] }, null, null, null, 'local1') === false && readfile(R.STORE) == garbage);
 	check('and forgetting an instance does not replace it either', R.forget('main') === false && readfile(R.STORE) == garbage);
-	check('a missing store is simply empty', unlink(R.STORE) && R.record('other', 'local', { addresses: [ '10.64.2.2/32' ] }, null) === true);
+	check('a missing store is simply empty', unlink(R.STORE) && R.record('other', 'local', { addresses: [ '10.64.2.2/32' ] }, null, null, null, 'local1') === true);
 	check('and it is created root-only', (require('fs').stat(R.STORE).mode & 0o777) == 0o600);
 
 	let before = readfile(R.STORE);
@@ -445,7 +452,7 @@ function config(sections) {
 // persisting half of what it got.
 {
 	unlink(R.STORE);
-	unlink(STATE + '/local.json');
+	unlink(STATE + '/accounts/local1.json');
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1' } },
 		network: {}, firewall: {}, dhcp: {} };
 	let uci = cursor();
@@ -475,7 +482,7 @@ function config(sections) {
 // ── a renewal that changes the identity takes effect ─────────────────────
 {
 	unlink(R.STORE);
-	unlink(STATE + '/local.json');
+	unlink(STATE + '/accounts/local1.json');
 	unlink(STATE + '/ifup.log');
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1',
 		auto_routing: '1', vpn_dns: 'assigned' } }, network: {}, firewall: {}, dhcp: {} };
@@ -531,7 +538,7 @@ function config(sections) {
 // although the registration is no longer due, until it comes up once.
 {
 	unlink(R.STORE);
-	unlink(STATE + '/local.json');
+	unlink(STATE + '/accounts/local1.json');
 	unlink(STATE + '/ifup.log');
 	unlink(STATE + '/ifup-ok');
 	const UL = require('burrow.underlay');
@@ -590,7 +597,7 @@ function config(sections) {
 	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: up_now, proto: 'wireguard' } ] }; };
 	writefile(STATE + '/ubus-reload-ok', '');
 	let ifups = function() { return length(match(readfile(STATE + '/ifup.log') || '', /ifup burrow/g)); };
-	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let calls = function() { return (json(readfile(STATE + '/accounts/local1.json') || '{}').provider || {}).calls || {}; };
 	let agree = function(uci) {
 		let rec = R.read('main');
 		return rec != null && rec.pending == null &&
@@ -600,7 +607,7 @@ function config(sections) {
 	// with the next renewal's addresses.
 	let running = function() {
 		unlink(R.STORE);
-		unlink(STATE + '/local.json');
+		unlink(STATE + '/accounts/local1.json');
 		unlink(STATE + '/ifup.log');
 		unlink(STATE + '/ifup-ok');
 		UL.unpark('main');
@@ -752,7 +759,7 @@ function config(sections) {
 	writefile(STATE + '/ifup-ok', '');
 	let setup = function() {
 		unlink(R.STORE);
-		unlink(STATE + '/local.json');
+		unlink(STATE + '/accounts/local1.json');
 		UL.unpark('main');
 		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
 			enabled: '1', auto_routing: '1', vpn_dns: 'assigned' } },
@@ -860,7 +867,7 @@ function config(sections) {
 	writefile(STATE + '/ifup-ok', '');
 	let setup = function() {
 		unlink(R.STORE);
-		unlink(STATE + '/local.json');
+		unlink(STATE + '/accounts/local1.json');
 		UL.unpark('main');
 		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
 			enabled: '1', auto_routing: '1', vpn_dns: 'assigned', cache_dir: RUN, country_code: 'nl' } },
@@ -968,7 +975,7 @@ function config(sections) {
 	let ifups = function() { return length(match(readfile(STATE + '/ifup.log') || '', /ifup burrow/g) || []); };
 	let setup = function(vpn_dns) {
 		unlink(R.STORE);
-		unlink(STATE + '/local.json');
+		unlink(STATE + '/accounts/local1.json');
 		unlink(STATE + '/ifup.log');
 		UL.unpark('main');
 		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
@@ -1141,7 +1148,7 @@ function config(sections) {
 	writefile(STATE + '/ifup-ok', '');
 	let setup = function(vpn_dns) {
 		unlink(R.STORE);
-		unlink(STATE + '/local.json');
+		unlink(STATE + '/accounts/local1.json');
 		UL.unpark('main');
 		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
 			enabled: '1', auto_routing: '1', vpn_dns: vpn_dns, cache_dir: RUN, country_code: 'nl' } },
@@ -1221,8 +1228,9 @@ function config(sections) {
 	R.io.lock_wait_ms = 90000;
 	check('an apply attempted inside a reset of main waits for it', inner && inner.state == 'failure' &&
 		inner.code == 'busy', sprintf('%J', inner));
-	check('and the reset leaves no registration, no key and no provider behind', del.ok === true && del.reset == 'main' &&
-		R.read('main') == null && uci.get('network', 'burrow') == null && uci.get('burrow', 'main', 'provider') == null,
+	check('and the reset leaves no registration, no key and no account behind', del.ok === true && del.reset == 'main' &&
+		R.read('main') == null && uci.get('network', 'burrow') == null && uci.get('burrow', 'main', 'account') == null &&
+		uci.get('burrow', 'main', 'provider') == null,
 		sprintf('%J', del));
 	uci = setup('assigned');
 	A.apply(uci, 'main');
@@ -1276,7 +1284,7 @@ function config(sections) {
 	RT.reconcile_endpoint_guard = real_guard;
 	R.io.lock_wait_ms = 90000;
 	check('a deletion while the reconcile writes the instance\'s guard waits for it', inner_del &&
-		inner_del.code == 'busy' && uci.get('burrow', 'main', 'provider') == 'local', sprintf('%J', inner_del));
+		inner_del.code == 'busy' && uci.get('burrow', 'main', 'account') == 'local1', sprintf('%J', inner_del));
 
 	// Deleting another instance: a renewal that waited behind it refuses.
 	uci = setup('assigned');
@@ -1348,10 +1356,10 @@ function config(sections) {
 	unlink(STATE + '/ifup-ok');
 	let ifups = function() { return length(match(readfile(STATE + '/ifup.log') || '', /ifup burrow/g) || []); };
 	let ifdowns = function() { return length(split(trim(readfile(STATE + '/ifdown.log') || ''), '\n')); };
-	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let calls = function() { return (json(readfile(STATE + '/accounts/local1.json') || '{}').provider || {}).calls || {}; };
 	let setup = function(extra, net) {
 		unlink(R.STORE);
-		unlink(STATE + '/local.json');
+		unlink(STATE + '/accounts/local1.json');
 		unlink(STATE + '/ifup.log');
 		UL.unpark('main');
 		let main = { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1', cache_dir: RUN,
@@ -1704,10 +1712,10 @@ function config(sections) {
 	RT.netifd_dump = function() { return { interface: [ { interface: 'burrow', up: true, proto: 'wireguard' } ] }; };
 	writefile(STATE + '/ubus-reload-ok', '');
 	writefile(STATE + '/ifup-ok', '');
-	let calls = function() { return (json(readfile(STATE + '/local.json') || '{}').provider || {}).calls || {}; };
+	let calls = function() { return (json(readfile(STATE + '/accounts/local1.json') || '{}').provider || {}).calls || {}; };
 	let setup = function() {
 		unlink(R.STORE);
-		unlink(STATE + '/local.json');
+		unlink(STATE + '/accounts/local1.json');
 		UL.unpark('main');
 		global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow',
 			enabled: '1', cache_dir: RUN, country_code: 'nl' } },
@@ -1804,7 +1812,7 @@ function config(sections) {
 // ── a first apply uses the resolvers its registration brought ────────────
 {
 	unlink(R.STORE);
-	unlink(STATE + '/local.json');
+	unlink(STATE + '/accounts/local1.json');
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1',
 		auto_routing: '1', vpn_dns: 'assigned' } }, network: {}, firewall: {}, dhcp: {} };
 	let uci = cursor();

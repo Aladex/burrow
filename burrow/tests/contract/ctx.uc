@@ -6,7 +6,7 @@
 //
 // It is built the way production builds contexts: one BACKING per provider
 // holds what outlives a call — the secret stores, the clock, the scripted
-// API — and every call gets a FRESH context over it, either account-wide
+// API — and every call gets a FRESH context over it, either an account's
 // (instance null) or for one instance. A provider that keeps state on the ctx
 // object instead of in ctx.secrets loses it between calls, exactly as it
 // would on a router where rpcd, the daemon and the apply worker each build
@@ -20,7 +20,7 @@
 //     `body` carries the text and `json` is always null, because the core
 //     never parses a large body — a provider that relies on `json` there
 //     fails here as it would on the router.
-//   * secrets: the root-only stores, provider scope and per instance, plus a
+//   * secrets: the root-only stores, account scope and per instance, plus a
 //     record of every value that ever entered them, so the suite can look for
 //     secrets that were deleted again before it looked.
 //   * clock: now() reads the backing's clock, which the suite moves.
@@ -105,7 +105,7 @@ function make(opts) {
 	let journal = {
 		requests: [],
 		logs: [],
-		secrets: {},            // provider scope
+		secrets: {},            // account scope
 		instance_secrets: {},   // instance name -> store data
 		ever_secrets: [],       // every string that was ever stored
 		locks: [],
@@ -157,12 +157,14 @@ function make(opts) {
 		};
 	};
 
-	// One fresh context. `instance` null = account-wide.
+	// One fresh context. `instance` null = the account's own context.
 	let context = function(instance) {
 		journal.contexts++;
 		let ctx = {
-			contract_version: opts.contract_version || 1,
+			contract_version: opts.contract_version || C.CONTRACT_VERSION,
 			provider: opts.provider || 'test',
+			// The account the backing stands for: one backing is one account.
+			account: opts.account || ((opts.provider || 'test') + '1'),
 			instance: instance,
 			settings: instance ? clone(opts.settings ? opts.settings(instance) : {}) : null,
 			options: clone(opts.options || {}),

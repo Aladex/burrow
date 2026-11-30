@@ -10,6 +10,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { readfile } from 'fs';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
@@ -569,6 +573,7 @@ function proton_reply(status, code, error, headers) {
 	let a = P.account_info(e.A());
 	check('account_info() answers', a.ok === true, sprintf('%J', a));
 	check('with the plan and the connection limit', a.account.plan == 'VPN Plus' && a.account.devices_max == 10);
+	check('and the plan\'s tier, which servers it includes', a.account.tier === 2, sprintf('%J', a.account));
 	check('and the devices in use, counting only valid certificates', a.account.devices_used == 2,
 		sprintf('%J', a.account));
 	check('never the legacy OpenVPN credentials', index(sprintf('%J', a), 'legacy-openvpn') < 0);

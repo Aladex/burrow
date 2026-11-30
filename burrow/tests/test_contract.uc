@@ -29,6 +29,7 @@ function caught(l, problems, needle) {
 	ok(l, hit, problems);
 }
 function copy(v) { return json(sprintf('%J', v)); }
+function eq(l, got, want) { ok(l, sprintf('%J', got) == sprintf('%J', want), [ got, want ]); }
 
 const KEY = 'ob440AM9nH/BuSfHlw1oYERHCrwyquxBL4LFwEI6RGk=';
 
@@ -41,7 +42,7 @@ const CAPS = {
 	key_source: 'core',
 	servers_need_login: false,
 	features: [ 'p2p' ],
-	options: [ { name: 'app_version', scope: 'globals', type: 'string', default: '' } ]
+	options: [ { name: 'app_version', scope: 'account', type: 'string', default: '' } ]
 };
 
 const SERVER = {
@@ -175,6 +176,35 @@ for (let f in C.CAPABILITY_FIELDS) {
 	c = copy(CAPS);
 	c.key_source = 'server';
 	caught('an unknown key source is caught', C.validate_capabilities(c), 'key_source');
+
+	// Version 2: options live on the account or the instance; a list is
+	// the provider's (shared by its accounts) or each account's own; a
+	// shared list can be tiered by plan.
+	eq('the contract is version 2', C.CONTRACT_VERSION, 2);
+	eq('option scopes are account and instance', C.OPTION_SCOPES, [ 'account', 'instance' ]);
+	c = copy(CAPS);
+	c.options = [ { name: 'region', scope: 'globals', type: 'string', default: '' } ];
+	caught('contract 1\'s globals scope is refused', C.validate_capabilities(c), 'scope must be one of');
+	caught('with what it is called now', C.validate_capabilities(c), '"account" now');
+	c.options[0].scope = 'account';
+	clean('an account option is valid', C.validate_capabilities(c));
+	c = copy(CAPS);
+	for (let v in [ 'provider', 'account' ]) {
+		c.servers_scope = v;
+		clean(sprintf('servers_scope %J is valid', v), C.validate_capabilities(c));
+	}
+	c.servers_scope = 'instance';
+	caught('servers_scope "instance" is caught', C.validate_capabilities(c), 'servers_scope');
+	c = copy(CAPS);
+	c.tiered = true;
+	clean('a tiered provider is valid', C.validate_capabilities(c));
+	c.tiered = 'yes';
+	caught('tiered that is not a boolean is caught', C.validate_capabilities(c), 'tiered must be a boolean');
+	c.tiered = true;
+	c.servers_scope = 'account';
+	caught('a tiered list of one account is caught', C.validate_capabilities(c), 'shared among accounts');
+	c.servers_scope = 'provider';
+	clean('a tiered shared list is valid', C.validate_capabilities(c));
 }
 
 // ── server ───────────────────────────────────────────────────────────────
@@ -215,6 +245,20 @@ for (let f in [ 'id', 'name', 'country', 'city', 'city_code', 'hop_modes', 'ipv6
 	s = copy(SERVER);
 	s.endpoints = [];
 	caught('a server without endpoints is caught', C.validate_server(s), 'endpoints');
+	// The plan tier a server needs.
+	let tc = copy(CAPS);
+	tc.tiered = true;
+	s = copy(SERVER);
+	caught('a tiered provider\'s server without a tier is caught', C.validate_server(s, tc), 'tier is required');
+	clean('an untiered provider\'s server needs none', C.validate_server(s, CAPS));
+	for (let t in [ 0, 2, 99 ]) {
+		s.tier = t;
+		clean(sprintf('tier %d is valid', t), C.validate_server(s, tc));
+	}
+	for (let t in [ -1, 100, '2', 1.5, true ]) {
+		s.tier = t;
+		caught(sprintf('tier %J is caught', t), C.validate_server(s, tc), 'tier must be an integer from 0 to 99');
+	}
 	s = copy(SERVER);
 	s.endpoints[0].hop_port = 3004;
 	clean('an endpoint with a hop port is valid', C.validate_server(s, CAPS));

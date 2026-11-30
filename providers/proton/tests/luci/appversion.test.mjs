@@ -60,7 +60,7 @@ const CAPS = {
 	dns: [ { id: 'standard', v4: [ '10.2.0.1' ] } ],
 	device_limit: null, key_source: 'provider', servers_need_login: true,
 	features: [ 'p2p', 'streaming', 'free' ],
-	options: [ { name: 'app_version', scope: 'globals', type: 'string', default: '',
+	options: [ { name: 'app_version', scope: 'account', type: 'string', default: '',
 		pattern: PATTERN_WIRE } ]
 };
 
@@ -99,7 +99,7 @@ async function card(opts) {
 	const view = loadView({ uci: structuredClone(opts.uci || MAIN),
 		rpc: Object.assign({ provider_rpc: relay(opts) }, opts.rpc || {}) });
 	const plugin = view.loadPlugin(PLUGIN);
-	const rec = { id: 'proton', name: 'Proton VPN', caps: CAPS, rpc: [], contract_version: 1,
+	const rec = { id: 'proton', name: 'Proton VPN', caps: CAPS, rpc: [], contract_version: 2,
 		unavailable: false, problems: [], plugin, pluginProblem: null,
 		session: opts.session || { logged_in: true, expires_at: horizon() } };
 	const ctx = makeCtx(view.spec, {
@@ -620,7 +620,7 @@ async function realPage(uci) {
 		uci,
 		plugins: { 'burrow.provider.proton': PLUGIN },
 		rpc: {
-			providers: { providers: [ { id: 'proton', name: 'Proton VPN', contract_version: 1,
+			providers: { providers: [ { id: 'proton', name: 'Proton VPN', contract_version: 2,
 				capabilities: CAPS, rpc: [ { name: 'client_versions', access: 'read' },
 					{ name: 'app_version', access: 'read' } ] } ] },
 			instances: { instances: [ { instance: 'main', provider: 'proton', configured: true,
@@ -699,8 +699,8 @@ test('a Proton setting saves while an unrelated instance could not be', async ()
 		plugins: { 'burrow.provider.proton': PLUGIN, 'burrow.provider.acme': acme },
 		rpc: {
 			providers: { providers: [
-				{ id: 'acme', name: 'Acme VPN', contract_version: 1, capabilities: F.caps(), rpc: [] },
-				{ id: 'proton', name: 'Proton VPN', contract_version: 1, capabilities: CAPS,
+				{ id: 'acme', name: 'Acme VPN', contract_version: 2, capabilities: F.caps(), rpc: [] },
+				{ id: 'proton', name: 'Proton VPN', contract_version: 2, capabilities: CAPS,
 					rpc: [ { name: 'client_versions', access: 'read' }, { name: 'app_version', access: 'read' } ] } ] },
 			instances: { instances: [ { instance: 'main', provider: 'acme', configured: true, enabled: true,
 				state: 'connected' } ] },

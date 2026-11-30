@@ -54,10 +54,10 @@ async function page(over) {
 		registration: { present: true, days_left: 40 },
 		rotation: { enabled: true, next_run: NOW + 7200 }
 	}, over.status || {});
-	const providers = [ { id: F.PID, name: 'Acme VPN', contract_version: 1, capabilities: F.caps(), rpc: [] } ];
+	const providers = [ { id: F.PID, name: 'Acme VPN', contract_version: 2, capabilities: F.caps(), rpc: [] } ];
 	const plugins = { 'burrow.provider.acme': F.plugin() };
 	if (over.mediaProvider) {
-		providers.push({ id: over.mediaProvider, name: 'Zeta', contract_version: 1, capabilities: F.caps(), rpc: [] });
+		providers.push({ id: over.mediaProvider, name: 'Zeta', contract_version: 2, capabilities: F.caps(), rpc: [] });
 		plugins['burrow.provider.' + over.mediaProvider] = F.plugin({ id: over.mediaProvider, label: 'Zeta' });
 	}
 	const view = loadView({ uci, plugins, rpc: Object.assign({

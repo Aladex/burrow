@@ -7,6 +7,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { readfile, unlink } from 'fs';
 import { cursor } from 'uci';
 
@@ -110,15 +114,18 @@ check('a CR/LF line ending is rejected', av('linux-vpn-gtk@4.18.2\r\n') == API.P
 check('junk prefixed to a valid string is rejected', av('xlinux-vpn-gtk@4.18.2') == API.PM_APPVERSION);
 check('junk suffixed to a valid string is rejected', av('linux-vpn-gtk@4.18.2x') == API.PM_APPVERSION);
 
-// The option is read from the burrow globals section as proton_app_version
-// (contract §11), and what the provider then sends is that value.
+// The option is read from the account's section as proton_app_version
+// (contract §11, scope 'account'), and what the provider then sends is that
+// value.
 {
 	push(REQUIRE_SEARCH_PATH, HERE + '/../files/usr/share/ucode/*.uc');
 	global.MOCK_UCI = { burrow: {
-		globals: { '.type': 'globals', proton_app_version: 'linux-vpn-gtk@4.77.0' },
-		main: { '.type': 'instance', provider: 'proton' } } };
-	let o = CTX.resolve_options(P, CTX.read_options(cursor(), P, null));
-	check('the globals section carries the override', o.app_version == 'linux-vpn-gtk@4.77.0', sprintf('%J', o));
+		globals: { '.type': 'globals' },
+		proton1: { '.type': 'account', provider: 'proton', label: 'Proton', n: '1',
+			proton_app_version: 'linux-vpn-gtk@4.77.0' },
+		main: { '.type': 'instance', account: 'proton1' } } };
+	let o = CTX.resolve_options(P, CTX.read_options(cursor(), P, null, 'proton1'));
+	check('the account\'s section carries the override', o.app_version == 'linux-vpn-gtk@4.77.0', sprintf('%J', o));
 	let seen = [];
 	let e = CTXD.make({ provider: 'proton', options: o, respond: function(req) {
 		push(seen, req.headers['x-pm-appversion']);

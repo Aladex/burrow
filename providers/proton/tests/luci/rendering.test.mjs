@@ -45,7 +45,7 @@ const CAPS = {
 	dns: [ { id: 'standard', v4: [ '10.2.0.1' ] } ],
 	device_limit: null, key_source: 'provider', servers_need_login: true,
 	features: [ 'p2p', 'streaming', 'free' ],
-	options: [ { name: 'app_version', scope: 'globals', type: 'string', default: '',
+	options: [ { name: 'app_version', scope: 'account', type: 'string', default: '',
 		pattern: '/^linux-vpn-[a-z0-9-]+@[0-9]+\\\\.[0-9]+\\\\.[0-9]+$/' } ]
 };
 
@@ -67,7 +67,7 @@ function proton(opts) {
 		}, opts.rpc || {})
 	});
 	const plugin = view.loadPlugin(PLUGIN);
-	const rec = { id: 'proton', name: 'Proton VPN', caps: CAPS, rpc: [], contract_version: 1,
+	const rec = { id: 'proton', name: 'Proton VPN', caps: CAPS, rpc: [], contract_version: 2,
 		unavailable: false, problems: [], plugin, pluginProblem: null,
 		session: opts.session || { logged_in: true, expires_at: horizon() } };
 	const ctx = makeCtx(view.spec, {
@@ -190,7 +190,7 @@ test('the whole page with the Proton plugin puts nothing through innerHTML', asy
 			globals: { '.type': 'globals', proton_app_version: 'linux-vpn-gtk@4.18.2' } } },
 		plugins: { 'burrow.provider.proton': PLUGIN },
 		rpc: {
-			providers: { providers: [ { id: 'proton', name: 'Proton VPN', contract_version: 1,
+			providers: { providers: [ { id: 'proton', name: 'Proton VPN', contract_version: 2,
 				capabilities: CAPS, rpc: [] } ] },
 			instances: { instances: [ { instance: 'main', provider: 'proton', configured: true,
 				enabled: true, state: 'connected', gateway: 'DE#7 <gw>', hop_mode: 'tor' } ] },

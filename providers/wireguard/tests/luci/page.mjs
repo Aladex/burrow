@@ -78,7 +78,7 @@ export async function wgPage(opts) {
 			opts.instance || {}) } },
 		plugins: { 'burrow.provider.wireguard': PLUGIN },
 		rpc: Object.assign({
-			providers: { providers: [ { id: 'wireguard', name: 'WireGuard', contract_version: 1, capabilities: CAPS,
+			providers: { providers: [ { id: 'wireguard', name: 'WireGuard', contract_version: 2, capabilities: CAPS,
 				rpc: [ 'import', 'list', 'remove' ] } ] },
 			instances: { instances: [ { instance: 'main', provider: 'wireguard', state: 'connected', configured: true,
 				enabled: true, gateway: 'home.1', hop_mode: 'standard' } ] },

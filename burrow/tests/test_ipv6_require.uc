@@ -21,6 +21,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 const RUN = getenv('BURROW_RUN_DIR') || '/tmp';
 const STATE = getenv('BURROW_STATE_DIR') || '/tmp/burrow-test-state';
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
@@ -197,7 +201,7 @@ function device(opts) {
 	// A live key registration: the interface already holds the private key,
 	// so apply takes the registration fast path and registers nothing.
 	_registration.record('main', 'local', { public_key: KEY, addresses: [ '10.64.1.2/32' ],
-		id: 'dev-main-1', expires_at: time() + 86400 }, KEY);
+		id: 'dev-main-1', expires_at: time() + 86400 }, KEY, null, null, 'local1');
 	unlink(RUN + '/burrow_rotate.lock');
 	return cursor();
 }

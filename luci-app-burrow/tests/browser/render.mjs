@@ -102,7 +102,7 @@ const PROTON_CAPS = {
 	dns: [ { id: 'standard', v4: [ '10.2.0.1' ], v6: [ 'fd54:20a4:d33b:b10c:0:2:0:1' ] } ],
 	device_limit: null, key_source: 'provider', servers_need_login: true,
 	features: [ 'p2p', 'streaming', 'free' ],
-	options: [ { name: 'app_version', scope: 'globals', type: 'string', default: '',
+	options: [ { name: 'app_version', scope: 'account', type: 'string', default: '',
 		pattern: '/^linux-vpn-[a-z0-9-]+@[0-9]+\\\\.[0-9]+\\\\.[0-9]+$/' } ]
 };
 const NORD_CAPS = {
@@ -216,8 +216,8 @@ async function page(over) {
 		plugins: PLUGINS,
 		rpc: {
 			providers: { providers: [
-				{ id: 'proton', name: 'Proton VPN', contract_version: 1, capabilities: PROTON_CAPS, rpc: [] },
-				{ id: 'nord', name: 'NordVPN', contract_version: 1, capabilities: NORD_CAPS, rpc: [] } ] },
+				{ id: 'proton', name: 'Proton VPN', contract_version: 2, capabilities: PROTON_CAPS, rpc: [] },
+				{ id: 'nord', name: 'NordVPN', contract_version: 2, capabilities: NORD_CAPS, rpc: [] } ] },
 			instances: { instances: [ STATUS_MAIN, STATUS_MEDIA, STATUS_TRAVEL ] },
 			session_state: (pid) => (pid === 'proton'
 				? { logged_in: true, expires_at: NOW + 26 * DAY, provider: 'proton' }

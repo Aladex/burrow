@@ -35,6 +35,7 @@ const due_lists = _service.due_lists,
       watchdog_result_update = _service.watchdog_result_update;
 const status = require('burrow.status').status;
 const _apply = require('burrow.apply');
+const _account = require('burrow.account');
 const _underlay = require('burrow.underlay');
 
 uloop.init();
@@ -59,38 +60,62 @@ function tick() {
 	let lt = localtime();
 	let hm = sprintf('%02d:%02d', lt.hour, lt.min);
 
-	// Each provider in use keeps its own session alive (token rotation and
+	// Each account in use keeps its own session alive (token rotation and
 	// the like). maintain() is cheap when nothing is due and decides that
 	// itself; a refusal it reports has already dropped the session, network
-	// trouble never does (contract §6.4). Then each provider's list is
-	// refreshed on its schedule; a provider whose list needs a session skips
-	// the refresh without one and keeps its previous cache.
+	// trouble never does (contract §6.4). An account of a tiered provider has
+	// its plan's tier read again at most once per cache_refresh_interval
+	// (burrow.account read_tier). Then each list in use — a provider's,
+	// shared by its accounts, or an account's own — is refreshed on its
+	// schedule, and a shared list fetched with a lower tier than a signed-in
+	// account has is refreshed at once (burrow.service due_lists); a list
+	// that needs a session skips the refresh without one and keeps its
+	// previous cache.
 	let shared = load_settings(uci);
-	let ids = _instance.providers_in_use(uci);
 	if (!running(maintain_task)) {
 		let upkeep = [];
-		for (let id in ids) {
-			let pr = _instance.provider(id);
-			if (pr.ok && pr.provider.maintain)
-				push(upkeep, pr.provider);
+		for (let id in _instance.accounts_in_use(uci)) {
+			let pr = _instance.provider(_common.account_provider(uci, id));
+			if (pr.ok)
+				push(upkeep, { id: id, prov: pr.provider });
 		}
 		if (length(upkeep))
 			maintain_task = uloop.task(function() {
-				for (let prov in upkeep) {
-					let r = _instance.call(prov, 'maintain', { uci: cursor() }, []);
-					if (!r.ok && r.error.code == 'session_expired')
-						log(prov.id + ': the session ended; a new sign-in is required');
-					else if (!r.ok && r.error.code != 'network' && r.error.code != 'busy')
-						log(prov.id + ': session upkeep failed: ' + r.error.message);
+				let c = cursor();
+				for (let u in upkeep) {
+					let scope = { kind: 'account', id: u.id };
+					if (u.prov.maintain) {
+						let r = _instance.call(u.prov, 'maintain', { uci: c, scope: scope }, []);
+						if (!r.ok && r.error.code == 'session_expired')
+							log(u.id + ': the session ended; a new sign-in is required');
+						else if (!r.ok && r.error.code != 'network' && r.error.code != 'busy')
+							log(u.id + ': session upkeep failed: ' + r.error.message);
+					}
+					let t = _common.account_tier(u.id);
+					if (u.prov.capabilities.tiered === true && (!t || now - t.at >= shared.cache_refresh_interval))
+						_account.read_tier(c, u.id);
 				}
 			});
 	}
-	let due = due_lists(last_cache, ids, shared, now,
-		function(pid) { return cache_head(cache_file_path(shared, pid)); }, running(refresh_task));
+	let lists = {};
+	for (let key in _instance.lists_in_use(uci))
+		lists[_common.list_stem(key)] = key;
+	let due = due_lists(last_cache, keys(lists), shared, now,
+		function(stem) { return cache_head(cache_file_path(shared, lists[stem])); }, running(refresh_task),
+		function(stem) {
+			let key = lists[stem];
+			if (type(key) == 'object')
+				return null;
+			let pr = _instance.provider(key);
+			if (!pr.ok || pr.provider.capabilities.tiered !== true)
+				return null;
+			let best = _cache.fetch_account(uci, pr.provider);
+			return best ? best.tier : null;
+		});
 	if (length(due))
 		refresh_task = uloop.task(function() {
-			for (let pid in due)
-				_cache.refresh(cursor(), pid);
+			for (let stem in due)
+				_cache.refresh(cursor(), lists[stem]);
 		});
 
 	// Endpoint underlay (burrow.underlay): bring back what the gate parked,

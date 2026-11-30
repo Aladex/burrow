@@ -45,7 +45,7 @@ const CAPS = {
 	key_source: 'provider',
 	servers_need_login: true,
 	features: [ 'p2p', 'streaming', 'free' ],
-	options: [ { name: 'app_version', scope: 'globals', type: 'string', default: '',
+	options: [ { name: 'app_version', scope: 'account', type: 'string', default: '',
 		pattern: '/^linux-vpn-[a-z0-9-]+@[0-9]+\\.[0-9]+\\.[0-9]+$/' } ]
 };
 
@@ -100,7 +100,7 @@ function fillCredentials(plugin) {
 test('the plugin answers to the contract version and the provider id', () => {
 	const view = loadView();
 	const plugin = view.loadPlugin(PLUGIN);
-	assert.equal(plugin.contract_version, 1);
+	assert.equal(plugin.contract_version, 2);
 	assert.equal(plugin.id, 'proton');
 });
 

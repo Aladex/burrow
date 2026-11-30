@@ -114,7 +114,7 @@ for (let pair in [ [ 'sample', SAMPLE, 'logicals_sample' ], [ 'escapes', ESCAPES
 			push(wrong, r.name + ': load/score');
 		if (r.entry_country != null && s.entry_country != r.entry_country)
 			push(wrong, r.name + ': entry');
-		if ((index(s.features, 'free') >= 0) != (r.tier == 0))
+		if ((index(s.features, 'free') >= 0) != (r.tier == 0) || s.tier !== r.tier)
 			push(wrong, r.name + ': tier');
 		if (ep[0] && ep[0].port != r.port)
 			push(wrong, r.name + ': port');

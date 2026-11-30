@@ -53,7 +53,7 @@ if (getenv('PVT_MODE') == 'renew') {
 	const _registration = require('burrow.registration');
 	_registration.record('main', 'local', { addresses: [ '10.64.1.2/32', 'fd64::1:2/128' ],
 		dns: { v4: [ '10.64.1.1' ] }, id: 'dev-main-1', name: 'router main', expires_at: time() + 86400 },
-		getenv('PVT_PUBLIC_KEY'));
+		getenv('PVT_PUBLIC_KEY'), null, null, 'local1');
 	let r = _apply.renew_registration(cursor(), 'main');
 	printf('%J\n', { ok: r.ok, key_changed: r.key_changed, restarted: r.restarted });
 	exit(0);

@@ -34,6 +34,12 @@ var callServers = rpc.declare({
 var callLogin = rpc.declare({ object: 'burrow', method: 'login', params: [ 'provider', 'payload' ] });
 var callLogout = rpc.declare({ object: 'burrow', method: 'logout', params: [ 'provider' ] });
 var callAccount = rpc.declare({ object: 'burrow', method: 'account', params: [ 'provider' ] });
+// A plugin's account calls (contract 2: through its `api`). The page names
+// the provider; rpcd takes it for that provider's account while it has only
+// one (burrow.uc req_account).
+var callDevices = rpc.declare({ object: 'burrow', method: 'devices', params: [ 'provider' ] });
+var callRemoveDevice = rpc.declare({ object: 'burrow', method: 'remove_device', params: [ 'provider', 'id' ] });
+var callRefreshSession = rpc.declare({ object: 'burrow', method: 'refresh_session', params: [ 'provider' ] });
 var callProviderRpc = rpc.declare({
 	object: 'burrow', method: 'provider_rpc', params: [ 'provider', 'method', 'args' ]
 });
@@ -80,7 +86,7 @@ var callDeleteInstance = rpc.declare({
 
 // The contract version this page was written for. A plugin written for
 // another one is refused, because its members may mean something else.
-var CONTRACT_VERSION = 1;
+var CONTRACT_VERSION = 2;
 
 // Cadence of the apply watcher. The point of the asynchronous apply is to
 // leave rpcd free, so the probe stays rare compared to the work it watches.
@@ -3536,6 +3542,16 @@ return view.extend({
 		return uci.get('burrow', 'globals') ? 'globals' : 'main';
 	},
 
+	// The section an account-scope option of provider `pid` lives in: its
+	// account's, while the provider has exactly one; otherwise the shared
+	// section, where this page kept such options before it knew accounts.
+	accountSection: function (pid) {
+		var found = (uci.sections('burrow', 'account') || []).filter(function (s) {
+			return s && s.provider === pid;
+		});
+		return (found.length === 1) ? found[0]['.name'] : this.globalsSection();
+	},
+
 	// The declaration of one of a provider's options (§11 of the contract).
 	optionDecl: function (pid, name) {
 		var found = null;
@@ -3581,7 +3597,7 @@ return view.extend({
 		var self = this;
 		return this.pluginApi(pid, function (name) {
 			var d = self.optionDecl(pid, name);
-			return (!d || d.scope !== 'instance') ? self.globalsSection() : null;
+			return (!d || d.scope !== 'instance') ? self.accountSection(pid) : null;
 		}, function (name) { self.markProviderDirty(pid, name); }, {
 			// set() fills the draft the row's Save sends, by option name.
 			set: function (name, v) {
@@ -3618,6 +3634,13 @@ return view.extend({
 		var self = this;
 		return {
 			provider: pid,
+			// The account this api is bound to (contract 2). Not known on a
+			// page that lists providers, not accounts: null, and a plugin
+			// that decides by it decides as if it could be any.
+			account: null,
+			devices: function () { return callDevices(pid); },
+			removeDevice: function (id) { return callRemoveDevice(pid, id); },
+			refreshSession: function () { return callRefreshSession(pid); },
 			uci: uci,
 			config: 'burrow',
 			nodes: nodes,
@@ -3988,7 +4011,7 @@ return view.extend({
 		// Sentences, not facts: what the card has to say in full because
 		// acting on it depends on the wording.
 		var notes = [];
-		if (st.action_required === 'set_provider')
+		if (st.action_required === 'set_provider' || st.action_required === 'set_account')
 			notes.push(_('This instance has no usable provider. Choose one below and save.'));
 		else if (st.action_required === 'renew_key')
 			notes.push(_('The key registration of this instance has expired, so the tunnel cannot come up. Renew key registers it again with the provider.'));

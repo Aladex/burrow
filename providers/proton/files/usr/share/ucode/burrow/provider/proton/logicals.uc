@@ -175,6 +175,12 @@ function add_logical(acc, logical) {
 	}
 	if (length(aliases))
 		s.aliases = aliases;
+	// The plan tier the server needs (capabilities.tiered): 0 for the free
+	// servers, the higher plans above. A server without one is dropped by the
+	// core, never offered to everybody.
+	let tier = num_field(logical.Tier);
+	if (logical.Tier != null && tier >= 0 && tier <= 99 && tier == int(tier))
+		s.tier = int(tier);
 	push(acc.servers, s);
 }
 

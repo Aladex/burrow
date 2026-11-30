@@ -9,6 +9,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { unlink, mkdir, rmdir, writefile, readfile } from 'fs';
 import { cursor } from 'uci';
 
@@ -69,7 +73,8 @@ function eq(l, g, w) { ok(l, sprintf('%J', g) == sprintf('%J', w)); }
 function local_calls(what) {
 	let doc = null;
 	try {
-		doc = json(readfile(STATE + '/local.json') || 'null');
+		// The local provider's counters are kept by its account (local1).
+		doc = json(readfile(STATE + '/accounts/local1.json') || 'null');
 	} catch (e) {
 		doc = null;
 	}
@@ -355,29 +360,29 @@ SV.write(SV.doc(SERVERS), cpath);
 	// With a key but an expired registration, every candidate would reject us.
 	global.MOCK_UCI.network.burrow.private_key = KEY;
 	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
-		expires_at: time() - 10 }, KEY);
+		expires_at: time() - 10 }, KEY, null, null, 'local1');
 	let r2 = rotate(cursor());
 	ok('rotation reports an expired registration', r2.registration_expired == true);
 	ok('and does not pretend it merely failed', index(r2.error || '', 'expired') >= 0);
 
 	// A valid registration lets it get as far as needing the server list.
 	_registration.record('main', 'local', { id: 'dev-main-1', addresses: [ '10.64.1.2/32' ],
-		expires_at: time() + 86400 }, KEY);
+		expires_at: time() + 86400 }, KEY, null, null, 'local1');
 	let r3 = rotate(cursor());
 	ok('a valid registration passes the guard', r3.registration_expired == null);
 	unlink(_registration.STORE);
 
-	// Without a provider there is nothing to rotate with.
-	delete global.MOCK_UCI.burrow.main.provider;
+	// Without an account there is nothing to rotate with.
+	delete global.MOCK_UCI.burrow.main.account;
 	let r4 = rotate(cursor());
-	ok('rotation skips an instance without a provider', r4.skipped == true && r4.runnable === false);
+	ok('rotation skips an instance without an account', r4.skipped == true && r4.runnable === false);
 	global.MOCK_UCI.burrow.main.provider = 'local';
 
 	// Deleting an instance must not leave its registration behind.
 	_registration.record('other', 'local', { id: 'dev-other-9', addresses: [ '10.64.9.2/32' ],
-		expires_at: time() + 100 }, KEY);
+		expires_at: time() + 100 }, KEY, null, null, 'local1');
 	_registration.record('main', 'local', { id: 'dev-main-8', addresses: [ '10.64.8.2/32' ],
-		expires_at: time() + 100 }, KEY);
+		expires_at: time() + 100 }, KEY, null, null, 'local1');
 	_registration.forget('main');
 	ok('forgetting a registration drops just that instance', _registration.read('main') == null);
 	ok('and keeps the others', _registration.read('other') != null);

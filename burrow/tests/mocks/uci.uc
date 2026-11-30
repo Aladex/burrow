@@ -90,8 +90,36 @@ function refused_commits() {
 // keeps a failing test reproducible.
 let anon_seq = 0;
 
+// A suite written before accounts may still describe an instance by its
+// provider alone (`option provider`). By setting global.MOCK_UCI_ADOPT it
+// says such fixtures stand for an account of that provider: each new cursor
+// then gives every such instance the account `<provider>1`, creating that
+// account when it is missing, and the instance names the account instead.
+// Not on by default: a suite about an instance that names a provider and no
+// account (left from before accounts) sees the configuration as written.
+function adopt(s) {
+	let b = s.burrow;
+	if (type(b) != 'object')
+		return;
+	for (let name in keys(b)) {
+		let sec = b[name];
+		if (type(sec) != 'object' || sec['.type'] != 'instance' || sec.account != null)
+			continue;
+		let p = sec.provider;
+		if (type(p) != 'string' || !match(p, /^[a-z][a-z0-9]{1,15}$/))
+			continue;
+		let id = p + '1';
+		if (b[id] == null)
+			b[id] = { '.type': 'account', '.name': id, provider: p, label: p, n: '1' };
+		sec.account = id;
+		delete sec.provider;
+	}
+}
+
 export function cursor() {
 	let s = store();
+	if (global.MOCK_UCI_ADOPT)
+		adopt(s);
 	let err = null;
 	// Every operation ends in one of these two, so error() reports the last
 	// one rather than the last failure ever seen — which is what libuci does.
