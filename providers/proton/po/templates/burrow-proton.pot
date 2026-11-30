@@ -7,7 +7,7 @@ msgstr "Content-Type: text/plain; charset=UTF-8"
 #       > providers/proton/po/templates/burrow-proton.pot
 # The vendored bcrypt is left out of the scan. Do not hand-edit it.
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:311
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:316
 msgid "%s (current release)"
 msgstr ""
 
@@ -20,15 +20,15 @@ msgid ""
 "A wrong code can simply be typed again; the password step is not repeated."
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:340
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:347
 msgid "Asking the official client's repository…"
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:284
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:288
 msgid "Built into the package"
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:283
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:287
 msgid "Built into the package (%s)"
 msgstr ""
 
@@ -43,15 +43,15 @@ msgstr ""
 msgid "Client version"
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:274
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:278
 msgid "Client version reported to Proton: %s"
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:380
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:387
 msgid "Could not retrieve the version list."
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:379
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:386
 msgid "Could not retrieve the version list: %s"
 msgstr ""
 
@@ -64,11 +64,11 @@ msgid "Enter the username and password."
 msgstr ""
 
 #: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:229
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:345
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:352
 msgid "Fetch versions"
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:338
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:345
 msgid "Fetching…"
 msgstr ""
 
@@ -80,7 +80,7 @@ msgstr ""
 msgid "P2P"
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:387
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:394
 msgid "Part of the list could not be retrieved: %s"
 msgstr ""
 
@@ -92,7 +92,7 @@ msgstr ""
 msgid "Password accepted for %s. This account has two-factor authentication."
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:385
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:392
 msgid "Pick a version and press Save; nothing changes until you do."
 msgstr ""
 
@@ -120,14 +120,14 @@ msgstr ""
 msgid "Streaming"
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:401
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:408
 msgid ""
 "The Proton client version must look like linux-vpn-gtk@4.18.2, or be empty "
 "to use the version built into the package. The router would ignore \"%s\" "
 "and keep sending the built-in version, so it was not saved."
 msgstr ""
 
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:384
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:391
 msgid ""
 "The official client currently ships %s. Pick a version and press Save; "
 "nothing changes until you do."
@@ -177,7 +177,7 @@ msgid "free"
 msgstr ""
 
 #: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:27
-#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:355
+#: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:362
 msgid "no response"
 msgstr ""
 

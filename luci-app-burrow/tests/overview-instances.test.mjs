@@ -37,7 +37,12 @@ test('the add dialog offers every usable provider and nothing else', () => {
 	ctx.showAddInstanceModal();
 	const body = L.modals[0].children;
 	const sel = findAllClass(body, 'cbi-input-select')[0];
-	assert.deepEqual(options(sel), [ [ '', 'Choose a provider' ], [ 'acme', 'Acme VPN' ], [ 'zeta', 'Zeta' ] ]);
+	const opts = options(sel);
+	assert.deepEqual(opts.map((o) => o[0]), [ '', 'acme', 'zeta' ]);
+	assert.equal(opts[0][1], 'Choose a provider');
+	// Each option says the provider's state, the Providers tab's words.
+	assert.match(opts[1][1], /^Acme VPN, signed in, session until /);
+	assert.match(opts[2][1], /^Zeta, signed in, session until /);
 	assert.match(text(body), /Provider/);
 });
 
@@ -45,7 +50,7 @@ test('with one usable provider it is chosen already', () => {
 	const L = loadView({ uci: F.uciWith() });
 	const ctx = ctxFor(L, { acme: F.record() });
 	const sel = ctx.providerSelect('');
-	assert.deepEqual(options(sel), [ [ 'acme', 'Acme VPN' ] ]);
+	assert.deepEqual(options(sel).map((o) => o[0]), [ 'acme' ]);
 	assert.equal(sel.value, 'acme');
 });
 

@@ -24,7 +24,7 @@ ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   
 ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"provider":"proton"}'  # refresh the session now
 ubus call burrow logout '{"provider":"proton"}'          # every instance of that provider switched off, session forgotten
-ubus call burrow account '{"provider":"proton"}'         # plan, devices, where the provider has an account card
+ubus call burrow account '{"provider":"proton"}'         # plan, devices, where the provider has an account
 ubus call burrow devices '{"provider":"mullvad"}'        # where the provider limits devices
 ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
 ubus call burrow locations '{"provider":"nord"}'        # the cached country/city tree
@@ -43,6 +43,7 @@ ubus call burrow create_instance '{"instance":"media","provider":"nord"}'
 ubus call burrow delete_instance '{"instance":"media"}'  # 'main' is reset, not deleted
 ubus call burrow provider_rpc '{"provider":"proton","method":"client_versions"}'
 ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","args":{...}}'
+ubus call burrow set_provider_options '{"provider":"proton","values":{"app_version":""}}'
 ```
 
 `login` relays the payload to the provider unchanged and answers with its
@@ -54,7 +55,12 @@ the contract's codes (`not_logged_in`, `bad_credentials`, `second_factor`,
 package declares them: Proton's `client_versions` (what the official client has
 released) and `app_version` (the built-in and the configured value) are read
 methods; WireGuard's `import` and `remove` (write) and `list` (read) manage
-the imported `.conf` files.
+the imported `.conf` files. `set_provider_options` writes a provider's own
+options of the scope `globals` (names without the `<provider>_` prefix; an
+empty value goes back to the default) and commits them: an option the
+provider does not declare, an instance option or a value that does not pass
+the declaration or the provider's own check refuses the whole write, with
+`code: 'invalid_input'` and the `option` it is about.
 
 `status` of one instance, and every entry of `instances`, is:
 

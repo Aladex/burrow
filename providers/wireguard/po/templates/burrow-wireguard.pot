@@ -7,78 +7,87 @@ msgstr "Content-Type: text/plain; charset=UTF-8"
 #       > providers/wireguard/po/templates/burrow-wireguard.pot
 # Do not hand-edit it.
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:147
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:76
+msgid "%d files imported"
+msgstr ""
+
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:179
 msgid "%d servers"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:282
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:317
 msgid "%s (no longer exists)"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:307
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:313
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:342
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:348
 msgid "%s could not be removed: %s"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:145
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:177
 msgid "%s, %s"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:155
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:187
 msgid "%s; %s"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:147
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:75
+msgid "1 file imported"
+msgstr ""
+
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:179
 msgid "1 server"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:104
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:134
 msgid ""
 "All imported files have to share one [Interface]: the same private key, "
 "addresses and DNS. To use a file with another one, remove the imported files "
-"first; instances that still use the old key are named then, and you can reset "
-"them or replace the key for them."
+"first; instances that still use the old key are named then, and you can "
+"reset them or replace the key for them."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:111
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:141
 msgid "City"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:108
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:138
 msgid "Configuration"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:110
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:140
 msgid "Country"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:214
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:248
 msgid "Enter the two-letter code of the server's country."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:107
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:137
 msgid "File"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:212
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:246
 msgid ""
 "Give the file a name: up to 24 lower-case letters, digits, \"-\" or \"_\", "
 "starting with a letter or digit."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:149
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:181
 msgid "IPv6 on %d"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:92
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:83
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:122
 msgid "Import"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:106
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:136
 msgid "Import a file"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:103
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:133
 msgid ""
 "Import the WireGuard configuration files (.conf) your VPN service or your "
 "own server gives you. Each [Peer] in them becomes a server burrow can "
@@ -86,71 +95,71 @@ msgid ""
 "read, not in the router configuration."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:247
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:281
 msgid "Imported %s with %d servers."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:246
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:280
 msgid "Imported %s with 1 server."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:221
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:255
 msgid "Importing…"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:143
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:175
 msgid "Interface addresses: %s"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:109
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:139
 msgid "Name"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:250
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:284
 msgid "Not used: %s."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:141
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:173
 msgid "Nothing is imported yet."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:111
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:141
 msgid "Optional. Without one, the file's name is used as its location."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:107
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:137
 msgid "Or paste the file's text below."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:208
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:242
 msgid "Pick a file or paste its text first."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:251
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:285
 msgid "Refresh the server list to connect to it."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:161
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:193
 msgid "Remove"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:302
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:337
 msgid ""
 "Remove the imported file %s? Its servers leave the list at the next refresh."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:310
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:345
 msgid "Removed %s. Refresh the server list to drop its servers."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:288
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:323
 msgid ""
 "Replace the WireGuard identity? Instances that used the old identity (%s) "
 "get the new one at their next renewal (within a day), or immediately after "
 "Reset settings or Delete."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:291
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:326
 msgid "Replace the identity"
 msgstr ""
 
@@ -162,37 +171,37 @@ msgstr ""
 msgid "Standard"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:295
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:330
 msgid "Still recorded as using the current identity: %s."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:193
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:227
 msgid "The file could not be read."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:181
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:215
 msgid "The file is larger than 64 KiB; that is not a WireGuard configuration."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:257
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:291
 msgid "The import failed: %s"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:138
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:170
 msgid "The imported files could not be listed: %s"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:210
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:244
 msgid "The text is larger than 64 KiB; that is not a WireGuard configuration."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:110
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:140
 msgid ""
 "Two-letter code of the country the server is in, where your traffic leaves "
 "the tunnel. The file does not say it."
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:109
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:139
 msgid ""
 "Up to 24 lower-case letters, digits, \"-\" or \"_\". Importing a name that "
 "exists replaces that file."
@@ -202,20 +211,28 @@ msgstr ""
 msgid "WireGuard"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:84
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:114
 msgid "de"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:82
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:112
 msgid "home"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:139
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:236
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:307
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:171
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:270
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:342
 msgid "no response"
 msgstr ""
 
-#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:151
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:74
+msgid "nothing imported yet"
+msgstr ""
+
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:183
 msgid "preshared key on %d"
+msgstr ""
+
+#: providers/wireguard/htdocs/luci-static/resources/burrow/provider/wireguard.js:70
+msgid "the imported files could not be listed"
 msgstr ""

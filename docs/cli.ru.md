@@ -24,7 +24,7 @@ ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   
 ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"provider":"proton"}'  # обновить сессию сейчас
 ubus call burrow logout '{"provider":"proton"}'          # все инстансы провайдера выключены, сессия забыта
-ubus call burrow account '{"provider":"proton"}'         # тариф, устройства — где у провайдера есть карточка аккаунта
+ubus call burrow account '{"provider":"proton"}'         # тариф, устройства — где у провайдера есть аккаунт
 ubus call burrow devices '{"provider":"mullvad"}'        # где провайдер ограничивает устройства
 ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
 ubus call burrow locations '{"provider":"nord"}'        # кэшированное дерево стран и городов
@@ -43,6 +43,7 @@ ubus call burrow create_instance '{"instance":"media","provider":"nord"}'
 ubus call burrow delete_instance '{"instance":"media"}'  # 'main' сбрасывается, а не удаляется
 ubus call burrow provider_rpc '{"provider":"proton","method":"client_versions"}'
 ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","args":{...}}'
+ubus call burrow set_provider_options '{"provider":"proton","values":{"app_version":""}}'
 ```
 
 `login` передаёт payload провайдеру без изменений и возвращает его результат:
@@ -54,7 +55,12 @@ ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","arg
 как их объявляет его пакет: `client_versions` (что выпустил официальный клиент)
 и `app_version` (встроенное и настроенное значение) у Proton — методы чтения;
 `import` и `remove` (запись) и `list` (чтение) у WireGuard управляют
-импортированными файлами `.conf`.
+импортированными файлами `.conf`. `set_provider_options` записывает собственные
+параметры провайдера с областью `globals` (имена без префикса `<provider>_`;
+пустое значение возвращает значение по умолчанию) и применяет их: параметр,
+который провайдер не объявляет, параметр инстанса или значение, которое не
+проходит объявление или проверку самого провайдера, отклоняют всю запись с
+`code: 'invalid_input'` и `option`, о котором речь.
 
 `status` одного инстанса, и каждая запись `instances`, — это:
 

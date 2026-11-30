@@ -25,7 +25,7 @@ test('the plugin loads in the page and the provider is usable', async () => {
 	const { ctx, page } = await nordPage();
 	assert.ok(ctx.usable('nord'), 'the Nord plugin was refused: ' + ctx.prov('nord').pluginProblem);
 	assert.equal(ctx.providerLabel('nord'), 'NordVPN');
-	assert.match(text(ctx.bandEl), /NordVPN account/);
+	assert.match(text(ctx.provListEl), /NordVPN/);
 	assert.deepEqual(htmlAssignments(page), [], 'nothing on the page may go through innerHTML');
 });
 
@@ -92,7 +92,7 @@ test('an Onion over VPN tunnel says so on the status card', async () => {
 test('Nord has no settings, so its card carries none', async () => {
 	const { ctx } = await nordPage();
 	assert.equal(ctx.providerSettings('nord'), null);
-	assert.equal(findAllClass(ctx.bandEl, 'bw-prov-settings').length, 0);
+	assert.equal(findAllClass(ctx.provListEl, 'bw-prov-settings').length, 0);
 });
 
 // ── signing out does not revoke the token ─────────────────────────────────
@@ -101,7 +101,7 @@ const NOTE = /removes the access token from this router only\. It stays valid at
 
 test('the signed-in card says signing out does not revoke the token', async () => {
 	const { ctx } = await nordPage();
-	const card = findAllClass(ctx.bandEl, 'bw-acct').find((c) => c.attrs['data-provider'] === 'nord');
+	const card = findAllClass(ctx.provListEl, 'bw-prov').find((c) => c.attrs['data-provider'] === 'nord');
 	assert.match(text(card), NOTE);
 	assert.match(text(card), /Sign out/);
 });

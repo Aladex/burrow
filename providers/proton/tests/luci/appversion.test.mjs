@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-// The Proton client version: the plugin's settings block on the Proton
-// account card, with the select itself and the button that asks upstream
-// which versions exist.
+// The Proton client version: the plugin's settings block in the detail of
+// the Proton row on the Providers tab, with the select itself and the button
+// that asks upstream which versions exist.
 //
 // `proton_app_version` is the header Proton gates sign-ins on: the one
-// setting a user needs precisely when they cannot sign in. It sits next to
-// the sign-in controls, always visible, and it is a select, so the only
+// setting a user needs precisely when they cannot sign in. It sits in the
+// same row as the sign-in, and it is a select, so the only
 // values that can be chosen are ones that exist. The button that fills it
 // stays help: it fetches a list, the user picks, the user saves. A page that
 // quietly changed the version would break sign-ins for a reason its owner
@@ -25,6 +25,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadView, makeCtx, findClass, findOneClass, findAllClass, text, El }
 	from '../../../../luci-app-burrow/tests/luci-harness.mjs';
+import * as F from '../../../../luci-app-burrow/tests/fixtures.mjs';
 
 globalThis.window = globalThis.window || { navigator: { language: 'en' }, confirm: () => true };
 globalThis.document = globalThis.document || { addEventListener() {} };
@@ -88,7 +89,7 @@ function relay(opts) {
 	};
 }
 
-// The account card of the Proton provider, rendered against a config and a
+// The Providers tab row of the Proton provider, rendered against a config and a
 // session the test supplies, with the real plugin. The card is what the page
 // repaints on every status poll, so every test here builds through it.
 async function card(opts) {
@@ -103,14 +104,22 @@ async function card(opts) {
 		session: opts.session || { logged_in: true, expires_at: horizon() } };
 	const ctx = makeCtx(view.spec, {
 		providers: { proton: rec }, providerIds: [ 'proton' ], formProvider: '',
-		status: { provider: 'proton' }, _serversReq: 0, refs: {}, dirty: 0,
-		bandEl: El('div', { class: 'bw-accounts' })
+		status: { provider: 'proton' }, _serversReq: 0, refs: {}, dirty: 0, instDirty: 0,
+		provListEl: El('div', { class: 'bw-accounts' })
 	});
-	ctx.markDirty = function () { this.dirty = (this.dirty || 0) + 1; };
+	// What an edit marks: the Proton row (dirty), or the instance form.
+	const own = ctx.markProviderDirty;
+	ctx.markProviderDirty = function (pid, name) {
+		this.dirty = (this.dirty || 0) + 1;
+		return own.call(this, pid, name);
+	};
+	ctx.markDirty = function () { this.instDirty = (this.instDirty || 0) + 1; };
+	ctx.notice = function (t, kind) { (this._notices = this._notices || []).push({ kind, text: String(t) }); return {}; };
+	ctx.clearChangeIndicator = () => {};
 	ctx.renderBand();
 	// The built-in version arrives from a local rpc after the block is built.
 	await tick();
-	return { view, ctx, plugin, band: ctx.bandEl, sel: plugin.appVerSel };
+	return { view, ctx, plugin, band: ctx.provListEl, sel: plugin.appVerSel };
 }
 
 const fire = (el, ev) => (el.listeners[ev] || []).forEach((fn) => fn(EV));
@@ -128,14 +137,15 @@ function labels(sel) {
 
 // ── where it lives ───────────────────────────────────────────────────────
 
-test('the client version sits on the Proton account card', async () => {
+test('the client version sits in the Proton row\'s detail on the Providers tab', async () => {
 	const { band, sel } = await card();
 	assert.ok(sel, 'no client-version control was built');
 	assert.equal(findOneClass(band, 'bw-appver-list'), sel,
-		'the account card does not show the plugin\'s control');
+		'the Proton row does not show the plugin\'s control');
 	assert.match(text(band), /client version/i,
 		'the control is there but nothing labels it');
-	assert.match(text(band), /Proton VPN account/);
+	assert.match(text(band), /Proton VPN/);
+	assert.ok(findOneClass(band, 'bw-prov-detail').contains(sel), 'the control is not in the detail');
 });
 
 test('it is not in Advanced settings', async () => {
@@ -321,14 +331,16 @@ test('a saved value the fetch DOES know about is offered once', async () => {
 		'the value in force is listed twice');
 });
 
-test('picking an entry marks the form dirty and nothing else does', async () => {
+test('picking an entry marks the Proton row, and not the instance form', async () => {
 	const { ctx, band, sel } = await card();
 	await fetchBtn(band).attrs.click(EV);
 	assert.equal(ctx.dirty, 0);
 	sel.value = 'linux-vpn-gtk@4.17.0';
 	fire(sel, 'change');
 	assert.equal(sel.value, 'linux-vpn-gtk@4.17.0');
-	assert.ok(ctx.dirty > 0, 'the pick left the form looking saved');
+	assert.ok(ctx.dirty > 0, 'the pick left the row looking saved');
+	assert.equal(ctx.instDirty, 0, 'the pick marked the instance form');
+	assert.ok(!ctx._provRows.proton.saveEl.classList.contains('hidden'), 'the row offers no Save');
 });
 
 test('a second fetch keeps the choice the user already made', async () => {
@@ -356,31 +368,32 @@ test('a repaint keeps a fetched list and an unsaved choice', async () => {
 	assert.equal(after, sel, 'the card shows a control the plugin no longer holds');
 });
 
-// The control is on the account card, but it is collected and validated
-// with the form, and the form is rebuilt from uci on every discard.
-test('rebuilding the form keeps the control wired to it', async () => {
+// The control is on the Providers tab with its own Save and Discard. The
+// instance form is neither what saves it nor what resets it.
+test('the instance form neither collects nor resets the control', async () => {
 	const { ctx, band, sel, view } = await card({ uci: { burrow: { main: { '.type': 'instance',
 		provider: 'proton', proton_app_version: 'linux-vpn-gtk@4.9.0' } } } });
-	ctx.buildFormSections();
-	assert.equal(findOneClass(band, 'bw-appver-list'), sel,
-		'a form rebuild stranded the client-version control');
-	// And the save still sees it: collect writes what the control holds.
 	sel.value = 'linux-vpn-gtk@4.17.0';
+	ctx.buildFormSections();
+	assert.equal(findOneClass(band, 'bw-appver-list'), sel, 'a form rebuild stranded the control');
+	assert.equal(sel.value, 'linux-vpn-gtk@4.17.0', 'a form rebuild reset a provider setting');
 	ctx.collectIntoUci();
-	assert.equal(view.uciData.burrow.main.proton_app_version, 'linux-vpn-gtk@4.17.0');
+	assert.equal(view.uciData.burrow.main.proton_app_version, 'linux-vpn-gtk@4.9.0',
+		'the instance save wrote a provider setting');
 });
 
-test('a form rebuild puts the control back on what uci holds', async () => {
+test('the row\'s Discard puts the control back on what uci holds', async () => {
 	const { ctx, band, sel } = await card({ uci: { burrow: { main: { '.type': 'instance',
 		provider: 'proton', proton_app_version: 'linux-vpn-gtk@4.9.0' } } } });
 	await fetchBtn(band).attrs.click(EV);
 	sel.value = 'linux-vpn-gtk@4.18.2';
-	// Discard rebuilds the form from uci; the card is not rebuilt with it, so
-	// an unsaved choice would otherwise survive a discard.
-	ctx.buildFormSections();
+	fire(sel, 'change');
+	ctx.discardProviderSettings('proton');
 	assert.equal(sel.value, 'linux-vpn-gtk@4.9.0', 'a discard left the abandoned choice on the card');
 	assert.ok(options(sel).includes('linux-vpn-gtk@4.17.0'),
 		'a discard threw away the fetched list as well');
+	assert.ok(ctx._provRows.proton.saveEl.classList.contains('hidden'));
+	assert.equal(ctx.instDirty, 0, 'the reset marked the instance form');
 });
 
 // ── degrading honestly ───────────────────────────────────────────────────
@@ -436,10 +449,10 @@ test('a partly retrieved list is offered with the problem named', async () => {
 
 // ── saving ───────────────────────────────────────────────────────────────
 
-test('the chosen value is collected like any other setting', async () => {
+test('the row\'s Save writes the chosen value', async () => {
 	const { ctx, view, sel } = await card();
 	sel.value = 'linux-vpn-gtk@4.17.0';
-	ctx.collectIntoUci();
+	await ctx.saveProviderSettings('proton');
 	assert.equal(view.uciData.burrow.main.proton_app_version, 'linux-vpn-gtk@4.17.0');
 });
 
@@ -449,7 +462,7 @@ test('the value is saved into the globals section when there is one', async () =
 		globals: { '.type': 'globals' }
 	} } });
 	sel.value = 'linux-vpn-gtk@4.17.0';
-	ctx.collectIntoUci();
+	await ctx.saveProviderSettings('proton');
 	// The backend reads globals when it exists; writing to main would store a
 	// value the router never sends.
 	assert.equal(view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.17.0');
@@ -460,7 +473,7 @@ test('choosing the built-in option drops the override', async () => {
 	const { ctx, view, sel } = await card({ uci: { burrow: { main: { '.type': 'instance',
 		provider: 'proton', proton_app_version: 'linux-vpn-gtk@4.9.0' } } } });
 	sel.value = '';
-	ctx.collectIntoUci();
+	await ctx.saveProviderSettings('proton');
 	assert.equal(view.uciData.burrow.main.proton_app_version, undefined,
 		'the built-in option leaves the old override in force');
 });
@@ -506,69 +519,61 @@ const REJECTED = [
 const ACCEPTED = [ '', '   ', 'linux-vpn-gtk@4.18.2 ', '\tlinux-vpn-gtk@4.18.2\n',
 	'linux-vpn-gtk@4.18.2', 'linux-vpn-cli@1.0.0', 'linux-vpn-gtk@10.2.30' ];
 
-// A card far enough into save() to reach, or be stopped before, collecting.
-async function saveCtx(value, opts) {
+// The row's Save with `value` in the control, and what it did.
+async function saveWith(value, opts) {
 	const c = await card(opts);
-	const ctx = c.ctx;
 	c.sel.value = value;
-	ctx.poolChips = El('div', {});
-	ctx.poolEntries = [ { code: 'de', count: 4 } ];
-	ctx.saveBtn = El('button', {});
-	ctx.discardBtn = El('button', {});
-	ctx.collected = 0;
-	ctx.collectIntoUci = function () { this.collected++; };
-	ctx.applyAsync = () => Promise.resolve({ state: 'success', gateway: 'DE#1' });
-	ctx.forgetExternalIp = () => {};
-	ctx.clearChangeIndicator = () => {};
-	ctx.refreshStatus = () => Promise.resolve();
-	ctx.buildFormSections = () => [];
-	ctx.formNode = El('div', {});
+	c.applied = [];
+	c.ctx.applyAsync = (inst) => { c.applied.push(inst); return Promise.resolve({ state: 'success' }); };
+	await c.ctx.saveProviderSettings('proton');
+	c.err = text(c.ctx._provRows.proton.saveErr);
 	return c;
 }
 
 REJECTED.forEach((bad) => {
-	test('save refuses the malformed client version ' + JSON.stringify(bad), async () => {
-		const { ctx, view } = await saveCtx(bad);
-		ctx.save();
-		assert.equal(ctx.collected, 0, 'a value the router will ignore was collected for saving');
-		assert.ok((ctx._notices || []).length > 0, 'the user was not told why nothing was saved');
-		assert.equal(view.uciData.burrow.main.proton_app_version, undefined);
+	test('the row\'s Save refuses the malformed client version ' + JSON.stringify(bad), async () => {
+		const { view, err } = await saveWith(bad);
+		assert.equal(view.uciData.burrow.main.proton_app_version, undefined,
+			'a value the router will ignore was saved');
 		assert.equal(view.uciData.burrow.globals, undefined);
+		assert.ok(err, 'the user was not told why nothing was saved');
+		assert.ok(!view.rpcCalls.some((c) => c.method === 'apply'), 'something was committed');
 	});
 });
 
 ACCEPTED.forEach((good) => {
-	test('save accepts the client version ' + JSON.stringify(good), async () => {
-		const { ctx } = await saveCtx(good);
-		ctx.save();
-		assert.equal(ctx.collected, 1, 'a value the router accepts was refused');
+	test('the row\'s Save accepts the client version ' + JSON.stringify(good), async () => {
+		const { view, err } = await saveWith(good);
+		assert.equal(err, '', 'a value the router accepts was refused: ' + err);
+		assert.equal(view.uciData.burrow.main.proton_app_version, good.trim() || undefined);
 	});
 });
 
 test('the refusal names the value that was refused', async () => {
-	const { ctx } = await saveCtx('linux-vpn@4.9.0');
-	ctx.save();
-	const said = (ctx._notices || []).map((n) => n.text).join(' ');
-	assert.match(said, /linux-vpn@4\.9\.0/, 'the message does not say which value is wrong');
-	assert.match(said, /linux-vpn-gtk@/, 'the message does not show an acceptable shape');
+	const { err } = await saveWith('linux-vpn@4.9.0');
+	assert.match(err, /linux-vpn@4\.9\.0/, 'the message does not say which value is wrong');
+	assert.match(err, /linux-vpn-gtk@/, 'the message does not show an acceptable shape');
 });
 
 test('the refusal also lands next to the control', async () => {
-	const { ctx, band } = await saveCtx('garbage', { uci: { burrow: { main: { '.type': 'instance',
+	const { band } = await saveWith('garbage', { uci: { burrow: { main: { '.type': 'instance',
 		provider: 'proton', proton_app_version: 'garbage' } } } });
-	ctx.collectIntoUci = () => assert.fail('a malformed value reached collectIntoUci');
-	ctx.save();
-	// The notice at the top of the page is not necessarily where the user is
-	// looking; the control that has to change is on the card.
 	assert.match(text(findOneClass(band, 'bw-appver-note')) || '', /garbage/);
 });
 
-test('a save the control does not block is still stopped by the location check', async () => {
-	const { ctx } = await saveCtx('linux-vpn-gtk@4.18.2');
-	ctx.poolEntries = [];
-	ctx.save();
-	assert.equal(ctx.collected, 0, 'the location check was lost');
-	assert.match((ctx._notices || []).map((n) => n.text).join(' '), /at least one location/);
+test('the row\'s Save is not held up by the instance, and reconnects nothing', async () => {
+	// The selected instance has no location with servers: its own Save is
+	// refused. The client version is saved all the same.
+	const c = await card();
+	c.ctx.poolChips = El('div', {});
+	c.ctx.poolEntries = [];
+	assert.match(c.ctx.saveProblem() || '', /at least one location/, 'precondition: the instance is not savable');
+	c.sel.value = 'linux-vpn-gtk@4.18.2';
+	const applied = [];
+	c.ctx.applyAsync = (inst) => { applied.push(inst); return Promise.resolve({}); };
+	await c.ctx.saveProviderSettings('proton');
+	assert.equal(c.view.uciData.burrow.main.proton_app_version, 'linux-vpn-gtk@4.18.2');
+	assert.deepEqual(applied, [], 'a provider setting reconnected an instance');
 });
 
 // ── naming the built-in version without a network round trip ──────────────
@@ -641,52 +646,104 @@ async function realPage(uci) {
 	return { view, ctx, plugin, sel: plugin.appVerSel };
 }
 
-test('a fetched version, picked and saved, lands in the globals section', async () => {
+const rowButton = (ctx, key) => findAllClass(ctx._provRows.proton.saveEl, 'cbi-button')
+	.find((b) => b.attrs['data-bw-focus'] === key);
+
+test('a fetched version, picked and saved with the row\'s Save, lands in the globals section', async () => {
 	const { view, ctx, sel } = await realPage({ burrow: {
 		main: { '.type': 'instance', provider: 'proton', locations: [ 'de' ] },
 		globals: { '.type': 'globals' }
 	} });
-	await fetchBtn(ctx.bandEl).attrs.click(EV);
+	const applied = [];
+	ctx.applyAsync = (inst) => { applied.push(inst); return Promise.resolve({}); };
+	await fetchBtn(ctx.provListEl).attrs.click(EV);
 	sel.value = 'linux-vpn-gtk@4.17.0';
 	fire(sel, 'change');
-	assert.ok(ctx._dirty, 'the pick did not mark the page dirty');
-	await ctx.save();
+	assert.ok(!ctx._dirty, 'the pick marked the instance form');
+	const save = rowButton(ctx, 'prov-save');
+	assert.equal(text(save), 'Save settings of Proton VPN');
+	await save.attrs.click(EV);
 	assert.equal(view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.17.0',
 		'the saved version did not reach uci');
 	assert.equal(view.uciData.burrow.main.proton_app_version, undefined);
-	assert.ok(!view.notices.some((n) => n.kind === 'warning' && /client version/.test(n.text)),
-		'a valid version was refused on save');
-	// The rebuild after the save shows what was stored.
+	assert.deepEqual(applied, [], 'the save reconnected an instance');
 	assert.equal(sel.value, 'linux-vpn-gtk@4.17.0');
 });
 
-test('a discard puts the control back on what uci holds', async () => {
+test('the instance\'s Discard leaves the control alone; the row\'s Discard puts it back', async () => {
 	const { ctx, sel } = await realPage({ burrow: {
 		main: { '.type': 'instance', provider: 'proton', locations: [ 'de' ] },
 		globals: { '.type': 'globals', proton_app_version: 'linux-vpn-gtk@4.9.0' }
 	} });
 	assert.equal(sel.value, 'linux-vpn-gtk@4.9.0');
-	await fetchBtn(ctx.bandEl).attrs.click(EV);
+	await fetchBtn(ctx.provListEl).attrs.click(EV);
 	sel.value = 'linux-vpn-gtk@4.17.0';
 	fire(sel, 'change');
 	await ctx.discard();
-	assert.equal(sel.value, 'linux-vpn-gtk@4.9.0', 'a discard left the abandoned choice');
+	assert.equal(sel.value, 'linux-vpn-gtk@4.17.0', 'the instance discard took a provider edit');
+	rowButton(ctx, 'prov-discard').attrs.click(EV);
+	assert.equal(sel.value, 'linux-vpn-gtk@4.9.0', 'the row\'s discard left the abandoned choice');
 	assert.ok(options(sel).includes('linux-vpn-gtk@4.17.0'), 'a discard threw away the fetched list');
 });
 
-// ── a rebuild after a transition (switching instance, picking a provider) ─
+// On the real page, the selected instance is another provider's, with no
+// location that has servers. A Proton client version changed on Providers is
+// saved, alone, and nothing reconnects.
+test('a Proton setting saves while an unrelated instance could not be', async () => {
+	const acme = F.plugin();
+	const view = loadView({
+		uci: { burrow: {
+			main: { '.type': 'instance', provider: 'acme', locations: [] },
+			globals: { '.type': 'globals' }
+		} },
+		plugins: { 'burrow.provider.proton': PLUGIN, 'burrow.provider.acme': acme },
+		rpc: {
+			providers: { providers: [
+				{ id: 'acme', name: 'Acme VPN', contract_version: 1, capabilities: F.caps(), rpc: [] },
+				{ id: 'proton', name: 'Proton VPN', contract_version: 1, capabilities: CAPS,
+					rpc: [ { name: 'client_versions', access: 'read' }, { name: 'app_version', access: 'read' } ] } ] },
+			instances: { instances: [ { instance: 'main', provider: 'acme', configured: true, enabled: true,
+				state: 'connected' } ] },
+			session_state: { logged_in: true, expires_at: horizon() },
+			locations: F.tree([]),
+			servers: { relays: [], available: true },
+			account: { ok: false, error: 'no' },
+			provider_rpc: relay({}),
+			status: { instance: 'main', provider: 'acme', configured: true, enabled: true }
+		}
+	});
+	const ctx = Object.create(view.spec);
+	ctx.maybeFetchExternalIp = () => {};
+	ctx.bindOutsideClose = () => {};
+	const applied = [];
+	ctx.applyAsync = (inst) => { applied.push(inst); return Promise.resolve({}); };
+	ctx.render(await ctx.load());
+	await tick();
+	assert.match(ctx.saveProblem() || '', /at least one location/, 'precondition: main cannot be saved');
+	const sel = ctx.plugin('proton').appVerSel;
+	sel.value = 'linux-vpn-gtk@4.18.2';
+	fire(sel, 'change');
+	await rowButton(ctx, 'prov-save').attrs.click(EV);
+	assert.equal(view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.18.2');
+	assert.deepEqual(view.uciData.burrow.main, { '.type': 'instance', provider: 'acme', locations: [] },
+		'the unrelated instance was written');
+	assert.deepEqual(applied, [], 'the unrelated instance was reconnected');
+	assert.equal(text(ctx._provRows.proton.saveErr), '');
+});
+
+// ── the plugin's reset ───────────────────────────────────────────────────
 //
 // The control reports its edits by option name, and its reset(keep) leaves
-// a kept option alone: the page keeps a globals option the user changed
-// while another instance's form was loading, and reloads everything else.
+// a kept option alone (contract §13.5); the page's row Discard calls it with
+// nothing kept.
 
 test('picking an entry names the option it edited', async () => {
-	const { view, ctx, sel } = await card();
-	ctx.markDirty = view.spec.markDirty;   // the page's own revision keeping
-	const rev = ctx._editRev || 0;
+	const { ctx, sel } = await card();
+	const named = [];
+	ctx.markProviderDirty = (pid, name) => named.push([ pid, name ]);
 	sel.value = '';
 	fire(sel, 'change');
-	assert.deepEqual(ctx.keptOptions('proton', rev), [ 'app_version' ]);
+	assert.deepEqual(named, [ [ 'proton', 'app_version' ] ]);
 });
 
 test('reset keeps the choice when the page keeps app_version, and reloads it otherwise', async () => {
@@ -703,4 +760,151 @@ test('reset keeps the choice when the page keeps app_version, and reloads it oth
 	sel.value = 'linux-vpn-gtk@4.18.2';
 	block.reset();
 	assert.equal(sel.value, 'linux-vpn-gtk@4.17.0', 'a reset without a list must reload too');
+});
+
+// ── the row's Save and Discard against what is saved ─────────────────────
+//
+// The row's Save sends what the control held when it was pressed. An edit
+// made while it runs is newer: it stays on the control and the row stays
+// unsaved. A save that fails leaves nothing behind, so the row's Discard
+// really goes back to what is saved and no other save can send the refused
+// value later. A save that succeeds is the new saved value, which the list
+// keeps offering whatever a later fetch returns.
+
+function pending() {
+	let release, fail;
+	const p = new Promise((res, rej) => { release = res; fail = rej; });
+	return { p, release, fail };
+}
+
+const G417 = { uci: { burrow: { main: { '.type': 'instance', provider: 'proton' },
+	globals: { '.type': 'globals', proton_app_version: 'linux-vpn-gtk@4.17.0' } } } };
+
+function pick(sel, v) {
+	sel.value = v;
+	fire(sel, 'change');
+}
+
+test('an edit made while the row\'s Save runs stays on the control, unsaved', async () => {
+	const gate = pending();
+	// burrow's write, held until the test lets it through.
+	const c = await card(Object.assign({}, G417, { rpc: {
+		set_provider_options: (...a) => gate.p.then(() => c.view.burrowRpc.set_provider_options(...a)) } }));
+	pick(c.sel, 'linux-vpn-gtk@4.18.0');
+	const saving = c.ctx.saveProviderSettings('proton');
+	await tick();
+	// While it runs, the row's buttons are out of reach and a second press
+	// sends nothing.
+	assert.ok(c.ctx._provRows.proton.saveBtns.every((b) => b.disabled), 'Save and Discard stay pressable');
+	await c.ctx.saveProviderSettings('proton');
+	c.ctx.discardProviderSettings('proton');
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.18.0', 'Discard acted while the save ran');
+	pick(c.sel, 'linux-vpn-gtk@4.19.1');
+	gate.release();
+	await saving;
+	assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.18.0');
+	assert.equal(c.plugin.appVerSaved, 'linux-vpn-gtk@4.18.0', 'the saved value is not the new baseline');
+	assert.ok(options(c.sel).includes('linux-vpn-gtk@4.18.0'), 'the saved value is no longer offered');
+	assert.equal(c.view.rpcCalls.filter((x) => x.method === 'set_provider_options').length, 1,
+		'the second press sent again');
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.19.1', 'the newer edit was put back on the saved value');
+	assert.ok(!c.ctx._provRows.proton.saveEl.classList.contains('hidden'), 'the newer edit looks saved');
+	assert.ok(c.ctx._provRows.proton.saveBtns.every((b) => !b.disabled));
+	await c.ctx.saveProviderSettings('proton');
+	assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.19.1');
+	assert.ok(c.ctx._provRows.proton.saveEl.classList.contains('hidden'));
+});
+
+// What the row's Save may meet, and what it must leave behind: a call rpcd
+// refuses outright (a bare status, such as 6 for no permission), a write
+// burrow refuses, and a transport failure. None of them is saved, the row
+// says why and stays unsaved, Discard goes back to the saved value, and the
+// browser's uci session is never used: a change somebody staged there is
+// neither sent, committed nor reverted by it.
+for (const [ name, answer, said ] of [
+	[ 'rpcd refuses the call', () => 6, /refused the call \(status 6\)/ ],
+	[ 'burrow refuses the value', () => ({ ok: false, error: 'linux-vpn-gtk@4.18.0 is not served', code: 'invalid_input',
+		option: 'app_version' }), /is not served/ ],
+	[ 'the call fails', () => Promise.reject(new Error('offline')), /offline/ ]
+]) {
+	test('a Save where ' + name + ' saves nothing and leaves the session alone', async () => {
+		const c = await card(Object.assign({}, G417, { rpc: { set_provider_options: answer } }));
+		// A change of somebody else's, staged in the session before.
+		c.view.uciStaged.push([ 'set', 'burrow', 'main', { mtu: '1400' } ]);
+		const model = [];
+		const uciApi = c.view.globals.uci;
+		const origSet = uciApi.set, origUnset = uciApi.unset;
+		uciApi.set = (...a) => { model.push(a); return origSet(...a); };
+		uciApi.unset = (...a) => { model.push(a); return origUnset(...a); };
+		pick(c.sel, 'linux-vpn-gtk@4.18.0');
+		await c.ctx.saveProviderSettings('proton');
+		uciApi.set = origSet;
+		uciApi.unset = origUnset;
+		assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.17.0', 'a refused value was saved');
+		assert.match(text(c.ctx._provRows.proton.saveErr), said);
+		assert.ok(!c.ctx._provRows.proton.saveEl.classList.contains('hidden'), 'a failed save looks done');
+		assert.deepEqual(model, [], 'the provider save wrote into the uci model');
+		assert.deepEqual(c.view.rpcCalls.filter((x) => [ 'set', 'delete', 'apply', 'revert' ].includes(x.method)), [],
+			'the provider save used the uci session');
+		assert.deepEqual(c.view.uciStaged, [ [ 'set', 'burrow', 'main', { mtu: '1400' } ] ],
+			'the change staged by somebody else was touched');
+		c.ctx.discardProviderSettings('proton');
+		assert.equal(c.sel.value, 'linux-vpn-gtk@4.17.0', 'Discard kept the refused value');
+		assert.ok(c.ctx._provRows.proton.saveEl.classList.contains('hidden'));
+	});
+}
+
+test('a Save that succeeds leaves a change staged by somebody else where it was', async () => {
+	const c = await card(G417);
+	c.view.uciStaged.push([ 'set', 'burrow', 'main', { mtu: '1400' } ]);
+	pick(c.sel, 'linux-vpn-gtk@4.18.0');
+	await c.ctx.saveProviderSettings('proton');
+	assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.18.0');
+	assert.deepEqual(c.view.uciStaged, [ [ 'set', 'burrow', 'main', { mtu: '1400' } ] ]);
+	assert.equal(c.view.uciData.burrow.main.mtu, undefined, 'somebody else\'s staged change was committed');
+	assert.deepEqual(c.view.rpcCalls.filter((x) => x.method === 'set_provider_options').map((x) => x.args),
+		[ [ 'proton', { app_version: 'linux-vpn-gtk@4.18.0' } ] ]);
+});
+
+test('a saved version stays offered after a fetch that does not list it', async () => {
+	const c = await card(Object.assign({}, G417, { versions: { ok: true, versions: [ 'linux-vpn-gtk@4.19.1' ],
+		current: 'linux-vpn-gtk@4.19.1' } }));
+	pick(c.sel, 'linux-vpn-gtk@4.18.0');
+	await c.ctx.saveProviderSettings('proton');
+	assert.equal(c.plugin.appVerSaved, 'linux-vpn-gtk@4.18.0', 'the saved value is not the new baseline');
+	await fetchBtn(c.band).attrs.click(EV);
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.18.0', 'the control silently fell back to the built-in');
+	assert.ok(options(c.sel).includes('linux-vpn-gtk@4.18.0'));
+	assert.ok(c.ctx._provRows.proton.saveEl.classList.contains('hidden'), 'the saved value reads as unsaved');
+});
+
+test('an unsaved choice stays on the control after a fetch that does not list it', async () => {
+	const c = await card(Object.assign({}, G417, { versions: () => Promise.resolve(answers.shift()) }));
+	const answers = [ LIST, { ok: true, versions: [ 'linux-vpn-gtk@4.19.1' ], current: '' } ];
+	await fetchBtn(c.band).attrs.click(EV);
+	pick(c.sel, 'linux-vpn-gtk@4.9.0');
+	await fetchBtn(c.band).attrs.click(EV);
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.9.0', 'a refetch dropped the unsaved choice');
+	assert.ok(options(c.sel).includes('linux-vpn-gtk@4.17.0'), 'the saved value is no longer offered');
+});
+
+// LuCI's uci model in the page keeps what it loaded: burrow commits the
+// saved value without this page's model hearing of it. What the page saved
+// is what the row goes back to and what the list keeps offering.
+test('the saved value is the row\'s baseline even though the page\'s uci model never heard of it', async () => {
+	const c = await card(Object.assign({}, G417, {
+		versions: { ok: true, versions: [ 'linux-vpn-gtk@4.19.1' ], current: '' },
+		// Committed by burrow; the model the page reads is not reloaded.
+		rpc: { set_provider_options: (provider, values) => ({ ok: true, options: values }) }
+	}));
+	pick(c.sel, 'linux-vpn-gtk@4.18.0');
+	await c.ctx.saveProviderSettings('proton');
+	assert.equal(c.view.uciData.burrow.globals.proton_app_version, 'linux-vpn-gtk@4.17.0',
+		'precondition: the page\'s model still holds the old value');
+	assert.equal(c.plugin.appVerSaved, 'linux-vpn-gtk@4.18.0', 'the baseline is the model\'s stale value');
+	await fetchBtn(c.band).attrs.click(EV);
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.18.0');
+	pick(c.sel, 'linux-vpn-gtk@4.19.1');
+	c.ctx.discardProviderSettings('proton');
+	assert.equal(c.sel.value, 'linux-vpn-gtk@4.18.0', 'Discard went back to a value that is no longer saved');
 });

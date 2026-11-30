@@ -71,7 +71,7 @@ function page(opts) {
 	// The real dirty bookkeeping: what these tests are about.
 	ctx.markDirty = L.spec.markDirty;
 	ctx.formNode = El('div', {});
-	ctx.bandEl = El('div', {});
+	ctx.provListEl = El('div', {});
 	ctx.instancesNode = El('div', {});
 	ctx.buildActions();
 	ctx.formNode.children = ctx.buildFormSections();
@@ -522,229 +522,236 @@ test('while a picked provider\'s locations load, the previous form is gone', asy
 	assert.equal(ctx._dirty, true, 'the pick itself is an edit and stays one');
 });
 
-// ── provider settings edited while a transition loads ─────────────────────
+// ── a provider's settings and an instance's options ───────────────────────
 //
-// The settings blocks sit on the account cards, outside the form area the
-// loading note replaces, and stay editable while an instance switch, a
-// provider pick or a delete waits. The rebuild that ends the transition
-// reloads every option from uci, instance-scoped ones from the new target,
-// and keeps the user's value only for a globals option whose control was
-// edited since the transition began. The form stays dirty when anything
-// was edited.
+// A provider's own settings (renderSettings) sit in its row on the Providers
+// tab and have their own Save and Discard: an edit there marks that row and
+// nothing else, its Save writes that provider's globals options and nothing
+// else, and nothing about the selected instance (its locations, its
+// validation, its tunnel) is involved. The provider's options of an instance
+// (renderInstanceSettings) are part of that instance's form: read from it,
+// validated, written and discarded with it, built afresh when the form is.
 
 // Both providers declare a globals option `region` and an instance option
-// `port`. The plugin's controls report their edits through
-// api.markDirty(<option>), and reset(keep) reloads all but `keep`.
+// `port`. The row's block edits `region`; the instance block edits `port`.
 function mixedCaps() {
 	return F.caps({ options: [
 		{ name: 'region', scope: 'globals', type: 'string', default: '', pattern: '/^[a-z]+$/' },
-		{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 },
-		// A second globals option with no control here: it tells "the
-		// option that was edited" apart from "every globals option".
-		{ name: 'tier', scope: 'globals', type: 'string', default: '' }
+		{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 }
 	] });
 }
 
-function mixedPlugin(id, label, log, opts) {
-	opts = opts || {};
+function splitPlugin(id, label, log) {
 	return F.plugin({ id, label,
 		renderSettings(api) {
-			const ctl = {};
-			for (const name of [ 'region', 'port' ]) {
-				ctl[name] = El('input', { type: 'text', class: id + '-' + name });
-				ctl[name].addEventListener('input', () => api.markDirty(opts.unnamed ? undefined : name));
-			}
-			const load = (keep) => {
-				for (const name of [ 'region', 'port' ])
-					if (!(Array.isArray(keep) && keep.includes(name)))
-						ctl[name].value = api.get(name) || '';
-			};
-			load([]);
-			log[id] = ctl;
+			const region = El('input', { type: 'text', class: id + '-region' });
+			region.addEventListener('input', () => api.markDirty('region'));
+			const load = () => { region.value = api.get('region') || ''; };
+			load();
+			log[id] = Object.assign(log[id] || {}, { region, api });
 			return {
-				node: El('div', {}, [ ctl.region, ctl.port ]),
-				validate: () => null,
-				collect: () => { api.set('region', ctl.region.value); api.set('port', ctl.port.value); },
-				reset: (keep) => { log.resets = (log.resets || []).concat([ [ id, keep ] ]); load(keep); }
+				node: El('div', {}, [ region ]),
+				validate: () => (api.valid('region', region.value) ? null : 'The region is not valid.'),
+				collect: () => api.set('region', region.value),
+				reset: (keep) => {
+					log.resets = (log.resets || 0) + 1;
+					if (!(keep || []).includes('region'))
+						load();
+				}
+			};
+		},
+		renderInstanceSettings(api) {
+			const port = El('input', { type: 'text', class: id + '-port' });
+			port.addEventListener('input', () => api.markDirty('port'));
+			port.value = api.get('port') || '';
+			log[id] = Object.assign(log[id] || {}, { port, instApi: api });
+			log.builds = (log.builds || 0) + 1;
+			return {
+				node: El('div', {}, [ port ]),
+				validate: () => (api.valid('port', port.value) ? null : 'The port is not valid.'),
+				collect: () => api.set('port', port.value)
 			};
 		}
 	});
 }
 
-function settingsPage(rpc, opts) {
+function settingsPage(opts) {
+	opts = opts || {};
 	const log = {};
-	const r = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc });
+	const r = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: opts.rpc });
 	Object.assign(r.L.uciData.burrow, {
-		globals: { '.type': 'globals', acme_region: 'north', zeta_region: 'east' },
-		fresh: { '.type': 'instance', provider: '', zeta_port: '2500' }
+		globals: { '.type': 'globals', acme_region: 'north', zeta_region: 'east' }
 	});
 	r.L.uciData.burrow.main.acme_port = '1000';
 	r.L.uciData.burrow.spare.acme_port = '1500';
 	r.L.uciData.burrow.media.zeta_port = '2000';
 	r.ctx.providers.acme.caps = mixedCaps();
 	r.ctx.providers.zeta.caps = mixedCaps();
-	r.ctx.providers.acme.plugin = mixedPlugin('acme', 'Acme VPN', log, opts);
-	r.ctx.providers.zeta.plugin = mixedPlugin('zeta', 'Zeta', log, opts);
+	r.ctx.providers.acme.plugin = splitPlugin('acme', 'Acme VPN', log);
+	r.ctx.providers.zeta.plugin = splitPlugin('zeta', 'Zeta', log);
+	if (opts.before)
+		opts.before(r);
 	r.ctx.renderBand();
 	r.ctx.formNode.children = r.ctx.buildFormSections();
+	r.applied = [];
+	r.ctx.applyAsync = (inst) => { r.applied.push(inst); return Promise.resolve({ state: 'success' }); };
+	r.ctx.refreshStatus = () => Promise.resolve();
+	r.notes = [];
+	r.ctx.notice = (t, k) => { r.notes.push({ t: String(t), k }); return {}; };
 	return Object.assign(r, { log });
 }
 
-// The provider options in uci, and what a collect changed among them.
-function optionValues(L) {
-	const out = {};
-	for (const [ sec, opts ] of Object.entries(L.uciData.burrow))
-		for (const [ k, v ] of Object.entries(opts || {}))
-			if (/^(acme|zeta)_/.test(k))
-				out[sec + '.' + k] = v;
-	return out;
-}
+const saveRow = (ctx, pid) => ctx._provRows[pid].saveEl;
 
-function collectDiff(L, ctx) {
-	const before = optionValues(L);
-	ctx.collectIntoUci();
-	const after = optionValues(L);
-	const diff = {};
-	for (const k of new Set([ ...Object.keys(before), ...Object.keys(after) ]))
-		if (before[k] !== after[k])
-			diff[k] = after[k];
-	return diff;
-}
-
-test('switching to another provider\'s instance: the edited global stays, the instance option loads the target', async () => {
-	const { L, ctx, queue, log } = settingsPage();
-	const sel = ctx.selectInstance('media');
-	await flush();
-	edit(log.acme.region, 'south');                  // a card control, still enabled
-	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
-	await sel;
-	assert.equal(log.acme.region.value, 'south', 'the edited global was reset from uci');
-	assert.equal(log.zeta.port.value, '2000', 'media\'s own port was not loaded');
-	assert.equal(log.zeta.region.value, 'east');
-	assert.equal(log.acme.port.value, '', 'Acme\'s instance option shows on a Zeta instance');
-	assert.equal(ctx._dirty, true);
-	assert.equal(ctx.saveBtn.disabled, false);
-	assert.deepEqual(collectDiff(L, ctx), { 'globals.acme_region': 'south' },
-		'the save would change more than the edited global');
-	assert.equal(L.uciData.burrow.media.zeta_port, '2000');
-});
-
-test('switching between instances of one provider: the edited global stays, the port is the new instance\'s', async () => {
-	const { L, ctx, log } = settingsPage();
-	const sel = ctx.selectInstance('spare');         // Acme's tree is on hand
-	edit(log.acme.region, 'south');
-	await sel;
-	assert.equal(log.acme.region.value, 'south');
-	assert.equal(log.acme.port.value, '1500', 'the port of the instance just left stayed');
-	assert.deepEqual(collectDiff(L, ctx), { 'globals.acme_region': 'south' });
-	assert.equal(L.uciData.burrow.main.acme_port, '1000');
-});
-
-test('picking a provider: the edited global stays, the instance option loads the instance', async () => {
-	const { L, ctx, queue, log } = settingsPage();
-	ctx.instance = 'fresh';
-	ctx.formNode.children = ctx.buildFormSections();
-	assert.equal(log.zeta.port.value, '', 'no Zeta option before Zeta is the instance\'s provider');
-	const pick = ctx.onProviderPick('zeta');
-	await flush();
-	edit(log.zeta.region, 'west');
-	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
-	await pick;
-	assert.equal(log.zeta.region.value, 'west', 'the edited global was reset from uci');
-	assert.equal(log.zeta.port.value, '2500', 'the instance option did not load the instance\'s value');
-	assert.equal(ctx._dirty, true);
-	const diff = collectDiff(L, ctx);
-	assert.deepEqual(diff, { 'globals.zeta_region': 'west' });
-	assert.equal(L.uciData.burrow.fresh.zeta_port, '2500');
-});
-
-test('deleting the selected instance: the edited global stays, the port is the next instance\'s', async () => {
-	let deleted = false;
-	const gone = deferred();
-	const { L, ctx, log } = settingsPage({
-		delete_instance: () => gone.p,
-		instances: () => ({ instances: [ { instance: 'main', provider: 'acme' },
-			...(deleted ? [] : [ { instance: 'spare', provider: 'acme' } ]),
-			{ instance: 'media', provider: 'zeta' } ] })
-	});
-	ctx.instance = 'spare';
-	ctx.formNode.children = ctx.buildFormSections();
-	assert.equal(log.acme.port.value, '1500');
-	const del = ctx.deleteInstance('spare');
-	edit(log.acme.region, 'south');
-	deleted = true;
-	gone.release({ ok: true });
-	await del;
-	assert.equal(ctx.instance, 'main');
-	assert.equal(log.acme.region.value, 'south', 'the delete reset the edited global');
-	assert.equal(log.acme.port.value, '1000', 'the deleted instance\'s port stayed on the form');
-	assert.equal(ctx._dirty, true);
-	assert.equal(ctx.saveBtn.disabled, false);
-	assert.equal(ctx.discardBtn.disabled, false, 'the kept edit cannot be discarded');
-	assert.deepEqual(collectDiff(L, ctx), { 'globals.acme_region': 'south' });
-});
-
-test('an edited instance option is not carried to the new instance', async () => {
-	const { L, ctx, log } = settingsPage();
-	const sel = ctx.selectInstance('spare');
-	edit(log.acme.port, '9999');                     // typed while the switch loads
-	await sel;
-	assert.equal(log.acme.port.value, '1500', 'main\'s edited port landed on spare');
-	assert.deepEqual(collectDiff(L, ctx), {});
-	assert.equal(L.uciData.burrow.spare.acme_port, '1500');
-});
-
-test('only the global that was edited is kept; the others reload', async () => {
-	const { L, ctx, log } = settingsPage();
-	const sel = ctx.selectInstance('spare');
-	edit(log.acme.region, 'south');
-	L.uciData.burrow.globals.zeta_region = 'west';   // changed elsewhere meanwhile
-	await sel;
-	assert.equal(log.zeta.region.value, 'west', 'an unedited global kept a stale value');
-	assert.deepEqual(log.resets.slice(-2), [ [ 'acme', [ 'region' ] ], [ 'zeta', [] ] ]);
-});
-
-test('an edit the plugin does not name keeps that provider\'s globals, never its instance options', async () => {
-	const { L, ctx, log } = settingsPage(undefined, { unnamed: true });
-	const sel = ctx.selectInstance('spare');
-	edit(log.acme.region, 'south');
-	await sel;
-	assert.equal(log.acme.region.value, 'south');
-	assert.equal(log.acme.port.value, '1500');
-	assert.deepEqual(log.resets.slice(-2), [ [ 'acme', [ 'region', 'tier' ] ], [ 'zeta', [] ] ]);
-	assert.deepEqual(collectDiff(L, ctx), { 'globals.acme_region': 'south' });
-});
-
-test('without an edit during the switch every option is put back on uci', async () => {
-	const { L, ctx, queue, log } = settingsPage();
-	const sel = ctx.selectInstance('media');
-	await flush();
-	L.uciData.burrow.globals.acme_region = 'west';   // changed elsewhere meanwhile
-	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
-	await sel;
-	assert.equal(log.acme.region.value, 'west');
-	assert.equal(log.zeta.port.value, '2000');
-	assert.equal(ctx._dirty, false);
-	assert.equal(ctx.saveBtn.disabled, true);
-});
-
-test('a rebuild that is not a transition reloads everything, edits included', async () => {
+test('an edit of a provider\'s settings marks its row, not the instance form', () => {
 	const { ctx, log } = settingsPage();
-	edit(log.acme.region, 'south');
-	await ctx.discard();
-	assert.equal(log.acme.region.value, 'north', 'Discard kept an edit');
-	assert.deepEqual(log.resets.slice(-2), [ [ 'acme', [] ], [ 'zeta', [] ] ]);
+	assert.ok(saveRow(ctx, 'zeta').classList.contains('hidden'), 'no Save before an edit');
+	edit(log.zeta.region, 'west');
+	assert.ok(!saveRow(ctx, 'zeta').classList.contains('hidden'), 'the row offers its Save');
+	assert.ok(saveRow(ctx, 'acme').classList.contains('hidden'), 'and no other row does');
+	assert.ok(!ctx._dirty, 'the instance form was marked');
+	assert.notEqual(ctx.saveBtn.disabled, false, 'Save and reconnect was offered for a provider setting');
 });
 
-test('a global edited before the switch is dropped with the form it was edited on', async () => {
-	// Leaving a dirty form is confirmed (window.confirm) and drops its edits;
-	// only an edit made while the new form loads is newer than uci.
-	const { ctx, queue, log } = settingsPage();
+test('a provider setting saves on its own: no instance validation, no reconnect, no instance option', async () => {
+	// The selected instance (main, on Acme) cannot be saved: no location of
+	// it has servers. A Zeta setting is saved all the same, and only it.
+	const { L, ctx, log, applied, notes } = settingsPage();
+	ctx.poolEntries = [];
+	assert.match(ctx.saveProblem() || '', /Pick at least one location/, 'precondition: main is not savable');
+	const before = JSON.parse(JSON.stringify(L.uciData.burrow));
+	edit(log.zeta.region, 'west');
+	await ctx.saveProviderSettings('zeta');
+	assert.deepEqual(applied, [], 'an instance was reconnected');
+	assert.equal(L.uciData.burrow.globals.zeta_region, 'west');
+	const after = JSON.parse(JSON.stringify(L.uciData.burrow));
+	after.globals.zeta_region = before.globals.zeta_region;
+	assert.deepEqual(after, before, 'the save wrote more than the edited setting');
+	assert.deepEqual(L.rpcCalls.filter((c) => c.method === 'set_provider_options').map((c) => c.args),
+		[ [ 'zeta', { region: 'west' } ] ], 'burrow was not asked to write exactly this setting');
+	assert.deepEqual(L.rpcCalls.filter((c) => [ 'set', 'delete', 'apply', 'revert' ].includes(c.method)), [],
+		'the browser\'s uci session was used');
+	assert.ok(saveRow(ctx, 'zeta').classList.contains('hidden'), 'Save stays offered after saving');
+	assert.ok(notes.some((n) => /settings of Zeta are saved/.test(n.t)));
+	assert.ok(!ctx._dirty);
+});
+
+test('an edit the plugin does not name, made while a save runs, keeps the row unsaved', async () => {
+	let hold;
+	const gate = new Promise((r) => { hold = r; });
+	const r = settingsPage({ rpc: { set_provider_options: (...a) => gate.then(() => r.L.burrowRpc.set_provider_options(...a)) } });
+	const { L, ctx, log } = r;
+	edit(log.zeta.region, 'west');
+	const saving = ctx.saveProviderSettings('zeta');
+	await flush();
+	log.zeta.region.value = 'south';
+	log.zeta.api.markDirty();                       // no option named
+	hold();
+	await saving;
+	assert.equal(L.uciData.burrow.globals.zeta_region, 'west');
+	assert.equal(log.zeta.region.value, 'south', 'the newer edit was reset to the saved value');
+	assert.ok(!saveRow(ctx, 'zeta').classList.contains('hidden'), 'the newer edit looks saved');
+});
+
+test('a provider setting the plugin refuses is not saved, and the row says why', async () => {
+	const { L, ctx, log } = settingsPage();
+	edit(log.zeta.region, 'West 1');
+	await ctx.saveProviderSettings('zeta');
+	assert.equal(L.uciData.burrow.globals.zeta_region, 'east');
+	assert.ok(!L.rpcCalls.some((c) => c.method === 'apply'));
+	const err = ctx._provRows.zeta.saveErr;
+	assert.ok(!err.classList.contains('hidden'));
+	assert.equal(err.children.join ? err.children.join('') : String(err.children), 'The region is not valid.');
+});
+
+test('the row\'s Discard puts the setting back on uci and takes its Save away', () => {
+	const { ctx, log } = settingsPage();
+	edit(log.zeta.region, 'west');
+	ctx.discardProviderSettings('zeta');
+	assert.equal(log.zeta.region.value, 'east');
+	assert.ok(saveRow(ctx, 'zeta').classList.contains('hidden'));
+	assert.ok(!ctx._dirty, 'the reset marked the instance form');
+});
+
+test('switching instances leaves a provider\'s unsaved setting alone', async () => {
+	const { ctx, log, queue } = settingsPage();
 	edit(log.acme.region, 'south');
 	const sel = ctx.selectInstance('media');
 	await flush();
 	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
 	await sel;
-	assert.equal(log.acme.region.value, 'north', 'an edit the user left behind was kept');
-	assert.equal(ctx._dirty, false);
+	assert.equal(log.acme.region.value, 'south', 'the form rebuild reset a provider setting');
+	assert.equal(log.resets || 0, 0);
+	assert.ok(!saveRow(ctx, 'acme').classList.contains('hidden'), 'its Save is still offered');
+});
+
+test('the Save and reconnect of an instance writes no provider setting', async () => {
+	const { L, ctx, log } = settingsPage();
+	edit(log.acme.region, 'south');
+	ctx.markDirty();
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.globals.acme_region, 'north', 'the instance save took the row\'s edit');
+});
+
+test('the provider\'s options of an instance are in its form, read from it', () => {
+	const { ctx, log } = settingsPage();
+	const sec = findAllClass(ctx.formNode.children, 'bw-inst-settings');
+	assert.equal(sec.length, 1);
+	assert.equal(sec[0].attrs['data-provider'], 'acme');
+	assert.equal(log.acme.port.value, '1000', 'main\'s port');
+});
+
+test('an instance option is written to the selected instance only, at its Save', () => {
+	const { L, ctx, log } = settingsPage();
+	edit(log.acme.port, '1234');
+	assert.equal(ctx._dirty, true, 'the edit marks the instance form');
+	assert.ok(saveRow(ctx, 'acme').classList.contains('hidden'), 'and not the provider row');
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.acme_port, '1234');
+	assert.equal(L.uciData.burrow.spare.acme_port, '1500');
+	assert.equal(L.uciData.burrow.globals.acme_port, undefined);
+});
+
+test('an instance option is validated with the instance form', () => {
+	const { ctx, log } = settingsPage();
+	edit(log.acme.port, '99999');
+	assert.equal(ctx.saveProblem(), 'The port is not valid.');
+	edit(log.acme.port, '1234');
+	assert.equal(ctx.saveProblem(), null);
+});
+
+test('switching instances builds the options of the new one, and an edit is not carried', async () => {
+	const { ctx, log, queue } = settingsPage();
+	edit(log.acme.port, '1234');
+	window.confirm = () => true;
+	const sel = ctx.selectInstance('spare');
+	await sel;
+	assert.equal(log.acme.port.value, '1500', 'spare\'s own port');
+	const sel2 = ctx.selectInstance('media');
+	await flush();
+	queue[queue.length - 1].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
+	await sel2;
+	assert.equal(log.zeta.port.value, '2000');
+	const sec = findAllClass(ctx.formNode.children, 'bw-inst-settings');
+	assert.deepEqual(sec.map((s) => s.attrs['data-provider']), [ 'zeta' ], 'Acme\'s option on a Zeta instance');
+});
+
+test('the provider level reaches no instance option, and the instance level no global', () => {
+	const { L, log } = settingsPage();
+	assert.equal(log.acme.api.get('port'), undefined);
+	log.acme.api.set('port', '7');
+	assert.equal(L.uciData.burrow.main.acme_port, '1000', 'the provider level wrote an instance option');
+	assert.equal(log.acme.instApi.get('region'), undefined);
+	log.acme.instApi.set('region', 'x');
+	assert.equal(L.uciData.burrow.globals.acme_region, 'north', 'the instance level wrote a global');
+});
+
+test('an instance of another provider gets none of this provider\'s instance options', () => {
+	const { L, log, ctx } = settingsPage();
+	L.uciData.burrow.media.acme_port = '3000';      // a stray value Zeta never reads
+	ctx.formProvider = '';
+	ctx.instance = 'media';
+	assert.equal(log.acme.instApi.get('port'), undefined, 'Acme\'s option read on a Zeta instance');
+	log.acme.instApi.set('port', '9');
+	assert.equal(L.uciData.burrow.media.acme_port, '3000', 'Acme\'s option written on a Zeta instance');
 });

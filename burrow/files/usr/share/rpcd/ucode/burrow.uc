@@ -587,6 +587,32 @@ methods.delete_instance = {
 	}
 };
 
+// A provider's own options (scope 'globals'), written and committed by the
+// backend: the LuCI row that edits them sends only them, and nothing is
+// staged in the caller's uci session. `values` maps an option name without
+// the `<id>_` prefix to its value; '' removes it. The provider is named,
+// never taken from an instance: these options are the provider's, not an
+// instance's.
+methods.set_provider_options = {
+	args: { provider: '', values: {} },
+	call: function(request) {
+		let a = (request && request.args) ? request.args : {};
+		let id = (a.provider != null && a.provider != '') ? _common.validate_provider_id('' + a.provider) : null;
+		if (id == null)
+			return { ok: false, error: 'name the provider', code: 'invalid_input' };
+		let r = _instance.provider(id);
+		if (!r.ok)
+			return { ok: false, error: join('; ', r.problems), code: 'invalid_input' };
+		let res = _instance.set_provider_options(cursor(), r.provider, a.values);
+		if (res.ok)
+			return res;
+		let out = { ok: false, error: res.error.message, code: res.error.code };
+		if (res.error.option != null)
+			out.option = res.error.option;
+		return out;
+	}
+};
+
 // Start a refresh of one provider's server list. Detached: the fetch takes
 // seconds and must not block the ubus call. A list that needs a session is
 // refused without one, before anything starts.
@@ -631,7 +657,7 @@ methods.refresh_status = {
 // anything back; the removal waits for that lock. The reads are untouched.
 const WRITE_METHODS = [ 'login', 'refresh_session', 'logout', 'remove_device', 'provider_rpc_write', 'key_renew',
 	'apply', 'apply_start', 'disconnect', 'clear_credentials', 'refresh_locations', 'rotate_now', 'create_instance',
-	'delete_instance' ];
+	'delete_instance', 'set_provider_options' ];
 for (let name in WRITE_METHODS) {
 	let inner = methods[name].call;
 	methods[name].call = function(request) {

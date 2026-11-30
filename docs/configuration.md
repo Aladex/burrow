@@ -80,14 +80,16 @@ Provider options with the scope `globals` live in the same section.
 ## Provider options
 
 A provider package declares its own options; in UCI they are written as
-`<provider>_<option>` and the page shows them on the provider's account card
-(or its settings block when it has no sign-in). The core checks each value
+`<provider>_<option>`. The page shows those with the scope `globals` in the
+detail of the provider's row on the **Providers** tab, saved there on their
+own, and those with the scope `instance` in the instance's form, saved with
+it. The core checks each value
 against the declaration (type, range, pattern) and falls back to the declared
 default, with a log line, when it does not fit.
 
 | Option | Scope | Default | Meaning |
 |---|---|---|---|
-| `proton_app_version` | globals | empty | The client version burrow sends Proton as `x-pm-appversion`. Empty means the version built into the package. Must look like `linux-vpn-gtk@4.19.1` (the official Linux client's string). Takes effect at once. Change it only when Proton refuses sign-ins with Code 5003, "this version of the app is no longer supported", and no package update is available yet; **Fetch versions** on the card lists what the official client has released, and nothing changes until you pick one and save |
+| `proton_app_version` | globals | empty | The client version burrow sends Proton as `x-pm-appversion`. Empty means the version built into the package. Must look like `linux-vpn-gtk@4.19.1` (the official Linux client's string). Takes effect at once. Change it only when Proton refuses sign-ins with Code 5003, "this version of the app is no longer supported", and no package update is available yet; **Fetch versions** in the Proton row's detail lists what the official client has released, and nothing changes until you pick one and save |
 | `mullvad_port` | instance | `51820` | The port of a standard (single-hop) connection: 51820 or one of 53, 123, 4000–33433, 33565–51820, 52001–60000 |
 
 ## What lives elsewhere

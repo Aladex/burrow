@@ -60,6 +60,33 @@ return baseclass.extend({
 		config: _('Resolvers from the imported configuration')
 	},
 
+	// ── the row on the Providers tab ─────────────────────────────────────
+
+	// The row's short line: how many files are imported, once the list is
+	// read; until then the page says what it says for any provider without
+	// a sign-in.
+	summary: function () {
+		if (this.listState === 'failed')
+			return _('the imported files could not be listed');
+		if (this.listState !== 'ok')
+			return null;
+		if (!this.fileCount)
+			return _('nothing imported yet');
+		return (this.fileCount === 1) ? _('1 file imported')
+			: _('%d files imported').format(this.fileCount);
+	},
+
+	// Import, on the row: opens the detail, where the form is, and puts the
+	// keyboard on its first field.
+	rowAction: function (api) {
+		var self = this;
+		return { label: _('Import'), handler: function () {
+			api.openDetails();
+			if (self.fileEl && self.fileEl.focus)
+				self.fileEl.focus();
+		} };
+	},
+
 	// ── the settings section: import, list, remove ───────────────────────
 
 	renderSettings: function (api) {
@@ -67,6 +94,9 @@ return baseclass.extend({
 		var nodes = api.nodes;
 		this.api = api;
 		this.busy = false;
+		// Unknown until the list is read: the row says nothing of its own.
+		this.listState = null;
+		this.fileCount = 0;
 		// Which file read is still wanted: each selection and each import
 		// takes a new number, and a read that finishes under an older one is
 		// dropped, so a slow read can neither replace a newer selection nor
@@ -134,6 +164,8 @@ return baseclass.extend({
 		var self = this;
 		var nodes = this.api.nodes;
 		var kids = [];
+		this.listState = (res && res.ok === true) ? 'ok' : 'failed';
+		this.fileCount = (res && res.ok === true && res.configs) ? res.configs.length : 0;
 		if (!res || res.ok !== true) {
 			kids.push(E('p', { class: 'bw-wg-bad' }, nodes(_('The imported files could not be listed: %s')
 				.format((res && res.error) || _('no response')))));
@@ -164,6 +196,8 @@ return baseclass.extend({
 			});
 		}
 		dom.content(this.listEl, nodes(kids));
+		if (typeof this.api.repaintRow === 'function')
+			this.api.repaintRow();
 	},
 
 	pickFile: function (ev) {

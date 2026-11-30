@@ -82,14 +82,16 @@ Anbieteroptionen mit dem Geltungsbereich `globals` leben im selben Abschnitt.
 ## Optionen der Anbieter
 
 Ein Anbieterpaket erklärt seine eigenen Optionen; in UCI werden sie als
-`<provider>_<option>` geschrieben, und die Seite zeigt sie auf der Kontokarte
-des Anbieters (oder in seinem Einstellungsblock, wenn er keine Anmeldung hat).
+`<provider>_<option>` geschrieben. Die Seite zeigt die mit dem Geltungsbereich
+`globals` in den Details der Zeile des Anbieters unter dem Reiter
+**Providers**, wo sie für sich gespeichert werden, und die mit `instance` im
+Formular der Instanz, mit dem sie gespeichert werden.
 Der Kern prüft jeden Wert gegen die Erklärung (Art, Bereich, Muster) und fällt
 bei Nichtpassung auf den erklärten Standard zurück, mit einer Logzeile.
 
 | Option | Geltungsbereich | Standard | Bedeutung |
 |---|---|---|---|
-| `proton_app_version` | globals | leer | Die Client-Version, die burrow Proton als `x-pm-appversion` sendet. Leer heißt die im Paket eingebaute Version. Muss aussehen wie `linux-vpn-gtk@4.19.1` (die Zeichenkette des offiziellen Linux-Clients). Wirkt sofort. Ändere sie nur, wenn Proton Anmeldungen mit Code 5003 ablehnt, „diese Version der App wird nicht mehr unterstützt“, und noch kein Paket-Update verfügbar ist; **Fetch versions** auf der Karte listet, was der offizielle Client veröffentlicht hat, und nichts ändert sich, bis du eine wählst und speicherst |
+| `proton_app_version` | globals | leer | Die Client-Version, die burrow Proton als `x-pm-appversion` sendet. Leer heißt die im Paket eingebaute Version. Muss aussehen wie `linux-vpn-gtk@4.19.1` (die Zeichenkette des offiziellen Linux-Clients). Wirkt sofort. Ändere sie nur, wenn Proton Anmeldungen mit Code 5003 ablehnt, „diese Version der App wird nicht mehr unterstützt“, und noch kein Paket-Update verfügbar ist; **Fetch versions** in den Details der Proton-Zeile listet, was der offizielle Client veröffentlicht hat, und nichts ändert sich, bis du eine wählst und speicherst |
 | `mullvad_port` | instance | `51820` | Der Port einer Standardverbindung (einzelner Hop): 51820 oder einer aus 53, 123, 4000–33433, 33565–51820, 52001–60000 |
 
 ## Was anderswo liegt

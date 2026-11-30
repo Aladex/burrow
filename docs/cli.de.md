@@ -24,7 +24,7 @@ ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   
 ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"provider":"proton"}'  # Sitzung jetzt aktualisieren
 ubus call burrow logout '{"provider":"proton"}'          # jede Instanz dieses Anbieters ausgeschaltet, Sitzung vergessen
-ubus call burrow account '{"provider":"proton"}'         # Tarif, Geräte, wo der Anbieter eine Kontokarte hat
+ubus call burrow account '{"provider":"proton"}'         # Tarif, Geräte, wo der Anbieter ein Konto hat
 ubus call burrow devices '{"provider":"mullvad"}'        # wo der Anbieter Geräte begrenzt
 ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
 ubus call burrow locations '{"provider":"nord"}'        # der zwischengespeicherte Länder-/Städtebaum
@@ -43,6 +43,7 @@ ubus call burrow create_instance '{"instance":"media","provider":"nord"}'
 ubus call burrow delete_instance '{"instance":"media"}'  # 'main' wird zurückgesetzt, nicht gelöscht
 ubus call burrow provider_rpc '{"provider":"proton","method":"client_versions"}'
 ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","args":{...}}'
+ubus call burrow set_provider_options '{"provider":"proton","values":{"app_version":""}}'
 ```
 
 `login` reicht die Nutzdaten unverändert an den Anbieter weiter und antwortet
@@ -55,7 +56,13 @@ eigenen Lese- und Schreibmethoden eines Anbieters, wie sein Paket sie erklärt:
 Protons `client_versions` (was der offizielle Client veröffentlicht hat) und
 `app_version` (der eingebaute und der eingestellte Wert) sind Lesemethoden;
 WireGuards `import` und `remove` (schreiben) und `list` (lesen) verwalten die
-importierten `.conf`-Dateien.
+importierten `.conf`-Dateien. `set_provider_options` schreibt die eigenen
+Optionen eines Anbieters mit dem Geltungsbereich `globals` (Namen ohne das
+Präfix `<provider>_`; ein leerer Wert führt zum Standard zurück) und übernimmt
+sie: Eine Option, die der Anbieter nicht erklärt, eine Instanzoption oder ein
+Wert, der die Erklärung oder die eigene Prüfung des Anbieters nicht besteht,
+lehnt das ganze Schreiben ab, mit `code: 'invalid_input'` und der betroffenen
+`option`.
 
 `status` einer Instanz, und jeder Eintrag von `instances`, ist:
 

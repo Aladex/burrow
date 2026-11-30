@@ -38,7 +38,8 @@
 					"refresh_locations",
 					"rotate_now",
 					"create_instance",
-					"delete_instance"
+					"delete_instance",
+					"set_provider_options"
 				]
 			},
 			"uci": [

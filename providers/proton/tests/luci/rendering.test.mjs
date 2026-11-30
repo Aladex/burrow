@@ -73,7 +73,7 @@ function proton(opts) {
 	const ctx = makeCtx(view.spec, {
 		providers: { proton: rec }, providerIds: [ 'proton' ], formProvider: '',
 		status: { provider: 'proton' }, _serversReq: 0, refs: {},
-		bandEl: El('div', { class: 'bw-accounts' })
+		provListEl: El('div', { class: 'bw-accounts' })
 	});
 	ctx.LOGIN_RETRY_PAUSE_MS = 400;
 	ctx.afterLogin = () => Promise.resolve();
@@ -144,14 +144,14 @@ async function versionCard(versions) {
 	const p = proton({ versions });
 	p.ctx.renderBand();
 	await tick(0);
-	await findOneClass(p.ctx.bandEl, 'bw-appver-fetch').attrs.click(EV);
+	await findOneClass(p.ctx.provListEl, 'bw-appver-fetch').attrs.click(EV);
 	return p;
 }
 
 test('the version-list failure note is rendered as text', async () => {
 	const { ctx } = await versionCard({ ok: false, code: 'provider',
 		error: 'could not fetch <tags>: ' + MSG_INJECT });
-	const note = findOneClass(ctx.bandEl, 'bw-appver-note');
+	const note = findOneClass(ctx.provListEl, 'bw-appver-note');
 	assert.equal(htmlAssignments(note).length, 0, 'a backend error string is assigned to innerHTML');
 	assert.match(text(note), /<img src=x/);
 	assert.match(text(note), /<tags>/);
@@ -160,7 +160,7 @@ test('the version-list failure note is rendered as text', async () => {
 test('the version-list success note is rendered as text', async () => {
 	const { ctx } = await versionCard({ ok: true, versions: [ 'linux-vpn-gtk@4.17.0' ],
 		current: 'linux-vpn-gtk@4.17.0', message: 'partial: <b>tags</b> missing' });
-	const note = findOneClass(ctx.bandEl, 'bw-appver-note');
+	const note = findOneClass(ctx.provListEl, 'bw-appver-note');
 	assert.equal(htmlAssignments(note).length, 0);
 	assert.match(text(note), /<b>tags<\/b>/);
 });
@@ -170,16 +170,16 @@ test('the version-list success note is rendered as text', async () => {
 test('the fetched version list is rendered as text', async () => {
 	const { ctx } = await versionCard({ ok: true, versions: [ 'linux-vpn-gtk@4.17.0 <v>' ],
 		current: '', message: null });
-	const sel = findOneClass(ctx.bandEl, 'bw-appver-list');
+	const sel = findOneClass(ctx.provListEl, 'bw-appver-list');
 	assert.deepEqual(htmlAssignments(sel), []);
 	assert.match(text(sel), /<v>/);
 });
 
-test('nothing on the account card goes through innerHTML, fetched list and all', async () => {
+test('nothing in the Proton row goes through innerHTML, fetched list and all', async () => {
 	const { ctx } = await versionCard({ ok: true, versions: [ 'linux-vpn-gtk@4.18.2' ],
 		current: 'linux-vpn-gtk@4.18.2', message: 'partial <err>' });
-	assert.deepEqual(htmlAssignments(ctx.bandEl), []);
-	assert.match(text(ctx.bandEl), /partial <err>/);
+	assert.deepEqual(htmlAssignments(ctx.provListEl), []);
+	assert.match(text(ctx.provListEl), /partial <err>/);
 });
 
 // ── the whole page with the real plugin ──────────────────────────────────

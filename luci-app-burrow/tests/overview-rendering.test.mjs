@@ -286,7 +286,7 @@ test('nothing in the Advanced panel goes through innerHTML', async () => {
 	assert.deepEqual(htmlAssignments(ctx.buildAdvanced()), []);
 });
 
-test('nothing on the account cards goes through innerHTML, in every session state', async () => {
+test('nothing in the provider rows goes through innerHTML, in every session state', async () => {
 	const states = [
 		{ logged_in: true, expires_at: sessionHorizon(), account: 'me <acct>' },
 		{ logged_in: false, action: 'second_factor' },
@@ -295,7 +295,7 @@ test('nothing on the account cards goes through innerHTML, in every session stat
 	];
 	for (const st of states) {
 		const { ctx } = await fullPage({ session_state: st });
-		assert.deepEqual(htmlAssignments(ctx.bandEl), [], JSON.stringify(st));
+		assert.deepEqual(htmlAssignments(ctx.provListEl), [], JSON.stringify(st));
 	}
 });
 
@@ -305,7 +305,7 @@ test('a value from the backend still reaches the page intact', async () => {
 	// Dropping the string entirely would also pass the sweep.
 	assert.ok(text(body).includes(BACKEND_MARKER),
 		'a backend value did not reach the page intact');
-	assert.match(text(ctx.bandEl), /me <acct>/, 'the account name lost its tag');
+	assert.match(text(ctx.provListEl), /me <acct>/, 'the account name lost its tag');
 	assert.match(text(ctx.stateEl), /DE#7 <gw>/, 'the server name lost its tag');
 });
 

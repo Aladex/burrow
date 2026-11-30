@@ -2,18 +2,43 @@
 
 [English](usage.md) · [Русский](usage.ru.md) · **Deutsch** · [← README](../README.de.md)
 
-Öffne **VPN → burrow**. Die Seite hat von oben nach unten vier Teile:
+Öffne **VPN → burrow**. Die Seite hat zwei Reiter, **Instances** (Instanzen)
+und **Providers** (Anbieter); die Adresse nennt den offenen (`#instances`,
+`#providers`), und der Browser merkt ihn sich.
 
-- je eine **Kontokarte** für jeden installierten Anbieter mit Anmeldung
-  ([Proton VPN](#anmeldung-bei-proton-vpn), [NordVPN](#anmeldung-bei-nordvpn),
-  [Mullvad](#anmeldung-bei-mullvad)); ein Anbieter ohne Anmeldung, wie
-  `burrow-wireguard`, bekommt stattdessen seinen Einstellungsblock;
+**Providers** hat eine Zeile je installiertem Anbieter
+([Proton VPN](#anmeldung-bei-proton-vpn), [NordVPN](#anmeldung-bei-nordvpn),
+[Mullvad](#anmeldung-bei-mullvad), [WireGuard](#wireguard-konfigurationen)):
+seinen Namen mit einer Leuchte, seinen Zustand in wenigen Worten (*signed in,
+session until …*, *not signed in*, *2 files imported*), wie viele Instanzen ihn
+nutzen, und seine Knöpfe. Der Pfeil vor dem Namen öffnet die Details des
+Anbieters: was die Zeile nicht in wenigen Worten sagen kann, das Konto (Tarif,
+bezahlte Zeit), die Instanzen und die Einstellungen des Anbieters. Zuerst
+kommen die Anbieter, die Instanzen nutzen, dann die einsatzbereiten, dann die
+übrigen. Weitere Anbieter sind Pakete (`burrow-<name>`); ein installiertes
+erscheint hier nach dem Neuladen der Seite.
+
+![Der Reiter Providers](screenshots/providers.png)
+
+**Instances** hat von oben nach unten:
+
+- eine Warnzeile für jeden Anbieter, den eine Instanz nutzt und der dich
+  braucht (nicht angemeldet, ein Code ist einzugeben, eine abgelaufene
+  Sitzung), mit einem Knopf zu seiner Zeile unter Providers;
 - die **Statuskarte** der gewählten Instanz: was der Tunnel tut und welche
   Aktionen es darauf gibt;
 - die Tabelle **VPN instances**: eine Zeile je Instanz, daneben **Add instance**;
 - das Formular der gewählten Instanz: **Connection**, **Traffic routing**,
-  **Automatic rotation** und **Advanced settings**, unten **Save and reconnect**
-  und **Discard changes**.
+  **Automatic rotation** und **Advanced settings**.
+
+**Save and reconnect** und **Discard changes** stehen unter **Instances** und
+gehören zur gewählten Instanz. Die Einstellungen eines Anbieters unter
+**Providers** (Protons Client-Version) haben in den Details des Anbieters ein
+eigenes **Save settings of …** und **Discard**, sobald dort etwas geändert ist:
+Sie speichern nur die Einstellungen dieses Anbieters, prüfen nichts an einer
+Instanz und verbinden nichts neu. Die Optionen eines Anbieters für eine einzelne
+Instanz (der Mullvad-Port) stehen im Formular dieser Instanz, in einem Abschnitt
+mit dem Namen des Anbieters.
 
 Gespeichert wird das Formular nur mit **Save and reconnect** (Speichern und neu
 verbinden): Es schreibt die Einstellungen, registriert den Schlüssel der
@@ -26,15 +51,17 @@ dauern. Die Seite folgt dem Verbinden und meldet sein Ergebnis.
 Eine frische Installation bringt eine Instanz mit, `main`, ohne Anbieter. Wähle
 den Anbieter zuerst im Formular; ist genau ein Anbieterpaket installiert, ist
 er schon gewählt. Ein Anbieter, dessen Liste oder Schlüssel ein Konto braucht,
-zeigt auf seiner Karte **Sign in**, und die Statuskarte sagt, dass die Instanz
-darauf wartet. Die Anmeldung gilt je Anbieter, nicht je Instanz: jede Instanz
+zeigt in seiner Zeile unter Providers **Sign in**, und der Reiter Instances
+sagt, dass die Instanz darauf wartet. Fügst du eine Instanz für einen Anbieter
+hinzu, bei dem du noch nicht angemeldet bist, bietet die Seite die Anmeldung
+gleich an. Die Anmeldung gilt je Anbieter, nicht je Instanz: jede Instanz
 eines Anbieters benutzt das eine Konto.
 
 ### Anmeldung bei Proton VPN
 
 ![Der Anmeldedialog](screenshots/sign-in.png)
 
-Drücke auf der Karte **Proton VPN account** **Sign in**. Der Dialog fragt nach
+Drücke in der Zeile **Proton VPN** **Sign in**. Der Dialog fragt nach
 deinem Proton-Benutzernamen und Passwort; das Passwort wird direkt im Browser in
 einen SRP-Beweis verwandelt und erreicht den Router nie. Hat das Konto eine
 Zwei-Faktor-Authentifizierung, verlangt ein zweiter Schritt den Code aus deinem
@@ -43,38 +70,36 @@ Passwort-Schritt zu wiederholen.
 
 Die Serverliste wird direkt nach einer erfolgreichen Anmeldung heruntergeladen.
 Sie ist groß (Proton veröffentlicht Zehntausende Server), deshalb dauert die
-erste Aktualisierung einige Sekunden; die Karte sagt **Downloading the server
+erste Aktualisierung einige Sekunden; die Seite sagt **Downloading the server
 list of Proton VPN…**, bis sie fertig ist.
 
-Die Karte zeigt die Sitzung und das Datum, bis zu dem sie läuft. Der Daemon
+Die Zeile zeigt die Sitzung und das Datum, bis zu dem sie läuft. Der Daemon
 hält Proton-Sitzungen von sich aus am Leben und verlängert sie; endet sie doch,
-bittet die Karte um eine neue Anmeldung. Die Aufklappzeile **Client version**
-auf derselben Karte nennt die gültige Proton-Client-Version; lass sie auf
+bittet die Zeile um eine neue Anmeldung. Die Aufklappzeile **Client version**
+in den Details der Zeile nennt die gültige Proton-Client-Version; lass sie auf
 **Built into the package**, außer Proton lehnt Anmeldungen mit Code 5003 ab
 ([Konfiguration](configuration.de.md#optionen-der-anbieter)).
 
 ### Anmeldung bei NordVPN
 
-![Zwei Konten](screenshots/accounts.png)
-
 Erstelle ein Access-Token in deinem Nord-Account-Dashboard unter *Manual
 configuration* → **Generate new token** (ein nicht ablaufendes ist in Ordnung),
-drücke auf der Karte **NordVPN account** **Sign in** und füge es ein: 64
+drücke in der Zeile **NordVPN** **Sign in** und füge es ein: 64
 Hexadezimalzeichen; Leerraum rund um den eingefügten Text, Zeilenumbrüche
 eingeschlossen, wird entfernt. Das
 Token wird einmal bei NordVPN geprüft und dann in einer nur für root lesbaren
 Datei behalten, denn jede neue Instanz und jede Schlüsselauffrischung braucht
 es. Es läuft nach keinem Zeitplan ab; eines, das NordVPN nicht mehr annimmt,
-wird vergessen, und die Karte fragt erneut.
+wird vergessen, und die Zeile fragt erneut.
 
 **Sign out** entfernt das Token nur von diesem Router. Bei NordVPN bleibt es
 gültig, bis du es im Dashboard widerrufst.
 
 ### Anmeldung bei Mullvad
 
-Drücke auf der Karte **Mullvad VPN account** **Sign in** und gib die
+Drücke in der Zeile **Mullvad VPN** **Sign in** und gib die
 16-stellige Kontonummer ein. Sie wird gegen ein Access-Token getauscht, und
-beide bleiben nur für root lesbar. Die Karte zeigt, wie viel bezahlte Zeit das
+beide bleiben nur für root lesbar. Die Details der Zeile zeigen, wie viel bezahlte Zeit das
 Konto noch hat (**paid until …**), und listet die Geräte des Kontos: Ein Konto
 hält fünf, jede Instanz belegt eines, und das Löschen einer Instanz entfernt
 ihr Gerät. **Check again** fragt Mullvad nach der aktuellen Zeit; burrow tut das
@@ -82,8 +107,9 @@ von selbst alle paar Stunden.
 
 ### WireGuard-Konfigurationen
 
-`burrow-wireguard` hat kein Konto. Sein Einstellungsblock nimmt eine
-WireGuard-`.conf` entgegen und importiert sie: jeder `[Peer]` der Datei wird ein
+`burrow-wireguard` hat kein Konto. **Import** in seiner Zeile öffnet die
+Details, wo eine WireGuard-`.conf` gewählt oder eingefügt und importiert wird;
+die Zeile sagt, wie viele Dateien importiert sind: jeder `[Peer]` der Datei wird ein
 Server, die Adressen und der DNS der Datei werden die der Instanz, und die
 importierten Server bilden die Liste, die die Standort- und Serverwahl zeigen.
 Die Rotation wechselt dann zwischen den importierten Peers wie zwischen den
@@ -259,17 +285,18 @@ cache** unter Advanced settings), gezählt seit dem letzten Laden der Liste; der
 Daemon startet bei jeder Konfigurationsänderung neu und aktualisiert beim Start
 nur eine Liste, die fehlt, nicht lesbar oder älter als dieses Intervall ist.
 Protons Liste wird nur bei angemeldeter Sitzung geladen und erneut direkt nach
-einer Anmeldung. **Update server list** — auf der Kontokarte oder unter
+einer Anmeldung. **Update server list** — in der Zeile des Anbieters oder unter
 Advanced settings — startet eine Aktualisierung jetzt. Eine fehlgeschlagene
 Aktualisierung behält die vorherige Liste, die nach einem Tag als *stale*
 markiert wird.
 
 ## Abmelden
 
-**Sign out** auf einer Kontokarte schaltet zuerst jede Instanz dieses Anbieters
-aus und vergisst dann Sitzung oder Token. Ihre Schlüssel bleiben registriert:
+**Sign out** in der Zeile eines Anbieters fragt zuerst nach und nennt die
+Instanzen, die es anhält; dann schaltet es jede Instanz dieses Anbieters aus
+und vergisst Sitzung oder Token. Ihre Schlüssel bleiben registriert:
 Nach einer erneuten Anmeldung drücke auf jeder Instanz **Enable**; ihre
 Registrierung bleibt erhalten. Instanzen
 anderer Anbieter werden nicht berührt. Das Nord-Token und die Mullvad-Kontonummer
-verschwinden nur vom Router; was beim Anbieter bleibt, sagen die Hinweise auf
-ihren Karten.
+verschwinden nur vom Router; was beim Anbieter bleibt, sagen die Hinweise in
+den Details ihrer Zeilen.

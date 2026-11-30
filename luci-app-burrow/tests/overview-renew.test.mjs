@@ -27,7 +27,7 @@ function view(rpc) {
 	// LuCI binds the method name and its arguments; so does this.
 	L.globals.ui.createHandlerFn = (ctx, fn, ...args) => (ev) => ctx[fn](...args, ev);
 	const ctx = F.ctxWith(L.spec, { status: Object.assign({}, EXPIRED) });
-	ctx.bandEl = El('div', {});
+	ctx.provListEl = El('div', {});
 	ctx.instancesNode = El('div', {});
 	return { L, ctx };
 }

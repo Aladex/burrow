@@ -19,6 +19,7 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadView, El } from '../luci-harness.mjs';
+import * as F from '../fixtures.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '../../..');
@@ -246,6 +247,22 @@ async function page(over) {
 	return { ctx, node, L };
 }
 
+// The Providers tab with eight made-up providers installed (fixtures.mjs
+// FLEET): the case the tab is laid out for. One detail is open.
+async function fleetPage(run) {
+	const L = loadView({ uci: F.fleetUci(), rpc: F.fleetRpc(), plugins: F.fleetPlugins() });
+	const ctx = Object.create(L.spec);
+	const node = ctx.render(await ctx.load());
+	ctx.notice = () => ({});
+	await ctx.loadAccount('acme');
+	ctx.showTab('providers');
+	ctx.setProviderOpen('acme', true);
+	await new Promise((r) => setTimeout(r, 0));
+	if (run)
+		await run(ctx, L);
+	return { ctx, node, L };
+}
+
 // The frame header.ut builds around a view, with the menu the theme's script
 // fills in, and footer.ut's line.
 function html(body, modal) {
@@ -291,7 +308,8 @@ const M = { width: 390, height: 844, mobile: true };
 const SCENES = [
 	{ name: 'overview', vp: D },
 	{ name: 'overview-phone', vp: M },
-	{ name: 'accounts', vp: D, clip: '.bw-accounts' },
+	{ name: 'providers', vp: D, fleet: true },
+	{ name: 'providers-phone', vp: M, fleet: true },
 	{ name: 'instances', vp: D, clip: '#bw-instances' },
 	{ name: 'provider-choice', vp: D, modal: true,
 		run: (ctx) => ctx.showAddInstanceModal() },
@@ -365,7 +383,7 @@ async function main() {
 	mkdirSync(OUT, { recursive: true });
 	const manifest = [];
 	for (const s of SCENES) {
-		const { ctx, node, L } = await page(s.run);
+		const { ctx, node, L } = await (s.fleet ? fleetPage(s.run) : page(s.run));
 		tagSections(ctx);
 		const file = s.name + '.html';
 		writeFileSync(join(OUT, file), html(ser(node), s.modal ? modalHtml(L) : ''));

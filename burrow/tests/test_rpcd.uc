@@ -86,7 +86,8 @@ ok('rpcd object present', m != null);
 		'provider_rpc',
 		'login', 'refresh_session', 'logout', 'remove_device', 'provider_rpc_write',
 		'key_renew', 'apply', 'apply_start', 'rotate_now', 'disconnect',
-		'clear_credentials', 'create_instance', 'delete_instance', 'refresh_locations'
+		'clear_credentials', 'create_instance', 'delete_instance', 'refresh_locations',
+		'set_provider_options'
 	];
 	let missing = [];
 	for (let name in expected)
@@ -151,6 +152,43 @@ ok('rpcd object present', m != null);
 		[ type(m.provider_rpc.args.args), type(m.provider_rpc_write.args.args),
 		  exists(m.provider_rpc.args, 'method') ], [ 'object', 'object', true ]);
 	ok('create_instance declares the provider', exists(m.create_instance.args, 'provider'));
+}
+
+// 1b. While the package is being removed, and while another write holds the
+//     rpc write lock, every write method of the ACL refuses before it does
+//     anything. The list comes from the ACL, not from the code, so a write
+//     method added later and left out of the barrier fails here.
+{
+	let acl = json(readfile(HERE + '/../../luci-app-burrow/root/usr/share/rpcd/acl.d/luci-app-burrow.json'))['luci-app-burrow'];
+	let writes = acl.write.ubus.burrow;
+	ok('the ACL names write methods', length(writes) > 0);
+	// Arguments a write would act on, for every method: none is let through.
+	let args = { instance: 'main', provider: 'rpcauth', values: { region: 'north' }, method: 'bump', args: {},
+		payload: { token: 't' }, id: 'dev-1' };
+	let seed = () => ({ burrow: { globals: { '.type': 'globals' },
+		main: { '.type': 'instance', interface: 'burrow', provider: 'rpcauth', enabled: '1' } },
+		network: { burrow: { '.type': 'interface', auto: '1' } }, firewall: {} });
+	let refused = (why) => {
+		let out = [];
+		for (let name in writes) {
+			global.MOCK_UCI = seed();
+			let before = sprintf('%J', global.MOCK_UCI);
+			let r = m[name].call({ args: args });
+			if (type(r) != 'object' || r.code != 'busy' || index('' + r.error, why) < 0 ||
+			    sprintf('%J', global.MOCK_UCI) != before)
+				push(out, name);
+		}
+		return out;
+	};
+	_common.hold_for_uninstall();
+	eq('under the removal\'s hold every write method refuses and changes nothing', refused('being removed'), []);
+	unlink(_common.UNINSTALL_MARK);
+	let l = _common.acquire_owned_lock(_common.RPC_WRITE_LOCK);
+	ok('precondition: the rpc write lock is held', l != null);
+	eq('while another write holds the rpc write lock every write method refuses', refused('another change'), []);
+	_common.release_owned_lock(l);
+	ok('set_provider_options is among them', index(writes, 'set_provider_options') >= 0);
+	unlink(CTX.store_path('rpcauth'));
 }
 
 // Build a cache on disk for the read methods: seven countries, the three
@@ -672,6 +710,158 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 		m.provider_rpc.call({ args: { provider: 'local', method: 'echo', args: {} } }).code, 'unsupported');
 	eq('rpc arguments that are not an object arrive as an empty one',
 		m.provider_rpc.call(with_args({ method: 'echo', args: 'x' })).echo, {});
+
+	// A provider's own options: written by the backend, the provider-wide
+	// ones only, each checked, nothing else of the config touched.
+	{
+		let spo = (values, provider) => m.set_provider_options.call({ args: {
+			provider: (provider != null) ? provider : 'rpcauth', values: values } });
+		let base = () => ({ burrow: {
+			globals: { '.type': 'globals', rpcauth_tier: '2', other_option: 'kept' },
+			main: { '.type': 'instance', interface: 'burrow', provider: 'rpcauth', mtu: '1400',
+				rpcauth_port: '51820' } }, network: {} });
+		global.MOCK_UCI = base();
+		let before = json(sprintf('%J', global.MOCK_UCI));
+		eq('set_provider_options declares provider and values',
+			[ exists(m.set_provider_options.args, 'provider'), type(m.set_provider_options.args.values) ],
+			[ true, 'object' ]);
+		let r = spo({ region: 'north' });
+		eq('a provider-wide option is written and committed', [ r.ok, r.options,
+			global.MOCK_UCI.burrow.globals.rpcauth_region ], [ true, { region: 'north' }, 'north' ]);
+		let after = json(sprintf('%J', global.MOCK_UCI));
+		delete after.burrow.globals.rpcauth_region;
+		eq('and nothing else of the configuration changed', after, before);
+		eq('an empty value removes the option', [ spo({ region: '' }).ok,
+			global.MOCK_UCI.burrow.globals.rpcauth_region ], [ true, null ]);
+
+		global.MOCK_UCI = base();
+		before = sprintf('%J', global.MOCK_UCI);
+		r = spo({ colour: 'red' });
+		eq('an option the provider does not declare is refused, by name',
+			[ r.ok, r.code, r.option ], [ false, 'invalid_input', 'colour' ]);
+		r = spo({ port: '53' });
+		eq('an instance option is refused here, by name', [ r.ok, r.code, r.option ],
+			[ false, 'invalid_input', 'port' ]);
+		ok('and says where it belongs', index(r.error, 'each instance') >= 0);
+		r = spo({ region: 'North 1' });
+		eq('a value its declaration refuses is refused, by name', [ r.ok, r.code, r.option ],
+			[ false, 'invalid_input', 'region' ]);
+		r = spo({ tier: '9' });
+		eq('and a number out of range', [ r.ok, r.option ], [ false, 'tier' ]);
+		r = spo({ tier: 2 });
+		eq('a value that is not text is refused', [ r.ok, r.option ], [ false, 'tier' ]);
+		ok('and says it has to be text', index(r.error, 'has to be text') >= 0);
+		r = spo({ region: 'nowhere' });
+		eq('the provider\'s own check refuses, naming the option',
+			[ r.ok, r.code, r.option, r.error ], [ false, 'invalid_input', 'region', 'region nowhere is not served' ]);
+		r = spo({ tier: '3' });
+		eq('a refusal that names no option is still a refusal', [ r.ok, r.code, r.option ],
+			[ false, 'invalid_input', null ]);
+		r = spo({ region: 'north', colour: 'red' });
+		eq('one refused option refuses the whole write', r.ok, false);
+		eq('and nothing of a refused write is written', sprintf('%J', global.MOCK_UCI), before);
+		eq('no option at all is refused', spo({}).code, 'invalid_input');
+		eq('values that are not an object are refused',
+			m.set_provider_options.call({ args: { provider: 'rpcauth', values: 'region=north' } }).ok, false);
+		eq('the provider has to be named', spo({ region: 'north' }, '').code, 'invalid_input');
+		eq('an unknown provider is refused', spo({ region: 'north' }, 'nosuch').ok, false);
+
+		global.MOCK_UCI_REFUSE = [ 'burrow' ];
+		r = spo({ region: 'north' });
+		global.MOCK_UCI_REFUSE = [];
+		eq('a commit that fails is reported', [ r.ok, r.code ], [ false, 'config_write' ]);
+		ok('with the reason', index(r.error, 'I/O error') >= 0);
+
+		// Every change the write makes is checked. A cursor the way libuci
+		// keeps one: changes are staged in it until commit writes them, and
+		// revert drops them; `fault(op, option)` refuses one operation.
+		let staging = function(store, fault) {
+			let delta = {}, err = null;
+			let k = (s, o) => s + '|' + o;
+			let has = (c, s) => store[c] != null && store[c][s] != null;
+			return {
+				get: function(c, s, o) {
+					if (o == null)
+						return has(c, s) ? store[c][s]['.type'] : null;
+					if (exists(delta, k(s, o)))
+						return delta[k(s, o)];
+					return has(c, s) ? store[c][s][o] : null;
+				},
+				set: function(c, s, o, v) {
+					if ((fault && fault('set', o)) || !has(c, s)) {
+						err = has(c, s) ? 'Permission denied' : 'Entry not found';
+						return null;
+					}
+					delta[k(s, o)] = v;
+					return true;
+				},
+				delete: function(c, s, o) {
+					if ((fault && fault('delete', o)) || !has(c, s)) {
+						err = 'Permission denied';
+						return null;
+					}
+					delta[k(s, o)] = null;
+					return true;
+				},
+				commit: function(c) {
+					for (let key in delta) {
+						let p = split(key, '|');
+						if (delta[key] == null)
+							delete store[c][p[0]][p[1]];
+						else
+							store[c][p[0]][p[1]] = delta[key];
+					}
+					delta = {};
+					return true;
+				},
+				revert: function() { delta = {}; return true; },
+				error: function() { return err; }
+			};
+		};
+		let rp = _instance.provider('rpcauth').provider;
+		let stored = () => ({ burrow: { globals: { '.type': 'globals', rpcauth_region: 'east', rpcauth_tier: '2' },
+			main: { '.type': 'instance', provider: 'rpcauth' } } });
+		let st = stored(), want = sprintf('%J', st);
+		let cur = staging(st);
+		eq('a write through a staging cursor lands', [ _instance.set_provider_options(cur, rp,
+			{ region: 'north', tier: '' }).ok, st.burrow.globals.rpcauth_region, st.burrow.globals.rpcauth_tier ],
+			[ true, 'north', null ]);
+		st = stored();
+		cur = staging(st, (op, o) => op == 'set');
+		r = _instance.set_provider_options(cur, rp, { region: 'north' });
+		eq('a refused set is a failure, not a save', [ r.ok, (r.error || {}).code ], [ false, 'config_write' ]);
+		ok('naming what failed', index((r.error || {}).message || '', 'setting rpcauth_region') >= 0);
+		eq('and nothing is written', sprintf('%J', st), want);
+		st = stored();
+		cur = staging(st, (op, o) => op == 'delete');
+		r = _instance.set_provider_options(cur, rp, { region: '' });
+		eq('a refused delete is a failure too', [ r.ok, (r.error || {}).code ], [ false, 'config_write' ]);
+		eq('and the option stays', st.burrow.globals.rpcauth_region, 'east');
+		st = stored();
+		cur = staging(st, (op, o) => op == 'set' && o == 'rpcauth_tier');
+		r = _instance.set_provider_options(cur, rp, { region: 'north', tier: '3' });
+		eq('a failure after an earlier option was staged fails the whole write', [ r.ok, (r.error || {}).code ],
+			[ false, 'config_write' ]);
+		eq('and nothing of it is written', sprintf('%J', st), want);
+		eq('the staged option is taken back in the cursor too', cur.get('burrow', 'globals', 'rpcauth_region'), 'east');
+		st = { burrow: { other: { '.type': 'instance' } } };
+		want = sprintf('%J', st);
+		r = _instance.set_provider_options(staging(st), rp, { region: 'north' });
+		eq('a config without the section the options live in is refused', [ r.ok, (r.error || {}).code ],
+			[ false, 'config_write' ]);
+		ok('saying so', index((r.error || {}).message || '', 'no section main') >= 0);
+		eq('and is left as it was', sprintf('%J', st), want);
+		global.MOCK_UCI = { burrow: {}, network: {} };
+		r = spo({ region: 'north' });
+		eq('the same through rpcd', [ r.ok, r.code, global.MOCK_UCI.burrow ], [ false, 'config_write', {} ]);
+		global.MOCK_UCI = base();
+
+		let lock = _common.acquire_lock(RUN + '/burrow_provider_options.lock', 30);
+		r = spo({ region: 'north' });
+		_common.release_lock(lock);
+		eq('a write already running answers busy at once', [ r.ok, r.code ], [ false, 'busy' ]);
+		eq('and the lock is released after a write', spo({ region: 'south' }).ok, true);
+	}
 
 	// Refresh the session on demand: maintain() with force.
 	eq('refresh_session runs a forced maintain', [ m.refresh_session.call(P).ok,

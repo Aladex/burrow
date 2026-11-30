@@ -26,7 +26,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 test('the plugin loads in the page and the provider is usable', async () => {
 	const { ctx, page } = await mullvadPage();
 	assert.ok(ctx.usable('mullvad'), 'the Mullvad plugin was refused: ' + ctx.prov('mullvad').pluginProblem);
-	assert.match(text(ctx.bandEl), /Mullvad VPN account/);
+	assert.match(text(ctx.provListEl), /Mullvad VPN/);
 	assert.deepEqual(htmlAssignments(page), [], 'nothing on the page may go through innerHTML');
 });
 
@@ -95,7 +95,7 @@ test('the status card says how long the account is paid and how many devices it 
 test('an account without time left says so, and Check again asks Mullvad before reloading', async () => {
 	const { ctx, L } = await mullvadPage({ session: { logged_in: false, action: 'account_expired' },
 		rpc: { refresh_session: { ok: true } } });
-	const card = findAllClass(ctx.bandEl, 'bw-acct').find((c) => c.attrs['data-provider'] === 'mullvad');
+	const card = findAllClass(ctx.provListEl, 'bw-prov').find((c) => c.attrs['data-provider'] === 'mullvad');
 	assert.match(text(card), /no time left on the account/);
 	assert.match(text(card), /Add time to the account at mullvad\.net/);
 	assert.doesNotMatch(text(card), /Sign in/, 'an account without time is not a lost sign-in');
@@ -120,7 +120,7 @@ for (const [ name, answer, said ] of [
 	test(name + ' says so, and the page still reloads the status', async () => {
 		const { ctx, L } = await mullvadPage({ session: { logged_in: false, action: 'account_expired' },
 			rpc: { refresh_session: answer } });
-		const card = findAllClass(ctx.bandEl, 'bw-acct').find((c) => c.attrs['data-provider'] === 'mullvad');
+		const card = findAllClass(ctx.provListEl, 'bw-prov').find((c) => c.attrs['data-provider'] === 'mullvad');
 		const before = L.rpcCalls.length;
 		await findAllClass(card, 'cbi-button-apply')[0].attrs.click();
 		const errs = ctx._notices.filter((n) => n.kind === 'error');
@@ -133,7 +133,7 @@ for (const [ name, answer, said ] of [
 
 test('the sign-out note is on the signed-in card and in the notice after signing out', async () => {
 	const { ctx } = await mullvadPage({ rpc: { logout: { ok: true } } });
-	const card = findAllClass(ctx.bandEl, 'bw-acct').find((c) => c.attrs['data-provider'] === 'mullvad');
+	const card = findAllClass(ctx.provListEl, 'bw-prov').find((c) => c.attrs['data-provider'] === 'mullvad');
 	assert.match(text(card), /devices its instances registered stay on the account/);
 	await ctx.handleLogout('mullvad');
 	assert.ok(ctx._notices.some((n) => /Signed out of Mullvad VPN.*devices its instances registered stay/.test(n.text)));
@@ -172,12 +172,16 @@ test('a port outside Mullvad\'s ranges is refused on save; one inside is written
 	assert.equal(L.uciData.burrow.main.mullvad_port, undefined, 'the default is the absence of the option');
 });
 
-test('the port control reports its edits by name', async () => {
+test('the port is in the instance\'s form: an edit marks the form, not the Mullvad row', async () => {
 	const { ctx } = await mullvadPage();
-	const rev = ctx._editRev || 0;
+	const sec = findAllClass(ctx.formNode, 'bw-inst-settings');
+	assert.equal(sec.length, 1, 'no Mullvad section in the instance form');
+	assert.ok(sec[0].contains(portEl(ctx)), 'the port is not in the instance form');
+	assert.ok(!findAllClass(ctx.provListEl, 'bw-prov-detail')[0].contains(portEl(ctx)),
+		'the port is still on the Providers tab');
 	(portEl(ctx).listeners.input || []).forEach((fn) => fn());
-	assert.equal(ctx._optEdits.mullvad.port, ctx._editRev);
-	assert.ok(ctx._editRev > rev);
+	assert.equal(ctx._dirty, true);
+	assert.ok(ctx._provRows.mullvad.saveEl.classList.contains('hidden'), 'the row offers a Save for an instance option');
 });
 
 // ── the account's devices ─────────────────────────────────────────────────

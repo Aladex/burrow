@@ -90,7 +90,7 @@ Vier Arten, vom Anbieter erklärt:
 | `browser_srp` | Proton VPN | Der Browser führt SRP-6a aus (und bcrypt für die SRP-Version des Kontos) mit nativem `BigInt`, weil das ucode des Routers keine 2048-Bit-Modexp bewältigt, und der Router leitet lediglich die HTTP-Schritte weiter. Das Passwort erreicht den Router nie. Ein Zwei-Faktor-Code, wenn das Konto einen hat, ist ein zweiter Schritt. Danach hält der Router die Sitzung von selbst aufrecht (30 Tage Horizont, rotierende Refresh-Token) |
 | `token` | NordVPN | Das Access-Token aus dem Dashboard wird einmal gegen den Dienst geprüft und nur für root lesbar als Sitzung aufbewahrt. Es holt für jede Instanz den Schlüssel des Kontos |
 | `account_number` | Mullvad | Die Kontonummer wird gegen ein Access-Token getauscht, das der Daemon erneuert; die Nummer ist die Sitzung. Verbleibende bezahlte Zeit ist eine Eigenschaft des Kontos, nicht der Sitzung, und wird als solche gemeldet |
-| `none` | `burrow-wireguard` | Kein Konto, keine Anmeldekarte; die `.conf` wird über eine Schreibmethode des Anbieters importiert |
+| `none` | `burrow-wireguard` | Kein Konto, keine Anmeldung; die `.conf` wird über eine Schreibmethode des Anbieters importiert |
 
 Ein Konto je Anbieter und Router; jede Instanz eines Anbieters teilt es.
 

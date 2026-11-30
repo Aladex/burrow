@@ -168,7 +168,7 @@ them has a default, so a missing field is a defect, not an implied "no".
 
 | field | type | meaning | what the core and UI do with it |
 |---|---|---|---|
-| `login` | `'browser_srp' \| 'token' \| 'account_number' \| 'none'` | How the user signs in (§6.2). | The UI picks the plugin's login form. rpcd relays the payload unchanged. With `'none'`, no login card is shown and `session_status` always reports logged in. |
+| `login` | `'browser_srp' \| 'token' \| 'account_number' \| 'none'` | How the user signs in (§6.2). | The UI picks the plugin's login form. rpcd relays the payload unchanged. With `'none'`, no sign-in is offered and `session_status` always reports logged in. |
 | `hop_modes` | array of `{ id, entry, ipv6 }`, non-empty | The connection kinds the service offers. **The first entry is the default.** `id` matches `^[a-z][a-z0-9_]{0,31}$` and is the value of the instance's `option hop_mode`. `entry` is one of `'none'` (one server, one hop), `'fixed'` (the server record already encodes its entry, e.g. a Secure Core or Double VPN server) or `'select'` (the core picks a second server as the entry, §9). `ipv6` is a boolean: whether IPv6 can be routed into the tunnel in this mode at all. | The UI builds the hop-mode selector from it and the plugin labels it. Selection only ever considers servers whose `Server.hop_modes` lists the instance's mode. A Tor exit or a Secure Core server is never chosen by accident, and no mode falls back to another. For `'select'` modes the core also selects an entry server (§9). A server forwards IPv6 only if `Server.ipv6 && hop_mode.ipv6`. |
 | `ipv6` | `'none' \| 'per_server' \| 'all'` | Where tunnel IPv6 is decided: never, per server (`Server.ipv6` varies), or on every server (`Server.ipv6` always true). | `'none'`: the UI offers only `ipv6_mode` `block` and `off`. `'per_server'`: `auto`, the per-server badge and the `require_ipv6` option. `'all'`: `auto` without `require_ipv6`, because it would filter nothing. |
 | `dns` | array of `{ id, v4: [..], v6?: [..] }` or `{ id, from_registration: true }` | In-tunnel or provider resolver variants. `id` is the value of `option vpn_dns`; `'off'` is reserved by the core for "do not override DNS". `from_registration` means the resolvers come from the key registration (§8.2). | The DNS selector lists `off` plus these variants. The routing layer pushes the chosen addresses. The DNS stamp records the addresses, not just the variant id, so a change of addresses under the same id is applied too. |
@@ -370,7 +370,7 @@ due**.
 
 ### 6.5 `account_info(ctx)` → `{ ok, account }` (optional)
 
-Online, on demand, for the account card:
+Online, on demand, for the account line of the status card and the Providers tab:
 `account: { name?, plan?, expires_at?, devices_used?, devices_max? }`. With
 no session it returns `not_logged_in`.
 
@@ -658,8 +658,8 @@ the browser.
 - The page asks rpcd `providers` for the installed providers and loads each
   plugin with `L.require('burrow.provider.<id>')`. A plugin that is missing,
   or whose `contract_version` differs from the provider module's (and the
-  page's), is not used: the provider's account card says why, and the
-  provider is not offered when an instance is created.
+  page's), is not used: the provider's row on the Providers tab says why,
+  and the provider is not offered when an instance is created.
 
 ### 13.2 Members
 
@@ -669,17 +669,20 @@ per page, so a plugin may keep state on itself (form fields, a fetched list).
 | member | required | purpose |
 |---|---|---|
 | `contract_version` | yes | Must equal the provider module's `contract_version` and the page's. |
-| `id`, `label` | yes | The provider id and the translated service name. The name appears where a provider must be named: its account card, the provider choice, the instance list. |
+| `id`, `label` | yes | The provider id and the translated service name. The name appears where a provider must be named: its row on the Providers tab, the provider choice, the instance list. |
 | `hopModes` | yes | `{ <id>: { label, description?, statusNote? } }` for every declared hop mode. `description` is shown under the hop-mode selector; `statusNote` on the status card of an instance in that mode. |
 | `features` | yes | `{ <id>: { label, badge? } }` for every declared feature. `label` names the feature's filter in the server picker, `badge` its tag on a server row. |
 | `dns` | yes | `{ <id>: label }` for every DNS variant. The page appends the variant's addresses. |
 | `renderLogin(api)` | when `login` is not `'none'` | Returns the form for the current step (below). |
 | `submitLogin(api)` | when `login` is not `'none'` | Runs the steps that need no input from the user and answers with one outcome (below). |
-| `renderSettings(api)` | no | The provider-settings block (below). |
+| `renderSettings(api)` | no | The provider-settings block (below), shown in the detail of the provider's row and saved there. For the provider's `globals` options. |
+| `renderInstanceSettings(api)` | no | The block of the provider's `instance` options (Mullvad: the port), shown in the selected instance's form while that instance uses the provider, and saved with it (below). |
+| `summary(api)` | no | For a provider whose `login` is `'none'`: the short state of its row on the Providers tab and of its entry in the provider choice, a string (WireGuard: "2 files imported"), or nothing while it is not known. Without it the row says "no sign-in needed". A plugin whose summary changes calls `api.repaintRow()`. |
+| `rowAction(api)` | no | For a provider whose `login` is `'none'`: `{ label, handler }`, one button on its row (WireGuard: Import). The handler runs with the page as `this`; `api.openDetails()` opens the row's detail, where the settings block is. |
 | `describeServer(server, api)` | no | Extra text or nodes for a server row (Proton: the entry country of a Secure Core server). `api.countryLabel(code)` gives the localized country name. |
-| `renderAccount(info, api)` | no | The account line of the status card from `account_info` (a string or a node). Without it the page shows the plan and `devices_max`. |
+| `renderAccount(info, api)` | no | The account line from `account_info` (a string or a node), shown on the status card and in the detail of the provider's row (Mullvad: the paid time). Without it the page shows the plan and `devices_max`. |
 | `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. The handler runs with the page as `this`; a failure it meets is reported through `api.notice`. The page adds Sign out next to it (§13.3). |
-| `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown on the signed-in account card and after a sign-out. |
+| `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown in the detail of a signed-in provider's row, in the sign-out confirmation and after a sign-out. |
 
 Labels a plugin leaves out fall back to the id, so a forgotten one leaves a
 usable page. Server features a provider did not declare are never shown or
@@ -692,18 +695,37 @@ offered as a filter.
   side by side. An instance without a provider (a fresh install's `main`)
   chooses it in its form; with exactly one usable provider installed, that
   one is the form's choice from the start.
-- **Account cards:** one per installed provider whose `login` is not
-  `'none'`, driven by `session_state` (`logged_in`, `expires_at`, `action`).
-  `second_factor` resumes the sign-in at that step.
+- **Two tabs:** Instances (the status, the instances and the form) and
+  Providers. The open tab is named in the address (`#instances`,
+  `#providers`) and remembered by the browser.
+- **The Providers tab:** one row per installed provider, driven by
+  `session_state` (`logged_in`, `expires_at`, `action`) and, for a provider
+  whose `login` is `'none'`, by the plugin's `summary` and `rowAction`. A
+  row is the provider's name with a light, its state in a few words, how
+  many instances use it and its actions (Sign in, Enter code, Sign in
+  again, the plugin's `statusAction`; Update server list and Sign out when
+  signed in). An expander opens the detail: the explanation, the account
+  line (`renderAccount`), the instances and the settings block. The rows
+  are ordered by state, not by provider: those that instances use, then
+  those ready to use (signed in, or without a sign-in), then the rest, by
+  name within each group. Nothing in the page names a provider; any number
+  of them is laid out the same way. `second_factor` resumes the sign-in at
+  that step.
+- **On the Instances tab:** a provider that an instance uses and that needs
+  the user (not signed in, second factor, an expired session, an action, a
+  missing plugin) gets one warning line with a button to its row. Creating
+  an instance offers the providers in the Providers tab's order with their
+  state, and offers the sign-in at once when the chosen one is not signed
+  in.
 - **A session the provider keeps but cannot use:** `logged_in` false with an
   `action` other than `login` and `second_factor` (Mullvad's
-  `account_expired`) means the provider still holds the session. The card
+  `account_expired`) means the provider still holds the session. The row
   shows the plugin's `statusAction` for it (or the sign-in prompt when the
   plugin renders none) and **always also Sign out**, so the user can leave
   that session and sign in with another account. A plugin does not draw its
   own Sign out.
-- **Hop modes:** a select of the declared modes, the first being the default.
-  An `entry: 'select'` mode adds an entry-location choice.
+- **Hop modes:** a segmented control of the declared modes, the first being
+  the default. An `entry: 'select'` mode adds an entry-location choice.
 - **IPv6:** `'none'` offers `ipv6_mode` Block and Off only; `'per_server'`
   adds Automatic, the per-server badge, the "IPv6 only" picker filter and the
   `require_ipv6` option; `'all'` adds Automatic only. A hop mode whose `ipv6`
@@ -724,7 +746,7 @@ form and the steps. `api` for both calls:
 | field | meaning |
 |---|---|
 | `provider` | The provider id. |
-| `step` | `''` at the start, the `next.step` the plugin last answered, or `'second_factor'` when a pending sign-in is resumed from the account card. |
+| `step` | `''` at the start, the `next.step` the plugin last answered, or `'second_factor'` when a pending sign-in is resumed from the provider's row. |
 | `data` | That step's `data`, if any. |
 | `state` | A scratch object of the plugin's that survives closing and reopening the dialog (Proton keeps the username there). It is cleared after a successful sign-in. |
 | `login(payload)` | Relays `payload` to rpcd `login` unchanged and resolves with its answer: `{ ok, data? }`, `{ ok: false, next }` or `{ ok: false, error, code, retry_after? }`. It rejects only when the call itself fails. |
@@ -747,29 +769,54 @@ the browser: the plugin turns it into a proof and relays only that.
 
 ### 13.5 Provider settings
 
-`renderSettings(api)` is called once per page and returns
-`{ node, validate?, collect?, reset? }`. `node` is shown on the provider's
-account card, or, for a provider whose `login` is `'none'`, in a settings
-section of its own; either way it is kept across repaints. The page calls `validate()` before
-a save (a message refuses the save and is shown), `collect()` when it writes
-the form into uci, and `reset(keep)` whenever it rebuilds the form from uci.
+Two blocks, each `{ node, validate?, collect?, reset? }`, for the two
+scopes of a provider's options (§11):
+
+- `renderSettings(api)` is called once per page. `node` is shown in the
+  detail of the provider's row on the Providers tab, whatever the
+  provider's `login`, and is kept across repaints. It has a Save and a
+  Discard of its own in that detail, shown once a control reported an edit
+  with `api.markDirty(name)`. Save calls `validate()` (a message refuses
+  the save and is shown in the row) and `collect()`, then commits: it writes
+  this provider's options only, validates and reconnects no instance, and
+  the option takes effect when the backend next reads it. Here `set()`
+  fills a draft of the row's own, never LuCI's uci model or the browser's
+  uci session, whose save sends everything staged in it. The row's Save
+  sends the draft to rpcd `set_provider_options { provider, values }`: the
+  core checks every name against the provider's declared `globals` options
+  and every value against its declaration and the provider's
+  `validate_options()`, writes only those options and commits the config
+  itself, under its own lock, and answers `{ ok, options }` or an error
+  naming the `option`. A refused or failed save leaves nothing anywhere to
+  take back, and Save shows why. `get()` reads the saved values. While a
+  save runs the row's buttons are out of reach. When it
+  succeeds the page calls `reset(keep)`, `keep` naming the options edited
+  while it ran: those keep their newer value and the row stays unsaved.
+  Discard calls `reset([])`. The instance form neither collects nor resets
+  this block. Its `api` reaches the `globals` options; an `instance` option
+  is out of its reach (`get` answers nothing, `set` does nothing).
+- `renderInstanceSettings(api)` is called whenever the instance form is
+  built, while the selected instance uses the provider. `node` is shown in
+  that form in a section named after the provider. `validate()` runs with
+  the form's own checks before Save and reconnect, `collect()` when the form
+  is written into uci; Discard rebuilds the form, and with it the block.
+  Its `api` reaches the `instance` options of the selected instance only,
+  and `markDirty()` marks the form.
+
 `reset(keep)` puts every option's control back on uci except the options
-named in `keep`, an array. `keep` is empty on a full rebuild (first render,
-discard, save). After a transition (another instance selected, a provider
-picked, the selected instance deleted) it names the globals options whose
-control the user edited while the transition was loading: the settings
-stay editable then, and such an edit is newer than uci. Instance-scoped
-options are never in `keep`: they always load from the instance the form is
-now on. A control reports its edit with `api.markDirty(name)`; an edit
-reported without a name counts for every globals option of the provider.
-`api`:
+named in `keep`, an array, and takes what uci holds as the saved value from
+then on (a control that offers the saved value keeps offering it). A plugin written
+for the earlier single block keeps working for its `globals` options; its
+`instance` options have to move to `renderInstanceSettings`. `api` (both
+blocks):
 
 | field | meaning |
 |---|---|
-| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: `globals`, or the selected instance. An instance-scoped option exists only while the selected instance uses this provider; otherwise `get` answers nothing and `set` does nothing, so `reset()` and `collect()` follow the instance the form is on. An empty value removes the option. |
+| `get(name)`, `set(name, value)` | Read and write the option `<id>_<name>` in the section its declaration's `scope` names: `globals` for `renderSettings`, the selected instance for `renderInstanceSettings`, and only while that instance uses this provider. An option of the other scope, or of another provider's instance, is out of reach: `get` answers nothing and `set` does nothing. An empty value removes the option. |
 | `valid(name, value)` | The option's declaration applied to `value`: type, `values`, `min`/`max`, `pattern` (§11). |
 | `rpc(method, args)`, `rpcWrite(method, args)` | rpcd `provider_rpc` and `provider_rpc_write` for this provider (§12). |
-| `markDirty(name?)` | Marks the form edited and enables Save and Discard. `name` is the option whose control changed (see `reset(keep)`). |
+| `markDirty(name?)` | `renderSettings`: offers the row's Save and Discard. `renderInstanceSettings`: marks the instance form edited. `name` is the option whose control changed. |
+| `openDetails()`, `repaintRow()` | Open the detail of the provider's row; redraw the row after something `summary` reads has changed. |
 | `uci`, `option(name)`, `section(name)`, `declaration(name)`, `notice(…)`, `nodes(v)` | LuCI's uci model and small helpers. |
 
 ### 13.6 What the plugin never sees
@@ -907,7 +954,7 @@ change.
 | function | what Nord does |
 |---|---|
 | identity | `id: 'nord'`, `name: 'NordVPN'` |
-| capabilities | `login: 'token'`; `hop_modes: [single (none, ipv6 false), multihop (fixed, ipv6 false), onion (none, ipv6 false)]`. These ids are the Nord package's own `hop_mode` values. `ipv6: 'none'`; `dns: [standard: 103.86.96.100, 103.86.99.100; threat: 103.86.96.96, 103.86.99.99]` (also today's `vpn_dns` values); `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `options: []`. No `maintain` and no `account_info`: a static token has nothing to refresh, and the API has no account card to show. |
+| capabilities | `login: 'token'`; `hop_modes: [single (none, ipv6 false), multihop (fixed, ipv6 false), onion (none, ipv6 false)]`. These ids are the Nord package's own `hop_mode` values. `ipv6: 'none'`; `dns: [standard: 103.86.96.100, 103.86.99.100; threat: 103.86.96.96, 103.86.99.99]` (also today's `vpn_dns` values); `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `options: []`. No `maintain` and no `account_info`: a static token has nothing to refresh, and the API has no account line to show. |
 | session_status | `logged_in` = a token is stored. No expiry. |
 | login | `{ token }` (64 hex; surrounding whitespace from a paste is trimmed, the case is kept). A malformed token is `bad_credentials` without a request. `GET /v1/users/services/credentials` with Basic `token:<t>` verifies it; 401/403 → `bad_credentials`. **Change:** the token is kept in `ctx.secrets`, root-only (today it is used once and discarded), so new instances and key refreshes work without asking for it again. The same answer carries the account's OpenVPN service username and password: they are never kept. |
 | logout | Forget the token. Nothing to revoke on the service: the token stays valid until the user revokes it in the dashboard. The sign-out is the delete: when the secret store cannot delete the token (unreadable, unwritable or locked), the result is a `provider` failure, not `ok`, because the session is not over. |

@@ -54,7 +54,7 @@ apk add luci-app-burrow burrow-proton
 ```
 
 Log out of LuCI and back in after installing, then open **VPN → burrow**.
-Press **Sign in** on the account card of your provider, pick the locations of
+Press **Sign in** on your provider's row under **Providers**, pick the locations of
 the `main` instance and press **Save and reconnect**. Without LuCI, install
 `burrow` and the provider package alone and work through
 [Configuration](docs/configuration.md) and the

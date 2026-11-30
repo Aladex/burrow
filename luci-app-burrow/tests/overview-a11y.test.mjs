@@ -302,7 +302,7 @@ function stateCard(status) {
 	return ctx;
 }
 
-// An account card for a signed-in provider, optionally with a plugin
+// The Providers tab row of a signed-in provider, optionally with a plugin
 // settings block that holds a focusable control.
 function accountCard(withSettings) {
 	const over = withSettings ? {
@@ -313,7 +313,7 @@ function accountCard(withSettings) {
 	} : {};
 	const rec = F.record({ plugin: F.plugin(over) });
 	const ctx = F.ctxWith(spec, { refs: {} }, rec);
-	ctx.bandEl = El('div', { class: 'bw-accounts' });
+	ctx.provListEl = El('div', { class: 'bw-accounts' });
 	ctx.renderBand();
 	return { ctx, plugin: rec.plugin };
 }
@@ -344,22 +344,51 @@ test('the repaint restores the same control, not merely something', () => {
 		'focus landed on ' + JSON.stringify(back && text(back)));
 });
 
-test('focus inside the account card survives its repaint', () => {
+const byKey = (el, key) => findAllClass(el, 'cbi-button').concat(findAllClass(el, 'bw-rowbtn'))
+	.find((b) => b.attrs['data-bw-focus'] === key);
+
+test('focus on a provider row\'s action survives its repaint', () => {
 	resetFocus();
 	const { ctx } = accountCard();
-	findOneClass(ctx.bandEl, 'bw-kebab').focus();
+	const before = byKey(ctx.provListEl, 'sign-out');
+	before.focus();
 	ctx.renderBand();
-	assert.equal(fakeDocument.activeElement, findOneClass(ctx.bandEl, 'bw-kebab'));
+	const after = byKey(ctx.provListEl, 'sign-out');
+	assert.notEqual(after, before, 'the repaint really does rebuild the row');
+	assert.equal(fakeDocument.activeElement, after);
+});
+
+test('focus on a provider row\'s expander survives its repaint, and the expander says its state', () => {
+	resetFocus();
+	const { ctx } = accountCard();
+	const exp = byKey(ctx.provListEl, 'exp');
+	assertOperable(exp, 'the expander');
+	assert.equal(exp.attrs['aria-expanded'], 'false');
+	assert.equal(exp.attrs['aria-controls'], 'bw-prov-detail-' + F.PID);
+	exp.focus();
+	exp.attrs.click(EV);
+	const back = fakeDocument.activeElement;
+	assert.equal(back && back.attrs['data-bw-focus'], 'exp', 'focus left the expander it pressed');
+	assert.equal(back.attrs['aria-expanded'], 'true');
 });
 
 test('focus on a control of the provider settings survives the repaint', () => {
-	// The settings block is built once and kept, but the card repaint takes
-	// it out and puts it back, and a browser blurs what it removes.
+	// The settings block is built once and kept: the poll's repaint never
+	// takes it out of the page.
+	resetFocus();
+	const { ctx, plugin } = accountCard(true);
+	ctx.setProviderOpen(F.PID, true);
+	plugin.sel.focus();
+	assert.equal(fakeDocument.activeElement, plugin.sel, 'precondition: the open detail is focusable');
+	ctx.renderBand();
+	assert.equal(fakeDocument.activeElement, plugin.sel);
+});
+
+test('a closed provider detail cannot hold the keyboard', () => {
 	resetFocus();
 	const { ctx, plugin } = accountCard(true);
 	plugin.sel.focus();
-	ctx.renderBand();
-	assert.equal(fakeDocument.activeElement, plugin.sel);
+	assert.notEqual(fakeDocument.activeElement, plugin.sel, 'a hidden control took focus');
 });
 
 test('a repaint does not steal focus from outside the card', () => {
