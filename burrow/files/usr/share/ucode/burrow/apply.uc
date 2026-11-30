@@ -381,7 +381,7 @@ function commit_routing(uci, routing, iface, status) {
 	};
 	if (routing.changed_firewall) {
 		committed('firewall');
-		run([ _routing.FIREWALL_INIT, 'reload' ]);
+		_routing.reload_firewall();
 	}
 	if (routing.changed_network) {
 		committed('network');

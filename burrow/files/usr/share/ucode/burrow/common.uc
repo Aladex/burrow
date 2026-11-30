@@ -976,6 +976,17 @@ function run(argv) {
 	return { code: code, stdout: out };
 }
 
+// run(), with the command's standard error in `stdout` as well, for a command
+// whose complaints are for the caller to judge rather than for the terminal.
+function run_merged(argv) {
+	let proc = popen(join(' ', map(argv, sh_quote)) + ' 2>&1', 'r');
+	if (!proc)
+		return { code: -1, stdout: '' };
+	let out = proc.read('all') || '';
+	let code = proc.close();
+	return { code: code, stdout: out };
+}
+
 // ── Commands under a deadline ────────────────────────────────────────────
 // An operation that promises to end by a given time (a rotation, rollback
 // included) sets that deadline here, and the commands that can block on its
@@ -1418,7 +1429,7 @@ return {
 	load_settings, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log, log_write, log_to,
 	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
 	process_identity,
-	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
+	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,

@@ -1259,6 +1259,19 @@ function owe_firewall() {
 	return _common.atomic_write(FIREWALL_PENDING, sprintf('%d.%d\n', time(), clock()[1]));
 }
 
+// Reload the firewall: { code, stdout }. fw4 prints a warning for every option
+// it does not know on each reload, burrow's own markers (burrow_role,
+// burrow_iface: how it finds its sections again) and whatever the owner's
+// configuration carries, so what it says is kept from the terminal and the
+// log while the reload succeeds, and logged with the failure when it does not.
+function reload_firewall() {
+	let r = _common.run_merged([ FIREWALL_INIT, 'reload' ]);
+	if (r.code != 0)
+		_common.log(sprintf('the firewall did not accept the reload (exit %d): %s', r.code,
+			trim(replace(r.stdout, /\n+/g, ' | ')) || 'it said nothing'));
+	return r;
+}
+
 // Reload the firewall when the record says one is owed, and keep the record
 // while it is refused. The removal writes the record before it commits
 // anything (burrow.apply uninstall), and a record it cannot write fails the
@@ -1268,10 +1281,9 @@ function owe_firewall() {
 function activate_firewall() {
 	if (!stat(FIREWALL_PENDING))
 		return true;
-	let r = run([ FIREWALL_INIT, 'reload' ]);
+	let r = reload_firewall();
 	if (r.code != 0) {
-		_common.log('the firewall did not accept the reload (exit ' + r.code + '); the rules ' +
-			'removed for the uninstall are not unloaded yet — the removal is retried');
+		_common.log('the rules removed for the uninstall are not unloaded yet; the removal is retried');
 		return false;
 	}
 	unlink(FIREWALL_PENDING);
@@ -3217,5 +3229,5 @@ return { MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force,
 	stack_refusal, route_device, reconcile_endpoint_guard, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
-	FIREWALL_INIT, FIREWALL_PENDING, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
+	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
 	odhcpd_owed, odhcpd_paid, uninstall };
