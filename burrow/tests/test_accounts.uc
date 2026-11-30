@@ -126,8 +126,10 @@ function base_config() {
 		uci.get('burrow', 'accounts', 'seq') ], [ 'accounts', '1' ]);
 	let b = A.create(uci, 'rpcauth', 'Work');
 	eq('the next account takes the next number, whatever its provider', b.account.id, 'rpcauth2');
-	eq('a label another account has is refused, whatever its case', A.create(uci, 'local', 'home').code, 'label_taken');
-	eq('a renamed label is checked the same way', A.rename(uci, 'rpcauth2', 'HOME').code, 'label_taken');
+	// Labels are compared exactly, after trimming: case is not folded.
+	eq('a label another account has, exactly, is refused', A.create(uci, 'local', ' Home ').code, 'label_taken');
+	eq('a rename to it too', A.rename(uci, 'rpcauth2', 'Home').code, 'label_taken');
+	ok('one that differs in case is another label', A.rename(uci, 'rpcauth2', 'home').ok === true);
 	ok('a rename changes the label alone', A.rename(uci, 'rpcauth2', 'Office').ok === true &&
 		uci.get('burrow', 'rpcauth2', 'label') == 'Office' && uci.get('burrow', 'rpcauth2', 'n') == '2');
 	eq('a name that is no label is refused', [ A.create(uci, 'local', '').code, A.create(uci, 'local', 'a\nb').code,
@@ -147,6 +149,10 @@ function base_config() {
 	ok('one of 33 is not', A.validate_label(cyr(33)) == null);
 	ok('a Cyrillic name is taken as it is', A.rename(uci, 'rpcauth2', 'Работа').ok === true &&
 		uci.get('burrow', 'rpcauth2', 'label') == 'Работа');
+	eq('the same one again is refused, on an add and a rename', [ A.create(uci, 'local', 'Работа').code,
+		A.rename(uci, 'local1', 'Работа').code ], [ 'label_taken', 'label_taken' ]);
+	ok('one that differs in case is another', A.rename(uci, 'local1', 'работа').ok === true);
+	A.rename(uci, 'local1', 'Home');
 	A.rename(uci, 'rpcauth2', 'Office');
 
 	// Removed ids are never given out again.
@@ -166,6 +172,7 @@ function base_config() {
 	eq('a counter that is no number is rebuilt from the floor', A.create(uci, 'local', 'Bad counter').account.id,
 		'local6');
 	eq('and rewritten', uci.get('burrow', 'accounts', 'seq'), '6');
+	ok('an add that differs from a label only in case is another label', A.create(uci, 'local', 'again').ok === true);
 	for (let i = length(A.accounts(uci)); i < A.MAX_ACCOUNTS; i++)
 		A.create(uci, 'local', 'Filler ' + i);
 	eq('the cap: eight accounts, and no ninth', [ length(A.accounts(uci)), A.create(uci, 'local', 'Ninth').code ],
@@ -315,7 +322,18 @@ function account_with_state(uci, label) {
 	eq('recorded, but the section cannot be deleted: stage 6', [ r.stage, C.deleted_accounts().ids[x.id] != null ],
 		[ 6, true ]);
 	ok('it counts as removed meanwhile', C.account_dead(x.id) && x.ctx.secrets.set('token', 'x') === false);
+	// The retry signs out again, with a pass of its own: for an id already
+	// recorded as removed, that pass writes nothing either.
+	let P = I.provider('local').provider;
+	let real_logout = P.logout, again = null;
+	P.logout = function(ctx) {
+		again = ctx.secrets.set('again', 'x');
+		return real_logout(ctx);
+	};
 	r = A.remove(uci, x.id);
+	P.logout = real_logout;
+	ok('a retry\'s sign-out writes nothing for an id already recorded as removed', again === false &&
+		stat(x.store) == null);
 	ok('the retry finishes', r.ok === true && uci.get('burrow', x.id) == null && stat(C.account_hold_path(x.id)) == null,
 		sprintf('%J', [ r, uci.get('burrow', x.id), stat(C.account_hold_path(x.id)) != null ]));
 	let lines = split(trim(readfile(C.ACCOUNTS_DELETED)), '\n');
@@ -345,6 +363,62 @@ function account_with_state(uci, label) {
 		stat(x.store) == null);
 	ok('the record refuses whatever token is offered', C.account_write_allowed(x.id, 'anything') === false &&
 		C.account_write_allowed(x.id, null) === false);
+
+	// The token cannot be taken back from the hold when the sign-out returns:
+	// the context it left behind is refused all the same.
+	let v = account_with_state(uci, 'Withdrawal fails');
+	saved = null;
+	P.logout = function(ctx) {
+		saved = ctx;
+		return real(ctx);
+	};
+	let real_aw = C.atomic_write, writes = 0;
+	C.atomic_write = function(p, d, m) {
+		// The hold: written, then with the token, then without it (refused).
+		if (p == C.account_hold_path(v.id) && ++writes == 3)
+			return false;
+		return real_aw(p, d, m);
+	};
+	r = A.remove(uci, v.id);
+	C.atomic_write = real_aw;
+	P.logout = real;
+	ok('setup: the token could not be taken back, stage 3', r.stage == 3 && C.account_hold_token(v.id) != null,
+		sprintf('%J', r));
+	ok('a write through the sign-out\'s saved context is refused after it returned',
+		saved.secrets.set('late', 'x') === false);
+	ok('even with the token still in the hold', C.account_write_allowed(v.id, C.account_hold_token(v.id)) === false);
+	ok('the retry finishes', A.remove(uci, v.id).ok === true);
+	ok('and the record still refuses the token for good', saved.secrets.set('later', 'x') === false &&
+		stat(v.store) == null);
+
+	// A sign-out that throws: the removal goes on, noting it, and its pass is
+	// closed all the same.
+	let u = account_with_state(uci, 'Logout throws');
+	let tok = null;
+	P.logout = function(ctx) {
+		tok = C.account_hold_token(u.id);
+		saved = ctx;
+		die('the provider failed');
+	};
+	r = A.remove(uci, u.id);
+	P.logout = real;
+	ok('a sign-out that throws: the removal goes on, and says so', r.ok === true && tok != null &&
+		length(filter(r.notes, (n) => index(n, 'signing out at the service failed') == 0)) == 1, sprintf('%J', r));
+	ok('and its pass is closed: the context it was given writes nothing', saved.secrets.set('late', 'x') === false &&
+		C.account_write_allowed(u.id, tok) === false);
+
+	// While the sign-out runs, its pass opens the store only with the token
+	// the hold carries: a hold that no longer carries it refuses the pass.
+	let q = account_with_state(uci, 'Hold changed');
+	let inside = null;
+	P.logout = function(ctx) {
+		writefile(C.account_hold_path(q.id), '1\n');
+		inside = ctx.secrets.set('inside', 'x');
+		return real(ctx);
+	};
+	A.remove(uci, q.id);
+	P.logout = real;
+	ok('a sign-out whose token is gone from the hold writes nothing', inside === false);
 
 	// Held, the sign-out over: the token it had is withdrawn.
 	let y = account_with_state(uci, 'Held logout');

@@ -8,6 +8,11 @@
 #   UCODE=/path/to/ucode          (default: ucode from PATH)
 #   UCODE_EXTRA_L="/builddir/*.so" (extra -L pattern, e.g. host-built fs.so/math.so)
 
+# One collation everywhere: the test files run in the order their names sort
+# in, and that order must not change with the machine's locale.
+LC_ALL=C
+export LC_ALL
+
 here="$(cd "$(dirname "$0")" && pwd)"
 lib="$here/../files/usr/share/ucode"
 mocks="$here/mocks"

@@ -1094,11 +1094,27 @@ function account_hold_token(id) {
 	return m ? m[1] : null;
 }
 
+// The passes of sign-outs running in this process right now: token -> the
+// account. A removal opens one just before its sign-out and closes it as
+// soon as the sign-out returns, whatever happened (burrow.account remove).
+// A context only lives in the process that made it, so a context saved from
+// the sign-out finds its pass closed afterwards, here, whatever the hold on
+// disk still says.
+let open_passes = {};
+
+function open_removal_pass(id, token) {
+	open_passes[token] = id;
+}
+
+function close_removal_pass(token) {
+	delete open_passes[token];
+}
+
 // Whether a write for account `id` may happen, with `pass` the token a
 // removal gave its own sign-out (or null). Never for a removed account,
-// whatever the caller holds. During a removal only with the token the hold
-// carries right now: the removal takes it back once the sign-out is over, so
-// a context kept from it is refused like any other. Fails closed.
+// whatever the caller holds. During a removal only with a pass that is still
+// open in this process (the sign-out has not returned yet) and is the token
+// the hold carries. Fails closed.
 function account_write_allowed(id, pass) {
 	if (!validate_account_id(id))
 		return false;
@@ -1107,8 +1123,10 @@ function account_write_allowed(id, pass) {
 		return false;
 	if (stat(account_hold_path(id)) == null)
 		return true;
+	if (pass == null || open_passes[pass] !== id)
+		return false;
 	let token = account_hold_token(id);
-	return pass != null && token != null && pass === token;
+	return token != null && pass === token;
 }
 
 // Whether account `id` is being removed or was removed: nothing may be
@@ -1149,5 +1167,5 @@ return {
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
-	account_write_allowed
+	account_write_allowed, open_removal_pass, close_removal_pass
 };

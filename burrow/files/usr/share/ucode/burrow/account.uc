@@ -70,6 +70,8 @@ function characters(text) {
 }
 
 // A label: 1 to LABEL_MAX characters, one line, no control characters.
+// Two accounts never have the same label, compared exactly after trimming:
+// case is not folded, since that cannot be done right for every alphabet.
 function validate_label(label) {
 	if (type(label) != 'string')
 		return null;
@@ -180,8 +182,8 @@ function create(uci, provider, label) {
 		if (length(all) >= MAX_ACCOUNTS)
 			return fail('limit', sprintf('at most %d accounts can be added', MAX_ACCOUNTS));
 		for (let a in all)
-			if (lc('' + a.label) == lc(l))
-				return fail('label_taken', 'another account already has this name');
+			if ('' + a.label == l)
+				return fail('label_taken', 'another account already has exactly this name');
 		let d = _common.deleted_accounts();
 		if (!d.ok)
 			return fail('state', 'the record of removed accounts cannot be read; nothing was added');
@@ -220,8 +222,8 @@ function rename(uci, id, label) {
 		if (_common.account_dead(id))
 			return fail('account_removed', 'the account is being removed');
 		for (let o in accounts(uci))
-			if (o.id != id && lc('' + o.label) == lc(l))
-				return fail('label_taken', 'another account already has this name');
+			if (o.id != id && '' + o.label == l)
+				return fail('label_taken', 'another account already has exactly this name');
 		uci.set('burrow', id, 'label', l);
 		if (!uci.commit('burrow')) {
 			uci.revert('burrow');
@@ -360,12 +362,23 @@ function remove(uci, id, opts) {
 	let pr = a.provider ? _instance.provider(a.provider) : { ok: false };
 	if (pr.ok) {
 		// The sign-out may still write the account's store (it empties it): it
-		// gets a token, carried by the hold only while it runs. A context it
-		// left behind is refused afterwards like any other.
+		// gets a pass, open only while it runs — closed in this process as
+		// soon as it returns, whatever happens next — and carried by the hold
+		// meanwhile. A context it left behind is refused afterwards like any
+		// other, even if the hold cannot be rewritten without the token.
 		let token = new_token();
 		if (!_common.atomic_write(hold, sprintf('%d %s\n', time(), token), 0o600))
 			return fail('state', 'the removal could not be marked; it is retried', { stage: 3 });
-		let r = _instance.call(pr.provider, 'logout', { uci: uci, scope: scope, removal_pass: token }, []);
+		_common.open_removal_pass(id, token);
+		let r = null, raised = null;
+		try {
+			r = _instance.call(pr.provider, 'logout', { uci: uci, scope: scope, removal_pass: token }, []);
+		} catch (e) {
+			raised = e;
+		}
+		_common.close_removal_pass(token);
+		if (raised)
+			die(raised);
 		if (!_common.atomic_write(hold, sprintf('%d\n', time()), 0o600))
 			return fail('state', 'the removal could not be marked; it is retried', { stage: 3 });
 		if (!r.ok)
