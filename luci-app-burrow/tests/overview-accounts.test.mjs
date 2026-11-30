@@ -984,3 +984,99 @@ test('a list asked for before a rename cannot put the old name back while the re
 	await renaming;
 	assert.equal(ctx.accountLabel('acme1'), 'Office');
 });
+
+// ── the device count after a registration came or went ───────────────────
+// The plan line of an account (devices used of the plan's) is a live call,
+// asked again for the account whose registration changed and for it alone,
+// the way a sign-in does: a connect or a key renewal registers, a delete or
+// a device removed releases, a move does both on the two accounts.
+
+async function counted(rpc) {
+	const used = { acme1: 1, acme2: 1 };
+	const r = await page({
+		sessions: { acme2: { logged_in: true } },
+		rpc: Object.assign({
+			account: (aid) => ({ ok: true, account: { plan: 'Plus', devices_max: 5, devices_used: used[aid] } }),
+			key_renew: { ok: true },
+			delete_instance: { ok: true }
+		}, rpc || {})
+	});
+	await r.ctx.loadAccount('acme1');
+	await r.ctx.loadAccount('acme2');
+	r.used = used;
+	r.asked = () => calls(r.L, 'account').map((a) => a[0]);
+	return r;
+}
+const fact = (ctx, aid) => ctx.accountFact(aid) || '';
+
+test('a connect asks the instance\'s account again, and only it', async () => {
+	const r = await counted();
+	assert.match(fact(r.ctx, 'acme1'), /Plus, up to 5 devices/);
+	const before = r.asked().length;
+	r.used.acme1 = 2;
+	await r.ctx.handleConnect();
+	assert.deepEqual(r.asked().slice(before), [ 'acme1' ]);
+	assert.equal(r.ctx._acctInfo.acme1.devices_used, 2);
+	assert.equal(r.ctx._acctInfo.acme2.devices_used, 1);
+});
+
+test('the account asked after a connect is the instance\'s, even when the form moved on meanwhile', async () => {
+	const r = await counted();
+	const before = r.asked().length;
+	r.used.acme1 = 3;
+	r.ctx.applyAsync = () => { r.ctx.instance = 'media'; return Promise.resolve({ state: 'success', gateway: 'X#1' }); };
+	await r.ctx.handleConnect();
+	assert.deepEqual(r.asked().slice(before), [ 'acme1' ]);
+	assert.equal(r.ctx._acctInfo.acme1.devices_used, 3);
+});
+
+test('a key renewal asks the instance\'s account again', async () => {
+	const r = await counted();
+	const before = r.asked().length;
+	r.used.acme1 = 2;
+	await r.ctx.handleRenewKey();
+	assert.deepEqual(r.asked().slice(before), [ 'acme1' ]);
+	assert.equal(r.ctx._acctInfo.acme1.devices_used, 2);
+});
+
+test('a move asks both accounts again: the one left and the one joined', async () => {
+	const r = await counted();
+	const before = r.asked().length;
+	r.used.acme1 = 0;
+	r.used.acme2 = 2;
+	await r.ctx.doAccountChange('main', 'acme2', {}, []);
+	assert.deepEqual(r.asked().slice(before).sort(), [ 'acme1', 'acme2' ]);
+	assert.equal(r.ctx._acctInfo.acme1.devices_used, 0);
+	assert.equal(r.ctx._acctInfo.acme2.devices_used, 2);
+	assert.match(text(rowOf(r.ctx, 'acme2')), /Plus/);
+});
+
+test('deleting an instance asks the account it used again', async () => {
+	const r = await counted();
+	const before = r.asked().length;
+	r.used.acme2 = 0;
+	await r.ctx.deleteInstance('media');
+	assert.deepEqual(r.asked().slice(before), [ 'acme2' ]);
+	assert.equal(r.ctx._acctInfo.acme2.devices_used, 0);
+});
+
+test('a device removed through the plugin asks that account again', async () => {
+	const r = await counted();
+	const before = r.asked().length;
+	r.used.acme2 = 0;
+	await r.ctx.accountApi('acme2').removeDevice('d1');
+	await tick();
+	assert.deepEqual(r.asked().slice(before), [ 'acme2' ]);
+	assert.equal(r.ctx._acctInfo.acme2.devices_used, 0);
+});
+
+test('a move the core answers with a new plan to confirm changed nothing, and asks no account again', async () => {
+	const r = await counted({ set_instance_account: () => ({ code: 'confirm', needs: [], plan: plan() }) });
+	let shown = 0;
+	r.ctx.showAccountChangeModal = () => { shown++; return Promise.resolve(null); };
+	const before = r.asked().length;
+	await r.ctx.doAccountChange('main', 'acme2', {}, []);
+	assert.equal(shown, 1, 'the new plan was not shown');
+	assert.deepEqual(r.asked().slice(before), []);
+	assert.equal(r.L.uciData.burrow.main.account, 'acme1');
+});

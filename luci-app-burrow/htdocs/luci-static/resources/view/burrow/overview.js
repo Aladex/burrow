@@ -1502,6 +1502,9 @@ return view.extend({
 		// last.
 		var before = (this.instances || []).map(function (x) { return x.instance; });
 		var at = before.indexOf(name);
+		// Its account loses the instance's device: asked again once it is gone.
+		var aid = uci.get('burrow', name, 'account') || '';
+		var deleted = false;
 		var n = this.notice(_('Deleting instance "%s"…').format(name), 'info');
 		return callDeleteInstance(name).then(L.bind(function (res) {
 			this.dismiss(n);
@@ -1509,6 +1512,7 @@ return view.extend({
 				this.notice(_('Delete failed: %s').format(res.error), 'error');
 				return;
 			}
+			deleted = true;
 			this.notice(_('Instance "%s" deleted.').format(name), 'info', 6000);
 			uci.unload('burrow');
 			return uci.load('burrow').then(L.bind(function () {
@@ -1561,6 +1565,9 @@ return view.extend({
 					dom.content(this.formNode, nodes(this.buildFormSections()));
 				}, this));
 			}, this));
+		}, this)).then(L.bind(function () {
+			if (deleted)
+				return this.registrationChanged([ aid ]);
 		}, this)).catch(L.bind(function (e) {
 			this.dismiss(n);
 			this.notice(_('Delete failed: %s').format(e), 'error');
@@ -4346,7 +4353,11 @@ return view.extend({
 			// plugin tells its records apart from another account's by it.
 			account: { id: aid, label: this.accountLabel(aid) },
 			devices: function () { return callDevices(aid); },
-			removeDevice: function (id) { return callRemoveDevice(aid, id); },
+			removeDevice: function (id) {
+				return callRemoveDevice(aid, id).then(function (res) {
+					return self.registrationChanged([ aid ]).then(function () { return res; });
+				});
+			},
 			refreshSession: function () { return callRefreshSession(aid); },
 			uci: uci,
 			config: 'burrow',
@@ -4866,6 +4877,19 @@ return view.extend({
 		}).catch(function () {});
 	},
 
+	// After a registration of these accounts came or went (a connect, a key
+	// renewal, a move, a delete, a device removed): their plan and device
+	// count are asked again, the way a sign-in does, for them alone.
+	registrationChanged: function (aids) {
+		var self = this, seen = {};
+		return Promise.all((aids || []).filter(function (a) {
+			if (!a || seen[a] || !self.acct(a))
+				return false;
+			seen[a] = true;
+			return true;
+		}).map(function (a) { return self.loadAccount(a); }));
+	},
+
 	refreshStatus: function () {
 		var self = this;
 		var ids = this.accountOrder();
@@ -4994,6 +5018,7 @@ return view.extend({
 
 	handleConnect: function () {
 		var self = this;
+		var aid = uci.get('burrow', this.instance, 'account') || '';
 		var n = this.notice(_('Connecting. This verifies a real WireGuard handshake and can take a few seconds.'), 'info');
 		this.forgetExternalIp();
 		return this.applyAsync(this.instance).then(function (res) {
@@ -5013,7 +5038,7 @@ return view.extend({
 					.format(res.gateway || '?'), 'warning');
 			else
 				self.notice(res.error || _('the tunnel did not come up'), 'warning');
-			return self.refreshStatus().then(function () { return self.loadAccount(); });
+			return self.refreshStatus().then(function () { return self.registrationChanged([ aid ]); });
 		}).catch(function (e) {
 			self.dismiss(n);
 			self.notice(_('Connect failed: %s').format(e), 'error');
@@ -5042,6 +5067,7 @@ return view.extend({
 	handleRenewKey: function () {
 		var self = this;
 		var inst = this.instance;
+		var aid = uci.get('burrow', inst, 'account') || '';
 		var n = this.notice(_('Renewing the key registration…'), 'info');
 		return callKeyRenew(inst).then(function (res) {
 			self.dismiss(n);
@@ -5052,7 +5078,7 @@ return view.extend({
 				self.notice(_('The key could not be renewed: %s').format(err), 'error');
 			else
 				self.notice(_('The key registration of "%s" was renewed.').format(inst), 'info', 6000);
-			return self.refreshStatus();
+			return self.refreshStatus().then(function () { return self.registrationChanged([ aid ]); });
 		}).catch(function (e) {
 			self.dismiss(n);
 			self.notice(_('The key could not be renewed: %s').format(e), 'error');
@@ -5293,11 +5319,15 @@ return view.extend({
 	doAccountChange: function (inst, aid, confirm, previewed) {
 		var self = this;
 		var title = this.accountTitle(aid);
+		var from = uci.get('burrow', inst, 'account') || '';
+		var asked = false;
 		var n = this.notice(_('Moving %s to %s…').format(inst, title), 'info');
 		this.pauseStatusPoll();
 		return Promise.resolve(callSetInstanceAccount(inst, aid, confirm || {}, false)).then(function (res) {
 			self.dismiss(n);
+			asked = true;
 			if (res && typeof res === 'object' && res.code === 'confirm' && res.plan) {
+				asked = false;
 				// The plan changed since the preview (a list arrived, say):
 				// it is shown again rather than confirmed blindly.
 				self.resumeStatusPoll();
@@ -5354,6 +5384,12 @@ return view.extend({
 					return self.refreshStatus();
 				});
 			});
+		}).then(function (r) {
+			// Whatever part of it went through: a device may have gone from
+			// the account left and come on the one joined.
+			if (asked)
+				return self.registrationChanged([ from, aid ]).then(function () { return r; });
+			return r;
 		}).catch(function (e) {
 			self.dismiss(n);
 			self.resumeStatusPoll();
