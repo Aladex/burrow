@@ -31,11 +31,10 @@ on:
 jobs:
   build:
     name: Build ${{ matrix.flavor }} feed
-    # Tag/dispatch only (no untrusted PRs), on the owner's self-hosted runners.
-    # The SDK stays in the workspace, not a persistent cache, and the last
-    # step deletes the signing keys and the SDK whatever the outcome, so the
-    # keys never outlive the job on the runner's disk.
-    runs-on: [self-hosted, burrow-build]
+    # Tag/dispatch only (no untrusted PRs). The SDK stays in the workspace,
+    # not a persistent cache, and the last step deletes the signing keys and
+    # the SDK whatever the outcome, so the keys never outlive the job.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       # The package set this repository ships and what each package must
@@ -228,7 +227,7 @@ jobs:
     # job stays off until the owner sets the repository variable PUBLISH_FEED
     # to 'true'.
     if: vars.PUBLISH_FEED == 'true'
-    runs-on: [self-hosted, burrow-build]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs: build
     permissions:
