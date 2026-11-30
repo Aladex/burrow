@@ -68,7 +68,13 @@ Eine frische Installation bringt keine Instanz und kein Konto mit. Füge
 zuerst unter **Providers** das Konto hinzu, dann die Instanz mit **Add
 instance** im Reiter Instances; der Dialog bietet das Konto an, schon gewählt,
 wenn es das einzige ist. Bis dahin sagt der Reiter Instances, dass es noch
-keine Instanz gibt, und verweist auf **Add instance**. Ein Konto,
+keine Instanz gibt, und verweist auf **Add instance**. Wähle danach unter
+**Traffic routing**, was die Instanz trägt: Hake **Route all LAN traffic
+through the VPN** an oder die Netze unter **Steered networks**. Eine neue
+Instanz trägt nichts, bis du das tust, sodass eine erste Einrichtung das LAN
+nicht versehentlich vom Internet trennen kann; bis dahin sagen Statuskarte und
+Formular, dass kein Traffic durch sie geht, verbunden oder nicht, und
+**Choose routing** auf der Karte führt zu diesen Einstellungen. Ein Konto,
 dessen Liste oder Schlüssel eine Anmeldung braucht, zeigt in seiner Zeile
 unter Providers **Sign in**, und der Reiter Instances sagt, wenn eine Instanz
 darauf wartet. Fügst du eine Instanz auf einem Konto hinzu, bei dem du noch

@@ -16,7 +16,7 @@
 
 'use strict';
 
-import { readfile, writefile, unlink, mkdir, chmod } from 'fs';
+import { readfile, writefile, unlink, mkdir, rmdir, chmod } from 'fs';
 import { cursor } from 'uci';
 const _cmn = require('burrow.common');
 
@@ -39,51 +39,9 @@ mkdir(workdir);
 mkdir(bindir);
 mkdir(confdir);
 
-// A stand-in for the uci CLI: `get`, `set`, `delete`, `show`, `changes` and
-// `commit` over one key=value file, which is all the migration uses.
-writefile(bindir + '/uci',
-'#!/bin/sh\n' +
-'db="$FAKE_UCI_DB"\n' +
-'[ -f "$db" ] || : > "$db"\n' +
-'[ "$1" = "-q" ] && shift\n' +
-'cmd="$1"; shift\n' +
-'esc() { printf %s "$1" | sed "s/[.[\\\\*^$]/\\\\\\\\&/g"; }\n' +
-'case "$cmd" in\n' +
-'get)\n' +
-'\tv="$(sed -n "s/^$(esc "$1")=//p" "$db")"\n' +
-'\t[ -n "$v" ] || exit 1\n' +
-'\techo "$v" ;;\n' +
-'set)\n' +
-'\tkey="${1%%=*}"; val="${1#*=}"\n' +
-'\tsed -i "/^$(esc "$key")=/d" "$db"\n' +
-'\techo "$key=$val" >> "$db" ;;\n' +
-'delete)\n' +
-'\tsed -i "/^$(esc "$1")=/d;/^$(esc "$1")\\./d" "$db"\n' +
-// Real uci renumbers the anonymous sections that follow a deleted one, so
-// `network.@rule6[5]` becomes `[4]` the moment `[4]` goes. A migration that
-// walks indices forward while deleting therefore skips sections and deletes
-// ones it never looked at; the stand-in has to model the renumbering or that
-// bug passes the suite.
-'\tcase "$1" in *".@"*"["*"]")\n' +
-'\t\tcfg="${1%%.@*}"; rest="${1#*.@}"\n' +
-'\t\ttyp="${rest%%[*}"; idx="${rest#*[}"; idx="${idx%]}"\n' +
-'\t\tmax="$(sed -n "s/^$(esc "$cfg")\\.@$typ\\[\\([0-9]*\\)\\].*/\\1/p" "$db" | sort -n | tail -1)"\n' +
-'\t\tn=$((idx + 1))\n' +
-'\t\twhile [ -n "$max" ] && [ "$n" -le "$max" ]; do\n' +
-'\t\t\tsed -i "s/^$(esc "$cfg")\\.@$typ\\[$n\\]/$cfg.@$typ[$((n - 1))]/" "$db"\n' +
-'\t\t\tn=$((n + 1))\n' +
-'\t\tdone ;;\n' +
-'\tesac ;;\n' +
-'show)\n' +
-'\tgrep "^$(esc "$1")\\." "$db" || true ;;\n' +
-'changes)\n' +
-'\t: ;;\n' +
-'commit)\n' +
-'\t: ;;\n' +
-'*)\n' +
-'\texit 1 ;;\n' +
-'esac\n' +
-'exit 0\n');
+// A stand-in for the uci CLI that stages until a commit and can refuse a
+// chosen write (helpers/fake-uci.sh).
+writefile(bindir + '/uci', readfile(getenv('PVT_HELPERS') + '/fake-uci.sh'));
 chmod(bindir + '/uci', 0o755);
 
 // The ucode cursor's view of the configuration, derived from the SAME flat
@@ -167,14 +125,18 @@ const owners_real = '#!/bin/sh\n' +
 writefile(owners_bin, owners_real);
 chmod(owners_bin, 0o755);
 
-// Run the migration once against the given starting database.
-function migrate(lines, over) {
+// Run the migration once against the given starting database. `refuse` is
+// the fake uci's list of writes that fail (helpers/fake-uci.sh).
+function migrate(lines, over, refuse) {
+	unlink(db + '.stage');
+	unlink(db + '.commits');
 	writefile(db, lines);
 	writefile(origdb, lines);
 	writefile(overfile, sprintf('%J', over || {}));
 	let env = [ 'env', 'PATH=' + bindir + ':' + (getenv('PATH') || '/bin:/usr/bin'),
 		'FAKE_UCI_DB=' + db, 'BURROW_CONFIG_DIR=' + confdir,
-		'BURROW_MOCK_UCI=' + mockdb, 'MIGRATE_OVER=' + overfile, 'MIGRATE_ORIG=' + origdb ];
+		'BURROW_MOCK_UCI=' + mockdb, 'MIGRATE_OVER=' + overfile, 'MIGRATE_ORIG=' + origdb,
+		'FAKE_UCI_REFUSE=' + (refuse || '') ];
 	_cmn.run([ ...env, 'sh', '-c', UCODE_RUN + ' -S ' + conv_src ]);
 	let r = _cmn.run([ ...env, 'sh', script ]);
 	let out = {};
@@ -825,8 +787,61 @@ const PLACEHOLDER = 'burrow.globals=globals\nburrow.main=instance\nburrow.main.e
 		burrow_managed: '1', burrow_iface: 'pv_other' }));
 	eq('v4: a stamped rule of another interface is not the placeholder\'s', keys_of(s, 'main'), []);
 
-	s = migrate(PLACEHOLDER + 'network.lan=interface\nnetwork.lan.burrow_v6=burrow\n');
+	s = migrate(PLACEHOLDER + 'network.lan=interface\nnetwork.lan.burrow_managed_v6=burrow\n');
 	eq('v4: a placeholder that claimed a network\'s IPv6 is kept', s['burrow.main'], 'instance');
+}
+
+// Everything the routing enforcement stamps for an instance, written by the
+// enforcement itself rather than by hand: a placeholder `main` on `burrow`
+// that once steered a network with IPv6 through the tunnel, a kill switch and
+// its IPv6 block. Each stamped section on its own must keep it, whichever
+// marker that section carries.
+function enforced_stamps() {
+	global.MOCK_UBUS = {};
+	global.MOCK_UCI = { burrow: {}, network: {
+		globals: { '.type': 'globals', ula_prefix: 'fd7a:1b2c:3d4e::/48' },
+		burrow: { '.type': 'interface', proto: 'wireguard', burrow_ipv6: '1' },
+		media: { '.type': 'interface', proto: 'static', ipaddr: '10.9.1.1', netmask: '255.255.255.0',
+			device: 'br-media' },
+		dev_media: { '.type': 'device', name: 'br-media', type: 'bridge', ipv6: '0' }
+	}, firewall: {
+		zlan: { '.type': 'zone', name: 'lan', network: [ 'lan' ] },
+		zwan: { '.type': 'zone', name: 'wan', masq: '1', network: [ 'wan' ] },
+		zmedia: { '.type': 'zone', name: 'media', network: [ 'media' ] }
+	}, dhcp: {
+		media: { '.type': 'dhcp', interface: 'media', ra: 'disabled', dhcpv6: 'disabled' }
+	} };
+	let before = sprintf('%J', global.MOCK_UCI);
+	require('burrow.routing').enforce(cursor(), { name: 'main', interface: 'burrow', routing_table: '101',
+		auto_routing: false, killswitch: true, ipv6_mode: 'auto', vpn_dns: 'off',
+		source_networks: [ 'media' ], enabled: true });
+	let was = json(before), out = [];
+	for (let conf in [ 'network', 'firewall', 'dhcp' ])
+		for (let name, sec in global.MOCK_UCI[conf]) {
+			if (conf == 'network' && name == 'burrow')
+				continue;
+			// Only what the enforcement wrote or stamped.
+			if (sprintf('%J', sec) == sprintf('%J', (was[conf] || {})[name]))
+				continue;
+			let lines = conf + '.' + name + '=' + sec['.type'] + '\n';
+			for (let k, v in sec)
+				if (substr(k, 0, 1) != '.')
+					lines += conf + '.' + name + '.' + k + '=' + ((type(v) == 'array') ? join(' ', v) : v) + '\n';
+			push(out, { what: conf + '.' + name, lines: lines,
+				v6: index(lines, '.burrow_managed_v6=burrow') >= 0 });
+		}
+	return out;
+}
+
+{
+	let stamps = enforced_stamps();
+	ok('v4: the enforcement wrote sections that name their owner', length(stamps) >= 4);
+	ok('v4: among them the IPv6 claims on the steered network', length(filter(stamps, (x) => x.v6)) >= 2);
+	for (let st in stamps) {
+		let s = migrate(PLACEHOLDER + st.lines);
+		eq('v4: a placeholder that owns ' + st.what + ' (as the enforcement wrote it) is kept',
+			s['burrow.main'], 'instance');
+	}
 }
 
 {
@@ -839,6 +854,13 @@ const PLACEHOLDER = 'burrow.globals=globals\nburrow.main=instance\nburrow.main.e
 	writefile(rt, '255\tlocal\n200\tburrow\n');
 	s = migrate(PLACEHOLDER);
 	eq('v4: a table line the user wrote is not ours', keys_of(s, 'main'), []);
+	// A registry that is there but cannot be read could name a table of it:
+	// not knowing is not "nothing owned".
+	unlink(rt);
+	mkdir(rt);
+	s = migrate(PLACEHOLDER);
+	eq('v4: a routing-table registry that cannot be read keeps it', s['burrow.main'], 'instance');
+	rmdir(rt);
 	if (saved != null)
 		writefile(rt, saved);
 	else
@@ -927,6 +949,85 @@ const PLACEHOLDER = 'burrow.globals=globals\nburrow.main=instance\nburrow.main.e
 	ok('v4: no instance is created', length(filter(keys(s), (k) => s[k] == 'instance')) == 0);
 }
 
+// ── v4: a write that fails loses nothing ───────────────────────────────
+//
+// Every write the migration makes is checked. One that fails gives back what
+// was staged and fails the script, so uci-defaults keeps it and the next
+// boot runs it again: nothing is taken from `main` before its value is
+// safely in `globals`, the placeholder is never weighed on an interface pin
+// that did not land, and the stamp is written only with the work it records.
+
+// What a router keeps when the run gives up: the database as it started.
+function unchanged(s, lines) {
+	let want = {};
+	for (let line in split(lines, '\n')) {
+		let i = index(line, '=');
+		if (i > 0)
+			want[substr(line, 0, i)] = substr(line, i + 1);
+	}
+	let got = {};
+	for (let k, v in s)
+		if (k != '.code')
+			got[k] = v;
+	return sprintf('%J', got) == sprintf('%J', want);
+}
+
+// The owner's router with the cache on a disk of its own, kept on main.
+const DISK = 'burrow.globals=globals\n' +
+	'burrow.main=instance\nburrow.main.enabled=0\nburrow.main.interface=burrow\n' +
+	'burrow.main.cache_dir=/mnt/sda2\nburrow.main.config_version=3\n';
+// A placeholder that names no interface and owns `burrow`, key and all.
+const OWNS = 'burrow.globals=globals\nburrow.main=instance\nburrow.main.enabled=0\n' +
+	'burrow.main.config_version=3\n' +
+	'network.burrow=interface\nnetwork.burrow.proto=wireguard\nnetwork.burrow.vpn_type=burrow\n';
+
+for (let c in [
+	[ DISK, 'set:burrow.globals.cache_dir', 'the shared option cannot be written to globals' ],
+	[ DISK, 'commit#1', 'the shared option cannot be committed to globals' ],
+	[ DISK, 'delete:burrow.main.cache_dir', 'main\'s copy cannot be removed' ],
+	[ DISK, 'delete:burrow.main', 'the placeholder cannot be removed' ],
+	[ DISK, 'set:burrow.globals.config_version', 'the stamp cannot be written' ],
+	[ DISK, 'commit#2', 'the last commit fails' ],
+	[ OWNS, 'set:burrow.main.interface', 'the interface pin cannot be written' ],
+	[ OWNS, 'commit#1', 'the interface pin cannot be committed' ],
+	[ 'burrow.main=instance\nburrow.main.account=proton1\nburrow.main.config_version=3\n',
+	  'set:burrow.globals', 'globals cannot be created' ]
+]) {
+	let s = migrate(c[0], null, c[1]);
+	ok('v4: when ' + c[2] + ' the script fails', s['.code'] != 0);
+	// Nothing is left staged: on a router a pending change is committed by
+	// whatever commits next.
+	ok('v4: when ' + c[2] + ' nothing is left staged', readfile(db + '.stage') == readfile(db));
+	if (c[0] == DISK && c[1] != 'set:burrow.globals.cache_dir' && c[1] != 'commit#1')
+		// Past the first commit the value is in globals already; main keeps
+		// its own, and everything else.
+		ok('v4: when ' + c[2] + ' main keeps everything and the stamp stays',
+			s['burrow.main.cache_dir'] == '/mnt/sda2' && s['burrow.main'] == 'instance' &&
+			stamp(s) == '3' && s['burrow.globals.cache_dir'] == '/mnt/sda2');
+	else
+		ok('v4: when ' + c[2] + ' the config is left as it was', unchanged(s, c[0]));
+	// The next boot, with the write working again, finishes the job.
+	let lines = '';
+	for (let k in sort(keys(s)))
+		if (k != '.code')
+			lines += k + '=' + s[k] + '\n';
+	let again = migrate(lines);
+	ok('v4: and after ' + c[2] + ' the next run finishes', again['.code'] == 0 && stamp(again) == '4');
+}
+
+{
+	// The pin and the ownership answer: a placeholder owning `burrow` whose pin
+	// failed is never weighed on pv_main, so its key is not orphaned.
+	let s = migrate(OWNS, null, 'set:burrow.main.interface');
+	eq('v4: a failed pin keeps the placeholder that owns burrow', s['burrow.main'], 'instance');
+	s = migrate(OWNS);
+	eq('v4: the control: with the pin it is kept for what it owns', [ s['burrow.main'],
+		s['burrow.main.interface'], stamp(s) ], [ 'instance', 'burrow', '4' ]);
+	s = migrate(DISK);
+	eq('v4: the control: the cache moves and the placeholder goes', [ s['burrow.globals.cache_dir'],
+		keys_of(s, 'main'), stamp(s) ], [ '/mnt/sda2', [], '4' ]);
+}
+
 // ── the shipped config ───────────────────────────────────────────────────
 {
 	let path = replace(script, /etc\/uci-defaults\/[^\/]+$/, 'etc/config/burrow');
@@ -960,6 +1061,8 @@ const PLACEHOLDER = 'burrow.globals=globals\nburrow.main=instance\nburrow.main.e
 }
 
 unlink(db);
+unlink(db + '.stage');
+unlink(db + '.commits');
 unlink(mockdb);
 unlink(origdb);
 unlink(overfile);

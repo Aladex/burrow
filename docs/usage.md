@@ -65,9 +65,14 @@ A fresh install ships with no instance and no account. Add the account on
 **Providers** first, then the instance with **Add instance** on the Instances
 tab, which offers the account, already chosen when it is the only one. Until
 then the Instances tab says there is no instance yet and points to **Add
-instance**. An account whose list or
-keys need a sign-in shows a **Sign in** button on its row on Providers, and
-the Instances tab says when an instance needs it. When you add an instance on
+instance**. Then choose what the instance carries under **Traffic routing**:
+tick **Route all LAN traffic through the VPN**, or the networks under
+**Steered networks**. A new instance carries nothing until you do, so a
+first setup cannot take the LAN off the internet by accident; until then the
+status card and the form say that no traffic goes through it, connected or
+not, and **Choose routing** on the card leads to those controls. An account
+whose list or keys need a sign-in shows a **Sign in** button on its row on
+Providers, and the Instances tab says when an instance needs it. When you add an instance on
 an account that is not signed in yet, the page offers the sign-in right away.
 Every instance of an account uses its session.
 

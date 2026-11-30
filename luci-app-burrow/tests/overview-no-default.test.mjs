@@ -21,12 +21,12 @@ const EV = { preventDefault: () => {}, stopPropagation: () => {} };
 
 function st(name, extra) {
 	return Object.assign({ instance: name, provider: F.PID, account: F.AID, configured: true, enabled: true,
-		state: 'connected', rotation: {}, routing: {} }, extra || {});
+		state: 'connected', rotation: {}, routing: { mode: 'off', networks: [ 'lan', 'guest' ] } }, extra || {});
 }
 
 // A page on `names` (in that order), each an instance of the one account.
 // `after` is the instance list the backend reports once a delete went through.
-async function page(names, after) {
+async function page(names, after, gate) {
 	const burrow = {
 		globals: { '.type': 'globals' },
 		[F.AID]: { '.type': 'account', provider: F.PID, label: 'Acme VPN' }
@@ -36,9 +36,15 @@ async function page(names, after) {
 	let deleted = false;
 	const view = loadView({ uci: { burrow }, plugins: { 'burrow.provider.acme': F.plugin() }, rpc: {
 		providers: { providers: [ { id: F.PID, name: 'Acme VPN', contract_version: 2, capabilities: F.caps(), rpc: [] } ] },
-		instances: () => ({ instances: (deleted ? after : names).map((n) => st(n)) }),
-		status: (args) => st(args && args[0]),
-		delete_instance: () => { deleted = true; return { ok: true, deleted: 'x' }; },
+		instances: () => {
+			const list = { instances: (deleted ? after : names).map((n) => st(n)) };
+			// `gate` holds the first list after the delete back until the test
+			// releases it.
+			return (deleted && gate && !gate.done) ? gate.p.then(() => { gate.done = true; return list; }) : list;
+		},
+		status: (name) => st(name),
+		// As the backend does: the section is gone when the page reloads uci.
+		delete_instance: (name) => { deleted = true; delete burrow[name]; return { ok: true, deleted: name }; },
 		session_state: { logged_in: true, expires_at: NOW + 20 * 86400 },
 		locations: { available: false, state: 'missing' },
 		accounts: { accounts: [ F.account() ] }
@@ -109,6 +115,24 @@ test('deleting the first instance selects the one that is first now', async () =
 	assert.equal(text(findOneClass(ctx.formNode, 'bw-form-head')), 'Settings of beta (Acme VPN)');
 });
 
+test('a selection made while the delete is still settling is left alone, edits and all', async () => {
+	let release;
+	const gate = { p: new Promise((r) => { release = r; }) };
+	const { ctx } = await page([ 'alpha', 'beta', 'gamma' ], [ 'beta', 'gamma' ], gate);
+	const del = ctx.deleteInstance('alpha');
+	await tick();
+	// The page moved to beta and is waiting for the status; the user goes on.
+	await ctx.selectInstance('gamma');
+	ctx.markDirty();
+	const form = ctx.formNode.children;
+	release();
+	await del;
+	await tick();
+	assert.equal(ctx.instance, 'gamma');
+	assert.equal(ctx._dirty, true, 'the edits made meanwhile were thrown away');
+	assert.equal(ctx.formNode.children, form, 'the form the user moved to was rebuilt');
+});
+
 test('deleting the only instance leaves the empty state', async () => {
 	const { ctx } = await page([ 'main' ], []);
 	await ctx.deleteInstance('main');
@@ -150,4 +174,60 @@ test('an instance without an interface option shows pv_<name>', async () => {
 	ctx.status = {};
 	ctx.buildAdvanced();
 	assert.equal(ctx.refs.interface.value, 'pv_media');
+});
+
+// ── routing is the user's choice, and routing nothing is said plainly ─────
+
+const NOROUTE = /No traffic goes through this instance yet/;
+const hidden = (n) => ((n && n.attrs && n.attrs.class) || '').split(/\s+/).indexOf('hidden') >= 0 ||
+	(n && n.classList && n.classList.contains && n.classList.contains('hidden'));
+
+test('a new instance routes nothing until the user ticks it', async () => {
+	const { ctx } = await page([ 'home' ]);
+	ctx.buildRoutingSection();
+	assert.equal(ctx.autoRouting.checked, false, 'whole-LAN routing was preselected');
+	assert.deepEqual(ctx.steeredNetworks(), []);
+});
+
+test('the state card says when an instance routes nothing, connected too, and points to the controls', async () => {
+	const { ctx } = await page([ 'home' ]);
+	assert.equal(ctx.status.state, 'connected');
+	ctx.updateStatusBand();
+	const t = text(ctx.stateEl);
+	assert.match(t, NOROUTE);
+	assert.match(t, /Route all LAN traffic through the VPN/);
+	assert.match(t, /Steered networks/);
+	const go = findAllClass(ctx.stateEl, 'bw-choose-routing');
+	assert.equal(go.length, 1, 'no way from the card to the routing controls');
+});
+
+test('the form says it under the routing controls until one is ticked', async () => {
+	const { ctx } = await page([ 'home' ]);
+	const sec = ctx.buildRoutingSection();
+	const note = findOneClass(sec, 'bw-noroute');
+	assert.ok(note, 'the form does not say that nothing is routed');
+	assert.match(text(note), NOROUTE);
+	assert.ok(!hidden(note), 'the note is hidden while nothing is routed');
+	ctx.autoRouting.checked = true;
+	ctx.onRoutingToggle();
+	assert.ok(hidden(note), 'the note stays after whole-LAN routing was ticked');
+	ctx.autoRouting.checked = false;
+	ctx.steerBoxes.guest.checked = true;
+	ctx.onRoutingToggle();
+	assert.ok(hidden(note), 'the note stays after a steered network was ticked');
+});
+
+test('an instance that routes something, or is routed by hand, is not told it routes nothing', async () => {
+	const { view, ctx } = await page([ 'home' ]);
+	view.uciData.burrow.home.auto_routing = '1';
+	ctx.updateStatusBand();
+	assert.doesNotMatch(text(ctx.stateEl), NOROUTE);
+	delete view.uciData.burrow.home.auto_routing;
+	view.uciData.burrow.home.source_network = [ 'guest' ];
+	ctx.updateStatusBand();
+	assert.doesNotMatch(text(ctx.stateEl), NOROUTE);
+	delete view.uciData.burrow.home.source_network;
+	ctx.status = Object.assign({}, ctx.status, { routing: { mode: 'manual' } });
+	ctx.updateStatusBand();
+	assert.doesNotMatch(text(ctx.stateEl), NOROUTE);
 });

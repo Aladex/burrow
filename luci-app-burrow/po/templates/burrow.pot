@@ -481,6 +481,10 @@ msgstr ""
 msgid "Choose an account"
 msgstr ""
 
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js
+msgid "Choose routing"
+msgstr ""
+
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5349
 msgid "Choose the account first; its locations and servers appear then."
 msgstr ""
@@ -980,6 +984,18 @@ msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:3333
 msgid "No server in these locations forwards IPv6."
+msgstr ""
+
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js
+msgid ""
+"No traffic goes through this instance yet. Tick \"Route all LAN traffic "
+"through the VPN\" or choose Steered networks under Traffic routing."
+msgstr ""
+
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js
+msgid ""
+"No traffic goes through this instance yet. Tick \"Route all LAN traffic "
+"through the VPN\" under Traffic routing."
 msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4751

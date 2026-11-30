@@ -14,7 +14,31 @@ confdir="${BURROW_CONFIG_DIR:-/etc/config}"
 # truncated or predate the section, and this script runs before the service
 # ever reads it. No instance is created: every instance is one the user adds.
 [ -f "$confdir/$pkg" ] || touch "$confdir/$pkg"
-[ -n "$(uci -q get "$pkg.globals")" ] || uci set "$pkg.globals=globals"
+
+# Every write below is checked. One that fails gives back whatever is staged
+# and fails the script: the config stays as it was, uci-defaults keeps the
+# script, and the next boot runs it again. Nothing is taken from a section
+# before what replaces it is committed, and a stamp is only ever written in
+# the same commit as the work it records.
+abort() {
+	uci -q revert "$pkg"
+	exit 1
+}
+put() {
+	uci -q set "$1" || abort
+}
+# Delete what is there; an option or section already gone is not an error.
+drop() {
+	uci -q get "$1" >/dev/null || return 0
+	uci -q delete "$1" || abort
+}
+save() {
+	if [ -n "$(uci -q changes "$pkg")" ]; then
+		uci -q commit "$pkg" || abort
+	fi
+}
+
+[ -n "$(uci -q get "$pkg.globals")" ] || put "$pkg.globals=globals"
 
 # Current schema version; anything missing or non-numeric counts as pre-stamp.
 # Up to v3 the stamp was kept on the instance `main`.
@@ -44,8 +68,8 @@ if [ "$cv" -lt 4 ] && [ "$(uci -q get "$pkg.main")" = 'instance' ]; then
 		pin=1
 	fi
 	if [ -n "$pin" ]; then
-		uci set "$pkg.main.interface=burrow"
-		uci commit "$pkg"
+		put "$pkg.main.interface=burrow"
+		save
 	fi
 fi
 
@@ -54,7 +78,7 @@ fi
 # v1 config apart from a pre-stamp one. Later versions add their own
 # `[ "$cv" -lt N ]` block here, before bumping the stamp.
 if [ "$cv" -lt 1 ]; then
-	uci set "$pkg.globals.config_version=1"
+	put "$pkg.globals.config_version=1"
 	cv=1
 fi
 
@@ -72,13 +96,13 @@ if [ "$cv" -lt 2 ]; then
 		[ -n "$old" ] || continue
 		if [ -z "$(uci -q get "$pkg.$sec.ipv6_mode")" ]; then
 			case "$old" in
-				0) uci set "$pkg.$sec.ipv6_mode=off" ;;
-				*) uci set "$pkg.$sec.ipv6_mode=block" ;;
+				0) put "$pkg.$sec.ipv6_mode=off" ;;
+				*) put "$pkg.$sec.ipv6_mode=block" ;;
 			esac
 		fi
-		uci -q delete "$pkg.$sec.block_ipv6"
+		drop "$pkg.$sec.block_ipv6"
 	done
-	uci set "$pkg.globals.config_version=2"
+	put "$pkg.globals.config_version=2"
 	cv=2
 fi
 
@@ -177,10 +201,10 @@ if [ "$cv" -lt 3 ]; then
 				case "$live" in
 					*" $owner "*) continue ;;
 				esac
-				uci -q delete "$sect"
+				drop "$sect"
 			done
 		done
-		uci set "$pkg.globals.config_version=3"
+		put "$pkg.globals.config_version=3"
 		cv=3
 	fi
 fi
@@ -208,14 +232,18 @@ fi
 # next boot, and the stamp must not jump past it.
 if [ "$cv" = 3 ]; then
 	if [ "$(uci -q get "$pkg.main")" = 'instance' ]; then
+		# The values first, committed, before main gives anything up.
 		for opt in cache_dir cache_refresh_interval; do
 			v="$(uci -q get "$pkg.main.$opt")"
 			if [ -n "$v" ] && [ -z "$(uci -q get "$pkg.globals.$opt")" ]; then
-				uci set "$pkg.globals.$opt=$v"
+				put "$pkg.globals.$opt=$v"
 			fi
-			uci -q delete "$pkg.main.$opt"
 		done
-		uci -q delete "$pkg.main.config_version"
+		save
+		for opt in cache_dir cache_refresh_interval; do
+			drop "$pkg.main.$opt"
+		done
+		drop "$pkg.main.config_version"
 
 		if [ -z "$(uci -q get "$pkg.main.account")" ] &&
 		   [ -z "$(uci -q get "$pkg.main.account_pending")" ] &&
@@ -231,14 +259,14 @@ if [ "$cv" = 3 ]; then
 			got="$(printf '%s\n' "$out" | wc -l)"
 			got=$((got - 1))
 			if [ "$rc" = 0 ] && [ "$said" = 0 ] && [ "$got" = 0 ]; then
-				uci delete "$pkg.main"
+				drop "$pkg.main"
 			fi
 		fi
 	fi
-	uci set "$pkg.globals.config_version=4"
+	put "$pkg.globals.config_version=4"
 	cv=4
 fi
 
-[ -n "$(uci -q changes "$pkg")" ] && uci commit "$pkg"
+save
 
 exit 0

@@ -60,7 +60,10 @@ Melde dich nach der Installation bei LuCI ab und wieder an, dann öffne
 Anbieter und einen Namen für das Konto und melde dich an, wie es verlangt wird
 (bei WireGuard importierst du eine `.conf` in der Zeile des neuen Kontos).
 Drücke unter **Instances** auf **Add instance**, gib ihr einen Namen und
-wähle dieses Konto, dann ihre Standorte, und drücke **Save and reconnect**.
+wähle dieses Konto, dann ihre Standorte. Wähle danach unter **Traffic
+routing**, was durch sie geht: Hake **Route all LAN traffic through the VPN**
+an oder die Netze unter **Steered networks**. Bis dahin geht nichts durch die
+Instanz, und die Statuskarte sagt das. Drücke **Save and reconnect**.
 Ohne LuCI installiere nur `burrow` und das
 Anbieterpaket und arbeite über die [Konfiguration](docs/configuration.de.md)
 und die [Befehlszeile](docs/cli.de.md).

@@ -766,7 +766,7 @@ return view.extend({
 	// more, and its form rebuilt when either changes, or when the first
 	// usable account appears where the form had none to offer.
 	syncFormAccounts: function () {
-		if (!this.formNode || this._formLoading || this._building)
+		if (!this.formNode || this._formLoading || this._building || !this.instance)
 			return null;
 		if (this.boundAccount()) {
 			this.fillAccountSelect();
@@ -1497,9 +1497,11 @@ return view.extend({
 		// user may select another instance or edit meanwhile: then the answer
 		// updates the instance list and the status, and leaves that form alone.
 		var still = this.formTicket();
-		// Where the deleted row was: the selection moves to the row that
-		// takes its place, or to the one before it when it was the last.
-		var at = (this.instances || []).map(function (x) { return x.instance; }).indexOf(name);
+		// The rows as they are now: the selection moves to the row that takes
+		// the deleted one's place, or to the one before it when it was the
+		// last.
+		var before = (this.instances || []).map(function (x) { return x.instance; });
+		var at = before.indexOf(name);
 		var n = this.notice(_('Deleting instance "%s"…').format(name), 'info');
 		return callDeleteInstance(name).then(L.bind(function (res) {
 			this.dismiss(n);
@@ -1510,23 +1512,26 @@ return view.extend({
 			this.notice(_('Instance "%s" deleted.').format(name), 'info', 6000);
 			uci.unload('burrow');
 			return uci.load('burrow').then(L.bind(function () {
-				return this.refreshStatus();
-			}, this)).then(L.bind(function () {
+				// The user moved on meanwhile: the list and the status follow,
+				// the form they are on is left alone.
 				if (!still())
-					return false;
+					return this.refreshStatus();
 				// The form is rebuilt when its instance went away, and
-				// otherwise only when it holds no edits: the
-				// steered-network locks it shows may have changed, but an
-				// unrelated delete must not throw away unsaved changes.
-				var gone = !this.statusOf(this.instance);
-				if (!gone && this.instance !== name && this._dirty)
-					return false;
+				// otherwise only when it holds no edits: the steered-network
+				// locks it shows may have changed, but an unrelated delete must
+				// not throw away unsaved changes.
+				var gone = (this.instance === name) || uci.get('burrow', this.instance, '.type') !== 'instance';
+				if (!gone && this._dirty)
+					return this.refreshStatus();
+				// Settled here, before the status poll's account sync runs: on
+				// a form whose section is gone it would rebuild that form.
 				if (gone) {
-					var left = this.instances || [];
+					var left = before.filter(function (x) {
+						return x !== name && uci.get('burrow', x, '.type') === 'instance';
+					});
 					var i = Math.min(Math.max(at, 0), left.length - 1);
-					this.instance = (i >= 0) ? left[i].instance : null;
+					this.instance = (i >= 0) ? left[i] : null;
 				}
-				still = this.formTicket();
 				this._dirty = false;
 				if (this.saveBtn) this.saveBtn.disabled = true;
 				if (this.discardBtn) this.discardBtn.disabled = true;
@@ -1535,12 +1540,15 @@ return view.extend({
 				this.forgetExternalIp();
 				this.updateInstancesTable();
 				this.updateStatusBand();
-				return this.ensureLocations();
-			}, this)).then(L.bind(function (current) {
-				if (!current || !still())
-					return;
-				// The deleted instance's own form is rebuilt.
-				dom.content(this.formNode, nodes(this.buildFormSections()));
+				still = this.formTicket();
+				return this.refreshStatus().then(L.bind(function () {
+					return still() ? this.ensureLocations() : false;
+				}, this)).then(L.bind(function (current) {
+					if (!current || !still())
+						return;
+					// The form of the instance now selected is rebuilt.
+					dom.content(this.formNode, nodes(this.buildFormSections()));
+				}, this));
 			}, this));
 		}, this)).catch(L.bind(function (e) {
 			this.dismiss(n);
@@ -4734,6 +4742,18 @@ return view.extend({
 			this.plugin(pid).hopModes[st.hop_mode] && this.plugin(pid).hopModes[st.hop_mode].statusNote;
 		if (hopNote)
 			notes.push(hopNote);
+		// An instance that routes nothing passes no traffic, connected or
+		// not: said plainly, with the way to the controls that change it.
+		var rmode = (st.routing || {}).mode;
+		if (this.instance && rmode !== 'manual' && !this.instanceNetworks(this.instance))
+			notes.push([ this.noRouteText(((st.routing || {}).networks || []).length > 0), ' ',
+				E('button', { class: 'cbi-button bw-choose-routing', 'data-bw-focus': 'choose-routing',
+					click: L.bind(function (ev) {
+						if (ev && ev.preventDefault)
+							ev.preventDefault();
+						if (this.autoRouting && this.autoRouting.focus)
+							this.autoRouting.focus();
+					}, this) }, nodes(_('Choose routing'))) ]);
 		if (v6note)
 			notes.push(v6note);
 		// Said only while it is true, and only while IPv6 really is on the
@@ -5545,6 +5565,7 @@ return view.extend({
 		var rt = (this.status || {}).routing || {};
 		var body = E('div', { class: 'cbi-section-node' });
 		this.autoRouting = null;
+		this.noRouteNote = null;
 		this.steerBoxes = {};
 		this.steerRow = null;
 		this.v6Sel = null;
@@ -5641,6 +5662,12 @@ return view.extend({
 				_('Without "Route all LAN traffic", only the networks ticked here go through this instance; the others keep using your internet connection directly.'));
 			if (nets.length)
 				body.appendChild(this.steerRow);
+			// Nothing is routed until the user picks it: said under the
+			// controls that change it, while it is true.
+			this.noRouteNote = this.row('', [ E('div', { class: 'cbi-value-description bw-inline-note' },
+				nodes(this.noRouteText(nets.length > 0))) ]);
+			this.noRouteNote.classList.add('bw-noroute');
+			body.appendChild(this.noRouteNote);
 			// The label names the networks it covers, kept current by
 			// onRoutingToggle(): this instance's, never another's.
 			this.ksLabel = E('span', {}, nodes(_('Block LAN internet access while the VPN is down')));
@@ -5670,6 +5697,14 @@ return view.extend({
 			E('legend', {}, nodes(_('Traffic routing'))),
 			body
 		]));
+	},
+
+	// What an instance that routes nothing is told, naming the controls that
+	// change it; `steer` when there are networks to steer.
+	noRouteText: function (steer) {
+		return steer
+			? _('No traffic goes through this instance yet. Tick "Route all LAN traffic through the VPN" or choose Steered networks under Traffic routing.')
+			: _('No traffic goes through this instance yet. Tick "Route all LAN traffic through the VPN" under Traffic routing.');
 	},
 
 	// Logical networks another instance already steers, mapped to its name.
@@ -5719,6 +5754,7 @@ return view.extend({
 		var on = auto || this.steeredNetworks().length > 0;
 		if (this.steerRow) this.steerRow.classList.toggle('hidden', !!auto);
 		if (this.ksRow) this.ksRow.classList.toggle('hidden', !on);
+		if (this.noRouteNote) this.noRouteNote.classList.toggle('hidden', !!on);
 		if (this.ksLabel) {
 			var steered = this.steeredNetworks();
 			dom.content(this.ksLabel, nodes(auto

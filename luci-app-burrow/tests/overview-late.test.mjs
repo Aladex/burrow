@@ -353,12 +353,14 @@ test('deleting another instance keeps unsaved edits on the selected one', async 
 // on the other account, whose locations the page then asks for.
 test('deleting the selected instance moves to another and rebuilds', async () => {
 	let deleted = false;
+	let uciRef = null;
 	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
-		delete_instance: () => { deleted = true; return { ok: true }; },
+		delete_instance: (name) => { deleted = true; delete uciRef.burrow[name]; return { ok: true }; },
 		instances: () => ({ instances: [ { instance: 'main', provider: 'acme', account: 'acme1' },
 			...(deleted ? [] : [ { instance: 'spare', provider: 'acme', account: 'acme1' } ]),
 			{ instance: 'media', provider: 'zeta', account: 'zeta1' } ] })
 	} });
+	uciRef = L.uciData;
 	ctx.instance = 'spare';
 	ctx.formNode.children = ctx.buildFormSections();
 	ctx.markDirty();
