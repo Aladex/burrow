@@ -110,7 +110,7 @@ test('with no entry locations saved the entry is Automatic, near this router, an
 	assert.match(text(ctx.entryMode), /Automatic \(near this router\)/);
 	assert.ok(ctx.entryPool.poolRow.classList.contains('hidden'), 'a picker under Automatic');
 	assert.match(text(ctx.entryRow), /time zone/);
-	assert.match(text(ctx.entryRow), /exit's own country/);
+	assert.match(text(ctx.entryRow), /entry is in the exit's country while another is left/);
 });
 
 test('chosen entry locations use the page\'s location picker: picked rows with flags, a trigger, a panel', () => {

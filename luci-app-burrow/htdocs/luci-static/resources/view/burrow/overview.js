@@ -3238,8 +3238,19 @@ return view.extend({
 
 	// The server the tunnel is on right now (live status): the exit, or for
 	// the entry's control the entry.
+	// The status keeps a peer's servers while the interface is down: they
+	// are the tunnel's now only while it is up, as the groups' "Connected
+	// now" lines read it (tunnelUp).
 	skCurrentGateway: function (v) {
+		if (!this.tunnelUp())
+			return '';
 		return (this.status && (v === this ? this.status.gateway : this.status.entry)) || '';
+	},
+
+	// Whether the tunnel runs: connected, or up with a stale handshake.
+	tunnelUp: function () {
+		var st = (this.status || {}).state;
+		return st === 'connected' || st === 'degraded';
 	},
 
 	srvCurrentGateway: function () {
@@ -3382,6 +3393,18 @@ return view.extend({
 		if (v.srvTrigger) v.srvTrigger.classList.add('hidden');
 		v.srvPanel.classList.remove('hidden');
 		this.skRenderPanel(v);
+		this.skScrollToChosen(v);
+	},
+
+	// The chosen server's row in the middle of the list's own viewport: the
+	// list scrolls, never the page, and focus stays where it is (the search).
+	skScrollToChosen: function (v) {
+		var list = v._srvListEl, row = v._srvChosenRow;
+		if (!list || !row || typeof list.getBoundingClientRect !== 'function' ||
+			typeof row.getBoundingClientRect !== 'function')
+			return;
+		var lr = list.getBoundingClientRect(), rr = row.getBoundingClientRect();
+		list.scrollTop += (rr.top - lr.top) - (list.clientHeight - rr.height) / 2;
 	},
 
 	srvOpenPanel: function () {
@@ -3622,6 +3645,7 @@ return view.extend({
 		var el = v._srvListEl;
 		if (!el)
 			return;
+		v._srvChosenRow = null;
 		dom.content(el, nodes(''));
 		// A list that could not be loaded completely says so above whatever it
 		// still shows (the last complete one), with the way out next to it.
@@ -3700,7 +3724,9 @@ return view.extend({
 					if (ev.preventDefault)
 						ev.preventDefault();
 					v._srvExp[key] = !v._srvExp[key];
-					this.skRenderList(v);
+					// The branch keeps the keyboard, so the next Tab enters what
+					// it opened (a rebuild would otherwise drop focus to <body>).
+					this.repaintKeepingFocus(v._srvListEl, L.bind(function () { this.skRenderList(v); }, this));
 				}, this) }, nodes([
 					E('span', { class: 'bw-tree-arw', 'aria-hidden': 'true' }, nodes(open ? '▾' : '▸')),
 					E('span', { class: 'bw-tree-name' }, nodes(label))
@@ -3741,7 +3767,7 @@ return view.extend({
 		var name = [ E('span', { class: 'bw-sid' }, nodes(r.id)) ];
 		if (flat)
 			name.push(E('span', { class: 'bw-srv-sub' }, nodes([ this.flagNode(r.country), ' ', this.skPlace(r) ])));
-		return E('label', { class: 'bw-tree-row bw-tree-srv' + (flat ? ' bw-tree-flat' : (oneCity ? ' bw-tree-one' : '')),
+		var row = E('label', { class: 'bw-tree-row bw-tree-srv' + (flat ? ' bw-tree-flat' : (oneCity ? ' bw-tree-one' : '')),
 			click: function (ev) { ev.stopPropagation(); } }, nodes([
 				radio,
 				E('span', { class: 'bw-srv-main' }, nodes([
@@ -3751,6 +3777,9 @@ return view.extend({
 				r.load != null ? E('span', { class: 'bw-srv-load', title: _('Server load') }, nodes([
 					E('span', { class: 'bw-dot ' + this.srvLoadClass(r.load) }), ' ', _('%d%% load').format(r.load) ])) : ''
 			]));
+		if (radio.checked)
+			v._srvChosenRow = row;
+		return row;
 	},
 
 
@@ -6208,8 +6237,10 @@ return view.extend({
 				? (zone ? _('Picked near this router by its time zone, %s.').format(zone)
 					: _('Picked near this router by its time zone.'))
 				: (em === 'chosen' ? _('The entry is picked from these places.')
-					: _('The entry stays on this server; the exit keeps rotating.'))));
-			dom.content(eg.more, nodes(_('Automatic finds the router\'s city from its time zone (System, Time zone) and enters in a city with servers within 500 km of the nearest one. No mode enters in the exit\'s own country while another one is left. Chosen locations and a pinned server are kept when you switch away, and come back when you switch back.')));
+					// The exit rotates only while it uses its locations.
+					: ((this.exitMode && this.exitMode.value === 'server') ? _('The entry stays on this server.')
+						: _('The entry stays on this server; the exit keeps rotating.')))));
+			dom.content(eg.more, nodes(_('Automatic finds the router\'s city from its time zone (System, Time zone) and enters in a city with servers within 500 km of the nearest one. No automatic or chosen-locations entry is in the exit\'s country while another is left; a pinned entry is used as pinned. Chosen locations and a pinned server are kept when you switch away, and come back when you switch back.')));
 		}
 		if (xg && this.exitMode) {
 			var text;
@@ -6245,7 +6276,7 @@ return view.extend({
 	// a one-hop mode). "Not connected" while it is not.
 	updateLiveLines: function () {
 		var st = this.status || {};
-		var up = st.state === 'connected' || st.state === 'degraded';
+		var up = this.tunnelUp();
 		var line = L.bind(function (g, id, cc, city) {
 			if (!g || !g.live)
 				return;
@@ -6623,9 +6654,11 @@ return view.extend({
 		// Turning the requirement on can strand a pinned server without IPv6:
 		// dropped on the same terms as a pin left behind by a region change,
 		// only on a real edit, never while the saved configuration loads.
-		// Only a server the list has, and the requirement excludes: one the
-		// list does not hold (yet) is no reason to drop anything.
-		var pinned = this._serverChosen ? this.srvRelayByHost(this._serverChosen) : null;
+		// Only a pin in effect (a specific exit server), and only a server the
+		// list has and the requirement excludes: one the list does not hold
+		// (yet) is no reason to drop anything, and a pin kept aside while the
+		// locations are in use is kept whatever it can carry.
+		var pinned = (this.exitPinned() && this._serverChosen) ? this.srvRelayByHost(this._serverChosen) : null;
 		if (!init && pinned && this.requireV6Active() && !this.relayHasV6(pinned)) {
 			var lost = this._serverChosen;
 			this.srvSetChosen('');
@@ -7082,7 +7115,11 @@ return view.extend({
 			if (!xpin)
 				return multi ? _('Pick the exit server, or set the exit to Chosen locations.')
 					: _('Pick the server, or set it to Chosen locations.');
-			if (this._serverData && !this._serverError && !this.skChosenOfferable(this))
+			var xr = this.srvRelayByHost(xpin);
+			if (xr && this.requireV6Active() && !this.relayHasV6(xr))
+				return _('%s does not carry IPv6, which this instance requires. Pick another server, or set it to Chosen locations.')
+					.format(xpin);
+			if (this._serverData && !this._serverError && !xr)
 				return _('The server %s is not in the server list for this mode. Pick another, or set it to Chosen locations.')
 					.format(xpin);
 		}

@@ -396,3 +396,97 @@ test('a move that sends the exit back to its locations says so in the preview', 
 		{ set: { exit_mode: 'locations' }, unset: [ 'fixed_server' ], notes: [], needs: [] }, []);
 	assert.ok(out.changes.includes('The exit goes back to chosen locations.'), JSON.stringify(out.changes));
 });
+
+// ── what the review of the first cut found ───────────────────────────────
+
+test('the IPv6 requirement drops only a pin in effect, and Save names IPv6 as the reason', async () => {
+	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'locations', fixed_server: 'NL#1' });
+	await tick();
+	ctx.requireV6Active = () => true;
+	ctx.relayHasV6 = () => false;
+	ctx.onRoutingToggle(false);
+	assert.equal(ctx._serverChosen, 'NL#1', 'a pin kept aside was dropped for what it cannot carry');
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.fixed_server, 'NL#1');
+	// In effect, the same pin is refused on Save, saying why.
+	ctx.onRoutingToggle = () => {};
+	setExit(ctx, 'server');
+	assert.equal(ctx.saveProblem(), 'NL#1 does not carry IPv6, which this instance requires. Pick another server, or set it to Chosen locations.');
+});
+
+test('a server is marked Connected now only while the tunnel is up, for both roles', async () => {
+	const st = { state: 'disconnected', gateway: 'NL#1', entry: 'SE#2' };
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'server', entry_mode: 'server' }, st);
+	await tick();
+	const marked = (v) => {
+		ctx.skOpenPanel(v);
+		expandAll(ctx, v);
+		const n = findAllClass(v._srvListEl, 'bw-srv-cur').length;
+		ctx.skClosePanel(v);
+		return n;
+	};
+	assert.deepEqual([ marked(ctx), marked(ctx.entrySrv) ], [ 0, 0 ], 'a down tunnel\'s servers marked Connected now');
+	for (const state of [ 'connected', 'degraded' ]) {
+		ctx.status = Object.assign({}, st, { state });
+		assert.deepEqual([ marked(ctx), marked(ctx.entrySrv) ], [ 1, 1 ], state);
+	}
+});
+
+test('a pinned entry promises the exit keeps rotating only while the exit uses its locations', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_mode: 'server' });
+	await tick();
+	assert.equal(text(ctx.entryGroup.helpText), 'The entry stays on this server; the exit keeps rotating.');
+	setExit(ctx, 'server');
+	assert.equal(text(ctx.entryGroup.helpText), 'The entry stays on this server.');
+	assert.match(text(ctx.entryGroup.more),
+		/No automatic or chosen-locations entry is in the exit's country while another is left; a pinned entry is used as pinned\./);
+	assert.doesNotMatch(text(ctx.entryGroup.more), /No mode enters/);
+});
+
+test('expanding a country or a city keeps the keyboard on it', async () => {
+	const doc = { activeElement: null };
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'server' });
+	await tick();
+	ctx.srvOpenPanel();
+	// The harness's focus: an element is focused through its focus(), and a
+	// container finds it through ownerDocument.activeElement.
+	const focusable = (n) => {
+		if (!n || typeof n !== 'object')
+			return;
+		n.ownerDocument = doc;
+		n.focus = () => { doc.activeElement = n; };
+		(n.children || []).forEach(focusable);
+	};
+	focusable(ctx._srvListEl);
+	const se = byKey(ctx._srvListEl, 'srv-exp:se');
+	se.focus();
+	const real = ctx.skRenderList.bind(ctx);
+	ctx.skRenderList = (v) => { real(v); focusable(v._srvListEl); };
+	se.attrs.click(EV);
+	const now = doc.activeElement;
+	assert.ok(now && now !== se, 'the rebuild did not replace the branch, or focus stayed on a detached node');
+	assert.equal(now.attrs['data-bw-focus'], 'srv-exp:se', 'focus left the branch the user expanded');
+	assert.equal(now.attrs['aria-expanded'], 'true');
+});
+
+test('reopening scrolls the chosen server into the middle of the list, the list only', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'server', fixed_server: 'SE#2' });
+	await tick();
+	let rendered = null;
+	const real = ctx.skRenderList.bind(ctx);
+	ctx.skRenderList = (v) => {
+		real(v);
+		rendered = v._srvChosenRow;
+		// Geometry the way a browser reports it: the list at 100 px, 200 px
+		// tall; the chosen row 900 px further down, 30 px tall.
+		v._srvListEl.clientHeight = 200;
+		v._srvListEl.scrollTop = 0;
+		v._srvListEl.getBoundingClientRect = () => ({ top: 100 });
+		if (rendered)
+			rendered.getBoundingClientRect = () => ({ top: 1000, height: 30 });
+	};
+	ctx.srvOpenPanel();
+	assert.ok(rendered, 'the chosen row was not known to the chooser');
+	assert.equal(rendered.children[0].attrs.value, 'SE#2');
+	assert.equal(ctx._srvListEl.scrollTop, 900 - 85, 'the chosen row is not centred in the list');
+});

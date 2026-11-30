@@ -937,7 +937,9 @@ SV.write(SV.doc(SERVERS), cpath);
 	ok('a specific server with none pinned is refused, saying so', ap.state == 'failure' &&
 		index(ap.error || '', 'the exit is set to a specific server, but no server is pinned') >= 0);
 	s = load_settings(cursor(), 'main');
-	ok('and does not rotate either', SVC.should_rotate(s, 0, time(), '00:00') === false);
+	ok('and does not rotate either', SVC.should_rotate(s, 0, time(), '00:00') === false &&
+		SVC.next_rotation(s, 0, time()) == null);
+	ok('nor does the watchdog recover it', SVC.should_recover(s, 'disconnected', time() - 3600, 0, 0, time()) === false);
 	ok('the status calls it a pinned exit, rotation off', ST.status(cursor(), 'main').fixed === true);
 	unlink(STATE + '/ifup-ok');
 
