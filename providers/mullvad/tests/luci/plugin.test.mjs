@@ -72,12 +72,24 @@ test('multihop offers the entry locations from Mullvad\'s relay countries and ci
 	const { ctx, L } = await mullvadPage({ instance: { hop_mode: 'multihop', entry_locations: [ 'de' ] } });
 	assert.ok(!ctx.entryRow.classList.contains('hidden'), 'no entry choice in a select-entry mode');
 	assert.equal(ctx.entryMode.value, 'chosen');
-	const opts = ctx.entrySel.children.map((o) => [ o.value, o.selected === true ]);
-	const cities = { al: [ 'al-tia' ], fr: [ 'fr-par' ], de: [ 'de-dus' ], se: [ 'se-got', 'se-mma' ] };
-	assert.deepEqual(opts.map((o) => o[0]), [ 'al', 'fr', 'de', 'se' ].sort((a, b) =>
-		ctx.countryLabel(a).localeCompare(ctx.countryLabel(b))).flatMap((c) => [ c ].concat(cities[c])));
-	assert.deepEqual(opts.filter((o) => o[1]).map((o) => o[0]), [ 'de' ]);
-	ctx.entrySel.children.forEach((o) => { o.selected = (o.value === 'se'); });
+	const ep = ctx.entryPool;
+	assert.deepEqual(ep.poolEntries.map((e) => e.code), [ 'de' ]);
+	const EV = { stopPropagation() {}, preventDefault() {} };
+	ep.poolTrigger.attrs.click(EV);
+	const keys = [];
+	const walk = (n) => {
+		if (!n || typeof n !== 'object')
+			return;
+		const k = n.attrs && n.attrs['data-bw-focus'];
+		if (typeof k === 'string' && k.indexOf('entry-cc:') === 0)
+			keys.push(k.slice('entry-cc:'.length));
+		(n.children || []).forEach(walk);
+	};
+	walk(ep.poolPanel);
+	assert.deepEqual(keys, [ 'al', 'fr', 'de', 'se' ].sort((a, b) =>
+		ctx.countryLabel(a).localeCompare(ctx.countryLabel(b))), 'the relay countries are not offered as entries');
+	ctx.pkToggleWhole(ep, 'de');
+	ctx.pkToggleWhole(ep, 'se');
 	ctx.collectIntoUci();
 	assert.deepEqual(L.uciData.burrow.main.entry_locations, [ 'se' ]);
 	ctx.entryMode.value = 'auto';

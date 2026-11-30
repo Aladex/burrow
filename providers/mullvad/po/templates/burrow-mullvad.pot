@@ -176,7 +176,7 @@ msgstr ""
 #: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:54
 msgid ""
 "Traffic enters through one relay and leaves through another. Locations are "
-"where it leaves; Entry locations below are where it may enter."
+"where it leaves; Entry below is where it enters."
 msgstr ""
 
 #: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:305

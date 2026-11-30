@@ -35,15 +35,35 @@ function build(uciOpts) {
 	return { L, ctx };
 }
 
-function opts(ctx) {
-	return ctx.entrySel.children.map((o) => [ o.value, o.selected === true ]);
+const EV = { stopPropagation() {}, preventDefault() {} };
+
+// The element under `root` whose data-bw-focus is `key`.
+function byKey(root, key) {
+	let hit = null;
+	const walk = (n) => {
+		if (hit || !n || typeof n !== 'object')
+			return;
+		if (n.attrs && n.attrs['data-bw-focus'] === key) {
+			hit = n;
+			return;
+		}
+		(n.children || []).forEach(walk);
+	};
+	walk(root);
+	return hit;
 }
-function pick(ctx, codes) {
-	ctx.entrySel.children.forEach((o) => { o.selected = codes.includes(o.value); });
-}
+// What the entry picker has picked, in order.
+const picked = (ctx) => ctx.entryPool.poolEntries.map((e) => e.code);
+// The names on the entry picker's picked rows.
+const rows = (ctx) => findAllClass(ctx.entryPool.poolChips, 'bw-selname').map(text);
 function setMode(ctx, mode) {
 	ctx.entryMode.value = mode;
-	ctx.updateEntryMode();
+	ctx.entryMode.attrs.change();
+}
+// Open the entry picker's panel with its trigger, as a click does.
+function openEntry(ctx) {
+	ctx.entryPool.poolTrigger.attrs.click(EV);
+	return ctx.entryPool.poolPanel;
 }
 
 test('a mode without a selected entry shows no entry choice', () => {
@@ -51,61 +71,97 @@ test('a mode without a selected entry shows no entry choice', () => {
 	assert.ok(ctx.entryRow.classList.contains('hidden'));
 });
 
-test('with no entry locations saved the entry is Automatic, near this router, and no list shows', () => {
+test('with no entry locations saved the entry is Automatic, near this router, and no picker shows', () => {
 	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ] });
 	assert.ok(!ctx.entryRow.classList.contains('hidden'));
 	assert.equal(ctx.entryMode.value, 'auto');
 	assert.match(text(ctx.entryMode), /Automatic \(near this router\)/);
-	assert.ok(ctx.entrySel.classList.contains('hidden'), 'a list of locations under Automatic');
+	assert.ok(ctx.entryPool.poolBox.classList.contains('hidden'), 'a picker under Automatic');
 	assert.match(text(ctx.entryRow), /time zone/);
+	assert.match(text(ctx.entryRow), /exit's own country/);
 });
 
-test('saved entry locations are chosen locations: countries, each followed by its cities that carry the mode', () => {
+test('chosen entry locations use the page\'s location picker: picked rows with flags, a trigger, a panel', () => {
 	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'se', 'nl-ams' ] });
 	assert.equal(ctx.entryMode.value, 'chosen');
-	assert.ok(!ctx.entrySel.classList.contains('hidden'));
-	assert.deepEqual(opts(ctx).map((o) => o[0]), [ 'nl', 'nl-ams', 'se', 'se-got', 'se-sto' ],
-		'a country or city without servers of the mode was offered, or the order is off');
-	assert.deepEqual(opts(ctx).filter((o) => o[1]).map((o) => o[0]), [ 'se', 'nl-ams' ].sort());
+	assert.ok(!ctx.entryPool.poolBox.classList.contains('hidden'));
+	assert.equal(findAllClass(ctx.entryRow, 'cbi-input-select').filter((s) => s.attrs.multiple).length, 0,
+		'a bare multiple select is still there');
+	assert.ok(ctx.entryPool.poolChips.attrs.class.split(' ').includes('bw-pool'));
+	assert.ok(ctx.entryPool.poolTrigger.attrs.class.split(' ').includes('bw-pool-trigger'));
+	assert.ok(ctx.entryPool.poolPanel.attrs.class.split(' ').includes('bw-pool-panel'));
+	assert.deepEqual(rows(ctx), [ 'Sweden', 'Netherlands: Amsterdam' ]);
+	assert.equal(findAllClass(ctx.entryPool.poolChips, 'bw-selrow').length, 2);
+	assert.ok(findAllClass(ctx.entryPool.poolChips, 'bw-selrow').every((r) => r.children.length >= 4),
+		'a picked row without its flag, name, detail and remove');
 });
 
-test('switching into a select-entry mode shows the choice', () => {
-	const { ctx } = build({ hop_mode: 'standard', locations: [ 'se' ] });
-	ctx.setHopMode('multihop');
-	assert.ok(!ctx.entryRow.classList.contains('hidden'));
+test('the entry panel offers what the hop mode carries, with each country\'s cities', () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'se' ] });
+	const panel = openEntry(ctx);
+	assert.ok(!panel.classList.contains('hidden'));
+	assert.ok(byKey(panel, 'entry-cc:se') && byKey(panel, 'entry-cc:nl'));
+	assert.equal(byKey(panel, 'entry-cc:ch'), null, 'a country without servers of the mode was offered');
+	byKey(panel, 'entry-exp:se').attrs.click(EV);
+	assert.ok(byKey(panel, 'entry-city:se-got') && byKey(panel, 'entry-city:se-sto'));
+	byKey(panel, 'entry-city:se-got').attrs.click(EV);
+	assert.deepEqual(picked(ctx), [ 'se-sto' ], 'unticking a city of a whole country keeps the others');
 });
 
-test('chosen countries and cities are saved as entry_locations, and Automatic removes them', () => {
-	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'se' ] });
-	pick(ctx, [ 'nl', 'se-got' ]);
+test('two pickers on one form keep their own state', () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'se' ] });
+	const exitBefore = ctx.poolEntries.map((e) => e.code);
+	const panel = openEntry(ctx);
+	byKey(panel, 'entry-cc:nl').attrs.click(EV);
+	assert.deepEqual(picked(ctx), [ 'se', 'nl' ]);
+	assert.deepEqual(ctx.poolEntries.map((e) => e.code), exitBefore, 'a pick in the entry picker changed the exit');
+	assert.ok(!ctx._poolOpen, 'opening the entry panel opened the exit\'s');
+	assert.ok(ctx.poolPanel.classList.contains('hidden'));
+	ctx.poolOpenPanel();
+	byKey(ctx.poolPanel, 'cc:se').attrs.click(EV);
+	assert.deepEqual(ctx.poolEntries.map((e) => e.code).sort(), [ 'nl', 'se' ]);
+	assert.deepEqual(picked(ctx), [ 'se', 'nl' ], 'a pick in the exit picker changed the entry');
+	ctx.poolRemoveCountry('nl');
+	assert.deepEqual(picked(ctx), [ 'se', 'nl' ]);
+	assert.equal(byKey(ctx.poolPanel, 'entry-cc:se'), null, 'the exit panel carries the entry\'s keys');
+});
+
+test('saved entry locations round-trip unchanged, countries and cities alike', () => {
+	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'se', 'nl-ams' ] });
 	ctx.collectIntoUci();
-	assert.deepEqual(L.uciData.burrow.main.entry_locations, [ 'nl', 'se-got' ]);
+	assert.deepEqual(L.uciData.burrow.main.entry_locations, [ 'se', 'nl-ams' ]);
+	byKey(openEntry(ctx), 'entry-cc:se').attrs.click(EV);
+	ctx.collectIntoUci();
+	assert.deepEqual(L.uciData.burrow.main.entry_locations, [ 'nl-ams' ]);
 	setMode(ctx, 'auto');
-	assert.ok(ctx.entrySel.classList.contains('hidden'));
+	assert.ok(ctx.entryPool.poolBox.classList.contains('hidden'));
 	ctx.collectIntoUci();
 	assert.equal(L.uciData.burrow.main.entry_locations, undefined, 'Automatic kept a list of entry locations');
 });
 
-test('choosing locations from Automatic shows the list, and a Save with none picked is refused', () => {
+test('choosing locations from Automatic shows the picker, and a Save with none picked is refused', () => {
 	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ] });
 	assert.equal(ctx.saveProblem(), null);
 	setMode(ctx, 'chosen');
-	assert.ok(!ctx.entrySel.classList.contains('hidden'));
+	assert.ok(!ctx.entryPool.poolBox.classList.contains('hidden'));
 	assert.match(ctx.saveProblem() || '', /at least one entry location, or set the entry to Automatic/);
-	pick(ctx, [ 'se-sto' ]);
+	const panel = openEntry(ctx);
+	byKey(panel, 'entry-exp:se').attrs.click(EV);
+	byKey(panel, 'entry-city:se-sto').attrs.click(EV);
 	assert.equal(ctx.saveProblem(), null);
 	ctx.collectIntoUci();
 	assert.deepEqual(L.uciData.burrow.main.entry_locations, [ 'se-sto' ]);
 });
 
-test('the mode select changes the list and marks the form changed', () => {
+test('the mode select and a pick in the entry picker mark the form changed', () => {
 	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ] });
 	let dirty = 0;
 	ctx.markDirty = () => { dirty++; };
-	ctx.entryMode.value = 'chosen';
-	ctx.entryMode.attrs.change();
-	assert.ok(!ctx.entrySel.classList.contains('hidden'));
+	setMode(ctx, 'chosen');
+	assert.ok(!ctx.entryPool.poolBox.classList.contains('hidden'));
 	assert.equal(dirty, 1);
+	byKey(openEntry(ctx), 'entry-cc:se').attrs.click(EV);
+	assert.equal(dirty, 2);
 });
 
 test('outside a select-entry mode the saved entry locations are left alone', () => {

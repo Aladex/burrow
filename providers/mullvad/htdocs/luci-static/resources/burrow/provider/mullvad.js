@@ -51,7 +51,7 @@ return baseclass.extend({
 		standard: { label: _('Standard') },
 		multihop: {
 			label: _('Multihop'),
-			description: _('Traffic enters through one relay and leaves through another. Locations are where it leaves; Entry locations below are where it may enter.')
+			description: _('Traffic enters through one relay and leaves through another. Locations are where it leaves; Entry below is where it enters.')
 		}
 	},
 

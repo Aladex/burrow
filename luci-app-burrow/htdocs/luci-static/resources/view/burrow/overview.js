@@ -1676,8 +1676,8 @@ return view.extend({
 	// rather than emptying the list. A view filter: it narrows what the
 	// accordion lists, never what the backend may connect to, and nothing of
 	// it is written to uci.
-	v6FilterOn: function () {
-		return !!this._poolV6Only && this.perServerV6() && this.modeIpv6();
+	v6FilterOn: function (s) {
+		return !!(s || this)._poolV6Only && this.perServerV6() && this.modeIpv6();
 	},
 
 	// ", N/M IPv6" for a country or city row in the location picker, or ''
@@ -2512,68 +2512,115 @@ return view.extend({
 		return false;
 	},
 
-	poolCitiesOf: function (cc) {
-		return (((this._ccData || {})[cc]) || {}).cities || [];
+	// A location picker's state, `s`: the exit's is the view itself (its
+	// pool* and _pool* fields), the entry's its own object with the same
+	// fields (buildEntryRow). Every pk* method works on the one it is given,
+	// so the two never share a pick, an open panel or a filter. Focus keys
+	// carry the picker's prefix (pkPrefix), so the two panels' rows are told
+	// apart wherever focus is restored by key.
+	pkKey: function (s, key) {
+		return (s.pkPrefix || '') + key;
 	},
 
+	pkCitiesOf: function (s, cc) {
+		return (((s._ccData || {})[cc]) || {}).cities || [];
+	},
+
+	poolCitiesOf: function (cc) {
+		return this.pkCitiesOf(this, cc);
+	},
+
+
 	// The state of a country in the set: whole, or a map of picked cities.
-	poolCountryHas: function (cc) {
+	pkCountryHas: function (s, cc) {
 		var whole = false, cities = {};
-		(this.poolEntries || []).forEach(function (e) {
+		(s.poolEntries || []).forEach(function (e) {
 			if (e.code === cc) whole = true;
 			else if (e.kind === 'city' && e.code.indexOf(cc + '-') === 0) cities[e.code] = true;
 		});
 		return { whole: whole, cities: cities, has: whole || Object.keys(cities).length > 0 };
 	},
 
-	poolStripCountry: function (cc) {
-		this.poolEntries = (this.poolEntries || []).filter(function (e) {
+	poolCountryHas: function (cc) {
+		return this.pkCountryHas(this, cc);
+	},
+
+
+	pkStripCountry: function (s, cc) {
+		s.poolEntries = (s.poolEntries || []).filter(function (e) {
 			return !(e.code === cc || (e.kind === 'city' && e.code.indexOf(cc + '-') === 0));
 		});
 	},
 
-	_poolCommit: function () {
-		this.markDirty();
-		this.rebuildPoolWidget();
-		this.refreshServerList();
+	poolStripCountry: function (cc) {
+		return this.pkStripCountry(this, cc);
 	},
 
+
+	pkCommit: function (s) {
+		this.markDirty();
+		this.pkRebuild(s);
+		// Only the exit's set decides the server list.
+		if (s === this)
+			this.refreshServerList();
+	},
+
+	_poolCommit: function () {
+		return this.pkCommit(this);
+	},
+
+
 	// Whole country in the set (stored as the bare country code).
-	poolSetWhole: function (cc) {
-		this.poolStripCountry(cc);
+	pkSetWhole: function (s, cc) {
+		this.pkStripCountry(s, cc);
 		var e = this.poolResolve(cc);
 		if (e)
-			this.poolEntries.push(e);
-		this._poolCommit();
+			s.poolEntries.push(e);
+		this.pkCommit(s);
+	},
+
+	poolSetWhole: function (cc) {
+		return this.pkSetWhole(this, cc);
+	},
+
+
+	pkRemoveCountry: function (s, cc) {
+		this.pkStripCountry(s, cc);
+		this.pkCommit(s);
 	},
 
 	poolRemoveCountry: function (cc) {
-		this.poolStripCountry(cc);
-		this._poolCommit();
+		return this.pkRemoveCountry(this, cc);
 	},
+
 
 	// Narrow a country to specific cities. All cities collapses back to the
 	// whole country; none removes it.
-	poolSetCities: function (cc, codes) {
-		var all = this.poolCitiesOf(cc).map(function (c) { return c.code; });
+	pkSetCities: function (s, cc, codes) {
+		var all = this.pkCitiesOf(s, cc).map(function (c) { return c.code; });
 		if (!codes.length)
-			return this.poolRemoveCountry(cc);
+			return this.pkRemoveCountry(s, cc);
 		if (all.length && codes.length >= all.length)
-			return this.poolSetWhole(cc);
-		this.poolStripCountry(cc);
+			return this.pkSetWhole(s, cc);
+		this.pkStripCountry(s, cc);
 		codes.forEach(L.bind(function (code) {
 			var e = this.poolResolve(code);
 			if (e)
-				this.poolEntries.push(e);
+				s.poolEntries.push(e);
 		}, this));
-		this._poolCommit();
+		this.pkCommit(s);
 	},
+
+	poolSetCities: function (cc, codes) {
+		return this.pkSetCities(this, cc, codes);
+	},
+
 
 	// Toggle one city. From a whole country, the first uncheck expands to
 	// "every city except this one".
-	poolToggleCity: function (cc, code) {
-		var st = this.poolCountryHas(cc);
-		var all = this.poolCitiesOf(cc).map(function (c) { return c.code; });
+	pkToggleCity: function (s, cc, code) {
+		var st = this.pkCountryHas(s, cc);
+		var all = this.pkCitiesOf(s, cc).map(function (c) { return c.code; });
 		var sel;
 		if (st.whole) {
 			sel = all.filter(function (x) { return x !== code; });
@@ -2584,44 +2631,61 @@ return view.extend({
 			else
 				sel.push(code);
 		}
-		this.poolSetCities(cc, sel);
+		this.pkSetCities(s, cc, sel);
 	},
 
-	// The whole-country toggle.
-	poolToggleWhole: function (cc) {
-		if (this.poolCountryHas(cc).whole)
-			this.poolRemoveCountry(cc);
-		else
-			this.poolSetWhole(cc);
+	poolToggleCity: function (cc, code) {
+		return this.pkToggleCity(this, cc, code);
 	},
+
+
+	// The whole-country toggle.
+	pkToggleWhole: function (s, cc) {
+		if (this.pkCountryHas(s, cc).whole)
+			this.pkRemoveCountry(s, cc);
+		else
+			this.pkSetWhole(s, cc);
+	},
+
+	poolToggleWhole: function (cc) {
+		return this.pkToggleWhole(this, cc);
+	},
+
 
 	// Repaint the picker, the selected list and the counter. Re-resolves the
 	// entries, so it is also the hop-mode and locations change hook.
-	rebuildPoolWidget: function () {
-		if (!this.poolChips)
+	pkRebuild: function (s) {
+		if (!s.poolChips)
 			return;
-		this.poolEntries = (this.poolEntries || []).map(L.bind(function (e) {
+		s.poolEntries = (s.poolEntries || []).map(L.bind(function (e) {
 			return this.poolResolve(e.code);
 		}, this)).filter(function (e) { return e != null; });
 
-		this._ccData = {};
+		s._ccData = {};
 		this.filteredCountries().forEach(L.bind(function (c) {
-			this._ccData[c.code] = c;
+			s._ccData[c.code] = c;
 		}, this));
 		// Keep an open panel in sync with the set and with the hop mode.
 		// poolRenderPanel() carries focus and the filter text across.
-		if (this._poolOpen)
-			this.poolRenderPanel();
+		if (s._poolOpen)
+			this.pkRenderPanel(s);
 
 		// The row a user just removed cannot be restored by key, so focus
 		// lands on the control that adds a new one rather than on <body>.
-		this.repaintKeepingFocus(this.poolChips, L.bind(function () {
-			this.rebuildPoolRows();
-		}, this), this.poolTrigger);
+		this.repaintKeepingFocus(s.poolChips, L.bind(function () {
+			this.pkRebuildRows(s);
+		}, this), s.poolTrigger);
 	},
 
-	rebuildPoolRows: function () {
-		dom.content(this.poolChips, nodes(''));
+	rebuildPoolWidget: function () {
+		this.pkRebuild(this);
+		if (this.entryPool)
+			this.pkRebuild(this.entryPool);
+	},
+
+
+	pkRebuildRows: function (s) {
+		dom.content(s.poolChips, nodes(''));
 		// One row per country. A whole-country row names the country; a
 		// narrowed one lists its picked cities in the same column.
 		//
@@ -2634,7 +2698,7 @@ return view.extend({
 		//    is written back on every save (see collectIntoUci), so it has to
 		//    be visible and deletable here.
 		var groups = [], byCc = {}, unknown = [], byDead = {};
-		this.poolEntries.forEach(L.bind(function (e) {
+		s.poolEntries.forEach(L.bind(function (e) {
 			var cc = e.kind === 'country' ? e.code : e.code.split('-')[0];
 			if (e.count == null) {
 				if (this.poolCodeOffered(e.code))
@@ -2685,14 +2749,14 @@ return view.extend({
 				g.cities.forEach(function (e) { if (e.count != null) n += e.count; });
 				detail = _('%d servers').format(n);
 			}
-			list.appendChild(this.selRow(g.cc, name, detail, false));
+			list.appendChild(this.pkSelRow(s, g.cc, name, detail, false));
 		}, this));
 		unknown.forEach(L.bind(function (d) {
-			list.appendChild(this.selRow(d.cc, d.codes.join(', '),
+			list.appendChild(this.pkSelRow(s, d.cc, d.codes.join(', '),
 				_('not in the server list'), true));
 		}, this));
 		if (list)
-			this.poolChips.appendChild(list);
+			s.poolChips.appendChild(list);
 
 		// "Countries" only while every row is a whole country; a country
 		// narrowed to cities is a location, not a country picked.
@@ -2708,51 +2772,61 @@ return view.extend({
 					: _('%d countries').format(groups.length))
 				: (total ? _('%d locations, about %d servers').format(groups.length, total)
 					: _('%d locations').format(groups.length));
-		this.poolChips.appendChild(this.poolCount);
-		dom.content(this.poolCount, nodes(summary));
+		s.poolChips.appendChild(s.poolCount);
+		dom.content(s.poolCount, nodes(summary));
 
 		var note = '';
 		if (!(this.locations || {}).available)
 			note = _('The server list is not loaded yet. Use "Update server list" under Advanced settings if it does not appear.');
 		else if (!groups.length)
 			note = _('Add at least one country or city.');
-		dom.content(this.poolNote, nodes(note));
-		this.poolNote.classList.toggle('hidden', !note);
-		if (this.poolTrigger)
-			this.poolTrigger.disabled = !(this.locations || {}).available;
+		dom.content(s.poolNote, nodes(note));
+		s.poolNote.classList.toggle('hidden', !note);
+		if (s.poolTrigger)
+			s.poolTrigger.disabled = !(this.locations || {}).available;
 	},
+
+	rebuildPoolRows: function () {
+		return this.pkRebuildRows(this);
+	},
+
 
 	// One row of the picked-location list: flag, name, detail, remove. The
 	// row keeps its own click so the mouse gets the whole row as a hit
 	// target, while the name is the button a keyboard reaches; both handlers
 	// stop propagation so a click on the name cannot also fire the row.
-	selRow: function (cc, name, detail, dead) {
+	pkSelRow: function (s, cc, name, detail, dead) {
 		return E('div', {
 			class: 'bw-selrow' + (dead ? ' bw-sel-stale' : ''),
 			title: _('Edit or remove'),
-			click: L.bind(function (ev) { ev.stopPropagation(); this.poolOpenCountry(cc, true); }, this) },
+			click: L.bind(function (ev) { ev.stopPropagation(); this.pkOpenCountry(s, cc, true); }, this) },
 			nodes([
 				this.flagNode(cc),
 				E('button', { type: 'button', class: 'bw-rowbtn bw-selname',
-					title: name, 'data-bw-focus': 'sel:' + cc,
+					title: name, 'data-bw-focus': this.pkKey(s, 'sel:' + cc),
 					click: L.bind(function (ev) {
 						ev.stopPropagation();
 						if (ev.preventDefault)
 							ev.preventDefault();
-						this.poolOpenCountry(cc, true);
+						this.pkOpenCountry(s, cc, true);
 					}, this) }, nodes(name)),
 				E('span', { class: 'bw-seldetail' }, nodes(detail)),
 				E('button', { class: 'bw-selx', type: 'button',
-					title: _('Remove'), 'data-bw-focus': 'selx:' + cc,
+					title: _('Remove'), 'data-bw-focus': this.pkKey(s, 'selx:' + cc),
 					'aria-label': _('Remove %s').format(name),
 					click: L.bind(function (ev) {
 						ev.stopPropagation();
 						if (ev.preventDefault)
 							ev.preventDefault();
-						this.poolRemoveCountry(cc);
+						this.pkRemoveCountry(s, cc);
 					}, this) }, nodes('\u00D7'))
 			]));
 	},
+
+	selRow: function (cc, name, detail, dead) {
+		return this.pkSelRow(this, cc, name, detail, dead);
+	},
+
 
 	// ── pickers ──────────────────────────────────────────────────────────
 
@@ -2769,7 +2843,10 @@ return view.extend({
 				return;
 			ev.preventDefault();
 			ev.stopPropagation();
-			this[closer]();
+			if (typeof closer === 'function')
+				closer();
+			else
+				this[closer]();
 		}, this));
 	},
 
@@ -2788,6 +2865,9 @@ return view.extend({
 			};
 			if (this._poolOpen && !inside(this.poolPanel) && !inside(this.poolTrigger))
 				this.poolClosePanel();
+			var ep = this.entryPool;
+			if (ep && ep._poolOpen && !inside(ep.poolPanel) && !inside(ep.poolTrigger))
+				this.pkClosePanel(ep);
 			if (this._srvOpen && !inside(this.srvPanel) && !inside(this.srvTrigger))
 				this.srvClosePanel();
 		}, this), true);
@@ -2796,102 +2876,127 @@ return view.extend({
 	// Opens the panel. Not a toggle: the trigger hides while the panel is
 	// open, so its own click can never arrive to close it again. Dismissal
 	// is Escape, Close and a click outside.
-	poolOpenPanel: function () {
-		if (this._poolOpen)
+	pkOpenPanel: function (s) {
+		if (s._poolOpen)
 			return;
-		this._poolEdit = false;
-		this._poolCountry = null;
-		this._poolExpanded = {};
-		this._poolFilter = '';
+		s._poolEdit = false;
+		s._poolCountry = null;
+		s._poolExpanded = {};
+		s._poolFilter = '';
 		// A view filter, not a setting: it defaults from the requirement and
 		// can be turned right back off; nothing of it reaches uci.
-		this._poolV6Only = this.requireV6Active();
-		this._poolOpen = true;
-		this.bindPanelEscape(this.poolPanel, 'poolClosePanel');
-		if (this.poolTrigger) this.poolTrigger.classList.add('hidden');
-		this.poolPanel.classList.remove('hidden');
-		this.poolRenderPanel();
+		s._poolV6Only = this.requireV6Active();
+		s._poolOpen = true;
+		this.bindPanelEscape(s.poolPanel, L.bind(function () { this.pkClosePanel(s); }, this));
+		if (s.poolTrigger) s.poolTrigger.classList.add('hidden');
+		s.poolPanel.classList.remove('hidden');
+		this.pkRenderPanel(s);
+	},
+
+	poolOpenPanel: function () {
+		return this.pkOpenPanel(this);
+	},
+
+
+	pkClosePanel: function (s) {
+		// Decided before the panel is hidden: once it is, the element that
+		// held focus is no longer rendered and the answer is lost.
+		var handBack = this.focusInside(s.poolPanel);
+		s._poolOpen = false;
+		if (s.poolPanel) s.poolPanel.classList.add('hidden');
+		if (s.poolTrigger) s.poolTrigger.classList.remove('hidden');
+		if (handBack && s.poolTrigger && s.poolTrigger.focus)
+			s.poolTrigger.focus();
 	},
 
 	poolClosePanel: function () {
-		// Decided before the panel is hidden: once it is, the element that
-		// held focus is no longer rendered and the answer is lost.
-		var handBack = this.focusInside(this.poolPanel);
-		this._poolOpen = false;
-		if (this.poolPanel) this.poolPanel.classList.add('hidden');
-		if (this.poolTrigger) this.poolTrigger.classList.remove('hidden');
-		if (handBack && this.poolTrigger && this.poolTrigger.focus)
-			this.poolTrigger.focus();
+		return this.pkClosePanel(this);
 	},
+
 
 	// Open the picker from a selected row: the same accordion, with that
 	// country expanded and a "remove this country" row at the end. A country
 	// not yet in the set is added whole.
-	poolOpenCountry: function (cc, edit) {
-		if (!this.poolCountryHas(cc).has)
-			this.poolSetWhole(cc);
-		this._poolEdit = !!edit;
-		this._poolCountry = cc;
-		this._poolExpanded = {};
-		this._poolExpanded[cc] = true;
-		this._poolFilter = '';
-		this._poolV6Only = this.requireV6Active();
-		this._poolOpen = true;
-		this.bindPanelEscape(this.poolPanel, 'poolClosePanel');
-		if (this.poolTrigger) this.poolTrigger.classList.add('hidden');
-		this.poolPanel.classList.remove('hidden');
-		this.poolRenderPanel();
+	pkOpenCountry: function (s, cc, edit) {
+		if (!this.pkCountryHas(s, cc).has)
+			this.pkSetWhole(s, cc);
+		s._poolEdit = !!edit;
+		s._poolCountry = cc;
+		s._poolExpanded = {};
+		s._poolExpanded[cc] = true;
+		s._poolFilter = '';
+		s._poolV6Only = this.requireV6Active();
+		s._poolOpen = true;
+		this.bindPanelEscape(s.poolPanel, L.bind(function () { this.pkClosePanel(s); }, this));
+		if (s.poolTrigger) s.poolTrigger.classList.add('hidden');
+		s.poolPanel.classList.remove('hidden');
+		this.pkRenderPanel(s);
 	},
 
-	// Expand or collapse one country's cities in place. Presentation only.
-	poolToggleExpand: function (cc) {
-		this._poolExpanded = this._poolExpanded || {};
-		if (this._poolExpanded[cc])
-			delete this._poolExpanded[cc];
-		else
-			this._poolExpanded[cc] = true;
-		this.poolRenderCountryList();
+	poolOpenCountry: function (cc, edit) {
+		return this.pkOpenCountry(this, cc, edit);
 	},
+
+
+	// Expand or collapse one country's cities in place. Presentation only.
+	pkToggleExpand: function (s, cc) {
+		s._poolExpanded = s._poolExpanded || {};
+		if (s._poolExpanded[cc])
+			delete s._poolExpanded[cc];
+		else
+			s._poolExpanded[cc] = true;
+		this.pkRenderCountryList(s);
+	},
+
+	poolToggleExpand: function (cc) {
+		return this.pkToggleExpand(this, cc);
+	},
+
 
 	// The panel: a head with Close, a filter, then the accordion. Two events
 	// reach this: a genuine open, where focus belongs in the filter box, and
 	// a repaint under the user's hands, where focus stays where it is.
-	poolRenderPanel: function () {
-		var panel = this.poolPanel;
+	pkRenderPanel: function (s) {
+		var panel = s.poolPanel;
 		if (!panel)
 			return;
 		var hadFocus = this.focusInside(panel);
 		var filt = null;
 		this.repaintKeepingFocus(panel, L.bind(function () {
-			filt = this.poolRenderPanelBody(panel);
+			filt = this.pkRenderPanelBody(s, panel);
 		}, this));
 		if (!hadFocus && filt)
 			setTimeout(function () { try { filt.focus(); } catch (e) {} }, 0);
 	},
 
-	poolRenderPanelBody: function (panel) {
+	poolRenderPanel: function () {
+		return this.pkRenderPanel(this);
+	},
+
+
+	pkRenderPanelBody: function (s, panel) {
 		dom.content(panel, nodes([]));
 
 		var title;
-		if (this._poolEdit && this._poolCountry) {
-			var cflag = this.countryFlag(this._poolCountry);
-			title = (cflag ? cflag + ' ' : '') + this.countryLabel(this._poolCountry);
+		if (s._poolEdit && s._poolCountry) {
+			var cflag = this.countryFlag(s._poolCountry);
+			title = (cflag ? cflag + ' ' : '') + this.countryLabel(s._poolCountry);
 		} else {
 			title = _('Add a location');
 		}
 		panel.appendChild(E('div', { class: 'bw-pool-head' }, nodes([
 			E('span', {}, nodes(title)),
 			E('button', { type: 'button', class: 'bw-pool-x', title: _('Close'),
-				'data-bw-focus': 'panel-close', 'aria-label': _('Close'),
-				click: L.bind(function (ev) { ev.stopPropagation(); this.poolClosePanel(); }, this) },
+				'data-bw-focus': this.pkKey(s, 'panel-close'), 'aria-label': _('Close'),
+				click: L.bind(function (ev) { ev.stopPropagation(); this.pkClosePanel(s); }, this) },
 				nodes('\u2715'))
 		])));
 		var filt = E('input', { type: 'text', class: 'cbi-input-text bw-pool-filter',
-			'data-bw-focus': 'panel-filter', 'aria-label': _('Filter'),
-			placeholder: _('Filter'), value: this._poolFilter });
+			'data-bw-focus': this.pkKey(s, 'panel-filter'), 'aria-label': _('Filter'),
+			placeholder: _('Filter'), value: s._poolFilter });
 		filt.addEventListener('input', L.bind(function () {
-			this._poolFilter = filt.value;
-			this.poolRenderCountryList();
+			s._poolFilter = filt.value;
+			this.pkRenderCountryList(s);
 		}, this));
 		filt.addEventListener('click', function (ev) { ev.stopPropagation(); });
 		var row = [ filt ];
@@ -2900,17 +3005,17 @@ return view.extend({
 		// only empty the list, and a control that vanishes teaches nothing.
 		// The box keeps its state while disabled, so a mode round trip
 		// restores it.
-		if (this.perServerV6()) {
-			var v6box = E('input', { type: 'checkbox', 'data-bw-focus': 'panel-v6only',
+		if (s.pkV6 !== false && this.perServerV6()) {
+			var v6box = E('input', { type: 'checkbox', 'data-bw-focus': this.pkKey(s, 'panel-v6only'),
 				change: L.bind(function () {
-					this._poolV6Only = v6box.checked;
-					this.poolRenderCountryList();
+					s._poolV6Only = v6box.checked;
+					this.pkRenderCountryList(s);
 				}, this) });
-			v6box.checked = this.v6FilterOn();
+			v6box.checked = this.v6FilterOn(s);
 			var v6title = _('Show only locations whose servers forward IPv6');
 			if (!this.modeIpv6()) {
 				v6box.disabled = true;
-				v6box.checked = !!this._poolV6Only;
+				v6box.checked = !!s._poolV6Only;
 				v6title = _('No %s server forwards IPv6, so this would empty the list.')
 					.format(this.hopLabel(this.hopMode()));
 			}
@@ -2920,36 +3025,52 @@ return view.extend({
 		panel.appendChild(E('div', { class: 'bw-pool-filterrow' }, nodes(row)));
 		panel.appendChild(E('div', { class: 'bw-pool-legend' },
 			nodes(_('Average server load, and the number of servers in brackets.'))));
-		this._poolListEl = E('div', {});
-		panel.appendChild(this._poolListEl);
-		this.poolRenderCountryList();
+		s._poolListEl = E('div', {});
+		panel.appendChild(s._poolListEl);
+		this.pkRenderCountryList(s);
 		return filt;
 	},
+
+	poolRenderPanelBody: function (panel) {
+		return this.pkRenderPanelBody(this, panel);
+	},
+
 
 	// The metadata half of an accordion row: the average-load dot and
 	// figure (only when the tree carries them), then the server count and
 	// the IPv6 count label.
-	poolMetaKids: function (count, avg, v6row) {
+	pkMetaKids: function (s, count, avg, v6row) {
 		var kids = [];
 		if (typeof avg === 'number') {
 			kids.push(E('span', { class: 'bw-dot ' + this.srvLoadClass(avg),
 				title: _('Average load of these servers') }));
 			kids.push(E('span', { title: _('Average load of these servers') }, nodes('%d%%'.format(avg))));
 		}
-		kids.push(E('span', { title: _('Number of servers') }, nodes('(%d)'.format(count) + this.v6CountLabel(v6row))));
+		kids.push(E('span', { title: _('Number of servers') },
+			nodes('(%d)'.format(count) + (s.pkV6 === false ? '' : this.v6CountLabel(v6row)))));
 		return kids;
 	},
 
-	poolRenderCountryList: function () {
-		var el = this._poolListEl;
+	poolMetaKids: function (count, avg, v6row) {
+		return this.pkMetaKids(this, count, avg, v6row);
+	},
+
+
+	pkRenderCountryList: function (s) {
+		var el = s._poolListEl;
 		if (!el)
 			return;
 		// Activating a row re-renders the whole list under the finger that
 		// pressed it; focus is carried across by key.
 		this.repaintKeepingFocus(el, L.bind(function () {
-			this.poolRenderCountryRows(el);
+			this.pkRenderCountryRows(s, el);
 		}, this));
 	},
+
+	poolRenderCountryList: function () {
+		return this.pkRenderCountryList(this);
+	},
+
 
 	// One row of the accordion's hit cell: a button that toggles, the mark
 	// in its box cell and the rest of the row beside it. aria-pressed carries
@@ -2962,12 +3083,12 @@ return view.extend({
 			nodes([ E('span', { class: 'box' }, nodes(mark)) ].concat(kids)));
 	},
 
-	poolRenderCountryRows: function (el) {
+	pkRenderCountryRows: function (s, el) {
 		dom.content(el, nodes([]));
-		var f = (this._poolFilter || '').toLowerCase();
+		var f = (s._poolFilter || '').toLowerCase();
 		var any = false;
 		var hop = this.hopMode();
-		var v6only = this.v6FilterOn();
+		var v6only = s.pkV6 !== false && this.v6FilterOn(s);
 		var v6hidden = 0;
 		var v6chidden = 0;
 		this.filteredCountries().forEach(L.bind(function (c) {
@@ -2980,27 +3101,27 @@ return view.extend({
 			}
 			any = true;
 			var cc = c.code;
-			var st = this.poolCountryHas(cc);
-			var open = !!(this._poolExpanded || {})[cc];
+			var st = this.pkCountryHas(s, cc);
+			var open = !!(s._poolExpanded || {})[cc];
 			// Whole: a ticked box; some cities: a small square; none: blank.
 			// The square (U+25AA) is in the theme font, unlike the half circle
 			// that came out as tofu on the router.
 			el.appendChild(E('div', { class: 'bw-pool-row bw-acc-row' +
 				(st.has ? ' is-in' : '') + (open ? ' bw-acc-open' : '') }, nodes([
-				this.accHit('cc:' + cc, st.whole ? 'true' : (st.has ? 'mixed' : 'false'),
+				this.accHit(this.pkKey(s, 'cc:' + cc), st.whole ? 'true' : (st.has ? 'mixed' : 'false'),
 					st.whole ? '\u2611' : (st.has ? '\u25AA' : ''),
-					L.bind(function () { this.poolToggleWhole(cc); }, this), [
+					L.bind(function () { this.pkToggleWhole(s, cc); }, this), [
 						E('span', { class: 'grow' }, nodes([ this.flagNode(cc), ' ' + c.name ])),
 						E('span', { class: 'bw-acc-meta' },
-							nodes(this.poolMetaKids(c.gateway_count || 0, this.loadOf(c, hop), c)))
+							nodes(this.pkMetaKids(s, c.gateway_count || 0, this.loadOf(c, hop), c)))
 					]),
 				c.cities && c.cities.length
 					? E('button', { type: 'button', class: 'bw-rowbtn bw-acc-exp',
-						'data-bw-focus': 'exp:' + cc,
+						'data-bw-focus': this.pkKey(s, 'exp:' + cc),
 						'aria-expanded': open ? 'true' : 'false',
 						'aria-label': (open ? _('Hide the cities of %s') : _('Show the cities of %s')).format(c.name),
 						title: open ? _('Hide cities') : _('Show cities'),
-						click: L.bind(function (ev) { ev.stopPropagation(); this.poolToggleExpand(cc); }, this) },
+						click: L.bind(function (ev) { ev.stopPropagation(); this.pkToggleExpand(s, cc); }, this) },
 						nodes(open ? '\u25BE' : '\u203A'))
 					: E('span', { class: 'bw-acc-exp' })
 			])));
@@ -3016,11 +3137,11 @@ return view.extend({
 				// column aligned; a tab stop on it would do nothing.
 				el.appendChild(E('div', { class: 'bw-pool-row bw-acc-row bw-acc-city' +
 					(on ? ' is-in' : '') }, nodes([
-					this.accHit('city:' + city.code, on ? 'true' : 'false', on ? '\u2611' : '\u2610',
-						L.bind(function () { this.poolToggleCity(cc, city.code); }, this), [
+					this.accHit(this.pkKey(s, 'city:' + city.code), on ? 'true' : 'false', on ? '\u2611' : '\u2610',
+						L.bind(function () { this.pkToggleCity(s, cc, city.code); }, this), [
 							E('span', { class: 'grow' }, nodes(city.name)),
 							E('span', { class: 'bw-acc-meta' },
-								nodes(this.poolMetaKids(this.countOf(city, hop), this.loadOf(city, hop), city)))
+								nodes(this.pkMetaKids(s, this.countOf(city, hop), this.loadOf(city, hop), city)))
 						]),
 					E('span', { class: 'bw-acc-exp' })
 				])));
@@ -3042,16 +3163,16 @@ return view.extend({
 				nodes(v6chidden === 1
 					? _('1 city is hidden because it has no IPv6 servers.')
 					: _('%d cities are hidden because they have no IPv6 servers.').format(v6chidden))));
-		if (this._poolEdit) {
-			var rmcc = this._poolCountry;
+		if (s._poolEdit) {
+			var rmcc = s._poolCountry;
 			el.appendChild(E('div', { class: 'bw-pool-sep' }));
 			el.appendChild(E('div', { class: 'bw-pool-row bw-acc-row bw-pool-remove' }, nodes([
 				E('button', { type: 'button', class: 'bw-rowbtn bw-acc-hit',
-					'data-bw-focus': 'rm:' + rmcc,
+					'data-bw-focus': this.pkKey(s, 'rm:' + rmcc),
 					click: L.bind(function (ev) {
 						ev.stopPropagation();
-						this.poolRemoveCountry(rmcc);
-						this.poolClosePanel();
+						this.pkRemoveCountry(s, rmcc);
+						this.pkClosePanel(s);
 					}, this) }, nodes([
 						E('span', { class: 'box', 'aria-hidden': 'true' }, nodes('\uD83D\uDDD1')),
 						E('span', { class: 'grow' }, nodes(_('Remove this country')))
@@ -3060,6 +3181,11 @@ return view.extend({
 			])));
 		}
 	},
+
+	poolRenderCountryRows: function (el) {
+		return this.pkRenderCountryRows(this, el);
+	},
+
 
 	srvLoadClass: function (load) {
 		if (typeof load !== 'number')
@@ -5514,7 +5640,7 @@ return view.extend({
 		this.poolChips = null;
 		this.srvTrigger = null;
 		this.srvClear = null;
-		this.entrySel = null;
+		this.entryPool = null;
 
 		if (!pid || !this.accountUsable(aid)) {
 			return E('fieldset', { class: 'cbi-section' }, nodes([
@@ -5613,7 +5739,10 @@ return view.extend({
 	// Where the tunnel may enter, for a hop mode whose entry server the core
 	// selects (contract: hop mode entry 'select'). One choice: Automatic
 	// (no `entry_locations`: the backend enters near this router, by its time
-	// zone), or chosen countries and cities from a native multiple select.
+	// zone), or chosen countries and cities in the same location picker as
+	// the exit's Locations, with a state of its own (this.entryPool, see
+	// pkKey). It offers what the hop mode carries, as the exit's does; the
+	// backend keeps the entry out of the exit's country by itself.
 	buildEntryRow: function () {
 		var saved = uci.get('burrow', this.instance, 'entry_locations') || [];
 		if (typeof saved === 'string')
@@ -5627,59 +5756,61 @@ return view.extend({
 			E('option', { value: 'chosen' }, nodes(_('Chosen locations')))
 		]));
 		this.entryMode.value = saved.length ? 'chosen' : 'auto';
-		this.entrySel = E('select', { class: 'cbi-input-select', multiple: 'multiple', size: '8',
-			'data-bw-focus': 'entry-locations',
-			change: L.bind(this.markDirty, this) });
-		this._entrySaved = saved;
-		this._entryFilled = false;
-		var row = this.row(_('Entry'), [ E('div', {}, nodes(this.entryMode)), E('div', {}, nodes(this.entrySel)) ],
+
+		var ep = this.entryPool = { pkPrefix: 'entry-', pkV6: false, poolEntries: [] };
+		saved.forEach(L.bind(function (code) {
+			var e = this.poolResolve(code);
+			if (e)
+				ep.poolEntries.push(e);
+		}, this));
+		ep.poolChips = E('div', { class: 'bw-pool' });
+		ep.poolCount = E('span', { class: 'bw-pool-count' });
+		ep.poolNote = E('div', { class: 'cbi-value-description' });
+		ep.poolTrigger = E('button', { type: 'button', class: 'cbi-button bw-pool-trigger',
+			'data-bw-focus': 'entry-add',
+			click: L.bind(function (ev) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this.pkOpenPanel(ep);
+			}, this) }, nodes('+ ' + _('Add a location')));
+		ep.poolPanel = E('div', { class: 'bw-pool-panel bw-pool-acc hidden' });
+		ep.poolWrap = E('div', { class: 'bw-pool-wrap' }, nodes([ ep.poolTrigger, ep.poolPanel ]));
+		ep.poolBox = E('div', { class: 'bw-entry-pool' }, nodes([
+			E('div', {}, nodes([ ep.poolChips ])), ep.poolWrap, ep.poolNote ]));
+
+		var row = this.row(_('Entry'), [ E('div', {}, nodes(this.entryMode)), ep.poolBox ],
 			_('Where the tunnel enters before it reaches the exit. Automatic enters in a city near this router, by the time zone set under System; chosen locations enter only there. Neither enters in the exit\'s own country while another one is left.'));
 		this.updateEntryMode();
 		return row;
 	},
 
-	// The list of locations shows only for chosen locations.
+	// The picker shows only for chosen locations; hidden, its panel closes.
 	updateEntryMode: function () {
-		if (this.entrySel && this.entryMode)
-			this.entrySel.classList.toggle('hidden', this.entryMode.value !== 'chosen');
+		var ep = this.entryPool;
+		if (!ep || !this.entryMode)
+			return;
+		var chosen = this.entryMode.value === 'chosen';
+		ep.poolBox.classList.toggle('hidden', !chosen);
+		if (!chosen && ep._poolOpen)
+			this.pkClosePanel(ep);
 	},
 
+	// The row shows only in a mode whose entry the core selects. Its picker
+	// is repainted with the exit's (rebuildPoolWidget), which every hop-mode
+	// change and list load already calls.
 	updateEntryRow: function () {
-		if (!this.entrySel || !this.entryRow)
+		if (!this.entryPool || !this.entryRow)
 			return;
 		var info = this.hopInfo(this.hopMode());
 		var on = !!(info && info.entry === 'select');
 		this.entryRow.classList.toggle('hidden', !on);
-		// The saved set on the first fill, what is selected on every later one.
-		var keep = this._entryFilled ? this.entryPicked() : (this._entrySaved || []);
-		this._entryFilled = true;
-		// Each country that carries the mode, then its cities that do.
-		var opts = [];
-		this.filteredCountries().forEach(L.bind(function (c) {
-			var o = E('option', { value: c.code }, nodes(c.name));
-			o.selected = keep.indexOf(c.code) >= 0;
-			opts.push(o);
-			(c.cities || []).slice().sort(function (a, b) {
-				return String(a.name || a.code).localeCompare(String(b.name || b.code));
-			}).forEach(function (city) {
-				var co = E('option', { value: city.code, 'data-bw-city': '1' },
-					nodes('\u00a0\u00a0\u00a0' + (city.name || city.code)));
-				co.selected = keep.indexOf(city.code) >= 0;
-				opts.push(co);
-			});
-		}, this));
-		dom.content(this.entrySel, nodes(opts));
 	},
 
-	// What the list has selected, whatever the mode.
+	// What the picker holds, whatever the mode, as saved: country and city
+	// codes in the order they were picked. Like the exit's Locations, an
+	// entry the current hop mode does not offer is kept, not dropped.
 	entryPicked: function () {
-		var out = [];
-		var opts = this.entrySel ? (this.entrySel.options || this.entrySel.children || []) : [];
-		Array.prototype.forEach.call(opts, function (o) {
-			if (o && o.selected)
-				out.push(o.value);
-		});
-		return out;
+		return ((this.entryPool || {}).poolEntries || []).map(function (e) { return e.code; });
 	},
 
 	// The entry locations to save: none for Automatic.
@@ -6384,7 +6515,7 @@ return view.extend({
 			setv('fixed_server', this._serverChosen || '');
 		}
 
-		if (this.entrySel && this.entryRow && !this.entryRow.classList.contains('hidden')) {
+		if (this.entryPool && this.entryRow && !this.entryRow.classList.contains('hidden')) {
 			var entries = this.entryValues();
 			if (entries.length)
 				uci.set('burrow', inst, 'entry_locations', entries);
@@ -6459,7 +6590,7 @@ return view.extend({
 			if (!valid.length)
 				return _('Pick at least one location that has servers in this mode.');
 		}
-		if (this.entryChosen() && !this.entryPicked().length)
+		if (this.entryChosen() && !((this.entryPool || {}).poolEntries || []).some(function (e) { return e.count != null; }))
 			return _('Pick at least one entry location, or set the entry to Automatic.');
 		var ib = this._instSettings;
 		return (ib && typeof ib.validate === 'function') ? (ib.validate() || null) : null;
