@@ -1942,7 +1942,10 @@ return view.extend({
 			if (stale())
 				return;
 			v._serverData = { relays: relays, query: query };
-			var pinned = uci.get('burrow', this.instance, exit ? 'fixed_server' : 'entry_fixed_server') || '';
+			// The exit's persisted pin is restored on a plain repaint; the
+			// entry's control keeps what the form holds (a choice not saved
+			// yet survives a list that arrives).
+			var pinned = exit ? (uci.get('burrow', this.instance, 'fixed_server') || '') : (v._serverChosen || '');
 			// A pin the requirement excludes is as unreachable as one in a
 			// region the user just left: the backend refuses to connect to it.
 			// The requirement is the exit's: an entry forwards nothing itself.
@@ -2330,6 +2333,7 @@ return view.extend({
 					return self.handleRefreshLocations(aid);
 				self.rebuildPoolWidget();
 				self.refreshServerList();
+				self.updateEntryRow();
 			});
 		});
 	},
@@ -2460,6 +2464,7 @@ return view.extend({
 							if (shared && self.locAccept(ticket, res)) {
 								self.rebuildPoolWidget();
 								self.refreshServerList();
+								self.updateEntryRow();
 								if (self.cacheRow)
 									dom.content(self.cacheRow, nodes(self.cacheSummary()));
 							}
@@ -3341,7 +3346,9 @@ return view.extend({
 	skRenderTriggerBody: function (v, t) {
 		var id = v._serverChosen;
 		if (!id) {
-			dom.content(t, nodes(_('Automatic server')));
+			// A control that only pins (the entry's Specific server) has no
+			// automatic choice to name.
+			dom.content(t, nodes(v.skPick ? _('Pick a server') : _('Automatic server')));
 			return;
 		}
 		var r = this.skRelayByHost(v, id);
@@ -3522,15 +3529,16 @@ return view.extend({
 		var f = (v._srvFilter || '').toLowerCase();
 		var feats = this.declaredFeatures();
 
-		el.appendChild(E('button', { type: 'button', class: 'bw-rowbtn bw-pool-row bw-srv-quick' +
-			(chosen ? '' : ' is-chosen'),
-			'data-bw-focus': this.skKey(v, 'srv:auto'), 'aria-pressed': chosen ? 'false' : 'true',
-			click: L.bind(function (ev) { ev.stopPropagation(); this.skSetChosen(v, ''); }, this) }, nodes([
-				E('span', { class: 'box' }, nodes(chosen ? '' : '\u2611')),
-				E('span', { class: 'grow' }, nodes(v === this ? _('Automatic: picked from the locations')
-					: _('Automatic: picked by the Entry choice above'))),
-				chosen ? '' : E('span', { class: 'bw-chosen' }, nodes(_('selected')))
-			])));
+		// No automatic row in a control that only pins.
+		if (!v.skPick)
+			el.appendChild(E('button', { type: 'button', class: 'bw-rowbtn bw-pool-row bw-srv-quick' +
+				(chosen ? '' : ' is-chosen'),
+				'data-bw-focus': this.skKey(v, 'srv:auto'), 'aria-pressed': chosen ? 'false' : 'true',
+				click: L.bind(function (ev) { ev.stopPropagation(); this.skSetChosen(v, ''); }, this) }, nodes([
+					E('span', { class: 'box' }, nodes(chosen ? '' : '\u2611')),
+					E('span', { class: 'grow' }, nodes(_('Automatic: picked from the locations'))),
+					chosen ? '' : E('span', { class: 'bw-chosen' }, nodes(_('selected')))
+				])));
 		var best = this.skLowestLoad(v);
 		if (best) {
 			var bn = this.countryLabel(best.country);
@@ -5749,7 +5757,7 @@ return view.extend({
 		this.srvClear = null;
 		this.entryPool = null;
 		this.entrySrv = null;
-		this.entrySrvRow = null;
+		this.srvRow = null;
 
 		if (!pid || !this.accountUsable(aid)) {
 			return E('fieldset', { class: 'cbi-section' }, nodes([
@@ -5821,7 +5829,6 @@ return view.extend({
 		this.srvWrap = E('span', { class: 'bw-pool-wrap' }, nodes([ this.srvTrigger, this.srvClear, this.srvPanel ]));
 
 		this.entryRow = this.buildEntryRow();
-		this.entrySrvRow = this.buildEntryServerRow();
 
 		// Initial repaint: the same hooks a user edit would trigger.
 		this.updateHopNote();
@@ -5838,9 +5845,10 @@ return view.extend({
 			this.poolNote
 		], _('The places this instance picks its servers from, for the first connection and for every rotation. Picking a country adds all of it; the arrow at its right end shows its cities, to narrow it to some of them.')));
 		rows.push(this.entryRow);
-		rows.push(this.entrySrvRow);
-		rows.push(this.row(_('Server'), [ this.srvWrap ],
-			_('Automatic picks a server from the set and works with rotation. Pinning a specific server locks it and turns automatic rotation off.')));
+		var entryInfo = this.hopInfo(this.hopMode());
+		this.srvRow = this.row((entryInfo && entryInfo.entry === 'select') ? _('Exit server') : _('Server'), [ this.srvWrap ],
+			_('Automatic picks a server from the set and works with rotation. Pinning a specific server locks it and turns automatic rotation off.'));
+		rows.push(this.srvRow);
 
 		return E('fieldset', { class: 'cbi-section' }, nodes([
 			E('legend', {}, nodes(_('Connection'))),
@@ -5849,25 +5857,33 @@ return view.extend({
 	},
 
 	// Where the tunnel may enter, for a hop mode whose entry server the core
-	// selects (contract: hop mode entry 'select'). One choice: Automatic
-	// (no `entry_locations`: the backend enters near this router, by its time
-	// zone), or chosen countries and cities in the same location picker as
-	// the exit's Locations, with a state of its own (this.entryPool, see
-	// pkKey). It offers what the hop mode carries, as the exit's does; the
-	// backend keeps the entry out of the exit's country by itself.
+	// selects (contract: hop mode entry 'select'). One choice, saved as
+	// `entry_mode`: Automatic (near this router, by its time zone), Chosen
+	// locations (`entry_locations`, in the same location picker as the exit's
+	// Locations, with a state of its own: this.entryPool, see pkKey), or a
+	// Specific server (`entry_fixed_server`, in the same control as the exit's
+	// Server row, with its own state: this.entrySrv, see skKey). Only the
+	// chosen mode is in effect; the others' values are kept, so switching
+	// back finds them. A configuration from before entry_mode reads as the
+	// backend reads it (burrow.common load_settings).
 	buildEntryRow: function () {
 		var saved = uci.get('burrow', this.instance, 'entry_locations') || [];
 		if (typeof saved === 'string')
 			saved = saved.length ? [ saved ] : [];
+		var pin = uci.get('burrow', this.instance, 'entry_fixed_server') || '';
+		var stored = uci.get('burrow', this.instance, 'entry_mode');
+		var mode = ({ auto: 'auto', locations: 'chosen', server: 'server' })[stored] ||
+			(pin ? 'server' : (saved.length ? 'chosen' : 'auto'));
 		this.entryMode = E('select', { class: 'cbi-input-select', 'data-bw-focus': 'entry-mode',
 			change: L.bind(function () {
 				this.updateEntryMode();
 				this.markDirty();
 			}, this) }, nodes([
 			E('option', { value: 'auto' }, nodes(_('Automatic (near this router)'))),
-			E('option', { value: 'chosen' }, nodes(_('Chosen locations')))
+			E('option', { value: 'chosen' }, nodes(_('Chosen locations'))),
+			E('option', { value: 'server' }, nodes(_('Specific server')))
 		]));
-		this.entryMode.value = saved.length ? 'chosen' : 'auto';
+		this.entryMode.value = mode;
 
 		var ep = this.entryPool = { pkPrefix: 'entry-', pkV6: false, poolEntries: [] };
 		saved.forEach(L.bind(function (code) {
@@ -5890,45 +5906,42 @@ return view.extend({
 		ep.poolBox = E('div', { class: 'bw-entry-pool' }, nodes([
 			E('div', {}, nodes([ ep.poolChips ])), ep.poolWrap, ep.poolNote ]));
 
-		var row = this.row(_('Entry'), [ E('div', {}, nodes(this.entryMode)), ep.poolBox ],
-			_('Where the tunnel enters before it reaches the exit. Automatic enters in a city near this router, by the time zone set under System; chosen locations enter only there. Neither enters in the exit\'s own country while another one is left.'));
-		this.updateEntryMode();
-		return row;
-	},
-
-	// The entry's server: Automatic (by the Entry choice above), or one
-	// pinned server, in the same control as the exit's Server row with its own
-	// state (this.entrySrv, see skKey). It offers every server that carries
-	// the mode, wherever it is, and is saved as `entry_fixed_server`.
-	buildEntryServerRow: function () {
-		var es = this.entrySrv = { skPrefix: 'entry-', _serversReq: 0, _srvOpen: false,
-			_serverChosen: uci.get('burrow', this.instance, 'entry_fixed_server') || '' };
+		var es = this.entrySrv = { skPrefix: 'entry-', skPick: true, _serversReq: 0, _srvOpen: false,
+			_serverChosen: pin };
 		es.srvTrigger = E('button', { type: 'button', class: 'cbi-button bw-pool-trigger bw-srv-trigger',
 			'data-bw-focus': 'entry-srv-trigger', 'aria-label': _('Entry server'),
 			click: L.bind(function (ev) {
 				ev.preventDefault();
 				ev.stopPropagation();
 				this.skOpenPanel(es);
-			}, this) }, nodes(_('Automatic server')));
+			}, this) }, nodes(_('Pick a server')));
 		es.srvClear = E('button', { type: 'button', class: 'bw-srv-x hidden',
-			'data-bw-focus': 'entry-srv-clear', title: _('Back to automatic'),
+			'data-bw-focus': 'entry-srv-clear', title: _('Clear the pinned entry server'),
 			'aria-label': _('Clear the pinned entry server'),
-			click: L.bind(function (ev) { return this.skClearPin(es, ev); }, this) }, nodes('\u00D7'));
+			click: L.bind(function (ev) { return this.skClearPin(es, ev); }, this) }, nodes('×'));
 		es.srvPanel = E('div', { class: 'bw-pool-panel bw-srv-panel hidden' });
-		es.srvWrap = E('span', { class: 'bw-pool-wrap' }, nodes([ es.srvTrigger, es.srvClear, es.srvPanel ]));
-		return this.row(_('Entry server'), [ es.srvWrap ],
-			_('Automatic takes the entry by the Entry choice above. A pinned server is the entry of every connection, in the exit\'s country too. Unlike a pinned exit server it does not turn rotation off: the exit keeps rotating, the entry stays.'));
+		es.srvWrap = E('span', { class: 'bw-pool-wrap bw-entry-srv' }, nodes([ es.srvTrigger, es.srvClear, es.srvPanel ]));
+
+		var row = this.row(_('Entry'), [ E('div', {}, nodes(this.entryMode)), ep.poolBox,
+			E('div', {}, nodes(es.srvWrap)) ],
+			_('Where the tunnel enters before it reaches the exit. Automatic enters in a city near this router, by the time zone set under System; chosen locations enter only there; a specific server is the entry of every connection. The first two never enter in the exit\'s own country while another one is left. A specific entry server does not turn rotation off: the exit keeps rotating, the entry stays.'));
+		this.updateEntryMode();
+		return row;
 	},
 
-	// The picker shows only for chosen locations; hidden, its panel closes.
+	// The location picker shows only for chosen locations, the server
+	// control only for a specific server; one hidden closes its panel.
 	updateEntryMode: function () {
-		var ep = this.entryPool;
-		if (!ep || !this.entryMode)
+		var ep = this.entryPool, es = this.entrySrv;
+		if (!ep || !es || !this.entryMode)
 			return;
-		var chosen = this.entryMode.value === 'chosen';
-		ep.poolBox.classList.toggle('hidden', !chosen);
-		if (!chosen && ep._poolOpen)
+		var mode = this.entryMode.value;
+		ep.poolBox.classList.toggle('hidden', mode !== 'chosen');
+		if (mode !== 'chosen' && ep._poolOpen)
 			this.pkClosePanel(ep);
+		es.srvWrap.classList.toggle('hidden', mode !== 'server');
+		if (mode !== 'server' && es._srvOpen)
+			this.skClosePanel(es);
 	},
 
 	// The row shows only in a mode whose entry the core selects. Its picker
@@ -5940,8 +5953,12 @@ return view.extend({
 		var info = this.hopInfo(this.hopMode());
 		var on = !!(info && info.entry === 'select');
 		this.entryRow.classList.toggle('hidden', !on);
-		if (this.entrySrvRow)
-			this.entrySrvRow.classList.toggle('hidden', !on);
+		// With two servers in play the exit's row says which it is.
+		if (this.srvRow) {
+			var title = this.srvRow.children && this.srvRow.children[0];
+			if (title)
+				dom.content(title, nodes(on ? _('Exit server') : _('Server')));
+		}
 		// The entry's server list is the mode's: asked when it shows.
 		if (on && this.entrySrv)
 			this.skRefresh(this.entrySrv);
@@ -5963,8 +5980,13 @@ return view.extend({
 
 	// Whether the entry choice is on screen and asks for chosen locations.
 	entryChosen: function () {
+		return this.entryIs('chosen');
+	},
+
+	// Whether the entry choice is on screen and set to `mode`.
+	entryIs: function (mode) {
 		return !!(this.entryRow && !this.entryRow.classList.contains('hidden') && this.entryMode &&
-			this.entryMode.value === 'chosen');
+			this.entryMode.value === mode);
 	},
 
 	// The instance's form, from uci. The provider settings on the Providers
@@ -6662,7 +6684,9 @@ return view.extend({
 		}
 
 		if (this.entryPool && this.entryRow && !this.entryRow.classList.contains('hidden')) {
-			var entries = this.entryValues();
+			// The mode decides what is in effect; every mode's value is kept.
+			setv('entry_mode', ({ auto: 'auto', chosen: 'locations', server: 'server' })[this.entryMode.value] || 'auto');
+			var entries = this.entryPicked();
 			if (entries.length)
 				uci.set('burrow', inst, 'entry_locations', entries);
 			else
@@ -6740,6 +6764,13 @@ return view.extend({
 		}
 		if (this.entryChosen() && !((this.entryPool || {}).poolEntries || []).some(function (e) { return e.count != null; }))
 			return _('Pick at least one entry location, or set the entry to Automatic.');
+		if (this.entryIs('server')) {
+			var epin = (this.entrySrv || {})._serverChosen;
+			if (!epin)
+				return _('Pick the entry server, or set the entry to Automatic.');
+			if (this._serverChosen && this._serverChosen === epin)
+				return _('The entry and the exit are the same server. Pick another entry or exit server.');
+		}
 		var ib = this._instSettings;
 		return (ib && typeof ib.validate === 'function') ? (ib.validate() || null) : null;
 	},

@@ -221,7 +221,11 @@ function rotate_inner(uci, instance) {
 	srand(time());
 	let saved = current_peer(uci, iface);
 	let current_gw = current_key(saved);
-	let sel = sample(cache, s, s.max_retries, current_gw);
+	// The current exit and the pinned entry are no candidates: both left out
+	// before the draw, so neither takes one of the attempts.
+	let entry_pin = _apply.pinned_entry(cache, s);
+	let pin_id = (entry_pin && entry_pin.relay) ? entry_pin.relay.id : null;
+	let sel = sample(cache, s, s.max_retries, [ current_gw, pin_id ]);
 	if (!sel.ok)
 		return { error: (sel.error == 'busy') ? 'the server list is being read by other work; try again shortly'
 			: 'server list not available; refresh the cache first' };
@@ -351,6 +355,11 @@ function rotate_inner(uci, instance) {
 				teardown_note(s),
 			ipv6_required: true, tunnel_down: true, restored: false };
 	}
+	// A saved peer that does not enter as configured is not put back (see
+	// apply.saved_fits_entry): the last candidate stays for the next attempt.
+	if (saved && !_apply.saved_fits_entry(saved, s, pin_id))
+		return { error: 'no working server found; the previous connection did not enter as configured, ' +
+			'so it was not restored', restored: false };
 	// The rollback runs against what is left of the whole budget (the
 	// reserve): an ifup that blocks is killed at the end of it, and said so.
 	let back_up = null;

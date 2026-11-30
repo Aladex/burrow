@@ -559,6 +559,123 @@ SV.write(SV.doc(SERVERS), cpath);
 	_registration.forget('main');
 }
 
+// ── 8d. the entry mode decides, a rollback keeps the entry configured, the
+//        pinned entry is no exit candidate, and both pins on one server are
+//        refused by name ───────────────────────────────────────────────────
+{
+	let mdir = RUN + '/pvtest_mode_' + time();
+	mkdir(mdir);
+	let at = function(id, cc, city) {
+		return SV.server(id, { country: substr(cc, 0, 2), city: city, city_code: cc, key: KEY,
+			hop_modes: [ 'multi' ], hop_port: 3100 });
+	};
+	SV.write(SV.doc([ at('DE#1', 'de-ber', 'Berlin'), at('US#1', 'us-nyc', 'New York'), at('US#2', 'us-nyc', 'New York') ]),
+		mdir + '/burrow_servers_local.json');
+	let setup = function(main, peer_entry) {
+		global.MOCK_UCI = {
+			burrow: { globals: { '.type': 'globals', cache_dir: mdir }, main: { '.type': 'instance', interface: 'burrow',
+				provider: 'local', hop_mode: 'multi', enabled: '1', verify_timeout: '1', max_retries: '3', ...main } },
+			network: {
+				burrow: { '.type': 'interface', proto: 'wireguard', private_key: KEY, vpn_type: 'burrow' },
+				peer0: { '.type': 'wireguard_burrow', interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
+					endpoint_port: '51820', burrow_gateway: 'DE#1' }
+			},
+			system: { cfg01: { '.type': 'system', '.anonymous': true, zonename: 'Europe/Berlin' } }
+		};
+		if (peer_entry) {
+			global.MOCK_UCI.network.peer0.burrow_entry = peer_entry;
+			global.MOCK_UCI.network.peer0.burrow_entry_basis = 'chosen';
+		}
+		let uci = cursor();
+		ensure_registration(uci, _instance.resolve(uci, 'main'));
+		return uci;
+	};
+
+	// The mode, and what a configuration from before it means.
+	let mode_of = (main) => load_settings(setup(main), 'main').entry_mode;
+	eq('a configuration with a pin and no mode is a pinned entry', mode_of({ entry_fixed_server: 'US#1' }), 'server');
+	eq('one with entry locations and no mode is chosen locations', mode_of({ entry_locations: [ 'us' ] }), 'locations');
+	eq('one with neither is automatic', mode_of({}), 'auto');
+	eq('an explicit mode wins over what is stored', mode_of({ entry_mode: 'auto', entry_fixed_server: 'US#1' }), 'auto');
+	eq('and an unknown one is read as before', mode_of({ entry_mode: 'nearby', entry_locations: [ 'us' ] }), 'locations');
+
+	writefile(STATE + '/ifup-ok', '');
+	// Only the mode's own value is in effect: a pin kept for a switch back is
+	// not the entry under Automatic, nor under chosen locations.
+	let uci = setup({ entry_mode: 'auto', entry_fixed_server: 'US#2', entry_locations: [ 'us-nyc' ],
+		locations: [ 'de' ] });
+	let ap = apply(uci, 'main');
+	let st = require('burrow.status').status(cursor(), 'main');
+	ok('neither a stored pin nor stored locations decide the entry when the mode is Automatic',
+		ap.state == 'success' && index([ 'near', 'anywhere' ], st.entry_detail.basis) >= 0);
+	ok('and the status shows no pin', st.entry_pin == null);
+	uci = setup({ entry_mode: 'locations', entry_locations: [ 'us-nyc' ], entry_fixed_server: 'DE#9', locations: [ 'de' ] });
+	ap = apply(uci, 'main');
+	st = require('burrow.status').status(cursor(), 'main');
+	ok('nor when it is chosen locations, which are used', ap.state == 'success' && st.entry_detail.basis == 'chosen' &&
+		substr(st.entry, 0, 2) == 'US');
+	uci = setup({ entry_mode: 'server', locations: [ 'de' ] });
+	ap = apply(uci, 'main');
+	ok('a specific server with none pinned is refused, saying so', ap.state == 'failure' &&
+		index(ap.error || '', 'no entry server is pinned') >= 0);
+
+	// The pinned entry is no exit candidate: with one attempt allowed it is
+	// never the one tried. The draw is seeded from the clock: each run gets
+	// its own second, so twelve runs are twelve draws.
+	let real_time = global.time, base = real_time();
+	let fails_on_pin = 0, rot_fails = 0;
+	for (let i = 0; i < 12; i++) {
+		global.time = () => base + i;
+		uci = setup({ entry_mode: 'server', entry_fixed_server: 'US#1', locations: [ 'us' ], max_retries: '1' });
+		ap = apply(uci, 'main');
+		if (ap.state != 'success' || ap.gateway != 'US#2')
+			fails_on_pin++;
+		setup({ entry_mode: 'server', entry_fixed_server: 'US#1', locations: [ 'us' ], max_retries: '1' });
+		unlink(RUN + '/burrow_rotate_main.lock');
+		let r = rotate(cursor(), 'main');
+		if (r.error || r.skipped || global.MOCK_UCI.network.peer0.burrow_gateway != 'US#2')
+			rot_fails++;
+	}
+	global.time = real_time;
+	eq('the one attempt goes to the other exit, every time', fails_on_pin, 0);
+	eq('and so does a rotation\'s', rot_fails, 0);
+
+	// Both pins on one server: refused by name.
+	uci = setup({ entry_mode: 'server', entry_fixed_server: 'US#1', fixed_server: 'US#1' });
+	ap = apply(uci, 'main');
+	ok('both pins on one server are refused by name', ap.state == 'failure' &&
+		index(ap.error || '', 'the entry and the exit are the same server (US#1)') >= 0);
+
+	// A rollback never puts up a peer that does not enter as configured: one
+	// entered elsewhere than the pin, or one-hop. The last candidate, entered
+	// through the pin, stays.
+	writefile(STATE + '/wg-no-handshake', '');
+	for (let before in [ 'US#2', null ]) {
+		uci = setup({ entry_mode: 'server', entry_fixed_server: 'US#1', locations: [ 'de' ] }, before);
+		ap = apply(uci, 'main');
+		let p = global.MOCK_UCI.network.peer0;
+		ok(sprintf('an apply does not roll back to a peer entered %s', before ? 'through ' + before : 'nowhere (one-hop)'),
+			ap.state == 'failure' && ap.restored === false && p.burrow_entry == 'US#1');
+		unlink(RUN + '/burrow_rotate_main.lock');
+		global.MOCK_UCI.network.peer0.burrow_entry = before;
+		if (!before)
+			delete global.MOCK_UCI.network.peer0.burrow_entry;
+		global.MOCK_UCI.network.peer0.burrow_gateway = 'US#2';
+		let r = rotate(cursor(), 'main');
+		p = global.MOCK_UCI.network.peer0;
+		ok(sprintf('nor does a rotation (%s)', before ? 'through ' + before : 'one-hop'),
+			r.error != null && r.restored === false && p.burrow_entry == 'US#1');
+	}
+	// A previous peer that does enter as configured is still put back.
+	uci = setup({ entry_mode: 'server', entry_fixed_server: 'US#1', locations: [ 'de' ] }, 'US#1');
+	ap = apply(uci, 'main');
+	ok('a previous peer through the pinned entry is restored as before', ap.state == 'failure' && ap.restored === true &&
+		global.MOCK_UCI.network.peer0.burrow_gateway == 'DE#1');
+	unlink(STATE + '/wg-no-handshake');
+	unlink(STATE + '/ifup-ok');
+	_registration.forget('main');
+}
+
 // ── 9. routing detection: none vs manual vs steered vs auto ──────────────
 {
 	let mks = function(over) {

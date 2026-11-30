@@ -200,15 +200,17 @@ function write_relay(uci, iface, server, peer, s, entry, basis, zone) {
 }
 
 // The pinned entry server (`entry_fixed_server`) of a hop mode whose entry
-// the core selects: { relay }, or { error } when it cannot be used, or null
-// when nothing is pinned or the mode selects no entry. It is held to what a
-// pinned exit is held to: in the list, in the account's plan, serving the
-// hop mode. Unlike a pinned exit it may be in the exit's own country: the
-// user chose it.
+// the core selects, when the entry mode is 'server': { relay }, or { error }
+// when it cannot be used, or null in any other mode (a pin stored for a
+// switch back is not in effect). It is held to what a pinned exit is held
+// to: in the list, in the account's plan, serving the hop mode. Unlike a
+// pinned exit it may be in the exit's own country: the user chose it.
 function pinned_entry(cache, s) {
-	let pin = s.entry_fixed_server;
-	if (s.mode_entry != 'select' || pin == null || pin == '')
+	if (s.mode_entry != 'select' || s.entry_mode != 'server')
 		return null;
+	let pin = s.entry_fixed_server;
+	if (pin == null || pin == '')
+		return { error: 'the entry is set to a specific server, but no entry server is pinned' };
 	let relay = by_id(cache, pin, s.tier);
 	if (!relay)
 		return { error: cache.error ? list_unreadable(cache)
@@ -228,6 +230,20 @@ function mark_entry_pin_unmet(uci, s, why) {
 	uci.set('network', iface, 'burrow_entry_pin_unmet', why);
 	uci.commit('network');
 	return true;
+}
+
+// Whether a peer saved for a rollback (current_peer) still enters as the
+// instance's entry asks: in a mode whose entry the core selects it has an
+// entry (a rollback never puts a one-hop peer up for a multi-hop instance),
+// and with a pinned entry it is that server. One that does not is not put
+// back: like a pinned exit, the pinned entry is not rolled back away from,
+// and the last candidate stays written for the next attempt.
+function saved_fits_entry(saved, s, pin_id) {
+	if (!saved || s.mode_entry != 'select')
+		return true;
+	if (!saved.entry)
+		return false;
+	return pin_id == null || saved.entry == pin_id;
 }
 
 // A pinned entry that cannot be used stops a connect before anything is
@@ -264,11 +280,12 @@ function build_peer(env, server) {
 		entry = pin.relay;
 		basis = 'pinned';
 	} else if (s.mode_entry == 'select') {
-		// The zone table is loaded only here, by a process that picks an
-		// entry near the router.
-		let place = (type(s.entry_locations) == 'array' && length(s.entry_locations)) ? null
-			: require('burrow.zones').router_place(env.uci || cursor());
-		let e = _select.pick_entry(env.cache, s, server, place);
+		// Chosen locations only in that mode; otherwise near the router (the
+		// zone table is loaded only here, by a process that picks an entry
+		// near it), whatever locations stay stored.
+		let chosen = s.entry_mode == 'locations';
+		let place = chosen ? null : require('burrow.zones').router_place(env.uci || cursor());
+		let e = _select.pick_entry(env.cache, chosen ? s : { ...s, entry_locations: [] }, server, place);
 		if (!e)
 			return { error: sprintf('no entry server for hop mode "%s"', s.hop_mode) };
 		entry = e.server;
@@ -1145,6 +1162,9 @@ function apply_inner(uci, instance) {
 	let entry_refused = entry_pin_refusal(uci, cache, s);
 	if (entry_refused)
 		return { state: 'failure', error: entry_refused.error };
+	// The pinned entry, when there is one in effect: never also an exit.
+	let entry_pin = pinned_entry(cache, s);
+	let pin_id = (entry_pin && entry_pin.relay) ? entry_pin.relay.id : null;
 
 	if (s.fixed_server && s.fixed_server != '') {
 		let relay = by_id(cache, s.fixed_server, s.tier);
@@ -1157,6 +1177,10 @@ function apply_inner(uci, instance) {
 		if (index(relay.hop_modes || [], s.hop_mode) < 0)
 			return { state: 'failure', error: sprintf('the pinned server %s does not serve hop mode "%s"',
 				relay.id, s.hop_mode) };
+		// Both pins on one server: there is no way through it twice.
+		if (pin_id != null && relay.id == pin_id)
+			return { state: 'failure', error: sprintf('the entry and the exit are the same server (%s); ' +
+				'pin another entry or exit server', relay.id) };
 		// Refused, not warned about: an instance that requires IPv6 asked for
 		// it explicitly, and a pin is still a connect. Connecting anyway is
 		// precisely the silent downgrade the requirement exists to prevent,
@@ -1204,7 +1228,9 @@ function apply_inner(uci, instance) {
 	let budget = s.max_retries || 4;
 	if (budget > 4)
 		budget = 4;
-	let sel = sample(cache, s, budget);
+	// The pinned entry is no exit: left out before the draw, so it never
+	// takes one of the budget's attempts.
+	let sel = sample(cache, s, budget, pin_id);
 	if (!sel.ok)
 		return { state: 'failure', error: list_unreadable(cache) };
 	let list = sel.list;
@@ -1250,6 +1276,17 @@ function apply_inner(uci, instance) {
 				restarted: true
 			};
 		}
+	}
+
+	// A peer that does not enter as configured (no entry for a multi-hop
+	// instance, or another entry than the pinned one) is not put back: the
+	// last candidate, entered as configured, stays for the next attempt, as
+	// a pinned exit stays when it does not answer.
+	if (saved && !saved_fits_entry(saved, s, pin_id)) {
+		settle_ipv6(uci, s);
+		return { state: 'failure', restored: false,
+			error: 'could not reach any server for the current selection; the previous connection did not ' +
+				'enter as configured, so it was not restored' };
 	}
 
 	// A rollback restores a peer that predates the requirement, so it is not
@@ -2042,7 +2079,7 @@ return {
 	instance_of,
 	verify_handshake, connect_one, apply, disconnect, clear_credentials,
 	tear_down_peer, saved_ipv6_capable, drop_noncompliant_peer, teardown_note,
-	mark_ipv6_unmet, pinned_entry, entry_pin_refusal,
+	mark_ipv6_unmet, pinned_entry, entry_pin_refusal, saved_fits_entry,
 	write_apply_status, read_apply_status, apply_running, apply_status_report,
 	run_apply, start_apply,
 	create_instance, delete_instance, restore_wan_default, wan_default_snapshot, stop_tunnel_keep_guards,

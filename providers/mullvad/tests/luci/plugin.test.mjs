@@ -94,7 +94,8 @@ test('multihop offers the entry locations from Mullvad\'s relay countries and ci
 	assert.deepEqual(L.uciData.burrow.main.entry_locations, [ 'se' ]);
 	ctx.entryMode.value = 'auto';
 	ctx.collectIntoUci();
-	assert.equal(L.uciData.burrow.main.entry_locations, undefined, 'Automatic kept the entry locations');
+	assert.deepEqual([ L.uciData.burrow.main.entry_mode, L.uciData.burrow.main.entry_locations ], [ 'auto', [ 'se' ] ],
+		'Automatic is not saved as the mode, or the chosen locations were not kept for a switch back');
 	ctx.setHopMode('standard');
 	assert.ok(ctx.entryRow.classList.contains('hidden'), 'the entry choice stays in the standard mode');
 });

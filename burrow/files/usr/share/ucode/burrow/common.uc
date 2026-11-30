@@ -664,6 +664,20 @@ function load_settings(uci, instance) {
 		// (burrow.apply pinned_entry); '' for none. Unlike fixed_server it
 		// does not stop rotation: the exit rotates, the entry stays.
 		entry_fixed_server: g('entry_fixed_server', ''),
+		// How that entry is chosen (`option entry_mode`): 'auto' (near the
+		// router), 'locations' (entry_locations) or 'server' (the pin). Only
+		// the mode's own value is in effect; the others stay stored for a
+		// switch back. A configuration from before the option means what it
+		// meant then: a pin is 'server', entry locations are 'locations',
+		// nothing is 'auto'.
+		entry_mode: (function() {
+			let m = g('entry_mode', '');
+			if (index([ 'auto', 'locations', 'server' ], m) >= 0)
+				return m;
+			if (g('entry_fixed_server', '') != '')
+				return 'server';
+			return length(entry_locations) ? 'locations' : 'auto';
+		})(),
 		rotation_enabled: g('rotation_enabled', '0') == '1',
 		rotation_mode: validate_rotation_mode(g('rotation_mode', 'interval')) || 'interval',
 		rotation_interval: bi('rotation_interval', '360', MIN_ROTATION_INTERVAL, MAX_ROTATION_INTERVAL),

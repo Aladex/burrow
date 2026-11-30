@@ -492,6 +492,18 @@ const same = (a, b) => sprintf('%J', a) == sprintf('%J', b);
 	b = A.build_peer({ ...env, cache: standard_only }, exit);
 	check('so does one that does not carry the hop mode', b.peer == null &&
 		index(b.error || '', 'the pinned entry server NL#7 does not serve hop mode "multi"') >= 0, sprintf('%J', b.error));
+	// A pinned entry the account's plan does not include is refused as a
+	// pinned exit outside the plan is.
+	let tiered = SV.doc(fleet());
+	for (let c in tiered.countries)
+		for (let ci in c.cities)
+			for (let r in ci.relays)
+				r.tier = (r.id == 'US#1') ? 1 : 0;
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'US#1';
+	res = I.resolve(uci, 'main');
+	b = A.build_peer({ ...env, res: { ...res, s: { ...res.s, tier: 0 } }, cache: tiered }, S.by_id(tiered, 'DE#1'));
+	check('a pinned entry outside the account\'s plan gives no peer, and says so', b.peer == null &&
+		index(b.error || '', 'the pinned entry server US#1 is not in this account\'s plan') >= 0, sprintf('%J', b.error));
 	delete global.MOCK_UCI.burrow.main.entry_fixed_server;
 	res = I.resolve(uci, 'main');
 	env.res = res;

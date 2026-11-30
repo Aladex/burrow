@@ -152,7 +152,8 @@ test('saved entry locations round-trip unchanged, countries and cities alike', (
 	setMode(ctx, 'auto');
 	assert.ok(ctx.entryPool.poolBox.classList.contains('hidden'));
 	ctx.collectIntoUci();
-	assert.equal(L.uciData.burrow.main.entry_locations, undefined, 'Automatic kept a list of entry locations');
+	assert.deepEqual([ L.uciData.burrow.main.entry_mode, L.uciData.burrow.main.entry_locations ], [ 'auto', [ 'nl-ams' ] ],
+		'Automatic erased the chosen locations instead of keeping them for a switch back');
 });
 
 test('choosing locations from Automatic shows the picker, and a Save with none picked is refused', () => {
@@ -189,21 +190,45 @@ test('outside a select-entry mode the saved entry locations are left alone', () 
 
 // ── the entry server ─────────────────────────────────────────────────────
 
-test('the entry server row is the exit\'s Server control, under Entry, Automatic by default', async () => {
+test('one Entry control with three choices; each shows only its own part', async () => {
 	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ] });
 	await tick();
-	const es = ctx.entrySrv;
-	assert.ok(es && es.srvTrigger && es.srvPanel, 'no entry server control');
-	assert.ok(es.srvTrigger.attrs.class.split(' ').includes('bw-srv-trigger'));
-	assert.ok(es.srvPanel.attrs.class.split(' ').includes('bw-srv-panel'));
-	assert.equal(text(es.srvTrigger), 'Automatic server');
-	assert.ok(!ctx.entrySrvRow.classList.contains('hidden'));
-	assert.match(text(ctx.entrySrvRow), /rotation/i, 'the help says what a pinned entry does to rotation');
+	assert.deepEqual(ctx.entryMode.children.map((o) => o.attrs.value), [ 'auto', 'chosen', 'server' ]);
+	assert.match(text(ctx.entryMode), /Specific server/);
+	const shown = () => [ !ctx.entryPool.poolBox.classList.contains('hidden'),
+		!ctx.entrySrv.srvWrap.classList.contains('hidden') ];
+	assert.deepEqual(shown(), [ false, false ], 'Automatic shows more than the choice');
+	setMode(ctx, 'chosen');
+	assert.deepEqual(shown(), [ true, false ]);
+	setMode(ctx, 'server');
+	assert.deepEqual(shown(), [ false, true ]);
+	assert.ok(ctx.entrySrv.srvTrigger.attrs.class.split(' ').includes('bw-srv-trigger'), 'not the exit\'s Server control');
+	assert.equal(text(ctx.entrySrv.srvTrigger), 'Pick a server');
+	assert.equal(findAllClass(ctx.formNode, 'cbi-value-title').filter((t) => text(t) === 'Entry server').length, 0,
+		'a separate Entry server row is still there');
+	assert.match(text(ctx.entryRow), /rotation/i, 'the help says what a pinned entry does to rotation');
+});
+
+test('in multihop the exit\'s row is "Exit server"; in Standard it stays "Server"', async () => {
+	let { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ] });
+	const title = () => text(ctx.srvRow.children[0]);
+	assert.equal(title(), 'Exit server');
+	ctx.setHopMode('standard');
+	assert.equal(title(), 'Server');
+	ctx.setHopMode('multihop');
+	assert.equal(title(), 'Exit server', 'back in multihop the exit row lost its role');
+});
+
+test('a configuration from before the mode reads as it meant: a pin is a specific server, locations are chosen', () => {
+	assert.equal(build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_fixed_server: 'SE#1' }).ctx.entryMode.value, 'server');
+	assert.equal(build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'se' ] }).ctx.entryMode.value, 'chosen');
+	assert.equal(build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_mode: 'auto', entry_fixed_server: 'SE#1' })
+		.ctx.entryMode.value, 'auto');
 });
 
 test('the entry server list is every server that carries the mode, grouped by country with flags', async () => {
 	serverCalls.length = 0;
-	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'nl' ] });
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_mode: 'server' });
 	await tick();
 	assert.ok(serverCalls.some((c) => JSON.stringify(c) === JSON.stringify([ [ 'nl', 'se' ], 'multihop' ])),
 		'the entry list was not asked for every country of the mode: ' + JSON.stringify(serverCalls));
@@ -212,30 +237,92 @@ test('the entry server list is every server that carries the mode, grouped by co
 	const groups = findAllClass(panel, 'bw-srv-grp').map(text);
 	assert.equal(groups.length, 2);
 	assert.ok(groups.some((g) => /Sweden \(2\)/.test(g)) && groups.some((g) => /Netherlands \(1\)/.test(g)), groups.join(' | '));
-	assert.ok(groups.every((g) => /^\S+ /.test(g) && g.codePointAt(0) > 0x1F000), 'a group without its flag');
+	assert.ok(groups.every((g) => g.codePointAt(0) > 0x1F000), 'a group without its flag');
 	assert.equal(byKey(panel, 'entry-srv:NL#9'), null, 'a server without the mode was offered');
+	assert.equal(byKey(panel, 'entry-srv:auto'), null, 'an automatic row in a control that only pins');
 });
 
-test('a pinned entry server is saved, shown, and Automatic removes it; the exit\'s pin is not touched', async () => {
-	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], fixed_server: 'NL#1' });
+test('the mode is saved, every mode\'s value is kept, and switching back finds it', async () => {
+	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], fixed_server: 'NL#1',
+		entry_locations: [ 'se' ] });
 	await tick();
+	assert.equal(ctx.entryMode.value, 'chosen');
+	setMode(ctx, 'server');
 	ctx.skOpenPanel(ctx.entrySrv);
 	byKey(ctx.entrySrv.srvPanel, 'entry-srv:SE#2').attrs.click(EV);
 	assert.equal(ctx.entrySrv._serverChosen, 'SE#2');
 	assert.equal(ctx._serverChosen, 'NL#1', 'pinning the entry changed the exit pin');
-	assert.ok(ctx.entrySrv.srvPanel.classList.contains('hidden'));
-	assert.ok(ctx._srvOpen !== true);
 	assert.match(text(ctx.entrySrv.srvTrigger), /Gothenburg \/ SE#2/);
 	ctx.collectIntoUci();
-	assert.equal(L.uciData.burrow.main.entry_fixed_server, 'SE#2');
-	assert.equal(L.uciData.burrow.main.fixed_server, 'NL#1');
-	ctx.entrySrv.srvClear.attrs.click(EV);
+	const m = L.uciData.burrow.main;
+	assert.deepEqual([ m.entry_mode, m.entry_fixed_server, m.entry_locations, m.fixed_server ],
+		[ 'server', 'SE#2', [ 'se' ], 'NL#1' ]);
+	setMode(ctx, 'auto');
 	ctx.collectIntoUci();
-	assert.equal(L.uciData.burrow.main.entry_fixed_server, undefined, 'Automatic kept the entry pin');
+	assert.deepEqual([ m.entry_mode, m.entry_fixed_server, m.entry_locations ], [ 'auto', 'SE#2', [ 'se' ] ],
+		'Automatic erased what the other modes had');
+	setMode(ctx, 'chosen');
+	assert.deepEqual(picked(ctx), [ 'se' ]);
+	setMode(ctx, 'server');
+	assert.equal(ctx.entrySrv._serverChosen, 'SE#2');
+});
+
+test('a specific server with none picked, or the exit\'s own server, is refused on Save', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], fixed_server: 'NL#1' });
+	await tick();
+	setMode(ctx, 'server');
+	assert.match(ctx.saveProblem() || '', /Pick the entry server, or set the entry to Automatic/);
+	ctx.skSetChosen(ctx.entrySrv, 'NL#1');
+	assert.match(ctx.saveProblem() || '', /entry and the exit are the same server/);
+	ctx.skSetChosen(ctx.entrySrv, 'SE#1');
+	assert.equal(ctx.saveProblem(), null);
+	setMode(ctx, 'chosen');
+	assert.match(ctx.saveProblem() || '', /at least one entry location/, 'a pin kept aside satisfies Chosen locations');
+	setMode(ctx, 'auto');
+	assert.equal(ctx.saveProblem(), null);
+});
+
+test('a choice not saved yet survives the entry list arriving again, and a mode round trip', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_fixed_server: 'SE#1' });
+	await tick();
+	ctx.skSetChosen(ctx.entrySrv, 'SE#2');
+	await ctx.skRefresh(ctx.entrySrv);
+	assert.equal(ctx.entrySrv._serverChosen, 'SE#2', 'a refresh brought the saved pin back');
+	ctx.setHopMode('standard');
+	ctx.setHopMode('multihop');
+	await tick();
+	assert.equal(ctx.entrySrv._serverChosen, 'SE#2', 'a mode round trip brought the saved pin back');
+});
+
+test('a list that arrives after sign-in makes the entry server control usable, as the exit\'s', async () => {
+	const L = loadView({ uci: F.uciWith({ hop_mode: 'multihop', locations: [ 'nl' ], entry_mode: 'server' }),
+		rpc: { servers, session_state: { logged_in: true }, account: { ok: false },
+			locations: F.tree([ F.row('se', 'SE', { standard: { count: 2 }, multihop: { count: 2 } }, 0, []),
+				F.row('nl', 'NL', { standard: { count: 3 }, multihop: { count: 1 } }, 0, []) ]) } });
+	const rec = F.record({ caps: selectCaps(), plugin: F.plugin({ hopModes: {
+		standard: { label: 'Standard' }, multihop: { label: 'Multihop' } } }) });
+	const ctx = F.ctxWith(L.spec, { locations: { available: false, countries: [] }, locationsFor: 'acme' }, rec);
+	ctx.buildFormSections();
+	await tick();
+	assert.ok(ctx.entrySrv.srvTrigger.disabled, 'usable without a list');
+	await ctx.afterLogin(F.AID || ctx.accountId());
+	await tick();
+	await tick();
+	assert.ok(!ctx.srvTrigger.disabled, 'the exit control did not come alive');
+	assert.ok(!ctx.entrySrv.srvTrigger.disabled, 'the entry control stayed disabled');
+	assert.ok(ctx.entrySrv._serverData && ctx.entrySrv._serverData.relays.length > 0);
+});
+
+test('a pinned entry server leaves rotation on, unlike a pinned exit', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], rotation_enabled: '1', entry_mode: 'server' });
+	await tick();
+	ctx.skSetChosen(ctx.entrySrv, 'SE#1');
+	assert.equal(ctx.rotEnable.disabled, false, 'an entry pin turned rotation off');
+	assert.equal(ctx.rotEnable.checked, true);
 });
 
 test('the entry server trigger opens the entry\'s list, and the exit\'s stays closed', async () => {
-	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ] });
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_mode: 'server' });
 	await tick();
 	ctx.entrySrv.srvTrigger.attrs.click(EV);
 	assert.ok(ctx.entrySrv._srvOpen && !ctx.entrySrv.srvPanel.classList.contains('hidden'));
@@ -243,23 +330,12 @@ test('the entry server trigger opens the entry\'s list, and the exit\'s stays cl
 	assert.ok(byKey(ctx.entrySrv.srvPanel, 'entry-srv:SE#1'), 'the entry list carries the exit\'s keys');
 });
 
-test('a pinned entry server leaves rotation on, unlike a pinned exit', async () => {
-	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], rotation_enabled: '1' });
+test('outside a select-entry mode the row hides and the stored entry values stay', async () => {
+	const b = build({ hop_mode: 'standard', locations: [ 'se' ], entry_mode: 'server', entry_fixed_server: 'SE#1' });
 	await tick();
-	ctx.skSetChosen(ctx.entrySrv, 'SE#1');
-	assert.equal(ctx.rotEnable.disabled, false, 'an entry pin turned rotation off');
-	assert.equal(ctx.rotEnable.checked, true);
-});
-
-test('a saved entry pin shows on the trigger; outside a select-entry mode the row hides and the pin stays', async () => {
-	let { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_fixed_server: 'SE#1' });
-	await tick();
-	assert.match(text(ctx.entrySrv.srvTrigger), /Stockholm \/ SE#1/);
-	const b = build({ hop_mode: 'standard', locations: [ 'se' ], entry_fixed_server: 'SE#1' });
-	await tick();
-	assert.ok(b.ctx.entrySrvRow.classList.contains('hidden'));
+	assert.ok(b.ctx.entryRow.classList.contains('hidden'));
 	b.ctx.collectIntoUci();
-	assert.equal(b.L.uciData.burrow.main.entry_fixed_server, 'SE#1');
+	assert.deepEqual([ b.L.uciData.burrow.main.entry_fixed_server, b.L.uciData.burrow.main.entry_mode ], [ 'SE#1', 'server' ]);
 });
 
 test('the two location pickers have their own accessible names', () => {

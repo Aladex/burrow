@@ -224,7 +224,8 @@ Mullvad. The modes are different fleets rather than filters over one list, so
 switching mode starts the location set empty: pick again for the new mode.
 
 **Entry** appears for Mullvad's Multihop, where burrow picks the relay the
-tunnel enters through:
+tunnel enters through. It is one choice of three, and the exit's server row is
+then labelled **Exit server**:
 
 - **Automatic (near this router)**, the default: a relay in the city nearest to
   this router, or in another city at most 500 km further from the router than
@@ -233,24 +234,29 @@ tunnel enters through:
   its time zone (**System → System → Timezone**); burrow asks no service for
   it. A router left on UTC has no known place, and then any relay may be the
   entry.
-- **Chosen locations**: the countries and cities you pick in the list below.
+- **Chosen locations**: the countries and cities you pick in the location
+  picker that appears below it.
+- **Specific server**: one server you pick in a list like the exit's (every
+  server that carries the mode, by country); it is the entry of every
+  connection.
 
-Either way the entry is never in the exit's own country while another country
+Automatic and chosen locations never enter in the exit's own country while another country
 is left, since two hops in one country stay under one jurisdiction. If your
 chosen locations hold only the exit's country, burrow uses it and the status
 card says that both hops share a country. Rotation and the watchdog pick each
 new entry the same way.
 
-**Entry server**, under Entry, pins one server as the entry, in the same kind
-of list as the exit's **Server**: every server that carries the mode, by
-country. A pinned entry is used for every connection, whatever Entry says and
-even in the exit's own country, and the status card's Entry line says
-*pinned*. Unlike a pinned exit, it does not turn rotation or the watchdog off:
-the exit keeps rotating and the entry stays. If the pinned entry leaves the
-server list or stops carrying the mode, nothing connects, as with a pinned
-exit, and the status card says why until you pick another or set it back to
-**Automatic server**. A move to another account drops the pin, since a server
-belongs to one account's list.
+Only the chosen kind is in effect. What you picked under the other two is
+kept, so switching back finds it. A specific entry server is used even in the
+exit's own country, and the status card's Entry line says *pinned*. Unlike a
+pinned exit server, it does not turn rotation or the watchdog off: the exit
+keeps rotating and the entry stays. If it leaves the server list or stops
+carrying the mode, nothing connects, as with a pinned exit server, and the
+status card says why until you pick another or choose another kind of entry.
+A failed connect never falls back to a previous connection that entered
+elsewhere, or not at all. Save refuses a specific server with none picked, or
+the same server as the pinned exit. A move to another account drops the pin,
+since a server belongs to one account's list.
 
 **Locations** is the set the instance connects and rotates across. Picking a
 country adds the whole country; **Show cities** on its right expands that
@@ -274,7 +280,7 @@ carries IPv6 (Secure Core, Tor) the toggle is unavailable.
 
 **Server** stays on **Automatic server** to let the initial connect and every
 rotation pick from the set. Picking one server pins it: rotation and the
-watchdog are off for that instance until **Clear** beside the pinned server
+watchdog are off for that instance until **Clear** beside the pinned exit server
 (its tooltip reads *Back to automatic*). The server list is sorted by load,
 with a one-click **Lowest load** on top; within an equal load the order is by
 name, numerically, so `NL#5` comes before `NL#27`.
@@ -312,7 +318,7 @@ The states:
 
 **Refresh status** is the one button that is always there; without a key it is
 the only one. Once the instance is configured and enabled, **Reconnect** joins
-it, with **Rotate now** (left out while a server is pinned, greyed while no
+it, with **Rotate now** (left out while an exit server is pinned, greyed while no
 tunnel is live) and **Disable**; for a disabled instance **Enable** replaces
 those three. When the key registration has expired, **Renew key** is the
 action: it registers the same key again with the provider.
@@ -336,7 +342,7 @@ The optional **Auto-reconnect (watchdog)**, under Advanced settings, recovers
 a tunnel that stays *Connecting*, *Degraded* or *Disconnected* for a minute:
 it rotates to another verified server, waiting longer between failed attempts
 (2 minutes, doubling up to 15). Detection is by handshake only, with no
-external probe, and it is off while a server is pinned.
+external probe, and it is off while an exit server is pinned.
 
 ## The server list
 

@@ -240,7 +240,8 @@ deshalb beginnt ein Moduswechsel mit leerem Standort-Set: wähle für den neuen
 Modus neu aus.
 
 **Entry** erscheint bei Mullvads Multihop, wo burrow das Relay wählt, über das
-der Tunnel eintritt:
+der Tunnel eintritt. Es ist eine Wahl aus dreien, und die Serverzeile des
+Ausgangs heißt dann **Exit server**:
 
 - **Automatic (near this router)**, die Voreinstellung: ein Relay in der Stadt,
   die dem Router am nächsten liegt, oder in einer anderen, die höchstens
@@ -249,26 +250,31 @@ der Tunnel eintritt:
   Wo der Router steht, entnimmt burrow seiner Zeitzone (**System → System →
   Timezone**) und fragt dafür keinen Dienst. Ein Router auf UTC hat keinen
   bekannten Ort; dann kann jedes Relay der Eintritt sein.
-- **Chosen locations**: die Länder und Städte, die du in der Liste darunter
-  auswählst.
+- **Chosen locations**: die Länder und Städte, die du in der Standortauswahl
+  darunter auswählst.
+- **Specific server**: ein Server, den du in einer Liste wie der des Ausgangs
+  wählst (jeder Server, der den Modus trägt, nach Ländern); er ist der
+  Eintritt jeder Verbindung.
 
-In beiden Fällen liegt der Eintritt nie im Land des Ausgangs, solange ein
+Automatic und gewählte Standorte treten nie im Land des Ausgangs ein, solange ein
 anderes Land bleibt, denn zwei Hops in einem Land unterliegen einer
 Rechtsordnung. Enthalten die gewählten Standorte nur das Land des Ausgangs,
 nimmt burrow es, und die Statuskarte sagt, dass beide Hops in einem Land
 liegen. Rotation und Watchdog wählen jeden neuen Eintritt genauso.
 
-**Entry server** unter Entry legt einen Server als Eintritt fest, in derselben
-Art Liste wie der **Server** des Ausgangs: jeder Server, der den Modus trägt,
-nach Ländern. Ein festgelegter Eintritt gilt für jede Verbindung, was auch
-Entry sagt, und auch im Land des Ausgangs; die Zeile Entry der Statuskarte
-sagt *pinned*. Anders als ein festgelegter Ausgang schaltet er Rotation und
-Watchdog nicht ab: Der Ausgang rotiert weiter, der Eintritt bleibt. Verlässt
-der festgelegte Eintritt die Serverliste oder trägt er den Modus nicht mehr,
-verbindet nichts, wie bei einem festgelegten Ausgang, und die Statuskarte
-sagt warum, bis du einen anderen wählst oder **Automatic server**
-zurückstellst. Ein Umzug auf ein anderes Konto hebt die Festlegung auf, denn
-ein Server gehört zur Liste eines Kontos.
+Nur die gewählte Art gilt. Was du unter den anderen beiden gewählt hast,
+bleibt erhalten und ist beim Zurückwechseln wieder da. Ein bestimmter
+Eintrittsserver gilt auch im Land des Ausgangs, und die Zeile Entry der
+Statuskarte sagt *pinned*. Anders als ein festgelegter Ausgangsserver schaltet
+er Rotation und Watchdog nicht ab: Der Ausgang rotiert weiter, der Eintritt
+bleibt. Verlässt er die Serverliste oder trägt er den Modus nicht mehr,
+verbindet nichts, wie bei einem festgelegten Ausgangsserver, und die
+Statuskarte sagt warum, bis du einen anderen oder eine andere Art wählst. Ein
+gescheiterter Verbindungsaufbau kehrt nie zu einer früheren Verbindung zurück,
+die anderswo oder gar nicht eintrat. Save lehnt einen bestimmten Server ab,
+wenn keiner gewählt ist oder er der festgelegte Ausgangsserver ist. Ein Umzug
+auf ein anderes Konto hebt die Festlegung auf, denn ein Server gehört zur
+Liste eines Kontos.
 
 **Locations** ist die Menge, innerhalb derer die Instanz verbindet und rotiert.
 Ein Klick auf ein Land wählt es komplett aus, und **Show cities** rechts daneben
@@ -337,7 +343,7 @@ Die Zustände:
 **Refresh status** ist die eine Schaltfläche, die es immer gibt; ohne
 Schlüssel ist sie die einzige. Sobald die Instanz eingerichtet und
 eingeschaltet ist, kommt **Reconnect** dazu, mit **Rotate now** (entfällt,
-solange ein Server angepinnt
+solange ein Ausgangsserver angepinnt
 ist, ausgegraut, solange kein Tunnel lebt) und **Disable**; für eine
 ausgeschaltete Instanz ersetzt **Enable** diese drei. Ist die
 Schlüsselregistrierung abgelaufen, heißt die Aktion **Renew key**: Sie
@@ -365,7 +371,7 @@ Tunnel zurück, der eine Minute lang *Connecting*, *Degraded* oder *Disconnected
 bleibt: Er rotiert auf einen anderen verifizierten Server und wartet zwischen
 fehlgeschlagenen Versuchen länger (2 Minuten, verdoppelt bis 15). Die Erkennung
 erfolgt nur über den Handshake, ohne externe Probe, und ist aus, solange ein
-Server angepinnt ist.
+Ausgangsserver angepinnt ist.
 
 ## Die Serverliste
 

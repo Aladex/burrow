@@ -161,6 +161,18 @@ function names(r, id) {
 	return r.id == id || (type(r.aliases) == 'array' && index(r.aliases, id) >= 0);
 }
 
+// Whether `r` is one `exclude` names: an id or alias, or a list of them
+// (null entries ignored).
+function excluded(r, exclude) {
+	if (type(exclude) == 'array') {
+		for (let x in exclude)
+			if (x != null && names(r, x))
+				return true;
+		return false;
+	}
+	return exclude != null && names(r, exclude);
+}
+
 // Fisher-Yates, in place.
 function shuffle_in_place(a) {
 	for (let i = length(a) - 1; i > 0; i--) {
@@ -175,8 +187,8 @@ function shuffle_in_place(a) {
 // drawn uniformly at random (a reservoir sample, in random order) from the
 // servers the instance may connect to — the location set or the legacy
 // country/city, the hop mode, and IPv6 when it is required, exactly as
-// selection_report() decides — leaving out the server `exclude` names (by id
-// or alias). Drawing `k` this way is the same as shuffling the whole list and
+// selection_report() decides — leaving out the servers `exclude` names (by
+// id or alias; one, or a list). Drawing `k` this way is the same as shuffling the whole list and
 // taking its first `k`, which is what the callers did before.
 //
 // { ok, list, matched, eligible, ipv6_filtered, error? }: `matched` and
@@ -199,7 +211,7 @@ function sample(cache, settings, k, exclude) {
 		if (out.ipv6_filtered && !forwards_ipv6(r))
 			return;
 		out.eligible++;
-		if (exclude && names(r, exclude))
+		if (excluded(r, exclude))
 			return;
 		drawn++;
 		if (length(out.list) < k) {

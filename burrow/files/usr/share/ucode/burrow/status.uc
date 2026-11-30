@@ -214,7 +214,8 @@ function status(uci, instance) {
 		// The pinned entry server of a mode whose entry the core selects, and
 		// why it cannot be used when the last apply or rotation found so
 		// (burrow.apply entry_pin_refusal); null without a pin.
-		entry_pin: (s.mode_entry == 'select' && s.entry_fixed_server != null && s.entry_fixed_server != '')
+		entry_pin: (s.mode_entry == 'select' && s.entry_mode == 'server' && s.entry_fixed_server != null &&
+			s.entry_fixed_server != '')
 			? { server: s.entry_fixed_server, unmet: uci.get('network', iface, 'burrow_entry_pin_unmet') }
 			: null,
 		// Whether IPv6 goes through the tunnel and, when it does not, why —

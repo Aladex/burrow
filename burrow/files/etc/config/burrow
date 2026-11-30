@@ -63,9 +63,13 @@ config globals 'globals'
 #	# Empty = any server that carries the mode.
 #	# list entry_locations 'se'
 #	# Pin the entry server of such a mode, by its name (as fixed_server pins
-#	# the exit). It wins over entry_locations and, unlike fixed_server,
-#	# does not stop rotation or the watchdog.
+#	# the exit). Unlike fixed_server it does not stop rotation or the
+#	# watchdog.
 #	# option entry_fixed_server 'se-sto-wg-001'
+#	# Which of the two is in effect: auto (near this router), locations
+#	# (entry_locations) or server (entry_fixed_server). Unset: server with a
+#	# pin, locations with entry locations, auto with neither.
+#	# option entry_mode 'auto'
 #	# Seconds to wait for a WireGuard handshake when verifying a server, and
 #	# how many candidate servers a rotation may try before giving up.
 #	option verify_timeout '8'
