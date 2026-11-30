@@ -650,6 +650,15 @@ function switch_plan(raw, from_caps, to_caps, to_codes, old_provider, new_provid
 		push(out.unset, 'fixed_server');
 		push(out.notes, 'the pinned server was dropped: a server id belongs to one account\'s list');
 	}
+	// The entry's mode as the settings reader takes it (burrow.common
+	// load_settings): explicit, or what the stored values meant before it.
+	let entry_pin = (raw.entry_fixed_server != null && raw.entry_fixed_server != '');
+	let entry_mode = (index([ 'auto', 'locations', 'server' ], raw.entry_mode) >= 0) ? raw.entry_mode
+		: (entry_pin ? 'server' : (length(as_list(raw.entry_locations)) ? 'locations' : 'auto'));
+	if (entry_pin) {
+		push(out.unset, 'entry_fixed_server');
+		push(out.notes, 'the pinned entry server was dropped: a server id belongs to one account\'s list');
+	}
 
 	let locs = as_list(raw.locations), entry = as_list(raw.entry_locations);
 	let keep = function(list, name, what) {
@@ -672,7 +681,13 @@ function switch_plan(raw, from_caps, to_caps, to_codes, old_provider, new_provid
 		return kept;
 	};
 	let kept = keep(locs, 'locations', 'locations');
-	keep(entry, 'entry_locations', 'entry locations');
+	let kept_entry = keep(entry, 'entry_locations', 'entry locations');
+	// A move that drops what the active entry mode stands on leaves it with
+	// nothing to enter by: the entry goes back to Automatic, said so.
+	if ((entry_mode == 'server' && entry_pin) || (entry_mode == 'locations' && length(entry) && !length(kept_entry))) {
+		out.set.entry_mode = 'auto';
+		push(out.notes, 'the entry goes back to Automatic');
+	}
 
 	let cc = raw.country_code || '', city = raw.city_code || '';
 	if (cc != '' || city != '') {

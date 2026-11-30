@@ -240,7 +240,8 @@ deshalb beginnt ein Moduswechsel mit leerem Standort-Set: wähle für den neuen
 Modus neu aus.
 
 **Entry** erscheint bei Mullvads Multihop, wo burrow das Relay wählt, über das
-der Tunnel eintritt:
+der Tunnel eintritt. Es ist eine Wahl aus dreien, und die Serverzeile des
+Ausgangs heißt dann **Exit server**:
 
 - **Automatic (near this router)**, die Voreinstellung: ein Relay in der Stadt,
   die dem Router am nächsten liegt, oder in einer anderen, die höchstens
@@ -249,14 +250,38 @@ der Tunnel eintritt:
   Wo der Router steht, entnimmt burrow seiner Zeitzone (**System → System →
   Timezone**) und fragt dafür keinen Dienst. Ein Router auf UTC hat keinen
   bekannten Ort; dann kann jedes Relay der Eintritt sein.
-- **Chosen locations**: die Länder und Städte, die du in der Liste darunter
-  auswählst.
+- **Chosen locations**: die Länder und Städte, die du in der Standortauswahl
+  darunter auswählst.
+- **Specific server**: ein Server, den du in einer Liste wie der des Ausgangs
+  wählst (jeder Server, der den Modus trägt, nach Ländern); er ist der
+  Eintritt jeder Verbindung.
 
-In beiden Fällen liegt der Eintritt nie im Land des Ausgangs, solange ein
+Automatic und gewählte Standorte treten nie im Land des Ausgangs ein, solange ein
 anderes Land bleibt, denn zwei Hops in einem Land unterliegen einer
 Rechtsordnung. Enthalten die gewählten Standorte nur das Land des Ausgangs,
 nimmt burrow es, und die Statuskarte sagt, dass beide Hops in einem Land
 liegen. Rotation und Watchdog wählen jeden neuen Eintritt genauso.
+
+Nur die gewählte Art gilt. Was du unter den anderen beiden gewählt hast,
+bleibt erhalten und ist beim Zurückwechseln wieder da. Ein bestimmter
+Eintrittsserver gilt auch im Land des Ausgangs, und die Zeile Entry der
+Statuskarte sagt *pinned*. Anders als ein festgelegter Ausgangsserver schaltet
+er Rotation und Watchdog nicht ab: Der Ausgang rotiert weiter, der Eintritt
+bleibt. Verlässt er die Serverliste oder trägt er den Modus nicht mehr,
+verbindet nichts, wie bei einem festgelegten Ausgangsserver, und die
+Statuskarte sagt warum, bis du einen anderen oder eine andere Art wählst. Ein
+gescheiterter Verbindungsaufbau kehrt nie zu einer früheren Verbindung zurück,
+die anderswo oder gar nicht eintrat. Save lehnt einen bestimmten Server ab,
+wenn keiner gewählt ist oder er der festgelegte Ausgangsserver ist. Ein Umzug
+auf ein anderes Konto hebt die Festlegung auf, denn ein Server gehört zur
+Liste eines Kontos; bleibt dem Eintritt danach nichts, worüber er eintreten
+kann (der festgelegte Server oder alle gewählten Standorte fallen weg), geht er
+auf Automatic zurück, und die Vorschau des Umzugs sagt das. Kann eine
+Verbindung den eingestellten Eintritt gar nicht einrichten (der Anbieter lehnt
+ab, bevor etwas geschrieben ist), bleibt die vorige Verbindung, wie sie war,
+und die Statuskarte sagt, dass der eingestellte Eintritt noch nicht genutzt
+wird. Reconnect wendet ihn an; die nächste Rotation ebenso, auf demselben
+Austritt, wenn es der einzige ist.
 
 **Locations** ist die Menge, innerhalb derer die Instanz verbindet und rotiert.
 Ein Klick auf ein Land wählt es komplett aus, und **Show cities** rechts daneben
@@ -325,7 +350,7 @@ Die Zustände:
 **Refresh status** ist die eine Schaltfläche, die es immer gibt; ohne
 Schlüssel ist sie die einzige. Sobald die Instanz eingerichtet und
 eingeschaltet ist, kommt **Reconnect** dazu, mit **Rotate now** (entfällt,
-solange ein Server angepinnt
+solange ein Ausgangsserver angepinnt
 ist, ausgegraut, solange kein Tunnel lebt) und **Disable**; für eine
 ausgeschaltete Instanz ersetzt **Enable** diese drei. Ist die
 Schlüsselregistrierung abgelaufen, heißt die Aktion **Renew key**: Sie
@@ -353,7 +378,7 @@ Tunnel zurück, der eine Minute lang *Connecting*, *Degraded* oder *Disconnected
 bleibt: Er rotiert auf einen anderen verifizierten Server und wartet zwischen
 fehlgeschlagenen Versuchen länger (2 Minuten, verdoppelt bis 15). Die Erkennung
 erfolgt nur über den Handshake, ohne externe Probe, und ist aus, solange ein
-Server angepinnt ist.
+Ausgangsserver angepinnt ist.
 
 ## Die Serverliste
 

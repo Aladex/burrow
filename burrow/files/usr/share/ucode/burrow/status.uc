@@ -15,6 +15,7 @@ const _instance = require('burrow.instance');
 const _registration = require('burrow.registration');
 const _routing = require('burrow.routing');
 const _file = require('burrow.cachefile');
+const _select = require('burrow.select');
 const ipv6_state = _routing.ipv6_state,
       detect_routing = _routing.detect;
 
@@ -169,6 +170,41 @@ function entry_detail(uci, peer, iface) {
 	};
 }
 
+// The pinned entry of a mode whose entry the core selects, and whether the
+// live peer enters through it: { server, unmet }, null without a pin.
+// `unmet` is the reason the last apply or rotation stamped when the pin could
+// not be used (burrow.apply entry_pin_refusal), else 'no_peer' without any
+// peer, 'not_applied' when the peer enters elsewhere or nowhere, 'unchecked'
+// when that cannot be told, null when it enters through the pin.
+// The peer is stamped with the server's id; the pin may be an older name of
+// it (an alias), so the names are compared as the selection compares them,
+// on the server list. A pin equal to the stamp, or a one-hop peer, needs no
+// list. Without a readable list an alias cannot be told from another server,
+// so the answer is 'unchecked' rather than a guess either way: calling a
+// working pinned entry unapplied would send the user to fix what works.
+function entry_pin_info(uci, s, iface, peer) {
+	let pin = s.entry_fixed_server;
+	if (s.mode_entry != 'select' || s.entry_mode != 'server' || pin == null || pin == '')
+		return null;
+	let out = { server: pin, unmet: uci.get('network', iface, 'burrow_entry_pin_unmet') };
+	if (out.unmet)
+		return out;
+	let live = peer ? uci.get('network', peer, 'burrow_entry') : null;
+	if (!peer)
+		out.unmet = 'no_peer';
+	else if (!live)
+		out.unmet = 'not_applied';
+	else if (live != pin) {
+		// Best effort: no queueing for a reader slot (the watchdog runs this
+		// every tick); a list that cannot be read now leaves it unchecked.
+		let cache = { path: _common.cache_file_path(s), wait_ms: 0 };
+		let relay = _select.by_id(cache, pin);
+		out.unmet = relay ? (_select.names(relay, live) ? null : 'not_applied')
+			: (cache.error ? 'unchecked' : 'not_applied');
+	}
+	return out;
+}
+
 function status(uci, instance) {
 	let res = _instance.resolve(uci, instance);
 	let s = res.s;
@@ -211,6 +247,10 @@ function status(uci, instance) {
 		gateway: peer ? uci.get('network', peer, 'burrow_gateway') : null,
 		entry: peer ? uci.get('network', peer, 'burrow_entry') : null,
 		entry_detail: entry_detail(uci, peer, iface),
+		entry_pin: entry_pin_info(uci, s, iface, peer),
+		// A mode whose entry the core selects, on a peer without an entry: the
+		// live configuration is still the one-hop one from before.
+		entry_missing: (s.mode_entry == 'select' && peer != null && !uci.get('network', peer, 'burrow_entry')) ? true : null,
 		// Whether IPv6 goes through the tunnel and, when it does not, why —
 		// the answer depends on the gateway, so it cannot be read off the
 		// configuration alone. Re-answered below once the state machine has

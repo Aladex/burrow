@@ -405,6 +405,23 @@ test('the preview says what is kept, dropped and changed, in sentences, with the
 	assert.deepEqual(htmlAssignments(lastModal(L).children), []);
 });
 
+test('a pinned entry server is dropped by a move, and the preview says so', async () => {
+	const { L, ctx } = await page({ uci: { main: { '.type': 'instance', account: 'acme1', enabled: '1',
+		hop_mode: 'double', locations: [ 'nl' ], entry_fixed_server: 'SE#4', auto_routing: '1' } },
+		rpc: { set_instance_account: { ok: true, preview: true, plan: plan({ unset: [ 'entry_fixed_server' ] }) } } });
+	await ctx.changeAccount('main', 'acme2');
+	assert.match(text(lastModal(L).children), /The pinned entry server SE#4 is dropped: a server belongs to one account's list\./);
+});
+
+test('a move that leaves the entry nothing to enter by says the entry goes back to Automatic', async () => {
+	const { L, ctx } = await page({ uci: { main: { '.type': 'instance', account: 'acme1', enabled: '1',
+		hop_mode: 'double', locations: [ 'nl' ], entry_mode: 'server', entry_fixed_server: 'SE#4', auto_routing: '1' } },
+		rpc: { set_instance_account: { ok: true, preview: true, plan: plan({ set: { entry_mode: 'auto' },
+			unset: [ 'entry_fixed_server' ] }) } } });
+	await ctx.changeAccount('main', 'acme2');
+	assert.match(text(lastModal(L).children), /The entry goes back to Automatic\./);
+});
+
 test('dropped locations and entry locations each say what takes their place', async () => {
 	const { L, ctx } = await page({ uci: { main: { '.type': 'instance', account: 'acme1', enabled: '1',
 		hop_mode: 'double', locations: [ 'de' ], entry_locations: [ 'de' ], auto_routing: '1' } },

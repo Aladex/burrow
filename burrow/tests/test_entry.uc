@@ -444,6 +444,70 @@ const same = (a, b) => sprintf('%J', a) == sprintf('%J', b);
 		st.entry_detail.basis == 'anywhere' && st.entry_detail.zone == 'Europe/Berlin', sprintf('%J', st.entry_detail));
 	env.cache = doc;
 
+	// A pinned entry server: it is the entry, whatever the locations or the
+	// router's place, even in the exit's own country.
+	global.MOCK_UCI.system.cfg01.zonename = 'Europe/Berlin';
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'US#1';
+	res = I.resolve(uci, 'main');
+	env.res = res;
+	check('the pin is read from the instance', res.s.entry_fixed_server == 'US#1', res.s.entry_fixed_server);
+	A.connect_one(uci, 'burrow', exit, env);
+	uci.foreach('network', 'wireguard_burrow', function(sec) { peer = sec; });
+	st = ST.status(uci, 'main');
+	check('a pinned entry is the entry, however far from the router', peer.burrow_entry == 'US#1' &&
+		st.entry_detail.basis == 'pinned' && st.entry_detail.zone == null, sprintf('%J', st.entry_detail));
+	check('and the status names the pin, with nothing against it', sprintf('%J', st.entry_pin) ==
+		sprintf('%J', { server: 'US#1', unmet: null }), sprintf('%J', st.entry_pin));
+	global.MOCK_UCI.burrow.main.entry_locations = [ 'pl' ];
+	res = I.resolve(uci, 'main');
+	env.res = res;
+	A.connect_one(uci, 'burrow', exit, env);
+	check('it wins over chosen entry locations', ST.status(uci, 'main').entry == 'US#1');
+	delete global.MOCK_UCI.burrow.main.entry_locations;
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'DE#2';
+	res = I.resolve(uci, 'main');
+	env.res = res;
+	A.connect_one(uci, 'burrow', exit, env);
+	st = ST.status(uci, 'main');
+	check('a pin in the exit\'s own country is used, and said to share it', st.entry == 'DE#2' &&
+		st.entry_detail.basis == 'pinned' && st.entry_detail.same_country === true, sprintf('%J', st.entry_detail));
+	let b = A.build_peer(env, S.by_id(doc, 'DE#2'));
+	check('the pinned entry is never its own exit: that server is skipped as an exit', b.peer == null &&
+		index(b.error || '', 'pinned entry server DE#2 is this exit') >= 0, sprintf('%J', b.error));
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'XX#9';
+	res = I.resolve(uci, 'main');
+	env.res = res;
+	b = A.build_peer(env, exit);
+	check('a pinned entry gone from the list gives no peer, and says so', b.peer == null &&
+		index(b.error || '', 'the pinned entry server XX#9 is not in the server list') >= 0, sprintf('%J', b.error));
+	let standard_only = SV.doc([ ...fleet(), relay('NL#7', 'nl-ams', 'Amsterdam') ]);
+	for (let c in standard_only.countries)
+		for (let ci in c.cities)
+			for (let r in ci.relays)
+				if (r.id == 'NL#7')
+					r.hop_modes = [ 'standard' ];
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'NL#7';
+	res = I.resolve(uci, 'main');
+	env.res = res;
+	b = A.build_peer({ ...env, cache: standard_only }, exit);
+	check('so does one that does not carry the hop mode', b.peer == null &&
+		index(b.error || '', 'the pinned entry server NL#7 does not serve hop mode "multi"') >= 0, sprintf('%J', b.error));
+	// A pinned entry the account's plan does not include is refused as a
+	// pinned exit outside the plan is.
+	let tiered = SV.doc(fleet());
+	for (let c in tiered.countries)
+		for (let ci in c.cities)
+			for (let r in ci.relays)
+				r.tier = (r.id == 'US#1') ? 1 : 0;
+	global.MOCK_UCI.burrow.main.entry_fixed_server = 'US#1';
+	res = I.resolve(uci, 'main');
+	b = A.build_peer({ ...env, res: { ...res, s: { ...res.s, tier: 0 } }, cache: tiered }, S.by_id(tiered, 'DE#1'));
+	check('a pinned entry outside the account\'s plan gives no peer, and says so', b.peer == null &&
+		index(b.error || '', 'the pinned entry server US#1 is not in this account\'s plan') >= 0, sprintf('%J', b.error));
+	delete global.MOCK_UCI.burrow.main.entry_fixed_server;
+	res = I.resolve(uci, 'main');
+	env.res = res;
+
 	global.MOCK_UCI.burrow.main.hop_mode = 'standard';
 	res = I.resolve(uci, 'main');
 	env.res = res;

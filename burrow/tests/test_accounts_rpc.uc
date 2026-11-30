@@ -174,8 +174,10 @@ delete global.MOCK_UCI.burrow.main.fixed_server;
 global.MOCK_UCI.burrow.main.hop_mode = 'multi';
 global.MOCK_UCI.burrow.main.entry_locations = [ 'de' ];
 ap = m.apply.call({ args: { instance: 'main' } });
-ok('an entry only outside the plan is never drawn: nothing connects, the previous connection stays',
-	ap.state == 'failure' && ap.restored === true && m.status.call({ args: { instance: 'main' } }).entry != 'DE#1',
+// The previous peer is one-hop: it is not put back up for a multi-hop
+// instance (nothing was written over it either, so it is left as it was).
+ok('an entry only outside the plan is never drawn: nothing connects, nothing one-hop is restored',
+	ap.state == 'failure' && ap.restored === false && m.status.call({ args: { instance: 'main' } }).entry != 'DE#1',
 	sprintf('%J', ap));
 global.MOCK_UCI.burrow.main.entry_locations = [ 'de', 'se' ];
 let entries = {};
