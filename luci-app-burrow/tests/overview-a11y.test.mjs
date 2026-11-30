@@ -315,7 +315,7 @@ function accountCard(withSettings) {
 	const ctx = F.ctxWith(spec, { refs: {} }, rec);
 	ctx.provListEl = El('div', { class: 'bw-accounts' });
 	ctx.renderBand();
-	return { ctx, plugin: rec.plugin };
+	return { ctx, plugin: ctx.accountPlugin(F.AID) };
 }
 
 test('focus inside the state card survives the poll repaint', () => {
@@ -358,13 +358,13 @@ test('focus on a provider row\'s action survives its repaint', () => {
 	assert.equal(fakeDocument.activeElement, after);
 });
 
-test('focus on a provider row\'s expander survives its repaint, and the expander says its state', () => {
+test('focus on an account row\'s expander survives its repaint, and the expander says its state', () => {
 	resetFocus();
 	const { ctx } = accountCard();
 	const exp = byKey(ctx.provListEl, 'exp');
 	assertOperable(exp, 'the expander');
 	assert.equal(exp.attrs['aria-expanded'], 'false');
-	assert.equal(exp.attrs['aria-controls'], 'bw-prov-detail-' + F.PID);
+	assert.equal(exp.attrs['aria-controls'], 'bw-prov-detail-' + F.AID);
 	exp.focus();
 	exp.attrs.click(EV);
 	const back = fakeDocument.activeElement;
@@ -372,19 +372,19 @@ test('focus on a provider row\'s expander survives its repaint, and the expander
 	assert.equal(back.attrs['aria-expanded'], 'true');
 });
 
-test('focus on a control of the provider settings survives the repaint', () => {
+test('focus on a control of the account settings survives the repaint', () => {
 	// The settings block is built once and kept: the poll's repaint never
 	// takes it out of the page.
 	resetFocus();
 	const { ctx, plugin } = accountCard(true);
-	ctx.setProviderOpen(F.PID, true);
+	ctx.setAccountOpen(F.AID, true);
 	plugin.sel.focus();
 	assert.equal(fakeDocument.activeElement, plugin.sel, 'precondition: the open detail is focusable');
 	ctx.renderBand();
 	assert.equal(fakeDocument.activeElement, plugin.sel);
 });
 
-test('a closed provider detail cannot hold the keyboard', () => {
+test('a closed account detail cannot hold the keyboard', () => {
 	resetFocus();
 	const { ctx, plugin } = accountCard(true);
 	plugin.sel.focus();

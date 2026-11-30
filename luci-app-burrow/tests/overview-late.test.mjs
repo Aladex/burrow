@@ -37,35 +37,35 @@ function zetaRecord() {
 	return F.record({ id: 'zeta', name: 'Zeta', plugin: F.plugin({ id: 'zeta', label: 'Zeta' }) });
 }
 
-// Instances: main and spare on Acme, media on Zeta. `locations` answers
-// from the queue the test fills, in the order the requests were made.
+// Instances: main and spare on the Acme account, media on the Zeta one.
+// `locations` answers from the queue the test fills, in the order the
+// requests were made.
 function page(opts) {
 	opts = opts || {};
 	const queue = [];
-	const L = loadView({ uci: { burrow: {
-		main: { '.type': 'instance', provider: 'acme', locations: [ 'nl' ] },
-		spare: { '.type': 'instance', provider: 'acme', locations: [ 'nl' ] },
-		media: { '.type': 'instance', provider: 'zeta', locations: [ 'jp' ] }
-	} }, rpc: Object.assign({
-		locations: (pid) => {
+	const L = loadView({ uci: { burrow: Object.assign(F.uciAccounts([ 'acme', 'zeta' ]), {
+		main: { '.type': 'instance', account: 'acme1', locations: [ 'nl' ] },
+		spare: { '.type': 'instance', account: 'acme1', locations: [ 'nl' ] },
+		media: { '.type': 'instance', account: 'zeta1', locations: [ 'jp' ] }
+	}) }, rpc: Object.assign({
+		locations: (aid) => {
 			const d = deferred();
-			queue.push(Object.assign(d, { pid }));
+			queue.push(Object.assign(d, { aid }));
 			return d.p;
 		},
 		servers: { relays: [], available: true },
 		session_state: { logged_in: true },
 		account: { ok: false, error: 'no' },
 		instances: { instances: [
-			{ instance: 'main', provider: 'acme' }, { instance: 'spare', provider: 'acme' },
-			{ instance: 'media', provider: 'zeta' } ] },
-		status: (inst) => ({ instance: inst, provider: inst === 'media' ? 'zeta' : 'acme' })
+			{ instance: 'main', provider: 'acme', account: 'acme1' }, { instance: 'spare', provider: 'acme', account: 'acme1' },
+			{ instance: 'media', provider: 'zeta', account: 'zeta1' } ] },
+		status: (inst) => ({ instance: inst, provider: inst === 'media' ? 'zeta' : 'acme',
+			account: inst === 'media' ? 'zeta1' : 'acme1' })
 	}, opts.rpc || {}) });
-	const ctx = F.ctxWith(L.spec, Object.assign({
-		providers: { acme: F.record(), zeta: zetaRecord() },
-		providerIds: [ 'acme', 'zeta' ],
-		instances: [ { instance: 'main', provider: 'acme' }, { instance: 'spare', provider: 'acme' },
-			{ instance: 'media', provider: 'zeta' } ],
-		status: { instance: 'main', provider: 'acme' },
+	const ctx = F.ctxMulti(L.spec, [ F.record(), zetaRecord() ], Object.assign({
+		instances: [ { instance: 'main', provider: 'acme', account: 'acme1' }, { instance: 'spare', provider: 'acme', account: 'acme1' },
+			{ instance: 'media', provider: 'zeta', account: 'zeta1' } ],
+		status: { instance: 'main', provider: 'acme', account: 'acme1' },
 		locations: opts.locations || {}, locationsFor: opts.locationsFor || null
 	}, opts.state || {}));
 	// The real dirty bookkeeping: what these tests are about.
@@ -86,7 +86,7 @@ function locationCalls(L) {
 
 test('a post-sign-in answer older than a newer tree does not replace it', async () => {
 	const { ctx, queue } = page();
-	const login = ctx.afterLogin('acme');          // asks first
+	const login = ctx.afterLogin('acme1');          // asks first
 	await flush();
 	await flush();
 	const sel = ctx.selectInstance('spare');       // asks second
@@ -104,7 +104,7 @@ test('a switch answer older than the post-sign-in one does not replace it, and t
 	const { ctx, queue } = page();
 	const sel = ctx.selectInstance('spare');       // asks first
 	await flush();
-	const login = ctx.afterLogin('acme');          // asks second
+	const login = ctx.afterLogin('acme1');          // asks second
 	await flush();
 	await flush();
 	assert.equal(queue.length, 2);
@@ -139,7 +139,7 @@ test('a refreshed list older than a switch answer does not replace it', async ()
 	const { ctx, queue } = page({ rpc: refreshRpc() });
 	let refresh;
 	await withInstantTimers(async () => {
-		refresh = ctx.handleRefreshLocations('acme');   // its list is asked first
+		refresh = ctx.handleRefreshLocations('acme1');   // its list is asked first
 		for (let i = 0; i < 10 && !queue.length; i++)
 			await flush();
 		const sel = ctx.selectInstance('spare');       // then the switch asks
@@ -158,7 +158,7 @@ test('a switch answer older than a refreshed list does not replace it', async ()
 	await withInstantTimers(async () => {
 		const sel = ctx.selectInstance('spare');       // the switch asks first
 		await flush();
-		const refresh = ctx.handleRefreshLocations('acme');
+		const refresh = ctx.handleRefreshLocations('acme1');
 		for (let i = 0; i < 10 && queue.length < 2; i++)
 			await flush();
 		assert.equal(queue.length, 2);
@@ -172,8 +172,8 @@ test('a switch answer older than a refreshed list does not replace it', async ()
 });
 
 test('a post-sign-in answer for a provider the form has left is not used', async () => {
-	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
-	const login = ctx.afterLogin('acme');
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1' });
+	const login = ctx.afterLogin('acme1');
 	await flush();
 	await flush();
 	const sel = ctx.selectInstance('media');
@@ -182,14 +182,14 @@ test('a post-sign-in answer for a provider the form has left is not used', async
 	await sel;
 	queue[0].release(tree('nl', 8, 'acme-late'));
 	await login;
-	assert.equal(ctx.locationsFor, 'zeta');
+	assert.equal(ctx.locationsFor, 'zeta1');
 	assert.equal(ctx.locations.tag, 'zeta');
 });
 
 // ── Discard ───────────────────────────────────────────────────────────────
 
 test('a Discard that answers after a switch leaves the new form, its edits and its buttons alone', async () => {
-	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1' });
 	const reload = deferred();
 	L.globals.uci.load = () => reload.p;
 	ctx.markDirty();                                // an edit on Acme's form
@@ -215,7 +215,7 @@ test('a late Discard does not ask for locations and so cannot stall the switch i
 	// The reload answers while the switch's own locations request is still
 	// out: a Discard that went on to ask for locations would make that
 	// request look stale, and the new instance's form would never be built.
-	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1' });
 	const reload = deferred();
 	L.globals.uci.load = () => reload.p;
 	ctx.markDirty();
@@ -229,14 +229,14 @@ test('a late Discard does not ask for locations and so cannot stall the switch i
 	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
 	await sel;
 	await discard;
-	assert.equal(ctx.locationsFor, 'zeta');
+	assert.equal(ctx.locationsFor, 'zeta1');
 	assert.deepEqual(ctx.poolEntries.map((e) => [ e.code, e.count ]), [ [ 'jp', 2 ] ],
 		'the form of the instance switched to was never built');
 });
 
 test('a Discard whose locations answer after a Save started leaves the form to the Save', async () => {
 	const commit = deferred();
-	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
 		apply: () => commit.p, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
 	} });
 	ctx.locationsFor = null;                        // the Discard has to ask
@@ -257,7 +257,7 @@ test('a Discard whose locations answer after a Save started leaves the form to t
 });
 
 test('a Discard on the form still on screen does its work', async () => {
-	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1' });
 	ctx.markDirty();
 	const before = ctx.formNode.children;
 	await ctx.discard();
@@ -270,7 +270,7 @@ test('a Discard on the form still on screen does its work', async () => {
 
 test('a Save applies the instance it saved, and leaves a form the user moved to alone', async () => {
 	const commit = deferred();
-	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
 		apply: () => commit.p,
 		apply_start: { error: 'refused for the test' },
 		apply_status: { state: 'idle' }
@@ -294,7 +294,7 @@ test('a Save applies the instance it saved, and leaves a form the user moved to 
 });
 
 test('a Save on the form still on screen rebuilds it and clears its edits', async () => {
-	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
 		apply: {}, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
 	} });
 	ctx.markDirty();
@@ -308,7 +308,7 @@ test('a Save on the form still on screen rebuilds it and clears its edits', asyn
 
 test('a Delete that answers after a switch leaves the new form and its edits alone', async () => {
 	const gone = deferred();
-	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme',
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1',
 		rpc: { delete_instance: () => gone.p } });
 	const del = ctx.deleteInstance('spare');
 	const sel = ctx.selectInstance('media');
@@ -326,7 +326,7 @@ test('a Delete that answers after a switch leaves the new form and its edits alo
 
 test('a Delete that answers after a switch does not rebuild the new form either', async () => {
 	const gone = deferred();
-	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme',
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1',
 		rpc: { delete_instance: () => gone.p } });
 	const del = ctx.deleteInstance('spare');
 	const sel = ctx.selectInstance('media');
@@ -340,7 +340,7 @@ test('a Delete that answers after a switch does not rebuild the new form either'
 });
 
 test('deleting another instance keeps unsaved edits on the selected one', async () => {
-	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme',
+	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1',
 		rpc: { delete_instance: { ok: true } } });
 	ctx.markDirty();
 	const form = ctx.formNode.children;
@@ -351,11 +351,11 @@ test('deleting another instance keeps unsaved edits on the selected one', async 
 
 test('deleting the selected instance moves to another and rebuilds', async () => {
 	let deleted = false;
-	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
 		delete_instance: () => { deleted = true; return { ok: true }; },
-		instances: () => ({ instances: [ { instance: 'main', provider: 'acme' },
-			...(deleted ? [] : [ { instance: 'spare', provider: 'acme' } ]),
-			{ instance: 'media', provider: 'zeta' } ] })
+		instances: () => ({ instances: [ { instance: 'main', provider: 'acme', account: 'acme1' },
+			...(deleted ? [] : [ { instance: 'spare', provider: 'acme', account: 'acme1' } ]),
+			{ instance: 'media', provider: 'zeta', account: 'zeta1' } ] })
 	} });
 	ctx.instance = 'spare';
 	ctx.formNode.children = ctx.buildFormSections();
@@ -373,15 +373,15 @@ test('deleting the selected instance moves to another and rebuilds', async () =>
 
 test('a status answer for the instance just left is not shown for the new one', async () => {
 	const held = deferred();
-	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
-		status: (inst) => (inst === 'main' ? held.p : { instance: inst, provider: 'zeta' })
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
+		status: (inst) => (inst === 'main' ? held.p : { instance: inst, provider: 'zeta', account: 'zeta1' })
 	} });
 	const poll = ctx.refreshStatus();
 	const sel = ctx.selectInstance('media');
 	await flush();
 	queue[0].release(Object.assign(tree('jp', 2, 'zeta'), { provider: 'zeta' }));
 	await sel;
-	held.release({ instance: 'main', provider: 'acme', gateway: 'AC#1', state: 'connected' });
+	held.release({ instance: 'main', provider: 'acme', account: 'acme1', gateway: 'AC#1', state: 'connected' });
 	await poll;
 	assert.notEqual(ctx.status.instance, 'main', 'the card shows the previous instance\'s status');
 	assert.equal(ctx.status.instance, 'media');
@@ -400,7 +400,7 @@ function edit(input, value) {
 
 test('an edit made during the apply survives its completion, and the form stays dirty', async () => {
 	const started = deferred();
-	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
 		apply: {},
 		apply_start: () => started.p,
 		apply_status: { state: 'idle' }
@@ -428,7 +428,7 @@ test('an edit made during the apply survives its completion, and the form stays 
 
 test('an edit made while the save commits is not marked saved', async () => {
 	const commit = deferred();
-	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+	const { ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
 		apply: () => commit.p, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
 	} });
 	edit(ctx.refs.mtu, '1420');
@@ -443,7 +443,7 @@ test('an edit made while the save commits is not marked saved', async () => {
 });
 
 test('without an edit during the apply the completion rebuilds from what was saved', async () => {
-	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: {
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: {
 		apply: {}, apply_start: { error: 'refused for the test' }, apply_status: { state: 'idle' }
 	} });
 	edit(ctx.refs.mtu, '1420');
@@ -457,7 +457,7 @@ test('without an edit during the apply the completion rebuilds from what was sav
 });
 
 test('an edit made after Discard was pressed is kept', async () => {
-	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const { L, ctx } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1' });
 	const reload = deferred();
 	L.globals.uci.load = () => reload.p;
 	edit(ctx.refs.mtu, '1420');
@@ -473,7 +473,7 @@ test('an edit made after Discard was pressed is kept', async () => {
 });
 
 test('while a switch loads, the previous form is gone and a Save is refused', async () => {
-	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1' });
 	const sel = ctx.selectInstance('media');
 	await flush();
 	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 1,
@@ -490,7 +490,7 @@ test('while a switch loads, the previous form is gone and a Save is refused', as
 });
 
 test('an edit made while the Discard waits for its locations is kept too', async () => {
-	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
+	const { ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1' });
 	ctx.locationsFor = null;                         // the Discard has to ask
 	edit(ctx.refs.mtu, '1420');
 	const discard = ctx.discard();
@@ -505,12 +505,12 @@ test('an edit made while the Discard waits for its locations is kept too', async
 	assert.equal(ctx._dirty, true);
 });
 
-test('while a picked provider\'s locations load, the previous form is gone', async () => {
-	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme' });
-	L.uciData.burrow.fresh = { '.type': 'instance', provider: '' };
+test('while a picked account\'s locations load, the previous form is gone', async () => {
+	const { L, ctx, queue } = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1' });
+	L.uciData.burrow.fresh = { '.type': 'instance', account: '' };
 	ctx.instance = 'fresh';
 	ctx.formNode.children = ctx.buildFormSections();
-	const pick = ctx.onProviderPick('zeta');
+	const pick = ctx.onAccountChoice('zeta1');
 	await flush();
 	assert.equal(findAllClass(ctx.formNode, 'bw-form-loading').length, 1,
 		'the previous provider\'s form stayed editable while the new one loads');
@@ -536,7 +536,7 @@ test('while a picked provider\'s locations load, the previous form is gone', asy
 // `port`. The row's block edits `region`; the instance block edits `port`.
 function mixedCaps() {
 	return F.caps({ options: [
-		{ name: 'region', scope: 'globals', type: 'string', default: '', pattern: '/^[a-z]+$/' },
+		{ name: 'region', scope: 'account', type: 'string', default: '', pattern: '/^[a-z]+$/' },
 		{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 }
 	] });
 }
@@ -578,10 +578,10 @@ function splitPlugin(id, label, log) {
 function settingsPage(opts) {
 	opts = opts || {};
 	const log = {};
-	const r = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme', rpc: opts.rpc });
-	Object.assign(r.L.uciData.burrow, {
-		globals: { '.type': 'globals', acme_region: 'north', zeta_region: 'east' }
-	});
+	const r = page({ locations: tree('nl', 3, 'acme'), locationsFor: 'acme1', rpc: opts.rpc });
+	Object.assign(r.L.uciData.burrow, { globals: { '.type': 'globals' } });
+	r.L.uciData.burrow.acme1.acme_region = 'north';
+	r.L.uciData.burrow.zeta1.zeta_region = 'east';
 	r.L.uciData.burrow.main.acme_port = '1000';
 	r.L.uciData.burrow.spare.acme_port = '1500';
 	r.L.uciData.burrow.media.zeta_port = '2000';
@@ -589,6 +589,9 @@ function settingsPage(opts) {
 	r.ctx.providers.zeta.caps = mixedCaps();
 	r.ctx.providers.acme.plugin = splitPlugin('acme', 'Acme VPN', log);
 	r.ctx.providers.zeta.plugin = splitPlugin('zeta', 'Zeta', log);
+	// The page made each account's plugin object from the plugin it had
+	// when the form was first built; these are made from the new ones.
+	r.ctx._plugins = {};
 	if (opts.before)
 		opts.before(r);
 	r.ctx.renderBand();
@@ -601,7 +604,7 @@ function settingsPage(opts) {
 	return Object.assign(r, { log });
 }
 
-const saveRow = (ctx, pid) => ctx._provRows[pid].saveEl;
+const saveRow = (ctx, pid) => ctx._provRows[pid + '1'].saveEl;
 
 test('an edit of a provider\'s settings marks its row, not the instance form', () => {
 	const { ctx, log } = settingsPage();
@@ -621,14 +624,14 @@ test('a provider setting saves on its own: no instance validation, no reconnect,
 	assert.match(ctx.saveProblem() || '', /Pick at least one location/, 'precondition: main is not savable');
 	const before = JSON.parse(JSON.stringify(L.uciData.burrow));
 	edit(log.zeta.region, 'west');
-	await ctx.saveProviderSettings('zeta');
+	await ctx.saveProviderSettings('zeta1');
 	assert.deepEqual(applied, [], 'an instance was reconnected');
-	assert.equal(L.uciData.burrow.globals.zeta_region, 'west');
+	assert.equal(L.uciData.burrow.zeta1.zeta_region, 'west');
 	const after = JSON.parse(JSON.stringify(L.uciData.burrow));
-	after.globals.zeta_region = before.globals.zeta_region;
+	after.zeta1.zeta_region = before.zeta1.zeta_region;
 	assert.deepEqual(after, before, 'the save wrote more than the edited setting');
 	assert.deepEqual(L.rpcCalls.filter((c) => c.method === 'set_provider_options').map((c) => c.args),
-		[ [ 'zeta', { region: 'west' } ] ], 'burrow was not asked to write exactly this setting');
+		[ [ 'zeta1', { region: 'west' } ] ], 'burrow was not asked to write exactly this setting');
 	assert.deepEqual(L.rpcCalls.filter((c) => [ 'set', 'delete', 'apply', 'revert' ].includes(c.method)), [],
 		'the browser\'s uci session was used');
 	assert.ok(saveRow(ctx, 'zeta').classList.contains('hidden'), 'Save stays offered after saving');
@@ -642,13 +645,13 @@ test('an edit the plugin does not name, made while a save runs, keeps the row un
 	const r = settingsPage({ rpc: { set_provider_options: (...a) => gate.then(() => r.L.burrowRpc.set_provider_options(...a)) } });
 	const { L, ctx, log } = r;
 	edit(log.zeta.region, 'west');
-	const saving = ctx.saveProviderSettings('zeta');
+	const saving = ctx.saveProviderSettings('zeta1');
 	await flush();
 	log.zeta.region.value = 'south';
 	log.zeta.api.markDirty();                       // no option named
 	hold();
 	await saving;
-	assert.equal(L.uciData.burrow.globals.zeta_region, 'west');
+	assert.equal(L.uciData.burrow.zeta1.zeta_region, 'west');
 	assert.equal(log.zeta.region.value, 'south', 'the newer edit was reset to the saved value');
 	assert.ok(!saveRow(ctx, 'zeta').classList.contains('hidden'), 'the newer edit looks saved');
 });
@@ -656,10 +659,10 @@ test('an edit the plugin does not name, made while a save runs, keeps the row un
 test('a provider setting the plugin refuses is not saved, and the row says why', async () => {
 	const { L, ctx, log } = settingsPage();
 	edit(log.zeta.region, 'West 1');
-	await ctx.saveProviderSettings('zeta');
-	assert.equal(L.uciData.burrow.globals.zeta_region, 'east');
+	await ctx.saveProviderSettings('zeta1');
+	assert.equal(L.uciData.burrow.zeta1.zeta_region, 'east');
 	assert.ok(!L.rpcCalls.some((c) => c.method === 'apply'));
-	const err = ctx._provRows.zeta.saveErr;
+	const err = ctx._provRows.zeta1.saveErr;
 	assert.ok(!err.classList.contains('hidden'));
 	assert.equal(err.children.join ? err.children.join('') : String(err.children), 'The region is not valid.');
 });
@@ -667,7 +670,7 @@ test('a provider setting the plugin refuses is not saved, and the row says why',
 test('the row\'s Discard puts the setting back on uci and takes its Save away', () => {
 	const { ctx, log } = settingsPage();
 	edit(log.zeta.region, 'west');
-	ctx.discardProviderSettings('zeta');
+	ctx.discardProviderSettings('zeta1');
 	assert.equal(log.zeta.region.value, 'east');
 	assert.ok(saveRow(ctx, 'zeta').classList.contains('hidden'));
 	assert.ok(!ctx._dirty, 'the reset marked the instance form');
@@ -690,7 +693,7 @@ test('the Save and reconnect of an instance writes no provider setting', async (
 	edit(log.acme.region, 'south');
 	ctx.markDirty();
 	ctx.collectIntoUci();
-	assert.equal(L.uciData.burrow.globals.acme_region, 'north', 'the instance save took the row\'s edit');
+	assert.equal(L.uciData.burrow.acme1.acme_region, 'north', 'the instance save took the row\'s edit');
 });
 
 test('the provider\'s options of an instance are in its form, read from it', () => {
@@ -736,20 +739,31 @@ test('switching instances builds the options of the new one, and an edit is not 
 	assert.deepEqual(sec.map((s) => s.attrs['data-provider']), [ 'zeta' ], 'Acme\'s option on a Zeta instance');
 });
 
-test('the provider level reaches no instance option, and the instance level no global', () => {
+test('the account level reaches no instance option, and the instance level no account option: loudly', () => {
 	const { L, log } = settingsPage();
-	assert.equal(log.acme.api.get('port'), undefined);
-	log.acme.api.set('port', '7');
-	assert.equal(L.uciData.burrow.main.acme_port, '1000', 'the provider level wrote an instance option');
-	assert.equal(log.acme.instApi.get('region'), undefined);
-	log.acme.instApi.set('region', 'x');
-	assert.equal(L.uciData.burrow.globals.acme_region, 'north', 'the instance level wrote a global');
+	const said = [];
+	const real = console.error;
+	console.error = (m) => said.push(String(m));
+	try {
+		assert.equal(log.acme.api.get('port'), undefined);
+		assert.equal(log.acme.api.set('port', '7'), false, 'a write out of scope was taken');
+		assert.equal(L.uciData.burrow.main.acme_port, '1000', 'the account level wrote an instance option');
+		assert.equal(log.acme.instApi.get('region'), undefined);
+		assert.equal(log.acme.instApi.set('region', 'x'), false, 'a write out of scope was taken');
+		assert.equal(L.uciData.burrow.acme1.acme_region, 'north', 'the instance level wrote an account option');
+		assert.equal(log.acme.api.set('nonsense', 'x'), false, 'an undeclared option was taken');
+	} finally {
+		console.error = real;
+	}
+	assert.equal(said.length, 3, 'a refused write went unsaid');
+	assert.match(said[0], /acme option "port" is not this settings block's to write/);
+	assert.equal(log.acme.instApi.set('port', '1234'), true, 'a write in scope was refused');
 });
 
 test('an instance of another provider gets none of this provider\'s instance options', () => {
 	const { L, log, ctx } = settingsPage();
 	L.uciData.burrow.media.acme_port = '3000';      // a stray value Zeta never reads
-	ctx.formProvider = '';
+	ctx.formAccount = '';
 	ctx.instance = 'media';
 	assert.equal(log.acme.instApi.get('port'), undefined, 'Acme\'s option read on a Zeta instance');
 	log.acme.instApi.set('port', '9');

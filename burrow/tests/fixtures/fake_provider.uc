@@ -353,7 +353,7 @@ function validate_options(opts) {
 }
 
 return {
-	contract_version: 1,
+	contract_version: 2,
 	id: 'fake',
 	name: 'Fake VPN (contract test fixture)',
 	capabilities: {

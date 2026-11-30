@@ -8,6 +8,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 const ROOT = HERE + '/../../..';
 const CTXD = loadfile(ROOT + '/burrow/tests/contract/ctx.uc')();
@@ -248,7 +252,7 @@ function shares8(text, secret) {
 	// or its resolvers only, is another one.
 	const SAME_ADDR = '10.66.66.2/32, fd42:42:42::2/128';
 	const SAME_DNS = 'DNS = 10.66.66.1, fd42:42:42::1';
-	const REFUSAL = /Remove the existing imported configurations first; instances using them must be reset or deleted/;
+	const REFUSAL = /Import it into another WireGuard account, or remove the existing imported configurations first; instances using them must be reset or deleted/;
 	for (let c in [ [ 'another key', conf(SAME_DNS, null, { key: K.OTHER_PRIVATE, address: SAME_ADDR }) ],
 	                [ 'other addresses', conf(SAME_DNS, null, { address: '10.99.0.2/32' }) ],
 	                [ 'other resolvers', conf('DNS = 10.66.66.53', null, { address: SAME_ADDR }) ] ]) {
@@ -304,7 +308,7 @@ function stored(b) {
 	let other = conf(null, null, { key: K.OTHER_PRIVATE, address: '10.99.0.2/32' });
 	let r = imp(b, 'home', 'de', other);
 	ok('replacing the last file with another identity is refused while an instance holds the current one',
-		r.ok === false && match(r.error.message, /Reset or delete them first, or replace the identity: .* \(in use by: main\)$/) != null,
+		r.ok === false && match(r.error.message, /or reset or delete them first, or replace the identity: .* \(in use by: main\)$/) != null,
 		sprintf('%J', r));
 	r = WG.rpc.remove.call(b.account(), { name: 'home' });
 	ok('removing the last file is allowed', r.ok === true && length(stored(b).configs || [ 1 ]) == 0);
@@ -366,7 +370,7 @@ function stored(b) {
 	let other = conf(null, null, { key: K.OTHER_PRIVATE, address: '10.99.0.2/32' });
 	let r = WG.rpc['import'].call(b.account(), { name: 'new', country: 'de', text: other, replace_identity: true });
 	ok('the override does not import beside files of the old identity', r.ok === false &&
-		match(r.error.message, /Remove the existing imported configurations first/) != null &&
+		match(r.error.message, /remove the existing imported configurations first/) != null &&
 		index(r.error.message, 'in use by') < 0, sprintf('%J', r));
 	eq('and changes nothing', [ stored(b).identity.private_key, keys(stored(b).issued) ], [ K.PRIVATE, [ 'main' ] ]);
 	r = WG.rpc['import'].call(b.account(), { name: 'service', country: 'nl', text: W.SERVICE, replace_identity: true });

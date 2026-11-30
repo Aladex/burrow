@@ -13,6 +13,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { readfile, writefile, unlink, mkdir, stat } from 'fs';
 import { cursor } from 'uci';
 
@@ -88,16 +92,16 @@ let uci = config();
 let res = I.resolve(uci, 'main');
 ok('an instance with option provider nord resolves to the NordVPN provider', res.ok === true &&
 	res.provider.id == 'nord', sprintf('%J', res.error));
-let lr = I.call(res.provider, 'login', { uci: uci }, [ { token: W.TOKEN } ]);
+let lr = I.call(res.provider, 'login', { uci: uci, scope: res.s.scope }, [ { token: W.TOKEN } ]);
 ok('signing in with the token works through the production context', lr.ok === true, sprintf('%J', lr));
-let sfile = STATE + '/nord.json';
+let sfile = STATE + '/accounts/nord1.json';
 ok('the token is in the provider\'s root-only secret file', index(readfile(sfile) || '', W.TOKEN) >= 0 &&
 	(stat(sfile).mode & 0o777) == 0o600);
 ok('it never reached curl\'s command line, only its root-only config', index(readfile(RUN + '/curl-argv') || '', W.TOKEN) < 0 &&
 	index(readfile(RUN + '/curl-argv') || '', b64enc('token:' + W.TOKEN)) < 0 &&
 	index(readfile(RUN + '/curl-config') || '', b64enc('token:' + W.TOKEN)) >= 0);
 ok('nor any UCI configuration', index(sprintf('%J', global.MOCK_UCI), W.TOKEN) < 0);
-ok('the session shows as signed in', I.call(res.provider, 'session_status', { uci: uci }, []).logged_in === true);
+ok('the session shows as signed in', I.call(res.provider, 'session_status', { uci: uci, scope: res.s.scope }, []).logged_in === true);
 
 // ── the server list, refreshed by the core ───────────────────────────────
 let rf = CACHE.refresh(uci, 'nord');
@@ -158,9 +162,9 @@ api(401);
 let kr = R.renew(cursor(), I.resolve(cursor(), 'main'));
 ok('a revoked token makes the renewal an expired session', kr.ok === false && kr.error.code == 'session_expired',
 	sprintf('%J', kr));
-ok('and the session is gone', I.call(res.provider, 'session_status', { uci: cursor() }, []).logged_in === false);
+ok('and the session is gone', I.call(res.provider, 'session_status', { uci: cursor(), scope: res.s.scope }, []).logged_in === false);
 api(200);
-I.call(res.provider, 'login', { uci: cursor() }, [ { token: W.TOKEN } ]);
+I.call(res.provider, 'login', { uci: cursor(), scope: res.s.scope }, [ { token: W.TOKEN } ]);
 
 // ── sign-out takes the provider's tunnels down and forgets the token ─────
 let rpc = loadfile(RPCD)().burrow;

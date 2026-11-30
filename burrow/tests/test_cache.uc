@@ -12,6 +12,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 // Runtime scratch dir of THIS run (tests/run.sh gives each run its own, so
 // two suites can execute concurrently); never the shared /tmp.
 const RUN = getenv('BURROW_RUN_DIR') || '/tmp';

@@ -59,15 +59,15 @@ function openLogin(opts) {
 	const ctx = F.ctxWith(view.spec, {}, F.record({ plugin }));
 	ctx.LOGIN_RETRY_PAUSE_MS = 400;
 	ctx.afterLogin = () => Promise.resolve();
-	ctx.showLoginModal(F.PID, opts.step || '');
+	ctx.showLoginModal(F.AID, opts.step || '');
 	const modal = view.modals[view.modals.length - 1];
-	return { view, ctx, plugin, modal, btn: findOneClass(modal.children, 'bw-login-go') };
+	return { view, ctx, plugin: ctx.accountPlugin(F.AID), modal, btn: findOneClass(modal.children, 'bw-login-go') };
 }
 
 // Fail the attempt that is on the wire with `msg`, the way a refused step does.
 function failNow(ctx, msg) {
-	const lg = ctx.loginRec(F.PID);
-	ctx.failLogin(F.PID, lg.inFlight, msg);
+	const lg = ctx.loginRec(F.AID);
+	ctx.failLogin(F.AID, lg.inFlight, msg);
 }
 
 test('a sign-in error keeps the literal <version> the hint contains', () => {
@@ -143,11 +143,11 @@ test('notice() does not parse a remote message as markup', () => {
 
 function addCtx(rpc) {
 	const view = loadView({ rpc: rpc || {}, uci: F.uciWith() });
-	const ctx = F.ctxWith(view.spec, { instances: [ { instance: 'main', provider: F.PID } ] });
+	const ctx = F.ctxWith(view.spec, { instances: [ { instance: 'main', provider: F.PID, account: F.AID } ] });
 	return { view, ctx };
 }
 
-const providerSel = (v) => El('select', { value: v === undefined ? F.PID : v });
+const providerSel = (v) => El('select', { value: v === undefined ? F.AID : v });
 
 test('the instance-name error is rendered as text', async () => {
 	const { ctx } = addCtx({ create_instance: { error: MSG_INJECT } });
@@ -166,14 +166,14 @@ test('the local instance-name refusal is rendered as text', () => {
 	assert.match(text(err), /1 to 12 letters/);
 });
 
-test('the missing-provider refusal is rendered as text', () => {
+test('the missing-account refusal is rendered as text', () => {
 	const { ctx, view } = addCtx();
 	const err = El('div', {});
 	ctx.addInstance(El('input', { value: 'work' }), err, providerSel(''));
 	assert.equal(htmlAssignments(err).length, 0);
-	assert.match(text(err), /Choose the provider/);
+	assert.match(text(err), /Choose the account/);
 	assert.equal(view.rpcCalls.filter((c) => c.method === 'create_instance').length, 0,
-		'an instance was created without a provider');
+		'an instance was created without an account');
 });
 
 test('an instance-name rpc rejection is rendered as text', async () => {
@@ -199,9 +199,10 @@ function sessionHorizon() {
 
 async function fullPage(over) {
 	const uci = { burrow: {
-		main: { '.type': 'instance', provider: F.PID, hop_mode: 'standard',
+		[F.AID]: { '.type': 'account', provider: F.PID, label: 'Work <label>' },
+		main: { '.type': 'instance', account: F.AID, hop_mode: 'standard',
 			locations: [ 'de' ], watchdog: '1', mtu: '1420', fixed_server: 'DE#7 <gw>' },
-		work: { '.type': 'instance', provider: F.PID },
+		work: { '.type': 'instance', account: F.AID },
 		globals: { '.type': 'globals' }
 	} };
 	// Remote-looking values everywhere a name, a city or a message can come
@@ -216,7 +217,7 @@ async function fullPage(over) {
 				ipv6_count: 2 } ] } ]
 	};
 	const status = {
-		instance: 'main', provider: F.PID, configured: true, enabled: true, state: 'connected',
+		instance: 'main', provider: F.PID, account: F.AID, configured: true, enabled: true, state: 'connected',
 		gateway: 'DE#7 <gw>', endpoint: '1.2.3.4:51820', latest_handshake_seconds: 12,
 		hop_mode: 'onion', location: { country: 'de', city: 'de-berlin' },
 		ipv6: { mode: 'auto', active: true, gateway_ipv6: true, require_ipv6: false },
@@ -227,7 +228,7 @@ async function fullPage(over) {
 	};
 	const view = loadView({ uci, plugins: { 'burrow.provider.acme': F.plugin() },
 		rpc: Object.assign({
-			providers: { providers: [ { id: F.PID, name: 'Acme <vpn>', contract_version: 1,
+			providers: { providers: [ { id: F.PID, name: 'Acme <vpn>', contract_version: 2,
 				capabilities: F.caps(), rpc: [] } ] },
 			instances: { instances: [ status, { instance: 'work', provider: F.PID } ] },
 			session_state: { logged_in: true, expires_at: sessionHorizon(), account: 'me <acct>' },
@@ -326,9 +327,9 @@ test('a boxed string reaching notice() is still rendered as text', () => {
 
 test('a boxed string reaching the sign-in error is still rendered as text', () => {
 	const { ctx } = openLogin();
-	const lg = ctx.loginRec(F.PID);
+	const lg = ctx.loginRec(F.AID);
 	lg.inFlight = ++lg.attempt;
-	ctx.failLogin(F.PID, lg.inFlight, new String('linux-vpn-gtk@<version>'), true);
+	ctx.failLogin(F.AID, lg.inFlight, new String('linux-vpn-gtk@<version>'), true);
 	assert.equal(htmlAssignments(ctx.loginErr).length, 0);
 	assert.match(text(ctx.loginErr), /linux-vpn-gtk@<version>/);
 });
@@ -447,11 +448,11 @@ test('the in-progress cache row is text while the refresh runs', async () => {
 	await running;
 });
 
-test('the refresh asks for the server list of the instance\'s provider', async () => {
+test('the refresh asks for the server list of the instance\'s account', async () => {
 	const { ctx } = await fullPage();
 	ctx.buildAdvanced();
 	const asked = [];
-	ctx.handleRefreshLocations = (pid) => { asked.push(pid); return Promise.resolve(); };
+	ctx.handleRefreshLocations = (aid) => { asked.push(aid); return Promise.resolve(); };
 	await ctx.refreshCache({ target: El('button', {}) });
-	assert.deepEqual(asked, [ F.PID ]);
+	assert.deepEqual(asked, [ F.AID ]);
 });

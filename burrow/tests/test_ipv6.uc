@@ -11,6 +11,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 // Runtime scratch dir of THIS run (tests/run.sh gives each run its own, so
 // two suites can execute concurrently); never the shared /tmp.
 const RUN = getenv('BURROW_RUN_DIR') || '/tmp';
@@ -1316,7 +1320,7 @@ function shape() {
 	let uci = cursor();
 	let reg = { addresses: [ '10.64.1.2/32', 'fd64::1:2/128' ], id: 'dev-main-1', expires_at: time() + 86400 };
 	const _reg = require('burrow.registration');
-	_reg.record('main', 'local', reg, KEY, null, 1);
+	_reg.record('main', 'local', reg, KEY, null, 1, 'local1');
 	let kr = _reg.ensure(uci, require('burrow.instance').resolve(uci, 'main'));
 	ok('address: a re-apply keeps the registration', kr.ok === true && kr.registration.id == 'dev-main-1');
 	eq('address: and writes the registration\'s addresses onto the interface',

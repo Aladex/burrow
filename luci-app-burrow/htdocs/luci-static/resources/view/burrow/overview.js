@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // burrow overview: instances, their connection, routing, rotation and status,
-// for every installed provider.
+// and the provider accounts the user added (several of one service if need
+// be), each instance on one of them.
 //
 // Nothing in this file knows a particular VPN service. What a provider offers
 // comes from the rpcd `providers` method (its capabilities: hop modes, IPv6,
@@ -23,25 +24,42 @@
 var callStatus = rpc.declare({ object: 'burrow', method: 'status', params: [ 'instance' ] });
 var callInstances = rpc.declare({ object: 'burrow', method: 'instances' });
 var callProviders = rpc.declare({ object: 'burrow', method: 'providers' });
-var callSessionState = rpc.declare({ object: 'burrow', method: 'session_state', params: [ 'provider' ] });
-var callLocations = rpc.declare({ object: 'burrow', method: 'locations', params: [ 'provider' ] });
+// Everything a provider does for the user is done for one of the accounts
+// the user added (config account): its session, its server list as its plan
+// sees it, its own calls. The page always names the account; rpcd refuses a
+// bare provider once that provider has two accounts.
+var callAccounts = rpc.declare({ object: 'burrow', method: 'accounts' });
+var callCreateAccount = rpc.declare({ object: 'burrow', method: 'create_account', params: [ 'provider', 'label' ] });
+var callRenameAccount = rpc.declare({ object: 'burrow', method: 'rename_account', params: [ 'account', 'label' ] });
+var callDeleteAccount = rpc.declare({ object: 'burrow', method: 'delete_account', params: [ 'account' ] });
+// Moving an instance to another account: `preview` answers what its settings
+// become and changes nothing; `confirm` answers what that plan asked.
+var callSetInstanceAccount = rpc.declare({
+	object: 'burrow', method: 'set_instance_account', params: [ 'instance', 'account', 'confirm', 'preview' ]
+});
+var callSessionState = rpc.declare({ object: 'burrow', method: 'session_state', params: [ 'account' ] });
+var callLocations = rpc.declare({ object: 'burrow', method: 'locations', params: [ 'account' ] });
 // Without `offset` the reply is the whole list, or { error, paged } when that
 // does not fit one ubus message; with it, one page that carries `next` until
 // the last. fetchServerPages() decides which.
 var callServers = rpc.declare({
-	object: 'burrow', method: 'servers', params: [ 'provider', 'locations', 'hop_mode', 'offset' ]
+	object: 'burrow', method: 'servers', params: [ 'account', 'locations', 'hop_mode', 'offset' ]
 });
-var callLogin = rpc.declare({ object: 'burrow', method: 'login', params: [ 'provider', 'payload' ] });
-var callLogout = rpc.declare({ object: 'burrow', method: 'logout', params: [ 'provider' ] });
-var callAccount = rpc.declare({ object: 'burrow', method: 'account', params: [ 'provider' ] });
+var callLogin = rpc.declare({ object: 'burrow', method: 'login', params: [ 'account', 'payload' ] });
+var callLogout = rpc.declare({ object: 'burrow', method: 'logout', params: [ 'account' ] });
+var callAccount = rpc.declare({ object: 'burrow', method: 'account', params: [ 'account' ] });
+// A plugin's account calls, through its `api`, which is bound to one account.
+var callDevices = rpc.declare({ object: 'burrow', method: 'devices', params: [ 'account' ] });
+var callRemoveDevice = rpc.declare({ object: 'burrow', method: 'remove_device', params: [ 'account', 'id' ] });
+var callRefreshSession = rpc.declare({ object: 'burrow', method: 'refresh_session', params: [ 'account' ] });
 var callProviderRpc = rpc.declare({
-	object: 'burrow', method: 'provider_rpc', params: [ 'provider', 'method', 'args' ]
+	object: 'burrow', method: 'provider_rpc', params: [ 'account', 'method', 'args' ]
 });
 var callProviderRpcWrite = rpc.declare({
-	object: 'burrow', method: 'provider_rpc_write', params: [ 'provider', 'method', 'args' ]
+	object: 'burrow', method: 'provider_rpc_write', params: [ 'account', 'method', 'args' ]
 });
-var callRefreshLocations = rpc.declare({ object: 'burrow', method: 'refresh_locations', params: [ 'provider' ] });
-var callRefreshStatus = rpc.declare({ object: 'burrow', method: 'refresh_status', params: [ 'provider' ] });
+var callRefreshLocations = rpc.declare({ object: 'burrow', method: 'refresh_locations', params: [ 'account' ] });
+var callRefreshStatus = rpc.declare({ object: 'burrow', method: 'refresh_status', params: [ 'account' ] });
 var callExternalIp = rpc.declare({ object: 'burrow', method: 'external_ip', params: [ 'instance' ] });
 // An apply is a key registration over HTTPS and then a real handshake probe
 // per candidate server, routinely 20 s and more. Called synchronously it
@@ -69,10 +87,10 @@ var callUciApply = rpc.declare({
 // them is staged in this browser's uci session, so no other save can carry
 // them and a refused one leaves nothing behind.
 var callSetProviderOptions = rpc.declare({
-	object: 'burrow', method: 'set_provider_options', params: [ 'provider', 'values' ]
+	object: 'burrow', method: 'set_provider_options', params: [ 'account', 'values' ]
 });
 var callCreateInstance = rpc.declare({
-	object: 'burrow', method: 'create_instance', params: [ 'instance', 'provider' ]
+	object: 'burrow', method: 'create_instance', params: [ 'instance', 'account' ]
 });
 var callDeleteInstance = rpc.declare({
 	object: 'burrow', method: 'delete_instance', params: [ 'instance' ]
@@ -80,7 +98,11 @@ var callDeleteInstance = rpc.declare({
 
 // The contract version this page was written for. A plugin written for
 // another one is refused, because its members may mean something else.
-var CONTRACT_VERSION = 1;
+var CONTRACT_VERSION = 2;
+
+// An account id as the core gives them out (burrow.common
+// validate_account_id): the provider's id and a number.
+var ACCOUNT_RE = /^[a-z][a-z0-9]{1,15}[0-9]{1,5}$/;
 
 // Cadence of the apply watcher. The point of the asynchronous apply is to
 // leave rpcd free, so the probe stays rare compared to the work it watches.
@@ -224,7 +246,12 @@ var STYLE = '' +
 	'.bw-prov{border-bottom:1px solid var(--border-color-medium,#ccc)}' +
 	'.bw-prov:last-child{border-bottom:none}' +
 	'.bw-prov-row{display:flex;align-items:center;gap:.4em .8em;padding:.45em .3em;min-height:2.2em}' +
-	'.bw-prov-exp{display:flex;align-items:center;gap:.5em;flex:none;cursor:pointer;padding:.1em .2em}' +
+	// The expander holds the light, the label and the service: it may
+	// shrink and wrap, so a long label of up to 32 characters wraps between
+	// words on a phone rather than widening the page.
+	'.bw-prov-exp{display:flex;align-items:center;flex-wrap:wrap;gap:.1em .5em;flex:0 1 auto;min-width:0;' +
+		'max-width:100%;white-space:normal;cursor:pointer;padding:.1em .2em}' +
+	'.bw-prov-name,.bw-prov-svc{min-width:0;overflow-wrap:anywhere}' +
 	'.bw-prov-chev{width:1em;text-align:center;color:var(--text-color-medium,#888);font-weight:700}' +
 	'.bw-prov-name{font-weight:bold}' +
 	'.bw-prov-info{display:flex;flex-wrap:wrap;align-items:center;gap:.1em .8em;flex:1;min-width:0}' +
@@ -237,6 +264,18 @@ var STYLE = '' +
 	'.bw-prov-line{font-size:92%;margin:.2em 0 .4em}' +
 	'.bw-prov-more{margin-top:.8em;color:var(--text-color-medium,#666);font-size:92%}' +
 	'.bw-prov-save{margin-top:.6em}' +
+	// The service beside an account's label, quieter than the label: two
+	// accounts of one service read as two accounts, not two services.
+	'.bw-prov-svc{color:var(--text-color-medium,#666);font-weight:normal}' +
+	'.bw-prov-manage{display:flex;flex-wrap:wrap;gap:.35em;margin:.3em 0 .5em}' +
+	'.bw-prov-manage .cbi-button{margin:0}' +
+	'.bw-prov-add{margin-top:.6em}' +
+	// The plan of a change of account, and the instances in the way of a
+	// removal: plain lists, the theme's spacing.
+	'.bw-plan,.bw-inuse{margin:.4em 0 .6em 1.2em;padding:0}' +
+	'.bw-plan li,.bw-inuse li{margin:.15em 0}' +
+	'.bw-inuse{list-style:none;margin-left:0}' +
+	'.bw-no-account .cbi-button{margin:0}' +
 	// Narrow, a row stacks the way the instances rows wrap: the name, then
 	// its state and count, then the actions, each on a line of its own and
 	// all on the left edge, where the detail starts too.
@@ -493,94 +532,305 @@ return view.extend({
 		return Promise.all([
 			uci.load('burrow'),
 			callProviders().catch(function () { return { providers: [] }; }),
-			callInstances().catch(function () { return { instances: [] }; })
-			// The account calls are not here: each is a live round trip to the
+			callInstances().catch(function () { return { instances: [] }; }),
+			callAccounts().catch(function () { return { accounts: [] }; })
+			// The plan calls are not here: each is a live round trip to the
 			// provider, and it would sit in the critical path of every page
 			// load. They are made after render and the cards update.
 		]).then(L.bind(function (r) {
 			var list = (r[1] && Array.isArray(r[1].providers)) ? r[1].providers : [];
-			return Promise.all(list.map(L.bind(this.loadProvider, this))).then(function (provs) {
-				return { providers: provs, instances: (r[2] && r[2].instances) || [] };
+			var accts = this.accountRecords(r[3]);
+			return Promise.all([
+				Promise.all(list.map(L.bind(this.loadProvider, this))),
+				Promise.all(accts.map(function (a) {
+					if (a.held || a.available === false)
+						return a;
+					return callSessionState(a.id).catch(function () { return null; }).then(function (st) {
+						a.session = (st && typeof st === 'object' && !st.error) ? st : null;
+						return a;
+					});
+				}))
+			]).then(function (got) {
+				return { providers: got[0], accounts: got[1], instances: (r[2] && r[2].instances) || [] };
 			});
 		}, this)).then(L.bind(function (data) {
 			var first = data.instances.length ? data.instances[0] : null;
-			var pid = first ? (first.provider || '') : '';
-			// An instance without a provider (a fresh install's 'main') with
-			// exactly one usable provider installed: that one is the form's
-			// choice from the start, as the provider select shows it.
-			if (!pid) {
-				var usable = data.providers.filter(function (p) {
-					return !p.unavailable && p.caps && p.plugin;
+			var aid = first ? (first.account || uci.get('burrow', first.instance, 'account') || '') : '';
+			var known = function (id) {
+				return data.accounts.some(function (a) { return a.id === id; });
+			};
+			// An instance without an account (a fresh install's 'main') with
+			// exactly one account to give it: that one is the form's choice
+			// from the start, as the account select shows it.
+			if (!aid || !known(aid)) {
+				aid = '';
+				var usable = data.accounts.filter(function (a) {
+					var p = data.providers.filter(function (x) { return x.id === a.provider; })[0];
+					return !a.held && a.available !== false && p && !p.unavailable && p.caps && p.plugin;
 				});
 				if (usable.length === 1)
-					pid = data.formProvider = usable[0].id;
+					aid = data.formAccount = usable[0].id;
 			}
-			if (!pid)
+			if (!aid)
 				return data;
-			return callLocations(pid).catch(function () { return { available: false }; })
+			return callLocations(aid).catch(function () { return { available: false }; })
 				.then(function (loc) {
 					data.locations = loc || {};
-					data.locationsFor = pid;
+					data.locationsFor = aid;
 					return data;
 				});
 		}, this));
 	},
 
-	// One installed provider: its rpcd description, its plugin and its
-	// session. A provider the backend cannot load, or whose plugin is missing
-	// or written for another contract version, is kept with the reason, so
-	// the page can say why it cannot be used rather than leave it out.
+	// The `accounts` answer as a list of records the page keeps: only ids as
+	// the core gives them out, each once.
+	accountRecords: function (res) {
+		var seen = {};
+		return ((res && Array.isArray(res.accounts)) ? res.accounts : []).filter(function (a) {
+			if (!a || typeof a !== 'object' || typeof a.id !== 'string' || !ACCOUNT_RE.test(a.id) || seen[a.id])
+				return false;
+			seen[a.id] = true;
+			return true;
+		}).map(function (a) {
+			return Object.assign({}, a, {
+				label: (typeof a.label === 'string' && a.label) ? a.label : a.id,
+				instances: Array.isArray(a.instances) ? a.instances : [],
+				session: a.session || null
+			});
+		});
+	},
+
+	// One installed provider: its rpcd description and its plugin. A
+	// provider the backend cannot load, or whose plugin is missing or
+	// written for another contract version, is kept with the reason, so the
+	// page can say why its accounts cannot be used rather than leave it out.
 	loadProvider: function (p) {
 		var rec = {
 			id: p.id, name: p.name || p.id, caps: p.capabilities || null,
 			rpc: p.rpc || [], contract_version: p.contract_version,
 			unavailable: !!p.unavailable, problems: p.problems || [],
-			plugin: null, pluginProblem: null, session: null
+			plugin: null, pluginProblem: null
 		};
 		if (rec.unavailable || !rec.caps)
 			return Promise.resolve(rec);
-		var plugin = (L.require ? L.require('burrow.provider.' + p.id) : Promise.reject(new Error('no loader')))
+		return (L.require ? L.require('burrow.provider.' + p.id) : Promise.reject(new Error('no loader')))
 			.then(function (pl) {
 				if (!pl || pl.contract_version !== rec.contract_version || rec.contract_version !== CONTRACT_VERSION) {
 					rec.pluginProblem = 'version';
-					return null;
+					return rec;
 				}
-				return pl;
+				rec.plugin = pl;
+				return rec;
 			}, function () {
 				rec.pluginProblem = 'missing';
-				return null;
+				return rec;
 			});
-		var session = callSessionState(p.id).catch(function () { return null; });
-		return Promise.all([ plugin, session ]).then(function (r) {
-			rec.plugin = r[0];
-			rec.session = (r[1] && !r[1].error) ? r[1] : null;
-			return rec;
+	},
+
+	// ── accounts ─────────────────────────────────────────────────────────
+
+	acct: function (aid) {
+		return (aid && Object.prototype.hasOwnProperty.call(this.accts || {}, aid)) ? this.accts[aid] : null;
+	},
+
+	accountOrder: function () {
+		return (this.accountIds || []).slice();
+	},
+
+	accountProvider: function (aid) {
+		var a = this.acct(aid);
+		return (a && a.provider) || '';
+	},
+
+	accountLabel: function (aid) {
+		var a = this.acct(aid);
+		return a ? a.label : (aid || '');
+	},
+
+	// "Work (Proton VPN)": the account's label, with the service it is an
+	// account of when the label does not say so already.
+	accountTitle: function (aid) {
+		var label = this.accountLabel(aid);
+		var pname = this.providerLabel(this.accountProvider(aid));
+		return (!pname || String(pname) === String(label)) ? label : _('%s (%s)').format(label, pname);
+	},
+
+	// An account an instance can use from this page: not being removed, its
+	// provider installed, loaded and with a matching plugin.
+	accountUsable: function (aid) {
+		var a = this.acct(aid);
+		return !!(a && !a.held && a.available !== false && this.usable(a.provider));
+	},
+
+	// The instances that name an account, as theirs or as the target of an
+	// unfinished change.
+	accountInstances: function (aid) {
+		var out = [];
+		(this.instances || []).forEach(function (st) {
+			var own = st.account || uci.get('burrow', st.instance, 'account') || '';
+			var pending = st.account_pending || uci.get('burrow', st.instance, 'account_pending') || '';
+			if (own === aid || pending === aid)
+				out.push(st.instance);
+		});
+		return out;
+	},
+
+	// Put a fresh `accounts` answer in place. What the page keeps per account
+	// (its session, its row, its plugin, its sign-in, its settings) stays for
+	// the ids still listed and goes for the ones that are not: an answer that
+	// arrives for an account no longer listed has nothing left to land on.
+	setAccounts: function (list) {
+		var old = this.accts || {};
+		var next = {};
+		var ids = [];
+		list.forEach(function (a) {
+			if (old[a.id] && !a.session)
+				a.session = old[a.id].session;
+			next[a.id] = a;
+			ids.push(a.id);
+		});
+		Object.keys(old).forEach(L.bind(function (id) {
+			if (!next[id])
+				this.forgetAccount(id);
+		}, this));
+		this.accts = next;
+		this.accountIds = ids;
+	},
+
+	forgetAccount: function (aid) {
+		[ '_provRows', '_provOpen', '_settings', '_plugins', '_logins', '_acctInfo', '_provDirty', '_provRev',
+			'_provEdits', '_provSaved', '_provSaving', '_provDraft' ].forEach(L.bind(function (k) {
+			if (this[k])
+				delete this[k][aid];
+		}, this));
+		if (this._provRows)
+			this._provOrder = [];
+	},
+
+	// The accounts list arrives from several requests (the poll, a reload
+	// after a change) that may answer in any order. Each takes a number when
+	// it is sent; a change of the accounts (add, rename, remove) takes one
+	// when its call settles, answered or failed. A list is put in place only
+	// when it was asked for after every change settled so far and after the
+	// list already in place, so an answer from before or during a removal
+	// can never bring the removed account back, even before the reload that
+	// follows the removal has answered.
+	accountsRequest: function () {
+		this._acctSeq = (this._acctSeq || 0) + 1;
+		return this._acctSeq;
+	},
+
+	accountsChanging: function () {
+		this._acctChanged = this.accountsRequest();
+	},
+
+	// Put the `accounts` answer of request `seq` in place, or drop it. True
+	// when it was put in place.
+	acceptAccounts: function (seq, res) {
+		if (!res || typeof res !== 'object' || !Array.isArray(res.accounts))
+			return false;
+		if (seq <= (this._acctApplied || 0) || seq <= (this._acctChanged || 0))
+			return false;
+		this._acctApplied = seq;
+		this.setAccounts(this.accountRecords(res));
+		return true;
+	},
+
+	// Read the accounts again (after an add, a rename, a removal) and fetch
+	// the session of each new one, then repaint what shows them.
+	reloadAccounts: function () {
+		var self = this;
+		var seq = this.accountsRequest();
+		return callAccounts().then(function (res) {
+			self.acceptAccounts(seq, res);
+			return Promise.all(self.accountOrder().map(function (aid) {
+				var a = self.acct(aid);
+				if (!a || a.session || a.held || a.available === false)
+					return null;
+				return callSessionState(aid).catch(function () { return null; }).then(function (st) {
+					self.setSession(aid, st);
+				});
+			}));
+		}).then(function () {
+			self.renderBand();
+			self.updateInstancesTable();
+			self.updateStatusBand();
 		});
 	},
 
-	// ── providers ────────────────────────────────────────────────────────
-
-	// The provider the form is about: the selected instance's, or the one
-	// picked in the form for an instance that has none yet.
-	providerId: function () {
-		if (this.formProvider)
-			return this.formProvider;
-		var p = uci.get('burrow', this.instance, 'provider');
-		if (p)
-			return p;
-		return ((this.status || {}).provider) || '';
+	// Keep the form's account choice with the accounts as they are now: an
+	// instance bound to an account gets its options refreshed (states,
+	// accounts added, held or gone), keeping its value and the keyboard; an
+	// instance without one also gets its choice made when exactly one
+	// account can be used, or dropped when the one picked cannot be any
+	// more, and its form rebuilt when either changes, or when the first
+	// usable account appears where the form had none to offer.
+	syncFormAccounts: function () {
+		if (!this.formNode || this._formLoading || this._building)
+			return null;
+		if (this.boundAccount()) {
+			this.fillAccountSelect();
+			return null;
+		}
+		var before = this.formAccount || '';
+		if (before && !this.accountUsable(before))
+			this.formAccount = '';
+		if (!this.formAccount)
+			this.formAccount = this.defaultFormAccount();
+		var offer = this.creatableAccounts().length > 0;
+		if (this.formAccount === before && offer === !!this.accountSel) {
+			this.fillAccountSelect();
+			return null;
+		}
+		var dirty = this._dirty;
+		this.formTicket();
+		var loading = this.ensureLocations();
+		this.showFormLoading();
+		return loading.then(L.bind(function (current) {
+			if (!current)
+				return;
+			dom.content(this.formNode, nodes(this.buildFormSections()));
+			this._dirty = dirty;
+		}, this));
 	},
 
-	// The form's provider choice for the selected instance when the form is
-	// built from uci: none for an instance that has one saved, and for one
-	// that has none, the only usable provider when exactly one is
-	// installed. A select with a single option has nothing to change, so
-	// the choice it shows has to be the form's state from the start, or
-	// the shipped providerless 'main' could never be configured.
-	defaultFormProvider: function () {
-		if (uci.get('burrow', this.instance, 'provider'))
+	// ── the form's account and its provider ──────────────────────────────
+
+	// The account the form is about: the one picked in the form for an
+	// instance that has none yet, else the selected instance's.
+	accountId: function () {
+		if (this.formAccount)
+			return this.formAccount;
+		var a = uci.get('burrow', this.instance, 'account');
+		if (a)
+			return a;
+		return ((this.status || {}).account) || '';
+	},
+
+	// The selected instance's saved account, when it is one the page knows.
+	// An instance without one (or whose account is gone) picks one in its
+	// form and saves it; one with an account moves to another through
+	// set_instance_account.
+	boundAccount: function () {
+		var a = uci.get('burrow', this.instance, 'account') || '';
+		return this.acct(a) ? a : '';
+	},
+
+	// The provider of the form's account.
+	providerId: function () {
+		return this.accountProvider(this.accountId());
+	},
+
+	// The form's account choice for the selected instance when the form is
+	// built from uci: none for an instance bound to an account, and for one
+	// that is not, the only account it can use when there is exactly one. A
+	// select with a single option has nothing to change, so the choice it
+	// shows has to be the form's state from the start, or the shipped
+	// accountless 'main' could never be configured.
+	defaultFormAccount: function () {
+		if (this.boundAccount())
 			return '';
-		var ids = this.creatableProviders();
+		var ids = this.creatableAccounts();
 		return (ids.length === 1) ? ids[0] : '';
 	},
 
@@ -805,14 +1055,14 @@ return view.extend({
 
 	// ── instances ────────────────────────────────────────────────────────
 
-	// Instances of different providers live side by side: every instance has
-	// its own key, interface and schedule, and the provider's account is
-	// shared by all of that provider's instances.
+	// Instances of different accounts live side by side: every instance has
+	// its own key, interface and schedule, and an account is shared by all
+	// of its instances.
 	updateInstancesTable: function () {
 		if (!this.instancesNode)
 			return;
 		var rows = [];
-		var several = this.providerOrder().length > 1;
+		var several = this.accountOrder().length > 1;
 
 		(this.instances || []).forEach(L.bind(function (st) {
 			var info = this.stateInfo(this.dispState(st));
@@ -823,7 +1073,8 @@ return view.extend({
 				next = _('next rotation %s').format(fmtTime(r.next_run));
 			else if (r.enabled)
 				next = _('rotation on schedule');
-			var pid = st.provider || uci.get('burrow', st.instance, 'provider') || '';
+			var aid = st.account || uci.get('burrow', st.instance, 'account') || '';
+			var alabel = this.acct(aid) ? this.accountLabel(aid) : (st.account_label || '');
 
 			rows.push(E('div', {
 				class: 'bw-inst-row' + (selected ? ' bw-inst-sel' : ''),
@@ -838,8 +1089,8 @@ return view.extend({
 							this.selectInstance(st.instance);
 						}, this) }, nodes(st.instance)),
 					E('span', { style: 'color:' + info.color }, nodes(info.label)),
-					(several || !pid) ? E('span', { class: 'bw-inst-dim bw-inst-prov' },
-						nodes(pid ? this.providerLabel(pid) : _('no provider'))) : '',
+					(several || !alabel) ? E('span', { class: 'bw-inst-dim bw-inst-prov' },
+						nodes(alabel || _('no account'))) : '',
 					st.gateway ? E('span', {}, nodes(st.gateway)) : '',
 					next ? E('span', { class: 'bw-inst-dim' }, nodes(next)) : ''
 				])),
@@ -894,7 +1145,7 @@ return view.extend({
 		if (this._dirty && !window.confirm(_('Discard unsaved changes?')))
 			return Promise.resolve();
 		this.instance = name;
-		this.formProvider = this.defaultFormProvider();
+		this.formAccount = this.defaultFormAccount();
 		this._dirty = false;
 		if (this.saveBtn)
 			this.saveBtn.disabled = true;
@@ -934,54 +1185,55 @@ return view.extend({
 
 	// ── the locations tree ───────────────────────────────────────────────
 	//
-	// Three paths ask rpcd for a provider's tree and put it on the page:
-	// ensureLocations() (switching instance or provider, discard, delete),
-	// afterLogin() and handleRefreshLocations(). They share one ordering:
-	// every request takes a number when it is sent, and an answer is put in
-	// place only when no later request's answer is already there and the
-	// form is still on that provider. An older answer never overwrites a
-	// newer tree, whichever path either came from.
+	// The tree is an account's: a provider's list as that account's plan
+	// sees it, or the account's own list. Three paths ask rpcd for it and
+	// put it on the page: ensureLocations() (switching instance or account,
+	// discard, delete), afterLogin() and handleRefreshLocations(). They share
+	// one ordering: every request takes a number when it is sent, and an
+	// answer is put in place only when no later request's answer is already
+	// there and the form is still on that account. An older answer never
+	// overwrites a newer tree, whichever path either came from.
 
-	locRequest: function (pid) {
+	locRequest: function (aid) {
 		this._locSeq = (this._locSeq || 0) + 1;
-		return { seq: this._locSeq, pid: pid };
+		return { seq: this._locSeq, aid: aid };
 	},
 
 	// Put an answer in place, or refuse it. True when it was put in place.
 	locAccept: function (ticket, loc) {
 		if (ticket.seq <= (this._locAccepted || 0))
 			return false;
-		if (ticket.pid !== this.providerId())
+		if (ticket.aid !== this.accountId())
 			return false;
 		this._locAccepted = ticket.seq;
 		this.locations = loc || {};
-		this.locationsFor = ticket.pid;
+		this.locationsFor = ticket.aid;
 		return true;
 	},
 
-	// Load the server tree of the form's provider when the one on hand is
-	// another provider's. Resolves to whether the caller is still the latest
-	// to ask for this form and the form's provider's tree is in place: an
+	// Load the server tree of the form's account when the one on hand is
+	// another account's. Resolves to whether the caller is still the latest
+	// to ask for this form and the form's account's tree is in place: an
 	// answer that arrives after the user has moved on (to another instance,
-	// provider or form) is dropped, together with the rebuild the caller
-	// would make from it. A newer tree of the same provider that another
+	// account or form) is dropped, together with the rebuild the caller
+	// would make from it. A newer tree of the same account that another
 	// path put in place meanwhile is just as good.
 	ensureLocations: function () {
-		var pid = this.providerId();
+		var aid = this.accountId();
 		var inst = this.instance;
 		var req = this._locReq = (this._locReq || 0) + 1;
 		var current = L.bind(function () {
-			return req === this._locReq && inst === this.instance && pid === this.providerId();
+			return req === this._locReq && inst === this.instance && aid === this.accountId();
 		}, this);
-		if (!pid || pid === this.locationsFor)
+		if (!aid || !this.acct(aid) || aid === this.locationsFor)
 			return Promise.resolve().then(current);
-		var ticket = this.locRequest(pid);
-		return callLocations(pid).catch(function () { return { available: false }; })
+		var ticket = this.locRequest(aid);
+		return callLocations(aid).catch(function () { return { available: false }; })
 			.then(L.bind(function (loc) {
 				if (!current())
 					return false;
 				this.locAccept(ticket, loc);
-				return this.locationsFor === pid;
+				return this.locationsFor === aid;
 			}, this));
 	},
 
@@ -998,68 +1250,135 @@ return view.extend({
 		}, this);
 	},
 
-	// The providers an instance can be created for: loaded, with a plugin.
-	// The providers an instance can be created for, in the Providers tab's
-	// order: the ones in use first.
+	// The installed providers an account can be added for: loaded, with a
+	// plugin, by name.
 	creatableProviders: function () {
-		return this.providerRanked(this.providerOrder().filter(L.bind(function (id) {
-			return this.usable(id);
+		var self = this;
+		return this.providerOrder().filter(function (id) { return self.usable(id); }).sort(function (a, b) {
+			return String(self.providerLabel(a)).localeCompare(String(self.providerLabel(b))) || (a < b ? -1 : 1);
+		});
+	},
+
+	// The accounts an instance can use, in the Providers tab's order: the
+	// ones in use first.
+	creatableAccounts: function () {
+		return this.accountRanked(this.accountOrder().filter(L.bind(function (id) {
+			return this.accountUsable(id);
 		}, this)));
 	},
 
-	// The provider choice. Each option says the provider's state, so with
-	// many installed the one that is ready reads as such before it is
-	// picked ("Mullvad VPN, not signed in").
-	providerSelect: function (selected, attrs) {
-		var ids = this.creatableProviders();
-		var opts = [];
-		if (ids.length !== 1)
-			opts.push(E('option', { value: '' }, nodes(_('Choose a provider'))));
-		ids.forEach(L.bind(function (id) {
-			opts.push(E('option', { value: id }, nodes(_('%s, %s').format(this.providerLabel(id),
-				this.providerStatus(id).short))));
-		}, this));
-		var sel = E('select', Object.assign({ class: 'cbi-input-select' }, attrs || {}), nodes(opts));
-		sel.value = (ids.indexOf(selected) >= 0) ? selected : (ids.length === 1 ? ids[0] : '');
+	// The text of one option of an account choice. It says the account's
+	// state, so with many added the one that is ready reads as such before
+	// it is picked ("Work (Proton VPN), not signed in").
+	accountOptionText: function (aid) {
+		var s = this.accountStatus(aid);
+		return _('%s, %s').format(this.accountTitle(aid), s.brief || s.short);
+	},
+
+	// The account choice. `keep`: an account to show even though it cannot
+	// be picked (the one an instance has, while it is unavailable).
+	accountSelect: function (selected, attrs, keep) {
+		var sel = E('select', Object.assign({ class: 'cbi-input-select' }, attrs || {}));
+		this.fillAccountSelect(sel, selected, keep);
 		return sel;
 	},
 
-	showAddInstanceModal: function () {
-		var input = E('input', { type: 'text', class: 'cbi-input-text',
-			placeholder: _('e.g. media') });
-		var provider = this.providerSelect(this.providerId(), { 'data-bw-focus': 'add-provider' });
-		var err = E('div', { class: 'cbi-value-description bw-err' });
+	// (Re)fill an account choice, keeping its value. Without arguments: the
+	// form's, after the accounts changed.
+	fillAccountSelect: function (sel, selected, keep) {
+		if (!sel) {
+			sel = this.accountSel;
+			if (!sel)
+				return;
+			selected = sel.value;
+			keep = this.boundAccount();
+		}
+		var ids = this.creatableAccounts();
+		var bound = (keep && this.acct(keep)) ? keep : '';
+		var extra = (bound && ids.indexOf(bound) < 0) ? bound : '';
+		// An instance bound to an account always shows that account; only a
+		// choice not made yet starts from "Choose an account".
+		var want = [];
+		if (!bound && ids.length !== 1)
+			want.push([ '', _('Choose an account') ]);
+		(extra ? [ extra ] : []).concat(ids).forEach(L.bind(function (id) {
+			want.push([ id, this.accountOptionText(id) ]);
+		}, this));
+		var all = (extra ? [ extra ] : []).concat(ids);
+		var value = (all.indexOf(selected) >= 0) ? selected : (bound || (ids.length === 1 ? ids[0] : ''));
+		// The poll refills the choice; options that say the same are left
+		// alone, so an open list is not closed under the user's pointer.
+		var sig = JSON.stringify(want);
+		if (sel._bwOptions === sig && sel.value === value)
+			return;
+		sel._bwOptions = sig;
+		dom.content(sel, nodes(want.map(function (o) {
+			return E('option', { value: o[0] }, nodes(o[1]));
+		})));
+		sel.value = value;
+	},
+
+	// The line that stands for an account choice when there is none to make:
+	// no account has been added, with the way to add one.
+	noAccountNote: function () {
 		var none = !this.creatableProviders().length;
+		return E('div', { class: 'cbi-value-description bw-no-account' }, nodes([
+			E('span', {}, nodes(none
+				? _('No provider package is installed. Install one (burrow-<provider>) to connect to a VPN service.')
+				: _('Add a provider account first.'))),
+			none ? '' : ' ',
+			none ? '' : E('button', { type: 'button', class: 'cbi-button cbi-button-add', 'data-bw-focus': 'no-account-add',
+				click: L.bind(function (ev) {
+					if (ev && ev.preventDefault)
+						ev.preventDefault();
+					ui.hideModal();
+					this.showTab('providers', true);
+					return this.showAddAccountModal();
+				}, this) }, nodes(_('Add account')))
+		]));
+	},
+
+	showAddInstanceModal: function () {
+		var input = E('input', { type: 'text', class: 'cbi-input-text', id: 'bw-add-inst-name',
+			placeholder: _('e.g. media') });
+		var none = !this.creatableAccounts().length;
+		var account = none ? null : this.accountSelect(this.accountUsable(this.accountId()) ? this.accountId() : '',
+			{ id: 'bw-add-inst-account', 'data-bw-focus': 'add-account' });
+		var err = E('div', { class: 'cbi-value-description bw-err' });
 		ui.showModal(_('Add VPN instance'), [
-			E('p', {}, nodes(_('A new instance runs its own tunnel, with its own locations and schedule. Instances of one provider share its account.'))),
-			E('div', { class: 'bw-field' }, nodes([ E('label', {}, nodes(_('Name'))), input ])),
-			E('div', { class: 'bw-field' }, nodes([ E('label', {}, nodes(_('Provider'))), provider ])),
-			none ? E('div', { class: 'cbi-value-description' },
-				nodes(_('No provider package with a web interface plugin is installed. Install one to create an instance.'))) : '',
+			E('p', {}, nodes(_('A new instance runs its own tunnel, with its own locations and schedule. Instances of one account share its sign-in.'))),
+			E('div', { class: 'bw-field' }, nodes([ E('label', { for: 'bw-add-inst-name' }, nodes(_('Name'))), input ])),
+			E('div', { class: 'bw-field' }, nodes([ E('label', account ? { for: 'bw-add-inst-account' } : {}, nodes(_('Account'))),
+				account || this.noAccountNote() ])),
 			err,
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
 				' ',
-				E('button', { class: 'cbi-button cbi-button-action',
-					click: L.bind(this.addInstance, this, input, err, provider) }, nodes(_('Add')))
+				E('button', { class: 'cbi-button cbi-button-action', disabled: none || null,
+					click: L.bind(this.addInstance, this, input, err, account) }, nodes(_('Add')))
 			]))
 		]);
 	},
 
-	addInstance: function (input, err, providerSel) {
+	addInstance: function (input, err, accountSel) {
 		var name = (input.value || '').trim();
-		var pid = providerSel ? (providerSel.value || '') : '';
+		var aid = accountSel ? (accountSel.value || '') : '';
 		// The backend prefixes the interface with 'pv_', which netifd caps.
 		if (!/^[A-Za-z0-9_]{1,12}$/.test(name)) {
 			dom.content(err, nodes(_('Use 1 to 12 letters, digits or underscores.')));
 			return;
 		}
-		if (!pid) {
-			dom.content(err, nodes(_('Choose the provider this instance uses.')));
+		if (!aid) {
+			dom.content(err, nodes(_('Choose the account this instance uses.')));
 			return;
 		}
-		return callCreateInstance(name, pid).then(L.bind(function (res) {
-			if (res && res.error) {
+		return callCreateInstance(name, aid).then(L.bind(function (res) {
+			if (typeof res === 'number' || !res || typeof res !== 'object') {
+				dom.content(err, nodes(typeof res === 'number'
+					? _('the router refused the call (status %d)').format(res) : _('no response')));
+				return;
+			}
+			if (res.error) {
 				dom.content(err, nodes(res.error));
 				return;
 			}
@@ -1070,10 +1389,10 @@ return view.extend({
 			}, this)).then(L.bind(function () {
 				return this.selectInstance(name);
 			}, this)).then(L.bind(function () {
-				// A provider that needs the user before the instance can
+				// An account that needs the user before the instance can
 				// connect: what its row offers is offered right here.
-				if (this.providerStatus(pid).attention)
-					return this.offerSignIn(name, pid);
+				if (this.accountStatus(aid).attention)
+					return this.offerSignIn(name, aid);
 				this.notice(_('Instance "%s" created. Pick its locations, then save.')
 					.format(name), 'info', 6000);
 			}, this));
@@ -1082,12 +1401,12 @@ return view.extend({
 		}, this));
 	},
 
-	// After an instance was added for a provider that needs the user: the
-	// first action of the provider's row, exactly as the row offers it. A
+	// After an instance was added on an account that needs the user: the
+	// first action of the account's row, exactly as the row offers it. A
 	// pending second factor resumes at the code; a session the provider
 	// keeps gets the plugin's own action for it; a plain sign-out, Sign in.
-	offerSignIn: function (name, pid) {
-		var s = this.providerStatus(pid);
+	offerSignIn: function (name, aid) {
+		var s = this.accountStatus(aid);
 		var act = s.actions[0];
 		var go = act ? E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'offer-go',
 			click: L.bind(function (ev) {
@@ -1098,7 +1417,7 @@ return view.extend({
 			}, this) }, nodes(act.label)) : '';
 		ui.showModal(_('Instance "%s" created').format(name), [
 			E('p', {}, nodes(_('%s: %s. The instance connects once that is settled; until then, pick its locations and save.')
-				.format(this.providerLabel(pid), s.short))),
+				.format(this.accountLabel(aid), s.short))),
 			s.explain ? E('p', { class: 'cbi-value-description' }, nodes(s.explain)) : '',
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', 'data-bw-focus': 'offer-later', click: ui.hideModal },
@@ -1163,9 +1482,9 @@ return view.extend({
 	// hand the keyboard to the form it opened: the Edit button itself is
 	// gone from the table once its row is the selected one.
 	formHeading: function () {
-		var pid = this.providerId();
-		this.formHead = E('h3', { class: 'bw-form-head', tabindex: '-1', 'data-bw-focus': 'form-head' }, nodes(pid
-			? _('Settings of %s (%s)').format(this.instance, this.providerLabel(pid))
+		var aid = this.accountId();
+		this.formHead = E('h3', { class: 'bw-form-head', tabindex: '-1', 'data-bw-focus': 'form-head' }, nodes(this.acct(aid)
+			? _('Settings of %s (%s)').format(this.instance, this.accountTitle(aid))
 			: _('Settings of %s').format(this.instance)));
 		return this.formHead;
 	},
@@ -1214,7 +1533,7 @@ return view.extend({
 				this._dirty = false;
 				if (this.saveBtn) this.saveBtn.disabled = true;
 				if (this.discardBtn) this.discardBtn.disabled = true;
-				this.formProvider = this.defaultFormProvider();
+				this.formAccount = this.defaultFormAccount();
 				this.status = this.statusOf(this.instance) || {};
 				this.forgetExternalIp();
 				this.updateInstancesTable();
@@ -1439,12 +1758,12 @@ return view.extend({
 	// Asked for unpaged first; only when the answer is `paged` is the list
 	// walked page by page. `stale()` is asked after every reply; a walk that
 	// a newer refresh superseded stops there and resolves to null.
-	fetchServerPages: function (pid, codes, hop, stale) {
-		return callServers(pid, codes, hop).then(L.bind(function (res) {
+	fetchServerPages: function (aid, codes, hop, stale) {
+		return callServers(aid, codes, hop).then(L.bind(function (res) {
 			if (stale())
 				return null;
 			if (res && typeof res === 'object' && res.paged && res.error)
-				return this.walkServerPages(pid, codes, hop, stale);
+				return this.walkServerPages(aid, codes, hop, stale);
 			return this.serverList(res);
 		}, this));
 	},
@@ -1454,11 +1773,11 @@ return view.extend({
 	// the walk rather than splicing two lists. Anything that leaves the list
 	// unproven complete rejects: a partial list must never be mistaken for
 	// the whole one, because the pin check would then drop a valid pin.
-	walkServerPages: function (pid, codes, hop, stale) {
+	walkServerPages: function (aid, codes, hop, stale) {
 		var self = this;
 		var relays = [], generation = null, restarts = 0, pages = 0;
 		var step = function (offset) {
-			return callServers(pid, codes, hop, offset).then(function (res) {
+			return callServers(aid, codes, hop, offset).then(function (res) {
 				if (stale())
 					return null;
 				var page = self.serverList(res);
@@ -1504,8 +1823,8 @@ return view.extend({
 		var req = ++this._serversReq;
 		var userEdit = !this._building;
 		var hop = this.hopMode();
-		var pid = this.providerId();
-		var query = JSON.stringify([ pid, codes, hop ]);
+		var aid = this.accountId();
+		var query = JSON.stringify([ aid, codes, hop ]);
 		var previous = this._serverData;
 		this._serverData = null;
 		this._serverError = null;
@@ -1528,7 +1847,7 @@ return view.extend({
 			this.updateRotationAvailability();
 			this._building = false;
 		}, this);
-		return this.fetchServerPages(pid, codes, hop, stale).then(L.bind(function (relays) {
+		return this.fetchServerPages(aid, codes, hop, stale).then(L.bind(function (relays) {
 			if (stale())
 				return;
 			this._serverData = { relays: relays, query: query };
@@ -1624,27 +1943,29 @@ return view.extend({
 	// it: the attempt counter, the attempt still on the wire, when the pause
 	// after the last failure runs out, the step, and the plugin's scratch
 	// space. All of it survives a close and a reopen.
-	loginRec: function (pid) {
+	loginRec: function (aid) {
 		this._logins = this._logins || {};
-		if (!this._logins[pid])
-			this._logins[pid] = { attempt: 0, inFlight: 0, cooldownUntil: 0,
+		if (!this._logins[aid])
+			this._logins[aid] = { attempt: 0, inFlight: 0, cooldownUntil: 0,
 				step: '', data: null, scratch: {} };
-		return this._logins[pid];
+		return this._logins[aid];
 	},
 
 	// What the plugin gets to draw and drive one step with.
-	loginApi: function (pid) {
+	loginApi: function (aid) {
 		var self = this;
-		var lg = this.loginRec(pid);
+		var lg = this.loginRec(aid);
+		var a = this.acct(aid) || {};
 		return {
-			provider: pid,
+			provider: a.provider || '',
+			account: { id: aid, label: this.accountLabel(aid) },
 			step: lg.step,
 			data: lg.data,
 			state: lg.scratch,
 			nodes: nodes,
 			submit: function () { return self.submitLogin(); },
 			login: function (payload) {
-				return callLogin(pid, payload).then(function (res) {
+				return callLogin(aid, payload).then(function (res) {
 					if (typeof res === 'number')
 						throw new Error('ubus code %d'.format(res));
 					if (!res || typeof res !== 'object')
@@ -1658,12 +1979,12 @@ return view.extend({
 	// `step` is where the dialog starts: '' for the beginning, or a step the
 	// provider asked for (a pending second factor resumes at
 	// 'second_factor').
-	showLoginModal: function (pid, step) {
-		var lg = this.loginRec(pid);
+	showLoginModal: function (aid, step) {
+		var lg = this.loginRec(aid);
 		lg.step = step || '';
 		if (!lg.step)
 			lg.data = null;
-		this.loginPid = pid;
+		this.loginAid = aid;
 		this.loginErr = E('div', { class: 'bw-err' });
 		// Everything the dialog is made of lives on the view and nothing here
 		// is captured in a closure: a step still pending when the user closes
@@ -1675,7 +1996,7 @@ return view.extend({
 		this.resumeLoginState();
 		this.renderLoginBody();
 
-		ui.showModal(_('Sign in to %s').format(this.providerLabel(pid)), [
+		ui.showModal(_('Sign in to %s').format(this.accountTitle(aid)), [
 			this.loginBody,
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button bw-login-cancel',
@@ -1688,11 +2009,11 @@ return view.extend({
 
 	// Draw the current step into the current dialog body.
 	renderLoginBody: function () {
-		var pid = this.loginPid;
-		var pl = this.plugin(pid);
+		var aid = this.loginAid;
+		var pl = this.accountPlugin(aid);
 		var form;
 		if (pl && typeof pl.renderLogin === 'function')
-			form = pl.renderLogin(this.loginApi(pid));
+			form = pl.renderLogin(this.loginApi(aid));
 		else
 			form = E('p', {}, nodes(_('This provider has no sign-in form in this web interface.')));
 		dom.content(this.loginBody, nodes([ this.loginErr, form ]));
@@ -1704,9 +2025,9 @@ return view.extend({
 			ev.preventDefault();
 		if (this.loginBusy)
 			return Promise.resolve();
-		var pid = this.loginPid;
-		var lg = this.loginRec(pid);
-		var pl = this.plugin(pid);
+		var aid = this.loginAid;
+		var lg = this.loginRec(aid);
+		var pl = this.accountPlugin(aid);
 		// Every callback this attempt hands out is stamped with its number,
 		// so a resolution that arrives after the page has moved on cannot
 		// speak for a newer attempt.
@@ -1714,43 +2035,43 @@ return view.extend({
 		this.setLoginState('busy');
 		dom.content(this.loginErr, []);
 		var failFor = function (msg, local, retryAfter) {
-			return self.failLogin(pid, attempt, msg, local, retryAfter);
+			return self.failLogin(aid, attempt, msg, local, retryAfter);
 		};
-		return this.runLoginAttempt(pid, attempt, failFor, function () {
+		return this.runLoginAttempt(aid, attempt, failFor, function () {
 			if (!pl || typeof pl.submitLogin !== 'function')
 				throw new Error(_('This provider has no sign-in form in this web interface.'));
-			return Promise.resolve(pl.submitLogin(self.loginApi(pid))).then(function (out) {
-				return self.loginOutcome(pid, attempt, out, failFor);
+			return Promise.resolve(pl.submitLogin(self.loginApi(aid))).then(function (out) {
+				return self.loginOutcome(aid, attempt, out, failFor);
 			});
 		});
 	},
 
 	// Act on what the plugin's step answered.
-	loginOutcome: function (pid, attempt, out, failFor) {
-		var lg = this.loginRec(pid);
+	loginOutcome: function (aid, attempt, out, failFor) {
+		var lg = this.loginRec(aid);
 		if (!out || typeof out !== 'object')
 			return;   // the safety net in runLoginAttempt settles it
 		if (out.error != null)
 			return failFor(out.error, !!out.local, out.retry_after);
 		if (out.next && out.next.step) {
-			if (!this.settleLogin(pid, attempt))
+			if (!this.settleLogin(aid, attempt))
 				return;
 			lg.step = String(out.next.step);
 			lg.data = out.next.data || null;
-			if (this.loginPid === pid)
+			if (this.loginAid === aid)
 				this.renderLoginBody();
 			return;
 		}
 		if (out.ok === true) {
-			if (!this.settleLogin(pid, attempt))
+			if (!this.settleLogin(aid, attempt))
 				return;
 			lg.step = '';
 			lg.data = null;
 			lg.scratch = {};
-			if (this.loginPid === pid)
+			if (this.loginAid === aid)
 				ui.hideModal();
-			this.notice(_('Signed in to %s.').format(this.providerLabel(pid)), 'info', 4000);
-			return this.afterLoginReported(pid);
+			this.notice(_('Signed in to %s.').format(this.accountTitle(aid)), 'info', 4000);
+			return this.afterLoginReported(aid);
 		}
 	},
 
@@ -1766,7 +2087,7 @@ return view.extend({
 	// not hand the user a second real attempt for the price of one Cancel.
 	resumeLoginState: function () {
 		clearTimeout(this.loginCooldownTimer);
-		var lg = this.loginRec(this.loginPid);
+		var lg = this.loginRec(this.loginAid);
 		if (lg.inFlight)
 			return this.setLoginState('busy');
 		if (lg.cooldownUntil > Date.now())
@@ -1782,7 +2103,7 @@ return view.extend({
 	// promise, or it resolves having simply forgotten. failLogin() ignores an
 	// attempt that is no longer on the wire, so a step that did settle is
 	// untouched by the net below.
-	runLoginAttempt: function (pid, attempt, failFor, step) {
+	runLoginAttempt: function (aid, attempt, failFor, step) {
 		var self = this;
 		var running;
 		try {
@@ -1794,7 +2115,7 @@ return view.extend({
 		return Promise.resolve(running).catch(function (e) {
 			failFor(self.loginErrorText(e));
 		}).then(function () {
-			if (self.loginRec(pid).inFlight === attempt)
+			if (self.loginRec(aid).inFlight === attempt)
 				failFor(_('The sign-in did not finish and it is not clear why. Please try again.'));
 		});
 	},
@@ -1809,12 +2130,12 @@ return view.extend({
 	// only once. `local` marks a refusal that never left the browser: nothing
 	// was attempted, so there is nothing to pace. `retryAfter` (seconds) is
 	// the provider's own wait, when it said one.
-	failLogin: function (pid, attempt, msg, local, retryAfter) {
-		var lg = this.loginRec(pid);
+	failLogin: function (aid, attempt, msg, local, retryAfter) {
+		var lg = this.loginRec(aid);
 		if (attempt !== lg.inFlight)
 			return;
 		lg.inFlight = 0;
-		var here = (this.loginPid === pid);
+		var here = (this.loginAid === aid);
 		if (here && this.loginErr)
 			dom.content(this.loginErr, nodes(msg));
 		if (local) {
@@ -1832,12 +2153,12 @@ return view.extend({
 
 	// An attempt that got through, under the same rule. False when the
 	// caller is speaking for an attempt that is no longer on the wire.
-	settleLogin: function (pid, attempt) {
-		var lg = this.loginRec(pid);
+	settleLogin: function (aid, attempt) {
+		var lg = this.loginRec(aid);
 		if (attempt !== lg.inFlight)
 			return false;
 		lg.inFlight = 0;
-		if (this.loginPid === pid)
+		if (this.loginAid === aid)
 			this.setLoginState('ready');
 		return true;
 	},
@@ -1865,7 +2186,7 @@ return view.extend({
 	// the user can watch rather than presses that silently do nothing.
 	tickLoginCooldown: function () {
 		var self = this;
-		var lg = this.loginRec(this.loginPid);
+		var lg = this.loginRec(this.loginAid);
 		clearTimeout(this.loginCooldownTimer);
 		var tick = function () {
 			var left = (lg.cooldownUntil || 0) - Date.now();
@@ -1883,9 +2204,9 @@ return view.extend({
 	// The sign-in is over by the time this runs. What follows can still
 	// fail, and that has to read as what it is, not open a retry pause on a
 	// sign-in that worked.
-	afterLoginReported: function (pid) {
+	afterLoginReported: function (aid) {
 		var self = this;
-		return this.afterLogin(pid).catch(function (e) {
+		return this.afterLogin(aid).catch(function (e) {
 			self.notice(_('Signed in, but loading the server list failed: %s')
 				.format((e && e.message) || e), 'warning');
 		});
@@ -1893,42 +2214,44 @@ return view.extend({
 
 	// After a sign-in the server list is often missing, so it is pulled
 	// once; everything else depends on it.
-	afterLogin: function (pid) {
+	afterLogin: function (aid) {
 		var self = this;
-		return callSessionState(pid).then(function (st) {
-			self.setSession(pid, st);
+		return callSessionState(aid).then(function (st) {
+			self.setSession(aid, st);
 			// Limits become knowable again; a failure here must not derail it.
-			return self.loadAccount(pid);
+			return self.loadAccount(aid);
 		}).then(function () {
 			self.renderBand();
-			if (pid !== self.providerId())
+			if (aid !== self.accountId())
 				return;
-			var ticket = self.locRequest(pid);
-			return callLocations(pid).then(function (loc) {
+			var ticket = self.locRequest(aid);
+			return callLocations(aid).then(function (loc) {
 				// A later answer, or a form on another provider, wins.
 				if (!self.locAccept(ticket, loc))
 					return;
 				if (!loc || !loc.available)
-					return self.handleRefreshLocations(pid);
+					return self.handleRefreshLocations(aid);
 				self.rebuildPoolWidget();
 				self.refreshServerList();
 			});
 		});
 	},
 
-	setSession: function (pid, st) {
-		var p = this.prov(pid);
-		if (p)
-			p.session = (st && typeof st === 'object' && !st.error) ? st : null;
+	// An account's session, as session_state answered it. An answer for an
+	// account no longer listed is dropped.
+	setSession: function (aid, st) {
+		var a = this.acct(aid);
+		if (a)
+			a.session = (st && typeof st === 'object' && !st.error) ? st : null;
 	},
 
-	// Signing out takes down every tunnel of the provider, so it is asked
+	// Signing out takes down every tunnel of the account, so it is asked
 	// first, with those tunnels named.
-	confirmLogout: function (pid) {
-		var label = this.providerLabel(pid);
+	confirmLogout: function (aid) {
+		var label = this.accountTitle(aid);
+		var users = this.accountInstances(aid);
 		var stop = (this.instances || []).filter(L.bind(function (st) {
-			var p = st.provider || uci.get('burrow', st.instance, 'provider') || '';
-			return p === pid && st.enabled !== false && this.dispState(st) !== 'disabled';
+			return users.indexOf(st.instance) >= 0 && st.enabled !== false && this.dispState(st) !== 'disabled';
 		}, this)).map(function (st) { return st.instance; });
 		// The backend disables each of them (it does not merely stop the
 		// tunnel), so signing in again does not bring them back by itself.
@@ -1938,8 +2261,8 @@ return view.extend({
 				: _('%s are disabled, and their networks go back to your internet connection without the VPN. They stay disabled after you sign in again, until you select each one and press Enable.')
 					.format(_('%s and %s').format(stop.slice(0, -1).join(', '), stop[stop.length - 1])))
 			: _('No running instance uses this account.'))) ];
-		if (this.signOutNote(pid))
-			lines.push(E('p', {}, nodes(this.signOutNote(pid))));
+		if (this.signOutNote(aid))
+			lines.push(E('p', {}, nodes(this.signOutNote(aid))));
 		ui.showModal(_('Sign out of %s?').format(label), lines.concat([
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
@@ -1947,33 +2270,33 @@ return view.extend({
 				E('button', { class: 'cbi-button cbi-button-negative', 'data-bw-focus': 'sign-out-confirm',
 					click: L.bind(function () {
 						ui.hideModal();
-						return this.handleLogout(pid);
+						return this.handleLogout(aid);
 					}, this) }, nodes(_('Sign out')))
 			]))
 		]));
 	},
 
-	handleLogout: function (pid) {
+	handleLogout: function (aid) {
 		var self = this;
 		var n = this.notice(_('Signing out…'), 'info');
-		return callLogout(pid).then(function (res) {
+		return callLogout(aid).then(function (res) {
 			self.dismiss(n);
 			if (res && res.error)
 				self.notice(_('Sign-out failed: %s').format(res.error), 'error');
 			else
-				// The backend disables this provider's instances before it drops
+				// The backend disables this account's instances before it drops
 				// the session: a consequence worth spelling out, including that
-				// a new sign-in leaves them off.
+				// a new sign-in leaves them off. The account itself stays.
 				self.notice(_('Signed out of %s. Its instances were disabled and their networks are back on normal routing. After you sign in again, select each one and press Enable.')
-					.format(self.providerLabel(pid)) + (self.signOutNote(pid) ? ' ' + self.signOutNote(pid) : ''),
+					.format(self.accountTitle(aid)) + (self.signOutNote(aid) ? ' ' + self.signOutNote(aid) : ''),
 					'info', 8000);
 			// Without a session the plan and the quota are no longer knowable.
-			if (self.accounts)
-				self.accounts[pid] = null;
+			if (self._acctInfo)
+				self._acctInfo[aid] = null;
 			self.forgetExternalIp();
-			return callSessionState(pid);
+			return callSessionState(aid);
 		}).then(function (st) {
-			self.setSession(pid, st);
+			self.setSession(aid, st);
 			self.renderBand();
 			return self.refreshStatus();
 		}).catch(function (e) {
@@ -1982,39 +2305,62 @@ return view.extend({
 		});
 	},
 
-	// Start a refresh of one provider's server list and follow it until the
-	// worker reports back. The fetch status is read before the start, so a
-	// "done" left by an earlier run is not taken for this one.
-	handleRefreshLocations: function (pid) {
+	// Start a refresh of an account's server list (its provider's list,
+	// fetched with the best plan signed in, or the account's own) and follow
+	// it until the worker reports back. The fetch status is read before the
+	// start, so a "done" left by an earlier run is not taken for this one.
+	// One list downloads at a time on the router: a refresh queued behind
+	// another says so.
+	handleRefreshLocations: function (aid) {
 		var self = this;
-		pid = pid || this.providerId();
+		aid = aid || this.accountId();
 		var before = null;
-		return callRefreshStatus(pid).catch(function () { return null; }).then(function (st) {
+		return callRefreshStatus(aid).catch(function () { return null; }).then(function (st) {
 			before = (st && st.updated_at) || null;
-			return callRefreshLocations(pid);
+			return callRefreshLocations(aid);
 		}).then(function (r) {
 			if (!r || r.error) {
 				self.notice((r && r.error) || _('no response'), 'warning');
 				return;
 			}
-			var n = self.notice(_('Downloading the server list of %s…').format(self.providerLabel(pid)), 'info');
+			var title = self.accountTitle(aid);
+			var n = self.notice(_('Downloading the server list of %s…').format(title), 'info');
+			var queued = false;
 			var tries = 0;
 			var wait = function () {
 				return new Promise(function (r2) { setTimeout(r2, REFRESH_POLL_MS); }).then(poll_);
 			};
 			var poll_ = function () {
-				return callRefreshStatus(pid).catch(function () { return null; }).then(function (st) {
+				return callRefreshStatus(aid).catch(function () { return null; }).then(function (st) {
+					if (!self.acct(aid)) {
+						self.dismiss(n);
+						return;
+					}
 					var fresh = st && st.updated_at && st.updated_at !== before;
+					if (st && st.state === 'queued' && !queued) {
+						queued = true;
+						self.dismiss(n);
+						n = self.notice(_('Waiting for another list: the server list of %s downloads after it.').format(title), 'info');
+					} else if (st && st.state === 'running' && queued) {
+						queued = false;
+						self.dismiss(n);
+						n = self.notice(_('Downloading the server list of %s…').format(title), 'info');
+					}
 					if (fresh && st.state === 'error') {
 						self.dismiss(n);
 						self.notice(_('The server list could not be updated: %s').format(st.error || '?'), 'warning');
 						return;
 					}
 					if (fresh && st.state === 'done') {
-						var ticket = self.locRequest(pid);
-						return callLocations(pid).then(function (res) {
+						// A provider's list serves all its accounts: the form's
+						// tree is read again when its account shares it.
+						var mine = self.accountId();
+						var shared = mine === aid || (self.accountProvider(mine) === self.accountProvider(aid) &&
+							(self.acct(aid) || {}).servers_scope !== 'account');
+						var ticket = self.locRequest(shared ? mine : aid);
+						return callLocations(shared ? mine : aid).then(function (res) {
 							self.dismiss(n);
-							if (self.locAccept(ticket, res)) {
+							if (shared && self.locAccept(ticket, res)) {
 								self.rebuildPoolWidget();
 								self.refreshServerList();
 								if (self.cacheRow)
@@ -2024,7 +2370,8 @@ return view.extend({
 								.format(((res || {}).stats || {}).gateways || 0), 'info', 4000);
 						});
 					}
-					if (++tries > REFRESH_TRIES) {
+					// A wait in the queue is not the download's own time.
+					if (++tries > (queued ? REFRESH_TRIES * 3 : REFRESH_TRIES)) {
 						self.dismiss(n);
 						return self.notice(_('The server list did not arrive in time.'), 'warning');
 					}
@@ -3159,14 +3506,7 @@ return view.extend({
 		} catch (e) {}
 	},
 
-	// ── providers ────────────────────────────────────────────────────────
-
-	// The instances that use a provider, by name.
-	providerInstances: function (pid) {
-		return (this.instances || []).filter(function (st) {
-			return (st.provider || uci.get('burrow', st.instance, 'provider') || '') === pid;
-		}).map(function (st) { return st.instance; });
-	},
+	// ── the Providers tab: the accounts the user added ───────────────────
 
 	// A list of names in a sentence: "a", "a and b", "a, b and c".
 	nameList: function (list) {
@@ -3175,51 +3515,73 @@ return view.extend({
 		return _('%s and %s').format(list.slice(0, -1).join(', '), list[list.length - 1]);
 	},
 
-	// The order of the Providers tab and of the provider choice: providers
+	// The order of the Providers tab and of the account choice: accounts
 	// that instances use, then the ones ready to use (signed in, or without
-	// a sign-in), then the rest, by name within each group. Nothing here
+	// a sign-in), then the rest, by label within each group. Nothing here
 	// knows any provider: the order follows from state alone, however many
-	// are installed.
-	providerRanked: function (ids) {
+	// accounts there are and whichever services they belong to.
+	accountRanked: function (ids) {
 		var self = this;
-		var rank = function (pid) {
-			if (self.providerInstances(pid).length)
+		var rank = function (aid) {
+			if (self.accountInstances(aid).length)
 				return 0;
-			var p = self.prov(pid) || {};
-			if (self.usable(pid) && ((p.session || {}).logged_in === true || (p.caps || {}).login === 'none'))
+			var a = self.acct(aid) || {};
+			if (self.accountUsable(aid) && ((a.session || {}).logged_in === true || self.caps(a.provider).login === 'none'))
 				return 1;
 			return 2;
 		};
-		return (ids || this.providerOrder()).map(function (pid) {
-			return { pid: pid, rank: rank(pid), name: String(self.providerLabel(pid)) };
+		return (ids || this.accountOrder()).map(function (aid) {
+			return { aid: aid, rank: rank(aid), name: String(self.accountLabel(aid)) };
 		}).sort(function (a, b) {
 			if (a.rank !== b.rank)
 				return a.rank - b.rank;
 			var c = a.name.localeCompare(b.name);
-			return c || (a.pid < b.pid ? -1 : (a.pid > b.pid ? 1 : 0));
-		}).map(function (e) { return e.pid; });
+			return c || (a.aid < b.aid ? -1 : (a.aid > b.aid ? 1 : 0));
+		}).map(function (e) { return e.aid; });
 	},
 
-	// What the Providers tab says about one provider, as data: the light, one
+	// What the Providers tab says about one account, as data: the light, one
 	// short line, the explanation shown in its detail, the actions of its
 	// row, and whether it needs the user. A session expiry is not an outage:
 	// the tunnels and rotation keep working from the cache, so it stays calm.
-	providerStatus: function (pid) {
+	// `removeOnRow`: Remove is the row's own action (an account that cannot
+	// be used otherwise), so the detail does not offer it a second time.
+	accountStatus: function (aid) {
+		var a = this.acct(aid) || {};
+		var pid = a.provider || '';
 		var p = this.prov(pid) || {};
-		var label = this.providerLabel(pid);
-		var st = p.session || {};
-		var out = { led: 'bw-led-ok', short: '', explain: null, actions: [], attention: false };
+		var title = this.accountTitle(aid);
+		var st = a.session || {};
+		var out = { led: 'bw-led-ok', short: '', explain: null, actions: [], attention: false,
+			manage: true, removeOnRow: false };
 		var signIn = function (lbl, step) {
 			return { key: 'login', label: lbl, cls: 'cbi-button cbi-button-apply',
-				fn: [ 'showLoginModal', pid, step ] };
+				fn: [ 'showLoginModal', aid, step ] };
 		};
 		var signOut = { key: 'sign-out', label: _('Sign out'), cls: 'cbi-button cbi-button-remove',
-			fn: [ 'confirmLogout', pid ] };
+			fn: [ 'confirmLogout', aid ] };
+		var remove = { key: 'remove', label: _('Remove'), cls: 'cbi-button cbi-button-remove',
+			fn: [ 'confirmRemoveAccount', aid ] };
 
-		if (p.unavailable || !p.caps) {
+		// A removal that stopped part of the way: nothing else is possible
+		// for this account until it is finished.
+		if (a.held) {
 			out.led = 'bw-led-bad';
-			out.short = _('unavailable');
-			out.explain = _('The provider package could not be loaded: %s').format((p.problems || []).join('; ') || '?');
+			out.short = _('removal did not finish');
+			out.explain = _('This account was being removed when something stopped it. It cannot be used any more; Retry removal finishes the removal.');
+			out.actions.push({ key: 'retry-remove', label: _('Retry removal'), cls: 'cbi-button cbi-button-remove',
+				fn: [ 'handleRemoveAccount', aid ] });
+			out.attention = true;
+			out.manage = false;
+			return out;
+		}
+		if (a.available === false || p.unavailable || !p.caps) {
+			out.led = 'bw-led-bad';
+			out.short = _('provider not installed');
+			out.explain = _('The provider package of this account (%s) is not installed or cannot be loaded: %s. Reinstall it to use the account again, or remove the account.')
+				.format(pid || '?', a.reason || (p.problems || []).join('; ') || '?');
+			out.actions.push(remove);
+			out.removeOnRow = true;
 			out.attention = true;
 			return out;
 		}
@@ -3234,9 +3596,9 @@ return view.extend({
 		}
 		if (p.caps.login === 'none') {
 			// Nothing to sign in to: the plugin says what there is, if it can.
-			var said = this.pluginSummary(pid);
+			var said = this.pluginSummary(aid);
 			out.short = said || _('no sign-in needed');
-			var act = this.pluginRowAction(pid);
+			var act = this.pluginRowAction(aid);
 			if (act)
 				out.actions.push({ key: 'row-action', label: act.label, cls: 'cbi-button cbi-button-action',
 					handler: act.handler });
@@ -3245,13 +3607,16 @@ return view.extend({
 		if (st.logged_in === true) {
 			out.short = st.expires_at ? _('signed in, session until %s').format(fmtDay(st.expires_at))
 				: _('signed in');
+			// The choice of an account names it already: its state there
+			// leaves out who is signed in.
+			out.brief = out.short;
 			if (st.account)
 				out.short = st.account + ', ' + out.short;
 			// What signing out does not do at the provider (Nord: the token
 			// stays valid there), said next to the Sign out button.
-			out.explain = this.signOutNote(pid);
+			out.explain = this.signOutNote(aid);
 			out.actions.push({ key: 'update-list', label: _('Update server list'), cls: 'cbi-button',
-				fn: [ 'handleRefreshLocations', pid ] });
+				fn: [ 'handleRefreshLocations', aid ] });
 			out.actions.push(signOut);
 			return out;
 		}
@@ -3261,8 +3626,8 @@ return view.extend({
 			out.short = _('second factor required');
 			out.explain = _('The password was accepted. Enter the code from your authenticator to finish signing in.');
 			out.actions.push(signIn(_('Enter code'), 'second_factor'));
-		} else if (st.action && st.action !== 'login' && this.statusAction(pid, st.action)) {
-			var sa = this.statusAction(pid, st.action);
+		} else if (st.action && st.action !== 'login' && this.statusAction(aid, st.action)) {
+			var sa = this.statusAction(aid, st.action);
 			out.led = 'bw-led-warn';
 			out.short = sa.detail || sa.label;
 			out.explain = sa.explain || null;
@@ -3278,8 +3643,8 @@ return view.extend({
 			out.led = 'bw-led-bad';
 			out.short = _('not signed in');
 			out.explain = p.caps.servers_need_login
-				? _('%s needs your account to fetch the server list and register this router.').format(label)
-				: _('%s needs your account to register this router.').format(label);
+				? _('%s needs you to sign in to fetch the server list and register this router.').format(title)
+				: _('%s needs you to sign in to register this router.').format(title);
 			out.actions.push(signIn(_('Sign in'), ''));
 		}
 		// A session the provider keeps but cannot use (an action other than
@@ -3291,35 +3656,51 @@ return view.extend({
 		return out;
 	},
 
-	// The plugin's short line for a provider without a sign-in (WireGuard:
+	// The plugin object of one account: the provider's plugin, once per
+	// account, so what a plugin keeps on `this` (its api, its elements, a
+	// save in progress) belongs to that account's row alone.
+	accountPlugin: function (aid) {
+		if (!this.acct(aid))
+			return null;
+		this._plugins = this._plugins || {};
+		if (this._plugins[aid])
+			return this._plugins[aid];
+		var mod = this.plugin(this.accountProvider(aid));
+		if (!mod)
+			return null;
+		this._plugins[aid] = Object.create(mod);
+		return this._plugins[aid];
+	},
+
+	// The plugin's short line for an account without a sign-in (WireGuard:
 	// how many files are imported), or null.
-	pluginSummary: function (pid) {
-		var pl = this.plugin(pid);
+	pluginSummary: function (aid) {
+		var pl = this.accountPlugin(aid);
 		if (!pl || typeof pl.summary !== 'function')
 			return null;
 		try {
-			var s = pl.summary(this.providerApi(pid));
+			var s = pl.summary(this.accountApi(aid));
 			return (typeof s === 'string' && s) ? s : null;
 		} catch (e) {
 			return null;
 		}
 	},
 
-	// The plugin's own action for the row of a provider without a sign-in
+	// The plugin's own action for the row of an account without a sign-in
 	// (WireGuard: Import), or null: { label, handler }.
-	pluginRowAction: function (pid) {
-		var pl = this.plugin(pid);
+	pluginRowAction: function (aid) {
+		var pl = this.accountPlugin(aid);
 		if (!pl || typeof pl.rowAction !== 'function')
 			return null;
 		try {
-			var a = pl.rowAction(this.providerApi(pid));
+			var a = pl.rowAction(this.accountApi(aid));
 			return (a && a.label && typeof a.handler === 'function') ? a : null;
 		} catch (e) {
 			return null;
 		}
 	},
 
-	// The Providers tab and, on the Instances tab, the lines about providers
+	// The Providers tab and, on the Instances tab, the lines about accounts
 	// that need the user. Called on every status poll: each row is built
 	// once and repaints itself keeping focus, and a plugin's settings block
 	// is put into its row once, so a poll never throws away a fetched list
@@ -3329,19 +3710,24 @@ return view.extend({
 		if (!this.provListEl)
 			return;
 		this._provRows = this._provRows || {};
-		var ids = this.providerRanked();
-		var rows = ids.map(L.bind(function (pid) {
-			var r = this.providerRow(pid);
-			this.paintProviderRow(pid, r);
+		var ids = this.accountRanked();
+		var rows = ids.map(L.bind(function (aid) {
+			var r = this.accountRow(aid);
+			this.paintAccountRow(aid, r);
 			return r.wrap;
 		}, this));
-		if (!ids.length)
-			rows = [ E('p', { class: 'bw-prov-none' },
-				nodes(_('No provider package is installed, so no instance can connect.'))) ];
-		// Rows are kept and only moved when the order changes (a provider
+		if (!ids.length) {
+			this._provNone = this._provNone || E('p', { class: 'bw-prov-none' });
+			dom.content(this._provNone, nodes(this.creatableProviders().length ? _('Nothing added yet.')
+				: _('Nothing added yet, and no provider package is installed. Install one (burrow-<provider>) and reload this page.')));
+			rows = [ this._provNone ];
+		}
+		// Rows are kept and only moved when the order changes (an account
 		// signed in, or got its first instance). Moving a row takes it out of
 		// the page for a moment, which blurs whatever is focused in it; that
 		// element is still the same one, so it gets the focus back.
+		// The form's account choice says the same states as these rows.
+		this.syncFormAccounts();
 		var prev = this._provOrder || [];
 		var same = prev.length === rows.length && rows.every(function (c, i) { return c === prev[i]; });
 		this._provOrder = rows;
@@ -3355,49 +3741,55 @@ return view.extend({
 			active.focus();
 	},
 
-	// One provider's row, built once: the head that is repainted, and the
-	// detail with its lines and the plugin's settings block.
-	providerRow: function (pid) {
-		var r = this._provRows[pid];
+	// One account's row, built once: the head that is repainted, and the
+	// detail with its lines, Rename and Remove, and the plugin's settings
+	// block.
+	accountRow: function (aid) {
+		var r = this._provRows[aid];
 		if (r)
 			return r;
+		var pid = this.accountProvider(aid);
 		r = { head: E('div', { class: 'bw-prov-row' }),
-			lines: E('div', { class: 'bw-prov-lines' }) };
-		var kids = [ r.lines ];
-		var block = this.usable(pid) ? this.providerSettings(pid) : null;
+			lines: E('div', { class: 'bw-prov-lines' }),
+			manage: E('div', { class: 'bw-prov-manage' }) };
+		var kids = [ r.lines, r.manage ];
+		var block = this.accountUsable(aid) ? this.accountSettings(aid) : null;
 		if (block && block.node) {
-			kids.push(E('div', { class: 'bw-prov-settings' }, nodes([ block.node ])));
-			// The settings' own Save and Discard: they write this provider's
+			r.settingsEl = E('div', { class: 'bw-prov-settings' }, nodes([ block.node ]));
+			kids.push(r.settingsEl);
+			// The settings' own Save and Discard: they write this account's
 			// options only, and are there only while something is edited.
 			r.saveErr = E('div', { class: 'bw-err hidden', role: 'alert' });
-			var save = E('button', { class: 'cbi-button cbi-button-save', 'data-bw-focus': 'prov-save',
+			r.saveBtn = E('button', { class: 'cbi-button cbi-button-save', 'data-bw-focus': 'prov-save',
 				click: L.bind(function (ev) {
 					if (ev && ev.preventDefault)
 						ev.preventDefault();
-					return this.saveProviderSettings(pid);
-				}, this) }, nodes(_('Save settings of %s').format(this.providerLabel(pid))));
+					return this.saveProviderSettings(aid);
+				}, this) });
 			var discard = E('button', { class: 'cbi-button', 'data-bw-focus': 'prov-discard',
 				click: L.bind(function (ev) {
 					if (ev && ev.preventDefault)
 						ev.preventDefault();
-					this.discardProviderSettings(pid);
+					this.discardProviderSettings(aid);
 				}, this) }, nodes(_('Discard')));
-			r.saveBtns = [ save, discard ];
-			r.saveEl = E('div', { class: 'bw-prov-save hidden' }, nodes([ r.saveErr, save, ' ', discard ]));
+			r.saveBtns = [ r.saveBtn, discard ];
+			r.saveEl = E('div', { class: 'bw-prov-save hidden' }, nodes([ r.saveErr, r.saveBtn, ' ', discard ]));
 			kids.push(r.saveEl);
 		}
-		r.detail = E('div', { class: 'bw-prov-detail hidden', id: 'bw-prov-detail-' + pid,
-			role: 'region', 'aria-label': _('%s details').format(this.providerLabel(pid)) }, nodes(kids));
-		r.wrap = E('div', { class: 'bw-prov', 'data-provider': pid }, nodes([ r.head, r.detail ]));
-		this._provRows[pid] = r;
+		r.detail = E('div', { class: 'bw-prov-detail hidden', id: 'bw-prov-detail-' + aid, role: 'region' },
+			nodes(kids));
+		r.wrap = E('div', { class: 'bw-prov', 'data-account': aid, 'data-provider': pid }, nodes([ r.head, r.detail ]));
+		this._provRows[aid] = r;
 		return r;
 	},
 
-	paintProviderRow: function (pid, r) {
-		var s = this.providerStatus(pid);
-		var open = !!(this._provOpen || {})[pid];
-		var users = this.providerInstances(pid);
-		var label = this.providerLabel(pid);
+	paintAccountRow: function (aid, r) {
+		var s = this.accountStatus(aid);
+		var open = !!(this._provOpen || {})[aid];
+		var users = this.accountInstances(aid);
+		var label = this.accountLabel(aid);
+		var pname = this.providerLabel(this.accountProvider(aid));
+		var title = this.accountTitle(aid);
 		var acts = r.acts = s.actions.map(L.bind(function (a) {
 			return E('button', { class: a.cls, 'data-bw-focus': a.key,
 				click: a.handler ? L.bind(a.handler, this)
@@ -3405,15 +3797,19 @@ return view.extend({
 		}, this));
 		var head = [
 			E('button', { type: 'button', class: 'bw-rowbtn bw-prov-exp', 'data-bw-focus': 'exp',
-				'aria-expanded': open ? 'true' : 'false', 'aria-controls': 'bw-prov-detail-' + pid,
+				'aria-expanded': open ? 'true' : 'false', 'aria-controls': 'bw-prov-detail-' + aid,
 				click: L.bind(function (ev) {
 					if (ev && ev.preventDefault)
 						ev.preventDefault();
-					this.setProviderOpen(pid, !(this._provOpen || {})[pid]);
+					this.setAccountOpen(aid, !(this._provOpen || {})[aid]);
 				}, this) }, nodes([
 				E('span', { class: 'bw-prov-chev', 'aria-hidden': 'true' }, nodes(open ? '▾' : '▸')),
 				E('span', { class: 'bw-led ' + s.led }),
-				E('span', { class: 'bw-prov-name' }, nodes(label))
+				E('span', { class: 'bw-prov-name' }, nodes(label)),
+				// The service, when the label does not name it already: two
+				// accounts of one service read as such.
+				(pname && String(pname) !== String(label))
+					? E('span', { class: 'bw-prov-svc' }, nodes(pname)) : ''
 			])),
 			E('span', { class: 'bw-prov-info' }, nodes([
 				E('span', { class: 'bw-prov-state' + (s.attention ? ' bw-prov-attn' : '') }, nodes(s.short)),
@@ -3425,6 +3821,14 @@ return view.extend({
 		];
 		r.wrap.className = 'bw-prov' + (open ? ' bw-prov-open' : '');
 		r.detail.classList.toggle('hidden', !open);
+		// An account being removed, or whose provider went, has nothing to
+		// set: its block and its Save go until it can be used again.
+		if (r.settingsEl)
+			r.settingsEl.classList.toggle('hidden', !this.accountUsable(aid));
+		this.paintProviderSave(aid);
+		r.detail.setAttribute('aria-label', _('%s details').format(title));
+		if (r.saveBtn)
+			dom.content(r.saveBtn, nodes(_('Save settings of %s').format(label)));
 		this.repaintKeepingFocus(r.head, function () {
 			dom.content(r.head, nodes(head));
 		});
@@ -3433,35 +3837,51 @@ return view.extend({
 		var lines = [];
 		if (s.explain)
 			lines.push(E('div', { class: 'bw-prov-line' }, nodes(s.explain)));
-		var acct = this.accountFact(pid);
+		var acct = this.accountFact(aid);
 		if (acct)
-			lines.push(E('div', { class: 'bw-facts' }, nodes([ this.fact(_('Account'), acct) ])));
+			lines.push(E('div', { class: 'bw-facts' }, nodes([ this.fact(_('Plan'), acct) ])));
 		if (users.length)
 			lines.push(E('div', { class: 'bw-facts' }, nodes([ this.fact(_('Instances'), this.nameList(users)) ])));
 		this.repaintKeepingFocus(r.lines, function () {
 			dom.content(r.lines, nodes(lines));
 		});
+		// Rename and Remove: what is done to the account itself, kept apart
+		// from what the account does.
+		var manage = [];
+		if (s.manage) {
+			manage.push(E('button', { class: 'cbi-button', 'data-bw-focus': 'rename',
+				click: ui.createHandlerFn(this, 'showRenameAccountModal', aid) }, nodes(_('Rename'))));
+			if (!s.removeOnRow)
+				manage.push(E('button', { class: 'cbi-button cbi-button-remove', 'data-bw-focus': 'remove',
+					click: ui.createHandlerFn(this, 'confirmRemoveAccount', aid) }, nodes(_('Remove'))));
+		}
+		r.manage.classList.toggle('hidden', !manage.length);
+		this.repaintKeepingFocus(r.manage, function () {
+			dom.content(r.manage, nodes(manage));
+		});
 	},
 
-	// Open or close a provider's detail.
-	setProviderOpen: function (pid, open) {
+	// Open or close an account's detail.
+	setAccountOpen: function (aid, open) {
 		this._provOpen = this._provOpen || {};
 		if (open)
-			this._provOpen[pid] = true;
+			this._provOpen[aid] = true;
 		else
-			delete this._provOpen[pid];
-		var r = (this._provRows || {})[pid];
+			delete this._provOpen[aid];
+		var r = (this._provRows || {})[aid];
 		if (r)
-			this.paintProviderRow(pid, r);
+			this.paintAccountRow(aid, r);
 	},
 
-	// From a line on the Instances tab to the provider's row: the tab opens,
-	// the row's detail opens, and the keyboard lands on the row's first
-	// action (Sign in, Enter code, …) or on the row itself.
-	openProvider: function (pid) {
+	// From a line on the Instances tab (or a new account) to the account's
+	// row: the tab opens, the row's detail opens, and the keyboard lands on
+	// the row's first action (Sign in, Enter code, Import, …) or on the row
+	// itself.
+	openAccount: function (aid) {
 		this.showTab('providers', true);
-		this.setProviderOpen(pid, true);
-		var r = (this._provRows || {})[pid];
+		this.renderBand();
+		this.setAccountOpen(aid, true);
+		var r = (this._provRows || {})[aid];
 		if (!r)
 			return;
 		var first = (r.acts || [])[0];
@@ -3474,33 +3894,48 @@ return view.extend({
 		} catch (e) {}
 	},
 
-	// The Instances tab's lines about providers that need the user before an
-	// instance of theirs can work: one per provider, with the way there.
-	// A provider nothing uses is left to the Providers tab.
+	// The Instances tab's lines about accounts that need the user before an
+	// instance of theirs can work: one per account, with the way there. An
+	// account nothing uses is left to the Providers tab.
 	renderAttention: function () {
 		if (!this.attnEl)
 			return;
 		var lines = [];
+		var addBtn = L.bind(function () {
+			return E('button', { class: 'cbi-button cbi-button-add', 'data-bw-focus': 'attn-add',
+				click: L.bind(function (ev) {
+					if (ev && ev.preventDefault)
+						ev.preventDefault();
+					this.showTab('providers', true);
+					return this.showAddAccountModal();
+				}, this) }, nodes(_('Add account')));
+		}, this);
 		if (!this.providerOrder().length)
 			lines.push(E('div', { class: 'alert-message warning bw-attn' }, nodes([
 				E('span', { class: 'bw-attn-text' }, nodes(
 					_('No provider package is installed. Install one (burrow-<provider>) to connect to a VPN service.')))
 			])));
-		this.providerRanked().forEach(L.bind(function (pid) {
-			var users = this.providerInstances(pid);
+		else if (!this.accountOrder().length)
+			lines.push(E('div', { class: 'alert-message warning bw-attn' }, nodes([
+				E('span', { class: 'bw-attn-text' }, nodes(
+					_('No provider account has been added yet. An instance connects once it has one.'))),
+				addBtn()
+			])));
+		this.accountRanked().forEach(L.bind(function (aid) {
+			var users = this.accountInstances(aid);
 			if (!users.length)
 				return;
-			var s = this.providerStatus(pid);
+			var s = this.accountStatus(aid);
 			if (!s.attention)
 				return;
-			lines.push(E('div', { class: 'alert-message warning bw-attn', 'data-provider': pid }, nodes([
+			lines.push(E('div', { class: 'alert-message warning bw-attn', 'data-account': aid }, nodes([
 				E('span', { class: 'bw-attn-text' }, nodes(
-					_('%s: %s. Used by %s.').format(this.providerLabel(pid), s.short, this.nameList(users)))),
-				E('button', { class: 'cbi-button', 'data-bw-focus': 'attn:' + pid,
+					_('%s: %s. Used by %s.').format(this.accountLabel(aid), s.short, this.nameList(users)))),
+				E('button', { class: 'cbi-button', 'data-bw-focus': 'attn:' + aid,
 					click: L.bind(function (ev) {
 						if (ev && ev.preventDefault)
 							ev.preventDefault();
-						this.openProvider(pid);
+						this.openAccount(aid);
 					}, this) }, nodes(_('Open in Providers')))
 			])));
 		}, this));
@@ -3511,27 +3946,293 @@ return view.extend({
 
 	// The plugin's sentence about what signing out leaves in place at the
 	// provider, or null.
-	signOutNote: function (pid) {
-		var pl = this.plugin(pid);
+	signOutNote: function (aid) {
+		var pl = this.accountPlugin(aid);
 		return (pl && typeof pl.signOutNote === 'string' && pl.signOutNote) ? pl.signOutNote : null;
 	},
 
 	// A session action the core does not know, as the plugin renders it.
-	statusAction: function (pid, action) {
-		var pl = this.plugin(pid);
+	statusAction: function (aid, action) {
+		var pl = this.accountPlugin(aid);
 		if (!pl || typeof pl.statusAction !== 'function')
 			return null;
 		try {
-			return pl.statusAction(action, this.providerApi(pid)) || null;
+			return pl.statusAction(action, this.accountApi(aid)) || null;
 		} catch (e) {
 			return null;
 		}
 	},
 
-	// ── provider settings ────────────────────────────────────────────────
+	// ── adding, renaming and removing an account ─────────────────────────
 
-	// The section that holds shared options: 'globals' when the config has
-	// one, 'main' otherwise, the same rule the backend reads by.
+	// A label for a new account of `pid` that no account has yet: the
+	// service's name, then "<name> 2", "<name> 3", …
+	suggestLabel: function (pid) {
+		var taken = {};
+		this.accountOrder().forEach(L.bind(function (aid) { taken[String(this.accountLabel(aid))] = true; }, this));
+		var name = String(this.providerLabel(pid) || pid || '');
+		if (!name)
+			return '';
+		if (!taken[name])
+			return name;
+		for (var n = 2; n < 100; n++)
+			if (!taken[_('%s %d').format(name, n)])
+				return _('%s %d').format(name, n);
+		return '';
+	},
+
+	// The label rules the core applies (burrow.account validate_label), so a
+	// mistake costs no round trip: 1 to 32 characters as a person counts
+	// them, on one line, and no other account with exactly that label.
+	labelProblem: function (label, except) {
+		var l = String(label || '').trim();
+		var chars = Array.from ? Array.from(l).length : l.length;
+		if (!l || chars > 32 || /[\u0000-\u001f\u007f]/.test(l))
+			return _('A name is 1 to 32 characters on one line.');
+		var clash = this.accountOrder().some(L.bind(function (aid) {
+			return aid !== except && String(this.accountLabel(aid)).trim() === l;
+		}, this));
+		return clash ? _('Another account already has exactly this name.') : null;
+	},
+
+	// "Add account": the provider, then the label, then (for a provider with
+	// a sign-in) its sign-in at once; for one without (WireGuard), its row
+	// opens on the import.
+	showAddAccountModal: function () {
+		var ids = this.creatableProviders();
+		var err = E('div', { class: 'bw-err', role: 'alert' });
+		if (!ids.length) {
+			ui.showModal(_('Add account'), [
+				E('p', {}, nodes(_('No provider package is installed. Install one (burrow-<provider>) and reload this page.'))),
+				E('div', { class: 'right' }, nodes([
+					E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Close')))
+				]))
+			]);
+			return;
+		}
+		var sel = E('select', { class: 'cbi-input-select', id: 'bw-add-acct-provider', 'data-bw-focus': 'add-acct-provider' }, nodes(
+			(ids.length === 1 ? [] : [ E('option', { value: '' }, nodes(_('Choose a provider'))) ]).concat(
+				ids.map(L.bind(function (pid) {
+					return E('option', { value: pid }, nodes(this.providerLabel(pid)));
+				}, this)))));
+		sel.value = (ids.length === 1) ? ids[0] : '';
+		var input = E('input', { type: 'text', class: 'cbi-input-text', maxlength: 64, id: 'bw-add-acct-label',
+			'aria-describedby': 'bw-add-acct-hint', 'data-bw-focus': 'add-acct-label' });
+		// The suggestion follows the provider until the user types a label.
+		var typed = false;
+		input.value = sel.value ? this.suggestLabel(sel.value) : '';
+		input.addEventListener('input', function () { typed = true; });
+		sel.addEventListener('change', L.bind(function () {
+			if (!typed)
+				input.value = sel.value ? this.suggestLabel(sel.value) : '';
+		}, this));
+		var go = E('button', { class: 'cbi-button cbi-button-add', 'data-bw-focus': 'add-acct-go',
+			click: L.bind(function (ev) {
+				if (ev && ev.preventDefault)
+					ev.preventDefault();
+				return this.addAccount(sel, input, err, go);
+			}, this) }, nodes(_('Add')));
+		ui.showModal(_('Add account'), [
+			E('p', {}, nodes(_('An account of a VPN service on this router. Its instances use it to sign in and to fetch servers; you can add several accounts of one service.'))),
+			E('div', { class: 'bw-field' }, nodes([ E('label', { for: 'bw-add-acct-provider' }, nodes(_('Provider'))), sel ])),
+			E('div', { class: 'bw-field' }, nodes([ E('label', { for: 'bw-add-acct-label' }, nodes(_('Name'))), input,
+				E('div', { class: 'cbi-value-description', id: 'bw-add-acct-hint' },
+					nodes(_('How this account is shown here, for example Work or Family.'))) ])),
+			err,
+			E('div', { class: 'right' }, nodes([
+				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
+				' ',
+				go
+			]))
+		]);
+	},
+
+	addAccount: function (sel, input, err, btn) {
+		var pid = sel.value || '';
+		var label = String(input.value || '').trim();
+		if (!pid) {
+			dom.content(err, nodes(_('Choose the provider of this account.')));
+			return Promise.resolve();
+		}
+		var problem = this.labelProblem(label);
+		if (problem) {
+			dom.content(err, nodes(problem));
+			return Promise.resolve();
+		}
+		if (btn)
+			btn.disabled = true;
+		var self = this;
+		return Promise.resolve(callCreateAccount(pid, label)).then(function (res) {
+			self.accountsChanging();
+			if (!res || typeof res !== 'object' || res.ok !== true || !res.account || !ACCOUNT_RE.test(res.account.id || ''))
+				throw new Error((typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
+					: (res && res.error) ? String(res.error) : _('no response'));
+			var aid = res.account.id;
+			ui.hideModal();
+			return self.reloadAccounts().then(function () {
+				self.notice(_('Account %s added.').format(self.accountTitle(aid)), 'info', 4000);
+				self.openAccount(aid);
+				if (self.accountUsable(aid) && self.caps(pid).login !== 'none')
+					self.showLoginModal(aid, '');
+			});
+		}).catch(function (e) {
+			// A failed call may still have added it on the router.
+			self.accountsChanging();
+			dom.content(err, nodes(_('The account was not added: %s').format((e && e.message) || e)));
+		}).then(function () {
+			if (btn)
+				btn.disabled = false;
+		});
+	},
+
+	showRenameAccountModal: function (aid) {
+		if (!this.acct(aid))
+			return;
+		var err = E('div', { class: 'bw-err', role: 'alert' });
+		var input = E('input', { type: 'text', class: 'cbi-input-text', maxlength: 64, id: 'bw-rename-label',
+			'data-bw-focus': 'rename-label', value: this.accountLabel(aid) });
+		var go = E('button', { class: 'cbi-button cbi-button-save', 'data-bw-focus': 'rename-go',
+			click: L.bind(function (ev) {
+				if (ev && ev.preventDefault)
+					ev.preventDefault();
+				return this.renameAccount(aid, input, err, go);
+			}, this) }, nodes(_('Rename')));
+		ui.showModal(_('Rename %s').format(this.accountTitle(aid)), [
+			E('div', { class: 'bw-field' }, nodes([ E('label', { for: 'bw-rename-label' }, nodes(_('Name'))), input ])),
+			err,
+			E('div', { class: 'right' }, nodes([
+				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
+				' ',
+				go
+			]))
+		]);
+	},
+
+	renameAccount: function (aid, input, err, btn) {
+		var label = String(input.value || '').trim();
+		if (label === String(this.accountLabel(aid))) {
+			ui.hideModal();
+			return Promise.resolve();
+		}
+		var problem = this.labelProblem(label, aid);
+		if (problem) {
+			dom.content(err, nodes(problem));
+			return Promise.resolve();
+		}
+		if (btn)
+			btn.disabled = true;
+		var self = this;
+		return Promise.resolve(callRenameAccount(aid, label)).then(function (res) {
+			self.accountsChanging();
+			if (!res || typeof res !== 'object' || res.ok !== true)
+				throw new Error((typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
+					: (res && res.error) ? String(res.error) : _('no response'));
+			ui.hideModal();
+			var a = self.acct(aid);
+			if (a)
+				a.label = (res.account && typeof res.account.label === 'string') ? res.account.label : label;
+			return self.reloadAccounts().then(function () {
+				if (self.formHead && self.accountId() === aid)
+					dom.content(self.formHead, nodes(_('Settings of %s (%s)').format(self.instance, self.accountTitle(aid))));
+			});
+		}).catch(function (e) {
+			self.accountsChanging();
+			dom.content(err, nodes(_('The account was not renamed: %s').format((e && e.message) || e)));
+		}).then(function () {
+			if (btn)
+				btn.disabled = false;
+		});
+	},
+
+	// The instances that keep an account from being removed, each a way to
+	// its form: there it gets another account, or is deleted.
+	showAccountInUse: function (aid, names) {
+		var title = this.accountTitle(aid);
+		ui.showModal(_('%s is in use').format(title), [
+			E('p', {}, nodes(_('%s uses this account. Give it another account in its settings, or delete it; then remove the account.')
+				.format(this.nameList(names)))),
+			E('ul', { class: 'bw-inuse' }, nodes(names.map(L.bind(function (name) {
+				return E('li', {}, nodes(E('button', { type: 'button', class: 'cbi-button', 'data-bw-focus': 'inuse:' + name,
+					click: L.bind(function (ev) {
+						if (ev && ev.preventDefault)
+							ev.preventDefault();
+						ui.hideModal();
+						this.showTab('instances', true);
+						return Promise.resolve(this.selectInstance(name))
+							.then(L.bind(this.focusFormHeading, this, name));
+					}, this) }, nodes(_('Open %s').format(name)))));
+			}, this)))),
+			E('div', { class: 'right' }, nodes([
+				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Close')))
+			]))
+		]);
+	},
+
+	// Remove asks first. An account instances still use is not removed: the
+	// dialog names them instead, each with the way to its form.
+	confirmRemoveAccount: function (aid) {
+		if (!this.acct(aid))
+			return;
+		var users = this.accountInstances(aid);
+		if (users.length)
+			return this.showAccountInUse(aid, users);
+		var a = this.acct(aid);
+		var title = this.accountTitle(aid);
+		var lines = [ E('p', {}, nodes(this.caps(a.provider).login === 'none' || a.available === false
+			? _('Everything burrow keeps for %s on this router goes: its settings and what was imported into it. This cannot be undone.').format(title)
+			: _('burrow signs out of %s and deletes everything it keeps for it on this router: its settings and its session. This cannot be undone.').format(title))) ];
+		ui.showModal(_('Remove %s?').format(title), lines.concat([
+			E('div', { class: 'right' }, nodes([
+				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
+				' ',
+				E('button', { class: 'cbi-button cbi-button-negative', 'data-bw-focus': 'remove-confirm',
+					click: L.bind(function () {
+						ui.hideModal();
+						return this.handleRemoveAccount(aid);
+					}, this) }, nodes(_('Remove')))
+			]))
+		]));
+	},
+
+	// The removal itself, and its retry: the core continues a removal that
+	// stopped where it stopped. A stop leaves the account held, and its row
+	// says so.
+	handleRemoveAccount: function (aid) {
+		var self = this;
+		var title = this.accountTitle(aid);
+		var n = this.notice(_('Removing %s…').format(title), 'info');
+		return Promise.resolve(callDeleteAccount(aid)).then(function (res) {
+			self.accountsChanging();
+			self.dismiss(n);
+			if (res && typeof res === 'object' && res.code === 'in_use' && Array.isArray(res.instances)) {
+				self.showAccountInUse(aid, res.instances.map(String));
+			} else if (!res || typeof res !== 'object' || res.ok !== true) {
+				self.notice(_('The removal of %s did not finish: %s').format(title,
+					(typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
+						: (res && res.error) ? String(res.error) : _('no response')), 'error');
+			} else {
+				self.notice(_('%s is removed.').format(title), 'info', 4000);
+				// What the removal could not do away from the router (the
+				// session not ended at the service, say), in the core's words.
+				var said = Array.isArray(res.notes) ? res.notes.filter(function (t) {
+					return typeof t === 'string' && t; }) : [];
+				if (said.length)
+					self.notice(_('%s is removed, but: %s.').format(title, said.join('; ')), 'warning');
+			}
+			return self.reloadAccounts();
+		}).catch(function (e) {
+			self.accountsChanging();
+			self.dismiss(n);
+			self.notice(_('The removal of %s did not finish: %s').format(title, (e && e.message) || e), 'error');
+			return self.reloadAccounts().catch(function () {});
+		});
+	},
+
+	// ── an account's provider settings ───────────────────────────────────
+
+	// The section that holds shared options (the cache directory): 'globals'
+	// when the config has one, 'main' otherwise, the same rule the backend
+	// reads by.
 	globalsSection: function () {
 		return uci.get('burrow', 'globals') ? 'globals' : 'main';
 	},
@@ -3572,52 +4273,60 @@ return view.extend({
 		return !d.pattern || (re ? re.test(v) : false);
 	},
 
-	// What a plugin gets to reach the backend and the configuration with,
-	// at the provider's level: its globals options, saved with the Save of
-	// its row on the Providers tab. An instance-scoped option is not reached
-	// from here (get answers nothing, set does nothing): it belongs to the
-	// instance form, through renderInstanceSettings and instanceApi().
-	providerApi: function (pid) {
+	// What a plugin's account block (renderSettings) gets: the account's
+	// options (scope 'account'), saved with the Save of its row on the
+	// Providers tab. An instance option is not reached from here (get
+	// answers nothing, set refuses): it belongs to the instance form,
+	// through renderInstanceSettings and instanceApi().
+	accountApi: function (aid) {
 		var self = this;
-		return this.pluginApi(pid, function (name) {
+		var pid = this.accountProvider(aid);
+		return this.pluginApi(aid, function (name) {
 			var d = self.optionDecl(pid, name);
-			return (!d || d.scope !== 'instance') ? self.globalsSection() : null;
-		}, function (name) { self.markProviderDirty(pid, name); }, {
+			return (d && d.scope === 'account') ? aid : null;
+		}, function (name) { self.markProviderDirty(aid, name); }, {
 			// set() fills the draft the row's Save sends, by option name.
 			set: function (name, v) {
-				var d = self._provDraft && self._provDraft[pid];
+				var d = self._provDraft && self._provDraft[aid];
 				if (d)
 					d[name] = (v == null) ? '' : String(v);
 			},
 			// get() reads what is saved: what this page saved since it
 			// loaded, which uci in this page does not know, else uci.
 			get: function (name) {
-				var saved = (self._provSaved || {})[pid] || {};
+				var saved = (self._provSaved || {})[aid] || {};
 				return Object.prototype.hasOwnProperty.call(saved, name) ? saved[name] : undefined;
 			}
 		});
 	},
 
-	// The same for the provider's options of the selected instance: only
-	// instance-scoped ones, only while that instance uses this provider
-	// (another provider's instance never reads them), and an edit marks the
-	// instance form.
-	instanceApi: function (pid) {
+	// The same for the provider's options of the selected instance
+	// (renderInstanceSettings): only scope 'instance' ones, only while that
+	// instance uses this account, and an edit marks the instance form.
+	instanceApi: function (aid) {
 		var self = this;
-		return this.pluginApi(pid, function (name) {
+		var pid = this.accountProvider(aid);
+		return this.pluginApi(aid, function (name) {
 			var d = self.optionDecl(pid, name);
-			return (d && d.scope === 'instance' && self.providerId() === pid) ? self.instance : null;
+			return (d && d.scope === 'instance' && self.accountId() === aid) ? self.instance : null;
 		}, function () { self.markDirty(); });
 	},
 
 	// `section(name)`: where option `name` is read and written, or null when
-	// it is out of reach. `dirty(name)`: what an edit marks.
+	// it is out of this hook's reach. `dirty(name)`: what an edit marks.
 	// `own`: { set(name, value), get(name) } where set() puts a value and
 	// what get() answers first (undefined: ask uci); uci alone when absent.
-	pluginApi: function (pid, section, dirty, own) {
+	pluginApi: function (aid, section, dirty, own) {
 		var self = this;
+		var pid = this.accountProvider(aid);
 		return {
 			provider: pid,
+			// The account this api is bound to: its calls go to it, and a
+			// plugin tells its records apart from another account's by it.
+			account: { id: aid, label: this.accountLabel(aid) },
+			devices: function () { return callDevices(aid); },
+			removeDevice: function (id) { return callRemoveDevice(aid, id); },
+			refreshSession: function () { return callRefreshSession(aid); },
 			uci: uci,
 			config: 'burrow',
 			nodes: nodes,
@@ -3630,80 +4339,87 @@ return view.extend({
 				var mine = own ? own.get(name) : undefined;
 				return (mine !== undefined) ? mine : uci.get('burrow', sec, pid + '_' + name);
 			},
+			// True when the value was taken. An option this hook does not own
+			// (another scope, or none declared) is refused loudly: false, and
+			// a line in the console, never a value that silently goes nowhere.
 			set: function (name, v) {
 				var sec = section(name);
-				if (!sec)
-					return;
+				if (!sec) {
+					if (typeof console !== 'undefined' && console.error)
+						console.error('burrow: %s option "%s" is not this settings block\'s to write'.format(pid, name));
+					return false;
+				}
 				if (own)
 					own.set(name, v);
 				else if (v == null || v === '')
 					uci.unset('burrow', sec, pid + '_' + name);
 				else
 					uci.set('burrow', sec, pid + '_' + name, String(v));
+				return true;
 			},
 			valid: function (name, v) { return self.optionValid(pid, name, v); },
 			declaration: function (name) { return self.optionDecl(pid, name); },
 			rpc: function (method, args) {
-				return callProviderRpc(pid, method, args || {});
+				return callProviderRpc(aid, method, args || {});
 			},
 			rpcWrite: function (method, args) {
-				return callProviderRpcWrite(pid, method, args || {});
+				return callProviderRpcWrite(aid, method, args || {});
 			},
 			// `name`: the option whose control was edited.
 			markDirty: function (name) { if (!self._building) dirty(name); },
 			notice: function (t, k, ms) { return self.notice(t, k, ms); },
 			repaintKeepingFocus: function (c, b, f) { return self.repaintKeepingFocus(c, b, f); },
-			// The provider's row on the Providers tab: open its detail (where
+			// The account's row on the Providers tab: open its detail (where
 			// the settings block is), and redraw it after something its
 			// summary() reads has changed.
-			openDetails: function () { self.setProviderOpen(pid, true); },
+			openDetails: function () { self.setAccountOpen(aid, true); },
 			repaintRow: function () { self.renderBand(); }
 		};
 	},
 
-	// The plugin's settings block for one provider, built once and kept:
+	// The plugin's settings block for one account, built once and kept:
 	// cards are repainted on every status poll, and rebuilding the block
 	// there would throw away a fetched list and an unsaved choice on a timer.
-	providerSettings: function (pid) {
+	accountSettings: function (aid) {
 		this._settings = this._settings || {};
-		if (Object.prototype.hasOwnProperty.call(this._settings, pid))
-			return this._settings[pid];
-		var pl = this.plugin(pid);
+		if (Object.prototype.hasOwnProperty.call(this._settings, aid))
+			return this._settings[aid];
+		var pl = this.accountPlugin(aid);
 		var block = null;
 		if (pl && typeof pl.renderSettings === 'function') {
 			try {
-				block = pl.renderSettings(this.providerApi(pid)) || null;
+				block = pl.renderSettings(this.accountApi(aid)) || null;
 			} catch (e) {
 				block = null;
 			}
 		}
-		this._settings[pid] = block;
+		this._settings[aid] = block;
 		return block;
 	},
 
-	// ── a provider's own settings: Save and Discard in its row ───────────
+	// ── an account's settings: Save and Discard in its row ───────────────
 
-	// An edit in a provider's settings block. It concerns that provider
+	// An edit in an account's settings block. It concerns that account
 	// only: the instance form is not marked, and the row offers a Save and a
 	// Discard of its own. Each edit takes a revision, per option, so a save
 	// can tell the edits it sent from the ones made while it ran.
-	markProviderDirty: function (pid, name) {
+	markProviderDirty: function (aid, name) {
 		this._provDirty = this._provDirty || {};
 		this._provRev = this._provRev || {};
 		this._provEdits = this._provEdits || {};
-		var rev = this._provRev[pid] = (this._provRev[pid] || 0) + 1;
-		var edits = this._provEdits[pid] = this._provEdits[pid] || {};
+		var rev = this._provRev[aid] = (this._provRev[aid] || 0) + 1;
+		var edits = this._provEdits[aid] = this._provEdits[aid] || {};
 		edits[(typeof name === 'string' && name) ? name : '*'] = rev;
-		this._provDirty[pid] = true;
-		this.paintProviderSave(pid);
+		this._provDirty[aid] = true;
+		this.paintProviderSave(aid);
 	},
 
-	// The provider's globals options edited after revision `since`; an edit
-	// the plugin did not name counts for all of them.
-	providerEditsSince: function (pid, since) {
-		var edits = (this._provEdits || {})[pid] || {};
-		var all = (this.caps(pid).options || []).filter(function (o) {
-			return o && o.name && o.scope !== 'instance';
+	// The account's options edited after revision `since`; an edit the
+	// plugin did not name counts for all of them.
+	providerEditsSince: function (aid, since) {
+		var edits = (this._provEdits || {})[aid] || {};
+		var all = (this.caps(this.accountProvider(aid)).options || []).filter(function (o) {
+			return o && o.name && o.scope === 'account';
 		}).map(function (o) { return o.name; });
 		if ((edits['*'] || 0) > since)
 			return all;
@@ -3713,13 +4429,13 @@ return view.extend({
 	// The row's Save and Discard, shown while its settings have unsaved
 	// edits, with the reason a save was refused; both are out of reach while
 	// a save runs.
-	paintProviderSave: function (pid, problem) {
-		var r = (this._provRows || {})[pid];
+	paintProviderSave: function (aid, problem) {
+		var r = (this._provRows || {})[aid];
 		if (!r || !r.saveEl)
 			return;
-		var dirty = !!(this._provDirty || {})[pid];
-		var busy = !!(this._provSaving || {})[pid];
-		r.saveEl.classList.toggle('hidden', !dirty && !busy);
+		var dirty = !!(this._provDirty || {})[aid];
+		var busy = !!(this._provSaving || {})[aid];
+		r.saveEl.classList.toggle('hidden', (!dirty && !busy) || !this.accountUsable(aid));
 		(r.saveBtns || []).forEach(function (b) { b.disabled = busy; });
 		if (problem !== undefined) {
 			dom.content(r.saveErr, nodes(problem || ''));
@@ -3727,41 +4443,41 @@ return view.extend({
 		}
 	},
 
-	// Writes this provider's settings, and only them: no instance is
+	// Writes this account's settings, and only them: no instance is
 	// validated, collected or reconnected. The block's collect() fills a
 	// draft of the row's own, which burrow's set_provider_options checks
-	// against the provider's declarations and commits by itself. Nothing is
-	// staged in this browser's uci session, so no other save can carry the
-	// draft and a refused one leaves nothing to take back. Its options take
-	// effect when the backend next reads them (Proton's client version: the
-	// next request).
-	saveProviderSettings: function (pid) {
-		var block = (this._settings || {})[pid];
+	// against the provider's declarations and commits on the account's
+	// section by itself. Nothing is staged in this browser's uci session, so
+	// no other save can carry the draft and a refused one leaves nothing to
+	// take back. Its options take effect when the backend next reads them
+	// (Proton's client version: the next request).
+	saveProviderSettings: function (aid) {
+		var block = (this._settings || {})[aid];
 		this._provSaving = this._provSaving || {};
-		if (!block || this._provSaving[pid])
+		if (!block || this._provSaving[aid] || !this.accountUsable(aid))
 			return Promise.resolve();
 		var problem = (typeof block.validate === 'function') ? (block.validate() || null) : null;
 		if (problem) {
-			this.paintProviderSave(pid, problem);
+			this.paintProviderSave(aid, problem);
 			return Promise.resolve();
 		}
 		// The edits up to here are what this save sends.
-		var rev = (this._provRev || {})[pid] || 0;
+		var rev = (this._provRev || {})[aid] || 0;
 		this._provDraft = this._provDraft || {};
-		this._provDraft[pid] = {};
-		var draft = this._provDraft[pid];
+		this._provDraft[aid] = {};
+		var draft = this._provDraft[aid];
 		try {
 			if (typeof block.collect === 'function')
 				block.collect();
 		} finally {
-			delete this._provDraft[pid];
+			delete this._provDraft[aid];
 		}
-		var label = this.providerLabel(pid);
+		var title = this.accountTitle(aid);
 		var self = this;
-		this._provSaving[pid] = true;
-		this.paintProviderSave(pid, null);
+		this._provSaving[aid] = true;
+		this.paintProviderSave(aid, null);
 		var sent = Object.keys(draft).length
-			? Promise.resolve(callSetProviderOptions(pid, draft))
+			? Promise.resolve(callSetProviderOptions(aid, draft))
 			: Promise.resolve({ ok: true, options: {} });
 		return sent.then(function (res) {
 			// A refusal by rpcd itself (no permission, no such method) comes
@@ -3771,31 +4487,34 @@ return view.extend({
 					: (res && res.error) ? String(res.error) : _('no response');
 				throw new Error(why);
 			}
+			// An answer for an account removed meanwhile lands nowhere.
+			if (!self.acct(aid))
+				return;
 			// What is saved now, as burrow wrote it: the block's new baseline.
 			self._provSaved = self._provSaved || {};
-			var saved = self._provSaved[pid] = self._provSaved[pid] || {};
+			var saved = self._provSaved[aid] = self._provSaved[aid] || {};
 			var written = (res.options && typeof res.options === 'object') ? res.options : draft;
 			Object.keys(written).forEach(function (name) {
 				saved[name] = (written[name] == null) ? '' : String(written[name]);
 			});
-			delete self._provSaving[pid];
+			delete self._provSaving[aid];
 			// An edit made while this save ran is newer than what was sent:
 			// it stays on its control, and the row stays unsaved.
-			var newer = self.providerEditsSince(pid, rev);
-			self.resetProviderBlock(pid, newer);
+			var newer = self.providerEditsSince(aid, rev);
+			self.resetProviderBlock(aid, newer);
 			if (!newer.length)
-				delete (self._provDirty || {})[pid];
-			self.paintProviderSave(pid, null);
-			self.notice(_('The settings of %s are saved.').format(label), 'info', 4000);
+				delete (self._provDirty || {})[aid];
+			self.paintProviderSave(aid, null);
+			self.notice(_('The settings of %s are saved.').format(title), 'info', 4000);
 		}).catch(function (e) {
-			delete self._provSaving[pid];
-			self.paintProviderSave(pid, _('Save failed: %s').format((e && e.message) ? e.message : e));
+			delete self._provSaving[aid];
+			self.paintProviderSave(aid, _('Save failed: %s').format((e && e.message) ? e.message : e));
 		});
 	},
 
-	// The block back on uci, except the options in `keep`.
-	resetProviderBlock: function (pid, keep) {
-		var block = (this._settings || {})[pid];
+	// The block back on what is saved, except the options in `keep`.
+	resetProviderBlock: function (aid, keep) {
+		var block = (this._settings || {})[aid];
 		this._building = true;
 		try {
 			if (block && typeof block.reset === 'function')
@@ -3805,14 +4524,14 @@ return view.extend({
 		}
 	},
 
-	// Puts the provider's settings back on what is saved. The draft lived in
+	// Puts the account's settings back on what is saved. The draft lived in
 	// the row alone, so there is nothing else to take back.
-	discardProviderSettings: function (pid) {
-		if ((this._provSaving || {})[pid])
+	discardProviderSettings: function (aid) {
+		if ((this._provSaving || {})[aid])
 			return;
-		this.resetProviderBlock(pid, []);
-		delete (this._provDirty || {})[pid];
-		this.paintProviderSave(pid, null);
+		this.resetProviderBlock(aid, []);
+		delete (this._provDirty || {})[aid];
+		this.paintProviderSave(aid, null);
 	},
 
 	// ── connection status ────────────────────────────────────────────────
@@ -3871,16 +4590,16 @@ return view.extend({
 		};
 	},
 
-	// The account line of the state card: the plugin's wording when it has
-	// one, the plan otherwise.
-	accountFact: function (pid) {
-		var info = (this.accounts || {})[pid];
-		if (!info)
+	// The plan line of an account (on its row and on the state card): the
+	// plugin's wording when it has one, the plan otherwise.
+	accountFact: function (aid) {
+		var info = (this._acctInfo || {})[aid];
+		if (!info || !this.acct(aid))
 			return null;
-		var pl = this.plugin(pid);
+		var pl = this.accountPlugin(aid);
 		if (pl && typeof pl.renderAccount === 'function') {
 			try {
-				var v = pl.renderAccount(info, this.providerApi(pid));
+				var v = pl.renderAccount(info, this.accountApi(aid));
 				return v ? v : null;
 			} catch (e) {
 				return null;
@@ -3943,9 +4662,10 @@ return view.extend({
 			head.push(st.endpoint);
 
 		var facts = [];
-		var pid = st.provider || this.providerId();
-		if (pid && this.providerOrder().length > 1)
-			facts.push(this.fact(_('Provider'), this.providerLabel(pid)));
+		var aid = st.account || this.accountId();
+		var pid = this.accountProvider(aid) || st.provider || '';
+		if (this.acct(aid) && this.accountOrder().length > 1)
+			facts.push(this.fact(_('Account'), this.accountTitle(aid)));
 		// Whose traffic this is: a connected tunnel says nothing about a
 		// client until it is known which networks go through it.
 		if (st.configured !== false && this.instance)
@@ -3981,16 +4701,31 @@ return view.extend({
 			else
 				this.maybeFetchExternalIp(ipKey);
 		}
-		var acct = pid ? this.accountFact(pid) : null;
+		var acct = aid ? this.accountFact(aid) : null;
 		if (acct)
 			facts.push(this.fact(_('Plan'), acct));
 
 		// Sentences, not facts: what the card has to say in full because
 		// acting on it depends on the wording.
 		var notes = [];
-		if (st.action_required === 'set_provider')
-			notes.push(_('This instance has no usable provider. Choose one below and save.'));
-		else if (st.action_required === 'renew_key')
+		if (st.action_required === 'account_change' && st.account_pending) {
+			// A change of account that stopped part of the way: the
+			// instance runs nothing until it is finished, and its kill
+			// switch, if it has one, keeps its networks offline meanwhile.
+			var target = st.account_pending;
+			notes.push([ _('The change to %s did not finish.').format(this.acct(target) ? this.accountTitle(target) : target),
+				' ', E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'finish-change',
+					click: L.bind(function (ev) {
+						if (ev && ev.preventDefault)
+							ev.preventDefault();
+						return this.changeAccount(st.instance || this.instance, target);
+					}, this) }, nodes(_('Finish'))) ]);
+		} else if (st.action_required === 'account_unavailable') {
+			notes.push(_('This instance\'s account cannot be used: %s.').format(
+				String(((st.session || {}).error) || this.accountStatus(aid).short || '?').replace(/\.$/, '')));
+		} else if (st.action_required === 'set_provider' || st.action_required === 'set_account') {
+			notes.push(_('This instance has no account. Choose one below and save.'));
+		} else if (st.action_required === 'renew_key')
 			notes.push(_('The key registration of this instance has expired, so the tunnel cannot come up. Renew key registers it again with the provider.'));
 		// A hop mode with its own caveat says so (Proton: Tor).
 		var hopNote = st.hop_mode && this.plugin(pid) && this.plugin(pid).hopModes &&
@@ -4073,28 +4808,36 @@ return view.extend({
 
 	// Plan and quota: live calls, refreshed only on demand (page load,
 	// sign-in, connect), never on the status poll.
-	loadAccount: function (pid) {
+	loadAccount: function (aid) {
 		var self = this;
-		pid = pid || this.providerId();
-		var p = this.prov(pid);
-		if (!p || !p.session || p.session.logged_in !== true)
+		aid = aid || this.accountId();
+		var a = this.acct(aid);
+		if (!a || !a.session || a.session.logged_in !== true)
 			return Promise.resolve();
-		this.accounts = this.accounts || {};
-		return callAccount(pid).then(function (res) {
-			self.accounts[pid] = (res && res.ok && res.account) ? res.account : null;
+		this._acctInfo = this._acctInfo || {};
+		return callAccount(aid).then(function (res) {
+			// An answer for an account no longer listed lands nowhere.
+			if (!self.acct(aid))
+				return;
+			self._acctInfo[aid] = (res && res.ok && res.account) ? res.account : null;
 			self.updateStatusBand();
+			var r = (self._provRows || {})[aid];
+			if (r)
+				self.paintAccountRow(aid, r);
 		}).catch(function () {});
 	},
 
 	refreshStatus: function () {
 		var self = this;
-		var ids = this.providerOrder();
+		var ids = this.accountOrder();
 		var inst = this.instance;
+		var seq = this.accountsRequest();
 		return Promise.all([
 			callStatus(inst).catch(function () { return null; }),
 			callInstances().catch(function () { return null; }),
+			callAccounts().catch(function () { return null; }),
 			Promise.all(ids.map(function (id) {
-				return self.usable(id) ? callSessionState(id).catch(function () { return null; }) : null;
+				return self.accountUsable(id) ? callSessionState(id).catch(function () { return null; }) : null;
 			}))
 		]).then(function (res) {
 			if (res[1] && res[1].instances)
@@ -4108,9 +4851,13 @@ return view.extend({
 			} else {
 				self.status = self.statusOf(self.instance) || self.status;
 			}
+			// The accounts as they are now (one added or removed elsewhere),
+			// unless a newer list or a change came first; a session answer
+			// for an account that went meanwhile is dropped.
+			self.acceptAccounts(seq, res[2]);
 			ids.forEach(function (id, i) {
-				if (res[2][i])
-					self.setSession(id, res[2][i]);
+				if (res[3][i])
+					self.setSession(id, res[3][i]);
 			});
 			self.updateInstancesTable();
 			self.updateStatusBand();
@@ -4118,6 +4865,18 @@ return view.extend({
 			// "Next rotation" is a countdown: recompute it on every tick.
 			if (self.rotNextSpan)
 				dom.content(self.rotNextSpan, nodes(self.nextRotationText()));
+			// An account new to this page gets its session now, not a poll
+			// later.
+			return Promise.all(self.accountOrder().filter(function (id) {
+				return ids.indexOf(id) < 0 && self.accountUsable(id) && !self.acct(id).session;
+			}).map(function (id) {
+				return callSessionState(id).catch(function () { return null; }).then(function (st) {
+					self.setSession(id, st);
+				});
+			})).then(function (got) {
+				if (got.length)
+					self.renderBand();
+			});
 		});
 	},
 
@@ -4284,33 +5043,53 @@ return view.extend({
 
 	// LuCI's own two-column form markup, so the page lines up with every
 	// other LuCI page.
-	row: function (labelText, fieldNodes, descText) {
+	// `forId`: the control the title names, so a screen reader reads it as
+	// the control's name.
+	row: function (labelText, fieldNodes, descText, forId) {
 		var field = E('div', { class: 'cbi-value-field' }, nodes(fieldNodes));
 		if (descText)
 			field.appendChild(E('div', { class: 'cbi-value-description' }, nodes(descText)));
 		return E('div', { class: 'cbi-value' }, nodes([
-			E('label', { class: 'cbi-value-title' }, nodes(labelText)),
+			E('label', forId ? { class: 'cbi-value-title', for: forId } : { class: 'cbi-value-title' }, nodes(labelText)),
 			field
 		]));
 	},
 
-	// The provider row: plain text for an instance that has one, a select
-	// for one that does not yet (a fresh install's 'main').
-	buildProviderRow: function () {
-		var saved = uci.get('burrow', this.instance, 'provider') || '';
-		this.providerSel = null;
-		if (saved && !this.formProvider)
-			return this.row(_('Provider'), [ E('span', {}, nodes(this.providerLabel(saved))) ],
-				this.usable(saved) ? null : _('This provider cannot be used from this page: its row on the Providers tab says why.'));
-		this.providerSel = this.providerSelect(this.formProvider || '', {
-			change: L.bind(function () { this.onProviderPick(this.providerSel.value); }, this)
-		});
-		return this.row(_('Provider'), [ this.providerSel ],
-			_('The VPN service this instance uses. It cannot be changed once the instance has connected.'));
+	// The account row: always a select. For an instance without an account
+	// (a fresh install's 'main') the choice is part of the form and saved
+	// with it; for one that has an account, picking another moves it there
+	// through set_instance_account, after a preview of what that changes.
+	buildAccountRow: function () {
+		var bound = this.boundAccount();
+		this.accountSel = null;
+		if (!bound && !this.creatableAccounts().length)
+			return this.row(_('Account'), [ this.noAccountNote() ]);
+		this.accountSel = this.accountSelect(bound || this.formAccount || '', {
+			id: 'bw-form-account', 'data-bw-focus': 'form-account',
+			change: L.bind(function () { return this.onAccountChoice(this.accountSel.value); }, this)
+		}, bound);
+		var desc = bound
+			? (this.accountUsable(bound) ? _('The account this instance signs in and fetches its servers with. Choosing another shows what changes before anything does.')
+				: _('This account cannot be used from this page: its row on the Providers tab says why. Choosing another moves the instance there.'))
+			: _('The account this instance signs in and fetches its servers with.');
+		return this.row(_('Account'), [ this.accountSel ], desc, 'bw-form-account');
 	},
 
-	onProviderPick: function (pid) {
-		this.formProvider = pid || '';
+	onAccountChoice: function (aid) {
+		var bound = this.boundAccount();
+		if (!bound)
+			return this.onAccountPick(aid);
+		// The select keeps showing the account the instance has until a
+		// change is confirmed and done.
+		if (this.accountSel)
+			this.accountSel.value = bound;
+		if (!aid || aid === bound)
+			return Promise.resolve();
+		return this.changeAccount(this.instance, aid);
+	},
+
+	onAccountPick: function (aid) {
+		this.formAccount = aid || '';
 		this._building = false;
 		this.markDirty();
 		var dirty = this._dirty;
@@ -4327,9 +5106,227 @@ return view.extend({
 		}, this));
 	},
 
+	// ── moving an instance to another account ────────────────────────────
+
+	// Ask the core what the instance's settings become on account `aid`
+	// (nothing changes yet), show that, and on "Change account" make the
+	// change with the confirmations the plan asked for. Also what finishes
+	// a change that stopped part of the way.
+	changeAccount: function (inst, aid) {
+		var self = this;
+		if (this._changing)
+			return Promise.resolve();
+		this._changing = true;
+		return Promise.resolve(callSetInstanceAccount(inst, aid, {}, true)).then(function (res) {
+			if (res && typeof res === 'object' && res.ok === true && res.unchanged)
+				return null;
+			if (res && typeof res === 'object' && (res.ok === true || res.code === 'confirm') && res.plan)
+				return self.showAccountChangeModal(inst, aid, res.plan, Array.isArray(res.needs) ? res.needs : []);
+			throw new Error((typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
+				: (res && res.error) ? String(res.error) : _('no response'));
+		}).catch(function (e) {
+			self.notice(_('The change of account was not started: %s').format((e && e.message) || e), 'error');
+		}).then(function () {
+			self._changing = false;
+		});
+	},
+
+	// The plan in plain sentences: what is kept, dropped and changed, and
+	// what needs the user's yes. `plan` is the core's { set, unset, needs }
+	// (burrow.account switch_plan); the words are this page's, so they can
+	// be translated, and they name the instance's own values.
+	planSentences: function (inst, aid, plan, needs) {
+		var out = { changes: [], confirms: [] };
+		var set = (plan && typeof plan.set === 'object' && plan.set) || {};
+		var unset = (plan && Array.isArray(plan.unset)) ? plan.unset : [];
+		var title = this.accountTitle(aid);
+		var pid = this.accountProvider(aid);
+		var oldPid = this.accountProvider(uci.get('burrow', inst, 'account') || '') ||
+			uci.get('burrow', inst, 'provider') || '';
+		var list = function (v) { return Array.isArray(v) ? v : (v ? [ v ] : []); };
+		var hopName = L.bind(function (id) {
+			var pl = this.plugin(pid);
+			return (pl && pl.hopModes && pl.hopModes[id] && pl.hopModes[id].label) || id;
+		}, this);
+		var names = L.bind(function (codes) {
+			return this.nameList(codes.map(L.bind(function (c) {
+				var n = this.locationNames(c.length === 2 ? c : c.split('-')[0], c.length === 2 ? null : c);
+				return n.filter(Boolean).join(' / ') || c;
+			}, this)));
+		}, this);
+
+		var pin = uci.get('burrow', inst, 'fixed_server');
+		if (unset.indexOf('fixed_server') >= 0)
+			out.changes.push(_('The pinned server %s is dropped: a server belongs to one account\'s list. Rotation can be switched on again afterwards.').format(pin || ''));
+		[ [ 'locations', _('locations') ], [ 'entry_locations', _('entry locations') ] ].forEach(L.bind(function (w) {
+			var had = list(uci.get('burrow', inst, w[0]));
+			if (!had.length)
+				return;
+			var kept = Object.prototype.hasOwnProperty.call(set, w[0]) ? list(set[w[0]])
+				: (unset.indexOf(w[0]) >= 0 ? [] : had);
+			var dropped = had.filter(function (c) { return kept.indexOf(c) < 0; });
+			if (!dropped.length)
+				out.changes.push(_('The %s are kept: %s.').format(w[1], names(kept)));
+			else if (kept.length)
+				out.changes.push(_('The %s keep %s and drop %s, which %s does not offer.').format(w[1],
+					names(kept), names(dropped), title));
+			else
+				out.changes.push(_('The %s (%s) are dropped: %s does not offer them, or has no server list yet. Until you pick new ones, any of its servers may be used.')
+					.format(w[1], names(dropped), title));
+		}, this));
+		if (unset.indexOf('country_code') >= 0 || unset.indexOf('city_code') >= 0)
+			out.changes.push(_('The country and city chosen in an older version of the settings are cleared.'));
+		if (set.hop_mode && !needs.some(function (n) { return n.what === 'hop_mode'; }))
+			out.changes.push(_('The connection type becomes %s.').format(hopName(set.hop_mode)));
+		if (set.vpn_dns && set.vpn_dns !== 'off')
+			out.changes.push(_('The VPN DNS becomes the resolver %s offers.').format(title));
+		if (oldPid && oldPid !== pid && unset.some(function (o) { return o.indexOf(oldPid + '_') === 0; }))
+			out.changes.push(_('This instance\'s own settings for %s are dropped.').format(this.providerLabel(oldPid)));
+
+		needs.forEach(L.bind(function (n) {
+			if (n.what === 'hop_mode')
+				out.confirms.push(_('%s does not offer the connection type %s. It becomes %s.')
+					.format(title, hopName(n.current) || n.current, hopName(n.proposed)));
+			else if (n.what === 'require_ipv6')
+				out.confirms.push(_('%s cannot carry IPv6 in this connection type, so servers with IPv6 are no longer required.').format(title));
+			else if (n.what === 'vpn_dns')
+				out.confirms.push(_('%s offers no VPN DNS, so it is turned off: name lookups go to your usual resolver while the tunnel is up.').format(title));
+			else
+				out.confirms.push(_('%s changes to %s.').format(String(n.what), String(n.proposed)));
+		}, this));
+		return out;
+	},
+
+	showAccountChangeModal: function (inst, aid, plan, needs) {
+		var title = this.accountTitle(aid);
+		var st = this.statusOf(inst) || {};
+		var say = this.planSentences(inst, aid, plan, needs);
+		var from = uci.get('burrow', inst, 'account') || '';
+		var lines = [];
+		lines.push(E('p', {}, nodes(this.acct(from)
+			? _('%s moves from %s to %s.').format(inst, this.accountTitle(from), title)
+			: _('%s moves to %s.').format(inst, title))));
+		var reg = st.registration || {};
+		if (reg.present)
+			lines.push(E('p', {}, nodes(_('Its key is taken off the old account and registered with %s at the next connection.').format(title))));
+		if (say.changes.length)
+			lines.push(E('ul', { class: 'bw-plan' }, nodes(say.changes.map(function (t) {
+				return E('li', {}, nodes(t));
+			}))));
+		if (say.confirms.length)
+			lines.push(E('div', { class: 'alert-message warning bw-plan-confirm' }, nodes([
+				E('p', {}, nodes(_('Changing the account also means:'))),
+				E('ul', {}, nodes(say.confirms.map(function (t) { return E('li', {}, nodes(t)); })))
+			])));
+		// What happens between the switch and the next connection. Enabled is
+		// what the core reads: '1', and nothing else.
+		if (uci.get('burrow', inst, 'enabled') === '1')
+			lines.push(E('p', {}, nodes(uci.get('burrow', inst, 'killswitch') === '1'
+				? _('Until %s connects, the kill switch keeps this instance\'s networks offline.').format(title)
+				: _('Until %s connects, this instance\'s networks use your internet connection without the VPN.').format(title))));
+		if (this.accountStatus(aid).attention)
+			lines.push(E('p', {}, nodes(_('%s: %s. Settle that on the Providers tab, or the instance cannot connect.')
+				.format(title, this.accountStatus(aid).short))));
+		if (this._dirty && inst === this.instance)
+			lines.push(E('p', {}, nodes(_('Your unsaved changes in this form are discarded.'))));
+		var confirm = {};
+		needs.forEach(function (n) { confirm[n.what] = n.proposed; });
+		ui.showModal(_('Move %s to %s?').format(inst, title), lines.concat([
+			E('div', { class: 'right' }, nodes([
+				E('button', { class: 'cbi-button', 'data-bw-focus': 'change-cancel', click: ui.hideModal }, nodes(_('Cancel'))),
+				' ',
+				E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'change-go',
+					click: L.bind(function () {
+						ui.hideModal();
+						return this.doAccountChange(inst, aid, confirm, (plan && plan.notes) || []);
+					}, this) }, nodes(_('Change account')))
+			]))
+		]));
+	},
+
+	// The change itself. On success the form is rebuilt from what the core
+	// wrote and, for an enabled instance, an apply brings the tunnel up on
+	// the new account. A change that stopped part of the way says where; the
+	// state card then offers Finish.
+	// `previewed`: the notes of the plan the dialog showed; what the change
+	// answers beyond them (the old device left on the old account, say) is
+	// said after it.
+	doAccountChange: function (inst, aid, confirm, previewed) {
+		var self = this;
+		var title = this.accountTitle(aid);
+		var n = this.notice(_('Moving %s to %s…').format(inst, title), 'info');
+		this.pauseStatusPoll();
+		return Promise.resolve(callSetInstanceAccount(inst, aid, confirm || {}, false)).then(function (res) {
+			self.dismiss(n);
+			if (res && typeof res === 'object' && res.code === 'confirm' && res.plan) {
+				// The plan changed since the preview (a list arrived, say):
+				// it is shown again rather than confirmed blindly.
+				self.resumeStatusPoll();
+				return self.showAccountChangeModal(inst, aid, res.plan, Array.isArray(res.needs) ? res.needs : []);
+			}
+			var ok = res && typeof res === 'object' && res.ok === true;
+			var why = (typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
+				: (res && res.error) ? String(res.error) : _('no response');
+			// A refusal at stage 0 (the target's device limit, a reload owed,
+			// the target gone) changed nothing; a later stage left the change
+			// part done, and the state card offers to finish it.
+			if (!ok && res && typeof res === 'object' && res.stage === 0)
+				self.notice(_('The account of %s was not changed: %s').format(inst, why), 'error');
+			else if (!ok)
+				self.notice(_('The change of account did not finish: %s').format(why), 'error');
+			uci.unload('burrow');
+			return uci.load('burrow').then(function () {
+				if (inst === self.instance) {
+					self.formAccount = self.defaultFormAccount();
+					self._dirty = false;
+					if (self.saveBtn)
+						self.saveBtn.disabled = true;
+					if (self.discardBtn)
+						self.discardBtn.disabled = true;
+					self.formTicket();
+					return self.ensureLocations().then(function (current) {
+						if (current && inst === self.instance)
+							dom.content(self.formNode, nodes(self.buildFormSections()));
+					});
+				}
+			}).then(function () {
+				self.resumeStatusPoll();
+				return self.refreshStatus();
+			}).then(function () {
+				if (!ok)
+					return;
+				var on = uci.get('burrow', inst, 'enabled') === '1';
+				self.notice(on ? _('%s now uses %s. Connecting…').format(inst, title)
+					: _('%s now uses %s.').format(inst, title), 'info', 5000);
+				var shown = Array.isArray(previewed) ? previewed : [];
+				var more = Array.isArray(res.notes) ? res.notes.filter(function (t) {
+					return typeof t === 'string' && t && shown.indexOf(t) < 0; }) : [];
+				if (more.length)
+					self.notice(_('%s now uses %s, but: %s.').format(inst, title, more.join('; ')), 'warning');
+				if (!on)
+					return;
+				if (inst === self.instance)
+					self.forgetExternalIp();
+				return self.applyAsync(inst).then(function (r) {
+					if (r && r.state === 'success')
+						self.notice(_('Connected via %s.').format(r.gateway || '?'), 'info', 4000);
+					else
+						self.notice(_('Could not connect: %s').format((r && r.error) || _('unknown error')), 'warning');
+					return self.refreshStatus();
+				});
+			});
+		}).catch(function (e) {
+			self.dismiss(n);
+			self.resumeStatusPoll();
+			self.notice(_('The change of account did not finish: %s').format((e && e.message) || e), 'error');
+			return self.refreshStatus();
+		});
+	},
+
 	buildConnection: function () {
 		var pid = this.providerId();
-		var providerRow = this.buildProviderRow();
+		var aid = this.accountId();
+		var accountRow = this.buildAccountRow();
 		// The persisted state is read here rather than in render(), because
 		// the whole form is rebuilt on discard and must start from uci again.
 		this.hopValue = uci.get('burrow', this.instance, 'hop_mode') || '';
@@ -4342,14 +5339,14 @@ return view.extend({
 		this.srvClear = null;
 		this.entrySel = null;
 
-		if (!pid || !this.usable(pid)) {
+		if (!pid || !this.accountUsable(aid)) {
 			return E('fieldset', { class: 'cbi-section' }, nodes([
 				E('legend', {}, nodes(_('Connection'))),
 				E('div', { class: 'cbi-section-node' }, nodes([
-					providerRow,
+					accountRow,
 					this.row('', [ E('span', { class: 'bw-inline-note' },
-						nodes(pid ? _('Locations and servers appear once this provider can be used.')
-							: _('Choose the provider first; its locations and servers appear then.'))) ])
+						nodes(this.acct(aid) ? _('Locations and servers appear once this account can be used.')
+							: _('Choose the account first; its locations and servers appear then.'))) ])
 				]))
 			]));
 		}
@@ -4418,7 +5415,7 @@ return view.extend({
 		this.refreshServerList();
 		this.updateEntryRow();
 
-		var rows = [ providerRow ];
+		var rows = [ accountRow ];
 		if (modes.length > 1)
 			rows.push(this.row(_('Hop mode'), [ this.hopSeg, this.hopNote ]));
 		rows.push(this.row(_('Locations'), [
@@ -4504,19 +5501,20 @@ return view.extend({
 	buildInstanceSettings: function () {
 		this._instSettings = null;
 		var pid = this.providerId();
-		var pl = (pid && this.usable(pid)) ? this.plugin(pid) : null;
+		var aid = this.accountId();
+		var pl = this.accountUsable(aid) ? this.accountPlugin(aid) : null;
 		if (!pl || typeof pl.renderInstanceSettings !== 'function')
 			return '';
 		var block = null;
 		try {
-			block = pl.renderInstanceSettings(this.instanceApi(pid)) || null;
+			block = pl.renderInstanceSettings(this.instanceApi(aid)) || null;
 		} catch (e) {
 			block = null;
 		}
 		if (!block || !block.node)
 			return '';
 		this._instSettings = block;
-		return E('fieldset', { class: 'cbi-section bw-inst-settings', 'data-provider': pid }, nodes([
+		return E('fieldset', { class: 'cbi-section bw-inst-settings', 'data-provider': pid, 'data-account': aid }, nodes([
 			E('legend', {}, nodes(_('%s settings').format(this.providerLabel(pid)))),
 			E('div', { class: 'cbi-section-node' }, nodes([ block.node ]))
 		]));
@@ -4986,7 +5984,8 @@ return view.extend({
 		this.dnsSel.value = dnsMode;
 		showAddrs();
 
-		var pid = this.providerId();
+		var aid = this.accountId();
+		var listed = this.accountUsable(aid);
 		var body = E('div', { class: 'cbi-section-node' }, nodes([
 			this.row(_('Interface name'), [ this.input('interface', 'text', g('interface', 'burrow')) ],
 				_('Name of the managed WireGuard interface. Changing it after setup recreates the tunnel under the new name and leaves the old interface\'s firewall and routing objects behind.')),
@@ -5005,9 +6004,9 @@ return view.extend({
 			this.row(_('Server cache'), [
 				E('div', { class: 'bw-inline' }, nodes([
 					this.cacheRow,
-					pid ? E('button', { class: 'cbi-button', click: L.bind(this.refreshCache, this) }, nodes(_('Update server list'))) : ''
+					listed ? E('button', { class: 'cbi-button', click: L.bind(this.refreshCache, this) }, nodes(_('Update server list'))) : ''
 				]))
-			], pid ? _('The server list of %s.').format(this.providerLabel(pid)) : ''),
+			], listed ? _('The server list of %s.').format(this.accountTitle(aid)) : ''),
 			this.row(_('DNS'), [ this.dnsSel, this.dnsAddrs ],
 				_('Which resolver to use while connected. The provider\'s resolvers only work through the tunnel.'))
 		]));
@@ -5041,7 +6040,7 @@ return view.extend({
 		var btn = ev.target;
 		btn.disabled = true;
 		dom.content(this.cacheRow, nodes(_('Refreshing…')));
-		return this.handleRefreshLocations(this.providerId()).then(L.bind(function () {
+		return this.handleRefreshLocations(this.accountId()).then(L.bind(function () {
 			btn.disabled = false;
 			if (this.cacheRow)
 				dom.content(this.cacheRow, nodes(this.cacheSummary()));
@@ -5085,7 +6084,7 @@ return view.extend({
 		return uci.load('burrow').then(L.bind(function () {
 			if (!unedited())
 				return false;
-			this.formProvider = this.defaultFormProvider();
+			this.formAccount = this.defaultFormAccount();
 			return this.ensureLocations();
 		}, this)).then(L.bind(function (current) {
 			if (!current || !unedited())
@@ -5119,8 +6118,11 @@ return view.extend({
 		if (ib && typeof ib.collect === 'function')
 			ib.collect();
 
-		if (this.formProvider && !uci.get('burrow', inst, 'provider'))
-			uci.set('burrow', inst, 'provider', this.formProvider);
+		// An instance without an account takes the one picked in its form.
+		// Moving an instance that has one is set_instance_account's, never
+		// a plain write.
+		if (this.formAccount && !this.boundAccount())
+			uci.set('burrow', inst, 'account', this.formAccount);
 
 		if (this.hopSeg)
 			uci.set('burrow', inst, 'hop_mode', this.hopMode());
@@ -5209,8 +6211,8 @@ return view.extend({
 	saveProblem: function () {
 		if (this._formLoading)
 			return _('The settings of this instance are still loading.');
-		if (!this.providerId())
-			return _('Choose the provider of this instance first.');
+		if (!this.acct(this.accountId()))
+			return _('Choose the account of this instance first.');
 		if (this.poolChips) {
 			// A location set that resolves to nothing in the current mode
 			// would leave the backend with no candidates at all.
@@ -5253,7 +6255,7 @@ return view.extend({
 		}).then(function () {
 			if (unedited()) {
 				self._dirty = false;
-				self.formProvider = self.defaultFormProvider();
+				self.formAccount = self.defaultFormAccount();
 			}
 			self.clearChangeIndicator();
 			self.dismiss(p);
@@ -5300,7 +6302,11 @@ return view.extend({
 			this.providerIds.push(p.id);
 		}, this));
 		this.instances = data.instances || [];
-		this.accounts = {};
+		this.accts = {};
+		this.accountIds = [];
+		this.setAccounts(data.accounts || []);
+		this._acctInfo = {};
+		this._plugins = {};
 		this._settings = {};
 		this._provDirty = {};
 		this._provRows = {};
@@ -5309,7 +6315,7 @@ return view.extend({
 		// The first instance is the one the page opens on.
 		this.instance = this.instances.length ? this.instances[0].instance : 'main';
 		this.status = this.statusOf(this.instance) || {};
-		this.formProvider = data.formProvider || '';
+		this.formAccount = data.formAccount || '';
 		this.locations = data.locations || {};
 		this.locationsFor = data.locationsFor || null;
 		this.forgetExternalIp();
@@ -5327,6 +6333,12 @@ return view.extend({
 		this.formNode = E('div', {});
 		dom.content(this.formNode, nodes(this.buildFormSections()));
 		this.provListEl = E('div', { class: 'bw-prov-list' });
+		this.addAcctBtn = E('button', { class: 'cbi-button cbi-button-add', 'data-bw-focus': 'add-account',
+			click: L.bind(function (ev) {
+				if (ev && ev.preventDefault)
+					ev.preventDefault();
+				return this.showAddAccountModal();
+			}, this) }, nodes('+ ' + _('Add account')));
 
 		var tabMenu = this.buildTabMenu();
 		this.tabPanels = {
@@ -5343,9 +6355,10 @@ return view.extend({
 			providers: E('div', { id: 'bw-panel-providers', role: 'tabpanel',
 				'aria-labelledby': 'bw-tab-providers' }, nodes([
 				E('fieldset', { class: 'cbi-section' }, nodes([
-					E('legend', {}, nodes(_('VPN providers'))),
+					E('legend', {}, nodes(_('Provider accounts'))),
 					E('div', { class: 'cbi-section-node' }, nodes([
 						this.provListEl,
+						E('div', { class: 'bw-prov-add' }, nodes([ this.addAcctBtn ])),
 						E('p', { class: 'bw-prov-more' }, nodes(
 							_('Other providers come as packages named burrow-<name>. Install one and reload this page.')))
 					]))
@@ -5382,8 +6395,8 @@ return view.extend({
 		this.updateInstancesTable();
 		this.updateStatusBand();
 		// Limits arrive out of band; the plan line appears once known.
-		this.providerOrder().forEach(L.bind(function (pid) {
-			this.loadAccount(pid);
+		this.accountOrder().forEach(L.bind(function (aid) {
+			this.loadAccount(aid);
 		}, this));
 		// The bound function is kept because poll.remove() matches on
 		// identity, and an apply takes this poller off the queue meanwhile.

@@ -5,16 +5,20 @@
 # server-list cache options (cache_dir, cache_refresh_interval) are shared
 # and read from this section.
 #
-# Secrets are NEVER stored here: a provider's session and tokens live in its
-# root-only state file under /etc/burrow, and the WireGuard private key lives
-# on the managed interface in /etc/config/network.
+# Accounts are `config account '<id>'` sections (option provider, the id of
+# an installed provider package, and option label), added from the page or
+# with `ubus call burrow create_account`; an instance names the one it uses.
+#
+# Secrets are NEVER stored here: an account's session and tokens live in its
+# root-only state file under /etc/burrow/accounts, and the WireGuard private
+# key lives on the managed interface in /etc/config/network.
 config instance 'main'
-	# The VPN service this instance uses: the id of an installed provider
-	# package. There is no default: until one is set the instance is not
-	# runnable, and burrow says so instead of guessing a service.
-	option provider ''
+	# The account this instance uses: the id of a `config account` section.
+	# There is no default: until one is set the instance is not runnable, and
+	# burrow says so instead of guessing a service.
+	option account ''
 	# Master switch. A fresh install ships disabled so no tunnel starts and
-	# no routing changes happen before a provider is chosen and signed in.
+	# no routing changes happen before an account is chosen and signed in.
 	option enabled '0'
 	# Managed WireGuard interface (UCI section name in /etc/config/network).
 	option interface 'burrow'
@@ -113,7 +117,7 @@ config instance 'main'
 	option cache_dir ''
 	option cache_refresh_interval '21600'
 	# A provider's own options are named <provider>_<option> and live in
-	# this section (shared) or in an instance section, as the provider
+	# the account's section or in an instance section, as the provider
 	# declares them; each provider package documents its own.
 	# Stamped by the migration/uci-defaults script; gates one-shot migrations.
 	# option config_version '3'

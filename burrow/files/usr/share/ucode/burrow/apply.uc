@@ -905,7 +905,9 @@ function registration_dns(res) {
 // that debt could not be recorded, a DNS variant bound to the registration
 // whose resolvers are not the ones in force there.
 function owes(uci, res, rec) {
-	if (type(rec) != 'object' || rec.pending != null)
+	// A record of another account is not this instance's to activate: its
+	// resolvers and its device are that account's.
+	if (type(rec) != 'object' || rec.pending != null || !_registration.same_owner(rec, res))
 		return false;
 	if (_registration.owed(rec))
 		return true;
@@ -1050,10 +1052,11 @@ function apply_inner(uci, instance) {
 	};
 
 	if (s.fixed_server && s.fixed_server != '') {
-		let relay = by_id(cache, s.fixed_server);
+		let relay = by_id(cache, s.fixed_server, s.tier);
 		if (!relay)
 			return { state: 'failure', error: cache.error ? list_unreadable(cache)
-				: 'configured server not found in cache' };
+				: ((s.tier != null && by_id(cache, s.fixed_server)) ? 'the pinned server is not in this account\'s plan'
+					: 'configured server not found in cache') };
 		// A pin never moves an instance into another fleet: the pinned server
 		// has to serve the instance's hop mode.
 		if (index(relay.hop_modes || [], s.hop_mode) < 0)
@@ -1632,44 +1635,37 @@ function clear_credentials(uci, instance, wait_ms) {
 	return out;
 }
 
-// Create an additional VPN instance (interface pv_<name>) of `provider`.
+// Create an additional VPN instance (interface pv_<name>) on `account`.
 // Committed atomically here (not via the UI's staged-apply machinery, whose
 // rollback window makes programmatic section creation fragile).
 //
-// Every instance takes one of the account's device slots, so a provider that
-// declares a device_limit gets no more instances than it has slots: the
+// Every instance takes one of its account's device slots, so a provider that
+// declares a device_limit gets no more instances on one account than it has
+// slots — an unfinished move to the account counts toward it too: the
 // refusal carries code 'device_limit', which leads the UI to the device
-// list. Without a provider the instance is created but not runnable until
-// one is set.
-function create_instance(uci, name, provider, wait_ms) {
+// list. Without an account the instance is created but not runnable until
+// one is set. Under the instance's lock, then the accounts lock for the
+// check and the commit: an account being removed is never taken.
+function create_instance(uci, name, account, wait_ms) {
 	let valid = validate_instance(name);
 	if (!valid || valid != name)
 		return { error: 'invalid instance name' };
 	if (name == 'globals' || name == 'accounts')
 		return { error: 'this name is reserved' };
-	// Under the instance's lock: a deletion of the same name finishes before
-	// the name is checked and taken.
 	let out = _registration.with_instance(name, function() {
 		reread(uci);
 		if (uci.get('burrow', name) != null)
 			return { error: 'an instance with this name already exists' };
-		let prov = null;
-		if (provider != null && provider != '') {
-			let r = _instance.provider(provider);
+		let acct = null, prov = null;
+		if (account != null && account != '') {
+			acct = _common.validate_account_id(account);
+			let pid = acct ? _common.account_provider(uci, acct) : null;
+			if (!pid)
+				return { error: 'no such account', code: 'invalid_input' };
+			let r = _instance.provider(pid);
 			if (!r.ok)
-				return { error: join('; ', r.problems) };
+				return { error: join('; ', r.problems), code: 'account_unavailable' };
 			prov = r.provider;
-			let limit = prov.capabilities.device_limit;
-			if (type(limit) == 'int' && limit > 0) {
-				let used = 0;
-				for (let other in _common.list_instances(uci))
-					if (load_settings(uci, other).provider == prov.id)
-						used++;
-				if (used >= limit)
-					return { error: sprintf('%s allows %d device(s) and %d instance(s) already use them; ' +
-						'remove a device or an instance first', prov.name, limit, used),
-						code: 'device_limit' };
-			}
 		}
 
 		let iface = validate_interface('pv_' + name);
@@ -1682,12 +1678,31 @@ function create_instance(uci, name, provider, wait_ms) {
 		if (taken || uci.get('network', iface) != null)
 			return { error: 'interface ' + iface + ' already exists' };
 
-		uci.set('burrow', name, 'instance');
-		uci.set('burrow', name, 'interface', iface);
-		uci.set('burrow', name, 'provider', prov ? prov.id : '');
-		uci.set('burrow', name, 'enabled', prov ? '1' : '0');
-		uci.commit('burrow');
-		return { ok: true, instance: name, interface: iface, provider: prov ? prov.id : null };
+		return _common.with_accounts_lock(function() {
+			reread(uci);
+			if (acct) {
+				if (_common.account_dead(acct) || uci.get('burrow', acct) != 'account')
+					return { error: 'the account is being removed', code: 'account_removed' };
+				let limit = prov.capabilities.device_limit;
+				if (type(limit) == 'int' && limit > 0) {
+					let used = _common.account_slots_used(uci, acct, null);
+					if (used >= limit)
+						return { error: sprintf('%s allows %d device(s) per account and %d instance(s) of this ' +
+							'account already use them; remove a device or an instance first', prov.name, limit, used),
+							code: 'device_limit' };
+				}
+			}
+			uci.set('burrow', name, 'instance');
+			uci.set('burrow', name, 'interface', iface);
+			if (acct)
+				uci.set('burrow', name, 'account', acct);
+			uci.set('burrow', name, 'enabled', acct ? '1' : '0');
+			if (!uci.commit('burrow')) {
+				uci.revert('burrow');
+				return { error: 'the configuration could not be written' };
+			}
+			return { ok: true, instance: name, interface: iface, account: acct, provider: prov ? prov.id : null };
+		});
 	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (type(out.error) == 'object')
 		return { error: out.error.message, code: out.error.code };

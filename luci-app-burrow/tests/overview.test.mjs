@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // The whole page, loaded and rendered through the harness the way LuCI
-// loads it: load() asks rpcd for the providers and instances and requires
-// each provider's plugin, render() builds every card and section. What the
-// user sees is asserted, so a view that throws, renders the wrong provider,
-// or loses one of two providers fails here, not on a router.
+// loads it: load() asks rpcd for the providers, the accounts and the
+// instances and requires each provider's plugin, render() builds every card
+// and section. What the user sees is asserted, so a view that throws,
+// renders the wrong account, or loses one of two fails here, not on a
+// router.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,9 +16,9 @@ globalThis.document = globalThis.document || { addEventListener() {} };
 
 function backend(over) {
 	return Object.assign({
-		providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 1,
+		providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 2,
 			capabilities: F.caps(), rpc: [] } ] },
-		instances: { instances: [ { instance: 'main', provider: 'acme', state: 'connected',
+		instances: { instances: [ { instance: 'main', provider: 'acme', account: 'acme1', state: 'connected',
 			configured: true, enabled: true, gateway: 'AC#1' } ] },
 		session_state: { logged_in: false, action: 'login', provider: 'acme' },
 		locations: F.tree([ F.row('nl', 'NL', { standard: { count: 3, load: 40 } }, 1) ]),
@@ -70,36 +71,45 @@ test('a provider whose plugin is missing is shown with the reason, and cannot be
 
 test('a plugin written for another contract version is refused', async () => {
 	const { ctx, node } = await page({ rpc: backend(),
-		plugins: { 'burrow.provider.acme': F.plugin({ contract_version: 2 }) } });
+		plugins: { 'burrow.provider.acme': F.plugin({ contract_version: 1 }) } });
 	assert.equal(ctx.usable('acme'), false);
 	assert.equal(ctx.prov('acme').pluginProblem, 'version');
 	assert.match(text(node), /written for another version of burrow/);
 });
 
-test('a provider the backend cannot load says why', async () => {
-	const { node } = await page({ rpc: backend({ providers: { providers: [
-		{ id: 'acme', unavailable: true, problems: [ 'capabilities.login is missing' ] } ] } }),
-		plugins: { 'burrow.provider.acme': F.plugin() } });
-	assert.match(text(node), /could not be loaded: capabilities\.login is missing/);
+test('an account whose provider the backend cannot load says why, and offers Remove', async () => {
+	const { node, ctx } = await page({ rpc: backend({
+		providers: { providers: [ { id: 'acme', unavailable: true, problems: [ 'capabilities.login is missing' ] } ] },
+		accounts: { accounts: [ { id: 'acme1', label: 'Acme VPN', provider: 'acme', available: false,
+			reason: 'capabilities.login is missing', held: false, instances: [ 'main' ] } ] } }),
+	plugins: { 'burrow.provider.acme': F.plugin() } });
+	assert.match(text(node), /cannot be loaded: capabilities\.login is missing/);
+	const row = findAllClass(ctx.provListEl, 'bw-prov')[0];
+	assert.deepEqual(findAllClass(findAllClass(row, 'bw-prov-act')[0], 'cbi-button').map(text), [ 'Remove' ]);
+	assert.equal(ctx.accountUsable('acme1'), false);
+	assert.deepEqual(ctx.creatableAccounts(), [], 'an unavailable account was offered for an instance');
 });
 
-test('instances of two providers live side by side, each named with its provider', async () => {
+test('instances of two accounts live side by side, each named with its account', async () => {
 	const two = backend({
 		providers: { providers: [
-			{ id: 'acme', name: 'Acme VPN', contract_version: 1, capabilities: F.caps(), rpc: [] },
-			{ id: 'zeta', name: 'Zeta', contract_version: 1, capabilities: F.caps({ login: 'account_number' }), rpc: [] }
+			{ id: 'acme', name: 'Acme VPN', contract_version: 2, capabilities: F.caps(), rpc: [] },
+			{ id: 'zeta', name: 'Zeta', contract_version: 2, capabilities: F.caps({ login: 'account_number' }), rpc: [] }
 		] },
 		instances: { instances: [
-			{ instance: 'main', provider: 'acme', state: 'connected', configured: true, enabled: true },
-			{ instance: 'media', provider: 'zeta', state: 'disconnected', configured: true, enabled: true }
+			{ instance: 'main', provider: 'acme', account: 'acme1', state: 'connected', configured: true, enabled: true },
+			{ instance: 'media', provider: 'zeta', account: 'zeta1', state: 'disconnected', configured: true, enabled: true }
 		] }
 	});
-	const { node, ctx } = await page({ rpc: two, plugins: {
+	const uci = F.uciWith({ locations: [ 'nl' ] });
+	uci.burrow.zeta1 = { '.type': 'account', provider: 'zeta', label: 'Zeta' };
+	uci.burrow.media = { '.type': 'instance', account: 'zeta1' };
+	const { node, ctx } = await page({ uci, rpc: two, plugins: {
 		'burrow.provider.acme': F.plugin(),
 		'burrow.provider.zeta': F.plugin({ id: 'zeta', label: 'Zeta' })
 	} });
-	const cards = findAllClass(node, 'bw-prov').filter((n) => n.attrs['data-provider']);
-	assert.deepEqual(cards.map((c) => c.attrs['data-provider']), [ 'acme', 'zeta' ]);
+	const cards = findAllClass(node, 'bw-prov').filter((n) => n.attrs['data-account']);
+	assert.deepEqual(cards.map((c) => c.attrs['data-account']), [ 'acme1', 'zeta1' ]);
 	const rows = findAllClass(ctx.instancesNode, 'bw-inst-row').map(text);
 	assert.match(rows[0], /main.*Acme VPN/);
 	assert.match(rows[1], /media.*Zeta/);
@@ -107,7 +117,7 @@ test('instances of two providers live side by side, each named with its provider
 
 test('a provider without a sign-in gets a row with no sign-in, and nothing asks for one', async () => {
 	const { node, ctx } = await page({ rpc: backend({ providers: { providers: [
-		{ id: 'acme', name: 'Acme VPN', contract_version: 1, capabilities: F.caps({ login: 'none' }), rpc: [] } ] } }),
+		{ id: 'acme', name: 'Acme VPN', contract_version: 2, capabilities: F.caps({ login: 'none' }), rpc: [] } ] } }),
 		plugins: { 'burrow.provider.acme': F.plugin() } });
 	const rows = findAllClass(node, 'bw-prov').filter((n) => n.attrs['data-provider']);
 	assert.equal(rows.length, 1);
@@ -117,8 +127,18 @@ test('a provider without a sign-in gets a row with no sign-in, and nothing asks 
 });
 
 test('with no provider installed the page says what to install, on both tabs', async () => {
-	const { ctx } = await page({ rpc: backend({ providers: { providers: [] } }), plugins: {} });
+	const { ctx } = await page({ uci: { burrow: { main: { '.type': 'instance', account: '' } } },
+		rpc: backend({ providers: { providers: [] } }), plugins: {} });
 	assert.match(text(ctx.attnEl), /Install one \(burrow-<provider>\)/);
-	assert.match(text(ctx.tabPanels.providers), /No provider package is installed/);
+	assert.match(text(ctx.tabPanels.providers), /Nothing added yet, and no provider package is installed/);
 	assert.match(text(ctx.tabPanels.providers), /packages named burrow-<name>/);
+});
+
+test('with a provider installed and no account added, the tab says so and offers Add account', async () => {
+	const { ctx } = await page({ uci: { burrow: { main: { '.type': 'instance', account: '' } } },
+		rpc: backend(), plugins: { 'burrow.provider.acme': F.plugin() } });
+	assert.equal(text(findAllClass(ctx.provListEl, 'bw-prov-none')[0]), 'Nothing added yet.');
+	assert.equal(findAllClass(ctx.provListEl, 'bw-prov').length, 0, 'an installed provider shows as a row of its own');
+	assert.equal(text(ctx.addAcctBtn), '+ Add account');
+	assert.ok(ctx.tabPanels.providers.contains(ctx.addAcctBtn));
 });

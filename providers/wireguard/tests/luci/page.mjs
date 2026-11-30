@@ -74,13 +74,14 @@ export async function wgPage(opts) {
 	opts = opts || {};
 	const be = opts.backend || backend(opts.configs);
 	const L = loadView({
-		uci: { burrow: { main: Object.assign({ '.type': 'instance', provider: 'wireguard', locations: [ 'de' ] },
+		uci: { burrow: { wireguard1: { '.type': 'account', provider: 'wireguard', label: 'WireGuard' },
+			main: Object.assign({ '.type': 'instance', account: 'wireguard1', locations: [ 'de' ] },
 			opts.instance || {}) } },
 		plugins: { 'burrow.provider.wireguard': PLUGIN },
 		rpc: Object.assign({
-			providers: { providers: [ { id: 'wireguard', name: 'WireGuard', contract_version: 1, capabilities: CAPS,
+			providers: { providers: [ { id: 'wireguard', name: 'WireGuard', contract_version: 2, capabilities: CAPS,
 				rpc: [ 'import', 'list', 'remove' ] } ] },
-			instances: { instances: [ { instance: 'main', provider: 'wireguard', state: 'connected', configured: true,
+			instances: { instances: [ { instance: 'main', provider: 'wireguard', account: 'wireguard1', state: 'connected', configured: true,
 				enabled: true, gateway: 'home.1', hop_mode: 'standard' } ] },
 			session_state: { logged_in: true, provider: 'wireguard' },
 			locations: TREE,
@@ -96,7 +97,9 @@ export async function wgPage(opts) {
 	ctx.notice = function (t, kind) { this._notices.push({ kind: kind || 'info', text: String(t) }); return {}; };
 	const page = ctx.render(await ctx.load());
 	await settle();
-	return { L, ctx, page, be, plugin: ctx.plugin('wireguard') };
+	// The plugin object of the account's row: what the plugin keeps on
+	// `this` is that account's.
+	return { L, ctx, page, be, plugin: ctx.accountPlugin('wireguard1') };
 }
 
 export function settle() {

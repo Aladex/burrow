@@ -8,8 +8,12 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { cursor } from 'uci';
-import { unlink, readfile } from 'fs';
+import { unlink, readfile, writefile, mkdir } from 'fs';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
@@ -34,7 +38,8 @@ const statedir = getenv('BURROW_STATE_DIR') || '/etc/burrow';
 function local_calls(what) {
 	let doc = null;
 	try {
-		doc = json(readfile(statedir + '/local.json') || 'null');
+		// The local provider's counters are kept by its account (local1).
+		doc = json(readfile(statedir + '/accounts/local1.json') || 'null');
 	} catch (e) {
 		doc = null;
 	}
@@ -60,58 +65,83 @@ function resolved(uci, name) {
 // ── creation ─────────────────────────────────────────────────────────────
 {
 	let uci = reset_uci();
-	let r = _apply.create_instance(uci, 'media', 'local');
+	let r = _apply.create_instance(uci, 'media', 'local1');
 	check('create_instance succeeds', r.ok == true);
 	check('and derives the interface name from the instance', r.interface == 'pv_media');
 	check('the section is an instance', uci.get('burrow', 'media') == 'instance');
 	check('with the interface stored', uci.get('burrow', 'media', 'interface') == 'pv_media');
 	check('and enabled by default', uci.get('burrow', 'media', 'enabled') == '1');
-	check('and the provider stored', uci.get('burrow', 'media', 'provider') == 'local');
+	check('and the account stored, no provider', uci.get('burrow', 'media', 'account') == 'local1' &&
+		uci.get('burrow', 'media', 'provider') == null);
 
 	check('a duplicate name is refused',
-		(_apply.create_instance(uci, 'media', 'local') || {}).error != null);
+		(_apply.create_instance(uci, 'media', 'local1') || {}).error != null);
 	check('the globals section name is reserved',
-		(_apply.create_instance(uci, 'globals', 'local') || {}).error != null);
+		(_apply.create_instance(uci, 'globals', 'local1') || {}).error != null);
+	check('so is the accounts section\'s',
+		(_apply.create_instance(uci, 'accounts', 'local1') || {}).error != null);
 	check('an invalid name is refused',
-		(_apply.create_instance(uci, 'no spaces!', 'local') || {}).error != null);
+		(_apply.create_instance(uci, 'no spaces!', 'local1') || {}).error != null);
 	// 'pv_' + name has to stay within the netifd interface name limit.
 	check('a name too long for an interface is refused',
-		(_apply.create_instance(uci, 'abcdefghijklmnopqrstuvwxyz', 'local') || {}).error != null);
+		(_apply.create_instance(uci, 'abcdefghijklmnopqrstuvwxyz', 'local1') || {}).error != null);
 
 	// Two instances must never end up sharing one WireGuard interface.
 	uci.set('network', 'pv_other', 'interface');
 	check('an interface that already exists is refused',
-		(_apply.create_instance(uci, 'other', 'local') || {}).error != null);
+		(_apply.create_instance(uci, 'other', 'local1') || {}).error != null);
 
-	check('a provider that is not installed is refused',
-		(_apply.create_instance(uci, 'nowhere', 'missing') || {}).error != null &&
+	check('an account that does not exist is refused',
+		(_apply.create_instance(uci, 'nowhere', 'missing1') || {}).error != null &&
 		uci.get('burrow', 'nowhere') == null);
+	check('a provider is no account',
+		(_apply.create_instance(uci, 'nowhere', 'local') || {}).error != null && uci.get('burrow', 'nowhere') == null);
 
-	// Without a provider the instance exists but cannot run, so it is not
+	// Without an account the instance exists but cannot run, so it is not
 	// switched on.
 	let bare = _apply.create_instance(uci, 'bare');
-	check('without a provider the instance is created but stays off',
-		bare.ok == true && bare.provider == null && uci.get('burrow', 'bare', 'enabled') == '0');
+	check('without an account the instance is created but stays off',
+		bare.ok == true && bare.account == null && uci.get('burrow', 'bare', 'enabled') == '0');
 }
 
-// ── the device limit: one instance per slot ──────────────────────────────
+// ── the device limit: one instance per slot, per account ─────────────────
 {
 	let uci = reset_uci();
-	let first = _apply.create_instance(uci, 'one', 'rotlimit');
-	check('the first instance of a one-slot provider is created', first.ok == true);
-	let second = _apply.create_instance(uci, 'two', 'rotlimit');
+	uci.set('burrow', 'rotlimit1', 'account');
+	uci.set('burrow', 'rotlimit1', 'provider', 'rotlimit');
+	uci.set('burrow', 'rotlimit2', 'account');
+	uci.set('burrow', 'rotlimit2', 'provider', 'rotlimit');
+	uci.commit('burrow');
+	let first = _apply.create_instance(uci, 'one', 'rotlimit1');
+	check('the first instance of a one-slot account is created', first.ok == true);
+	let second = _apply.create_instance(uci, 'two', 'rotlimit1');
 	check('a second one is refused with device_limit',
 		second.ok == null && second.code == 'device_limit' && second.error != null);
 	check('and nothing of it is created', uci.get('burrow', 'two') == null);
-	check('the limit is per provider',
-		(_apply.create_instance(uci, 'three', 'local') || {}).ok == true);
+	check('another account of the same provider has its own slots',
+		(_apply.create_instance(uci, 'two', 'rotlimit2') || {}).ok == true);
+	check('and another provider\'s account is not counted against it',
+		(_apply.create_instance(uci, 'three', 'local1') || {}).ok == true);
+	// An unfinished move to the account takes a slot too.
+	uci.set('burrow', 'rotlimit3', 'account');
+	uci.set('burrow', 'rotlimit3', 'provider', 'rotlimit');
+	uci.set('burrow', 'three', 'account_pending', 'rotlimit3');
+	uci.commit('burrow');
+	check('a move pending to an account takes its slot', (_apply.create_instance(uci, 'four', 'rotlimit3') || {}).code ==
+		'device_limit' && uci.get('burrow', 'four') == null);
+	// An account being removed is taken by nobody.
+	mkdir(replace(_common.account_hold_path('local1'), /\/[^\/]+$/, ''));
+	writefile(_common.account_hold_path('local1'), '1\n');
+	check('nor an account being removed', (_apply.create_instance(uci, 'five', 'local1') || {}).code == 'account_removed' &&
+		uci.get('burrow', 'five') == null);
+	unlink(_common.account_hold_path('local1'));
 }
 
 // ── per-instance keys and registrations ──────────────────────────────────
 {
 	unlink(_registration.STORE);
 	let uci = reset_uci();
-	_apply.create_instance(uci, 'media', 'local');
+	_apply.create_instance(uci, 'media', 'local1');
 
 	check('main gets a keypair', (_apply.ensure_registration(uci, resolved(uci, 'main')) || {}).ok == true);
 	let k1 = uci.get('network', 'burrow', 'private_key');
@@ -179,14 +209,15 @@ function resolved(uci, name) {
 
 	if (m.create_instance && m.delete_instance) {
 		reset_uci();
-		let r = m.create_instance.call({ args: { instance: 'media', provider: 'local' } });
-		check('the rpc creates the instance', r.ok == true && r.interface == 'pv_media' &&
-			r.provider == 'local');
+		let r = m.create_instance.call({ args: { instance: 'media', account: 'local1' } });
+		check('the rpc creates the instance in the account', r.ok == true && r.interface == 'pv_media' &&
+			r.account == 'local1' && r.provider == 'local', sprintf('%J', r));
 		check('and refuses an empty name',
-			(m.create_instance.call({ args: { instance: '', provider: 'local' } }) || {}).error != null);
-		m.create_instance.call({ args: { instance: 'solo', provider: 'rotlimit' } });
+			(m.create_instance.call({ args: { instance: '', account: 'local1' } }) || {}).error != null);
+		global.MOCK_UCI.burrow.rotlimit1 = { '.type': 'account', provider: 'rotlimit', label: 'Limit', n: '1' };
+		m.create_instance.call({ args: { instance: 'solo', account: 'rotlimit1' } });
 		check('the device_limit code reaches the caller',
-			(m.create_instance.call({ args: { instance: 'duo', provider: 'rotlimit' } }) || {}).code == 'device_limit');
+			(m.create_instance.call({ args: { instance: 'duo', account: 'rotlimit1' } }) || {}).code == 'device_limit');
 		// Unlike every other method, delete must not silently fall back to
 		// 'main' when the caller passes nothing — that would wipe the wrong
 		// instance's settings.
@@ -288,7 +319,7 @@ function resolved(uci, name) {
 {
 	unlink(_registration.STORE);
 	let uci = reset_uci();
-	_apply.create_instance(uci, 'media', 'local');
+	_apply.create_instance(uci, 'media', 'local1');
 	_apply.ensure_registration(uci, resolved(uci, 'main'));
 	_apply.ensure_registration(uci, resolved(uci, 'media'));
 	let main_id = ((_registration.read('main') || {}).registration || {}).id;
@@ -301,7 +332,7 @@ function resolved(uci, name) {
 		main_id != null && ((_registration.read('main') || {}).registration || {}).id == main_id);
 
 	// An instance that never registered has nothing to give up.
-	_apply.create_instance(uci, 'fresh', 'local');
+	_apply.create_instance(uci, 'fresh', 'local1');
 	let n1 = local_calls('unregister');
 	_apply.delete_instance(uci, 'fresh');
 	check('an instance without a registration is deleted without a provider call',

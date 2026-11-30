@@ -36,35 +36,42 @@ const byFocus = (n, key) => all(n).find((e) => e.attrs && e.attrs['data-bw-focus
 const has = (n, cls) => ((n && n.attrs && n.attrs.class) || '').split(/\s+/).indexOf(cls) >= 0;
 
 // Three instances: main (connected, steering lan and guest), media
-// (connected, steering iot) and travel (disabled), all on the one provider
-// unless `over` says otherwise; and a second provider when asked.
+// (connected, steering iot) and travel (disabled), all on the one account
+// unless `over` says otherwise; and an account of a second provider when
+// asked.
 async function page(over) {
 	over = over || {};
+	const mediaAccount = over.mediaProvider ? over.mediaProvider + '1' : F.AID;
 	const uci = { burrow: {
-		main: { '.type': 'instance', provider: F.PID, hop_mode: 'standard', locations: [ 'de' ],
+		[F.AID]: { '.type': 'account', provider: F.PID, label: 'Acme VPN' },
+		main: { '.type': 'instance', account: F.AID, hop_mode: 'standard', locations: [ 'de' ],
 			source_network: [ 'lan', 'guest' ], killswitch: '1' },
-		media: { '.type': 'instance', provider: over.mediaProvider || F.PID, source_network: [ 'iot' ] },
-		travel: { '.type': 'instance', provider: F.PID, enabled: '0' },
+		media: { '.type': 'instance', account: mediaAccount, source_network: [ 'iot' ] },
+		travel: { '.type': 'instance', account: F.AID, enabled: '0' },
 		globals: { '.type': 'globals' }
 	} };
+	if (over.mediaProvider)
+		uci.burrow[mediaAccount] = { '.type': 'account', provider: over.mediaProvider, label: 'Zeta' };
 	const status = Object.assign({
-		instance: 'main', provider: F.PID, configured: true, enabled: true, state: 'connected',
+		instance: 'main', provider: F.PID, account: F.AID, configured: true, enabled: true, state: 'connected',
 		gateway: 'DE#7', endpoint: '1.2.3.4:51820', latest_handshake_seconds: 12,
 		routing: { mode: 'steered', networks: [ 'lan', 'guest', 'iot' ], killswitch: true },
 		registration: { present: true, days_left: 40 },
 		rotation: { enabled: true, next_run: NOW + 7200 }
 	}, over.status || {});
-	const providers = [ { id: F.PID, name: 'Acme VPN', contract_version: 1, capabilities: F.caps(), rpc: [] } ];
+	const providers = [ { id: F.PID, name: 'Acme VPN', contract_version: 2, capabilities: F.caps(), rpc: [] } ];
 	const plugins = { 'burrow.provider.acme': F.plugin() };
 	if (over.mediaProvider) {
-		providers.push({ id: over.mediaProvider, name: 'Zeta', contract_version: 1, capabilities: F.caps(), rpc: [] });
+		providers.push({ id: over.mediaProvider, name: 'Zeta', contract_version: 2, capabilities: F.caps(), rpc: [] });
 		plugins['burrow.provider.' + over.mediaProvider] = F.plugin({ id: over.mediaProvider, label: 'Zeta' });
 	}
 	const view = loadView({ uci, plugins, rpc: Object.assign({
 		providers: { providers },
 		instances: { instances: [ status,
-			{ instance: 'media', provider: over.mediaProvider || F.PID, configured: true, enabled: true, state: 'connected' },
-			{ instance: 'travel', provider: F.PID, configured: true, enabled: false, state: 'disconnected' } ] },
+			{ instance: 'media', provider: over.mediaProvider || F.PID, account: mediaAccount, configured: true,
+				enabled: true, state: 'connected' },
+			{ instance: 'travel', provider: F.PID, account: F.AID, configured: true, enabled: false,
+				state: 'disconnected' } ] },
 		session_state: { logged_in: true, expires_at: NOW + 20 * 86400 },
 		locations: F.tree([
 			F.row('de', 'DE', { standard: { count: 7, load: 30 } }, 3, [
@@ -185,9 +192,9 @@ test('after Disable the notice points at the button that is there: Enable', asyn
 	assert.ok(!ctx._notes.some((n) => /Reconnect restores/.test(n.text)));
 });
 
-test('Sign out asks first, naming the running instances of that provider only', async () => {
+test('Sign out asks first, naming the running instances of that account only', async () => {
 	const { view, ctx } = await page({ mediaProvider: 'zeta' });
-	const card = ctx._provRows[F.PID].wrap;
+	const card = ctx._provRows[F.AID].wrap;
 	await byFocus(card, 'sign-out').attrs.click(EV);
 	const m = lastModal(view);
 	assert.equal(m.title, 'Sign out of Acme VPN?');
@@ -195,23 +202,23 @@ test('Sign out asks first, naming the running instances of that provider only', 
 	assert.match(text(m.children), /main is disabled, and its networks go back to your internet connection without the VPN/);
 	assert.match(text(m.children), /It stays disabled after you sign in again, until you select it and press Enable/);
 	assert.doesNotMatch(text(m.children), /until you sign in again\./, 'promises that a sign-in restores it');
-	assert.doesNotMatch(text(m.children), /media/, 'another provider\'s instance is not stopped');
+	assert.doesNotMatch(text(m.children), /media/, 'another account\'s instance is not stopped');
 	assert.doesNotMatch(text(m.children), /travel/, 'a disabled instance is not stopped');
 	assert.equal(view.rpcCalls.filter((c) => c.method === 'logout').length, 0, 'signed out before confirming');
 	await byFocus(m.children, 'sign-out-confirm').attrs.click(EV);
-	assert.deepEqual(view.rpcCalls.filter((c) => c.method === 'logout').map((c) => c.args), [ [ F.PID ] ]);
+	assert.deepEqual(view.rpcCalls.filter((c) => c.method === 'logout').map((c) => c.args), [ [ F.AID ] ]);
 });
 
 test('Sign out with two running instances names both', async () => {
 	const { view, ctx } = await page();
-	await byFocus(ctx._provRows[F.PID].wrap, 'sign-out').attrs.click(EV);
+	await byFocus(ctx._provRows[F.AID].wrap, 'sign-out').attrs.click(EV);
 	assert.match(text(lastModal(view).children), /main and media are disabled/);
 	assert.match(text(lastModal(view).children), /They stay disabled after you sign in again, until you select each one and press Enable/);
 });
 
 test('after signing out the notice says the instances stay disabled until Enable', async () => {
 	const { ctx } = await page();
-	await ctx.handleLogout(F.PID);
+	await ctx.handleLogout(F.AID);
 	const note = ctx._notes.find((n) => /Signed out of Acme VPN/.test(n.text));
 	assert.ok(note, JSON.stringify(ctx._notes));
 	assert.match(note.text, /Its instances were disabled/);

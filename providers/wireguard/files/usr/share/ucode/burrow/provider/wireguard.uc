@@ -16,16 +16,17 @@
 // provider scope of /etc/burrow/wireguard.json), never UCI — a file carries
 // a private key and possibly preshared keys. The import and the server list
 // run in account-wide contexts, which have no instance scope. Sign-out (the
-// contract's logout) forgets every import, since logout empties the provider
+// contract's logout) forgets every import, since logout empties the account
 // scope.
 //
-// One identity per router. The core keeps one server list per provider and
-// selects from it by hop mode, location, pins and IPv6 only, so a server
-// imported with another key would be chosen for an instance and fail. Every
-// imported file must therefore carry the same [Interface] PrivateKey,
-// Address and DNS: that identity is the registration of every instance of
-// this provider (key_source 'provider'), and rotation spans the peers of all
-// the imported files.
+// One identity per account. The core keeps a server list of each WireGuard
+// account's own (capabilities.servers_scope 'account') and selects from it by
+// hop mode, location, pins and IPv6 only, so a server imported with another
+// key would be chosen for an instance and fail. Every file imported into one
+// account must therefore carry the same [Interface] PrivateKey, Address and
+// DNS: that identity is the registration of every instance of the account
+// (key_source 'provider'), and rotation spans the peers of all its imported
+// files. A second identity is a second WireGuard account.
 //
 // Changing the identity. The core keeps an instance's registration as long
 // as the interface holds its key; it asks the provider again only for a
@@ -83,6 +84,8 @@ const capabilities = {
 	device_limit: null,
 	key_source: 'provider',
 	servers_need_login: false,
+	// The list is the account's imports, bound to its identity.
+	servers_scope: 'account',
 	features: [],
 	options: []
 };
@@ -316,15 +319,15 @@ function import_config(ctx, args) {
 			let users = sort(keys(st.issued));
 			if (length(others))
 				return fail('invalid_input', 'this file has another [Interface] (PrivateKey, Address or DNS) than the ' +
-					'configurations already imported, and burrow holds one WireGuard identity at a time. Remove the ' +
-					'existing imported configurations first; instances using them must be reset or deleted');
+					'configurations already imported, and a WireGuard account holds one identity. Import it into another WireGuard ' +
+					'account, or remove the existing imported configurations first; instances using them must be reset or deleted');
 			// Instances are the only obstacle: the one case the override
 			// clears, and the one the message names them in (the plugin
 			// offers the override on it).
 			if (length(users) && !replace_identity)
 				return fail('invalid_input', 'this file has another [Interface] (PrivateKey, Address or DNS) than the ' +
-					'identity instances still hold, and burrow holds one WireGuard identity at a time. Reset or delete ' +
-					'them first, or replace the identity: they then get the new one at their next key renewal' +
+					'identity instances still hold, and a WireGuard account holds one identity. Import it into another WireGuard ' +
+					'account, or reset or delete them first, or replace the identity: they then get the new one at their next key renewal' +
 					sprintf(' (in use by: %s)', join(', ', users)));
 			if (length(users))
 				ctx.log('replaced the identity still recorded for ' + join(', ', users));
@@ -389,7 +392,7 @@ function list_configs(ctx, args) {
 }
 
 return {
-	contract_version: 1,
+	contract_version: 2,
 	id: 'wireguard',
 	name: 'WireGuard',
 	capabilities: capabilities,

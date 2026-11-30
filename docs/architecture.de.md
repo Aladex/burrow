@@ -70,11 +70,13 @@ blockiert.
 | Pfad | Was | Überlebt ein Sysupgrade |
 |---|---|---|
 | `/etc/config/burrow` | die Einstellungen, keine Geheimnisse | ja (Conffile) |
-| `/etc/burrow/<id>.json` | die Geheimnisse eines Anbieters: Sitzung, Token, Kontonummer und je Instanz das, was zu ihrem Schlüssel gehört (Protons Ed25519-Seed); bei `burrow-wireguard` die importierte `[Interface]`-Identität (privater Schlüssel, Adressen, DNS) und die Preshared-Schlüssel aller importierten Peers; Modus 0600, Verzeichnis 0700 | ja (`/lib/upgrade/keep.d/burrow`) |
+| `/etc/burrow/accounts/<account>.json` | die Geheimnisse eines Kontos: Sitzung, Token, Kontonummer und je Instanz das, was zu ihrem Schlüssel gehört (Protons Ed25519-Seed); bei einem `burrow-wireguard`-Konto die importierte `[Interface]`-Identität (privater Schlüssel, Adressen, DNS) und die Preshared-Schlüssel aller importierten Peers; Modus 0600, Verzeichnis 0700 | ja (`/lib/upgrade/keep.d/burrow`) |
+| `/etc/burrow/accounts/<account>.meta` | die zuletzt gelesene Tarifstufe eines Kontos bei einem Anbieter, dessen Tarife sich unterscheiden (Proton), keine Geheimnisse | ja |
+| `/etc/burrow/accounts/deleted` | die IDs gelöschter Konten, die nie wieder vergeben werden | ja |
 | `/etc/burrow/registrations.json` | die Notiz des Kerns über die Schlüsselregistrierung jeder Instanz: Adressen, DNS, Seriennummer oder Geräte-ID, Ablauf, Erneuerungszeit | ja |
 | `/etc/config/network` | das WireGuard-Interface (`private_key`, Adressen) und sein Peer; die Routing-Regeln, der Endpoint-Wächter, `tunlink` | mit dem Rest der Konfiguration |
 | `/etc/config/firewall`, `/etc/config/dhcp`, `/etc/iproute2/rt_tables` | die Objekte des verwalteten Routings und von IPv6 `auto`, gestempelt | mit dem Rest der Konfiguration |
-| `/tmp/burrow_servers_<id>.json` | eine Serverliste je Anbieter (`cache_dir`, falls gesetzt) | nein, wird neu gebaut |
+| `/tmp/burrow_servers_<id>.json`, `/tmp/burrow_servers_acct_<account>.json` | eine Serverliste je Anbieter, geteilt von seinen Konten, oder je Konto bei einem Anbieter, dessen Liste dem Konto selbst gehört (`burrow-wireguard`); `cache_dir`, falls gesetzt | nein, wird neu gebaut |
 | `/tmp/burrow_*.json`, `/tmp/burrow_*.lock` | Fortschritt des Ladens und des Verbindens, Rotations- und Watchdog-Timer, Parknotizen, Sperren | nein |
 
 `/etc/burrow` geht mit dem Paket. Geheimnisse gehören nie in UCI, also bleiben
@@ -92,7 +94,13 @@ Vier Arten, vom Anbieter erklärt:
 | `account_number` | Mullvad | Die Kontonummer wird gegen ein Access-Token getauscht, das der Daemon erneuert; die Nummer ist die Sitzung. Verbleibende bezahlte Zeit ist eine Eigenschaft des Kontos, nicht der Sitzung, und wird als solche gemeldet |
 | `none` | `burrow-wireguard` | Kein Konto, keine Anmeldung; die `.conf` wird über eine Schreibmethode des Anbieters importiert |
 
-Ein Konto je Anbieter und Router; jede Instanz eines Anbieters teilt es.
+Anmeldungen gehören zu Konten: Ein Router kann mehrere Konten eines Anbieters
+haben (ein kostenloses und ein bezahltes, zwei WireGuard-Dienste), jedes für
+sich angemeldet, und jede Instanz benutzt eines davon. Die Konten eines
+Anbieters teilen eine Serverliste, geladen mit dem höchsten Tarif unter ihnen;
+jedem Konto werden nur die Server angeboten, die sein eigener Tarif umfasst.
+Ein `burrow-wireguard`-Konto hat eine eigene Liste: das, was in dieses Konto
+importiert wurde.
 
 ## Schlüssel
 
@@ -136,7 +144,7 @@ Kerns: Die Registrierungsnotiz schneidet ihn heraus. Die eine Ausnahme ist
 `burrow-wireguard`, dessen Schlüssel aus der Datei des Benutzers kommt: Dieser
 Anbieter hält den importierten `PrivateKey` (und die Preshared-Schlüssel der
 Peers) in seiner nur für root lesbaren Zustandsdatei
-`/etc/burrow/wireguard.json`, weil jede Erneuerung ihn von dort liest. Wann ein
+`/etc/burrow/accounts/<account>.json`, weil jede Erneuerung ihn von dort liest. Wann ein
 Schlüssel erneuert wird (zum `refresh_at`, den der Anbieter genannt hat, sonst
 eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
 

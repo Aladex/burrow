@@ -91,7 +91,7 @@ test('an Onion over VPN tunnel says so on the status card', async () => {
 
 test('Nord has no settings, so its card carries none', async () => {
 	const { ctx } = await nordPage();
-	assert.equal(ctx.providerSettings('nord'), null);
+	assert.equal(ctx.accountSettings('nord1'), null);
 	assert.equal(findAllClass(ctx.provListEl, 'bw-prov-settings').length, 0);
 });
 
@@ -108,14 +108,14 @@ test('the signed-in card says signing out does not revoke the token', async () =
 
 test('the sign-in form says it too', async () => {
 	const { ctx, L } = await nordPage({ session: { logged_in: false, action: 'login' } });
-	ctx.showLoginModal('nord', '');
+	ctx.showLoginModal('nord1', '');
 	assert.match(text(ctx.loginBody), NOTE);
 	assert.equal(L.modals[0].title, 'Sign in to NordVPN');
 });
 
 test('and the notice after signing out repeats it', async () => {
 	const { ctx } = await nordPage({ rpc: { logout: { ok: true } } });
-	await ctx.handleLogout('nord');
+	await ctx.handleLogout('nord1');
 	const n = ctx._notices.find((x) => /Signed out of NordVPN/.test(x.text));
 	assert.ok(n, 'no sign-out notice');
 	assert.match(n.text, NOTE);
@@ -123,8 +123,8 @@ test('and the notice after signing out repeats it', async () => {
 
 test('a provider without the note gets the plain sign-out notice', async () => {
 	const { ctx } = await nordPage({ rpc: { logout: { ok: true } } });
-	ctx.prov('nord').plugin = Object.assign(Object.create(ctx.plugin('nord')), { signOutNote: undefined });
-	await ctx.handleLogout('nord');
+	ctx._plugins.nord1 = Object.assign(Object.create(ctx.plugin('nord')), { signOutNote: undefined });
+	await ctx.handleLogout('nord1');
 	const n = ctx._notices.find((x) => /Signed out of NordVPN/.test(x.text));
 	assert.doesNotMatch(n.text, NOTE);
 });

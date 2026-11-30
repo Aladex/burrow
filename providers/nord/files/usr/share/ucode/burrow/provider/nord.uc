@@ -169,7 +169,7 @@ function peer(ctx, server, hop_mode, entry) {
 }
 
 return {
-	contract_version: 1,
+	contract_version: 2,
 	id: 'nord',
 	name: 'NordVPN',
 	capabilities: capabilities,

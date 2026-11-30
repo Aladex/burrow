@@ -226,7 +226,7 @@ test('the status card puts the flag before the country of the tunnel', async () 
 		uci: F.uciWith({ locations: [ 'nl' ] }),
 		plugins: { 'burrow.provider.acme': F.plugin() },
 		rpc: {
-			providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 1,
+			providers: { providers: [ { id: 'acme', name: 'Acme VPN', contract_version: 2,
 				capabilities: F.caps(), rpc: [] } ] },
 			instances: { instances: [ { instance: 'main', provider: 'acme', state: 'connected',
 				configured: true, enabled: true, gateway: 'NL#1',

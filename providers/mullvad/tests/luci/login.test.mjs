@@ -14,7 +14,7 @@ const NUMBER = '7362918450627319';
 
 async function dialog(loginAnswer) {
 	const r = await mullvadPage({ session: { logged_in: false, action: 'login' }, rpc: { login: loginAnswer } });
-	r.ctx.showLoginModal('mullvad', '');
+	r.ctx.showLoginModal('mullvad1', '');
 	return r;
 }
 
@@ -23,14 +23,14 @@ function logins(L) {
 }
 
 function typeNumber(ctx, v) {
-	ctx.plugin('mullvad').numberEl.value = v;
+	ctx.accountPlugin('mullvad1').numberEl.value = v;
 }
 
 test('the number is relayed as { account_number }, digits only, and signs in', async () => {
 	const { L, ctx } = await dialog({ ok: true });
 	typeNumber(ctx, '7362 9184-5062 7319');
 	await ctx.submitLogin();
-	assert.deepEqual(logins(L).map((c) => c.args), [ [ 'mullvad', { account_number: NUMBER } ] ]);
+	assert.deepEqual(logins(L).map((c) => c.args), [ [ 'mullvad1', { account_number: NUMBER } ] ]);
 	assert.equal(L.modals[0].open, false);
 	assert.ok(ctx._notices.some((n) => /Signed in to Mullvad VPN/.test(n.text)));
 });
@@ -53,7 +53,7 @@ test('a number Mullvad does not know is shown and paced', async () => {
 	const before = Date.now();
 	await ctx.submitLogin();
 	assert.match(text(ctx.loginErr), /does not know this account number/);
-	const until = ctx.loginRec('mullvad').cooldownUntil;
+	const until = ctx.loginRec('mullvad1').cooldownUntil;
 	assert.ok(until >= before + 4000 && until <= Date.now() + 5000);
 	clearTimeout(ctx.loginCooldownTimer);
 });
@@ -63,7 +63,7 @@ test('a rate limit holds the button for as long as Mullvad asked', async () => {
 	typeNumber(ctx, NUMBER);
 	const before = Date.now();
 	await ctx.submitLogin();
-	const until = ctx.loginRec('mullvad').cooldownUntil;
+	const until = ctx.loginRec('mullvad1').cooldownUntil;
 	assert.ok(until >= before + 90000 && until <= Date.now() + 90000, 'pause ' + (until - before));
 	clearTimeout(ctx.loginCooldownTimer);
 });
@@ -73,7 +73,7 @@ test('the number is masked and never echoed on the page', async () => {
 	typeNumber(ctx, NUMBER);
 	await ctx.submitLogin();
 	clearTimeout(ctx.loginCooldownTimer);
-	assert.equal(ctx.plugin('mullvad').numberEl.attrs.type, 'password');
+	assert.equal(ctx.accountPlugin('mullvad1').numberEl.attrs.type, 'password');
 	assert.ok(!text(page).includes(NUMBER));
 	assert.ok(!text(ctx.loginBody).includes(NUMBER));
 	assert.ok(!ctx._notices.some((n) => n.text.includes(NUMBER)));

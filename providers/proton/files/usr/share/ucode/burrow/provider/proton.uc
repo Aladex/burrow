@@ -79,10 +79,14 @@ const capabilities = {
 	device_limit: null,
 	key_source: 'provider',
 	servers_need_login: true,
+	// One list for every Proton account, fetched with the session of the
+	// highest plan signed in; each account is offered the servers its plan
+	// includes (Server.tier against account_info's tier).
+	tiered: true,
 	features: [ 'p2p', 'streaming', 'free' ],
 	options: [
 		// Empty means the version built into this package.
-		{ name: 'app_version', scope: 'globals', type: 'string', default: '',
+		{ name: 'app_version', scope: 'account', type: 'string', default: '',
 		  pattern: API.APP_VERSION_RE }
 	]
 };
@@ -544,7 +548,7 @@ const rpc = {
 };
 
 return {
-	contract_version: 1,
+	contract_version: 2,
 	id: 'proton',
 	name: 'Proton VPN',
 	capabilities: capabilities,

@@ -727,17 +727,17 @@ function resolve_options(provider, raw, logf) {
 	return out;
 }
 
-// The raw values of a provider's declared options from UCI: globals-scope
-// options from the globals section, instance-scope ones from the instance
-// section (absent in an account-wide context, so they take their default).
-function read_options(uci, provider, instance) {
+// The raw values of a provider's declared options from UCI: account-scope
+// options from the account's section, instance-scope ones from the instance
+// section (each absent where there is no such section, so they take their
+// default).
+function read_options(uci, provider, instance, account) {
 	let raw = {};
 	let caps = (type(provider) == 'object') ? provider.capabilities : null;
 	if (!uci || type(caps) != 'object' || type(caps.options) != 'array')
 		return raw;
-	let globals = _common.globals_section(uci);
 	for (let d in caps.options) {
-		let sect = (d.scope == 'instance') ? instance : globals;
+		let sect = (d.scope == 'instance') ? instance : account;
 		if (sect == null)
 			continue;
 		let v = uci.get('burrow', sect, provider.id + '_' + d.name);
@@ -793,15 +793,17 @@ function make(opts) {
 	let log = function(msg) {
 		sink('burrow: ' + tag + ': ' + clean_line(key, opts, msg));
 	};
+	let account = (type(opts.scope) == 'object' && opts.scope.kind == 'account') ? opts.scope.id : null;
 	let options = opts.options;
 	if (options == null)
-		options = resolve_options(provider, read_options(opts.uci, provider, instance), log);
+		options = resolve_options(provider, read_options(opts.uci, provider, instance, account), log);
 
 	let lock_wait = (type(opts.lock_wait_ms) == 'int') ? opts.lock_wait_ms : LOCK_WAIT_MS;
 
 	return {
 		contract_version: C.CONTRACT_VERSION,
 		provider: id,
+		account: account,
 		instance: instance,
 		settings: (instance != null) ? clone(opts.settings || {}) : null,
 		options: clone(options),

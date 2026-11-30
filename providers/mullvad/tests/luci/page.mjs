@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { loadView } from '../../../../luci-app-burrow/tests/luci-harness.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const PLUGIN = join(here, '../../htdocs/luci-static/resources/burrow/provider/mullvad.js');
+export const PLUGIN = join(here, '../../htdocs/luci-static/resources/burrow/provider/mullvad.js');
 
 globalThis.window = globalThis.window || { navigator: { language: 'en' }, confirm: () => true };
 globalThis.document = globalThis.document || { addEventListener() {} };
@@ -54,22 +54,23 @@ export const RELAYS = [
 ];
 
 // opts: { instance (uci of main), media (uci of a second instance),
-// session, rpc, status }.
+// session, rpc, status, plugin (another plugin file) }.
 export async function mullvadPage(opts) {
 	opts = opts || {};
-	const burrow = { main: Object.assign({ '.type': 'instance', provider: 'mullvad', locations: [ 'se' ] },
-		opts.instance || {}) };
+	const burrow = { mullvad1: { '.type': 'account', provider: 'mullvad', label: 'Mullvad VPN' },
+		main: Object.assign({ '.type': 'instance', account: 'mullvad1', locations: [ 'se' ] }, opts.instance || {}) };
 	if (opts.media)
-		burrow.media = Object.assign({ '.type': 'instance', provider: 'mullvad', locations: [ 'se' ] }, opts.media);
-	const instances = [ Object.assign({ instance: 'main', provider: 'mullvad', state: 'connected', configured: true,
-		enabled: true, gateway: 'se-got-wg-001', hop_mode: 'standard' }, opts.status || {}) ];
+		burrow.media = Object.assign({ '.type': 'instance', account: 'mullvad1', locations: [ 'se' ] }, opts.media);
+	const instances = [ Object.assign({ instance: 'main', provider: 'mullvad', account: 'mullvad1', state: 'connected',
+		configured: true, enabled: true, gateway: 'se-got-wg-001', hop_mode: 'standard' }, opts.status || {}) ];
 	if (opts.media)
-		instances.push({ instance: 'media', provider: 'mullvad', state: 'connected', configured: true, enabled: true });
+		instances.push({ instance: 'media', provider: 'mullvad', account: 'mullvad1', state: 'connected',
+			configured: true, enabled: true });
 	const L = loadView({
 		uci: { burrow },
-		plugins: { 'burrow.provider.mullvad': PLUGIN },
+		plugins: { 'burrow.provider.mullvad': opts.plugin || PLUGIN },
 		rpc: Object.assign({
-			providers: { providers: [ { id: 'mullvad', name: 'Mullvad VPN', contract_version: 1, capabilities: CAPS, rpc: [] } ] },
+			providers: { providers: [ { id: 'mullvad', name: 'Mullvad VPN', contract_version: 2, capabilities: CAPS, rpc: [] } ] },
 			instances: { instances },
 			session_state: opts.session || { logged_in: true, provider: 'mullvad' },
 			locations: TREE,

@@ -13,6 +13,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { readfile, writefile, unlink, mkdir, stat } from 'fs';
 import { cursor } from 'uci';
 
@@ -93,7 +97,7 @@ function peer_of(uci) {
 // run.sh shares one state directory between its tests: start from an empty
 // registration store and no Mullvad session.
 unlink(R.STORE);
-unlink(STATE + '/mullvad.json');
+unlink(STATE + '/accounts/mullvad1.json');
 writefile(STATE + '/ifup-ok', '');
 writefile(STATE + '/ubus-reload-ok', '');
 let real_dump = RT.netifd_dump;
@@ -105,14 +109,14 @@ let uci = config();
 let res = I.resolve(uci, 'main');
 ok('an instance with option provider mullvad resolves to the Mullvad provider', res.ok === true &&
 	res.provider.id == 'mullvad', sprintf('%J', res.error));
-let lr = I.call(res.provider, 'login', { uci: uci }, [ { account_number: W.ACCOUNT } ]);
+let lr = I.call(res.provider, 'login', { uci: uci, scope: res.s.scope }, [ { account_number: W.ACCOUNT } ]);
 ok('signing in with the account number works through the production context', lr.ok === true, sprintf('%J', lr));
-let sfile = STATE + '/mullvad.json';
+let sfile = STATE + '/accounts/mullvad1.json';
 ok('the number is in the provider\'s root-only secret file', index(readfile(sfile) || '', W.ACCOUNT) >= 0 &&
 	(stat(sfile).mode & 0o777) == 0o600);
 ok('it never reached curl\'s command line', index(readfile(RUN + '/curl-argv') || '', W.ACCOUNT) < 0);
 ok('nor any UCI configuration', index(sprintf('%J', global.MOCK_UCI), W.ACCOUNT) < 0);
-ok('the session shows as signed in', I.call(res.provider, 'session_status', { uci: uci }, []).logged_in === true);
+ok('the session shows as signed in', I.call(res.provider, 'session_status', { uci: uci, scope: res.s.scope }, []).logged_in === true);
 
 // ── the relay list, refreshed by the core ────────────────────────────────
 let rf = CACHE.refresh(uci, 'mullvad');
@@ -166,7 +170,7 @@ ok('a renewal checks the device and changes nothing', rn.ok === true && rn.key_c
 
 // ── a full account ───────────────────────────────────────────────────────
 answer('devices', 400, { code: 'MAX_DEVICES_REACHED', error: 'Maximum number of devices reached.' });
-let ci = A.create_instance(cursor(), 'media', 'mullvad');
+let ci = A.create_instance(cursor(), 'media', 'mullvad1');
 ok('a second instance can be created', ci.ok === true, sprintf('%J', ci));
 let rm = R.ensure(cursor(), I.resolve(cursor(), 'media'));
 ok('registering it on a full account is device_limit, with Mullvad\'s words',
@@ -202,7 +206,7 @@ ok('and leaves no account number behind', index(readfile(sfile) || '', W.ACCOUNT
 	const CTX = require('burrow.ctx');
 	const MV = require('burrow.provider.mullvad');
 	const API = require('burrow.provider.mullvad.api');
-	let mk = () => CTX.make({ provider: MV, options: {}, lock_wait_ms: 300, sink: function() {} });
+	let mk = () => CTX.make({ provider: MV, options: {}, scope: { kind: 'account', id: 'mullvad1' }, lock_wait_ms: 300, sink: function() {} });
 	let token_answer = (t) => answer('auth', 200, { access_token: t, expiry: W.rfc3339(time() + 3600) });
 	let stored = () => (json(readfile(sfile) || '{}').provider || {});
 	token_answer('mva_core_a_1f2e3d4c5b6a7980');
@@ -225,7 +229,7 @@ ok('and leaves no account number behind', index(readfile(sfile) || '', W.ACCOUNT
 		stored().account_number == W.ACCOUNT && stored().access_token == 'mva_core_a_2b3c4d5e6f7a8b9c',
 		sprintf('%J', t));
 
-	let lockfile = RUN + '/burrow_mullvad.session.lock';
+	let lockfile = RUN + '/burrow_acct_mullvad1.session.lock';
 	a = mk();
 	b = null;
 	real_http = a.http;
@@ -257,7 +261,7 @@ ok('and leaves no account number behind', index(readfile(sfile) || '', W.ACCOUNT
 {
 	const CTX = require('burrow.ctx');
 	const MV = require('burrow.provider.mullvad');
-	let mk = () => CTX.make({ provider: MV, options: {}, lock_wait_ms: 300, sink: function() {} });
+	let mk = () => CTX.make({ provider: MV, options: {}, scope: { kind: 'account', id: 'mullvad1' }, lock_wait_ms: 300, sink: function() {} });
 	let token_answer = (t) => answer('auth', 200, { access_token: t, expiry: W.rfc3339(time() + 3600) });
 	let me_answer = (exp) => answer('me', 200, { id: 'b8e1f8a6-4c1d-4a8e-9f0e-3d2c1b0a9f8e', expiry: W.rfc3339(exp) });
 	let stored = () => (json(readfile(sfile) || '{}').provider || {});

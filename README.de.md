@@ -76,9 +76,11 @@ Build, siehe [Installation](docs/installation.de.md).
 
 Jede Instanz hat ihre eigene Schlüsselregistrierung bei ihrem Anbieter und
 behält ihren Schlüssel über alle Server; die Rotation wechselt nur den Peer.
-Bei NordVPN und WireGuard ist es derselbe Schlüssel für jede Instanz. Alle
-Instanzen eines Anbieters teilen dessen Konto und Serverliste. Ein Konto je
-Anbieter und Router.
+Bei NordVPN und WireGuard ist es derselbe Schlüssel für jede Instanz eines
+Kontos. Die Konten, die du nutzt, fügst du im Reiter Providers hinzu, bei
+Bedarf mehrere eines Dienstes (bis zu acht auf einem Router); jede Instanz
+nutzt eines davon, und die Instanzen eines Kontos teilen dessen Anmeldung und
+Serverliste.
 
 ## Umstieg von protonvpn-wireguard oder nordvpn-wireguard
 

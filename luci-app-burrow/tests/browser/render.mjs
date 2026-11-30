@@ -102,7 +102,7 @@ const PROTON_CAPS = {
 	dns: [ { id: 'standard', v4: [ '10.2.0.1' ], v6: [ 'fd54:20a4:d33b:b10c:0:2:0:1' ] } ],
 	device_limit: null, key_source: 'provider', servers_need_login: true,
 	features: [ 'p2p', 'streaming', 'free' ],
-	options: [ { name: 'app_version', scope: 'globals', type: 'string', default: '',
+	options: [ { name: 'app_version', scope: 'account', type: 'string', default: '',
 		pattern: '/^linux-vpn-[a-z0-9-]+@[0-9]+\\\\.[0-9]+\\\\.[0-9]+$/' } ]
 };
 const NORD_CAPS = {
@@ -176,7 +176,7 @@ const NL_RELAYS = [
 ];
 
 const STATUS_MAIN = {
-	instance: 'main', provider: 'proton', configured: true, enabled: true, state: 'connected', interface: 'burrow',
+	instance: 'main', provider: 'proton', account: 'proton1', account_label: 'Work', configured: true, enabled: true, state: 'connected', interface: 'burrow',
 	hop_mode: 'standard', gateway: 'NL#112', location: { country: 'nl', city: 'nl-amsterdam' },
 	endpoint: '185.107.56.180:51820', latest_handshake_seconds: 38,
 	ipv6: { mode: 'auto', active: true, require_ipv6: false },
@@ -186,28 +186,32 @@ const STATUS_MAIN = {
 		ipv6_wan: true, wan_mtu: 1500, recommended_mtu: 1420 }
 };
 const STATUS_MEDIA = {
-	instance: 'media', provider: 'nord', configured: true, enabled: true, state: 'connected', interface: 'pv_media',
+	instance: 'media', provider: 'nord', account: 'nord1', account_label: 'NordVPN', configured: true, enabled: true, state: 'connected', interface: 'pv_media',
 	hop_mode: 'single', gateway: 'se412.nordvpn.com', location: { country: 'se', city: 'se-stockholm' },
 	endpoint: '185.236.42.71:51820', latest_handshake_seconds: 12,
 	rotation: { enabled: false }, routing: { mode: 'steered', networks: [ 'lan', 'guest', 'iot' ] }
 };
 const STATUS_TRAVEL = {
-	instance: 'travel', provider: 'proton', configured: true, enabled: false, state: 'disconnected',
+	instance: 'travel', provider: 'proton', account: 'proton2', account_label: 'Family', configured: true, enabled: false, state: 'disconnected',
 	interface: 'pv_travel', hop_mode: 'secure_core', rotation: { enabled: false }
 };
 
 const UCI = { burrow: {
 	globals: { '.type': 'globals', cache_dir: '' },
-	main: { '.type': 'instance', provider: 'proton', interface: 'burrow', enabled: '1', hop_mode: 'standard',
+	// Two Proton accounts (Work on Plus, Family on Free) and a NordVPN one.
+	proton1: { '.type': 'account', provider: 'proton', label: 'Work' },
+	proton2: { '.type': 'account', provider: 'proton', label: 'Family' },
+	nord1: { '.type': 'account', provider: 'nord', label: 'NordVPN' },
+	main: { '.type': 'instance', account: 'proton1', interface: 'burrow', enabled: '1', hop_mode: 'standard',
 		locations: [ 'nl', 'ch', 'de-berlin' ], auto_routing: '0', source_network: [ 'lan', 'guest' ],
 		routing_table: 'burrow', killswitch: '1', ipv6_mode: 'auto', require_ipv6: '0', vpn_dns: 'standard',
 		rotation_enabled: '1', rotation_mode: 'interval', rotation_interval: '360', rotation_time: '04:30',
 		watchdog: '1', verify_timeout: '8', max_retries: '10', mtu: '1420' },
-	media: { '.type': 'instance', provider: 'nord', interface: 'pv_media', enabled: '1', hop_mode: 'single',
+	media: { '.type': 'instance', account: 'nord1', interface: 'pv_media', enabled: '1', hop_mode: 'single',
 		locations: [ 'se' ], auto_routing: '0', source_network: [ 'iot' ], routing_table: 'pv_media',
 		vpn_dns: 'threat' },
-	travel: { '.type': 'instance', provider: 'proton', interface: 'pv_travel', enabled: '0', hop_mode: 'secure_core',
-		locations: [ 'ch' ] }
+	travel: { '.type': 'instance', account: 'proton2', interface: 'pv_travel', enabled: '0', hop_mode: 'standard',
+		locations: [ 'ch', 'de' ], fixed_server: 'CH#58', killswitch: '1' }
 } };
 
 async function page(over) {
@@ -216,17 +220,27 @@ async function page(over) {
 		plugins: PLUGINS,
 		rpc: {
 			providers: { providers: [
-				{ id: 'proton', name: 'Proton VPN', contract_version: 1, capabilities: PROTON_CAPS, rpc: [] },
-				{ id: 'nord', name: 'NordVPN', contract_version: 1, capabilities: NORD_CAPS, rpc: [] } ] },
+				{ id: 'proton', name: 'Proton VPN', contract_version: 2, capabilities: PROTON_CAPS, rpc: [] },
+				{ id: 'nord', name: 'NordVPN', contract_version: 2, capabilities: NORD_CAPS, rpc: [] } ] },
 			instances: { instances: [ STATUS_MAIN, STATUS_MEDIA, STATUS_TRAVEL ] },
-			session_state: (pid) => (pid === 'proton'
-				? { logged_in: true, expires_at: NOW + 26 * DAY, provider: 'proton' }
-				: { logged_in: true, provider: 'nord' }),
-			locations: (pid) => (pid === 'nord' ? NORD_TREE : PROTON_TREE),
+			session_state: (aid) => (aid === 'proton1'
+				? { logged_in: true, expires_at: NOW + 26 * DAY, account: 'work@example.org' }
+				: aid === 'proton2'
+					? { logged_in: true, expires_at: NOW + 19 * DAY, account: 'family@example.org' }
+					: { logged_in: true }),
+			locations: (aid) => (aid === 'nord1' ? NORD_TREE : PROTON_TREE),
 			servers: { relays: NL_RELAYS, available: true },
-			account: (pid) => (pid === 'proton'
+			account: (aid) => (aid === 'proton1'
 				? { ok: true, account: { plan: 'Proton VPN Plus', devices_max: 10, devices_used: 3 } }
-				: { ok: false, error: 'unsupported', code: 'unsupported' }),
+				: aid === 'proton2'
+					? { ok: true, account: { plan: 'Proton Free', devices_max: 1, devices_used: 1 } }
+					: { ok: false, error: 'unsupported', code: 'unsupported' }),
+			// Moving travel from Family to Work: the pin goes, Germany is not
+			// in Work's list as this page's tree has it, nothing needs a yes.
+			set_instance_account: (inst, aid, confirm, preview) => (preview
+				? { ok: true, preview: true, plan: { set: { locations: [ 'ch' ] }, unset: [ 'fixed_server' ],
+					notes: [], needs: [] } }
+				: { ok: true }),
 			provider_rpc: (pid, method) => (method === 'app_version'
 				? { ok: true, builtin: 'linux-vpn-gtk@4.19.1', configured: 'linux-vpn-gtk@4.19.1' }
 				: { ok: false, error: 'not asked' }),
@@ -238,7 +252,8 @@ async function page(over) {
 	ctx.notice = () => ({});
 	// The external IP of the connected tunnel, as the page shows it once known.
 	ctx.extIp = { key: 'main|NL#112', ip: '185.107.56.183' };
-	await ctx.loadAccount('proton');
+	await ctx.loadAccount('proton1');
+	await ctx.loadAccount('proton2');
 	ctx.updateStatusBand();
 	await new Promise((r) => setTimeout(r, 0));
 	if (over)
@@ -247,16 +262,17 @@ async function page(over) {
 	return { ctx, node, L };
 }
 
-// The Providers tab with eight made-up providers installed (fixtures.mjs
-// FLEET): the case the tab is laid out for. One detail is open.
+// The Providers tab with nine accounts of eight made-up providers, two of one
+// provider (fixtures.mjs FLEET): the case the tab is laid out for. One
+// detail is open.
 async function fleetPage(run) {
 	const L = loadView({ uci: F.fleetUci(), rpc: F.fleetRpc(), plugins: F.fleetPlugins() });
 	const ctx = Object.create(L.spec);
 	const node = ctx.render(await ctx.load());
 	ctx.notice = () => ({});
-	await ctx.loadAccount('acme');
+	await ctx.loadAccount('acme1');
 	ctx.showTab('providers');
-	ctx.setProviderOpen('acme', true);
+	ctx.setAccountOpen('acme1', true);
 	await new Promise((r) => setTimeout(r, 0));
 	if (run)
 		await run(ctx, L);
@@ -313,10 +329,31 @@ const SCENES = [
 	{ name: 'instances', vp: D, clip: '#bw-instances' },
 	{ name: 'provider-choice', vp: D, modal: true,
 		run: (ctx) => ctx.showAddInstanceModal() },
+	// Two accounts of one service on the Providers tab, Family's detail open.
+	{ name: 'proton-accounts', vp: D,
+		run: (ctx) => { ctx.showTab('providers'); ctx.setAccountOpen('proton2', true); } },
+	{ name: 'add-account', vp: D, modal: true,
+		run: async (ctx, L) => {
+			// The first Proton account kept the service's name, so the name
+			// suggested for the next one is "Proton VPN 2".
+			L.uciData.burrow.proton1.label = 'Proton VPN';
+			await ctx.reloadAccounts();
+			ctx.showTab('providers');
+			ctx.showAddAccountModal();
+			// Proton picked: the name suggested is one no account has yet.
+			const sel = byFocus(L.modals[L.modals.length - 1].children, 'add-acct-provider');
+			sel.value = 'proton';
+			(sel.listeners.change || []).forEach((fn) => fn({ target: sel }));
+		} },
+	{ name: 'change-account', vp: D, modal: true,
+		run: async (ctx) => {
+			await ctx.selectInstance('travel');
+			await ctx.changeAccount('travel', 'proton1');
+		} },
 	{ name: 'sign-in', vp: D, modal: true,
-		run: (ctx) => ctx.showLoginModal('proton', '') },
+		run: (ctx) => ctx.showLoginModal('proton1', '') },
 	{ name: 'sign-out', vp: D, modal: true,
-		run: (ctx) => ctx.confirmLogout('proton') },
+		run: (ctx) => ctx.confirmLogout('proton1') },
 	{ name: 'location-picker', vp: D, clip: '#bw-connection',
 		run: (ctx) => { ctx.poolOpenPanel(); ctx.poolToggleExpand('de'); } },
 	{ name: 'location-picker-phone', vp: M, clip: '#bw-connection',
@@ -334,6 +371,23 @@ const SCENES = [
 	{ name: 'nord-instance', vp: D, clip: '#bw-connection',
 		run: async (ctx) => { await ctx.selectInstance('media'); } }
 ];
+
+// The element with data-bw-focus `key` under `n`, or null.
+function byFocus(n, key) {
+	if (n == null || typeof n !== 'object')
+		return null;
+	if (Array.isArray(n)) {
+		for (const c of n) {
+			const hit = byFocus(c, key);
+			if (hit)
+				return hit;
+		}
+		return null;
+	}
+	if (n.attrs && n.attrs['data-bw-focus'] === key)
+		return n;
+	return byFocus(n.children, key);
+}
 
 function findTag(n, tag) {
 	if (n == null || typeof n !== 'object')

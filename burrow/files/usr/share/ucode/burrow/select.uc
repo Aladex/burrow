@@ -47,8 +47,15 @@ function each_relay(cache, fn, codes) {
 // country, city) }. The location set wins when non-empty; otherwise the
 // legacy country_code/city_code selection applies. `codes` names the
 // countries to read (null: all).
+// Whether server `r` is one a plan of tier `tier` may use (null: a provider
+// whose plans do not differ). A server without a tier is no plan's.
+function eligible(r, tier) {
+	return tier == null || (type(r.tier) == 'int' && r.tier <= tier);
+}
+
 function matcher(settings) {
 	let hop = settings ? settings.hop_mode : null;
+	let tier = settings ? settings.tier : null;
 	let loc = settings ? settings.locations : null;
 	if (type(loc) == 'array' && length(loc) > 0) {
 		let whole = {}, cities = {}, codes = {};
@@ -64,7 +71,7 @@ function matcher(settings) {
 			}
 		}
 		return { codes: codes, test: function(r, country, city) {
-			return (whole[lc('' + country.code)] || cities[city.code]) && carries(r, hop);
+			return (whole[lc('' + country.code)] || cities[city.code]) && carries(r, hop) && eligible(r, tier);
 		} };
 	}
 	let cc = (settings && settings.country_code && settings.country_code != '') ? lc(settings.country_code) : null;
@@ -75,7 +82,8 @@ function matcher(settings) {
 		codes[cc] = true;
 	}
 	return { codes: codes, test: function(r, country, city) {
-		return (!cc || lc('' + country.code) == cc) && (!cityc || city.code == cityc) && carries(r, hop);
+		return (!cc || lc('' + country.code) == cc) && (!cityc || city.code == cityc) && carries(r, hop) &&
+			eligible(r, tier);
 	} };
 }
 
@@ -213,12 +221,15 @@ function sample(cache, settings, k, exclude) {
 }
 
 // One server by id or alias, or null. An id wins over another server's
-// alias. The walk stops at an exact id.
-function by_id(cache, id) {
+// alias. The walk stops at an exact id. With `tier`, a server the plan does
+// not include is no answer: a pin cannot reach past the account's plan.
+function by_id(cache, id, tier) {
 	if (!id)
 		return null;
 	let hit = null, alias_hit = null;
 	each_relay(cache, function(relay) {
+		if (!eligible(relay, tier))
+			return;
 		if (relay.id == id) {
 			hit = relay;
 			return false;
@@ -253,8 +264,8 @@ function pick_entry(cache, settings, exit) {
 	if (!settings || !exit)
 		return null;
 	let m = (type(settings.entry_locations) == 'array' && length(settings.entry_locations))
-		? matcher({ locations: settings.entry_locations, hop_mode: settings.hop_mode })
-		: matcher({ hop_mode: settings.hop_mode });
+		? matcher({ locations: settings.entry_locations, hop_mode: settings.hop_mode, tier: settings.tier })
+		: matcher({ hop_mode: settings.hop_mode, tier: settings.tier });
 	let chosen = null, n = 0;
 	each_relay(cache, function(r, country, city) {
 		if (!m.test(r, country, city) || r.id == exit.id)
@@ -266,5 +277,5 @@ function pick_entry(cache, settings, exit) {
 	return chosen;
 }
 
-return { PLAN_MAX, candidates, location_candidates, geographic_candidates, forwards_ipv6,
+return { PLAN_MAX, eligible, candidates, location_candidates, geographic_candidates, forwards_ipv6,
 	selection_report, selection_candidates, names, by_id, pick, pick_entry, sample, each_relay };

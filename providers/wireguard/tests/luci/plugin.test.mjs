@@ -50,7 +50,7 @@ test('the plugin loads, and the provider\'s row holds the import in its detail',
 	const sec = section(ctx);
 	assert.ok(sec, 'no row for WireGuard');
 	assert.doesNotMatch(text(findAllClass(sec, 'bw-prov-row')[0]), /Sign in/, 'nothing to sign in to');
-	assert.ok(findAllClass(sec, 'bw-prov-detail')[0].contains(ctx.plugin('wireguard').importBtn),
+	assert.ok(findAllClass(sec, 'bw-prov-detail')[0].contains(ctx.accountPlugin('wireguard1').importBtn),
 		'the import form is in the detail');
 	assert.match(text(sec), /Import the WireGuard configuration files/);
 	assert.match(text(sec), /share one \[Interface\]/);
@@ -302,8 +302,9 @@ test('while an import runs the file and the text are locked, and a pick then is 
 
 // ── an identity still recorded for instances: the explicit override ───────
 const IN_USE = 'this file has another [Interface] (PrivateKey, Address or DNS) than the identity instances still ' +
-	'hold, and burrow holds one WireGuard identity at a time. Reset or delete them first, or replace the identity: ' +
-	'they then get the new one at their next key renewal (in use by: main, gone)';
+	'hold, and a WireGuard account holds one identity. Import it into another WireGuard account, or reset or ' +
+	'delete them first, or replace the identity: they then get the new one at their next key renewal ' +
+	'(in use by: main, gone)';
 function refusingOnce(message) {
 	let n = 0;
 	return backend([], { import: (args) => (n++ === 0 || !args.replace_identity)
@@ -353,8 +354,9 @@ test('replacing asks first, then sends the same form with the override', async (
 
 test('no override is offered where it cannot help', async () => {
 	for (const msg of [ 'this file has another [Interface] (PrivateKey, Address or DNS) than the configurations ' +
-		'already imported, and burrow holds one WireGuard identity at a time. Remove the existing imported ' +
-		'configurations first; instances using them must be reset or deleted', 'line 3: an Address value is not an address' ]) {
+		'already imported, and a WireGuard account holds one identity. Import it into another WireGuard account, or ' +
+		'remove the existing imported configurations first; instances using them must be reset or deleted',
+		'line 3: an Address value is not an address' ]) {
 		const { plugin } = await wgPage({ backend: refusingOnce(msg) });
 		await fill(plugin, {});
 		assert.equal(replaceBtn(plugin), undefined, 'offered for: ' + msg);

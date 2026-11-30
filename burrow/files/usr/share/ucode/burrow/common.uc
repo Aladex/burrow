@@ -39,8 +39,9 @@ const APPLY_STATUS_FILE = RUN_DIR + '/burrow_apply_status.json';
 const APPLY_LOCK_FILE = RUN_DIR + '/burrow_apply.lock';
 const CACHE_MAX_AGE = 86400;          // 24h staleness threshold
 // 4: one JSON object per line, at most burrow.cachefile LINE_SERVERS servers
-// on a line.
-const CACHE_SCHEMA_VERSION = 4;
+// on a line. 5: a tiered provider's servers carry their tier, and its list
+// says which tier it was fetched with (fetched_tier).
+const CACHE_SCHEMA_VERSION = 5;
 
 const MIN_ROTATION_INTERVAL = 5;      // minutes
 const MAX_ROTATION_INTERVAL = 44640;  // 31 days
@@ -510,6 +511,19 @@ function globals_section(uci) {
 // uci cursor. Numeric/bounded fields fall back to the documented defaults
 // when missing or invalid. The server-list cache options are shared between
 // instances and always come from the globals/'main' section.
+// An account id an option names, when it is one.
+function account_of(uci, id) {
+	return validate_account_id(id);
+}
+
+// The provider of account `id`: its section's `option provider`, or null when
+// there is no such account.
+function account_provider(uci, id) {
+	if (!id || uci.get('burrow', id) != 'account')
+		return null;
+	return validate_provider_id(uci.get('burrow', id, 'provider'));
+}
+
 function load_settings(uci, instance) {
 	let name = validate_instance(instance) || 'main';
 	let g = function(opt, dflt) {
@@ -572,9 +586,15 @@ function load_settings(uci, instance) {
 
 	return {
 		name: name,
-		// The provider of this instance (`option provider`); null when unset
-		// or malformed, and then the instance is not runnable.
-		provider: validate_provider_id(g('provider', '')),
+		// The instance's account (`option account`), the provider that
+		// account is of, and the target of an unfinished change of account.
+		// An instance without an account is not runnable. `option provider`
+		// on an instance is no longer read: what is left of one from before
+		// accounts is reported (legacy_provider), never used.
+		account: account_of(uci, g('account', '')),
+		account_pending: validate_account_id(g('account_pending', '')),
+		provider: account_provider(uci, account_of(uci, g('account', ''))),
+		legacy_provider: validate_provider_id(g('provider', '')),
 		source_networks: source_networks,
 		locations: locations,
 		entry_locations: entry_locations,
@@ -645,7 +665,7 @@ function load_settings(uci, instance) {
 //
 // `provider` is a list key (list_stem): a provider id, or an account key.
 function cache_file_path(settings, provider) {
-	let stem = list_stem(provider || (settings ? settings.provider : null));
+	let stem = list_stem(provider || (settings ? (settings.list_key || settings.provider) : null));
 	if (!stem)
 		return null;
 	let dir = validate_dir(settings ? settings.cache_dir : '');
@@ -1086,6 +1106,40 @@ function deleted_accounts() {
 	return { ok: true, ids: ids };
 }
 
+// Held around every change of the accounts in the configuration and of the
+// instances' references to them (burrow.account, apply create_instance):
+// re-read, check, one commit. Never while a provider is called.
+const ACCOUNTS_LOCK = RUN_DIR + '/burrow_accounts.lock';
+
+// Run fn() under ACCOUNTS_LOCK, waiting up to `wait_ms` (default 5 s, on
+// the monotonic clock); fn's answer, or { ok: false, code: 'busy', error }.
+function with_accounts_lock(fn, wait_ms) {
+	let limit = (type(wait_ms) == 'int') ? wait_ms : 5000;
+	let c0 = global.clock(true);
+	let start = c0 ? c0[0] + c0[1] / 1e9 : time();
+	let l = null;
+	for (;;) {
+		l = acquire_owned_lock(ACCOUNTS_LOCK);
+		let c = global.clock(true);
+		let now = c ? c[0] + c[1] / 1e9 : time();
+		if (l || (now - start) * 1000 >= limit)
+			break;
+		sleep(100);
+	}
+	if (!l)
+		return { ok: false, code: 'busy', error: 'the accounts are being changed by other work; try again' };
+	let r, raised = null;
+	try {
+		r = fn();
+	} catch (e) {
+		raised = e;
+	}
+	release_owned_lock(l);
+	if (raised)
+		die(raised);
+	return r;
+}
+
 // The token a removal in progress gives its own sign-out (the second word of
 // the hold), or null.
 function account_hold_token(id) {
@@ -1141,6 +1195,131 @@ function account_dead(id) {
 	return !d.ok || d.ids[id] != null;
 }
 
+// The device slots account `id` has given out: each instance that uses it,
+// or is being moved to it, once — all but instance `except`. A caller that
+// adds one checks this against the provider's device_limit under the
+// accounts lock (with_accounts_lock), so two additions never both see a
+// free slot.
+function account_slots_used(uci, id, except) {
+	let used = 0;
+	for (let n in list_instances(uci))
+		if (n != except && (uci.get('burrow', n, 'account') == id || uci.get('burrow', n, 'account_pending') == id))
+			used++;
+	return used;
+}
+
+// The accounts of provider `pid` that are not being removed, by id.
+function provider_accounts(uci, pid) {
+	let out = [];
+	uci.foreach('burrow', 'account', function(s) {
+		let id = validate_account_id(s['.name']);
+		if (id && s.provider == pid && !account_dead(id))
+			push(out, id);
+	});
+	return sort(out);
+}
+
+// The plan tier the core last read for account `id` (burrow.account
+// tiers): { tier, at }, or null when none was read or it does not parse.
+// Read locally: selection and the page never ask the provider for it.
+function account_tier_path(id) {
+	return ACCOUNTS_DIR + '/' + id + '.meta';
+}
+
+function account_tier(id) {
+	if (!validate_account_id(id))
+		return null;
+	let raw = readfile(account_tier_path(id));
+	let m = null;
+	try {
+		m = raw ? json(raw) : null;
+	} catch (e) {
+		return null;
+	}
+	if (type(m) != 'object' || type(m.tier) != 'int' || m.tier < 0 || m.tier > 99 || type(m.at) != 'int')
+		return null;
+	return { tier: m.tier, at: m.at };
+}
+
+// A tier is the answer of one sign-in. Each sign-in and each sign-out
+// starts a new session generation of the account (a counter in
+// <id>.session); a tier read under one generation is recorded only while it
+// is still the current one, so an answer that arrives after a sign-out, or
+// after the account signed in again (perhaps on another plan), is dropped.
+// The generation, the tier and the check between them are under one lock.
+function account_session_path(id) {
+	return ACCOUNTS_DIR + '/' + id + '.session';
+}
+
+function account_session(id) {
+	let raw = validate_account_id(id) ? readfile(account_session_path(id)) : null;
+	let n = raw ? int(trim(raw)) : 0;
+	return (type(n) == 'int' && n > 0) ? n : 0;
+}
+
+function with_tier_lock(id, fn) {
+	let path = RUN_DIR + '/burrow_tier_' + id + '.lock';
+	let l = null;
+	for (let i = 0; i < 50 && !l; i++) {
+		l = acquire_lock(path, 30);
+		if (!l)
+			sleep(100);
+	}
+	if (!l)
+		return false;
+	let r, raised = null;
+	try {
+		r = fn();
+	} catch (e) {
+		raised = e;
+	}
+	release_lock(l);
+	if (raised)
+		die(raised);
+	return r;
+}
+
+// Record the tier read for account `id` under session generation `session`
+// (account_session, taken before the read); nothing for an account that is
+// being removed, nor once another session has begun.
+function write_account_tier(id, tier, session) {
+	if (type(tier) != 'int' || tier < 0 || tier > 99 || type(session) != 'int' || !account_write_allowed(id, null))
+		return false;
+	return with_tier_lock(id, function() {
+		if (account_session(id) != session)
+			return false;
+		if (!stat(ACCOUNTS_DIR))
+			mkdir(ACCOUNTS_DIR, 0o700);
+		return atomic_write(account_tier_path(id), sprintf('%J', { tier: tier, at: time() }), 0o600);
+	}) === true;
+}
+
+// Begin a new session generation of account `id` (a sign-in or a sign-out):
+// the tier of the one before is forgotten, and a read still under way for it
+// is no longer recorded. True when both are done.
+function new_account_session(id) {
+	if (!validate_account_id(id) || !account_write_allowed(id, null))
+		return false;
+	return with_tier_lock(id, function() {
+		if (!stat(ACCOUNTS_DIR))
+			mkdir(ACCOUNTS_DIR, 0o700);
+		if (!atomic_write(account_session_path(id), sprintf('%d\n', account_session(id) + 1), 0o600))
+			return false;
+		unlink(account_tier_path(id));
+		return stat(account_tier_path(id)) == null;
+	}) === true;
+}
+
+// Forget account `id`'s tier and session generation (the account is being
+// deleted). True when neither is left.
+function forget_account_tier(id) {
+	if (!validate_account_id(id))
+		return false;
+	unlink(account_tier_path(id));
+	unlink(account_session_path(id));
+	return stat(account_tier_path(id)) == null && stat(account_session_path(id)) == null;
+}
+
 return {
 	VERSION,
 	RUN_DIR,
@@ -1167,5 +1346,8 @@ return {
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
-	account_write_allowed, open_removal_pass, close_removal_pass
+	account_write_allowed, open_removal_pass, close_removal_pass,
+	account_provider, provider_accounts, account_tier_path, account_tier, write_account_tier, forget_account_tier,
+	account_session, new_account_session, account_slots_used,
+	ACCOUNTS_LOCK, with_accounts_lock
 };

@@ -179,7 +179,7 @@ test('the routing note distinguishes unreachable from unsupported', () => {
 function routingCtx(over, rec) {
 	const autoOpt = { disabled: false };
 	const state = Object.assign({
-		status: { provider: F.PID },
+		status: { provider: F.PID, account: F.AID },
 		autoRouting: { checked: false },
 		ksBox: { checked: false },
 		v6Sel: { value: 'auto',

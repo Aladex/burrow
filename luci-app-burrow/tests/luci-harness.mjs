@@ -132,9 +132,11 @@ function appendInto(el, children, replace) {
 		// which is exactly what dom.content() does to the controls a card
 		// rebuilds. Without this the harness lets a detached node keep
 		// focus, and a test asking "did focus survive?" answers yes for a
-		// control the user can no longer see.
+		// control the user can no longer see. The element whose children
+		// are replaced stays (a select keeps the keyboard while its options
+		// change); only what it held goes.
 		if (typeof el.contains === 'function' && fakeDocument.activeElement &&
-			el.contains(fakeDocument.activeElement))
+			fakeDocument.activeElement !== el && el.contains(fakeDocument.activeElement))
 			fakeDocument.activeElement = null;
 		el.children = [];
 	}
@@ -387,21 +389,67 @@ export function loadView(opts) {
 	// (a provider's own settings): set and delete are staged in the session,
 	// apply commits them to the config, revert drops them. A test that names
 	// one of these methods in opts.rpc answers it instead.
-	// burrow's set_provider_options as the backend answers a write it accepts:
-	// the values land in the globals section (main without one) and are
-	// committed at once. Its checks are the backend's, tested there.
+	// burrow's account methods as the backend answers what it accepts, on
+	// the uci tree the test owns. Their checks are the backend's, tested
+	// there; a test that needs a refusal names the method in opts.rpc.
+	//   accounts: every `config account`, with the instances that name it;
+	//   create_account: the provider's next number, committed at once;
+	//   rename_account, delete_account: the label, the section;
+	//   set_instance_account: a preview with nothing to say, or the move;
+	//   set_provider_options: the values on the account's section.
+	const burrowSec = () => (uciData.burrow = uciData.burrow || {});
+	const users = (aid) => Object.keys(burrowSec()).filter((n) => burrowSec()[n]['.type'] === 'instance' &&
+		(burrowSec()[n].account === aid || burrowSec()[n].account_pending === aid));
 	const burrowRpc = {
-		set_provider_options: (provider, values) => {
-			const b = uciData.burrow = uciData.burrow || {};
-			const sec = b.globals ? 'globals' : 'main';
-			b[sec] = b[sec] || {};
+		accounts: () => ({ accounts: Object.keys(burrowSec()).filter((n) => burrowSec()[n]['.type'] === 'account')
+			.map((n) => ({ id: n, label: burrowSec()[n].label || n, provider: burrowSec()[n].provider,
+				available: true, held: false, instances: users(n) })) }),
+		create_account: (provider, label) => {
+			let n = 1;
+			while (burrowSec()[provider + n])
+				n++;
+			burrowSec()[provider + n] = { '.type': 'account', provider, label };
+			return { ok: true, account: { id: provider + n, provider, label } };
+		},
+		rename_account: (account, label) => {
+			const sec = burrowSec()[account];
+			if (!sec)
+				return { ok: false, code: 'invalid_input', error: 'no such account' };
+			sec.label = label;
+			return { ok: true, account: { id: account, provider: sec.provider, label } };
+		},
+		delete_account: (account) => {
+			const u = users(account);
+			if (u.length)
+				return { ok: false, code: 'in_use', stage: 2, error: 'in use', instances: u };
+			delete burrowSec()[account];
+			return { ok: true, notes: [] };
+		},
+		set_instance_account: (instance, account, confirm, preview) => {
+			const sec = burrowSec()[instance];
+			if (!sec || !burrowSec()[account])
+				return { ok: false, code: 'invalid_input', error: 'no such instance or account' };
+			if (sec.account === account && !sec.account_pending)
+				return { ok: true, unchanged: true };
+			const plan = { set: {}, unset: [], notes: [], needs: [] };
+			if (preview)
+				return { ok: true, preview: true, plan };
+			sec.account = account;
+			delete sec.account_pending;
+			return { ok: true, notes: [] };
+		},
+		set_provider_options: (account, values) => {
+			const b = burrowSec();
+			const acct = b[account];
+			if (!acct)
+				return { ok: false, code: 'invalid_input', error: 'no such account' };
 			const options = {};
 			for (const [ name, v ] of Object.entries(values || {})) {
 				if (v === '' || v == null) {
-					delete b[sec][provider + '_' + name];
+					delete acct[acct.provider + '_' + name];
 					options[name] = null;
 				} else {
-					b[sec][provider + '_' + name] = v;
+					acct[acct.provider + '_' + name] = v;
 					options[name] = v;
 				}
 			}
@@ -515,7 +563,8 @@ export function loadView(opts) {
 			}
 		},
 		_: (s) => s,
-		N_: (_n, s) => s,
+		// LuCI's plural form, the English rule: one, or anything else.
+		N_: (n, s, pl) => (n == 1 ? s : (pl === undefined ? s : pl)),
 		TR: (s) => s,
 		fs: { exec: () => Promise.resolve({ code: 0, stdout: '' }) },
 		form: {}, network: {}, request: {}, session: {},

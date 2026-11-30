@@ -184,8 +184,9 @@ function update(fn) {
 	return ok;
 }
 
-// The record of one instance: { provider, registration, public_key?,
-// registered_at } or null (also when the store cannot be read).
+// The record of one instance: { provider, account, registration,
+// public_key?, registered_at } or null (also when the store cannot be read).
+// `account` is the account the registration was made under.
 function read(instance) {
 	let n = _common.validate_instance(instance);
 	if (!n)
@@ -208,11 +209,13 @@ function strip(registration) {
 // write has not been confirmed yet (see the order above); `gen` is its
 // generation. The generation the interface last caught up with is kept.
 // Bool.
-function record(instance, provider_id, registration, public_key, pending, gen) {
+function record(instance, provider_id, registration, public_key, pending, gen, account) {
 	let n = _common.validate_instance(instance);
 	if (!n || type(registration) != 'object')
 		return false;
 	let rec = { provider: provider_id, registration: strip(registration), registered_at: time() };
+	if (_common.validate_account_id(account))
+		rec.account = account;
 	if (public_key)
 		rec.public_key = public_key;
 	if (pending)
@@ -402,6 +405,20 @@ function ctx_opts(uci, res) {
 	return { instance: res.s.name, settings: res.s, uci: uci };
 }
 
+// Whether record `rec` was made for the instance as `res` resolves it: the
+// same provider and the same account. A registration of another account is
+// never renewed, repaired or given up through this one.
+function same_owner(rec, res) {
+	return rec != null && res != null && res.provider != null && rec.provider == res.provider.id &&
+		(rec.account || null) == (res.s.account || null);
+}
+
+// The scope a record's instance secrets are in: its account's, or, for a
+// record without one, its provider's.
+function record_scope(rec) {
+	return _common.validate_account_id(rec.account) ? { kind: 'account', id: rec.account } : rec.provider;
+}
+
 // Give a registration that could not be kept back to the provider, so it
 // does not occupy a device slot nobody knows about. Best effort.
 function give_up(uci, res, registration, why) {
@@ -458,7 +475,7 @@ function repair(uci, res, iface, rec) {
 	if (!restore(name, previous))
 		return fail('provider', 'the registration of ' + name + ' never reached the interface, and the store ' +
 			'cannot be put back yet; tried again on the next tick');
-	if (p.stage == 'register' && rec.provider == res.provider.id)
+	if (p.stage == 'register' && same_owner(rec, res))
 		give_up(uci, res, rec.registration, 'the registration never reached the interface');
 	_common.log(sprintf('%s: a registration that never reached the interface was taken back; repaired', name));
 	return { ok: true, outcome: 'reverted' };
@@ -527,7 +544,7 @@ function register_new(uci, res, iface) {
 	let mark = pending_mark('register', before);
 	let gen = next_gen(before);
 	if (!record(res.s.name, res.provider.id, r.registration, made ? made.public_key : r.registration.public_key,
-	    mark, gen)) {
+	    mark, gen, res.s.account)) {
 		give_up(uci, res, r.registration, 'the registration could not be stored');
 		return fail('provider', 'the registration could not be stored; nothing was changed');
 	}
@@ -573,12 +590,18 @@ function renew(uci, res, held) {
 		if (!rd.ok)
 			return rd;
 		let rec = rd.rec;
+		// A record of another account (the instance's account changed by
+		// hand) is no renewal of this one's, whatever the repair found: the
+		// device is on the other account.
+		if (rec && !same_owner(rec, res))
+			return fail('invalid_input', 'the registration of ' + res.s.name + ' was made on another account; ' +
+				'apply to register one on ' + (res.s.account || 'this account'));
 		// The repair found the renewal it was marked for on the interface: it
 		// is done, and the next one is not due yet.
 		if (rd.repaired == 'kept' && rec)
 			return { ok: true, registration: rec.registration, repaired: 'kept', key_changed: false,
 				addresses_changed: false, dns_changed: false, gen: rec.gen };
-		if (!rec || rec.provider != res.provider.id) {
+		if (!rec) {
 			let r = fail('invalid_input', (rd.repaired == 'reverted')
 				? 'a registration that never reached the interface was given up; apply again to register one'
 				: 'this instance has no registration to renew yet; apply first');
@@ -608,7 +631,7 @@ function renew(uci, res, held) {
 
 		let mark = (new_key || new_addrs) ? pending_mark('renew', rec) : null;
 		let gen = (new_key || new_addrs || new_dns) ? next_gen(rec) : rec.gen;
-		if (!record(res.s.name, res.provider.id, r.registration, rec.public_key, mark, gen))
+		if (!record(res.s.name, res.provider.id, r.registration, rec.public_key, mark, gen, res.s.account))
 			return fail('provider', 'the renewal could not be stored; the previous registration stays and ' +
 				'the renewal is tried again');
 		let out = { ok: true, registration: strip(r.registration), key_changed: new_key || new_addrs,
@@ -651,7 +674,7 @@ function unregister(uci, res, instance, after, held) {
 	return with_instance(instance, function() {
 		let rec = read(instance);
 		let out = { ok: true };
-		if (rec && res && res.provider && rec.provider == res.provider.id) {
+		if (rec && res && res.provider && same_owner(rec, res)) {
 			let r = _instance.call(res.provider, 'unregister_key',
 				{ instance: instance, settings: res.s, uci: uci }, [ rec.registration ]);
 			if (!r.ok) {
@@ -664,7 +687,7 @@ function unregister(uci, res, instance, after, held) {
 		}
 		forget(instance);
 		if (rec && _common.validate_provider_id(rec.provider))
-			CTX.drop_instance_secrets(rec.provider, instance);
+			CTX.drop_instance_secrets(record_scope(rec), instance);
 		if (type(after) == 'function')
 			out.local = after();
 		return out;
@@ -720,7 +743,7 @@ function ensure(uci, res, held) {
 		if (!rd.ok)
 			return rd;
 		let rec = rd.rec;
-		if (rec && rec.provider == res.provider.id &&
+		if (rec && same_owner(rec, res) &&
 		    _common.validate_wg_key(uci.get('network', iface, 'private_key'))) {
 			// The addresses are the registration's; one edited by hand is put
 			// back here, where the key is written, and not by the peer write.
@@ -754,5 +777,5 @@ return {
 	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, read, record, settle, mark_active, owe_routing, routing_done,
 	owed, restore, forget, all,
 	core_keypair,
-	with_instance, instance_lock_path, ensure, renew, unregister, renew_at, due, expired
+	with_instance, instance_lock_path, ensure, renew, unregister, renew_at, due, expired, same_owner
 };

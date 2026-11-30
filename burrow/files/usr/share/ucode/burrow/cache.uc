@@ -164,8 +164,11 @@ function serves_ipv6(r, v6modes) {
 // each declared hop mode has there, their mean load (null when the provider
 // publishes none), and how many forward IPv6 in a mode that can carry it.
 // `cache` is a document or a list on disk ({ path }), walked one country at
-// a time; null when that walk fails (its reason in `cache.error`).
-function locations_tree(cache, caps) {
+// a time; null when that walk fails (its reason in `cache.error`). With
+// `tier`, only the servers a plan of that tier includes are counted
+// (burrow.select eligible), and a city or a country where the plan has none
+// is not offered at all.
+function locations_tree(cache, caps, tier) {
 	let out = [];
 	let mode_ids = [];
 	for (let m in ((type(caps) == 'object' && type(caps.hop_modes) == 'array') ? caps.hop_modes : []))
@@ -173,6 +176,8 @@ function locations_tree(cache, caps) {
 	let v6modes = ipv6_modes(caps);
 	let tally = function(relays, acc) {
 		for (let r in relays) {
+			if (tier != null && !(type(r.tier) == 'int' && r.tier <= tier))
+				continue;
 			for (let m in (r.hop_modes || [])) {
 				if (!acc.modes[m])
 					acc.modes[m] = { count: 0, load_sum: 0, load_n: 0 };
@@ -202,12 +207,19 @@ function locations_tree(cache, caps) {
 	let finish = function() {
 		if (!cur)
 			return;
-		let cities = [];
+		let cities = [], counted = 0;
 		for (let city in cur.cities)
-			push(cities, { code: city.code, name: city.name, gateway_count: city.n,
-				modes: shape(city.acc), ipv6_count: city.acc.ipv6 });
+			counted += city.n;
+		for (let city in cur.cities)
+			if (tier == null || city.n > 0)
+				push(cities, { code: city.code, name: city.name, gateway_count: city.n,
+					modes: shape(city.acc), ipv6_count: city.acc.ipv6 });
+		if (tier != null && counted == 0) {
+			cur = null;
+			return;
+		}
 		push(out, { code: cur.code, name: cur.name, display_name: cur.display_name,
-			gateway_count: cur.gateway_count, modes: shape(cur.total), ipv6_count: cur.total.ipv6,
+			gateway_count: (tier == null) ? cur.gateway_count : counted, modes: shape(cur.total), ipv6_count: cur.total.ipv6,
 			cities: cities });
 		cur = null;
 	};
@@ -223,7 +235,8 @@ function locations_tree(cache, caps) {
 				last = { code: city.code, name: city.name, n: 0, acc: { modes: {}, ipv6: 0 } };
 				push(cur.cities, last);
 			}
-			last.n += length(city.relays);
+			last.n += (tier == null) ? length(city.relays)
+				: length(filter(city.relays, (r) => type(r.tier) == 'int' && r.tier <= tier));
 			tally(city.relays, last.acc);
 			tally(city.relays, cur.total);
 		}
@@ -385,8 +398,11 @@ function page_relays(list, offset, budget) {
 // 'cc-city' codes), or one country and/or city, and a hop mode ('' or null:
 // any). { codes, test(relay, country, city) }; `codes` names the countries
 // to read.
-function relay_filter(locations, country_code, city_code, hop_mode) {
+function relay_filter(locations, country_code, city_code, hop_mode, tier) {
 	let codes = {};
+	let plan = function(r) {
+		return tier == null || (type(r.tier) == 'int' && r.tier <= tier);
+	};
 	if (type(locations) == 'array' && length(locations)) {
 		let set = {};
 		for (let e in locations)
@@ -395,7 +411,7 @@ function relay_filter(locations, country_code, city_code, hop_mode) {
 				codes[country_of(e)] = true;
 			}
 		return { codes: codes, test: function(r, c, city) {
-			return (set[lc('' + c.code)] || set[city.code]) && carries(r, hop_mode);
+			return (set[lc('' + c.code)] || set[city.code]) && carries(r, hop_mode) && plan(r);
 		} };
 	}
 	let cc = lc(country_code || ''), target = lc(city_code || '');
@@ -403,7 +419,7 @@ function relay_filter(locations, country_code, city_code, hop_mode) {
 		cc = country_of(target);
 	codes[cc] = true;
 	return { codes: codes, test: function(r, c, city) {
-		return (!target || city.code == target) && carries(r, hop_mode);
+		return (!target || city.code == target) && carries(r, hop_mode) && plan(r);
 	} };
 }
 
@@ -705,6 +721,8 @@ function fetch_and_build(prov, path, opts) {
 	// list is dropped, not published under an id nobody owns any more.
 	if (dead_list(key))
 		return done({ skipped: true, reason: 'the account is being removed or was removed' });
+	if (prov.capabilities.tiered === true)
+		doc.fetched_tier = (opts && type(opts.fetched_tier) == 'int') ? opts.fetched_tier : null;
 	if (!write_cache(doc, path)) {
 		// The old list stays usable (write_streamed never touches it on a
 		// failure); the status says why the new one is not there, and the
@@ -721,6 +739,27 @@ function fetch_and_build(prov, path, opts) {
 // from the globals section). `id` is a list key: a provider id, or an
 // account key that carries its `provider`. Returns fetch_and_build()'s
 // answer, or { error } when the provider cannot be loaded.
+// The account a provider's shared list is fetched with: among the
+// provider's accounts — the signed-in ones, when the list needs a session —
+// the one of the highest tier recorded (burrow.common account_tier; none
+// recorded counts lowest), ties to the lowest id. { id, tier } or null when
+// there is none.
+function fetch_account(uci, prov) {
+	let best = null;
+	for (let id in _common.provider_accounts(uci, prov.id)) {
+		if (prov.capabilities.servers_need_login) {
+			let st = _instance.call(prov, 'session_status', { uci: uci, scope: { kind: 'account', id: id } }, []);
+			if (type(st) != 'object' || st.logged_in !== true)
+				continue;
+		}
+		let t = _common.account_tier(id);
+		let tier = t ? t.tier : -1;
+		if (!best || tier > best.tier)
+			best = { id: id, tier: tier };
+	}
+	return best ? { id: best.id, tier: (best.tier >= 0) ? best.tier : null } : null;
+}
+
 function refresh(uci, id, opts) {
 	let pid = (type(id) != 'object') ? id : ((id.kind == 'provider') ? id.id : id.provider);
 	if (!_common.list_stem(id))
@@ -731,8 +770,24 @@ function refresh(uci, id, opts) {
 	let o = { uci: uci, key: id };
 	// An account's list is fetched in that account's context (its secrets,
 	// its locks): burrow.ctx `scope`.
-	if (type(id) == 'object' && id.kind == 'account')
+	if (type(id) == 'object' && id.kind == 'account') {
 		o.scope = { kind: 'account', id: id.id };
+	} else {
+		// A provider's list is shared among its accounts, and fetched with
+		// the best of them; the list says which tier that was.
+		// For a tiered list the account's plan is read again first: the list
+		// says the tier it was fetched with, and a tier that cannot be read
+		// is the last one known, or none (the lowest plan).
+		let best = fetch_account(uci, r.provider);
+		if (best) {
+			o.scope = { kind: 'account', id: best.id };
+			if (r.provider.capabilities.tiered === true) {
+				_instance.read_account_tier(uci, r.provider, best.id);
+				let t = _common.account_tier(best.id);
+				o.fetched_tier = t ? t.tier : 0;
+			}
+		}
+	}
 	for (let k, v in (opts || {}))
 		o[k] = v;
 	let path = _common.cache_file_path(_common.load_settings(uci), id);
@@ -747,5 +802,5 @@ return {
 	MAX_TEXT, blob_size, reply_size, REPLY_LIMIT, SERVERS_PAGE_BUDGET, page_relays,
 	cache_generation, valid_servers,
 	fetch_servers, read_cache, cache_head, cache_is_stale, write_cache, fetch_and_build, country_of,
-	take_refresh_slot, monotonic, relay_filter, page_scan, collect_scan
+	take_refresh_slot, monotonic, relay_filter, page_scan, collect_scan, fetch_account
 };

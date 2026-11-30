@@ -88,12 +88,15 @@ if (mode == 'whole') {
 	result = _cache.cache_head(path) ? 1 : 0;
 } else if (mode == 'rpc_page' || mode == 'rpc_whole') {
 	let dir = replace(path, /\/[^\/]+$/, '');
-	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow', provider: 'proton',
-		cache_dir: dir } }, network: {} };
+	// One Proton account, of the highest plan, so every server counts.
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow', account: 'proton1',
+		cache_dir: dir }, proton1: { '.type': 'account', provider: 'proton', label: 'Proton', n: '1' } },
+		network: {} };
+	require('burrow.common').write_account_tier('proton1', 2, require('burrow.common').account_session('proton1'));
 	let all = [];
 	_file_codes(path, all);
 	let rpc = loadfile(global.rpcd)().burrow;
-	let args = { provider: 'proton', locations: all, hop_mode: 'standard' };
+	let args = { account: 'proton1', locations: all, hop_mode: 'standard' };
 	if (mode == 'rpc_page')
 		args.offset = 0;
 	let r = rpc.servers.call({ args: args });

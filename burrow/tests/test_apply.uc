@@ -11,6 +11,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { readfile, unlink, stat } from 'fs';
 const _common = require('burrow.common');
 const _apply = require('burrow.apply');
@@ -169,7 +173,7 @@ const DEAD_PID = 1073741824;
 	let res = _apply.run_apply('main');
 	eq('the worker reports the apply failure', res.state, 'failure');
 	eq('the worker says the instance is not runnable', res.runnable, false);
-	ok('the worker names the missing provider', index(res.error || '', 'no option provider') >= 0);
+	ok('the worker names the missing account', index(res.error || '', 'has no account') >= 0);
 
 	let st = _apply.read_apply_status();
 	eq('the worker records the instance', st.instance, 'main');
@@ -188,7 +192,7 @@ const DEAD_PID = 1073741824;
 	// An unknown/invalid instance name falls back to 'main', like the rotation
 	// worker does — the CLI must never act on a section it made up.
 	eq('the worker defaults to main', _apply.run_apply('no way').error,
-		'instance "main" has no option provider, so it is not runnable');
+		'instance "main" has no account, so it is not runnable');
 	eq('the defaulted record names main', _apply.read_apply_status().instance, 'main');
 	unlink(APPLY_STATUS_FILE);
 }

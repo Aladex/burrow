@@ -37,6 +37,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { writefile, readfile, mkdir, chmod, unlink, lsdir, popen } from 'fs';
 
 let fails = 0;
@@ -508,7 +512,9 @@ function owner(extra) {
 // reload was seen to.
 {
 	let sc = owner({
-		burrow: { main: { '.type': 'instance', provider: 'local', interface: 'burrow', enabled: '1' } },
+		// The configuration a child process reads as it is: the account named.
+		burrow: { main: { '.type': 'instance', account: 'local1', interface: 'burrow', enabled: '1' },
+			local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' } },
 		network: network({ burrow: { auto: '1', nohostroute: '1', private_key: KEY,
 			addresses: [ '10.99.9.9/32' ] } })
 	});

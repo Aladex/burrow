@@ -27,6 +27,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 import { readfile, writefile, unlink, stat, popen } from 'fs';
 import { cursor } from 'uci';
 
@@ -319,6 +323,9 @@ function nothing_owed() {
 // ── 1. a populated router: only the hand-made objects remain ──────────────
 {
 	populate();
+	// /etc/config/burrow as it stands before the removal (its instances given
+	// their accounts by the first cursor: MOCK_UCI_ADOPT).
+	let burrow_before = sprintf('%J', global.MOCK_UCI.burrow);
 	// What is there to take: the whole of it, so that the comparison below
 	// cannot pass on a router that never held the objects.
 	let net = global.MOCK_UCI.network, fw = global.MOCK_UCI.firewall, dhcp = global.MOCK_UCI.dhcp;
@@ -378,7 +385,7 @@ function nothing_owed() {
 	eq('its bridge has IPv6 off again', global.MOCK_UCI.network.dev_guest.ipv6, '0');
 	eq('and its announcement is the owner\'s again', section(global.MOCK_UCI.dhcp, 'guest'), pristine().dhcp.guest);
 	// /etc/config/burrow is a conffile: untouched.
-	eq('/etc/config/burrow is left alone', sprintf('%J', global.MOCK_UCI.burrow), sprintf('%J', instances()));
+	eq('/etc/config/burrow is left alone', sprintf('%J', global.MOCK_UCI.burrow), burrow_before);
 	// Loaded once each.
 	eq('netifd was asked to reload once', RELOADS, 1);
 	eq('the firewall was asked to reload once', lines(FW_LOG), [ 'reload' ]);
@@ -846,6 +853,8 @@ push(REQUIRE_SEARCH_PATH, HERE + '/../../providers/wireguard/files/usr/share/uco
 const WGC = loadfile(HERE + '/../../providers/wireguard/tests/fixtures/wg_confs.uc')();
 {
 	populate();
+	// The WireGuard account the import goes into.
+	global.MOCK_UCI.burrow.wireguard1 = { '.type': 'account', provider: 'wireguard', label: 'Home', n: '1' };
 	unlink(FW_LOG);
 	writefile(UBUS_OK, '');
 	let cfgfile = STATE + '/barrier-uci.json';
@@ -917,14 +926,14 @@ const WGC = loadfile(HERE + '/../../providers/wireguard/tests/fixtures/wg_confs.
 	C.acquire_owned_lock = real_acquire;
 	ok('the removal ran in between, to the end', match(removed, /"uninstalled": true/), removed);
 	ok('a write that reaches the lock after the removal finds the hold and writes nothing', late.code == 'busy' &&
-		index(late.error, 'being removed') >= 0 && index(readfile(STATE + '/wireguard.json') || '', 'stalled') < 0,
+		index(late.error, 'being removed') >= 0 && index(readfile(STATE + '/accounts/wireguard1.json') || '', 'stalled') < 0,
 		sprintf('%J', late));
 	ok('and lets the lock go', stat(C.RPC_WRITE_LOCK) == null);
 	unlink(cfgfile);
 	unlink(out);
 	unlink(UBUS_OK);
 	unlink(ROT.UNINSTALL_MARK);
-	unlink(STATE + '/wireguard.json');
+	unlink(STATE + '/accounts/wireguard1.json');
 }
 
 // ── 11. a reboot before the retry ─────────────────────────────────────────

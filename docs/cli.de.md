@@ -9,28 +9,37 @@ es wird nie ein Geheimnis zurückgegeben. Die Zugriffskontrolle der LuCI-App
 gibt die Lesemethoden an Sitzungen nur mit Leserecht und die Schreibmethoden an
 Sitzungen mit Schreibrecht; von der Befehlszeile aus, als root, sind alle offen.
 
-Nimmt eine Methode `provider` und fehlt `provider` oder ist er leer, wird der
-Anbieter des `instance` (Standard `main`) benutzt.
+Sitzungen, Serverlisten und Anbieteroptionen gehören zu einem **Konto**
+(`config account` in `/etc/config/burrow`; ein Router kann mehrere Konten eines
+Anbieters haben). Eine Methode, die auf einem Konto arbeitet, nimmt `account`.
+Fehlt es, wird das Konto des `instance` (Standard `main`) benutzt; `provider`
+nennt stattdessen das Konto des Anbieters, solange er genau eines hat, und wird
+mit `code: 'invalid_input'` abgelehnt, wenn er mehrere hat (`no_account`, wenn
+er keines hat).
 
 ```bash
 ubus call burrow status                    # Laufzeitzustand von 'main'
 ubus call burrow status '{"instance":"media"}'
 ubus call burrow instances                 # Zustand jeder eingerichteten Instanz
 ubus call burrow providers                 # die installierten Anbieter und ihr Angebot
-ubus call burrow session_state '{"provider":"proton"}'   # angemeldet? bis wann? was wird verlangt
-ubus call burrow login '{"provider":"nord","payload":{"token":"<64 hex>"}}'
-ubus call burrow login '{"provider":"proton","payload":{"step":"info","username":"..."}}'
-ubus call burrow login '{"provider":"proton","payload":{"step":"proof",...}}'   # SRP-Weiterleitung
-ubus call burrow login '{"provider":"proton","payload":{"step":"totp","code":"123456"}}'
-ubus call burrow refresh_session '{"provider":"proton"}'  # Sitzung jetzt aktualisieren
-ubus call burrow logout '{"provider":"proton"}'          # jede Instanz dieses Anbieters ausgeschaltet, Sitzung vergessen
-ubus call burrow account '{"provider":"proton"}'         # Tarif, Geräte, wo der Anbieter ein Konto hat
-ubus call burrow devices '{"provider":"mullvad"}'        # wo der Anbieter Geräte begrenzt
-ubus call burrow remove_device '{"provider":"mullvad","id":"<device id>"}'
-ubus call burrow locations '{"provider":"nord"}'        # der zwischengespeicherte Länder-/Städtebaum
-ubus call burrow servers '{"provider":"proton","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
-ubus call burrow refresh_locations '{"provider":"proton"}'   # asynchrone Aktualisierung der Serverliste
-ubus call burrow refresh_status '{"provider":"proton"}'      # Fortschritt dieser Aktualisierung
+ubus call burrow accounts                  # die Konten: Anbieter, Bezeichnung, Instanzen, Tarifstufe
+ubus call burrow create_account '{"provider":"proton","label":"Home"}'   # antwortet mit seiner ID, z. B. proton1
+ubus call burrow rename_account '{"account":"proton1","label":"Family"}'
+ubus call burrow delete_account '{"account":"proton2"}'  # meldet beim Dienst ab; abgelehnt, solange eine Instanz es benutzt
+ubus call burrow session_state '{"account":"proton1"}'   # angemeldet? bis wann? was wird verlangt
+ubus call burrow login '{"account":"nord1","payload":{"token":"<64 hex>"}}'
+ubus call burrow login '{"account":"proton1","payload":{"step":"info","username":"..."}}'
+ubus call burrow login '{"account":"proton1","payload":{"step":"proof",...}}'   # SRP-Weiterleitung
+ubus call burrow login '{"account":"proton1","payload":{"step":"totp","code":"123456"}}'
+ubus call burrow refresh_session '{"account":"proton1"}'  # Sitzung jetzt aktualisieren
+ubus call burrow logout '{"account":"proton1"}'          # jede Instanz dieses Kontos ausgeschaltet, Sitzung vergessen
+ubus call burrow account '{"account":"proton1"}'         # Tarif, Geräte, wo der Anbieter ein Konto hat
+ubus call burrow devices '{"account":"mullvad1"}'        # wo der Anbieter Geräte begrenzt
+ubus call burrow remove_device '{"account":"mullvad1","id":"<device id>"}'
+ubus call burrow locations '{"account":"nord1"}'        # der zwischengespeicherte Länder-/Städtebaum, wie der Tarif dieses Kontos ihn hat
+ubus call burrow servers '{"account":"proton1","locations":["ch","nl-amsterdam"],"hop_mode":"standard"}'
+ubus call burrow refresh_locations '{"account":"proton1"}'   # asynchrone Aktualisierung der Serverliste
+ubus call burrow refresh_status '{"account":"proton1"}'      # Fortschritt dieser Aktualisierung
 ubus call burrow external_ip '{"instance":"main"}'       # öffentliche IP, gesehen durch den Tunnel
 ubus call burrow key_renew '{"instance":"main"}'         # Schlüsselregistrierung jetzt erneuern
 ubus call burrow apply '{"instance":"main"}'             # Peer neu bauen, Tunnel hochfahren; wartet
@@ -39,11 +48,13 @@ ubus call burrow apply_status                          # Fortschritt/Ergebnis di
 ubus call burrow rotate_now '{"instance":"main"}'       # einmalige Rotation
 ubus call burrow disconnect '{"instance":"main"}'       # Instanz aus, Tunnel unten, Routing freigegeben
 ubus call burrow clear_credentials '{"instance":"main"}' # Schlüssel und Registrierung weg, Einstellungen bleiben
-ubus call burrow create_instance '{"instance":"media","provider":"nord"}'
+ubus call burrow create_instance '{"instance":"media","account":"nord1"}'
+ubus call burrow set_instance_account '{"instance":"media","account":"nord2","preview":true}'  # was der Wechsel ändert
+ubus call burrow set_instance_account '{"instance":"media","account":"nord2","confirm":{"vpn_dns":"off"}}'
 ubus call burrow delete_instance '{"instance":"media"}'  # 'main' wird zurückgesetzt, nicht gelöscht
-ubus call burrow provider_rpc '{"provider":"proton","method":"client_versions"}'
-ubus call burrow provider_rpc_write '{"provider":"wireguard","method":"...","args":{...}}'
-ubus call burrow set_provider_options '{"provider":"proton","values":{"app_version":""}}'
+ubus call burrow provider_rpc '{"account":"proton1","method":"client_versions"}'
+ubus call burrow provider_rpc_write '{"account":"wireguard1","method":"...","args":{...}}'
+ubus call burrow set_provider_options '{"account":"proton1","values":{"app_version":""}}'
 ```
 
 `login` reicht die Nutzdaten unverändert an den Anbieter weiter und antwortet
@@ -56,26 +67,42 @@ eigenen Lese- und Schreibmethoden eines Anbieters, wie sein Paket sie erklärt:
 Protons `client_versions` (was der offizielle Client veröffentlicht hat) und
 `app_version` (der eingebaute und der eingestellte Wert) sind Lesemethoden;
 WireGuards `import` und `remove` (schreiben) und `list` (lesen) verwalten die
-importierten `.conf`-Dateien. `set_provider_options` schreibt die eigenen
-Optionen eines Anbieters mit dem Geltungsbereich `globals` (Namen ohne das
-Präfix `<provider>_`; ein leerer Wert führt zum Standard zurück) und übernimmt
-sie: Eine Option, die der Anbieter nicht erklärt, eine Instanzoption oder ein
-Wert, der die Erklärung oder die eigene Prüfung des Anbieters nicht besteht,
-lehnt das ganze Schreiben ab, mit `code: 'invalid_input'` und der betroffenen
-`option`.
+importierten `.conf`-Dateien. `set_provider_options` schreibt die
+Anbieteroptionen eines Kontos mit dem Geltungsbereich `account` in dessen
+Abschnitt (Namen ohne das Präfix `<provider>_`; ein leerer Wert führt zum
+Standard zurück) und übernimmt sie: Eine Option, die der Anbieter nicht
+erklärt, eine Instanzoption oder ein Wert, der die Erklärung oder die eigene
+Prüfung des Anbieters nicht besteht, lehnt das ganze Schreiben ab, mit
+`code: 'invalid_input'` und der betroffenen `option`. Es nimmt das Konto nur
+beim Namen, nie über eine Instanz.
+
+`set_instance_account` verschiebt eine Instanz auf ein anderes Konto. Mit
+`"preview": true` antwortet es mit dem Plan und ändert nichts: was sich an den
+Einstellungen der Instanz auf dem anderen Konto ändert. Ein angepinnter Server
+und Standorte, die die Liste des anderen Kontos nicht hat, entfallen, mit einem
+Hinweis. Ein Hop-Modus, eine DNS-Variante oder eine IPv6-Anforderung, die der
+andere Anbieter nicht halten kann, wird nicht stillschweigend geändert: Der
+Wechsel wird mit `code: 'confirm'` und `needs` (`[ { what, current, proposed } ]`)
+abgelehnt, bis die Antwort als `confirm` zurückkommt, z. B.
+`{ "hop_mode": "standard", "vpn_dns": "off" }`. `delete_account` meldet das
+Konto beim Dienst ab und vergisst seine Sitzung, Liste und Einstellungen; es
+wird mit `code: 'in_use'` und den `instances` abgelehnt, solange eine Instanz
+es benutzt. Die ID eines Kontos wird nie wieder vergeben.
 
 `status` einer Instanz, und jeder Eintrag von `instances`, ist:
 
 ```json
 {
-  "instance": "main", "provider": "proton", "runnable": true, "hop_mode": "standard",
+  "instance": "main", "provider": "proton", "account": "proton1", "account_label": "Home",
+  "account_pending": null, "plan": { "tier": 2, "known": true, "note": null },
+  "runnable": true, "hop_mode": "standard",
   "enabled": true, "configured": true, "fixed": false, "interface": "burrow",
   "state": "connected", "gateway": "NL#112", "entry": null,
   "location": { "country": "nl", "city": "nl-amsterdam" },
   "endpoint": "185.107.56.180:51820", "latest_handshake_seconds": 38,
   "session": { "logged_in": true, "expires_at": 1797000000, "action": null },
-  "registration": { "present": true, "expires_at": 1808000000, "renew_at": 0,
-                    "expired": false, "days_left": 311 },
+  "registration": { "present": true, "provider": "proton", "account": "proton1",
+                    "expires_at": 1808000000, "renew_at": 0, "expired": false, "days_left": 311 },
   "action_required": null, "uplink_wait": null,
   "ipv6": { "mode": "auto", "active": true, "gateway_ipv6": true, "reason": null,
             "require_ipv6": false, "require_ipv6_active": false, "clients_settling": false },
@@ -92,8 +119,14 @@ letzten 180 Sekunden) oder `degraded` (älter). `enabled` ist der administrative
 Schalter, getrennt vom Laufzeitzustand: Eine ausgeschaltete Instanz ist
 absichtlich unten. `fixed` sagt, dass ein Server angepinnt ist, die Rotation
 also aus ist. `action_required` nennt, was der Nutzer tun muss, falls etwas:
-`set_provider`, `login`, `second_factor`, eine eigene Aktion des Anbieters wie
-`account_expired` oder `renew_key`. `uplink_wait` ist `{ reason, since }`,
+`set_account` (die Instanz hat keines, oder ihr Konto wurde gelöscht),
+`account_unavailable` (das Anbieterpaket des Kontos ist nicht installiert),
+`login`, `second_factor`, eine eigene Aktion des Anbieters wie
+`account_expired` oder `renew_key`. `plan` ist gesetzt bei einem Anbieter,
+dessen Tarife sich darin unterscheiden, welche Server sie benutzen dürfen
+(Proton): `tier` ist, was dem Konto angeboten wird, und `note` sagt, warum das
+weniger sein kann, als der Tarif hergibt (der Tarif wurde noch nicht gelesen,
+oder die Serverliste wird für ihn noch vervollständigt). `uplink_wait` ist `{ reason, since }`,
 solange die Instanz mangels Uplink geparkt ist
 ([Traffic-Routing](routing.de.md#der-weg-des-tunnels-selbst)). `routing.mode`
 ist eines von `auto`, `steered`, `manual`, `none`.
@@ -109,7 +142,7 @@ dann bei 0 neu beginnen. Ein Eintrag, der zu groß zum Senden ist, wird ebenfall
 als `error` gemeldet:
 
 ```bash
-ubus call burrow servers '{"provider":"proton","locations":["us"],"hop_mode":"standard","offset":0}'
+ubus call burrow servers '{"account":"proton1","locations":["us"],"hop_mode":"standard","offset":0}'
 ```
 
 ## Programme
@@ -117,11 +150,13 @@ ubus call burrow servers '{"provider":"proton","locations":["us"],"hop_mode":"st
 ```sh
 burrow-apply [instance]        # eine Instanz jetzt verbinden; gibt das Ergebnis aus, Exit 1 bei Misserfolg
 burrow-rotate [instance]       # eine Instanz jetzt rotieren
-burrow-cache-update [provider] # Serverliste eines Anbieters oder aller benutzten aktualisieren
+burrow-cache-update [list]     # eine Serverliste oder jede benutzte aktualisieren
 burrow-uplink                  # ein Durchlauf über den Weg der Tunnel selbst; sagt je Instanz, was es tat
 ```
 
-`instance` ist standardmäßig `main`. `burrow-apply` ist der Werker, den das
+`instance` ist standardmäßig `main`. Eine Serverliste wird nach ihrem Anbieter
+benannt (`proton`, geteilt von jedem Proton-Konto) oder `account:<id>` für ein
+Konto, das eine eigene Liste hat (`account:wireguard1`). `burrow-apply` ist der Werker, den das
 asynchrone Verbinden der Seite ausführt; `burrow-rotate` und
 `burrow-cache-update` sind die Werker, die der Daemon startet. `burrow-uplink`
 läuft durch den Hotplug-Hook bei jedem Interface-Ereignis und durch den Daemon
@@ -138,9 +173,13 @@ logread -e burrow
 
 Ein von procd beaufsichtigter Daemon (`/usr/bin/burrow-service`) liest
 `/etc/config/burrow` bei jedem 30-Sekunden-Takt neu ein und tut bei jedem Takt
-Folgendes: Er lässt jeden benutzten Anbieter seine Sitzung pflegen
-(Token-Auffrischung), aktualisiert die Serverliste jedes Anbieters, wenn seit
-dem Laden der Liste auf dem Datenträger ihr Intervall abgelaufen ist (beim
+Folgendes: Er lässt jedes benutzte Konto seine Sitzung pflegen
+(Token-Auffrischung) und liest bei einem Anbieter, dessen Tarife sich
+unterscheiden, den Tarif des Kontos höchstens einmal je
+`cache_refresh_interval` neu; aktualisiert jede benutzte Serverliste, wenn seit
+dem Laden der Liste auf dem Datenträger ihr Intervall abgelaufen ist, und
+sofort, wenn ein angemeldetes Konto einen höheren Tarif hat als den, mit dem die
+geteilte Liste geladen wurde (beim
 Start nur eine Liste, die fehlt, nicht lesbar oder älter als das Intervall
 ist), erneuert Schlüsselregistrierungen vor ihrem Ablauf, führt die
 Rotationsuhr und den Watchdog und macht einen Durchlauf über den Weg der

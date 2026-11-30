@@ -7,16 +7,23 @@ settings* (Erweiterte Einstellungen):
 
 ![Erweiterte Einstellungen](screenshots/advanced.png)
 
-Ein `config instance`-Abschnitt pro Tunnel; `main` ist der Standard und der,
-den eine frische Installation mitbringt. Geheimnisse werden hier nie
-gespeichert: Sitzung und Token eines Anbieters liegen in einer nur für root
-lesbaren Datei unter `/etc/burrow`, die Schlüsselregistrierungen in einer
-zweiten daneben, und der private WireGuard-Schlüssel am verwalteten
-Netzwerk-Interface in `/etc/config/network`.
+Ein `config account`-Abschnitt pro Dienstkonto, mit dem du dich anmeldest,
+und ein `config instance`-Abschnitt pro Tunnel; `main` ist die Standardinstanz
+und die, die eine frische Installation mitbringt. Geheimnisse werden hier nie
+gespeichert: Sitzung und Token eines Kontos liegen in einer nur für root
+lesbaren Datei unter `/etc/burrow/accounts`, die Schlüsselregistrierungen in
+einer weiteren unter `/etc/burrow`, und der private WireGuard-Schlüssel am
+verwalteten Netzwerk-Interface in `/etc/config/network`.
 
 ```sh
+config account 'proton1'
+	option provider 'proton'
+	option label 'Home'
+	option n '1'
+	option proton_app_version ''      # eine Anbieteroption: <provider>_<option>
+
 config instance 'main'
-	option provider 'proton'            # kein Standard: nicht lauffähig, bis gesetzt
+	option account 'proton1'            # kein Standard: nicht lauffähig, bis gesetzt
 	option enabled '0'
 	option interface 'burrow'
 	option hop_mode 'standard'
@@ -31,14 +38,30 @@ config instance 'main'
 config globals 'globals'
 	option cache_dir ''
 	option cache_refresh_interval '21600'
-	option proton_app_version ''      # eine Anbieteroption: <provider>_<option>
 ```
+
+## Konten
+
+Ein Konto wird auf der Seite oder mit `ubus call burrow create_account`
+([Befehlszeile](cli.de.md)) hinzugefügt, das seine ID wählt: die ID des
+Anbieters und die nächste Nummer, `proton1`, `proton2`, nie eine, die schon
+einmal vergeben war. Mehrere Konten eines Anbieters melden sich getrennt an,
+und jedes hat seine eigene Sitzung, eigene Einstellungen und eigene Instanzen.
+
+| Option | Bedeutung |
+|---|---|
+| `provider` | Die ID eines installierten Anbieterpakets (`proton`, `nord`, `mullvad`, `wireguard`) |
+| `label` | Der Name, den die Seite zeigt, bis zu 32 Zeichen in einer Zeile |
+| `n` | Die Nummer in der ID; von burrow geschrieben |
+
+Anbieteroptionen mit dem Geltungsbereich `account` leben im Abschnitt des
+Kontos.
 
 ## Instanzoptionen
 
 | Option | Standard | Bedeutung |
 |---|---|---|
-| `provider` | — | Der VPN-Dienst dieser Instanz: die ID eines installierten Anbieterpakets (`proton`, `nord`, `mullvad`, `wireguard`). Es gibt keinen Standard; bis sie gesetzt ist, ist die Instanz nicht lauffähig, und burrow sagt das, statt einen Dienst zu raten |
+| `account` | — | Das Konto dieser Instanz: die ID eines `config account`-Abschnitts. Es gibt keinen Standard; bis sie gesetzt ist, ist die Instanz nicht lauffähig, und burrow sagt das, statt ein Konto zu raten. Ein `option provider` aus einer früheren Version wird ignoriert, und der Status verlangt ein Konto |
 | `enabled` | `0` | Hauptschalter; eine frische Installation wird deaktiviert ausgeliefert. Verbinden schaltet sie ein, **Disable** aus |
 | `interface` | `burrow` | Verwaltetes WireGuard-Interface, 1 bis 15 Zeichen; eine hinzugefügte Instanz bekommt `pv_<name>` |
 | `routing_table` | — | Eigene Routing-Tabelle (`ip4table`/`ip6table` am Interface); leer heißt die Haupttabelle. Gelenktes Routing braucht eine: Die Seite trägt den Namen des Interfaces ein, wenn du gelenkte Netze ankreuzt, während sie leer ist. Eine eigene Tabelle mit eigenen Routen oder Regeln wird als manuelles Routing erkannt und nicht angefasst ([Traffic-Routing](routing.de.md)) |
@@ -74,24 +97,22 @@ aus `main`. Gemeinsam für jede Instanz jedes Anbieters.
 
 | Option | Standard | Bedeutung |
 |---|---|---|
-| `cache_dir` | `/tmp` | Verzeichnis der Serverlisten, eine Datei je Anbieter (`burrow_servers_<id>.json`) |
+| `cache_dir` | `/tmp` | Verzeichnis der Serverlisten: eine Datei je Anbieter (`burrow_servers_<id>.json`), die sich seine Konten teilen, oder je Konto bei einem Anbieter, dessen Liste dem Konto selbst gehört (`burrow_servers_acct_<account>.json`, WireGuard) |
 | `cache_refresh_interval` | `21600` | Sekunden zwischen Hintergrundaktualisierungen, 60 bis 604800, gezählt seit dem letzten Laden der Liste. Der Daemon startet bei jeder Konfigurationsänderung neu; beim Start aktualisiert er nur eine Liste, die fehlt, nicht lesbar oder älter als dieser Wert ist, und lässt eine jüngere in Ruhe, bis das Intervall abgelaufen ist |
-
-Anbieteroptionen mit dem Geltungsbereich `globals` leben im selben Abschnitt.
 
 ## Optionen der Anbieter
 
 Ein Anbieterpaket erklärt seine eigenen Optionen; in UCI werden sie als
-`<provider>_<option>` geschrieben. Die Seite zeigt die mit dem Geltungsbereich
-`globals` in den Details der Zeile des Anbieters unter dem Reiter
-**Providers**, wo sie für sich gespeichert werden, und die mit `instance` im
-Formular der Instanz, mit dem sie gespeichert werden.
+`<provider>_<option>` geschrieben. Die mit dem Geltungsbereich `account`
+gehören dem Konto, stehen in seinem Abschnitt, werden in den Details seiner
+Zeile unter dem Reiter **Providers** gezeigt und dort für sich gespeichert; die
+mit `instance` stehen im Formular der Instanz und werden mit ihm gespeichert.
 Der Kern prüft jeden Wert gegen die Erklärung (Art, Bereich, Muster) und fällt
 bei Nichtpassung auf den erklärten Standard zurück, mit einer Logzeile.
 
 | Option | Geltungsbereich | Standard | Bedeutung |
 |---|---|---|---|
-| `proton_app_version` | globals | leer | Die Client-Version, die burrow Proton als `x-pm-appversion` sendet. Leer heißt die im Paket eingebaute Version. Muss aussehen wie `linux-vpn-gtk@4.19.1` (die Zeichenkette des offiziellen Linux-Clients). Wirkt sofort. Ändere sie nur, wenn Proton Anmeldungen mit Code 5003 ablehnt, „diese Version der App wird nicht mehr unterstützt“, und noch kein Paket-Update verfügbar ist; **Fetch versions** in den Details der Proton-Zeile listet, was der offizielle Client veröffentlicht hat, und nichts ändert sich, bis du eine wählst und speicherst |
+| `proton_app_version` | account | leer | Die Client-Version, die burrow Proton als `x-pm-appversion` sendet. Leer heißt die im Paket eingebaute Version. Muss aussehen wie `linux-vpn-gtk@4.19.1` (die Zeichenkette des offiziellen Linux-Clients). Wirkt sofort. Ändere sie nur, wenn Proton Anmeldungen mit Code 5003 ablehnt, „diese Version der App wird nicht mehr unterstützt“, und noch kein Paket-Update verfügbar ist; **Fetch versions** in den Details der Proton-Zeile listet, was der offizielle Client veröffentlicht hat, und nichts ändert sich, bis du eine wählst und speicherst |
 | `mullvad_port` | instance | `51820` | Der Port einer Standardverbindung (einzelner Hop): 51820 oder einer aus 53, 123, 4000–33433, 33565–51820, 52001–60000 |
 
 ## Was anderswo liegt

@@ -6,25 +6,41 @@
 und **Providers** (Anbieter); die Adresse nennt den offenen (`#instances`,
 `#providers`), und der Browser merkt ihn sich.
 
-**Providers** hat eine Zeile je installiertem Anbieter
-([Proton VPN](#anmeldung-bei-proton-vpn), [NordVPN](#anmeldung-bei-nordvpn),
-[Mullvad](#anmeldung-bei-mullvad), [WireGuard](#wireguard-konfigurationen)):
-seinen Namen mit einer Leuchte, seinen Zustand in wenigen Worten (*signed in,
-session until …*, *not signed in*, *2 files imported*), wie viele Instanzen ihn
-nutzen, und seine Knöpfe. Der Pfeil vor dem Namen öffnet die Details des
-Anbieters: was die Zeile nicht in wenigen Worten sagen kann, das Konto (Tarif,
-bezahlte Zeit), die Instanzen und die Einstellungen des Anbieters. Zuerst
-kommen die Anbieter, die Instanzen nutzen, dann die einsatzbereiten, dann die
-übrigen. Weitere Anbieter sind Pakete (`burrow-<name>`); ein installiertes
-erscheint hier nach dem Neuladen der Seite.
+**Providers** listet die Anbieterkonten, die du hinzugefügt hast, eine Zeile
+je Konto ([Proton VPN](#anmeldung-bei-proton-vpn),
+[NordVPN](#anmeldung-bei-nordvpn), [Mullvad](#anmeldung-bei-mullvad),
+[WireGuard](#wireguard-konfigurationen)): den Namen des Kontos mit einer
+Leuchte (und daneben den Dienst, wenn der Name ihn nicht nennt), seinen
+Zustand in wenigen Worten (*signed in, session until …*, *not signed in*,
+*2 files imported*), wie viele Instanzen es nutzen, und seine Knöpfe. Der
+Pfeil vor dem Namen öffnet die Details des Kontos: was die Zeile nicht in
+wenigen Worten sagen kann, den Tarif (bezahlte Zeit), die Instanzen,
+**Rename** und **Remove** und die Einstellungen des Kontos. Zuerst kommen die
+Konten, die Instanzen nutzen, dann die einsatzbereiten, dann die übrigen. Ein
+Dienst kann hier mehrere Konten haben (etwa ein Arbeits- und ein
+Familienkonto bei Proton); jedes meldet sich an, lädt seine Server und hält
+seine Einstellungen für sich.
+
+**+ Add account** unter den Zeilen fragt nach dem Anbieter und einem Namen für
+das Konto (vorgeschlagen wird der Name des Dienstes, dann *Proton VPN 2* und
+so weiter; bis zu 32 Zeichen, und zwei Konten teilen sich keinen Namen) und
+öffnet gleich die Anmeldung. Bei WireGuard öffnet sich die Zeile des neuen
+Kontos auf **Import**. Angeboten werden nur installierte Anbieter; weitere
+sind Pakete (`burrow-<name>`), und ein installiertes erscheint im Dialog nach
+dem Neuladen der Seite. Ein Router hält höchstens acht Konten.
+
+![Ein Konto hinzufügen](screenshots/add-account.png)
+
+![Zwei Proton-Konten](screenshots/proton-accounts.png)
 
 ![Der Reiter Providers](screenshots/providers.png)
 
 **Instances** hat von oben nach unten:
 
-- eine Warnzeile für jeden Anbieter, den eine Instanz nutzt und der dich
-  braucht (nicht angemeldet, ein Code ist einzugeben, eine abgelaufene
-  Sitzung), mit einem Knopf zu seiner Zeile unter Providers;
+- eine Warnzeile für jedes Konto, das eine Instanz nutzt und das dich braucht
+  (nicht angemeldet, ein Code ist einzugeben, eine abgelaufene Sitzung, ein
+  nicht beendetes Entfernen), mit einem Knopf zu seiner Zeile unter
+  Providers;
 - die **Statuskarte** der gewählten Instanz: was der Tunnel tut und welche
   Aktionen es darauf gibt;
 - die Tabelle **VPN instances**: eine Zeile je Instanz, daneben **Add instance**;
@@ -32,10 +48,10 @@ erscheint hier nach dem Neuladen der Seite.
   **Automatic rotation** und **Advanced settings**.
 
 **Save and reconnect** und **Discard changes** stehen unter **Instances** und
-gehören zur gewählten Instanz. Die Einstellungen eines Anbieters unter
-**Providers** (Protons Client-Version) haben in den Details des Anbieters ein
+gehören zur gewählten Instanz. Die Einstellungen eines Kontos unter
+**Providers** (Protons Client-Version) haben in den Details des Kontos ein
 eigenes **Save settings of …** und **Discard**, sobald dort etwas geändert ist:
-Sie speichern nur die Einstellungen dieses Anbieters, prüfen nichts an einer
+Sie speichern nur die Einstellungen dieses Kontos, prüfen nichts an einer
 Instanz und verbinden nichts neu. Die Optionen eines Anbieters für eine einzelne
 Instanz (der Mullvad-Port) stehen im Formular dieser Instanz, in einem Abschnitt
 mit dem Namen des Anbieters.
@@ -48,20 +64,20 @@ dauern. Die Seite folgt dem Verbinden und meldet sein Ergebnis.
 
 ## Anmeldung
 
-Eine frische Installation bringt eine Instanz mit, `main`, ohne Anbieter. Wähle
-den Anbieter zuerst im Formular; ist genau ein Anbieterpaket installiert, ist
-er schon gewählt. Ein Anbieter, dessen Liste oder Schlüssel ein Konto braucht,
-zeigt in seiner Zeile unter Providers **Sign in**, und der Reiter Instances
-sagt, dass die Instanz darauf wartet. Fügst du eine Instanz für einen Anbieter
-hinzu, bei dem du noch nicht angemeldet bist, bietet die Seite die Anmeldung
-gleich an. Die Anmeldung gilt je Anbieter, nicht je Instanz: jede Instanz
-eines Anbieters benutzt das eine Konto.
+Eine frische Installation bringt eine Instanz mit, `main`, ohne Konto. Füge
+zuerst unter **Providers** das Konto hinzu; das Formular von `main` bietet es
+dann unter **Account** an, schon gewählt, wenn es das einzige ist. Ein Konto,
+dessen Liste oder Schlüssel eine Anmeldung braucht, zeigt in seiner Zeile
+unter Providers **Sign in**, und der Reiter Instances sagt, wenn eine Instanz
+darauf wartet. Fügst du eine Instanz auf einem Konto hinzu, bei dem du noch
+nicht angemeldet bist, bietet die Seite die Anmeldung gleich an. Jede
+Instanz eines Kontos benutzt dessen Sitzung.
 
 ### Anmeldung bei Proton VPN
 
 ![Der Anmeldedialog](screenshots/sign-in.png)
 
-Drücke in der Zeile **Proton VPN** **Sign in**. Der Dialog fragt nach
+Drücke in der Zeile deines Proton-Kontos **Sign in**. Der Dialog fragt nach
 deinem Proton-Benutzernamen und Passwort; das Passwort wird direkt im Browser in
 einen SRP-Beweis verwandelt und erreicht den Router nie. Hat das Konto eine
 Zwei-Faktor-Authentifizierung, verlangt ein zweiter Schritt den Code aus deinem
@@ -84,7 +100,7 @@ in den Details der Zeile nennt die gültige Proton-Client-Version; lass sie auf
 
 Erstelle ein Access-Token in deinem Nord-Account-Dashboard unter *Manual
 configuration* → **Generate new token** (ein nicht ablaufendes ist in Ordnung),
-drücke in der Zeile **NordVPN** **Sign in** und füge es ein: 64
+drücke in der Zeile deines NordVPN-Kontos **Sign in** und füge es ein: 64
 Hexadezimalzeichen; Leerraum rund um den eingefügten Text, Zeilenumbrüche
 eingeschlossen, wird entfernt. Das
 Token wird einmal bei NordVPN geprüft und dann in einer nur für root lesbaren
@@ -97,7 +113,7 @@ gültig, bis du es im Dashboard widerrufst.
 
 ### Anmeldung bei Mullvad
 
-Drücke in der Zeile **Mullvad VPN** **Sign in** und gib die
+Drücke in der Zeile deines Mullvad-Kontos **Sign in** und gib die
 16-stellige Kontonummer ein. Sie wird gegen ein Access-Token getauscht, und
 beide bleiben nur für root lesbar. Die Details der Zeile zeigen, wie viel bezahlte Zeit das
 Konto noch hat (**paid until …**), und listet die Geräte des Kontos: Ein Konto
@@ -107,7 +123,8 @@ von selbst alle paar Stunden.
 
 ### WireGuard-Konfigurationen
 
-`burrow-wireguard` hat kein Konto. **Import** in seiner Zeile öffnet die
+`burrow-wireguard` hat keine Anmeldung: Ein WireGuard-Konto sind die Dateien,
+die du hineinimportierst. **Import** in seiner Zeile öffnet die
 Details, wo eine WireGuard-`.conf` gewählt oder eingefügt und importiert wird;
 die Zeile sagt, wie viele Dateien importiert sind: jeder `[Peer]` der Datei wird ein
 Server, die Adressen und der DNS der Datei werden die der Instanz, und die
@@ -117,11 +134,12 @@ Servern eines Anbieters. Drei Dinge sind zu wissen:
 
 - Der Import fragt nach dem Land des Servers: Eine `.conf` sagt nicht, wo der
   Server steht, die Standortwahl braucht es aber.
-- Alle importierten Dateien müssen ein und denselben `[Interface]` haben:
-  denselben `PrivateKey`, dieselben `Address`-Zeilen und denselben `DNS`. Zwei
-  Identitäten werden nie nebeneinander gehalten: Eine Datei mit anderer
-  Identität wird abgelehnt, solange eine andere Datei importiert ist;
-  entferne diese zuerst. Die einzige importierte Datei darf unter ihrem
+- Alle in ein Konto importierten Dateien müssen ein und denselben
+  `[Interface]` haben: denselben `PrivateKey`, dieselben `Address`-Zeilen und
+  denselben `DNS`. Eine Datei mit anderer Identität gehört in ein anderes
+  WireGuard-Konto (**+ Add account**) mit eigenen Dateien und eigener
+  Serverliste; in einem Konto wird sie abgelehnt, solange eine andere Datei
+  importiert ist, also entferne diese zuerst. Die einzige importierte Datei darf unter ihrem
   eigenen Namen ersetzt werden, und in eine leere Liste darf importiert
   werden — beides nur, solange keine Instanz eine Registrierung der alten
   Identität hält. Das Entfernen der letzten Datei gibt die Identität nicht
@@ -144,13 +162,15 @@ Jede Instanz betreibt ihre eigene WireGuard-Schnittstelle (`burrow` für `main`,
 `pv_<name>` für die übrigen), ihren eigenen Schlüssel und ihre eigene
 Registrierung bei ihrem Anbieter, ihre eigenen Standorte und ihren eigenen
 Zeitplan und, sofern sie Traffic steuert, ihre eigene Routing-Tabelle und
-Firewall-Zone. Instanzen eines Anbieters teilen dessen Konto und Serverliste;
-Instanzen verschiedener Anbieter laufen nebeneinander.
+Firewall-Zone. Instanzen eines Kontos teilen dessen Sitzung und Serverliste;
+Instanzen verschiedener Konten, eines Dienstes oder mehrerer, laufen
+nebeneinander.
 
 **Add instance** fragt nach einem Namen (1 bis 12 Buchstaben, Ziffern oder
-Unterstriche) und dem Anbieter; der Anbieter lässt sich nicht mehr wechseln,
-sobald die Instanz verbunden hat. Die neue Instanz wird mit dem gewählten
-Anbieter angelegt, und **Save and reconnect** verbindet sie. Ein Klick auf eine
+Unterstriche) und dem Konto, jedes mit seinem Zustand (*Work (Proton VPN),
+not signed in*). Solange kein Konto hinzugefügt ist, bietet der Dialog
+stattdessen **Add account** an. Die neue Instanz wird auf diesem Konto
+angelegt, und **Save and reconnect** verbindet sie. Ein Klick auf eine
 Zeile oder auf ihre Schaltfläche **Edit** wählt die Instanz, die Formular und
 Statuskarte zeigen; die gewählte Zeile schreibt statt der Schaltfläche
 **Editing**.
@@ -172,7 +192,24 @@ anderen Anbieter austreten soll.
 
 ![Die Verbindung einer NordVPN-Instanz](screenshots/nord-instance.png)
 
-**Provider** ist nach der Wahl fest. **Hop mode** ist eine der Verbindungsarten,
+**Account** ist das Konto, mit dem sich die Instanz anmeldet und ihre Server
+lädt. Ein anderes zu wählen zieht die Instanz dorthin um, nach einer Vorschau
+dessen, was sich ändert: Ein festgelegter Server fällt weg (Server-IDs
+gehören zur Liste eines Kontos), Standorte, die das neue Konto nicht anbietet,
+fallen weg, und wo dem neuen Konto die Verbindungsart, IPv6 in dieser Art
+oder das VPN-DNS fehlt, sagt der Dialog, was daraus wird, und **Change
+account** stimmt dem zu. Der Schlüssel wird vom alten Konto genommen und beim
+nächsten Verbinden beim neuen registriert; ließ sich das Gerät des alten
+Kontos nicht entfernen, sagt die Seite das, denn es belegt weiter einen
+Geräteplatz jenes Kontos. Eine eingeschaltete Instanz
+verbindet sofort neu; bis dahin hält ihr Kill Switch, sofern er an ist, ihre
+Netze offline. Ein Wechsel, der auf halbem Weg stehen bleibt, sagt das auf der
+Statuskarte, mit **Finish**. Ungespeicherte Änderungen im Formular verwirft
+ein Kontowechsel.
+
+![Das Konto einer Instanz wechseln](screenshots/change-account.png)
+
+**Hop mode** ist eine der Verbindungsarten,
 die der Anbieter anbietet: Standard, Secure Core (Eintritt über einen
 Proton-eigenen Server in einem datenschutzfreundlichen Land) und
 Tor bei Proton; Standard, Double VPN (das gewählte Land ist der Ausgang; jede
@@ -279,24 +316,46 @@ Server angepinnt ist.
 
 ## Die Serverliste
 
-Die Liste jedes Anbieters wird auf dem Router zwischengespeichert, eine Datei
-je Anbieter, und im Hintergrund alle paar Stunden aktualisiert (**Server
-cache** unter Advanced settings), gezählt seit dem letzten Laden der Liste; der
-Daemon startet bei jeder Konfigurationsänderung neu und aktualisiert beim Start
-nur eine Liste, die fehlt, nicht lesbar oder älter als dieses Intervall ist.
-Protons Liste wird nur bei angemeldeter Sitzung geladen und erneut direkt nach
-einer Anmeldung. **Update server list** — in der Zeile des Anbieters oder unter
-Advanced settings — startet eine Aktualisierung jetzt. Eine fehlgeschlagene
+Serverlisten werden auf dem Router zwischengespeichert: eine Liste je
+Anbieter, geladen mit seinem angemeldeten Konto mit dem umfassendsten Tarif,
+von der jedes Konto nur sieht, was sein Tarif enthält; WireGuard hat eine
+Liste je Konto. Sie werden im Hintergrund alle paar Stunden aktualisiert
+(**Server cache** unter Advanced settings), gezählt seit dem letzten Laden
+der Liste; der Daemon startet bei jeder Konfigurationsänderung neu und
+aktualisiert beim Start nur eine Liste, die fehlt, nicht lesbar oder älter
+als dieses Intervall ist. Protons Liste wird nur bei angemeldeter Sitzung
+geladen und erneut direkt nach einer Anmeldung. **Update server list** (in
+der Zeile des Kontos oder unter Advanced settings) startet eine
+Aktualisierung jetzt; es lädt immer nur eine Liste zugleich, und eine
+Aktualisierung, die auf eine andere wartet, sagt das. Eine fehlgeschlagene
 Aktualisierung behält die vorherige Liste, die nach einem Tag als *stale*
 markiert wird.
 
 ## Abmelden
 
-**Sign out** in der Zeile eines Anbieters fragt zuerst nach und nennt die
-Instanzen, die es anhält; dann schaltet es jede Instanz dieses Anbieters aus
-und vergisst Sitzung oder Token. Ihre Schlüssel bleiben registriert:
-Nach einer erneuten Anmeldung drücke auf jeder Instanz **Enable**; ihre
-Registrierung bleibt erhalten. Instanzen
-anderer Anbieter werden nicht berührt. Das Nord-Token und die Mullvad-Kontonummer
+**Sign out** in der Zeile eines Kontos fragt zuerst nach und nennt die
+Instanzen, die es anhält; dann schaltet es jede Instanz dieses Kontos aus und
+vergisst Sitzung oder Token. Das Konto selbst bleibt, mit Namen und
+Einstellungen, sodass eine erneute Anmeldung ein Schritt ist. Die Schlüssel
+der Instanzen bleiben registriert: Nach einer erneuten Anmeldung drücke auf
+jeder Instanz **Enable**; ihre Registrierung bleibt erhalten. Instanzen
+anderer Konten, auch desselben Dienstes, werden nicht berührt. Das Nord-Token und die Mullvad-Kontonummer
 verschwinden nur vom Router; was beim Anbieter bleibt, sagen die Hinweise in
 den Details ihrer Zeilen.
+
+## Ein Konto umbenennen und entfernen
+
+**Rename** in den Details des Kontos ändert nur seinen Namen.
+
+**Remove** fragt zuerst nach, meldet dann ab und löscht alles, was burrow für
+das Konto auf dem Router hält: seine Einstellungen, seine Sitzung und bei
+WireGuard die importierten Dateien. Das lässt sich nicht rückgängig machen.
+Ließ sich die Sitzung beim Dienst nicht beenden, sagt die Seite das nach dem
+Entfernen.
+Ein Konto, das noch Instanzen nutzen, wird nicht entfernt: Der Dialog nennt
+sie, jede mit einem Knopf zu ihrem Formular, wo sie ein anderes Konto bekommt
+oder gelöscht wird. Bleibt ein Entfernen auf halbem Weg stehen (etwa weil die
+Serverliste des Kontos gerade aktualisiert wurde), ist das Konto nicht mehr
+nutzbar und seine Zeile bietet **Retry removal**, das das Entfernen
+abschließt. Ein Konto, dessen Anbieterpaket entfernt wurde, zeigt *provider
+not installed* und **Remove**; mit dem Paket kommt es zurück.

@@ -147,7 +147,7 @@ function peer(ctx, server, hop_mode, entry) {
 }
 
 return {
-	contract_version: 1,
+	contract_version: 2,
 	id: 'rpcauth',
 	name: 'Sign-in test provider',
 	capabilities: {
@@ -159,11 +159,11 @@ return {
 		key_source: 'core',
 		servers_need_login: true,
 		features: [],
-		// Two provider-wide options and one per instance; validate_options
+		// Two account options and one per instance; validate_options
 		// refuses one region by name and one combination without a name.
 		options: [
-			{ name: 'region', scope: 'globals', type: 'string', default: '', pattern: /^[a-z]+$/ },
-			{ name: 'tier', scope: 'globals', type: 'int', default: 1, min: 1, max: 3 },
+			{ name: 'region', scope: 'account', type: 'string', default: '', pattern: /^[a-z]+$/ },
+			{ name: 'tier', scope: 'account', type: 'int', default: 1, min: 1, max: 3 },
 			{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 }
 		]
 	},

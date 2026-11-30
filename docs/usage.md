@@ -6,24 +6,38 @@ Open **VPN → burrow**. The page has two tabs, **Instances** and
 **Providers**; the address names the open one (`#instances`, `#providers`),
 and the browser remembers it.
 
-**Providers** has one row per installed provider
+**Providers** lists the provider accounts you added, one row each
 ([Proton VPN](#signing-in-to-proton-vpn), [NordVPN](#signing-in-to-nordvpn),
 [Mullvad](#signing-in-to-mullvad), [WireGuard](#wireguard-configurations)):
-its name with a light, its state in a few words (*signed in, session until
-…*, *not signed in*, *2 files imported*), how many instances use it, and its
-buttons. The arrow before the name opens the provider's detail: what the row
-cannot say in a few words, the account (plan, paid time), the instances, and
-the provider's settings. Providers that instances use come first, then the
-ones ready to use, then the rest. Other providers are packages
-(`burrow-<name>`); one installed appears here after a reload.
+the account's name with a light (and the service beside it when the name does
+not say it), its state in a few words (*signed in, session until …*, *not
+signed in*, *2 files imported*), how many instances use it, and its buttons.
+The arrow before the name opens the account's detail: what the row cannot say
+in a few words, the plan (paid time), the instances, **Rename** and
+**Remove**, and the account's settings. Accounts that instances use come
+first, then the ones ready to use, then the rest. One service can have
+several accounts here (a work and a family Proton account, say); each signs
+in, fetches its servers and keeps its settings on its own.
+
+**+ Add account** under the rows asks for the provider and a name for the
+account (the service's name is suggested, then *Proton VPN 2* and so on;
+up to 32 characters, and no two accounts share one) and opens the sign-in
+right away. For WireGuard it opens the new account's row on **Import**. Only
+installed providers are offered; others are packages (`burrow-<name>`), and
+one installed appears in the dialog after a reload. A router holds at most
+eight accounts.
+
+![Adding an account](screenshots/add-account.png)
+
+![Two Proton accounts](screenshots/proton-accounts.png)
 
 ![The Providers tab](screenshots/providers.png)
 
 **Instances** has, top to bottom:
 
-- a warning line for each provider that an instance uses and that needs you
-  (not signed in, a code to enter, an expired session), with a button to its
-  row on Providers;
+- a warning line for each account that an instance uses and that needs you
+  (not signed in, a code to enter, an expired session, a removal that did not
+  finish), with a button to its row on Providers;
 - the **status card** of the selected instance: what the tunnel is doing and
   the actions on it;
 - the **VPN instances** table: one row per instance, **Add instance** beside
@@ -32,10 +46,10 @@ ones ready to use, then the rest. Other providers are packages
   **Automatic rotation** and **Advanced settings**.
 
 **Save and reconnect** and **Discard changes** are at the bottom of
-**Instances** and belong to the selected instance. A provider's settings on
+**Instances** and belong to the selected instance. An account's settings on
 **Providers** (Proton's client version) have their own **Save settings of …**
-and **Discard** in the provider's detail, shown once something there is
-changed: they save that provider's settings only, check nothing of any
+and **Discard** in the account's detail, shown once something there is
+changed: they save that account's settings only, check nothing of any
 instance and reconnect nothing. A provider's options of one instance (the
 Mullvad port) are in that instance's form, in a section named after the
 provider.
@@ -47,20 +61,19 @@ tens of seconds. The page follows the apply and reports its outcome.
 
 ## Signing in
 
-A fresh install ships with one instance, `main`, and no provider. Choose the
-provider in the form first; with exactly one provider package installed it is
-already selected. A provider whose list or keys need an account shows a
-**Sign in** button on its row on Providers, and the Instances tab says that
-the instance needs it. When you add an instance for a provider that is not
-signed in yet, the page offers the sign-in right away. Sign-in is per
-provider, not per instance: every instance of a provider uses the one
-account.
+A fresh install ships with one instance, `main`, and no account. Add the
+account on **Providers** first; the form of `main` then offers it under
+**Account**, already chosen when it is the only one. An account whose list or
+keys need a sign-in shows a **Sign in** button on its row on Providers, and
+the Instances tab says when an instance needs it. When you add an instance on
+an account that is not signed in yet, the page offers the sign-in right away.
+Every instance of an account uses its session.
 
 ### Signing in to Proton VPN
 
 ![The sign-in dialog](screenshots/sign-in.png)
 
-Press **Sign in** on the **Proton VPN** row. The dialog asks for your
+Press **Sign in** on the row of your Proton account. The dialog asks for your
 Proton username and password; the password is turned into an SRP proof right
 in the browser and never reaches the router. If the account has two-factor
 authentication, a second step asks for the code from your authenticator; a
@@ -82,7 +95,7 @@ package** unless Proton refuses sign-ins with Code 5003
 
 Create an access token in your Nord Account dashboard under *Manual
 configuration* → **Generate new token** (a non-expiring one is fine), press
-**Sign in** on the **NordVPN** row and paste it: 64 hexadecimal
+**Sign in** on the row of your NordVPN account and paste it: 64 hexadecimal
 characters; surrounding whitespace from the paste, line breaks included, is
 removed. The token is checked against NordVPN once and then kept in a file
 only root can read, because every new instance and every key refresh needs
@@ -94,7 +107,7 @@ NordVPN until you revoke it in the dashboard.
 
 ### Signing in to Mullvad
 
-Press **Sign in** on the **Mullvad VPN** row and enter the 16-digit
+Press **Sign in** on the row of your Mullvad account and enter the 16-digit
 account number. It is exchanged for an access token and both are kept
 root-only. The row's detail shows how much paid time the account has left
 (**paid until …**) and lists the devices on the account: an account holds
@@ -104,7 +117,8 @@ hours on its own.
 
 ### WireGuard configurations
 
-`burrow-wireguard` has no account. **Import** on its row opens its detail,
+`burrow-wireguard` has no sign-in: a WireGuard account is the files you
+import into it. **Import** on its row opens its detail,
 where a WireGuard `.conf` is picked or pasted and imported; the row says how
 many files are imported: every `[Peer]` of the file becomes a server, the addresses and
 DNS of the file become the instance's, and the imported servers form the list
@@ -114,10 +128,11 @@ know:
 
 - The import asks for the server's country: a `.conf` does not say where the
   server is, and the location picker needs it.
-- All imported files must share one `[Interface]`: the same `PrivateKey`, the
-  same `Address` lines and the same `DNS`. Two identities are never kept side
-  by side: a file with another identity is refused while any other file is
-  imported; remove those first. Replacing the only imported file, under its
+- All files imported into one account must share one `[Interface]`: the same
+  `PrivateKey`, the same `Address` lines and the same `DNS`. A file with
+  another identity belongs in another WireGuard account (**+ Add account**),
+  which has its own files and its own server list; within one account it is
+  refused while any other file is imported, so remove those first. Replacing the only imported file, under its
   own name, is how a new identity comes in — and so is importing into an
   empty list — but only while no instance holds a registration of the old
   identity. Removing the last file does not free the identity: a
@@ -138,13 +153,14 @@ know:
 Every instance runs its own WireGuard interface (`burrow` for `main`,
 `pv_<name>` for the others), its own key and registration with its provider,
 its own locations and schedule, and, when it steers traffic, its own routing
-table and firewall zone. Instances of one provider share that provider's
-account and server list; instances of different providers run side by side.
+table and firewall zone. Instances of one account share its session and its
+server list; instances of different accounts, of one service or of several,
+run side by side.
 
 **Add instance** asks for a name (1 to 12 letters, digits or underscores) and
-the provider; the provider cannot be changed once the instance has connected.
-The new instance is created with the provider set and **Save and reconnect**
-connects it. Clicking a row, or its **Edit** button, selects the instance the
+the account, each offered with its state (*Work (Proton VPN), not signed
+in*). With no account added yet it offers **Add account** instead. The new
+instance is created on that account and **Save and reconnect** connects it. Clicking a row, or its **Edit** button, selects the instance the
 form and the status card show; the selected row then says **Editing** where the
 others offer **Edit**.
 
@@ -163,7 +179,23 @@ media device that should exit in another country, or through another provider.
 
 ![The connection of a NordVPN instance](screenshots/nord-instance.png)
 
-**Provider** is fixed once chosen. **Hop mode** is one of the connection kinds
+**Account** is the account the instance signs in and fetches its servers
+with. Choosing another one moves the instance there, after a preview of what
+that changes: a pinned server is dropped (server ids belong to one account's
+list), locations the new account does not offer are dropped, and where the
+new account lacks the hop mode, IPv6 in that mode or the VPN DNS, the dialog
+says what it becomes and **Change account** agrees to it. Its key is taken
+off the old account and registered with the new one at the next connection;
+if the old account's device could not be removed, the page says so, since it
+still takes one of that account's device slots.
+An enabled instance reconnects right away; until it does, its kill switch, if
+it is on, keeps its networks offline. A change that stops part of the way
+says so on the status card, with **Finish**. Unsaved changes in the form are
+discarded by a change of account.
+
+![Changing the account of an instance](screenshots/change-account.png)
+
+**Hop mode** is one of the connection kinds
 the provider offers: Standard, Secure Core (entry through a Proton-owned server
 in a privacy-friendly country) and Tor for Proton; Standard, Double VPN (the
 country you pick is the exit; each server row shows where it enters) and Onion
@@ -257,21 +289,40 @@ external probe, and it is off while a server is pinned.
 
 ## The server list
 
-Each provider's list is cached on the router, one file per provider, and
-refreshed in the background every few hours (**Server cache** under Advanced
-settings), counted from when the list was last fetched; the daemon restarts on
-every config change, and a restart refreshes only a list that is missing,
+Server lists are cached on the router: one list per provider, fetched with
+its best-plan account that is signed in, of which each account sees only what
+its plan includes; WireGuard has one list per account. They are refreshed in
+the background every few hours (**Server cache** under Advanced settings),
+counted from when the list was last fetched; the daemon restarts on every
+config change, and a restart refreshes only a list that is missing,
 unreadable or older than that interval. Proton's list is fetched only while
-signed in, and again right after a sign-in. **Update server list** — on the
-provider's row, or under Advanced settings — starts a refresh now. A refresh
+signed in, and again right after a sign-in. **Update server list** (on the
+account's row, or under Advanced settings) starts a refresh now; one list
+downloads at a time, and a refresh waiting for another says so. A refresh
 that fails keeps the previous list, which is marked *stale* after a day.
 
 ## Signing out
 
-**Sign out** on a provider's row asks first, naming the instances it stops,
-then switches every instance of that provider off
-first, then forgets the session or token. Their keys stay registered: after
-signing in again, press **Enable** on each; it reuses its registration.
-Instances of other providers are not touched. The Nord token and the Mullvad
-account number are removed from the router only; see the notes in their rows'
-details for what stays at the provider.
+**Sign out** on an account's row asks first, naming the instances it stops,
+then switches every instance of that account off and forgets the session or
+token. The account itself stays, with its name and settings, so signing in
+again is one step. The instances' keys stay registered: after signing in
+again, press **Enable** on each; it reuses its registration. Instances of
+other accounts, of the same service too, are not touched. The Nord token and
+the Mullvad account number are removed from the router only; see the notes in
+their rows' details for what stays at the provider.
+
+## Renaming and removing an account
+
+**Rename** in the account's detail changes its name only.
+
+**Remove** asks first, then signs out and deletes everything burrow keeps
+for the account on the router: its settings, its session and, for WireGuard,
+its imported files. It cannot be undone. When the session could not be ended
+at the service, the page says so after the removal. An account that instances still use
+is not removed: the dialog names them, each with a button to its form, where
+it gets another account or is deleted. A removal that stops part of the way
+(the account's server list was still being refreshed, say) leaves the account
+unusable with **Retry removal** on its row; pressing it finishes the removal.
+An account whose provider package was removed shows *provider not installed*
+with **Remove**; reinstalling the package brings it back.

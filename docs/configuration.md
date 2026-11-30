@@ -7,15 +7,22 @@ settings*:
 
 ![Advanced settings](screenshots/advanced.png)
 
-One `config instance` section per tunnel; `main` is the default and the one a
-fresh install ships with. Secrets are never stored here: a provider's session
-and tokens live in a root-only file under `/etc/burrow`, the key registrations
-in another one beside it, and the WireGuard private key on the managed network
-interface in `/etc/config/network`.
+One `config account` section per service account you sign in with, and one
+`config instance` section per tunnel; `main` is the default instance and the
+one a fresh install ships with. Secrets are never stored here: an account's
+session and tokens live in a root-only file under `/etc/burrow/accounts`, the
+key registrations in another one under `/etc/burrow`, and the WireGuard
+private key on the managed network interface in `/etc/config/network`.
 
 ```sh
+config account 'proton1'
+	option provider 'proton'
+	option label 'Home'
+	option n '1'
+	option proton_app_version ''      # a provider option: <provider>_<option>
+
 config instance 'main'
-	option provider 'proton'            # no default: not runnable until set
+	option account 'proton1'            # no default: not runnable until set
 	option enabled '0'
 	option interface 'burrow'
 	option hop_mode 'standard'
@@ -30,14 +37,29 @@ config instance 'main'
 config globals 'globals'
 	option cache_dir ''
 	option cache_refresh_interval '21600'
-	option proton_app_version ''      # a provider option: <provider>_<option>
 ```
+
+## Accounts
+
+An account is added on the page or with `ubus call burrow create_account`
+([Command line](cli.md)), which picks its id: the provider's id and the next
+number, `proton1`, `proton2`, never one given out before. Several accounts of
+one provider sign in separately and each has its own session, settings and
+instances.
+
+| Option | Meaning |
+|---|---|
+| `provider` | The id of an installed provider package (`proton`, `nord`, `mullvad`, `wireguard`) |
+| `label` | The name the page shows, up to 32 characters on one line |
+| `n` | The number in the id; written by burrow |
+
+Provider options with the scope `account` live in the account's section.
 
 ## Instance options
 
 | Option | Default | Meaning |
 |---|---|---|
-| `provider` | — | The VPN service this instance uses: the id of an installed provider package (`proton`, `nord`, `mullvad`, `wireguard`). There is no default; until it is set the instance is not runnable, and burrow says so instead of guessing |
+| `account` | — | The account this instance uses: the id of a `config account` section. There is no default; until it is set the instance is not runnable, and burrow says so instead of guessing. An `option provider` left from an earlier version is ignored, and the status asks for an account |
 | `enabled` | `0` | Master switch; a fresh install ships disabled. A connect turns it on, **Disable** turns it off |
 | `interface` | `burrow` | Managed WireGuard interface, 1 to 15 characters; an added instance gets `pv_<name>` |
 | `routing_table` | — | Custom routing table (`ip4table`/`ip6table` on the interface); empty means the main table. Steered routing needs one: the page fills in the interface name when you tick steered networks with it empty. A table of your own with your own routes or rules is detected as manual routing and left alone ([Traffic routing](routing.md)) |
@@ -72,24 +94,22 @@ from `main`. Shared by every instance of every provider.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `cache_dir` | `/tmp` | Directory of the server lists, one file per provider (`burrow_servers_<id>.json`) |
+| `cache_dir` | `/tmp` | Directory of the server lists: one file per provider (`burrow_servers_<id>.json`), shared by its accounts, or per account for a provider whose list is the account's own (`burrow_servers_acct_<account>.json`, WireGuard) |
 | `cache_refresh_interval` | `21600` | Seconds between background refreshes, 60 to 604800, counted from when the list was last fetched. The daemon restarts on every config change; on a start it refreshes only a list that is missing, unreadable or older than this, and leaves a younger one alone until the interval has passed |
-
-Provider options with the scope `globals` live in the same section.
 
 ## Provider options
 
 A provider package declares its own options; in UCI they are written as
-`<provider>_<option>`. The page shows those with the scope `globals` in the
-detail of the provider's row on the **Providers** tab, saved there on their
-own, and those with the scope `instance` in the instance's form, saved with
-it. The core checks each value
+`<provider>_<option>`. Those with the scope `account` are the account's, on
+its section, shown in the detail of its row on the **Providers** tab and
+saved there on their own; those with the scope `instance` are in the
+instance's form, saved with it. The core checks each value
 against the declaration (type, range, pattern) and falls back to the declared
 default, with a log line, when it does not fit.
 
 | Option | Scope | Default | Meaning |
 |---|---|---|---|
-| `proton_app_version` | globals | empty | The client version burrow sends Proton as `x-pm-appversion`. Empty means the version built into the package. Must look like `linux-vpn-gtk@4.19.1` (the official Linux client's string). Takes effect at once. Change it only when Proton refuses sign-ins with Code 5003, "this version of the app is no longer supported", and no package update is available yet; **Fetch versions** in the Proton row's detail lists what the official client has released, and nothing changes until you pick one and save |
+| `proton_app_version` | account | empty | The client version burrow sends Proton as `x-pm-appversion`. Empty means the version built into the package. Must look like `linux-vpn-gtk@4.19.1` (the official Linux client's string). Takes effect at once. Change it only when Proton refuses sign-ins with Code 5003, "this version of the app is no longer supported", and no package update is available yet; **Fetch versions** in the Proton row's detail lists what the official client has released, and nothing changes until you pick one and save |
 | `mullvad_port` | instance | `51820` | The port of a standard (single-hop) connection: 51820 or one of 53, 123, 4000–33433, 33565–51820, 52001–60000 |
 
 ## What lives elsewhere

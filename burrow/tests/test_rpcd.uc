@@ -13,6 +13,10 @@
 
 'use strict';
 
+// Instances below are described by their provider: each stands for that
+// provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
+global.MOCK_UCI_ADOPT = true;
+
 // Runtime scratch dir of THIS run (tests/run.sh gives each run its own, so
 // two suites can execute concurrently); never the shared /tmp.
 const RUN = getenv('BURROW_RUN_DIR') || '/tmp';
@@ -55,8 +59,9 @@ function eq(l, g, w) {
 // The calls a provider counted in its own store (both test providers keep
 // them under 'calls').
 function calls(id) {
+	// Kept by the provider's account (<provider>1, mocks/uci.uc adoption).
 	let r = _instance.provider(id);
-	return CTX.make({ provider: r.provider }).secrets.get('calls') || {};
+	return CTX.make({ provider: r.provider, scope: { kind: 'account', id: id + '1' } }).secrets.get('calls') || {};
 }
 
 // The suite shares /tmp and the state dir with the other test programs; start
@@ -135,7 +140,8 @@ ok('rpcd object present', m != null);
 	                   'login', 'refresh_session', 'logout', 'remove_device',
 	                   'provider_rpc_write', 'key_renew', 'apply', 'apply_start',
 	                   'rotate_now', 'disconnect', 'clear_credentials',
-	                   'create_instance', 'delete_instance', 'refresh_locations' ])
+	                   'create_instance', 'delete_instance', 'refresh_locations', 'create_account',
+	                   'rename_account', 'delete_account', 'set_instance_account', 'set_provider_options' ])
 		if (type(m[name].args) != 'object')
 			push(undeclared, name);
 	eq('argument-taking methods declare their schema', undeclared, []);
@@ -147,6 +153,16 @@ ok('rpcd object present', m != null);
 		         'provider_rpc', 'login', 'refresh_session', 'logout', 'remove_device',
 		         'provider_rpc_write', 'refresh_locations' ],
 			(n) => !exists(m[n].args, 'provider') || !exists(m[n].args, 'instance')), []);
+	// Every method that acts on an account takes it by name.
+	eq('account-scoped methods declare the account',
+		filter([ 'session_state', 'locations', 'servers', 'refresh_status', 'account', 'devices',
+		         'provider_rpc', 'login', 'refresh_session', 'logout', 'remove_device',
+		         'provider_rpc_write', 'refresh_locations', 'create_instance', 'rename_account',
+		         'delete_account', 'set_instance_account', 'set_provider_options' ],
+			(n) => !exists(m[n].args, 'account')), []);
+	eq('set_instance_account declares the instance, the confirmation and the preview',
+		[ exists(m.set_instance_account.args, 'instance'), exists(m.set_instance_account.args, 'confirm'),
+		  exists(m.set_instance_account.args, 'preview') ], [ true, true, true ]);
 	eq('login declares its payload as an object', type(m.login.args.payload), 'object');
 	eq('the rpc relays declare method and args',
 		[ type(m.provider_rpc.args.args), type(m.provider_rpc_write.args.args),
@@ -164,7 +180,7 @@ ok('rpcd object present', m != null);
 	ok('the ACL names write methods', length(writes) > 0);
 	// Arguments a write would act on, for every method: none is let through.
 	let args = { instance: 'main', provider: 'rpcauth', values: { region: 'north' }, method: 'bump', args: {},
-		payload: { token: 't' }, id: 'dev-1' };
+		payload: { token: 't' }, id: 'dev-1', account: 'rpcauth1', label: 'Renamed', confirm: true };
 	let seed = () => ({ burrow: { globals: { '.type': 'globals' },
 		main: { '.type': 'instance', interface: 'burrow', provider: 'rpcauth', enabled: '1' } },
 		network: { burrow: { '.type': 'interface', auto: '1' } }, firewall: {} });
@@ -187,7 +203,8 @@ ok('rpcd object present', m != null);
 	ok('precondition: the rpc write lock is held', l != null);
 	eq('while another write holds the rpc write lock every write method refuses', refused('another change'), []);
 	_common.release_owned_lock(l);
-	ok('set_provider_options is among them', index(writes, 'set_provider_options') >= 0);
+	eq('the account write methods are among them', filter([ 'set_provider_options', 'create_account',
+		'rename_account', 'delete_account', 'set_instance_account' ], (n) => index(writes, n) < 0), []);
 	unlink(CTX.store_path('rpcauth'));
 }
 
@@ -217,7 +234,8 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 // 2. status / instances against an unconfigured instance.
 {
 	global.MOCK_UCI = { burrow: {
-		main: { '.type': 'instance', interface: 'burrow', provider: 'local', cache_dir: cdir } },
+		main: { '.type': 'instance', interface: 'burrow', provider: 'local', cache_dir: cdir },
+		rpcauth1: { '.type': 'account', provider: 'rpcauth', label: 'Auth', n: '1' } },
 		network: {} };
 	global.MOCK_UBUS = {};
 
@@ -278,7 +296,9 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	// The provider can be named instead of taken from the instance.
 	eq('locations of a named provider', m.locations.call({ args: { provider: 'local' } }).state, 'ready');
 	// Per-provider caches: another provider's list is not this one.
-	eq('another provider has its own cache',
+	eq('another account\'s provider has its own cache',
+		m.locations.call({ args: { account: 'rpcauth1' } }).state, 'missing');
+	eq('a provider with one account stands for it',
 		m.locations.call({ args: { provider: 'rpcauth' } }).state, 'missing');
 	ok('locations refuse a malformed provider id',
 		m.locations.call({ args: { provider: 'Not_An_Id' } }).error != null);
@@ -318,7 +338,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	ok('servers carry the grouping fields the UI needs',
 		rel[0].id != null && rel[0].country != null && rel[0].city_code != null && rel[0].name != null);
 	eq('servers of another provider come from its own cache',
-		m.servers.call({ args: { provider: 'rpcauth', locations: [ 'nl' ] } }).available, false);
+		m.servers.call({ args: { account: 'rpcauth1', locations: [ 'nl' ] } }).available, false);
 
 	// With no cache on disk the UI must be told to fetch, not shown an empty list.
 	global.MOCK_UCI.burrow.main.cache_dir = RUN + '/pvrpcd_absent';
@@ -329,11 +349,11 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 		m.servers.call({ args: { locations: [ 'nl' ] } }).available, false);
 	global.MOCK_UCI.burrow.main.cache_dir = cdir;
 
-	// Without a provider there is no list to read.
-	global.MOCK_UCI.burrow.main.provider = null;
-	ok('locations need a provider or an instance that has one', m.locations.call().error != null);
+	// Without an account there is no list to read.
+	global.MOCK_UCI.burrow.main.account = null;
+	ok('locations need an account or an instance that has one', m.locations.call().error != null);
 	eq('servers need one too', m.servers.call({ args: { locations: [ 'nl' ] } }).available, false);
-	global.MOCK_UCI.burrow.main.provider = 'local';
+	global.MOCK_UCI.burrow.main.account = 'local1';
 }
 
 // 3b. A servers reply has to fit in ONE ubus message. ubusd drops a
@@ -594,7 +614,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	_cache.write_fetch_status('local', { state: 'running', progress: 10 });
 	eq('refresh_status reports a running job', m.refresh_status.call().state, 'running');
 	eq('refresh_status is per provider',
-		m.refresh_status.call({ args: { provider: 'rpcauth' } }).state, 'idle');
+		m.refresh_status.call({ args: { account: 'rpcauth1' } }).state, 'idle');
 	// A refresh cannot even be started while one is in flight.
 	eq('refresh_locations refuses to stack jobs',
 		m.refresh_locations.call({}).already_running, true);
@@ -607,7 +627,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 //     start an apply and poll it, and a poll must never come back null.
 {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance',
-		interface: 'burrow', provider: 'local', cache_dir: cdir } }, network: {} };
+		interface: 'burrow', provider: 'local', cache_dir: cdir }, rpcauth1: { '.type': 'account', provider: 'rpcauth', label: 'Auth', n: '1' } }, network: {} };
 
 	eq('apply_status idle without a job file', m.apply_status.call({}).state, 'idle');
 	eq('apply_start rejects an unknown instance',
@@ -644,8 +664,8 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 //    goes to the provider unchanged, its answer (including a `next` prompt)
 //    comes back unchanged, and no secret is ever echoed to the browser.
 {
-	let P = { args: { provider: 'rpcauth' } };
-	let with_args = (a) => { let o = { provider: 'rpcauth' }; for (let k, v in a) o[k] = v; return { args: o }; };
+	let P = { args: { account: 'rpcauth1' } };
+	let with_args = (a) => { let o = { account: 'rpcauth1' }; for (let k, v in a) o[k] = v; return { args: o }; };
 
 	let ss = m.session_state.call(P);
 	eq('session_state without a session', [ ss.logged_in, ss.provider ], [ false, 'rpcauth' ]);
@@ -711,28 +731,36 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	eq('rpc arguments that are not an object arrive as an empty one',
 		m.provider_rpc.call(with_args({ method: 'echo', args: 'x' })).echo, {});
 
-	// A provider's own options: written by the backend, the provider-wide
-	// ones only, each checked, nothing else of the config touched.
+	// An account's own options: written by the backend on the account's
+	// section, the account-wide ones only, each checked, nothing else of the
+	// config touched.
 	{
-		let spo = (values, provider) => m.set_provider_options.call({ args: {
-			provider: (provider != null) ? provider : 'rpcauth', values: values } });
+		let spo = (values, account) => m.set_provider_options.call({ args: {
+			account: (account != null) ? account : 'rpcauth1', values: values } });
 		let base = () => ({ burrow: {
 			globals: { '.type': 'globals', rpcauth_tier: '2', other_option: 'kept' },
-			main: { '.type': 'instance', interface: 'burrow', provider: 'rpcauth', mtu: '1400',
+			rpcauth1: { '.type': 'account', provider: 'rpcauth', label: 'Auth', n: '1' },
+			rpcauth2: { '.type': 'account', provider: 'rpcauth', label: 'Auth 2', n: '2', rpcauth_region: 'east' },
+			main: { '.type': 'instance', interface: 'burrow', account: 'rpcauth1', mtu: '1400',
 				rpcauth_port: '51820' } }, network: {} });
 		global.MOCK_UCI = base();
 		let before = json(sprintf('%J', global.MOCK_UCI));
-		eq('set_provider_options declares provider and values',
-			[ exists(m.set_provider_options.args, 'provider'), type(m.set_provider_options.args.values) ],
+		eq('set_provider_options declares account and values',
+			[ exists(m.set_provider_options.args, 'account'), type(m.set_provider_options.args.values) ],
 			[ true, 'object' ]);
 		let r = spo({ region: 'north' });
-		eq('a provider-wide option is written and committed', [ r.ok, r.options,
-			global.MOCK_UCI.burrow.globals.rpcauth_region ], [ true, { region: 'north' }, 'north' ]);
+		eq('an account option is written on the account and committed', [ r.ok, r.options,
+			global.MOCK_UCI.burrow.rpcauth1.rpcauth_region ], [ true, { region: 'north' }, 'north' ]);
 		let after = json(sprintf('%J', global.MOCK_UCI));
-		delete after.burrow.globals.rpcauth_region;
-		eq('and nothing else of the configuration changed', after, before);
+		delete after.burrow.rpcauth1.rpcauth_region;
+		eq('and nothing else of the configuration changed, the other account\'s neither', after, before);
+		eq('the account\'s instances read it', CTX.read_options(cursor(), _instance.provider('rpcauth').provider,
+			'main', 'rpcauth1').region, 'north');
 		eq('an empty value removes the option', [ spo({ region: '' }).ok,
-			global.MOCK_UCI.burrow.globals.rpcauth_region ], [ true, null ]);
+			global.MOCK_UCI.burrow.rpcauth1.rpcauth_region ], [ true, null ]);
+		eq('a provider with two accounts does not stand for either',
+			m.set_provider_options.call({ args: { provider: 'rpcauth', values: { region: 'north' } } }).code,
+			'invalid_input');
 
 		global.MOCK_UCI = base();
 		before = sprintf('%J', global.MOCK_UCI);
@@ -763,8 +791,10 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 		eq('no option at all is refused', spo({}).code, 'invalid_input');
 		eq('values that are not an object are refused',
 			m.set_provider_options.call({ args: { provider: 'rpcauth', values: 'region=north' } }).ok, false);
-		eq('the provider has to be named', spo({ region: 'north' }, '').code, 'invalid_input');
-		eq('an unknown provider is refused', spo({ region: 'north' }, 'nosuch').ok, false);
+		eq('the account has to be named, not taken from an instance', m.set_provider_options.call({ args: {
+			instance: 'main', values: { region: 'north' } } }).code, 'invalid_input');
+		eq('an unknown account is refused', spo({ region: 'north' }, 'nosuch1').ok, false);
+		eq('and nothing of either is written', sprintf('%J', global.MOCK_UCI), before);
 
 		global.MOCK_UCI_REFUSE = [ 'burrow' ];
 		r = spo({ region: 'north' });
@@ -819,46 +849,50 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 			};
 		};
 		let rp = _instance.provider('rpcauth').provider;
-		let stored = () => ({ burrow: { globals: { '.type': 'globals', rpcauth_region: 'east', rpcauth_tier: '2' },
-			main: { '.type': 'instance', provider: 'rpcauth' } } });
+		let stored = () => ({ burrow: { globals: { '.type': 'globals' },
+			rpcauth7: { '.type': 'account', provider: 'rpcauth', rpcauth_region: 'east', rpcauth_tier: '2' },
+			main: { '.type': 'instance', account: 'rpcauth7' } } });
 		let st = stored(), want = sprintf('%J', st);
 		let cur = staging(st);
 		eq('a write through a staging cursor lands', [ _instance.set_provider_options(cur, rp,
-			{ region: 'north', tier: '' }).ok, st.burrow.globals.rpcauth_region, st.burrow.globals.rpcauth_tier ],
+			{ region: 'north', tier: '' }, 'rpcauth7').ok, st.burrow.rpcauth7.rpcauth_region, st.burrow.rpcauth7.rpcauth_tier ],
 			[ true, 'north', null ]);
 		st = stored();
 		cur = staging(st, (op, o) => op == 'set');
-		r = _instance.set_provider_options(cur, rp, { region: 'north' });
+		r = _instance.set_provider_options(cur, rp, { region: 'north' }, 'rpcauth7');
 		eq('a refused set is a failure, not a save', [ r.ok, (r.error || {}).code ], [ false, 'config_write' ]);
 		ok('naming what failed', index((r.error || {}).message || '', 'setting rpcauth_region') >= 0);
 		eq('and nothing is written', sprintf('%J', st), want);
 		st = stored();
 		cur = staging(st, (op, o) => op == 'delete');
-		r = _instance.set_provider_options(cur, rp, { region: '' });
+		r = _instance.set_provider_options(cur, rp, { region: '' }, 'rpcauth7');
 		eq('a refused delete is a failure too', [ r.ok, (r.error || {}).code ], [ false, 'config_write' ]);
-		eq('and the option stays', st.burrow.globals.rpcauth_region, 'east');
+		eq('and the option stays', st.burrow.rpcauth7.rpcauth_region, 'east');
 		st = stored();
 		cur = staging(st, (op, o) => op == 'set' && o == 'rpcauth_tier');
-		r = _instance.set_provider_options(cur, rp, { region: 'north', tier: '3' });
+		r = _instance.set_provider_options(cur, rp, { region: 'north', tier: '3' }, 'rpcauth7');
 		eq('a failure after an earlier option was staged fails the whole write', [ r.ok, (r.error || {}).code ],
 			[ false, 'config_write' ]);
 		eq('and nothing of it is written', sprintf('%J', st), want);
-		eq('the staged option is taken back in the cursor too', cur.get('burrow', 'globals', 'rpcauth_region'), 'east');
-		st = { burrow: { other: { '.type': 'instance' } } };
+		eq('the staged option is taken back in the cursor too', cur.get('burrow', 'rpcauth7', 'rpcauth_region'), 'east');
+		st = { burrow: { other: { '.type': 'instance' }, rpcauth7: { '.type': 'account', provider: 'other' } } };
 		want = sprintf('%J', st);
-		r = _instance.set_provider_options(staging(st), rp, { region: 'north' });
-		eq('a config without the section the options live in is refused', [ r.ok, (r.error || {}).code ],
-			[ false, 'config_write' ]);
-		ok('saying so', index((r.error || {}).message || '', 'no section main') >= 0);
+		r = _instance.set_provider_options(staging(st), rp, { region: 'north' }, 'rpcauth7');
+		eq('an account of another provider is not written to', [ r.ok, (r.error || {}).code ],
+			[ false, 'invalid_input' ]);
+		ok('saying so', index((r.error || {}).message || '', 'no such account of rpcauth') >= 0);
 		eq('and is left as it was', sprintf('%J', st), want);
+		r = _instance.set_provider_options(staging(st), rp, { region: 'north' }, 'rpcauth9');
+		eq('nor an account that is not there', [ r.ok, (r.error || {}).code, sprintf('%J', st) ],
+			[ false, 'invalid_input', want ]);
 		global.MOCK_UCI = { burrow: {}, network: {} };
 		r = spo({ region: 'north' });
-		eq('the same through rpcd', [ r.ok, r.code, global.MOCK_UCI.burrow ], [ false, 'config_write', {} ]);
+		eq('the same through rpcd', [ r.ok, r.code, global.MOCK_UCI.burrow ], [ false, 'invalid_input', {} ]);
 		global.MOCK_UCI = base();
 
-		let lock = _common.acquire_lock(RUN + '/burrow_provider_options.lock', 30);
+		let lock = _common.acquire_owned_lock(_common.ACCOUNTS_LOCK);
 		r = spo({ region: 'north' });
-		_common.release_lock(lock);
+		_common.release_owned_lock(lock);
 		eq('a write already running answers busy at once', [ r.ok, r.code ], [ false, 'busy' ]);
 		eq('and the lock is released after a write', spo({ region: 'south' }).ok, true);
 	}
@@ -917,10 +951,10 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	ok('apply wrote no interface', global.MOCK_UCI.network.burrow == null);
 	eq('apply recorded no registration', _registration.read('main'), null);
 
-	// An instance without a provider is not runnable, and says so.
-	global.MOCK_UCI.burrow.main.provider = null;
+	// An instance without an account is not runnable, and says so.
+	global.MOCK_UCI.burrow.main.account = null;
 	ap = m.apply.call({});
-	eq('apply refuses an instance without a provider', [ ap.state, ap.runnable ], [ 'failure', false ]);
+	eq('apply refuses an instance without an account', [ ap.state, ap.runnable ], [ 'failure', false ]);
 
 	// A pinned server turns rotation into a no-op instead of an error.
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
@@ -1011,7 +1045,9 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 //    because deleting 'main' resets every one of its settings.
 {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'burrow',
-		provider: 'rpcauth', cache_dir: cdir } }, network: {} };
+		provider: 'rpcauth', cache_dir: cdir },
+		local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+		nosuch1: { '.type': 'account', provider: 'nosuch', label: 'Gone', n: '1' } }, network: {} };
 
 	eq('create rejects a missing name', m.create_instance.call({ args: {} }).error,
 		'invalid instance name');
@@ -1024,26 +1060,34 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	eq('create rejects the reserved globals name',
 		m.create_instance.call({ args: { instance: 'globals' } }).error, 'this name is reserved');
 
-	let cr = m.create_instance.call({ args: { instance: 'extra', provider: 'local' } });
+	eq('create rejects the reserved accounts name',
+		m.create_instance.call({ args: { instance: 'accounts', account: 'local1' } }).error, 'this name is reserved');
+
+	let cr = m.create_instance.call({ args: { instance: 'extra', account: 'local1' } });
 	eq('create ok', cr.ok, true);
 	eq('create derives the interface name', cr.interface, 'pv_extra');
-	eq('create sets the provider', [ cr.provider, global.MOCK_UCI.burrow.extra.provider,
-		global.MOCK_UCI.burrow.extra.enabled ], [ 'local', 'local', '1' ]);
+	eq('create sets the account, and no provider', [ cr.account, cr.provider, global.MOCK_UCI.burrow.extra.account,
+		global.MOCK_UCI.burrow.extra.provider, global.MOCK_UCI.burrow.extra.enabled ],
+		[ 'local1', 'local', 'local1', null, '1' ]);
 	ok('create rejects a duplicate',
 		m.create_instance.call({ args: { instance: 'extra' } }).error != null);
 	eq('instances lists both', length(m.instances.call().instances), 2);
 
 	// Every instance takes a device slot of its provider's account.
-	let lim = m.create_instance.call({ args: { instance: 'third', provider: 'rpcauth' } });
-	eq('create refuses past the provider\'s device limit',
+	let lim = m.create_instance.call({ args: { instance: 'third', account: 'rpcauth1' } });
+	eq('create refuses past the account\'s device limit',
 		[ lim.code, global.MOCK_UCI.burrow.third ], [ 'device_limit', null ]);
-	ok('create refuses a provider that is not installed',
-		index(m.create_instance.call({ args: { instance: 'third', provider: 'nosuch' } }).error || '',
+	eq('a provider with one account stands for it',
+		m.create_instance.call({ args: { instance: 'third', provider: 'rpcauth' } }).code, 'device_limit');
+	ok('create refuses an account whose provider is not installed',
+		index(m.create_instance.call({ args: { instance: 'third', account: 'nosuch1' } }).error || '',
 			'not installed') >= 0 && global.MOCK_UCI.burrow.third == null);
+	eq('and an account that is not there', [ m.create_instance.call({ args: { instance: 'third',
+		account: 'local7' } }).code, global.MOCK_UCI.burrow.third ], [ 'invalid_input', null ]);
 	let bare = m.create_instance.call({ args: { instance: 'bare' } });
-	eq('create without a provider makes an instance that is not runnable yet',
-		[ bare.ok, bare.provider, global.MOCK_UCI.burrow.bare.enabled ], [ true, null, '0' ]);
-	eq('which status reports', m.status.call({ args: { instance: 'bare' } }).action_required, 'set_provider');
+	eq('create without an account makes an instance that is not runnable yet',
+		[ bare.ok, bare.account, global.MOCK_UCI.burrow.bare.enabled ], [ true, null, '0' ]);
+	eq('which status reports', m.status.call({ args: { instance: 'bare' } }).action_required, 'set_account');
 	m.delete_instance.call({ args: { instance: 'bare' } });
 
 	eq('delete rejects a missing name', m.delete_instance.call({ args: {} }).error,
@@ -1051,7 +1095,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	eq('delete rejects an unknown instance',
 		m.delete_instance.call({ args: { instance: 'ghost' } }).error, 'no such instance');
 	_registration.record('extra', 'local', { id: 'dev-extra-1', addresses: [ '10.64.9.2/32' ],
-		expires_at: time() + 86400 }, null);
+		expires_at: time() + 86400 }, null, null, null, 'local1');
 	let unreg0 = calls('local').unregister || 0;
 	eq('delete ok', m.delete_instance.call({ args: { instance: 'extra' } }).ok, true);
 	eq('delete unregisters the key through the provider',
