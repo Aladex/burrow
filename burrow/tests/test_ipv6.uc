@@ -579,7 +579,7 @@ function shape() {
 
 // ── 11. a SUCCESSFUL apply reconciles against the gateway it landed on ───
 // enforce_routing runs at the TOP of apply, before a peer is written, so it
-// can only judge the gateway being left behind. connect_one then stamps the
+// can only check the gateway being left behind. connect_one then stamps the
 // new one and every success path returns. Without a reconciliation after the
 // connect, applying from an IPv6 gateway onto one without IPv6 leaves the
 // priority-20000 lookup installed and black-holes IPv6 for every steered

@@ -977,7 +977,7 @@ function run(argv) {
 }
 
 // run(), with the command's standard error in `stdout` as well, for a command
-// whose complaints are for the caller to judge rather than for the terminal.
+// whose complaints the caller decides about rather than the terminal.
 function run_merged(argv) {
 	let proc = popen(join(' ', map(argv, sh_quote)) + ' 2>&1', 'r');
 	if (!proc)

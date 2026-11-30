@@ -1,7 +1,7 @@
 #!/usr/bin/ucode -S
 // SPDX-License-Identifier: MIT
 // The validators of burrow.contract, one property at a time. The contract
-// suite (tests/contract/suite.uc) leans on these to judge a provider, so a
+// suite (tests/contract/suite.uc) leans on these to check a provider, so a
 // validator that accepts what the contract forbids would let every provider
 // past that rule at once; each rule gets a value that keeps it and one that
 // breaks it.

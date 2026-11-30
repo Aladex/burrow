@@ -296,7 +296,7 @@ function sect(s, cfgtype, idx) {
 	eq('v3: an unstamped rule is not ours to delete, whatever it names',
 		s['network.@rule6[0].burrow_iface'], 'pv_gone');
 
-	// Stamped but with no interface recorded: there is nothing to judge
+	// Stamped but with no interface recorded: there is nothing to tell
 	// ownership by, and guessing would risk deleting a live rule.
 	s = migrate(
 		'burrow.main=instance\nburrow.main.interface=pv_home\n' +
