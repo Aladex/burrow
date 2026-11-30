@@ -110,6 +110,37 @@ Dinge liegen außerhalb der Grenze:
   Schnittstellen ohnehin asynchron hoch; die Instanzsperre ordnet die
   Entscheidungen von burrow, nicht die Arbeit von netifd.
 
+## Speicher der Serverlisten
+
+Eine Serverliste liegt im tmpfs, in Zeilen von höchstens 100 Servern
+(`burrow/files/usr/share/ucode/burrow/cachefile.uc`), und jeder Leser geht
+sie zeilenweise durch und behält nur, was er braucht: eine Auswahl weniger
+Server, eine Seite für die Standortauswahl, Zähler je Standort. Höchstens zwei
+Durchgänge laufen gleichzeitig auf dem Router; ein dritter wartet und gibt
+nach seiner Wartezeit als belegt auf. Es wird immer nur eine Liste
+heruntergeladen.
+
+Was ein Leser seinem Prozess hinzufügt, gemessen von
+`providers/proton/tests/test_proton_reader.uc` auf einer **synthetischen**
+Proton-Flotte, die wie die echte aufgebaut ist (18.000 logische Server,
+90 Länder, das größte mit 2.968 und einer Stadt mit 900; eine Liste von 7 MB),
+auf dem Build-Rechner, nicht auf einem Router:
+
+| Leser | wächst um | Budget im Test |
+|---|---|---|
+| Verbinden, ein Rotationsplan, ein fester Server (größtes Land) | 1,1–1,3 MB | 3 MB |
+| der Baum der Standortauswahl | 3,9 MB | 6 MB |
+| eine Seite Server für alle 90 Länder | 5,6 MB | 8 MB |
+| dasselbe ohne Seiten, als zu groß abgelehnt | 8,6 MB | 12 MB |
+| der Kopf der Liste (der Dienst) | 0 MB | 1 MB |
+
+Ein Prozess behält seinen Höchststand bis zum Ende (`gc()` von ucode senkt
+ihn nicht): die Arbeitsprozesse des Dienstes sind kurzlebig, rpcd behält
+höchstens die größte Zeile oben. Acht Rotationen gleichzeitig, jede mit ihrem
+Plan, behielten je 1,3 MB. Vorher hat jeder dieser Leser die ganze Liste
+dekodiert: etwa 70 MB für diese Liste und 156 MB für eine gleichmäßig
+verteilte gleicher Größe.
+
 ## Screenshots
 
 `docs/screenshots/*.png` stammen von der echten Seite mit dem

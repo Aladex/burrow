@@ -278,10 +278,11 @@ function store_update(id, opts, say, fn) {
 	}
 	// An account that is being removed, or was, gets nothing written, by any
 	// process, whenever its context was made — except the removal's own
-	// sign-out (opts.removal_pass). Checked under the store lock, which the
-	// removal takes before it deletes the store.
-	if (substr(id, 0, 5) == 'acct_' && _common.account_dead(substr(id, 5)) &&
-	    (opts || {}).removal_pass !== substr(id, 5)) {
+	// sign-out, while it runs (opts.removal_pass: the token the hold carries
+	// then; never for an id already recorded as removed). Checked under the
+	// store lock, which the removal takes before it deletes the store.
+	if (substr(id, 0, 5) == 'acct_' &&
+	    !_common.account_write_allowed(substr(id, 5), (opts || {}).removal_pass)) {
 		_common.release_lock(lock);
 		say('the account is being removed or was removed; nothing was written');
 		return false;

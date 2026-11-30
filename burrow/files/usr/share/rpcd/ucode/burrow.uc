@@ -233,23 +233,26 @@ methods.servers = {
 				: (src.error ? { relays: [], available: false } : null);
 		};
 
-		let answer = function(list) {
+		// Built while the list is walked, holding no more than the reply:
+		// one page, or the whole selection only as long as it fits one reply.
+		let reply = function(filter) {
 			let budget = _cache.SERVERS_PAGE_BUDGET;
 			if (a.offset == null) {
-				// One pass over the exact wire size of { relays, available }.
-				let size = _cache.reply_size({ available: true }) + _cache.blob_size('relays', []);
-				for (let i = 0; i < length(list); i++) {
-					let n = _cache.blob_size('', list[i]);
-					if (n > budget)
-						return { error: sprintf('server entry %d is too large to send', i),
-							available: true };
-					size += n;
-				}
-				if (size > _cache.REPLY_LIMIT)
+				// The exact wire size of { relays, available }, counted as the
+				// servers are collected.
+				let base = _cache.reply_size({ available: true }) + _cache.blob_size('relays', []);
+				let r = _cache.collect_scan(src, filter, _cache.REPLY_LIMIT, base, budget);
+				if (!r)
+					return busy() || { relays: [], available: false };
+				if (r.error)
+					return { error: r.error, available: true };
+				if (r.too_large)
 					return { error: SERVERS_TOO_LARGE, paged: true, available: true };
-				return { relays: list, available: true };
+				return { relays: r.list, available: true };
 			}
-			let p = _cache.page_relays(list, a.offset, budget);
+			let p = _cache.page_scan(src, filter, a.offset, budget);
+			if (!p)
+				return busy() || { relays: [], available: false };
 			if (p.error)
 				return { error: p.error, available: true };
 			p.available = true;
@@ -277,16 +280,16 @@ methods.servers = {
 				if (lc_)
 					push(set, lc_);
 			}
-			let out = _cache.pool_relays(src, set, hop, true);
-			return busy() || answer(out);
+			if (!length(set))
+				return { relays: [], available: true };
+			return reply(_cache.relay_filter(set, null, null, hop));
 		}
 
 		let cc = validate_country_code('' + (a.country || ''));
 		let city = a.city ? validate_location_code('' + a.city) : '';
 		if (!cc && !city)
 			return { relays: [], available: true };
-		let list = _cache.city_relays(src, cc || '', city || '', hop);
-		return busy() || answer(list);
+		return reply(_cache.relay_filter(null, cc || '', city || '', hop));
 	}
 };
 

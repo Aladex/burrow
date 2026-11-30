@@ -35,6 +35,17 @@ const CACHE = require('burrow.cache');
 const ROT = require('burrow.rotate');
 const SV = loadfile(HERE + '/fixtures/servers.uc')();
 
+// Every file this suite writes is shared with the suites after it (run.sh
+// gives them one state and one runtime directory): both are kept as they
+// were when it started and put back exactly when it ends.
+const SNAP = STATE + '.accounts-before';
+system([ 'sh', '-c', sprintf('rm -rf %s && mkdir -p %s/state %s/run && cp -a %s/. %s/state/ && cp -a %s/. %s/run/',
+	SNAP, SNAP, SNAP, STATE, SNAP, RUN, SNAP) ]);
+function restore_dirs() {
+	system([ 'sh', '-c', sprintf('find %s %s -mindepth 1 -maxdepth 1 -exec rm -rf {} + ; ' +
+		'cp -a %s/state/. %s/ && cp -a %s/run/. %s/ && rm -rf %s', STATE, RUN, SNAP, STATE, SNAP, RUN, SNAP) ]);
+}
+
 let fails = 0;
 function ok(label, cond, detail) {
 	if (cond) {
@@ -124,6 +135,19 @@ function base_config() {
 			22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33 ], () => 'x'))).code ],
 		[ 'invalid_input', 'invalid_input', 'invalid_input' ]);
 	eq('a provider that is not installed is refused', A.create(uci, 'nosuch', 'X').code, 'invalid_input');
+	// Counted in characters, as a person reads them: a Cyrillic letter is two
+	// bytes, and still one character.
+	let cyr = function(n) {
+		let out = '';
+		for (let i = 0; i < n; i++)
+			out += 'ж';
+		return out;
+	};
+	eq('a label of 32 Cyrillic characters is one label', A.validate_label(cyr(32)), cyr(32));
+	ok('one of 33 is not', A.validate_label(cyr(33)) == null);
+	ok('a Cyrillic name is taken as it is', A.rename(uci, 'rpcauth2', 'Работа').ok === true &&
+		uci.get('burrow', 'rpcauth2', 'label') == 'Работа');
+	A.rename(uci, 'rpcauth2', 'Office');
 
 	// Removed ids are never given out again.
 	ok('setup: remove local1', A.remove(uci, 'local1').ok === true);
@@ -296,6 +320,63 @@ function account_with_state(uci, label) {
 		sprintf('%J', [ r, uci.get('burrow', x.id), stat(C.account_hold_path(x.id)) != null ]));
 	let lines = split(trim(readfile(C.ACCOUNTS_DELETED)), '\n');
 	eq('recorded once', length(filter(lines, (l) => index(l, x.id + ' ') == 0)), 1);
+}
+
+{
+	// The removal's own sign-out may empty the store while it runs; a context
+	// it left behind is refused like any other once that stage is over, and
+	// for good once the id is recorded.
+	wipe_accounts();
+	global.MOCK_UCI = base_config();
+	let uci = cursor();
+	let x = account_with_state(uci, 'Saved logout');
+	let P = I.provider('local').provider;
+	let real = P.logout;
+	let saved = null, during = null;
+	P.logout = function(ctx) {
+		saved = ctx;
+		during = ctx.secrets.set('emptied', 'yes');
+		return real(ctx);
+	};
+	let r = A.remove(uci, x.id);
+	P.logout = real;
+	ok('the sign-out writes during the removal', r.ok === true && during === true, sprintf('%J', r));
+	ok('the context it was given writes nothing after the removal', saved.secrets.set('late', 'x') === false &&
+		stat(x.store) == null);
+	ok('the record refuses whatever token is offered', C.account_write_allowed(x.id, 'anything') === false &&
+		C.account_write_allowed(x.id, null) === false);
+
+	// Held, the sign-out over: the token it had is withdrawn.
+	let y = account_with_state(uci, 'Held logout');
+	let token = null;
+	P.logout = function(ctx) {
+		token = C.account_hold_token(y.id);
+		return real(ctx);
+	};
+	writefile(C.cache_lock_path({ kind: 'account', id: y.id }), LIVE + '\n');
+	r = A.remove(uci, y.id, { drain_wait_s: 0 });
+	P.logout = real;
+	ok('setup: the removal stopped at stage 4, held', r.stage == 4 && C.account_dead(y.id));
+	ok('the sign-out had a token while it ran', token != null);
+	ok('which no longer opens the store', C.account_write_allowed(y.id, token) === false &&
+		C.account_hold_token(y.id) == null);
+	unlink(C.cache_lock_path({ kind: 'account', id: y.id }));
+
+	// The list or its status that cannot be deleted: stage 4, held, retryable.
+	for (let what in [ 'list', 'status' ]) {
+		let z = account_with_state(uci, 'Undeletable ' + what);
+		let p = (what == 'list') ? z.list : C.fetch_status_path({ kind: 'account', id: z.id });
+		unlink(p);
+		mkdir(p);
+		writefile(p + '/keep', 'x');
+		r = A.remove(uci, z.id);
+		eq(what + ' that cannot be deleted: stage 4, held, the section still there',
+			[ r.ok, r.stage, C.account_dead(z.id), uci.get('burrow', z.id) ], [ false, 4, true, 'account' ]);
+		system([ 'rm', '-rf', p ]);
+		r = A.remove(uci, z.id);
+		ok(what + ': the retry finishes', r.ok === true && stat(p) == null && uci.get('burrow', z.id) == null,
+			sprintf('%J', r));
+	}
 }
 
 // ── 3. the settings an instance takes to another account ─────────────────
@@ -555,6 +636,6 @@ LP.unregister_key = function(ctx, reg) {
 }
 
 wipe_accounts();
-unlink(RUN + '/curl-response');
+restore_dirs();
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL ACCOUNT TESTS PASSED');
 exit(fails ? 1 : 0);

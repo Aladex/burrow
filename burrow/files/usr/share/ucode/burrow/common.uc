@@ -38,8 +38,9 @@ const DEFAULT_CACHE_DIR = RUN_DIR;
 const APPLY_STATUS_FILE = RUN_DIR + '/burrow_apply_status.json';
 const APPLY_LOCK_FILE = RUN_DIR + '/burrow_apply.lock';
 const CACHE_MAX_AGE = 86400;          // 24h staleness threshold
-// 3: one JSON object per line (burrow.cachefile).
-const CACHE_SCHEMA_VERSION = 3;
+// 4: one JSON object per line, at most burrow.cachefile LINE_SERVERS servers
+// on a line.
+const CACHE_SCHEMA_VERSION = 4;
 
 const MIN_ROTATION_INTERVAL = 5;      // minutes
 const MAX_ROTATION_INTERVAL = 44640;  // 31 days
@@ -1085,6 +1086,31 @@ function deleted_accounts() {
 	return { ok: true, ids: ids };
 }
 
+// The token a removal in progress gives its own sign-out (the second word of
+// the hold), or null.
+function account_hold_token(id) {
+	let raw = readfile(account_hold_path(id));
+	let m = raw ? match(raw, /^[0-9]+ ([0-9a-f]{16})\n?$/) : null;
+	return m ? m[1] : null;
+}
+
+// Whether a write for account `id` may happen, with `pass` the token a
+// removal gave its own sign-out (or null). Never for a removed account,
+// whatever the caller holds. During a removal only with the token the hold
+// carries right now: the removal takes it back once the sign-out is over, so
+// a context kept from it is refused like any other. Fails closed.
+function account_write_allowed(id, pass) {
+	if (!validate_account_id(id))
+		return false;
+	let d = deleted_accounts();
+	if (!d.ok || d.ids[id] != null)
+		return false;
+	if (stat(account_hold_path(id)) == null)
+		return true;
+	let token = account_hold_token(id);
+	return pass != null && token != null && pass === token;
+}
+
 // Whether account `id` is being removed or was removed: nothing may be
 // written for it any more. Fails closed: a record that cannot be read
 // counts every account as removed.
@@ -1122,5 +1148,6 @@ return {
 	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
-	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead
+	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
+	account_write_allowed
 };

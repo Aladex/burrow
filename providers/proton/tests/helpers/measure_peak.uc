@@ -22,6 +22,8 @@
 //     after each stage.
 //   -D out=<path>: also write the built document (sans the volatile
 //     generated_at stamp) so two builds can be diffed byte for byte.
+//   -D shape=skewed (generate): a fleet shaped like the live one, a few large
+//     countries and a long tail (skewed_plan); the default spreads evenly.
 //   -D keep=<path>: keep the published list file there instead of removing
 //     it (measure_reader.uc reads it).
 //
@@ -63,12 +65,54 @@ function b64(chars) {
 // One synthetic logical with exactly the field set the provider sends (see
 // fixtures/logicals_sample.json next to this directory). `i` drives every varying field, so the
 // output is deterministic.
+// -D shape=skewed: where each logical is, as a live fleet is shaped: 90
+// countries, the US with about 3,000 logicals and one city of 900, a few
+// large countries, and a long tail of small ones (590 cities in all).
+// Without it (the default) logicals are spread evenly over 30 countries.
+let PLAN = null;
+function skewed_plan(n) {
+	const codes = [ 'US', 'DE', 'NL', 'GB', 'CH', 'SE', 'JP', 'CA', 'FR', 'AU', 'SG', 'ES', 'IT', 'PL', 'BE',
+		'AT', 'NO', 'DK', 'FI', 'IE', 'CZ', 'RO', 'PT', 'HU', 'BG', 'GR', 'IS', 'LU', 'LV', 'LT', 'EE', 'SK', 'SI',
+		'HR', 'RS', 'UA', 'MD', 'TR', 'IL', 'AE', 'IN', 'HK', 'TW', 'KR', 'MY', 'TH', 'VN', 'ID', 'PH', 'NZ', 'BR',
+		'AR', 'CL', 'CO', 'MX', 'PE', 'ZA', 'NG', 'EG', 'KE', 'MA', 'CY', 'MT', 'AL', 'BA', 'MK', 'ME', 'GE', 'AM',
+		'AZ', 'KZ', 'UZ', 'MN', 'NP', 'BD', 'LK', 'PK', 'KH', 'MM', 'EC', 'BO', 'PY', 'UY', 'CR', 'PA', 'GT', 'DO',
+		'JM', 'PR', 'VE' ];
+	// The US, then shares falling with the rank, each at least 8.
+	let counts = [ 2968 ];
+	let rest = n - 2968, weight = 0;
+	for (let r = 1; r < length(codes); r++)
+		weight += 1.0 / (r + 2);
+	let given = 0;
+	for (let r = 1; r < length(codes); r++) {
+		let c = int(rest * (1.0 / (r + 2)) / weight);
+		if (c < 8)
+			c = 8;
+		push(counts, c);
+		given += c;
+	}
+	counts[1] += rest - given;
+	let plan = [];
+	let cities_left = 590;
+	for (let r = 0; r < length(codes); r++) {
+		let ncity = (r == 0) ? 60 : ((r < 10) ? 12 : ((r < 30) ? 6 : 5));
+		if (r == length(codes) - 1 || ncity > cities_left)
+			ncity = (cities_left > 0) ? cities_left : 1;
+		cities_left -= (r == length(codes) - 1) ? 0 : ncity;
+		for (let i = 0; i < counts[r]; i++) {
+			// The US's first city takes 900 of its logicals.
+			let k = (r == 0 && i < 900) ? 0 : (i % ncity);
+			push(plan, { cc: codes[r], city: sprintf('%s City %d', codes[r], k) });
+		}
+	}
+	return plan;
+}
+
 function mk_logical(i) {
 	const ccs = [ 'NL', 'DE', 'JP', 'US', 'CH', 'SE', 'FR', 'GB', 'CA', 'AU',
 		'PL', 'LV', 'IL', 'FI', 'NZ', 'BR', 'IN', 'SG', 'HK', 'AT',
 		'BE', 'CZ', 'DK', 'ES', 'IT', 'NO', 'PT', 'RO', 'IE', 'IS' ];
 	const feats = [ 0, 1, 2, 28, 12, 16, 4, 8 ];
-	let cc = ccs[i % length(ccs)];
+	let cc = PLAN ? PLAN[i].cc : ccs[i % length(ccs)];
 	let f = feats[i % length(feats)];
 	let sc = (f & 1) ? true : false;
 	let entry = sc ? ccs[(i + 7) % length(ccs)] : cc;
@@ -96,8 +140,10 @@ function mk_logical(i) {
 	// A share of the fleet gets accented cities — the provider sends those as
 	// \uXXXX escapes on the wire (450 in the 2026-09 capture), so the
 	// generator must produce that byte class too (real bodies once fell back to the whole parse silently).
-	let city = sprintf('City%d', i % 250);
-	if (i % 7 == 3)
+	let city = PLAN ? PLAN[i].city : sprintf('City%d', i % 250);
+	if (PLAN)
+		;
+	else if (i % 7 == 3)
 		city = sprintf('São Paulo %d', i % 50);
 	else if (i % 11 == 5)
 		city = sprintf('San José %d', i % 40);
@@ -125,6 +171,8 @@ function mk_logical(i) {
 }
 
 if (mode == 'generate') {
+	if (global.shape == 'skewed')
+		PLAN = skewed_plan(N);
 	let fleet = [];
 	for (let i = 0; i < N; i++)
 		push(fleet, mk_logical(i));

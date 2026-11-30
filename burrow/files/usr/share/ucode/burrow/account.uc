@@ -59,12 +59,22 @@ function monotonic() {
 	return c ? c[0] + c[1] / 1e9 : time();
 }
 
+// How many characters a UTF-8 text has: its bytes less the continuation
+// bytes (10xxxxxx). A label is counted as a person reads it.
+function characters(text) {
+	let n = 0;
+	for (let i = 0; i < length(text); i++)
+		if ((ord(text, i) & 0xc0) != 0x80)
+			n++;
+	return n;
+}
+
 // A label: 1 to LABEL_MAX characters, one line, no control characters.
 function validate_label(label) {
 	if (type(label) != 'string')
 		return null;
 	let l = trim(label);
-	if (!length(l) || length(l) > LABEL_MAX || !_common.one_line(l))
+	if (!length(l) || characters(l) > LABEL_MAX || !_common.one_line(l))
 		return null;
 	for (let i = 0; i < length(l); i++) {
 		let o = ord(l, i);
@@ -241,6 +251,35 @@ function take_until(path, deadline) {
 	}
 }
 
+// A token no one can guess, for a removal's own sign-out.
+function new_token() {
+	let raw = readfile('/dev/urandom', 8);
+	if (raw != null && length(raw) == 8)
+		return hexenc(raw);
+	let c = clock(true) || [ time(), 0 ];
+	return substr(sprintf('%08x%08x', c[0], c[1]), 0, 16);
+}
+
+// The account's own list and its status, gone: its refresh lock taken first
+// (a refresh still running finishes, or drops its list at the publish
+// check), waiting up to opts.drain_wait_s; both checked gone after. Stage 4.
+function drop_list(uci, scope, opts) {
+	let wait = (type(opts.drain_wait_s) == 'int') ? opts.drain_wait_s : DRAIN_WAIT_S;
+	let lock = take_until(_common.cache_lock_path(scope), monotonic() + wait);
+	if (!lock)
+		return fail('busy', 'the account\'s server list is still being refreshed; the removal is retried', { stage: 4 });
+	let list = _common.cache_file_path(_common.load_settings(uci), scope);
+	let status = _common.fetch_status_path(scope);
+	for (let p in [ list, status ])
+		if (p && stat(p))
+			unlink(p);
+	let left = (list && stat(list) != null) || (status && stat(status) != null);
+	_common.release_owned_lock(lock);
+	if (left)
+		return fail('state', 'the account\'s server list could not be deleted; the removal is retried', { stage: 4 });
+	return { ok: true };
+}
+
 // Append `id n` to the deleted-ids record: the whole record again with the
 // line added, written atomically and synced. True when it is there.
 function record_deleted(id, n) {
@@ -282,9 +321,14 @@ function remove(uci, id, opts) {
 	opts = opts || {};
 	let a = account(uci, id);
 	let hold = _common.account_hold_path(id);
+	let scope = { kind: 'account', id: id };
 	if (!a) {
-		// Recorded and its section gone: only the hold was left to go.
+		// Recorded and its section gone: what is left is its list, its
+		// status and the hold.
 		if (_common.validate_account_id(id) && (_common.deleted_accounts().ids || {})[id] != null) {
+			let gone = drop_list(uci, scope, opts);
+			if (!gone.ok)
+				return gone;
 			unlink(hold);
 			return { ok: true, notes: [] };
 		}
@@ -313,10 +357,17 @@ function remove(uci, id, opts) {
 			a.label || id, join(', ', refs.refs)), { stage: 2, instances: refs.refs });
 	}
 
-	let scope = { kind: 'account', id: id };
 	let pr = a.provider ? _instance.provider(a.provider) : { ok: false };
 	if (pr.ok) {
-		let r = _instance.call(pr.provider, 'logout', { uci: uci, scope: scope, removal_pass: id }, []);
+		// The sign-out may still write the account's store (it empties it): it
+		// gets a token, carried by the hold only while it runs. A context it
+		// left behind is refused afterwards like any other.
+		let token = new_token();
+		if (!_common.atomic_write(hold, sprintf('%d %s\n', time(), token), 0o600))
+			return fail('state', 'the removal could not be marked; it is retried', { stage: 3 });
+		let r = _instance.call(pr.provider, 'logout', { uci: uci, scope: scope, removal_pass: token }, []);
+		if (!_common.atomic_write(hold, sprintf('%d\n', time()), 0o600))
+			return fail('state', 'the removal could not be marked; it is retried', { stage: 3 });
 		if (!r.ok)
 			push(notes, 'signing out at the service failed: ' + r.error.message);
 	} else {
@@ -324,16 +375,9 @@ function remove(uci, id, opts) {
 			': its package is not installed');
 	}
 
-	let settings = _common.load_settings(uci);
-	let wait = (type(opts.drain_wait_s) == 'int') ? opts.drain_wait_s : DRAIN_WAIT_S;
-	let lock = take_until(_common.cache_lock_path(scope), monotonic() + wait);
-	if (!lock)
-		return fail('busy', 'the account\'s server list is still being refreshed; the removal is retried', { stage: 4 });
-	let list = _common.cache_file_path(settings, scope);
-	if (list)
-		unlink(list);
-	unlink(_common.fetch_status_path(scope));
-	_common.release_owned_lock(lock);
+	let gone = drop_list(uci, scope, opts);
+	if (!gone.ok)
+		return gone;
 
 	let store = CTX.store_path(scope);
 	let sl = null;

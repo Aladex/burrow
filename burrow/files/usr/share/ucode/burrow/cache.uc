@@ -195,19 +195,40 @@ function locations_tree(cache, caps) {
 		}
 		return modes;
 	};
-	let walked = _file.each_country(cache, function(c) {
+	// A list on disk comes in pieces (burrow.cachefile): a country's pieces
+	// are consecutive, and so are a city's; their counts are added up here,
+	// and only the counts are kept.
+	let cur = null;
+	let finish = function() {
+		if (!cur)
+			return;
 		let cities = [];
-		let total = { modes: {}, ipv6: 0 };
-		for (let city in c.cities) {
-			let n = tally(city.relays, { modes: {}, ipv6: 0 });
-			tally(city.relays, total);
-			push(cities, { code: city.code, name: city.name, gateway_count: length(city.relays),
-				modes: shape(n), ipv6_count: n.ipv6 });
-		}
-		push(out, { code: c.code, name: c.name, display_name: c.display_name,
-			gateway_count: c.gateway_count, modes: shape(total), ipv6_count: total.ipv6,
+		for (let city in cur.cities)
+			push(cities, { code: city.code, name: city.name, gateway_count: city.n,
+				modes: shape(city.acc), ipv6_count: city.acc.ipv6 });
+		push(out, { code: cur.code, name: cur.name, display_name: cur.display_name,
+			gateway_count: cur.gateway_count, modes: shape(cur.total), ipv6_count: cur.total.ipv6,
 			cities: cities });
+		cur = null;
+	};
+	let walked = _file.each_country(cache, function(c) {
+		if (!cur || cur.code != c.code) {
+			finish();
+			cur = { code: c.code, name: c.name, display_name: c.display_name, gateway_count: c.gateway_count,
+				total: { modes: {}, ipv6: 0 }, cities: [] };
+		}
+		for (let city in c.cities) {
+			let last = length(cur.cities) ? cur.cities[-1] : null;
+			if (!last || last.code != city.code) {
+				last = { code: city.code, name: city.name, n: 0, acc: { modes: {}, ipv6: 0 } };
+				push(cur.cities, last);
+			}
+			last.n += length(city.relays);
+			tally(city.relays, last.acc);
+			tally(city.relays, cur.total);
+		}
 	});
+	finish();
 	return walked ? out : null;
 }
 
@@ -358,6 +379,104 @@ function page_relays(list, offset, budget) {
 	if (i < total)
 		page.next = i;
 	return page;
+}
+
+// What a `servers` request selects: a location set (country codes and
+// 'cc-city' codes), or one country and/or city, and a hop mode ('' or null:
+// any). { codes, test(relay, country, city) }; `codes` names the countries
+// to read.
+function relay_filter(locations, country_code, city_code, hop_mode) {
+	let codes = {};
+	if (type(locations) == 'array' && length(locations)) {
+		let set = {};
+		for (let e in locations)
+			if (type(e) == 'string' && e != '') {
+				set[lc(e)] = true;
+				codes[country_of(e)] = true;
+			}
+		return { codes: codes, test: function(r, c, city) {
+			return (set[lc('' + c.code)] || set[city.code]) && carries(r, hop_mode);
+		} };
+	}
+	let cc = lc(country_code || ''), target = lc(city_code || '');
+	if (!cc && target)
+		cc = country_of(target);
+	codes[cc] = true;
+	return { codes: codes, test: function(r, c, city) {
+		return (!target || city.code == target) && carries(r, hop_mode);
+	} };
+}
+
+// One page of what `filter` selects, built while the list is walked: the
+// trimmed servers from `offset` on that fit `budget` blobmsg bytes, the
+// total, and `next` when servers remain — page_relays' answer, holding no
+// more than that page whatever the selection's size. A server that cannot
+// fit even an empty page makes the page an error. null when the walk
+// failed (its reason in `cache.error`).
+function page_scan(cache, filter, offset, budget) {
+	let start = (type(offset) == 'int' && offset > 0) ? offset : 0;
+	let relays = [], used = 0, total = 0, next = null, err = null;
+	let walked = _file.each_country(cache, function(c) {
+		for (let city in c.cities)
+			for (let r in city.relays) {
+				if (!filter.test(r, c, city))
+					continue;
+				let i = total++;
+				if (i < start || next != null)
+					continue;
+				let t = trim_relay(r);
+				let n = blob_size('', t);
+				if (n > budget) {
+					err = sprintf('server entry %d is too large to send', i);
+					return false;
+				}
+				if (used + n > budget) {
+					next = i;
+					continue;
+				}
+				push(relays, t);
+				used += n;
+			}
+	}, filter.codes);
+	if (!walked)
+		return null;
+	if (err)
+		return { error: err };
+	let page = { relays: relays, total: total, offset: (start > total) ? total : start };
+	if (next != null)
+		page.next = next;
+	return page;
+}
+
+// Every server `filter` selects, trimmed, in one reply of at most `limit`
+// bytes (with `base` bytes of the reply's own fields): { list }, or
+// { too_large: true } as soon as it cannot fit (the walk stops there), or
+// { error } for a server that cannot fit a page on its own. null when the
+// walk failed.
+function collect_scan(cache, filter, limit, base, budget) {
+	let list = [], size = base, out = null;
+	let walked = _file.each_country(cache, function(c) {
+		for (let city in c.cities)
+			for (let r in city.relays) {
+				if (!filter.test(r, c, city))
+					continue;
+				let t = trim_relay(r);
+				let n = blob_size('', t);
+				if (n > budget) {
+					out = { error: sprintf('server entry %d is too large to send', length(list)) };
+					return false;
+				}
+				size += n;
+				if (size > limit) {
+					out = { too_large: true };
+					return false;
+				}
+				push(list, t);
+			}
+	}, filter.codes);
+	if (!walked)
+		return null;
+	return out || { list: list };
 }
 
 // ── Refresh through the provider ─────────────────────────────────────────
@@ -628,5 +747,5 @@ return {
 	MAX_TEXT, blob_size, reply_size, REPLY_LIMIT, SERVERS_PAGE_BUDGET, page_relays,
 	cache_generation, valid_servers,
 	fetch_servers, read_cache, cache_head, cache_is_stale, write_cache, fetch_and_build, country_of,
-	take_refresh_slot, monotonic
+	take_refresh_slot, monotonic, relay_filter, page_scan, collect_scan
 };

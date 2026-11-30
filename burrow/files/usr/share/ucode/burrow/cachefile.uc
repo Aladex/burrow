@@ -3,16 +3,22 @@
 //
 // One JSON object per line. The first line is the header: every top-level
 // field of the document but the countries (schema_version, provider, stats,
-// cached_at, generation and the like). Each line after it is one country
-// with its cities and their servers, written with its "code" first. Nothing
-// else is in the file, and %J never writes a newline inside a value.
+// cached_at, generation and the like). Each line after it is a piece of one
+// country: its own fields, written with its "code" first, and some of its
+// cities, each with its own fields and some of its servers — at most
+// LINE_SERVERS servers on a line. A country or a city with more servers
+// continues on the next lines, which repeat its fields; the pieces of one
+// country are consecutive, and so are the pieces of one city. Nothing else is
+// in the file, and %J never writes a newline inside a value.
 //
 // Why lines: a list decoded whole costs about twenty times its size in
 // memory (a 7 MB Proton list held about 150 MB), and every process that
 // selects a server, rotates, or answers the page used to decode all of it.
-// Here a reader takes the header alone, or walks the countries one line at a
+// Here a reader takes the header alone, or walks the list one line at a
 // time, parsing only the countries it was asked for and keeping only what it
-// needs of each. The largest country is then the most any reader holds.
+// needs. A line is bounded however the provider's fleet is shaped (a
+// country of 3,000 servers, a city of 900), so what one line costs to parse
+// is the most a walk holds beyond what its reader keeps.
 //
 // A walk over the countries also takes a reader slot (READER_SLOTS of them,
 // owner-aware lock files), so only that many walks run at once on the router
@@ -28,6 +34,8 @@ import { open, readfile } from 'fs';
 const _common = require('burrow.common');
 
 const SCHEMA = _common.CACHE_SCHEMA_VERSION;
+// The most servers one line carries.
+const LINE_SERVERS = 100;
 const READER_SLOTS = 2;
 // How long a walk waits for a slot by default, and how long rpcd waits: it
 // answers one call at a time, so it gives up sooner and the page asks again.
@@ -77,13 +85,16 @@ function head(path) {
 	return h;
 }
 
-// Walk the countries of the list at `path`, calling fn(country) for each in
-// file order; fn returning false stops the walk. `codes`, when given, is an
-// object whose keys are the lower-case country codes to visit: the others are
+// Walk the list at `path` a line at a time, calling fn(piece) for each piece
+// of a country in file order (a country's pieces are consecutive; see the
+// top); fn returning false stops the walk. `codes`, when given, is an object
+// whose keys are the lower-case country codes to visit: the others are
 // skipped without being parsed. Returns the header, or null when the list is
-// missing, of another schema, or damaged (a line that does not parse); then
-// `out.error` says 'busy' or 'invalid' when an `out` object is given. Takes a
-// reader slot for the walk (`wait_ms`, default READER_WAIT_MS).
+// missing, of another schema, or damaged (a line that does not parse, or a
+// city that is not an object with its servers); then `out.error` says
+// 'busy' or 'invalid' when an `out` object is given. Takes a reader slot for
+// the walk (`wait_ms`, default READER_WAIT_MS) and gives it back however the
+// walk ends — an exception in fn included, which is raised again after.
 function scan(path, fn, codes, wait_ms, out) {
 	out = out || {};
 	let fh = path ? open(path, 'r') : null;
@@ -111,6 +122,7 @@ function scan(path, fn, codes, wait_ms, out) {
 	}
 	if (type(h) != 'object' || h.schema_version != SCHEMA)
 		return fail('invalid');
+	let raised = null;
 	for (let line = fh.read('line'); line != null && length(line); line = fh.read('line')) {
 		if (codes) {
 			let m = match(line, CODE_PREFIX);
@@ -123,15 +135,28 @@ function scan(path, fn, codes, wait_ms, out) {
 		} catch (e) {
 			return fail('invalid');
 		}
+		line = null;
 		if (type(c) != 'object' || type(c.cities) != 'array')
 			return fail('invalid');
+		for (let city in c.cities)
+			if (type(city) != 'object' || type(city.relays) != 'array')
+				return fail('invalid');
 		if (codes && !codes[lc('' + c.code)])
 			continue;
-		if (fn(c) === false)
+		let stop = false;
+		try {
+			stop = (fn(c) === false);
+		} catch (e) {
+			raised = e;
+			break;
+		}
+		if (stop)
 			break;
 	}
 	fh.close();
 	_common.release_owned_lock(slot);
+	if (raised)
+		die(raised);
 	return h;
 }
 
@@ -156,35 +181,83 @@ function each_country(src, fn, codes) {
 	return scan(src.path, fn, codes, src.wait_ms, src) != null;
 }
 
-// The whole document at `path` in memory, header fields and countries: for
-// small lists and tests. A reader of a provider's list walks it instead.
+// The whole document at `path` in memory, header fields and countries, the
+// pieces of each country and city joined again: for small lists and tests.
+// A reader of a provider's list walks it instead.
 function read_whole(path) {
 	let countries = [];
-	let h = scan(path, function(c) { push(countries, c); });
+	let h = scan(path, function(c) {
+		let last = length(countries) ? countries[-1] : null;
+		if (!last || last.code != c.code) {
+			push(countries, c);
+			return;
+		}
+		for (let city in c.cities) {
+			let lc_ = length(last.cities) ? last.cities[-1] : null;
+			if (lc_ && lc_.code == city.code)
+				for (let r in city.relays)
+					push(lc_.relays, r);
+			else
+				push(last.cities, city);
+		}
+	});
 	if (!h)
 		return null;
 	h.countries = countries;
 	return h;
 }
 
-// Write `doc` to `fh` in this format: the header line, then one line per
-// country. `put(text)` does the writing and records a failure itself.
+// A copy of `obj`'s fields but `skip`, with `first` first when given.
+function fields(obj, skip, first) {
+	let out = {};
+	if (first != null)
+		out[first] = obj[first];
+	for (let k, v in obj)
+		if (k != skip && k != first)
+			out[k] = v;
+	return out;
+}
+
+// Write `doc` in this format: the header line, then each country in pieces
+// of at most LINE_SERVERS servers. `put(text)` does the writing and records
+// a failure itself.
 function write_lines(doc, put) {
-	let header = {};
-	for (let k, v in doc)
-		if (k != 'countries')
-			header[k] = v;
-	put(sprintf('%J', header) + '\n');
+	put(sprintf('%J', fields(doc, 'countries')) + '\n');
 	for (let c in doc.countries) {
-		// The code first, as CODE_PREFIX expects, whatever order the
-		// object was built in.
-		let line = { code: c.code };
-		for (let k, v in c)
-			if (k != 'code')
-				line[k] = v;
-		put(sprintf('%J', line) + '\n');
+		let head = fields(c, 'cities', 'code');
+		let cities = [], n = 0;
+		let flush = function() {
+			let line = { ...head };
+			line.cities = cities;
+			put(sprintf('%J', line) + '\n');
+			cities = [];
+			n = 0;
+		};
+		for (let city in c.cities) {
+			let ch = fields(city, 'relays');
+			let relays = (type(city.relays) == 'array') ? city.relays : [];
+			if (!length(relays)) {
+				let piece = { ...ch };
+				piece.relays = [];
+				push(cities, piece);
+				continue;
+			}
+			for (let i = 0; i < length(relays); ) {
+				if (n >= LINE_SERVERS)
+					flush();
+				let part = slice(relays, i, i + (LINE_SERVERS - n));
+				let piece = { ...ch };
+				piece.relays = part;
+				push(cities, piece);
+				n += length(part);
+				i += length(part);
+			}
+		}
+		// A country with no city still has its line.
+		if (length(cities) || !length(c.cities))
+			flush();
 	}
 }
 
-return { READER_SLOTS, READER_WAIT_MS, RPC_READER_WAIT_MS, reader_slot_path, take_reader_slot,
+return { READER_SLOTS, READER_WAIT_MS, RPC_READER_WAIT_MS, LINE_SERVERS, reader_slot_path, take_reader_slot,
 	head, scan, each_country, read_whole, write_lines };

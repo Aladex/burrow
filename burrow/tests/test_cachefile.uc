@@ -234,6 +234,95 @@ ok('a list is published', SV.write(SV.doc(servers), path) == true);
 		entry_locations: [ 'ch-second' ] }, S.by_id(src, 'CH#3')) == null);
 }
 
+// ── 6. a big country, a big city: lines stay bounded ─────────────────────
+{
+	let big = [];
+	for (let i = 1; i <= 250; i++)
+		push(big, SV.server(sprintf('US#%d', i), { country: 'us', city: (i <= 150) ? 'Big' : sprintf('Town %d', i % 7),
+			ipv6: (i % 5 == 0) }));
+	push(big, SV.server('NL#1', { country: 'nl' }));
+	let bpath = RUN + '/cachefile_big.json';
+	SV.write(SV.doc(big), bpath);
+	let lines = split(trim(readfile(bpath)), '\n');
+	let most = 0, us_lines = 0;
+	for (let i = 1; i < length(lines); i++) {
+		let c = json(lines[i]);
+		let n = 0;
+		for (let city in c.cities)
+			n += length(city.relays);
+		if (n > most)
+			most = n;
+		if (c.code == 'us')
+			us_lines++;
+	}
+	ok(sprintf('no line carries more than %d servers (most: %d)', F.LINE_SERVERS, most), most <= F.LINE_SERVERS);
+	ok('a country of 250 goes on several lines', us_lines >= 3);
+	let whole = _cache.read_cache(bpath);
+	let us = filter(whole.countries, (c) => c.code == 'us')[0];
+	let bigcity = filter(us.cities, (c) => c.name == 'Big')[0];
+	eq('read whole, its pieces are one country and one city again',
+		[ length(filter(whole.countries, (c) => c.code == 'us')), length(bigcity.relays),
+		  length(filter(us.cities, (c) => c.name == 'Big')) ], [ 1, 150, 1 ]);
+	let tree = _cache.locations_tree({ path: bpath }, { hop_modes: [ { id: 'standard', ipv6: true } ], ipv6: 'per_server' });
+	let tus = filter(tree, (c) => c.code == 'us')[0];
+	let tbig = filter(tus.cities, (c) => c.name == 'Big')[0];
+	eq('the location tree counts across the pieces', [ length(tree), tus.modes.standard.count, tbig.gateway_count,
+		tus.ipv6_count ], [ 2, 250, 150, 50 ]);
+	let seen = {};
+	for (let i = 0; i < 600; i++)
+		for (let x in S.sample({ path: bpath }, { hop_mode: 'standard', locations: [ 'us-big' ] }, 3).list)
+			seen[x.id] = true;
+	eq('a draw reaches every server of a city split over lines', length(keys(seen)), 150);
+	eq('a pin at the end of the last piece', S.by_id({ path: bpath }, 'US#250').id, 'US#250');
+
+	// Paging while walking gives what the whole pool paged gives.
+	let filt = _cache.relay_filter([ 'us', 'nl' ], null, null, 'standard');
+	let pool = _cache.pool_relays({ path: bpath }, [ 'us', 'nl' ], 'standard', true);
+	let p0 = _cache.page_scan({ path: bpath }, filt, 0, 20000);
+	let want = _cache.page_relays(pool, 0, 20000);
+	eq('a page built while walking is the page of the whole pool',
+		[ map(p0.relays, (r) => r.id), p0.total, p0.next, p0.offset ],
+		[ map(want.relays, (r) => r.id), want.total, want.next, want.offset ]);
+	let p1 = _cache.page_scan({ path: bpath }, filt, p0.next, 20000);
+	let want1 = _cache.page_relays(pool, want.next, 20000);
+	eq('and so is the next one', [ map(p1.relays, (r) => r.id), p1.next ], [ map(want1.relays, (r) => r.id), want1.next ]);
+	let beyond = _cache.page_scan({ path: bpath }, filt, 999, 20000);
+	eq('an offset past the end is an empty page at the end', [ length(beyond.relays), beyond.offset, beyond.next ],
+		[ 0, 251, null ]);
+	let all = _cache.collect_scan({ path: bpath }, filt, 10000000, 0, 20000);
+	eq('the whole selection, when it fits', length(all.list), 251);
+	ok('and refused as too large as soon as it does not', _cache.collect_scan({ path: bpath }, filt, 30000, 0, 20000).too_large === true);
+	unlink(bpath);
+}
+
+// ── 7. a walk that fails in its reader gives the slot back ───────────────
+{
+	for (let i = 0; i < 2; i++) {
+		let threw = false;
+		try {
+			F.scan(path, function() { die('the reader failed'); });
+		} catch (e) {
+			threw = true;
+		}
+		ok(sprintf('a reader that throws (%d): the exception reaches the caller', i + 1), threw);
+	}
+	ok('and both slots are free: the next walk runs at once', F.scan(path, function() {}, null, 0) != null &&
+		stat(F.reader_slot_path(0)) == null && stat(F.reader_slot_path(1)) == null);
+	let bad = RUN + '/cachefile_nullcity.json';
+	writefile(bad, sprintf('%J', { schema_version: _common.CACHE_SCHEMA_VERSION }) + '\n' +
+		'{ "code": "nl", "cities": [ null ] }\n');
+	let tree = 'unset';
+	let threw = false;
+	try {
+		tree = _cache.locations_tree({ path: bad, wait_ms: 0 }, { hop_modes: [ { id: 'standard' } ] });
+	} catch (e) {
+		threw = true;
+	}
+	ok('a city that is no object is a damaged list, not an exception', !threw && tree == null);
+	ok('and its slot is free', stat(F.reader_slot_path(0)) == null && stat(F.reader_slot_path(1)) == null);
+	unlink(bad);
+}
+
 unlink(path);
 printf('\n%s\n', failures ? ('FAILURES: ' + failures) : 'ALL CACHEFILE TESTS PASSED');
 exit(failures ? 1 : 0);
