@@ -137,6 +137,13 @@ ein. Diese beiden Dateien darfst du löschen.
   [nordvpn-luci](https://github.com/Aladex/nordvpn-luci): die beiden
   Ein-Dienst-Pakete, aus denen burrow entstanden ist.
 
+## Unterstützen
+
+<p align="center"><a href="https://ko-fi.com/burrowwrt"><img src="docs/donate.png" alt="burrow auf Ko-fi unterstützen" width="200"></a></p>
+
+burrow entsteht in der Freizeit. Wenn es dir nützt, kannst du die Entwicklung
+auf [Ko-fi](https://ko-fi.com/burrowwrt) unterstützen.
+
 ## Lizenz
 
 [MIT](LICENSE) — mach damit, was du willst, behalte nur den Copyright-Hinweis.

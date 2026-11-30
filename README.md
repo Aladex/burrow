@@ -133,6 +133,13 @@ routing afresh. You can delete those two files.
   [nordvpn-luci](https://github.com/Aladex/nordvpn-luci): the two
   single-service packages burrow grew out of.
 
+## Support
+
+<p align="center"><a href="https://ko-fi.com/burrowwrt"><img src="docs/donate.png" alt="Support burrow on Ko-fi" width="200"></a></p>
+
+burrow is built in spare time. If it is useful to you, you can support its
+development on [Ko-fi](https://ko-fi.com/burrowwrt).
+
 ## License
 
 [MIT](LICENSE) — do whatever you want with it, just keep the copyright notice.

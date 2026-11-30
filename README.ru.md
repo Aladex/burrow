@@ -134,6 +134,13 @@ burrow не импортирует их настройки. Он не читае
   [nordvpn-luci](https://github.com/Aladex/nordvpn-luci): два пакета под один
   сервис, из которых вырос burrow.
 
+## Поддержать
+
+<p align="center"><a href="https://ko-fi.com/burrowwrt"><img src="docs/donate.png" alt="Поддержать burrow на Ko-fi" width="200"></a></p>
+
+burrow делается в свободное время. Если он вам пригодился, можно поддержать
+разработку на [Ko-fi](https://ko-fi.com/burrowwrt).
+
 ## Лицензия
 
 [MIT](LICENSE) — делайте что угодно, только сохраняйте копирайт.
