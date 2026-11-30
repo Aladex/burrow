@@ -16,6 +16,10 @@
 #            took must all be gone too.
 #   lock   — the first tick waiting for a rotation state lock another process
 #            holds (it waits up to 31 s for one).
+#   backoff — a list refresh in a job child, its request failed (a TLS
+#            handshake) and waiting out the pause before trying again: the
+#            child, its sleep and its locks must all be gone. By SIGTERM, as
+#            procd sends, and by SIGINT.
 #
 # Each must end within STOP_LIMIT_MS of the signal.
 
@@ -28,7 +32,18 @@ STOP_LIMIT_MS=${STOP_LIMIT_MS:-1500}
 # The real sleep, found before the stubs come first on PATH.
 real_sleep=$(command -v sleep)
 work=$(mktemp -d "${TMPDIR:-/tmp}/burrow-stop.XXXXXX") || exit 1
-trap 'rm -rf "$work"' EXIT
+# Every daemon started, each the leader of a session of its own: however
+# the test ends (a failure, a timeout, a signal), what any of them left
+# running is killed and the scratch files go.
+daemons=''
+cleanup() {
+	for d in $daemons; do
+		pkill -KILL -s "$d" 2>/dev/null
+		kill -KILL "$d" 2>/dev/null
+	done
+	rm -rf "$work"
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 fails=0
@@ -58,11 +73,39 @@ wait \$!
 EOF
 chmod +x "$work/slowbin/curl"
 
+# A curl whose TLS handshake fails, so the request is tried again after a
+# pause, and a sleep that really sleeps and says it is there.
+mkdir -p "$work/backoffbin"
+printf '#!/bin/sh\nexit 35\n' > "$work/backoffbin/curl"
+printf '#!/bin/sh\necho $$ >> "$BURROW_RUN_DIR/backoff-sleep.pids"\nexec "%s" "$@"\n' "$real_sleep" \
+	> "$work/backoffbin/sleep"
+chmod +x "$work/backoffbin/curl" "$work/backoffbin/sleep"
+
 KEY='MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE='
+
+# Whether the case's daemon is ready to be stopped (see run_case).
+ready() {
+	case "$name" in
+	slow)
+		w=$(head -n 1 "$dir/run/slow-curl.pids" 2>/dev/null)
+		case "$w" in ''|*[!0-9]*) return 1 ;; esac
+		kill -0 "$w" 2>/dev/null ;;
+	backoff)
+		# The second pause, three seconds: longer than a stop may take, so
+		# it has to be ended rather than waited out.
+		[ "$(grep -c . "$dir/run/backoff-sleep.pids" 2>/dev/null)" = 2 ] || return 1
+		w=$(tail -n 1 "$dir/run/backoff-sleep.pids" 2>/dev/null)
+		case "$w" in ''|*[!0-9]*) return 1 ;; esac
+		kill -0 "$w" 2>/dev/null ;;
+	*)
+		[ -e "$dir/run/burrow_local_fetch_status.json" ] ;;
+	esac
+}
 
 run_case() {
 	name=$1
-	dir="$work/$name"
+	sig=${2:-TERM}
+	dir="$work/$name-$sig"
 	mkdir -p "$dir/run" "$dir/state"
 	rot=0
 	[ "$name" = lock ] && rot=1
@@ -79,6 +122,7 @@ EOF
 	[ "$name" = lock ] && date +%s > "$dir/run/burrow_rotate_state_main.lock"
 	path="$here/stubs:$PATH"
 	[ "$name" = slow ] && path="$work/slowbin:$path"
+	[ "$name" = backoff ] && path="$work/backoffbin:$path"
 	# A session of its own, so whatever it leaves running can be found.
 	env BURROW_RUN_DIR="$dir/run" BURROW_STATE_DIR="$dir/state" BURROW_MOCK_UCI="$dir/uci.json" \
 		PATH="$path" LC_ALL=C \
@@ -86,28 +130,27 @@ EOF
 		-L "$here/fixtures/loader/*.uc" -L "$B/*.so" "$repo/burrow/files/usr/bin/burrow-service" \
 		>"$dir/stdout" 2>"$dir/stderr" &
 	pid=$!
+	daemons="$daemons $pid"
 
-	# Ready: past the first tick, and for `slow` with curl under way.
+	# Ready: past the first tick; for `slow` with a curl under way, for
+	# `backoff` with the pause's sleep under way. Not ready is a failure of
+	# its own, and nothing is timed then.
 	waited=0
-	while [ $waited -lt 100 ]; do
-		if [ "$name" = slow ]; then
-			[ -s "$dir/run/slow-curl.pids" ] && break
-		elif [ -e "$dir/run/burrow_local_fetch_status.json" ]; then
-			break
-		fi
+	while [ $waited -lt 150 ] && ! ready; do
 		"$real_sleep" 0.1
 		waited=$((waited + 1))
 	done
-	"$real_sleep" 0.5
-	alive=1
-	kill -0 "$pid" 2>/dev/null || alive=0
-	check "$name: the daemon is running before the signal" "$( [ $alive = 1 ] && echo 0 || echo 1)"
+	[ "$name" = backoff ] || "$real_sleep" 0.5
+	ok=0
+	{ ready && kill -0 "$pid" 2>/dev/null; } || ok=1
+	check "$name ($sig): the daemon is running and ready before the signal" "$ok"
+	[ $ok = 0 ] || return 0
 
 	# Waited for as procd does, the moment it exits; killed after 10 s.
 	( "$real_sleep" 10; kill -KILL "$pid" 2>/dev/null ) &
 	guard=$!
 	t0=$(now_ms)
-	kill -TERM "$pid"
+	kill -"$sig" "$pid"
 	wait "$pid" 2>/dev/null
 	took=$(($(now_ms) - t0))
 	gone=1
@@ -125,10 +168,19 @@ EOF
 	# procd, where it gives a service a cgroup, kills whatever is left of it
 	# at once: what a job child holds then stays held.
 	[ -n "$left" ] && kill -KILL $left 2>/dev/null
-	check "$name: it is gone within ${STOP_LIMIT_MS} ms of SIGTERM" \
+	check "$name ($sig): it is gone within ${STOP_LIMIT_MS} ms of SIG$sig" \
 		"$( [ $gone = 1 ] && [ $took -le "$STOP_LIMIT_MS" ] && echo 0 || echo 1)" "${took} ms"
 	"$real_sleep" 0.2
-	check "$name: and nothing it started is left running" "$( [ -z "$left" ] && echo 0 || echo 1)" "$left"
+	check "$name ($sig): and nothing it started is left running" "$( [ -z "$left" ] && echo 0 || echo 1)" "$left"
+	if [ "$name" = backoff ]; then
+		sleep_pid=$(tail -n 1 "$dir/run/backoff-sleep.pids")
+		check "backoff ($sig): the sleep of the pause was ended" \
+			"$( ! kill -0 "$sleep_pid" 2>/dev/null && echo 0 || echo 1)"
+		locks=$(cd "$dir/run" && ls burrow_local_cache.lock burrow_refresh_slot.lock 2>/dev/null | tr '\n' ' ')
+		check "backoff ($sig): the locks the refresh took are given back" "$( [ -z "$locks" ] && echo 0 || echo 1)" "$locks"
+		check "backoff ($sig): no request is tried, nor pause slept, after the stop" \
+			"$( [ "$(grep -c . "$dir/run/backoff-sleep.pids")" = 2 ] && echo 0 || echo 1)"
+	fi
 	if [ "$name" = slow ]; then
 		curl_pid=$(head -n 1 "$dir/run/slow-curl.pids")
 		check "slow: the curl of the job child was ended" \
@@ -144,9 +196,10 @@ EOF
 	wait "$guard" 2>/dev/null
 }
 
-for c in idle slow lock; do
+for c in idle slow lock backoff; do
 	run_case "$c"
 done
+run_case backoff INT
 
 [ "$fails" = 0 ] && echo "ALL SERVICE STOP TESTS PASSED" || echo "$fails FAILED"
 [ "$fails" = 0 ]

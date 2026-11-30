@@ -848,10 +848,11 @@ no_response();
 // is. At most three attempts, paused 1 s and then 3 s, all inside the
 // request's own timeout. On a simulated clock the sleep stub advances.
 {
-	let real_now = _common.clock.now;
+	let real_now = _common.clock.now, real_mono = _common.clock.mono;
 	let clock = function() { return int(trim(readfile(STATE + '/clock') || '0')); };
 	let set_clock = function(t) { writefile(STATE + '/clock', sprintf('%d\n', t)); };
 	_common.clock.now = clock;
+	_common.clock.mono = clock;
 	writefile(STATE + '/sleep-advances-clock', '');
 	let infos = [];
 	let rctx = make({ info_sink: function(line) { push(infos, line); } });
@@ -944,12 +945,69 @@ no_response();
 	_common.clear_stop();
 	check('once a stop is asked for, no request starts', a.r.status == 0 && a.calls == 0 &&
 		index(a.r.error, 'stopping') >= 0, sprintf('%J', a));
+	// Nor does a pause: a stop ends the one under way (burrow-service ends
+	// its sleep) and starts no other.
+	_common.request_stop();
+	set_clock(1000);
+	_common.pause(3);
+	let paused = clock() - 1000;
+	_common.clear_stop();
+	check('once a stop is asked for, no pause starts', paused == 0, paused);
+	unlink(RUN + '/curl-fail-sequence');
+
+	// Every method is tried again after a failure that never reached the
+	// server: PUT, PATCH and DELETE as well (a device key's PUT, say).
+	for (let m in [ 'PUT', 'PATCH', 'DELETE' ]) {
+		a = attempt('35\n', { method: m, url: 'https://api.example.invalid/device', body: {} });
+		check(sprintf('a %s whose TLS handshake failed is tried again and succeeds', m),
+			a.r.status == 200 && a.calls == 2, sprintf('%J', a));
+		a = attempt('56\n', { method: m, url: 'https://api.example.invalid/device', body: {} });
+		check(sprintf('a %s broken off after it may have been sent is not', m), a.r.status == 0 && a.calls == 1,
+			sprintf('%J', a));
+	}
+	unlink(RUN + '/curl-fail-sequence');
+
+	// The caller's deadline bounds the first attempt too, and once it has
+	// passed nothing starts.
+	a = _common.with_deadline(1000 + 3, function() {
+		return attempt('', { url: 'https://api.example.invalid/list' });
+	});
+	check('a caller with 3 s left gives curl 3 s, not the request\'s 60',
+		a.r.status == 200 && index(sent_argv(), '--max-time\n3\n') >= 0, sent_argv());
+	a = _common.with_deadline(1000 - 1, function() {
+		return attempt('', { method: 'POST', url: 'https://api.example.invalid/register', body: {} });
+	});
+	check('a caller whose deadline has passed starts no request, and says it timed out',
+		a.r.status == 0 && a.calls == 0 && index(a.r.error, 'timed out') >= 0, sprintf('%J', a));
+
+	// A pause that took longer than it should (a loaded router) is taken
+	// into account: what is left is measured again before the attempt.
+	let real_pause = _common.pause;
+	_common.pause = function(secs) { set_clock(clock() + 10); };
+	a = attempt('35\n', { url: 'https://api.example.invalid/list', timeout: 6 });
+	_common.pause = real_pause;
+	check('a pause that ran over the budget leaves no attempt after it', a.r.status == 0 && a.calls == 1,
+		sprintf('%J', a));
+	unlink(RUN + '/curl-fail-sequence');
+
+	// The wall clock set back an hour between attempts refunds nothing: the
+	// budget is kept on the monotonic clock.
+	let wall = 1000;
+	_common.clock.now = function() { return wall; };
+	real_pause = _common.pause;
+	_common.pause = function(secs) { real_pause(secs); wall -= 3600; };
+	a = attempt('35\n35\n', { url: 'https://api.example.invalid/list' });
+	_common.pause = real_pause;
+	_common.clock.now = clock;
+	check('a wall clock set back does not refund time to the last attempt',
+		a.r.status == 200 && a.calls == 3 && index(sent_argv(), '--max-time\n56\n') >= 0, sent_argv());
 	unlink(RUN + '/curl-fail-sequence');
 
 	unlink(STATE + '/sleep-advances-clock');
 	unlink(STATE + '/clock');
 	unlink(RUN + '/curl-calls');
 	_common.clock.now = real_now;
+	_common.clock.mono = real_mono;
 	no_response();
 }
 

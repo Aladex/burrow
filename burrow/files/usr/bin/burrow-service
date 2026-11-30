@@ -56,9 +56,10 @@ function stop() {
 signal('SIGTERM', stop);
 signal('SIGINT', stop);
 // How long the daemon waits for its job children to finish after passing
-// the stop on: they end in a moment, a rotation that already wrote a peer
-// finishes it on its own (burrow.rotate restores or keeps it).
-const STOP_WAIT_MS = 800;
+// the stop on: inside procd's five seconds between SIGTERM and SIGKILL.
+// Each job gives back what it holds as it ends; a rotation that already
+// wrote a peer finishes it (burrow.rotate restores or keeps it).
+const STOP_WAIT_MS = 3500;
 
 // The daemon's own standard output and error, which procd hands to the
 // system log (at info and error level), as paths a child can open.
@@ -99,13 +100,15 @@ function ended(pid) {
 	return !st || match(st, /^[0-9]+ \(.*\) Z /) != null;
 }
 
-// The curl processes job child `pid` is running, directly or through the
-// shell that started it (which execs curl or not, depending on the shell).
-// A child cannot end its curl itself: its handler runs only once its read
-// of curl's output returns, which is when curl ends (up to the request's
-// timeout).
-function curls_of(pid) {
-	let parent = {}, curls = [];
+// The processes job child `pid` is waiting on that are only waits: a
+// request's curl and a pause's sleep, directly or through the shell that
+// started them (which execs them or not, depending on the shell). A child
+// cannot end them itself: its handler runs only once the command returns.
+// Any other command it runs is left to finish: it is bounded, and may be
+// in the middle of a change.
+const WAITS = { curl: true, sleep: true };
+function waits_of(pid) {
+	let parent = {}, waits = [];
 	for (let d in (lsdir('/proc') || [])) {
 		if (!match(d, /^[0-9]+$/))
 			continue;
@@ -113,11 +116,11 @@ function curls_of(pid) {
 		if (!m)
 			continue;
 		parent[m[1]] = m[3];
-		if (m[2] == 'curl')
-			push(curls, m[1]);
+		if (WAITS[m[2]])
+			push(waits, m[1]);
 	}
-	return filter(curls, function(c) {
-		let p = parent[c];
+	return filter(waits, function(w) {
+		let p = parent[w];
 		for (let depth = 0; p != null && depth < 4; depth++, p = parent[p])
 			if (p == '' + pid)
 				return true;
@@ -304,17 +307,32 @@ if (!_common.stop_requested())
 	uloop.run();
 
 // Stopping: each job child still running is asked to stop as well, the
-// curl it waits on is ended, and it is given a moment to give back what it
-// holds.
-let pids = [];
+// curl or sleep it waits on is ended (again, should it start another), and
+// the daemon leaves once every job has ended and given back what it holds.
+// One that has not by STOP_WAIT_MS is named, and the stop is not reported
+// done.
+let pids = [], told = {};
 for (let t in tasks)
 	if (!t.finished()) {
-		let pid = t.pid();
-		push(pids, pid);
+		push(pids, t.pid());
 		t.kill();
-		let curls = curls_of(pid);
-		if (length(curls))
-			system([ 'kill', '-TERM', ...curls ]);
 	}
-for (let waited = 0; waited < STOP_WAIT_MS && length(filter(pids, (p) => !ended(p))); waited += 50)
+for (let waited = 0; ; waited += 50) {
+	let alive = filter(pids, (p) => !ended(p));
+	if (!length(alive))
+		break;
+	if (waited >= STOP_WAIT_MS) {
+		log('stopping: job ' + join(', ', alive) + ' did not finish in time');
+		exit(1);
+	}
+	// Each wait is told once: a second signal could cut short what it does
+	// on the first (curl closing its connection).
+	for (let p in alive) {
+		let w = filter(waits_of(p), (x) => !told[x]);
+		for (let x in w)
+			told[x] = true;
+		if (length(w))
+			system([ 'kill', '-TERM', ...w ]);
+	}
 	sleep(50);
+}

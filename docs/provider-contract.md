@@ -251,7 +251,11 @@ fake provider does, so the suite has to get this right).
     HTTP error or a rate limit is the provider's to handle. Each retry is
     logged once, as information; a call that still fails says
     "… after N attempts". Nothing is retried while the core holds its
-    accounts lock, nor while burrow is stopping.
+    accounts lock, nor while burrow is stopping. The time is kept on the
+    monotonic clock and taken again before every attempt, the first
+    included: curl gets no more than what is left of `timeout`, or of the
+    deadline of the operation the call is part of, and once that is spent
+    no attempt starts and the call says it timed out.
   - `headers` names are lower-case.
   - `body` is the response text.
   - `json`: see the two modes.

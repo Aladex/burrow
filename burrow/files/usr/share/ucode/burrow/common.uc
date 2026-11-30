@@ -1068,7 +1068,19 @@ function run_merged(argv) {
 
 // The clock deadlines are read from; a test runs it at its own pace.
 const clock = {
-	now: function() { return time(); }
+	now: function() { return time(); },
+	// Seconds on the monotonic clock, for elapsed time: a correction of the
+	// wall clock (NTP, or a router without a battery-backed clock setting
+	// its time after boot) neither shortens nor refunds it. ucode's
+	// clock(true) is CLOCK_MONOTONIC on every supported release; the
+	// kernel's uptime stands in only should it ever answer nothing.
+	mono: function() {
+		let c = global.clock(true);
+		if (c)
+			return c[0] + c[1] / 1e9;
+		let up = readfile('/proc/uptime');
+		return up ? +split(trim(up), ' ')[0] : time();
+	}
 };
 // How a bounded command is run (argv, timeout in ms → exit code, -9 when
 // killed). A test stands in for it to run commands on its clock.
@@ -1127,7 +1139,12 @@ function bounded(argv, runner) {
 
 // Wait `secs` seconds — or until the deadline, whichever comes first.
 // `runner` as for bounded().
+//
+// Not at all once a stop is asked for; one under way is ended by
+// burrow-service, which ends the sleep of each job it stops.
 function pause(secs, runner) {
+	if (stopping)
+		return;
 	let left = time_left();
 	if (left != null && left < secs)
 		secs = (left > 0) ? left : 0;

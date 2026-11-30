@@ -679,37 +679,51 @@ function http_request(opts, req, say) {
 	if (type(req.timeout) == 'int' && req.timeout > 0)
 		timeout = (req.timeout > MAX_TIMEOUT) ? MAX_TIMEOUT : req.timeout;
 
-	let start = _common.clock.now();
-	let budget = timeout;
+	// The whole call ends by `end`, on the monotonic clock: the request's
+	// timeout, or the deadline of the operation it is part of when that
+	// comes first. What is left is taken again before every attempt, the
+	// first included, and is all curl gets.
+	let mono = _common.clock.mono;
+	let start = mono();
+	let end = start + timeout;
+	let caller = _common.time_left();
+	if (caller != null && start + caller < end)
+		end = start + caller;
+	// The last failed attempt, and the failure as the caller gets it.
+	let last = null;
+	let failed = function(a, n) {
+		if (a.stderr)
+			_common.log_write(a.stderr + '\n');
+		if (n > 1)
+			a.res.error = sprintf('%s after %d attempts', a.res.error, n);
+		return a.res;
+	};
 	for (let n = 1; ; n++) {
 		if (_common.stop_requested())
-			return fail('burrow is stopping; the request was not made');
-		let a = http_attempt(opts, req, method, budget);
+			return last ? failed(last, n - 1) : fail('burrow is stopping; the request was not made');
+		let left = end - mono();
+		// A first attempt needs a second at least; another one needs
+		// MIN_ATTEMPT, or it is no retry worth its pause.
+		if (left < ((n == 1) ? 1 : MIN_ATTEMPT))
+			return last ? failed(last, n - 1) : fail('the request timed out before it was made');
+		// Whole seconds, never more than is left; the microseconds spent
+		// getting here do not cost the first attempt a second of its own.
+		let a = http_attempt(opts, req, method, int(left + 0.001));
 		if (a.code == null || a.code == 0)
 			return a.res;
 		let key = '' + a.code;
-		let reason = a.res.error;
 		let again = !a.answered && (NOT_SENT[key] || (method == 'GET' && MAYBE_SENT[key]));
 		let wait = RETRY_PAUSES[n - 1];
-		let left = timeout - (_common.clock.now() - start) - wait;
-		let deadline = _common.time_left();
-		if (deadline != null && deadline - wait < left)
-			left = deadline - wait;
-		if (!again || n >= ATTEMPTS || left < MIN_ATTEMPT || _common.accounts_lock_held() ||
-		    _common.stop_requested()) {
-			if (a.stderr)
-				_common.log_write(a.stderr + '\n');
-			if (n > 1)
-				a.res.error = sprintf('%s after %d attempts', reason, n);
-			return a.res;
-		}
+		if (!again || n >= ATTEMPTS || end - mono() - wait < MIN_ATTEMPT || _common.accounts_lock_held() ||
+		    _common.stop_requested())
+			return failed(a, n);
 		if (say) {
 			let host = match(req.url, /^https:\/\/([^\/:?#]+)/);
 			say(sprintf('%s: %s (attempt %d of %d); trying again in %d s', host ? host[1] : 'request',
-				reason, n, ATTEMPTS, wait));
+				a.res.error, n, ATTEMPTS, wait));
 		}
+		last = a;
 		_common.pause(wait);
-		budget = left;
 	}
 }
 
