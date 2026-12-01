@@ -66,6 +66,10 @@ function fit(s, provider) {
 		s.tier = (caps.tiered === true) ? (t ? t.tier : 0) : null;
 		s.tier_known = (caps.tiered === true) ? (t != null) : null;
 	}
+	// A process tunnel runs only with its kill switch on and IPv6 blocked:
+	// forced here too, for an instance whose interface is not written yet.
+	if (C.tunnel_kind(caps) == 'process')
+		require('burrow.tunnel').force(s);
 	s.hop_mode = mode.id;
 	s.mode_entry = mode.entry;
 	// Whether this mode can carry IPv6 at all; a server forwards it only when

@@ -15,7 +15,7 @@
 
 'use strict';
 
-import { readfile, unlink, mkdir, rmdir, rename, stat } from 'fs';
+import { readfile, unlink, mkdir, rmdir, rename, stat, realpath, lsdir } from 'fs';
 const _common = require('burrow.common');
 const _tunnel = require('burrow.tunnel');
 
@@ -871,6 +871,23 @@ function stack_refusal(dev, path) {
 	return walk_stack(dev, path, []);
 }
 
+// The firewall zones that masquerade or are named 'wan' (not ours), and the
+// networks they list: { zones: { name: 1 }, nets: { name: 1 } }.
+function wan_zone_sets(uci) {
+	let wannets = {}, wanzones = {};
+	uci.foreach('firewall', 'zone', function(sec) {
+		if (sec[MARK] == '1')
+			return;
+		if (sec.masq == '1' || sec.name == 'wan') {
+			if (sec.name)
+				wanzones[sec.name] = 1;
+			for (let n in as_list(sec.network))
+				wannets[n] = 1;
+		}
+	});
+	return { zones: wanzones, nets: wannets };
+}
+
 // For every up interface of a netifd dump (`data`, from netifd_dump()) with
 // an L3 device: { ifc, why }, where `why` is null for a WAN uplink and
 // otherwise says why it is not one. It feeds the MTU advice, where a wrong
@@ -900,17 +917,8 @@ function stack_refusal(dev, path) {
 // recommended tunnel MTU makes the tunnel the smallest "WAN" device, dragging
 // the next recommendation down 80.
 function wan_verdicts(uci, data) {
-	let wannets = {}, wanzones = {};
-	uci.foreach('firewall', 'zone', function(sec) {
-		if (sec[MARK] == '1')
-			return;
-		if (sec.masq == '1' || sec.name == 'wan') {
-			if (sec.name)
-				wanzones[sec.name] = 1;
-			for (let n in as_list(sec.network))
-				wannets[n] = 1;
-		}
-	});
+	let wz = wan_zone_sets(uci);
+	let wannets = wz.nets, wanzones = wz.zones;
 	let out = [];
 	for (let ifc in ((data ? data.interface : null) || [])) {
 		if (!ifc.up || !ifc.l3_device)
@@ -3235,6 +3243,340 @@ function uninstall(uci) {
 	return out;
 }
 
+// ── Claim admission (process tunnels) ────────────────────────────────────
+
+// BURROW_TEST_ROOT relocates /sys for the offline suite, as it does for the
+// netifd protocol handler; nothing on a router sets it.
+const SYS_ROOT = getenv('BURROW_TEST_ROOT') || '';
+
+// The modem protocols whose data path is a network interface of the modem
+// (the rest, 3g and the other serial PPP protocols, dial PPP over the tty:
+// their only data device is the PPP device netifd reports while they are up).
+const MODEM_ETHERNET_PROTOS = [ 'qmi', 'mbim', 'ncm', 'directip', 'modemmanager' ];
+
+// The names in `dir`/net, sorted; empty when there are none.
+function net_names(dir) {
+	return sort(filter(lsdir(dir + '/net') || [], (n) => substr(n, 0, 1) != '.'));
+}
+
+// The net/ names of the USB interfaces under `dir`: all of them, or (first)
+// only those of the first interface, in name order, that has any.
+function nets_under(dir, first) {
+	let out = [];
+	for (let e in sort(lsdir(dir) || [])) {
+		let n = net_names(dir + '/' + e);
+		if (!length(n))
+			continue;
+		for (let x in n)
+			if (index(out, x) < 0)
+				push(out, x);
+		if (first)
+			break;
+	}
+	return out;
+}
+
+function parent_dir(p) {
+	return replace(p, /\/[^\/]+$/, '');
+}
+
+// The data interfaces of the modem behind network `net` (protocol `proto`,
+// control device `path`), found the way that protocol's OpenWrt handler
+// finds them:
+//
+//   qmi, mbim  /sys/class/usbmisc/<name>/device/net
+//   ncm        `ifname` when set; else, by the control device, ttyACM* ->
+//              the first interface beside the tty's with a net/, other
+//              tty* -> the same one level further up, anything else ->
+//              usbmisc, as qmi
+//   directip   every net/ of the interfaces beside the tty's interface
+//   modemmanager the net/ of the interfaces under its sysfs device path
+//
+// <name> is the base name of the control device. qmi, ncm and directip
+// follow its symlinks first, as their handlers' `readlink -f` does, so an
+// alias (/dev/modem, /dev/serial/by-id/...) names the same modem; mbim's
+// handler takes the name as written, and so does this.
+//
+// Returns null for a protocol that has no such interface (serial PPP), else
+// the names, empty when sysfs does not resolve them.
+function modem_netdevs(uci, net, proto, path) {
+	if (index(MODEM_ETHERNET_PROTOS, proto) < 0)
+		return null;
+	if (proto == 'modemmanager') {
+		if (!match(path, /^\/sys\/devices\/[^.]/) || index(path, '/..') >= 0)
+			return [];
+		let base = realpath(SYS_ROOT + path);
+		return base ? nets_under(base, false) : [];
+	}
+	if (proto == 'ncm') {
+		let ifn = uci.get('network', net, 'ifname');
+		if (type(ifn) == 'string' && _common.validate_interface(ifn))
+			return [ ifn ];
+	}
+	if (!match(path, /^\/dev\/[^.]/) || index(path, '/..') >= 0)
+		return [];
+	if (proto != 'mbim') {
+		let real = realpath(SYS_ROOT + path);
+		if (real && substr(real, 0, length(SYS_ROOT)) == SYS_ROOT)
+			path = substr(real, length(SYS_ROOT));
+	}
+	let name = replace(path, /^.*\//, '');
+	if (!match(name, /^[A-Za-z0-9._-]+$/))
+		return [];
+	let tty = substr(name, 0, 3) == 'tty';
+	if (proto == 'directip' || (proto == 'ncm' && tty)) {
+		let dp = realpath(SYS_ROOT + '/sys/class/tty/' + name + '/device');
+		if (!dp)
+			return [];
+		if (proto == 'ncm' && substr(name, 0, 6) == 'ttyACM')
+			return nets_under(parent_dir(dp), true);
+		return nets_under(parent_dir(parent_dir(dp)), proto == 'ncm');
+	}
+	let dp = realpath(SYS_ROOT + '/sys/class/usbmisc/' + name + '/device');
+	return dp ? net_names(dp) : [];
+}
+
+// Whether a device of a stack looks like a modem's data interface, for when
+// a modem's control device could not be resolved: kind wwan or rmnet, or a
+// name the modem drivers give (wwan*, usb*, rmnet*).
+function modem_like(layer) {
+	return index([ 'wwan', 'rmnet' ], layer.kind) >= 0 || match(layer.dev, /^(wwan|usb|rmnet)/) != null;
+}
+
+// Overlay kinds that have no lower device in the kernel: their packets are
+// handed to the routing table, so the device itself is the whole stack.
+const LEAF_OVERLAY_KINDS = [ 'tun', 'wireguard' ];
+
+// Whether the kernel positively reports `dev` as such an overlay: its kind is
+// known and one of LEAF_OVERLAY_KINDS, and it is not tied to another network
+// namespace (a WireGuard device moved between namespaces reports one, and
+// what lies there cannot be seen). A device that cannot be read is not one.
+function leaf_overlay(dev) {
+	let li = link_info(dev);
+	return li != null && !li.foreign && index(LEAF_OVERLAY_KINDS, li.kind) >= 0;
+}
+
+// Whether a netifd interface of a dump holds a default route.
+function holds_default(ifc) {
+	for (let key in [ 'route', 'route6' ])
+		for (let r in ((type(ifc[key]) == 'array') ? ifc[key] : []))
+			if (type(r) == 'object' && (r.target == '0.0.0.0' || r.target == '::') && r.mask == 0)
+				return true;
+	return false;
+}
+
+// Every interface of a netifd dump that may carry traffic out of the router,
+// for claim admission: up, with an L3 device, not a tunnel burrow makes, and
+// in a WAN-side zone (listed, or placed there by its data.zone) or holding a
+// default route. Unlike wan_uplinks(), an interface whose device stack
+// cannot be walked is kept, with why: for admission an unknown uplink is a
+// reason to refuse, never to forget it. Returns [ { iface, dev, layers, why } ]
+// where `layers` are the devices the walk established before it stopped.
+function possible_uplinks(uci, data) {
+	// The WAN side as the LAN-side rule sees it (zone_is_uplink: masq or
+	// masq6, or named wan or wan6), which is wider than wan_zone_sets().
+	let wz = { zones: {}, nets: {} };
+	uci.foreach('firewall', 'zone', function(sec) {
+		if (!zone_is_uplink(uci, sec['.name']))
+			return;
+		if (sec.name)
+			wz.zones[sec.name] = 1;
+		for (let n in as_list(sec.network))
+			wz.nets[n] = 1;
+	});
+	let out = [];
+	for (let ifc in ((data ? data.interface : null) || [])) {
+		if (type(ifc) != 'object' || !ifc.up || !ifc.l3_device || _tunnel.is_tunnel_proto(ifc.proto))
+			continue;
+		let zone = (type(ifc.data) == 'object') ? ifc.data.zone : null;
+		if (!wz.nets[ifc.interface] && !(zone && wz.zones[zone]) && !holds_default(ifc))
+			continue;
+		let layers = [];
+		let why = walk_stack(ifc.l3_device, [], layers);
+		// A device the kernel reports as an overlay with no lower device of
+		// its own (a user's userspace VPN on a TUN, a WireGuard device) is a
+		// stack of one known layer: what carries its packets is another
+		// uplink, checked on its own.
+		if (why != null && leaf_overlay(ifc.l3_device)) {
+			layers = [ { dev: ifc.l3_device } ];
+			why = null;
+		}
+		push(out, { iface: ifc.interface, dev: ifc.l3_device, layers: map(layers, (l) => l.dev), why: why });
+	}
+	return out;
+}
+
+// Which of `nets` a process-tunnel instance `instance` may claim as source
+// networks. Every burrow chain that can drop is entered only by the engine's
+// uid or by a device admitted here, so this is what keeps the guards off
+// household traffic that neither enters nor leaves a protected network. A
+// network is admitted only when
+//
+//   1. it is LAN-side (is_lan_side; the reason otherwise is
+//      v6_decline_reason's);
+//   2. it resolves to exactly one device;
+//   3. that device is no layer of any WAN uplink's device stack (the uplink
+//      itself, its bridge, the parent of its VLAN), and no uplink's own
+//      device is a layer of the claimed device's stack (a bridge that also
+//      carries it). A device both stacks merely share below them, such as a
+//      DSA conduit under the LAN ports and the WAN port, is neither;
+//   4. no other logical network declares the device;
+//   5. no other enabled instance claims the device, in its configuration or
+//      in the claims it has published (`opts.published`: { instance:
+//      [ devices ] }).
+//
+// Whatever cannot be established refuses: a device stack that cannot be
+// walked, or no netifd answer at all (`opts.data` null; absent, netifd is
+// asked). Returns { admitted: [ { net, device } ], refused: [ { net, why } ] }.
+function claim_admission(uci, instance, nets, opts) {
+	opts = opts || {};
+	let out = { admitted: [], refused: [] };
+	let data = exists(opts, 'data') ? opts.data : netifd_dump();
+
+	// Every interface that may carry traffic out of the router, with its
+	// stack walked once: what could be walked, and why the rest could not.
+	let uplinks = (data != null) ? possible_uplinks(uci, data) : [];
+	let unknown = filter(uplinks, (u) => u.why != null);
+
+	// The device each way-out network has configured: its carrier, whether
+	// or not the network is up. A PPPoE WAN dials over one that is in no
+	// kernel stack of its (pppoe-wan has no parent), so the stacks alone do
+	// not show it. A network netifd runs as an uplink is a way out by its
+	// protocol, its zone or its default route, so it is among these.
+	// A modem's network names its control device; its data interfaces are
+	// the carriers then, and one that cannot be resolved is remembered.
+	let carriers = {}, unresolved = [];
+	uci.foreach('network', 'interface', function(sec) {
+		if (_tunnel.is_tunnel_proto(sec.proto))
+			return;
+		let why = way_out_reason(uci, sec['.name']);
+		let d = (why != null) ? net_device(uci, sec['.name']) : null;
+		if (d == null)
+			return;
+		let devs = [ d ];
+		if (substr(d, 0, 1) == '/') {
+			devs = modem_netdevs(uci, sec['.name'], sec.proto, d);
+			if (devs == null)
+				devs = [];
+			else if (!length(devs))
+				push(unresolved, { net: sec['.name'], control: d });
+		}
+		for (let x in devs)
+			if (carriers[x] == null)
+				carriers[x] = { net: sec['.name'], why: why };
+	});
+
+	// The devices other enabled instances claim.
+	let others = {};
+	for (let name in _common.list_instances(uci)) {
+		if (name == instance)
+			continue;
+		let o = _common.load_settings(uci, name);
+		if (!o.enabled)
+			continue;
+		for (let n in o.source_networks) {
+			let d = net_device(uci, n);
+			if (d != null && others[d] == null)
+				others[d] = name;
+		}
+	}
+	for (let name, devs in (opts.published || {})) {
+		if (name == instance)
+			continue;
+		for (let d in ((type(devs) == 'array') ? devs : []))
+			if (type(d) == 'string' && others[d] == null)
+				others[d] = name;
+	}
+
+	let seen = {};
+	for (let net in (nets || [])) {
+		if (seen[net])
+			continue;
+		seen[net] = true;
+		let refuse = function(why) {
+			push(out.refused, { net: net, why: why });
+		};
+		if (!_common.validate_interface(net) || uci.get('network', net) != 'interface') {
+			refuse('is not a network of this router');
+			continue;
+		}
+		let why = v6_decline_reason(uci, net);
+		if (why != null) {
+			refuse(why);
+			continue;
+		}
+		let dev = net_device(uci, net);
+		if (dev == null) {
+			refuse('resolves to no single device');
+			continue;
+		}
+		if (data == null) {
+			refuse('the uplinks could not be read from netifd, so device ' + dev + ' cannot be told apart from them');
+			continue;
+		}
+		let mine = uplink_stack(dev);
+		if (mine.why != null) {
+			refuse('the device stack of ' + dev + ' cannot be established: ' + mine.why);
+			continue;
+		}
+		let mine_devs = map(mine.layers, (l) => l.dev);
+		for (let u in uplinks) {
+			// What the walk established before it stopped is still known.
+			if (index(u.layers, dev) >= 0) {
+				why = 'device ' + dev + ' carries uplink ' + u.iface + ' (' + join(' > ', u.layers) + ')';
+				break;
+			}
+			if (index(mine_devs, u.dev) >= 0) {
+				why = 'device ' + dev + ' is built on ' + u.dev + ', the device of uplink ' + u.iface;
+				break;
+			}
+		}
+		// The claimed device, or a layer below it, that is the configured
+		// device of a way out (or a modem's data interface): the claim would
+		// carry that network's traffic.
+		if (why == null)
+			for (let l in mine_devs) {
+				let c = carriers[l];
+				if (c != null) {
+					why = 'device ' + dev + ((l == dev) ? '' : ' is built on ' + l + ', which') +
+						' is the device of network ' + c.net + ', which ' + c.why;
+					break;
+				}
+			}
+		// A modem whose data interfaces are unknown: no device that looks
+		// like one may be claimed, or claimed through.
+		if (why == null && length(unresolved))
+			for (let l in mine.layers)
+				if (modem_like(l)) {
+					why = 'device ' + dev + ((l.dev == dev) ? '' : ' is built on ' + l.dev + ', which') +
+						' may be the data interface of modem network ' + unresolved[0].net +
+						', whose control device ' + unresolved[0].control + ' could not be resolved';
+					break;
+				}
+		// An uplink whose stack is partly unknown may be built on anything:
+		// nothing can be told apart from it.
+		if (why == null && length(unknown))
+			why = 'device ' + dev + ' cannot be told apart from uplink ' + unknown[0].iface + ' (' +
+				unknown[0].dev + '), whose device stack cannot be established: ' + unknown[0].why;
+		if (why != null) {
+			refuse(why);
+			continue;
+		}
+		let on_dev = networks_on_device(uci, dev);
+		if (length(on_dev) != 1 || on_dev[0] != net) {
+			refuse('device ' + dev + ' is also declared by network ' +
+				join(', ', filter(on_dev, (n) => n != net)));
+			continue;
+		}
+		if (others[dev] != null) {
+			refuse('device ' + dev + ' is claimed by instance ' + others[dev]);
+			continue;
+		}
+		push(out.admitted, { net: net, device: dev });
+	}
+	return out;
+}
+
 return { MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
 	ra_budget_ms,
 	is_lan_side, v6_decline_reason, net_is_way_out, way_out_reason,
@@ -3242,7 +3584,7 @@ return { MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force,
 	has_default_route, zones_of, zone_is_uplink, net_device, device_path,
 	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu,
 	ensure_rt_table, drop_rt_table, drop_all_rt_tables, netifd_dump, wan_verdicts, wan_uplinks,
-	stack_refusal, uplink_stack, route_device, reconcile_endpoint_guard, endpoint_literal,
+	stack_refusal, uplink_stack, route_device, claim_admission, reconcile_endpoint_guard, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
 	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,

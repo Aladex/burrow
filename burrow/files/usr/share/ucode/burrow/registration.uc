@@ -188,7 +188,9 @@ function update(fn) {
 
 // The record of one instance: { provider, account, registration,
 // public_key?, registered_at } or null (also when the store cannot be read).
-// `account` is the account the registration was made under.
+// `account` is the account the registration was made under. A record that
+// holds only a process tunnel's address (`registration: null`, burrow.alloc)
+// is no registration: null.
 function read(instance) {
 	let n = _common.validate_instance(instance);
 	if (!n)
@@ -228,6 +230,10 @@ function record(instance, provider_id, registration, public_key, pending, gen, a
 		let old = all[n];
 		if (type(old) == 'object' && type(old.active_gen) == 'int')
 			rec.active_gen = old.active_gen;
+		// A process tunnel's address (burrow.alloc) is the core's, not the
+		// registration's: it stays with the instance across registrations.
+		if (type(old) == 'object' && type(old.alloc) == 'object')
+			rec.alloc = old.alloc;
 		// Owed resolvers of a generation that this record keeps stay owed.
 		if (type(old) == 'object' && type(old.routing_owed) == 'int' && old.routing_owed === rec.gen)
 			rec.routing_owed = old.routing_owed;
@@ -776,7 +782,7 @@ function ensure(uci, res, held) {
 }
 
 return {
-	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, read, record, settle, mark_active, owe_routing, routing_done,
+	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, update, read, record, settle, mark_active, owe_routing, routing_done,
 	owed, restore, forget, all,
 	core_keypair,
 	with_instance, instance_lock_path, ensure, renew, unregister, renew_at, due, expired, same_owner

@@ -265,6 +265,11 @@ define Package/burrow/install
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	echo "/etc/burrow/" > $(1)/lib/upgrade/keep.d/burrow
 
+	# The netifd protocol of a process tunnel's interface (proto burrowtun);
+	# inert until an interface uses it.
+	$(INSTALL_DIR) $(1)/lib/netifd/proto
+	$(INSTALL_BIN) ./files/lib/netifd/proto/burrowtun.sh $(1)/lib/netifd/proto/burrowtun.sh
+
 	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow
 	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/*.uc $(1)/usr/share/ucode/burrow/
 	$(SED) "s|^const VERSION = .*|const VERSION = '$(PKG_VERSION)-r$(PKG_RELEASE)';|" \

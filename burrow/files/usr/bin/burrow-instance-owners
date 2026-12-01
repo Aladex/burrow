@@ -46,7 +46,7 @@
 //   * a routing-table line this package registered under the instance's
 //     routing_table or its interface name;
 //   * a registration recorded for the instance (it holds a device slot at
-//     the provider).
+//     the provider), or a process tunnel's address allocated to it.
 //
 // The migration deletes a section only on "# owned 0": anything owned would
 // be left with nothing to release it. A store that cannot be read, a name
@@ -111,8 +111,12 @@ if (length(ARGV) > 0 && ARGV[0] == '--owned') {
 	let reg = require('burrow.registration').load_all();
 	if (reg.error)
 		exit(1);
-	if (reg.all[name] != null)
-		push(found, 'registration ' + name);
+	// A record that holds only a process tunnel's address is no
+	// registration, but the address is still the instance's to release.
+	let rec = reg.all[name];
+	if (rec != null)
+		push(found, ((type(rec) == 'object' && rec.registration === null && rec.alloc != null)
+			? 'allocation ' : 'registration ') + name);
 	for (let f in found)
 		print(f, '\n');
 	print('# owned ', length(found), '\n');

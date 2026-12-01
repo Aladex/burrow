@@ -163,6 +163,7 @@ classify() {
 			*/etc/init.d/*)       continue ;;   # floor_shell, `sh -n`
 			*/etc/uci-defaults/*) continue ;;   # floor_shell, `sh -n`
 			*/etc/hotplug.d/*)    continue ;;   # floor_shell, `sh -n`
+			*/lib/netifd/proto/*.sh) continue ;; # floor_shell (*.sh), `sh -n`
 			*/usr/bin/*|*.uc)     continue ;;   # floor_ucode, `ucode -c`
 			*.json)               continue ;;   # the "Validate all JSON" step
 			*.js)                 continue ;;   # eslint (app and provider plugins)

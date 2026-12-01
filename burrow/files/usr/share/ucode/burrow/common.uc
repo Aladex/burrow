@@ -643,7 +643,7 @@ function load_settings(uci, instance) {
 	let exit_mode = (index([ 'locations', 'server' ], g('exit_mode', '')) >= 0) ? g('exit_mode', '')
 		: ((stored_pin != '') ? 'server' : 'locations');
 
-	return {
+	let settings = {
 		name: name,
 		// The instance's account (`option account`), the provider that
 		// account is of, and the target of an unfinished change of account.
@@ -728,6 +728,9 @@ function load_settings(uci, instance) {
 		cache_dir: shared.cache_dir,
 		cache_refresh_interval: shared.cache_refresh_interval,
 	};
+	// A process tunnel runs only with its kill switch on and IPv6 blocked,
+	// whatever the configuration says (burrow.tunnel force_profile).
+	return require('burrow.tunnel').force_profile(uci, settings);
 }
 
 // Absolute path of one provider's server-list cache file. Every provider

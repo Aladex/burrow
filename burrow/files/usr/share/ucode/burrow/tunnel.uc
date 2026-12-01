@@ -105,8 +105,98 @@ function alloc_of(rec) {
 	return out;
 }
 
+// ── The protected profile of a process instance ──────────────────────────
+
+// The values a process instance runs with whatever its configuration says:
+// the kill switch on, IPv6 blocked. Sets them on settings `s`; returns `s`.
+function force(s) {
+	s.killswitch = true;
+	s.ipv6_mode = 'block';
+	return s;
+}
+
+// The same, for settings just loaded: forced when the instance's interface
+// is a process tunnel's. Returns `s`.
+function force_profile(uci, s) {
+	if (type(s) == 'object' && s.interface && uci.get('network', s.interface, 'proto') == PROTO.process)
+		force(s);
+	return s;
+}
+
+// The kernel's own tables, by name, and their numbers. They exist whether or
+// not rt_tables lists them.
+const SYSTEM_TABLES = { unspec: 0, default: 253, main: 254, local: 255 };
+const SYSTEM_TABLE_IDS = [ 0, 253, 254, 255 ];
+
+// What routing table `t` (a name or a number) is: its number when it has
+// one (a number, a kernel table, or a name rt_tables lists), else the name
+// itself. A name and its number are then one identity.
+function table_id(t) {
+	if (match(t, /^[0-9]+$/))
+		return int(t);
+	if (SYSTEM_TABLES[t] != null)
+		return SYSTEM_TABLES[t];
+	let data = require('fs').readfile(require('burrow.routing').RT_TABLES) || '';
+	for (let line in split(data, '\n')) {
+		let m = match(line, /^[ \t]*([0-9]+)[ \t]+([^ \t#]+)/);
+		if (m && m[2] == t)
+			return int(m[1]);
+	}
+	return t;
+}
+
+// Why settings `s` are not the one shape a process instance is supported
+// in, as a list of sentences (empty when they are): managed steered routing
+// of at least one source network through a routing table of its own, with
+// the kill switch on, IPv6 blocked and one of the provider's DNS variants
+// (`caps`, its capabilities), and nothing of the user's own on the
+// interface. Whether each source network may be claimed is claim admission's
+// to say (burrow.routing claim_admission), not this.
+function validate_profile(uci, s, caps) {
+	let out = [];
+	if (s.auto_routing)
+		push(out, 'automatic routing is not supported for a process tunnel: choose steered routing');
+	if (!length(s.source_networks || []))
+		push(out, 'at least one source network to steer is needed');
+	if (!s.routing_table) {
+		push(out, 'a routing table of its own is needed');
+	} else if (index(SYSTEM_TABLE_IDS, table_id(s.routing_table)) >= 0) {
+		push(out, 'routing table ' + s.routing_table + ' is one of the router\'s own tables ' +
+			'(main, local, default, unspec): a table of its own is needed');
+	} else {
+		let mine = table_id(s.routing_table);
+		for (let name in _common.list_instances(uci)) {
+			if (name == s.name)
+				continue;
+			let t = _common.load_settings(uci, name).routing_table;
+			if (t && table_id(t) === mine) {
+				push(out, 'routing table ' + s.routing_table + ' is also used by instance ' + name +
+					((t != s.routing_table) ? ' (as ' + t + ')' : ''));
+				break;
+			}
+		}
+	}
+	if (s.interface && uci.get('network', s.interface, 'nohostroute') == '1')
+		push(out, 'nohostroute is not supported for a process tunnel: its endpoint is always routed by burrow');
+	if (s.interface && require('burrow.routing').count_user_routes(uci, s.interface, '') > 0)
+		push(out, 'routes or rules of your own on interface ' + s.interface +
+			' (manual routing) are not supported for a process tunnel');
+	if (s.killswitch !== true)
+		push(out, 'the kill switch must be on');
+	if (s.ipv6_mode != 'block')
+		push(out, 'IPv6 must be blocked');
+	let known = false;
+	for (let d in ((type(caps) == 'object' && type(caps.dns) == 'array') ? caps.dns : []))
+		if (type(d) == 'object' && d.id == s.vpn_dns)
+			known = true;
+	if (s.vpn_dns == 'off' || !known)
+		push(out, 'a DNS variant of the provider is needed');
+	return out;
+}
+
 return {
 	PROTO, SECTION_PREFIX,
 	kind, proto_of, is_tunnel_proto, section_type, is_section_type, is_own_section, section, configured,
-	alloc_of
+	alloc_of,
+	force, force_profile, validate_profile, table_id
 };
