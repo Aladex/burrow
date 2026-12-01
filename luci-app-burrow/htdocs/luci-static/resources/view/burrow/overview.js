@@ -1969,8 +1969,17 @@ return view.extend({
 		var stale = L.bind(function () { return req !== v._serversReq; }, this);
 		var repaint = L.bind(function () {
 			this.skRenderTrigger(v);
-			if (v._srvOpen)
+			if (v._srvOpen) {
+				// A list that arrives with the chooser already open shows the
+				// saved choice, as opening with it would have, unless the user
+				// has searched or chosen another meanwhile.
+				var reveal = !(v._srvFilter || '').trim() && v._srvDraft === v._srvOpenDraft;
+				if (reveal)
+					this.skRevealChosen(v);
 				this.skRenderPanel(v);
+				if (reveal)
+					this.skScrollToChosen(v);
+			}
 			if (!exit)
 				return;
 			var was = this._building;
@@ -3382,18 +3391,38 @@ return view.extend({
 		v._srvFilter = '';
 		v._srvDraft = v._serverChosen || '';
 		v._srvExp = {};
-		var r = v._srvDraft ? this.skRelayByHost(v, v._srvDraft) : null;
-		if (r) {
-			v._srvDraft = r.id;
-			v._srvExp[r.country] = true;
-			v._srvExp[this.skCityKey(r)] = true;
-		}
+		this.skRevealChosen(v);
 		v._srvOpen = true;
 		this.bindPanelEscape(v.srvPanel, L.bind(function () { this.skClosePanel(v); }, this));
 		if (v.srvTrigger) v.srvTrigger.classList.add('hidden');
 		v.srvPanel.classList.remove('hidden');
 		this.skRenderPanel(v);
 		this.skScrollToChosen(v);
+	},
+
+	// The saved choice as the chooser's selection, the path to it expanded:
+	// on opening, and again for a list that arrives while it is open. What
+	// the selection is then is what "untouched" is measured against.
+	skRevealChosen: function (v) {
+		var r = v._serverChosen ? this.skRelayByHost(v, v._serverChosen) : null;
+		if (r) {
+			v._srvDraft = r.id;
+			v._srvExp = v._srvExp || {};
+			v._srvExp[r.country] = true;
+			v._srvExp[this.skCityKey(r)] = true;
+		}
+		v._srvOpenDraft = v._srvDraft;
+	},
+
+	// Whether the page is used by touch: no keyboard to type into a search
+	// that is focused by itself, and a phone's on-screen one would cover the
+	// list.
+	coarsePointer: function () {
+		try {
+			return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+		} catch (e) {
+			return false;
+		}
 	},
 
 	// The chosen server's row in the middle of the list's own viewport: the
@@ -3452,8 +3481,27 @@ return view.extend({
 		this.repaintKeepingFocus(panel, L.bind(function () {
 			filt = this.skRenderPanelBody(v, panel);
 		}, this));
-		if (!hadFocus && filt)
-			setTimeout(function () { try { filt.focus(); } catch (e) {} }, 0);
+		if (hadFocus || !filt)
+			return;
+		// With a keyboard, straight to the search. By touch, no keyboard
+		// comes up by itself: the checked server, or else the dialog, gets
+		// the focus, without moving the page; tapping Search brings the
+		// keyboard up.
+		var target = filt;
+		if (this.coarsePointer()) {
+			var kids = (v._srvChosenRow && v._srvChosenRow.children) || [];
+			target = panel;
+			for (var i = 0; i < kids.length; i++)
+				if (kids[i] && (kids[i].tagName == 'INPUT' || kids[i].tag == 'input')) {
+					target = kids[i];
+					break;
+				}
+		}
+		setTimeout(function () {
+			try {
+				target.focus({ preventScroll: true });
+			} catch (e) {}
+		}, 0);
 	},
 
 	srvRenderPanel: function () {
@@ -3471,6 +3519,8 @@ return view.extend({
 		dom.content(panel, nodes(''));
 		panel.setAttribute('role', 'dialog');
 		panel.setAttribute('aria-label', title);
+		// Focusable by script only: where focus goes on a touch screen.
+		panel.setAttribute('tabindex', '-1');
 		panel.appendChild(E('div', { class: 'bw-pool-head' }, nodes([
 			E('span', {}, nodes(title)),
 			E('button', { type: 'button', class: 'bw-pool-x', title: _('Close'),

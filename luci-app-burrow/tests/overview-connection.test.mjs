@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadView, findAllClass, findOneClass, text } from './luci-harness.mjs';
+import { loadView, findAllClass, findOneClass, text, fakeDocument, resetFocus } from './luci-harness.mjs';
 import * as F from './fixtures.mjs';
 
 globalThis.window = globalThis.window || { navigator: { language: 'en' }, confirm: () => true };
@@ -469,24 +469,98 @@ test('expanding a country or a city keeps the keyboard on it', async () => {
 	assert.equal(now.attrs['aria-expanded'], 'true');
 });
 
-test('reopening scrolls the chosen server into the middle of the list, the list only', async () => {
-	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'server', fixed_server: 'SE#2' });
-	await tick();
-	let rendered = null;
+// Browser geometry for a chooser's list: the list at 100 px, 200 px tall;
+// the chosen row 900 px further down, 30 px tall. Returns what was rendered.
+function geometry(ctx) {
+	const seen = { row: null };
 	const real = ctx.skRenderList.bind(ctx);
 	ctx.skRenderList = (v) => {
 		real(v);
-		rendered = v._srvChosenRow;
-		// Geometry the way a browser reports it: the list at 100 px, 200 px
-		// tall; the chosen row 900 px further down, 30 px tall.
+		seen.row = v._srvChosenRow;
 		v._srvListEl.clientHeight = 200;
 		v._srvListEl.scrollTop = 0;
 		v._srvListEl.getBoundingClientRect = () => ({ top: 100 });
-		if (rendered)
-			rendered.getBoundingClientRect = () => ({ top: 1000, height: 30 });
+		if (seen.row)
+			seen.row.getBoundingClientRect = () => ({ top: 1000, height: 30 });
 	};
-	ctx.srvOpenPanel();
-	assert.ok(rendered, 'the chosen row was not known to the chooser');
-	assert.equal(rendered.children[0].attrs.value, 'SE#2');
-	assert.equal(ctx._srvListEl.scrollTop, 900 - 85, 'the chosen row is not centred in the list');
+	return seen;
+}
+
+test('reopening scrolls the chosen server into the middle of the list, the list only, for both roles', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'server', fixed_server: 'SE#2',
+		entry_mode: 'server', entry_fixed_server: 'NL#10' });
+	await tick();
+	const seen = geometry(ctx);
+	for (const [ v, id ] of [ [ ctx, 'SE#2' ], [ ctx.entrySrv, 'NL#10' ] ]) {
+		seen.row = null;
+		ctx.skOpenPanel(v);
+		assert.ok(seen.row, 'the chosen row was not known to the chooser');
+		assert.equal(seen.row.children[0].attrs.value, id);
+		assert.equal(v._srvListEl.scrollTop, 900 - 85, 'the chosen row is not centred in the list (' + id + ')');
+		ctx.skClosePanel(v);
+	}
+});
+
+test('by touch the chooser opens without focusing the search; with a keyboard on it', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'server', fixed_server: 'SE#2',
+		entry_mode: 'server' });
+	await tick();
+	const real = globalThis.window.matchMedia;
+	try {
+		for (const coarse of [ false, true ]) {
+			globalThis.window.matchMedia = (q) => ({ matches: coarse && q === '(pointer: coarse)' });
+			for (const v of [ ctx, ctx.entrySrv ]) {
+				resetFocus();
+				ctx.skOpenPanel(v);
+				await tick();
+				const now = fakeDocument.activeElement;
+				const filter = findOneClass(v.srvPanel, 'bw-pool-filter');
+				const role = v === ctx ? 'exit' : 'entry';
+				if (!coarse)
+					assert.equal(now, filter, 'with a keyboard the search is not focused (' + role + ')');
+				else if (v === ctx)
+					assert.equal(now && now.attrs.value, 'SE#2', 'by touch the checked server is not focused');
+				else
+					assert.equal(now, v.srvPanel, 'by touch with nothing chosen the dialog is not focused');
+				if (coarse)
+					assert.notEqual(now, filter, 'by touch the search was focused (' + role + ')');
+				ctx.skClosePanel(v);
+			}
+		}
+	} finally {
+		globalThis.window.matchMedia = real;
+	}
+});
+
+test('a list that arrives with the chooser open shows the saved choice, unless the user moved on', async () => {
+	for (const touched of [ false, 'search', 'draft' ]) {
+		const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'server', fixed_server: 'SE#2',
+			entry_mode: 'server', entry_fixed_server: 'NL#10' });
+		await tick();
+		for (const [ v, id ] of [ [ ctx, 'SE#2' ], [ ctx.entrySrv, 'NL#10' ] ]) {
+			// Opened before the list is there: nothing to expand yet.
+			v._serverData = null;
+			ctx.skOpenPanel(v);
+			assert.deepEqual(v._srvExp, {});
+			if (touched === 'search') {
+				v._srvFilter = 'stock';
+			} else if (touched === 'draft') {
+				v._srvDraft = 'SE#1';
+			}
+			const seen = geometry(ctx);
+			await ctx.skRefresh(v);
+			if (!touched) {
+				assert.ok(seen.row && seen.row.children[0].attrs.value === id && seen.row.children[0].checked,
+					'the saved server is not shown once the list arrives (' + id + ')');
+				assert.equal(v._srvListEl.scrollTop, 900 - 85, 'and not scrolled to');
+			} else {
+				assert.equal(v._srvDraft, touched === 'draft' ? 'SE#1' : id === 'SE#2' ? 'SE#2' : 'NL#10');
+				assert.equal(v._srvFilter, touched === 'search' ? 'stock' : '', 'the search was changed');
+				if (touched === 'draft')
+					assert.equal(v._srvDraft, 'SE#1', 'the user\'s choice was replaced');
+				assert.equal(v._srvListEl.scrollTop, 0, 'the list was moved under the user');
+			}
+			ctx.skClosePanel(v);
+		}
+	}
 });
