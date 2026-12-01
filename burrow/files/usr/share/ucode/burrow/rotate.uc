@@ -31,11 +31,11 @@ const load_settings = _common.load_settings,
       release_lock = _common.release_lock,
       log = _common.log,
       run = _common.run,
-      validate_wg_key = _common.validate_wg_key,
       require_ipv6_active = _common.require_ipv6_active,
       validate_instance = _common.validate_instance;
 const cache_head = require('burrow.cache').cache_head;
 const _routing = require('burrow.routing');
+const _tunnel = require('burrow.tunnel');
 const reconcile_ipv6 = _routing.reconcile_ipv6;
 const _underlay = require('burrow.underlay');
 const _select = require('burrow.select');
@@ -202,7 +202,7 @@ function rotate_inner(uci, instance) {
 	// cannot possibly hand shake: without a key there is no tunnel to move, and
 	// an expired registration makes every candidate reject us. The UI turns
 	// these into 'login' / 'renew_key' instead of a vague failure.
-	if (!validate_wg_key(uci.get('network', iface, 'private_key')))
+	if (!_tunnel.configured(uci, iface))
 		return { skipped: true, reason: 'instance has no keypair yet; apply first' };
 	let rec = _registration.read(s.name);
 	if (_registration.expired(rec, time()))

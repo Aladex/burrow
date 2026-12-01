@@ -71,6 +71,7 @@
 import { readfile, unlink } from 'fs';
 const _common = require('burrow.common');
 const _routing = require('burrow.routing');
+const _tunnel = require('burrow.tunnel');
 
 const TUNLINK_STAMP = 'burrow_tunlink';
 // A tunlink no netifd interface can carry: section names in UCI cannot hold a
@@ -79,6 +80,8 @@ const TUNLINK_STAMP = 'burrow_tunlink';
 // reboot — until this package writes a real one.
 const NO_UPLINK = 'burrow-no-uplink';
 const WG_REFUSAL = 'it is a WireGuard tunnel';
+// The same refusal for a process tunnel's interface (proto burrowtun).
+const TUN_REFUSAL = 'it is a burrow process tunnel';
 // What to tell someone who does route the endpoint by other means.
 const ESCAPE = 'set nohostroute=1 on the interface if you route the endpoint yourself';
 
@@ -193,8 +196,8 @@ function leak_backoff(st) {
 // Why netifd interface `ifc` (a dump entry) must not carry an endpoint, or
 // null when it may.
 function refusal(ifc) {
-	if (ifc.proto == 'wireguard')
-		return WG_REFUSAL;
+	if (_tunnel.is_tunnel_proto(ifc.proto))
+		return (ifc.proto == 'wireguard') ? WG_REFUSAL : TUN_REFUSAL;
 	if (!ifc.l3_device)
 		return 'it has no device';
 	return _routing.stack_refusal(ifc.l3_device);
@@ -285,7 +288,7 @@ function no_uplink_reason(addr, res) {
 	if (length(res.refused)) {
 		let parts = map(res.refused, (x) => x.iface + ' (' + x.why + ')');
 		r += '; refused: ' + join(', ', parts);
-		if (length(filter(res.refused, (x) => x.why != WG_REFUSAL)))
+		if (length(filter(res.refused, (x) => x.why != WG_REFUSAL && x.why != TUN_REFUSAL)))
 			r += ' — ' + ESCAPE;
 	}
 	return r;
@@ -339,8 +342,9 @@ function leak(data, addr) {
 	if (dev == null)
 		return null;
 	for (let ifc in ((type(data) == 'object' && type(data.interface) == 'array') ? data.interface : []))
-		if (type(ifc) == 'object' && ifc.l3_device == dev && ifc.proto == 'wireguard')
-			return addr + ' is routed through WireGuard interface ' + ifc.interface;
+		if (type(ifc) == 'object' && ifc.l3_device == dev && _tunnel.is_tunnel_proto(ifc.proto))
+			return addr + ' is routed through ' + ((ifc.proto == 'wireguard') ? 'WireGuard' : 'tunnel') +
+				' interface ' + ifc.interface;
 	let why = _routing.stack_refusal(dev);
 	return (why != null) ? addr + ' is routed through ' + dev + ': ' + why : null;
 }

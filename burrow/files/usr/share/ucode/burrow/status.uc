@@ -9,11 +9,11 @@
 import { connect } from 'ubus';
 const _common = require('burrow.common');
 const load_settings = _common.load_settings,
-      validate_wg_key = _common.validate_wg_key,
       run = _common.run;
 const _instance = require('burrow.instance');
 const _registration = require('burrow.registration');
 const _routing = require('burrow.routing');
+const _tunnel = require('burrow.tunnel');
 const _file = require('burrow.cachefile');
 const _select = require('burrow.select');
 const ipv6_state = _routing.ipv6_state,
@@ -39,16 +39,7 @@ function handshake_age(dev) {
 	return age < 0 ? 0 : age;
 }
 
-function find_peer(uci, iface) {
-	let found = null;
-	uci.foreach('network', null, function(sec) {
-		if (sec['.type'] && index(sec['.type'], 'wireguard_') == 0 && sec.interface == iface) {
-			found = sec['.name'];
-			return false;
-		}
-	});
-	return found;
-}
+const find_peer = _tunnel.section;
 
 // The session of the instance's provider, as the provider reports it
 // (session_status is local by contract: the UI polls this). No token is ever
@@ -211,7 +202,7 @@ function status(uci, instance) {
 	let iface = s.interface;
 	let now = time();
 
-	let has_key = validate_wg_key(uci.get('network', iface, 'private_key')) != null;
+	let has_key = _tunnel.configured(uci, iface);
 	let peer = find_peer(uci, iface);
 	let endpoint_host = peer ? uci.get('network', peer, 'endpoint_host') : null;
 	let endpoint_port = peer ? uci.get('network', peer, 'endpoint_port') : null;

@@ -17,6 +17,7 @@
 
 import { readfile, unlink, mkdir, rmdir, rename, stat } from 'fs';
 const _common = require('burrow.common');
+const _tunnel = require('burrow.tunnel');
 
 // Seconds given to any `ubus` call. ubus bounds itself with -t, which is the
 // only bound available here: stock OpenWrt has no `timeout` binary, no busybox
@@ -169,16 +170,8 @@ function as_list(v) {
 	return split('' + v, ' ');
 }
 
-function find_peer(uci, iface) {
-	let found = null;
-	uci.foreach('network', null, function(sec) {
-		if (sec['.type'] && index(sec['.type'], 'wireguard_') == 0 && sec.interface == iface) {
-			found = sec['.name'];
-			return false;
-		}
-	});
-	return found;
-}
+// The managed far-end section of an interface, of either tunnel kind.
+const find_peer = _tunnel.section;
 
 // Zone whose network list contains the interface: { name, section, managed }.
 function find_zone_of(uci, iface) {
@@ -338,8 +331,7 @@ function tunnel_networks() {
 	let out = {};
 	let all = require('burrow.registration').all();
 	for (let n, rec in all) {
-		let reg = (type(rec) == 'object') ? rec.registration : null;
-		for (let a in ((type(reg) == 'object' && type(reg.addresses) == 'array') ? reg.addresses : [])) {
+		for (let a in _tunnel.alloc_of(rec)) {
 			let m = match('' + a, /^([0-9.]+)\/([0-9]+)$/);
 			if (!m)
 				continue;
@@ -777,7 +769,10 @@ function link_info(dev) {
 		kind: kind,
 		link: (type(o.link) == 'string' && o.link != '') ? o.link : null,
 		foreign: o.link_netnsid != null || o.link_index != null,
-		remote: (type(data.remote) == 'string' && data.remote != '') ? data.remote : null
+		remote: (type(data.remote) == 'string' && data.remote != '') ? data.remote : null,
+		// A tunnel's mode (ip6tnl: ipip6, ip6ip6, any) and its own address.
+		proto: (type(data.proto) == 'string' && data.proto != '') ? data.proto : null,
+		local: (type(data.local) == 'string' && data.local != '') ? data.local : null
 	};
 }
 
@@ -812,7 +807,10 @@ function route_device(family, addr) {
 // reason an unreadable kind does: the advice uses only what has been
 // established.
 // `path` holds the devices above `dev`, for loop detection and the message.
-function stack_refusal(dev, path) {
+// One device of the stack, then what lies under it, depth first; `layers`
+// collects the devices that passed, in that order. Returns why the stack is
+// refused, or null.
+function walk_stack(dev, path, layers) {
 	let chain = [ ...(path || []), dev ];
 	let where = (length(chain) > 1) ? join(' > ', chain) + ': ' : '';
 	if (index(path || [], dev) >= 0)
@@ -826,6 +824,7 @@ function stack_refusal(dev, path) {
 		return where + 'device kind ' + li.kind + ' is not a provider attachment';
 	if (li.foreign)
 		return where + 'parent device is in another network namespace';
+	push(layers, { dev: dev, kind: li.kind, link: li.link, remote: li.remote, proto: li.proto, local: li.local });
 	let under;
 	if (index(PORT_KINDS, li.kind) >= 0) {
 		under = port_names(dev);
@@ -848,11 +847,28 @@ function stack_refusal(dev, path) {
 		under = [];
 	}
 	for (let u in under) {
-		let why = stack_refusal(u, chain);
+		let why = walk_stack(u, chain, layers);
 		if (why != null)
 			return why;
 	}
 	return null;
+}
+
+// The device stack under an uplink's L3 device: { layers: [ { dev, kind,
+// link, remote, proto, local } ] }, the device itself first and then what it
+// is built on, depth first; or { why } when the stack is no provider
+// attachment, with stack_refusal()'s reason. What a process tunnel's engine
+// may send through the uplink is derived from these layers (a tunnel layer's
+// remote and mode).
+function uplink_stack(dev) {
+	let layers = [];
+	let why = walk_stack(dev, [], layers);
+	return (why == null) ? { layers: layers } : { why: why };
+}
+
+// Why the device stack under `dev` is not a provider attachment, or null.
+function stack_refusal(dev, path) {
+	return walk_stack(dev, path, []);
 }
 
 // For every up interface of a netifd dump (`data`, from netifd_dump()) with
@@ -963,7 +979,7 @@ function recommend_mtu(wanmtu) {
 function available_networks(uci) {
 	let out = [];
 	uci.foreach('network', 'interface', function(sec) {
-		if (sec['.name'] == 'loopback' || sec.proto == 'wireguard')
+		if (sec['.name'] == 'loopback' || _tunnel.is_tunnel_proto(sec.proto))
 			return;
 		push(out, sec['.name']);
 	});
@@ -2471,7 +2487,7 @@ function is_steering(uci, s, mode) {
 // outcome, which is the only reason they are left as they are.
 function v6_configures(uci, s, mode) {
 	return s.ipv6_mode == 'auto' && is_steering(uci, s, mode) &&
-		uci.get('network', s.interface, 'proto') == 'wireguard';
+		_tunnel.is_tunnel_proto(uci.get('network', s.interface, 'proto'));
 }
 
 // ...and whether it would configure IPv6 on THIS network: the same test, plus
@@ -3144,7 +3160,7 @@ function uninstall(uci) {
 				push(claimed, { section: sec['.name'], device: true });
 			return;
 		}
-		if (type(t) == 'string' && index(t, 'wireguard_') == 0)
+		if (_tunnel.is_section_type(t))
 			return;
 		if (sec[MARK] == '1')
 			push(stamped, sec['.name']);
@@ -3155,7 +3171,7 @@ function uninstall(uci) {
 	// orphan of this package and goes too.
 	uci.foreach('network', null, function(sec) {
 		let t = sec['.type'];
-		if (type(t) != 'string' || index(t, 'wireguard_') != 0)
+		if (!_tunnel.is_section_type(t))
 			return;
 		if (index(ifaces, sec.interface) >= 0 || sec.burrow_gateway != null || sec.burrow_entry != null)
 			push(peers, sec['.name']);
@@ -3226,7 +3242,7 @@ return { MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force,
 	has_default_route, zones_of, zone_is_uplink, net_device, device_path,
 	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu,
 	ensure_rt_table, drop_rt_table, drop_all_rt_tables, netifd_dump, wan_verdicts, wan_uplinks,
-	stack_refusal, route_device, reconcile_endpoint_guard, endpoint_literal,
+	stack_refusal, uplink_stack, route_device, reconcile_endpoint_guard, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
 	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,

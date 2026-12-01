@@ -56,18 +56,11 @@ const _routing = require('burrow.routing');
 const enforce_routing = _routing.enforce,
       reconcile_ipv6 = _routing.reconcile_ipv6;
 const _underlay = require('burrow.underlay');
+const _tunnel = require('burrow.tunnel');
 
-// Locate the managed peer section (type wireguard_<iface>, interface=<iface>).
-function find_peer(uci, iface) {
-	let found = null;
-	uci.foreach('network', null, function(sec) {
-		if (sec['.type'] && index(sec['.type'], 'wireguard_') == 0 && sec.interface == iface) {
-			found = sec['.name'];
-			return false;
-		}
-	});
-	return found;
-}
+// Locate the managed far-end section of the interface: the WireGuard peer
+// (wireguard_<iface>) or a process tunnel's (burrowtun_<iface>).
+const find_peer = _tunnel.section;
 
 // The instance's registration, registering a key first when it has none
 // (burrow.registration: register before persisting). `res` is the resolved
@@ -112,7 +105,7 @@ function restore_peer(uci, iface, saved) {
 		return;
 	let peer = find_peer(uci, iface);
 	if (!peer)
-		peer = uci.add('network', 'wireguard_' + iface);
+		peer = uci.add('network', _tunnel.section_type('wireguard', iface));
 	uci.set('network', peer, 'interface', iface);
 	for (let k in [ 'public_key', 'endpoint_host', 'endpoint_port', 'preshared_key', 'allowed_ips' ])
 		if (saved[k] != null)
@@ -174,7 +167,7 @@ function write_relay(uci, iface, server, peer, s, entry, basis, zone) {
 
 	let sec = find_peer(uci, iface);
 	if (!sec)
-		sec = uci.add('network', 'wireguard_' + iface);
+		sec = uci.add('network', _tunnel.section_type('wireguard', iface));
 	uci.set('network', sec, 'interface', iface);
 	if (uci.get('network', iface, 'burrow_managed_routing') == '1')
 		uci.set('network', sec, 'route_allowed_ips', '1');

@@ -88,12 +88,13 @@ if (length(ARGV) > 0 && ARGV[0] == '--owned') {
 	// The markers are the ones burrow.routing writes, read from it: a copy
 	// here would drift from them.
 	const _routing = require('burrow.routing');
+	const _tunnel = require('burrow.tunnel');
 	if (iface) {
 		if (uci.get('network', iface) != null && uci.get('network', iface, 'vpn_type') == 'burrow')
 			push(found, 'network.' + iface);
 		for (let conf in [ 'network', 'firewall', 'dhcp' ])
 			uci.foreach(conf, null, function(sec) {
-				if (sec['.type'] == 'wireguard_' + iface ||
+				if (_tunnel.is_own_section(sec['.type'], iface) ||
 				    (sec[_routing.MARK] == '1' && sec.burrow_iface == iface) || sec[_routing.V6_MARK] == iface)
 					push(found, conf + '.' + sec['.name']);
 			});
