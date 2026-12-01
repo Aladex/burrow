@@ -119,23 +119,34 @@ endef
 # to the new one. Their locks are not the same (0.1.x held a lock by a file
 # of its name, this version by a flock on another file), so an old process
 # and a new one could both hold what is one lock to each. The service is
-# stopped, and then every process left that runs burrow's code (one of its
-# programs, the shell that started one, or ucode code that requires its
-# modules: a detached apply, rotation or list refresh, the hotplug pass) is
-# waited for, up to wait_s seconds; what is still there then gets SIGTERM,
-# and what is there grace_s seconds later SIGKILL. This script and the
-# processes it runs from are never touched. The service is started again by
-# OpenWrt's default_postinst once this has returned, as on any install.
-# Until this has run, from the moment the package manager replaced the
-# files, an old process already running and a new one can still overlap.
+# stopped, and then every process left that executes burrow's code is waited
+# for, up to wait_s seconds; what is still there then gets SIGTERM, and what
+# is there grace_s seconds later SIGKILL. Executing burrow's code means: the
+# program is one of burrow's, or it is ucode or a shell whose script is one
+# of burrow's programs or modules (a shell's -c command starting with one),
+# or ucode running code (-e, -p) that requires burrow's modules. That covers
+# a detached apply, rotation or list refresh, the shell that started it, the
+# hotplug pass and the daemon with its job children; a process that only
+# names such a file (tail, grep, an editor) is not one. This script and the
+# processes it runs from are never touched. The waits are polling budgets:
+# the whole takes them plus the time the scans take, and a task stuck in the
+# kernel may outlive even SIGKILL. Until this has run, from the moment the
+# package manager replaced the files, an old process already running and a
+# new one can still overlap.
 #
 # rpcd loads the burrow object, the core modules and every provider module it
 # uses once and keeps them, so after an install or an upgrade it would go on
 # answering with the code it loaded before. Reloaded here, on opkg (install
 # and upgrade) and on apk (post-install and post-upgrade run this same
 # script); never into a staging root, where no rpcd runs. A reload rpcd
-# refuses does not fail the install. An upgrade is told by PKG_UPGRADE=1, or
-# by an "upgrade" argument, as the prerm tells it.
+# refuses does not fail the install.
+#
+# After an upgrade the service is started again here, when it is enabled.
+# OpenWrt's default_postinst starts it too, but on apk it runs before this
+# script (which then stopped it again), on opkg after it (a second start of
+# a running service changes nothing). An upgrade is told by PKG_UPGRADE=1,
+# which opkg and apk both export (opkg passes "configure" as the argument),
+# or by an "upgrade" argument, as the prerm tells it.
 define Package/burrow/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
@@ -156,15 +167,50 @@ if [ "$$upgrade" = 1 ]; then
 		keep="$$keep$$p "
 		p=$$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$$p/status" 2>/dev/null)
 	done
+	runs_burrow() {
+		n=0
+		kind=''
+		next=''
+		while IFS= read -r a; do
+			n=$$((n + 1))
+			if [ "$$n" = 1 ]; then
+				case "$$a" in "$$bin"*) return 0 ;; esac
+				case "$${a##*/}" in
+				ucode) kind=uc ;;
+				sh|ash|bash|dash) kind=sh ;;
+				*) return 1 ;;
+				esac
+				continue
+			fi
+			case "$$next" in
+			code)
+				case "$$a" in *require*"$$mod"*) return 0 ;; esac
+				return 1 ;;
+			cmd)
+				case "$$a" in "$$bin"*|"exec $$bin"*) return 0 ;; esac
+				return 1 ;;
+			value)
+				next=''
+				continue ;;
+			esac
+			case "$$kind:$$a" in
+			uc:-e|uc:-p) next=code ;;
+			uc:-g|uc:-D|uc:-F|uc:-U|uc:-l|uc:-L|uc:-o|sh:-o|sh:+o) next=value ;;
+			sh:-c) next=cmd ;;
+			*:-*|*:+*) ;;
+			*)
+				case "$$a" in "$$bin"*|"$$mods"*) return 0 ;; esac
+				return 1 ;;
+			esac
+		done
+		return 1
+	}
 	burrow_pids() {
 		for d in /proc/[0-9]*; do
 			p=$${d#/proc/}
 			case "$$keep" in *" $$p "*) continue ;; esac
-			tr '\000' '\n' 2>/dev/null < "$$d/cmdline" | while IFS= read -r a; do
-				case "$$a" in
-				"$$bin"*|"$$mods"*|*require*"$$mod"*) echo "$$p"; break ;;
-				esac
-			done
+			[ -r "$$d/cmdline" ] || continue
+			tr '\000' '\n' 2>/dev/null < "$$d/cmdline" | runs_burrow && echo "$$p"
 		done
 	}
 	up() { cut -d. -f1 /proc/uptime; }
@@ -186,6 +232,9 @@ if [ "$$upgrade" = 1 ]; then
 	fi
 fi
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+if [ "$$upgrade" = 1 ] && [ -x /etc/init.d/burrow ] && /etc/init.d/burrow enabled; then
+	/etc/init.d/burrow start >/dev/null 2>&1
+fi
 exit 0
 endef
 

@@ -140,13 +140,33 @@ The check only works one way: 0.1.x does not see this version's locks, so an
 old operation that starts after a new one holds a lock would go ahead. Old
 and new code are therefore not meant to run at the same time. On an upgrade
 the core package's postinst stops the service, waits up to 30 s for every
-process still running burrow's code (detached apply, rotation and list
-refresh workers, the hotplug pass, any helper that runs a burrow program or
-requires its modules) to end, then sends SIGTERM and, 5 s later, SIGKILL to
-what is left, and only then reloads rpcd; OpenWrt starts the service again
-after that. What remains is the window between the package manager
-replacing the files and the postinst finishing: an old operation already
-running then and a new one can overlap.
+process still executing burrow's code to end, then sends SIGTERM and, 5 s
+later, SIGKILL to what is left, reloads rpcd, and starts the service again
+when it is enabled. It starts it itself because OpenWrt's default_postinst
+runs before the package's own postinst on apk (25.12 and later), after it on
+opkg (24.10); a second start of a running service changes nothing.
+
+Executing burrow's code means: the program is one of burrow's, or it is
+ucode or a shell whose script is one of burrow's programs or modules (for a
+shell's `-c`, the command starts with one), or ucode running code given with
+`-e` or `-p` that requires burrow's modules. That covers detached apply,
+rotation and list refresh workers, the shell that started one, the hotplug
+pass, and the daemon with its job children. A process that only names one
+of those files, such as `tail -f /usr/bin/burrow-service` or a grep through
+a module, is left alone.
+
+Known limits of this drain:
+
+- What remains is the window between the package manager replacing the
+  files and the postinst finishing: an old operation already running then
+  and a new one can overlap.
+- The 30 s, 5 s and final 2 s are polling budgets, measured on the uptime
+  clock at one-second steps; the postinst as a whole takes them plus the
+  time the service stop and the scans of `/proc` take. They are not a
+  deadline for the whole script.
+- A process stuck in the kernel (uninterruptible sleep) may outlive even
+  SIGKILL; the postinst does not wait for it beyond the last budget and
+  goes on.
 
 On SIGTERM `burrow-service` stops its jobs by their process trees, read
 from `/proc`: each process gets SIGTERM, and what is still running after

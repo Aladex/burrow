@@ -21,14 +21,20 @@
 //   script, so a provider's install, upgrade or removal restarts a running
 //   service itself. A stopped service stays stopped, and one held for removal
 //   (/etc/burrow/uninstalling) is left alone: starting it lifts the hold.
-// - On an upgrade of the core package (opkg: an "upgrade" argument, apk:
-//   PKG_UPGRADE=1), its postinst first stops the service and drains every
-//   process still running burrow's code, old workers and the old daemon,
-//   before rpcd is reloaded and the service started again: the old version's
-//   locks and this one's do not see each other. Nothing else is touched, not
-//   the processes the postinst runs from, and nothing on an install. The
-//   patterns a process is known by are tagged here, so that the test can
-//   only ever find its own processes, and the waits are shortened.
+// - On an upgrade of the core package (PKG_UPGRADE=1, which opkg and apk
+//   both export; opkg passes "configure"), its postinst first stops the
+//   service and drains every process still executing burrow's code, old
+//   workers and the old daemon, SIGTERM before SIGKILL, before rpcd is
+//   reloaded; then it starts the service again when it is enabled. The old
+//   version's locks and this one's do not see each other. Nothing else is
+//   touched: not a process that only names burrow's files, not the
+//   processes the postinst runs from, and nothing on an install. What a
+//   process is known by is tagged here, so that the test can only ever find
+//   its own processes, and the waits are shortened.
+// - Run inside the package manager's own wrapper (OpenWrt's default_postinst
+//   of 24.10, 25.12 and snapshot, in the order each runs it), an install, an
+//   upgrade and an upgrade into a staging root all end with the service
+//   running.
 // - Nothing runs into a staging root (IPKG_INSTROOT), and a missing or
 //   refusing rpcd or service never fails the install or the removal.
 
@@ -52,10 +58,12 @@ const RUN = getenv('BURROW_RUN_DIR');
 const ROOT = getenv('PVT_TESTS') + '/../..';
 const REC = RUN + '/pkg-scripts.log';
 // Stand in for /etc/init.d/rpcd and /etc/init.d/burrow: each records what it
-// was asked. The service answers `running` by whether RUNNING exists.
+// was asked. The service runs while RUNNING exists (start and stop make and
+// remove it), and is enabled unless DISABLED exists.
 const RPCD = RUN + '/pkg-rpcd';
 const SERVICE = RUN + '/pkg-burrow';
 const RUNNING = RUN + '/pkg-burrow-running';
+const DISABLED = RUN + '/pkg-burrow-disabled';
 // The state directory and its removal hold, relocated.
 const STATE = RUN + '/pkg-state';
 const HOLD = STATE + '/uninstalling';
@@ -64,9 +72,15 @@ const HOLD = STATE + '/uninstalling';
 const WATCH = RUN + '/pkg-watch';
 writefile(RPCD, '#!/bin/sh\necho "rpcd $*" >> ' + REC + '\n' +
 	'[ -f ' + WATCH + ' ] && for p in $(cat ' + WATCH + '); do ' +
-	'[ -n "$(tr -d \'\\000\' < /proc/$p/cmdline 2>/dev/null)" ] && echo "alive $p" >> ' + REC + '; done\nexit 0\n');
+	'[ -e /proc/$p ] && ! grep -q "^[0-9]* (.*) Z " /proc/$p/stat 2>/dev/null && echo "alive $p" >> ' + REC +
+	'; done\nexit 0\n');
 writefile(SERVICE, '#!/bin/sh\necho "burrow $*" >> ' + REC + '\n' +
-	'[ "$1" = running ] && { [ -e ' + RUNNING + ' ]; exit $?; }\nexit 0\n');
+	'case "$1" in\n' +
+	'running) [ -e ' + RUNNING + ' ]; exit $? ;;\n' +
+	'enabled) [ ! -e ' + DISABLED + ' ]; exit $? ;;\n' +
+	'start) : > ' + RUNNING + ' ;;\n' +
+	'stop) rm -f ' + RUNNING + ' ;;\n' +
+	'esac\nexit 0\n');
 chmod(RPCD, 0o755);
 chmod(SERVICE, 0o755);
 
@@ -118,12 +132,14 @@ function same(a, b) {
 }
 
 // The core postinst with what it knows burrow's processes by tagged, and
-// its waits shortened; null when one of them is not there to tag.
-const TAG = '/pkgtest' + split(readfile('/proc/self/stat') || '0', ' ')[0];
+// its waits shortened; null when one of them is not there to tag. The tag is
+// a directory of this run, so the test only ever finds its own processes.
+const TAG = RUN + '/pkgtest';
+const MOD = 'pkgtest' + split(readfile('/proc/self/stat') || '0', ' ')[0] + 'burrow.';
 function tagged(text) {
 	let swaps = [ [ '\tbin=/usr/bin/burrow-\n', '\tbin=' + TAG + '/usr/bin/burrow-\n' ],
 		[ '\tmods=/usr/share/ucode/burrow/\n', '\tmods=' + TAG + '/usr/share/ucode/burrow/\n' ],
-		[ '\tmod=burrow.\n', '\tmod=pkgtest' + substr(TAG, 8) + 'burrow.\n' ],
+		[ '\tmod=burrow.\n', '\tmod=' + MOD + '\n' ],
 		[ '\twait_s=30\n', '\twait_s=1\n' ], [ '\tgrace_s=5\n', '\tgrace_s=1\n' ] ];
 	for (let s in swaps) {
 		let at = index(text, s[0]);
@@ -143,35 +159,73 @@ function spawn(cmd) {
 	return pid;
 }
 
-// Whether `pid` runs: there, and not a zombie (which has no command line).
-function alive(pid) {
-	return length(readfile('/proc/' + pid + '/cmdline') || '') > 0;
+function cmdline(pid) {
+	return join(' ', split(readfile('/proc/' + pid + '/cmdline') || '', chr(0)));
 }
 
-const PY_SLEEP = 'python3 -c \'import time; time.sleep(60)\'';
-const PY_DEAF = 'python3 -c \'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)\'';
+// Whether `pid` runs: there, and not a zombie. (Its command line is not
+// the test: it reads empty for a moment while the process execs.)
+function alive(pid) {
+	let st = readfile('/proc/' + pid + '/stat');
+	let at = st ? rindex(st, ')') : -1;
+	return at > 0 && substr(trim(substr(st, at + 1)), 0, 1) != 'Z';
+}
 
-// The fakes of a running 0.1.x: an apply worker and the shell that started
-// it, the daemon (deaf to SIGTERM, as one blocked would be), and a helper
-// that requires the modules; and bystanders that only look alike, or not at
-// all. { burrow: [ pids ], others: [ pids ] }.
+// burrow's programs and modules, tagged. A worker records the SIGTERM it
+// gets and ends; the daemon records it and goes on (as one blocked would),
+// so that only SIGKILL ends it; TERMS shows SIGTERM came first.
+const TERMS = TAG + '/terms';
+const UCODE = getenv('UCODE') || 'ucode';
+const FIFO = TAG + '/fifo';
+function make_programs() {
+	for (let d in [ TAG, TAG + '/usr', TAG + '/usr/bin', TAG + '/usr/share', TAG + '/usr/share/ucode',
+	                TAG + '/usr/share/ucode/burrow' ])
+		mkdir(d, 0o755);
+	writefile(TAG + '/usr/bin/burrow-apply', '#!/bin/sh\n' +
+		'trap \'echo "apply $$" >> ' + TERMS + '; exit 0\' TERM\n' +
+		'while :; do /bin/sleep 1 & wait $!; done\n');
+	writefile(TAG + '/usr/bin/burrow-service', 'import os, signal, time\n' +
+		'def term(sig, frame):\n' +
+		'    open("' + TERMS + '", "a").write("service %d\\n" % os.getpid())\n' +
+		'signal.signal(signal.SIGTERM, term)\n' +
+		'while True:\n    time.sleep(1)\n');
+	writefile(TAG + '/usr/share/ucode/burrow/job.uc', 'sleep(60000);\n');
+	writefile(TAG + '/usr/share/ucode/burrow/common.uc', '// burrow\n');
+	writefile(TAG + '/usr/bin/burrow-parent', '#!/bin/sh\nsh "$@"\necho "rc=$?"\n');
+	for (let f in [ 'usr/bin/burrow-apply', 'usr/bin/burrow-parent' ])
+		chmod(TAG + '/' + f, 0o755);
+	system('rm -f ' + FIFO + '; mkfifo ' + FIFO);
+}
+
+// A running 0.1.x: an apply worker, the shell that started one, the daemon
+// (ucode running burrow-service), a job in a module, and a helper whose code
+// requires the modules; and bystanders that only name burrow's files or
+// look alike: a reader of the daemon's program, a grep through a module, a
+// program of another name given a burrow path, a shell whose command is not
+// burrow's, and a plain sleep. { burrow: [ pids ], others: [ pids ] }.
 function fakes() {
-	let MOD = 'pkgtest' + substr(TAG, 8) + 'burrow.';
+	unlink(TERMS);
+	let svc = sprintf('python3 -c \'import os, sys; os.execv(sys.executable, [ "ucode", "-S", "%s" ])\'',
+		TAG + '/usr/bin/burrow-service');
 	let burrow = [
-		spawn(PY_SLEEP + ' ' + TAG + '/usr/bin/burrow-apply main'),
-		spawn('sh -c \'' + TAG + '/usr/bin/burrow-apply main; /bin/sleep 60; :\''),
-		spawn(PY_DEAF + ' -S ' + TAG + '/usr/bin/burrow-service'),
-		spawn(PY_SLEEP + ' -e \'print(require("' + MOD + 'common").VERSION)\''),
-		spawn(PY_SLEEP + ' -L ' + TAG + '/usr/share/ucode/burrow/apply.uc'),
+		spawn('sh ' + TAG + '/usr/bin/burrow-apply main'),
+		spawn('sh -c \'' + TAG + '/usr/bin/burrow-apply main; :\''),
+		spawn(svc),
+		spawn(UCODE + ' -L ' + TAG + '/usr/share/ucode ' + TAG + '/usr/share/ucode/burrow/job.uc'),
+		spawn(UCODE + ' -e \'sleep(60000); require("' + MOD + 'common");\''),
 	];
 	let others = [
-		spawn(PY_SLEEP + ' /srv' + TAG + '/usr/bin/burrow-apply'),
-		spawn(PY_SLEEP + ' ' + MOD + 'common'),
+		spawn('tail -f ' + TAG + '/usr/bin/burrow-service'),
+		spawn('grep burrow ' + FIFO + ' ' + TAG + '/usr/share/ucode/burrow/common.uc'),
+		spawn('python3 -c \'import time; time.sleep(60)\' ' + TAG + '/usr/bin/burrow-apply main'),
+		spawn('sh -c \'/bin/sleep 60; :\' ' + TAG + '/usr/bin/burrow-apply'),
 		spawn('/bin/sleep 60'),
 	];
-	// Each running, its command line there, before anything is asked of it.
-	for (let i = 0; i < 40; i++) {
-		if (length(filter([ ...burrow, ...others ], alive)) == 8)
+	// Each running as itself (the daemon once it has exec'd) before anything
+	// is asked of it.
+	for (let i = 0; i < 200; i++) {
+		if (length(filter([ ...burrow, ...others ], alive)) == 10 && index(cmdline(burrow[2]), 'ucode -S') == 0 &&
+		    length(filter([ ...burrow, ...slice(others, 0, 4) ], (x) => index(cmdline(x), 'pkgtest') >= 0)) == 9)
 			break;
 		system('/bin/sleep 0.05');
 	}
@@ -182,21 +236,88 @@ function end_all(f) {
 	for (let pid in [ ...f.burrow, ...f.others ])
 		if (match(pid, /^[0-9]+$/))
 			system('kill -KILL ' + pid + ' 2>/dev/null');
+	system('pkill -KILL -f "^/bin/sh ' + TAG + '/usr/bin/burrow-apply" 2>/dev/null');
 }
 
-// Run the core postinst as the package manager does, from a parent whose own
-// command line looks like burrow's (it must not be touched).
+// Run the core postinst as the package manager does, from a parent that is
+// itself a burrow program (it must not be touched).
 function run_drain(script, env, args) {
 	unlink(REC);
 	mkdir(STATE, 0o700);
 	writefile(RUNNING, '');
 	unlink(HOLD);
-	let p = popen(sprintf('%s sh -c \'sh %s %s; echo "rc=$?"\' %s/usr/bin/burrow-parent 2>&1', env, script, args, TAG), 'r');
+	let p = popen(sprintf('%s sh %s/usr/bin/burrow-parent %s %s 2>&1', env, TAG, script, args), 'r');
 	let out = p ? trim(p.read('all') || '') : '';
 	if (p)
 		p.close();
 	let rec = trim(readfile(REC) || '');
 	return { out: out, calls: length(rec) ? split(rec, '\n') : [] };
+}
+
+// ── the package manager's own wrapper around the postinst ────────────────
+// OpenWrt's default_postinst (fixtures/openwrt) as each release runs it:
+// opkg (24.10) runs a postinst that calls default_postinst, which sources
+// the package's own postinst first and then starts its init script; apk
+// (25.12, snapshot) runs a post-install that calls default_postinst (which
+// starts the service) and then carries the package's own postinst text,
+// and a post-upgrade that exports PKG_UPGRADE=1 in front of that.
+// OpenWrt's include/package-pack.mk writes these wrappers.
+const PM = RUN + '/pkg-pm';
+const PM_INIT = PM + '/init.d/burrow';
+function pm_function(release) {
+	let f = readfile(ROOT + '/burrow/tests/fixtures/openwrt/default_postinst-' + release + '.sh');
+	if (!f)
+		return null;
+	for (let s in [ [ '/usr/lib/opkg/info/', PM + '/opkg/' ], [ '/lib/apk/packages/', PM + '/apk/' ],
+	                [ '/etc/rc.common', PM + '/rc.common' ], [ '/etc/init.d/', PM + '/init.d/' ], [ '/tmp/luci', PM + '/luci' ],
+	                [ '/rootfs-overlay', PM + '/overlay' ], [ '/etc/modules.d/', PM + '/modules.d/' ],
+	                [ '/etc/sysctl.d/', PM + '/sysctl.d/' ], [ '/etc/uci-defaults/', PM + '/uci-defaults/' ] ])
+		f = replace(f, s[0], s[1]);
+	return (index(f, '/etc/') >= 0) ? null : 'add_group_and_user() { :; }\nupdate_alternatives() { :; }\n' + f + '\n';
+}
+
+// Run `release`'s wrapper for `mode` (install, upgrade, staging-upgrade)
+// with `hook` as the package's postinst; the service running before or not.
+// What was asked of the service and rpcd, and whether it runs at the end.
+function pm_run(release, hook, mode, running_before) {
+	system('rm -rf ' + PM);
+	for (let d in [ PM, PM + '/opkg', PM + '/apk', PM + '/init.d' ])
+		mkdir(d, 0o755);
+	writefile(PM_INIT, readfile(SERVICE));
+	chmod(PM_INIT, 0o755);
+	let fn = pm_function(release);
+	if (!fn)
+		return null;
+	let opkg = (release == '24.10');
+	writefile(PM + (opkg ? '/opkg' : '/apk') + '/burrow.list', PM_INIT + '\n');
+	let own = replace(hook, /^#![^\n]*\n/, '');
+	let script, args = '';
+	if (opkg) {
+		writefile(PM + '/opkg/burrow.postinst-pkg', hook);
+		script = PM + '/opkg/burrow.postinst';
+		writefile(script, '#!/bin/sh\n[ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0\n' + fn + 'default_postinst $0 $@\n');
+		args = 'configure';
+	} else {
+		let install = '#!/bin/sh\n[ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0\n' + fn +
+			'export root="${IPKG_INSTROOT}"\nexport pkgname="burrow"\nadd_group_and_user\ndefault_postinst\n' + own;
+		script = PM + '/apk/burrow.' + (mode == 'install' ? 'post-install' : 'post-upgrade');
+		writefile(script, (mode == 'install') ? install :
+			'#!/bin/sh\nexport PKG_UPGRADE=1\n' + replace(install, /^#![^\n]*\n/, ''));
+	}
+	let env = 'IPKG_INSTROOT=' + ((mode == 'staging-upgrade') ? RUN + '/staging' : '');
+	if (opkg)
+		env += (mode == 'install') ? ' PKG_UPGRADE=0' : ' PKG_UPGRADE=1';
+	unlink(REC);
+	if (running_before)
+		writefile(RUNNING, '');
+	else
+		unlink(RUNNING);
+	let p = popen(sprintf('%s sh %s %s 2>&1; echo "rc=$?"', env, script, args), 'r');
+	let out = p ? trim(p.read('all') || '') : '';
+	if (p)
+		p.close();
+	let rec = trim(readfile(REC) || '');
+	return { out: out, calls: length(rec) ? split(rec, '\n') : [], running: stat(RUNNING) != null };
 }
 
 const LIVE = 'IPKG_INSTROOT=';
@@ -215,6 +336,7 @@ for (let pkg in PACKAGES) {
 	if (text != null && !provider) {
 		text = tagged(text);
 		ok('burrow: the postinst knows burrow\'s processes by its programs and modules, and waits 30 s', text != null);
+		make_programs();
 	}
 	if (text != null) {
 		let script = RUN + '/postinst-' + name + '.sh';
@@ -222,28 +344,44 @@ for (let pkg in PACKAGES) {
 		let r = run(script, LIVE, '', true, false);
 		ok(sprintf('%s: an install reloads rpcd once, quietly', name),
 			same(r.calls, [ 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
-		// The core package stops the service on an upgrade first.
+		// The core package stops the service on an upgrade first, and starts it
+		// again at the end when it is enabled.
 		let stop = provider ? [] : [ 'burrow stop' ];
-		r = run(script, LIVE, 'upgrade 0.1.0-r1', true, false);
+		let start = provider ? [] : [ 'burrow enabled', 'burrow start' ];
+		r = run(script, LIVE + ' PKG_UPGRADE=1', 'configure', true, false);
 		ok(sprintf('%s: so does an opkg upgrade', name),
-			same(r.calls, [ ...stop, 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
+			same(r.calls, [ ...stop, 'rpcd reload', ...start, ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
 		r = run(script, LIVE + ' PKG_UPGRADE=1', '', true, false);
 		ok(sprintf('%s: and an apk upgrade', name),
-			same(r.calls, [ ...stop, 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
+			same(r.calls, [ ...stop, 'rpcd reload', ...start, ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
 		if (!provider) {
+			r = run(script, LIVE, 'upgrade 0.1.0-r1', true, false);
+			ok('burrow: an "upgrade" argument counts as one too', same(r.calls, [ ...stop, 'rpcd reload', ...start ]),
+				sprintf('%J', r));
+			writefile(DISABLED, '');
+			r = run(script, LIVE + ' PKG_UPGRADE=1', '', true, false);
+			unlink(DISABLED);
+			ok('burrow: an upgrade does not start a service that is not enabled',
+				same(r.calls, [ 'burrow stop', 'rpcd reload', 'burrow enabled' ]) && r.out == 'rc=0', sprintf('%J', r));
 			// An upgrade with 0.1.x still running: opkg, then apk.
-			for (let how in [ [ 'opkg', LIVE, 'upgrade 0.1.0-r1' ], [ 'apk', LIVE + ' PKG_UPGRADE=1', '' ] ]) {
+			for (let how in [ [ 'opkg', LIVE + ' PKG_UPGRADE=1', 'configure' ], [ 'apk', LIVE + ' PKG_UPGRADE=1', '' ] ]) {
 				let f = fakes();
 				writefile(WATCH, join(' ', f.burrow) + '\n');
-				let started = (length(f.burrow) == 5) && length(filter(f.burrow, alive)) == 5 &&
-					length(filter(f.others, alive)) == 3;
+				let down = filter([ ...f.burrow, ...f.others ], (x) => !alive(x));
+				let started = length(f.burrow) == 5 && length(f.others) == 5 && length(down) == 0;
 				r = run_drain(script, how[1], how[2]);
 				let left = filter(f.burrow, alive), spared = filter(f.others, alive);
-				ok(sprintf('burrow: an %s upgrade stops the service, then ends every process of the old version ' +
-					'before rpcd is reloaded', how[0]), started && same(r.calls, [ 'burrow stop', 'rpcd reload' ]) &&
-					length(left) == 0, sprintf('%J', { started: started, calls: r.calls, left: left }));
-				ok('and touches nothing else, the processes it runs from included', length(spared) == 3 &&
-					r.out == 'rc=0', sprintf('%J', { spared: spared, out: r.out }));
+				let terms = split(trim(readfile(TERMS) || ''), '\n');
+				ok(sprintf('burrow: an %s upgrade stops the service, ends every process of the old version ' +
+					'before rpcd is reloaded, then starts the service', how[0]), started &&
+					same(r.calls, [ 'burrow stop', 'rpcd reload', 'burrow enabled', 'burrow start' ]) && length(left) == 0,
+					sprintf("%J", { started: started, down: map(down, (x) => index([ ...f.burrow, ...f.others ], x)), calls: r.calls,
+						left: map(left, (x) => [ x, split(readfile('/proc/' + x + '/stat') || '', ' ')[2], cmdline(x) ]) }));
+				ok('SIGTERM first: the worker ends on it, and the daemon that ignores it gets SIGKILL after it',
+					index(terms, 'apply ' + f.burrow[0]) >= 0 && index(terms, 'service ' + f.burrow[2]) >= 0,
+					sprintf('%J', terms));
+				ok('and touches nothing else: what only names burrow\'s files, nor the processes it runs from',
+					length(spared) == 5 && r.out == 'rc=0', sprintf('%J', { spared: spared, out: r.out }));
 				unlink(WATCH);
 				end_all(f);
 			}
@@ -253,6 +391,21 @@ for (let pkg in PACKAGES) {
 			ok('burrow: an install stops nothing and ends nothing', same(r.calls, [ 'rpcd reload' ]) &&
 				length(filter(f.burrow, alive)) == 5, sprintf('%J', r));
 			end_all(f);
+			// Inside each release's own wrapper: the service runs at the end.
+			for (let release in [ '24.10', '25.12', 'snapshot' ])
+				for (let mode in [ 'install', 'upgrade', 'staging-upgrade' ]) {
+					let w = pm_run(release, text, mode, mode != 'install');
+					let last_stop = -1, last_start = -1;
+					for (let i = 0; w && i < length(w.calls); i++) {
+						if (w.calls[i] == 'burrow stop')
+							last_stop = i;
+						if (w.calls[i] == 'burrow start')
+							last_start = i;
+					}
+					ok(sprintf('burrow: %s, %s through its package manager: the service runs at the end', release, mode),
+						w != null && w.running && last_start >= last_stop && match(w.out, /rc=0$/) != null,
+						sprintf('%J', w));
+				}
 		}
 		if (provider) {
 			r = run(script, LIVE, '', false, false);
