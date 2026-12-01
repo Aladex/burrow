@@ -306,13 +306,14 @@ function drop_list(uci, scope, opts) {
 	let lock = take_until(_common.cache_lock_path(scope), monotonic() + wait);
 	if (!lock)
 		return fail('busy', 'the account\'s server list is still being refreshed; the removal is retried', { stage: 4 });
-	let list = _common.cache_file_path(_common.load_shared(uci), scope);
-	let status = _common.fetch_status_path(scope);
-	for (let p in [ list, status ])
-		if (p && stat(p))
-			unlink(p);
-	let left = (list && stat(list) != null) || (status && stat(status) != null);
-	_common.release_owned_lock(lock);
+	let left = _common.holding(lock, function() {
+		let list = _common.cache_file_path(_common.load_shared(uci), scope);
+		let status = _common.fetch_status_path(scope);
+		for (let p in [ list, status ])
+			if (p && stat(p))
+				unlink(p);
+		return (list && stat(list) != null) || (status && stat(status) != null);
+	});
 	if (left)
 		return fail('state', 'the account\'s server list could not be deleted; the removal is retried', { stage: 4 });
 	return { ok: true };

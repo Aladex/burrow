@@ -113,20 +113,30 @@ can block is started once it has passed. Two things are outside the bound:
 
 ## Locks and stopping
 
-Every lock is a `flock(2)` on a file of its own in the run directory,
-opened close-on-exec and held for as long as the lock is: the kernel lets it
-go when its holder ends, however it ends. Lock files are never removed (a
-removed file would let a second taker lock a new one), and what they hold
-is never read, so a file an earlier version left behind blocks nothing. A
-job child of `burrow-service` closes the copies of the daemon's lock files
-it inherited before it does anything.
+Every lock is a `flock(2)` on a file of its own in the run directory (the
+lock's name plus `.flk`), opened close-on-exec and held for as long as the
+lock is: the kernel lets it go when its holder ends, however it ends. Lock
+files are never removed (a removed file would let a second taker lock a new
+one). A job child of `burrow-service` closes the copies of the daemon's lock
+files it inherited before it does anything. Code that holds a lock in rpcd
+or the daemon, which live long, lets it go on an exception too
+(`burrow.common` `holding`).
+
+burrow 0.1.x held a lock by creating the file of the lock's name, with no
+flock, and removed that file on release. So that an operation of 0.1.x
+still running during an upgrade is waited for, a lock is busy while that
+file names a process that is still running (its pid and start time). The
+file is only read, never changed or removed; one that names a process that
+is gone, or that holds a time (as 0.1.x plain locks did), blocks nothing.
+This check can go once no 0.1.x is installed anywhere.
 
 On SIGTERM `burrow-service` stops its jobs by their process trees, read
 from `/proc`: each process gets SIGTERM, and what is still running after
 1.5 s gets SIGKILL. A process that leaves the tree before it is first seen
-(by double-forking) is out of its reach; burrow starts none, and on the
-router procd kills the service's whole cgroup once the daemon exits, the
-locks of anything in it going with it.
+(by double-forking) is out of its reach and can outlive the stop, together
+with the locks it holds. burrow itself never starts such a process. procd
+does not clean up after it either: on OpenWrt 24.10 and 25.12 it signals
+the daemon's own pid only.
 
 ## Memory of the server lists
 

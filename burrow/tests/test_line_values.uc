@@ -53,6 +53,18 @@ function check(label, cond, detail) {
 	check('nor a zombie', zid == null || _common.process_running(zpid, zid) === false, zid);
 	if (p)
 		p.close();
+	// A stopped process (SIGSTOP, state T) still runs: it is not gone, and a
+	// stop that took it for gone would leave it behind.
+	p = require('fs').popen('sh -c \'sleep 5 >/dev/null 2>&1 & kill -STOP $!; echo $!\'', 'r');
+	let spid = p ? trim(p.read('line')) : '';
+	if (p)
+		p.close();
+	let stat_of = require('fs').readfile('/proc/' + spid + '/stat') || '';
+	let state = substr(trim(substr(stat_of, rindex(stat_of, ')') + 1)), 0, 1);
+	let sid = _common.process_identity(spid);
+	check('a stopped process runs', state == 'T' && sid != null && _common.process_running(spid, sid) === true,
+		sprintf('%s %s', state, sid));
+	system([ 'kill', '-KILL', spid ]);
 }
 
 // ── the validators the configuration goes through ────────────────────────

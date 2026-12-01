@@ -886,6 +886,41 @@ function atomic_write(path, data, perm) {
 	return true;
 }
 
+// "<pid> <start time>" of a process, or null when it does not exist: a pid
+// alone is reused, the pair names one process (burrow-service's stop walks
+// its jobs' processes by it).
+function process_identity(pid) {
+	let raw = readfile('/proc/' + pid + '/stat');
+	if (!raw)
+		return null;
+	// The command name is in parentheses and may contain anything, spaces
+	// and parentheses included: the fields are counted after the last ')'.
+	let i = rindex(raw, ')');
+	if (i < 0)
+		return null;
+	let f = split(trim(substr(raw, i + 1)), ' ');
+	let own = (pid == 'self') ? split(trim(raw), ' ')[0] : '' + pid;
+	return (length(f) > 19 && match(own, /^[0-9]+$/)) ? own + ' ' + f[19] : null;
+}
+
+// Whether process `pid`, known by its identity `id` (process_identity), is
+// still running: not gone, not a zombie, and not another process that took
+// its pid over (a pid alone is reused; its start time differs).
+function process_running(pid, id) {
+	let st = readfile('/proc/' + pid + '/stat');
+	if (!st)
+		return false;
+	let i = rindex(st, ')');
+	if (i < 0 || substr(trim(substr(st, i + 1)), 0, 1) == 'Z')
+		return false;
+	return process_identity(pid) === id;
+}
+
+// This process, by its identity.
+function lock_owner() {
+	return process_identity('self');
+}
+
 // ── Locks ────────────────────────────────────────────────────────────────
 // Every lock is a flock(2) on a file of its own, opened for as long as the
 // lock is held: the kernel lets it go when its holder ends, however it ends
@@ -900,14 +935,36 @@ function atomic_write(path, data, perm) {
 // and with it the lock, until it closes its copy: drop_inherited_locks(),
 // first thing in a child.
 //
-// Tokens are the path, as before. A process holds a path once: a second
-// take of a lock this process holds fails, as one held by another does.
+// Tokens are the lock's name, as before; the flock is taken on the file of
+// that name plus FLOCK_SUFFIX (lock_file), never on the name itself: an
+// earlier version's release removes the file of the name, and must not take
+// a lock of this one with it. A process holds a lock once: a second take of
+// one this process holds fails, as one held by another does.
+const FLOCK_SUFFIX = '.flk';
 let held_locks = {};
 
+function lock_file(path) {
+	return path + FLOCK_SUFFIX;
+}
+
+// For upgrades from 0.1.x, whose operations may still be running when this
+// version starts; it can go once no such version is in the field. 0.1.x held
+// a lock by the file of its name, writing "<pid> <start time>" in it, and no
+// flock. While that file names a process that still runs (not a zombie,
+// not another process on a reused pid), the lock is busy. The file is only
+// read: never written, removed or taken over. One that names a process that
+// is gone, holds anything else (a time, as older locks wrote), cannot be
+// read, or is not there, holds nothing.
+function legacy_held(path) {
+	let raw = readfile(path, 64);
+	let m = raw ? match(trim(raw), /^([0-9]+) ([0-9]+)$/) : null;
+	return m ? process_running(m[1], m[0]) : false;
+}
+
 function lock_take(path, wait) {
-	if (!path || held_locks[path])
+	if (!path || held_locks[path] || legacy_held(path))
 		return null;
-	let fh = open(path, 'ae', 0o600);
+	let fh = open(lock_file(path), 'ae', 0o600);
 	if (!fh)
 		return null;
 	if (!fh.lock(wait ? 'x' : 'xn')) {
@@ -944,9 +1001,9 @@ function drop_inherited_locks() {
 // Whether `path` is locked by anyone, this process included: a check that
 // takes the lock and lets it go at once, never waiting.
 function lock_busy(path) {
-	if (held_locks[path])
+	if (held_locks[path] || legacy_held(path))
 		return true;
-	let fh = open(path, 'ae', 0o600);
+	let fh = open(lock_file(path), 'ae', 0o600);
 	if (!fh)
 		return false;
 	let free = fh.lock('xn');
@@ -976,39 +1033,25 @@ function release_owned_lock(token) {
 	lock_give(token);
 }
 
-// "<pid> <start time>" of a process, or null when it does not exist: a pid
-// alone is reused, the pair names one process (burrow-service's stop walks
-// its jobs' processes by it).
-function process_identity(pid) {
-	let raw = readfile('/proc/' + pid + '/stat');
-	if (!raw)
-		return null;
-	// The command name is in parentheses and may contain anything, spaces
-	// and parentheses included: the fields are counted after the last ')'.
-	let i = rindex(raw, ')');
-	if (i < 0)
-		return null;
-	let f = split(trim(substr(raw, i + 1)), ' ');
-	let own = (pid == 'self') ? split(trim(raw), ' ')[0] : '' + pid;
-	return (length(f) > 19 && match(own, /^[0-9]+$/)) ? own + ' ' + f[19] : null;
-}
-
-// Whether process `pid`, known by its identity `id` (process_identity), is
-// still running: not gone, not a zombie, and not another process that took
-// its pid over (a pid alone is reused; its start time differs).
-function process_running(pid, id) {
-	let st = readfile('/proc/' + pid + '/stat');
-	if (!st)
-		return false;
-	let i = rindex(st, ')');
-	if (i < 0 || substr(trim(substr(st, i + 1)), 0, 1) == 'Z')
-		return false;
-	return process_identity(pid) === id;
-}
-
-// This process, by its identity.
-function lock_owner() {
-	return process_identity('self');
+// Run fn() with the locks `tokens` (a token, or a list of them in the order
+// they were taken) held, and let them go, last taken first, on every way out
+// of it: a return, or an exception, raised again once they are let go. A
+// lock left held by an exception would stay held for as long as the process
+// lives, which for rpcd or the daemon is until it is restarted. Returns what
+// fn returned.
+function holding(tokens, fn) {
+	let list = reverse((type(tokens) == 'array') ? tokens : [ tokens ]);
+	let res;
+	try {
+		res = fn();
+	} catch (e) {
+		for (let t in list)
+			lock_give(t);
+		die((type(e) == 'object') ? e.message : e);
+	}
+	for (let t in list)
+		lock_give(t);
+	return res;
 }
 
 // ── Process helpers ──────────────────────────────────────────────────────
@@ -1531,7 +1574,7 @@ return {
 	load_settings, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log, log_write, log_to,
 	info_write, request_stop, stop_requested, clear_stop,
 	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, lock_owner,
-	held_lock_paths, drop_inherited_locks, lock_busy, process_running,
+	held_lock_paths, drop_inherited_locks, lock_busy, lock_file, holding, process_running,
 	process_identity,
 	sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,

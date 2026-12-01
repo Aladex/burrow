@@ -623,6 +623,24 @@ function config(sections) {
 	check('a renewal whose key cannot be written fails', r.ok === false && index(r.error.message, 'interface') >= 0);
 	check('and puts the previous record back', sprintf('%J', R.read('main').registration) == sprintf('%J', first.registration));
 	check('and the interface as it was', sprintf('%J', f.uci.get('network', 'burrow', 'addresses')) == '[ "10.99.9.9/32" ]');
+
+	// A store writer that throws: the exception reaches the caller, and the
+	// store's lock is let go on the way out (rpcd or the daemon would keep
+	// it otherwise, and every later change of the store would wait on it).
+	let CMN_L = require('burrow.common');
+	R.io.write_store = function(all) { die('the store writer failed'); };
+	let thrown = null;
+	try {
+		R.forget('main');
+	} catch (e) {
+		thrown = e.message;
+	}
+	R.io.write_store = real_write;
+	check('a store writer that throws: the exception reaches the caller', thrown == 'the store writer failed', thrown);
+	check('and the store\'s lock is let go', length(CMN_L.held_lock_paths()) == 0 &&
+		!CMN_L.lock_busy(getenv('BURROW_RUN_DIR') + '/burrow_registrations.lock'), sprintf('%J', CMN_L.held_lock_paths()));
+	check('and the store is left as it was', sprintf('%J', R.read('main').registration) == sprintf('%J', first.registration));
+	check('and the next change of it goes through', R.forget('other') === true && R.read('main') != null);
 	r = R.renew(f.uci, f.res);
 	check('a renewal that goes through reports the change it wrote', r.ok === true && r.key_changed === true &&
 		sprintf('%J', f.uci.get('network', 'burrow', 'addresses')) == sprintf('%J', r.registration.addresses));

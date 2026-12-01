@@ -158,12 +158,14 @@ function record(fields, instance) {
 		return null;
 	}
 
-	let st = read_state(instance) || {};
-	for (let k in fields)
-		st[k] = fields[k];
-	st.updated_at = iso_ts();
-	let ok = atomic_write(state_path(instance), sprintf('%J', st));
-	release_lock(lock);
+	let st = null;
+	let ok = _common.holding(lock, function() {
+		st = read_state(instance) || {};
+		for (let k in fields)
+			st[k] = fields[k];
+		st.updated_at = iso_ts();
+		return atomic_write(state_path(instance), sprintf('%J', st));
+	});
 	if (!ok) {
 		log('could not write rotation state for ' + name);
 		return null;

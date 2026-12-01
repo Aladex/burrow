@@ -720,31 +720,28 @@ function fetch_and_build(prov, path, opts) {
 		write_fetch_status(key, { state: 'error', error: 'another list was being refreshed for too long; try again' });
 		return { skipped: true, reason: 'another list is being refreshed', busy: true };
 	}
-	let done = function(res) {
-		_common.release_owned_lock(slot);
-		_common.release_owned_lock(lock);
-		return res;
-	};
-
-	let doc = fetch_servers(prov, opts);
-	if (doc.error || doc.skipped)
-		return done(doc);
-	// The account may have been removed while the list was downloading: the
-	// list is dropped, not published under an id nobody owns any more.
-	if (dead_list(key))
-		return done({ skipped: true, reason: 'the account is being removed or was removed' });
-	if (prov.capabilities.tiered === true)
-		doc.fetched_tier = (opts && type(opts.fetched_tier) == 'int') ? opts.fetched_tier : null;
-	if (!write_cache(doc, path)) {
-		// The old list stays usable (write_streamed never touches it on a
-		// failure); the status says why the new one is not there, and the
-		// next refresh is at its usual time.
-		write_fetch_status(key, { state: 'error', error: 'the new list could not be written; the previous one is kept' });
-		return done({ error: 'could not write the cache' });
-	}
-	log(sprintf('cache updated (%s): %d countries, %d cities, %d servers',
-		_common.list_stem(key), doc.stats.countries, doc.stats.cities, doc.stats.gateways));
-	return done({ ok: true, stats: doc.stats });
+	// Both let go on every way out, a provider's exception included.
+	return _common.holding([ lock, slot ], function() {
+		let doc = fetch_servers(prov, opts);
+		if (doc.error || doc.skipped)
+			return doc;
+		// The account may have been removed while the list was downloading: the
+		// list is dropped, not published under an id nobody owns any more.
+		if (dead_list(key))
+			return { skipped: true, reason: 'the account is being removed or was removed' };
+		if (prov.capabilities.tiered === true)
+			doc.fetched_tier = (opts && type(opts.fetched_tier) == 'int') ? opts.fetched_tier : null;
+		if (!write_cache(doc, path)) {
+			// The old list stays usable (write_streamed never touches it on a
+			// failure); the status says why the new one is not there, and the
+			// next refresh is at its usual time.
+			write_fetch_status(key, { state: 'error', error: 'the new list could not be written; the previous one is kept' });
+			return { error: 'could not write the cache' };
+		}
+		log(sprintf('cache updated (%s): %d countries, %d cities, %d servers',
+			_common.list_stem(key), doc.stats.countries, doc.stats.cities, doc.stats.gateways));
+		return { ok: true, stats: doc.stats };
+	});
 }
 
 // Refresh the list `id` into its cache file (the shared cache options come

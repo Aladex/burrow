@@ -24,11 +24,14 @@
 #            takes 20 s): the whole job ends, the tool included.
 #   deaf   — a list refresh whose curl ignores SIGTERM: what is left at the
 #            daemon's deadline is killed.
+#   stopped — a list refresh whose curl is stopped (SIGSTOP): a SIGTERM
+#            waits until it is continued, so it is still there at the
+#            deadline and is killed then.
 #
-# The first four must end within STOP_LIMIT_MS of the signal, tool and deaf
-# (which wait out the deadline) within KILL_LIMIT_MS. After every one nothing
-# is left running and no lock is held: a lock file left behind names an owner
-# that is gone, and is taken at once.
+# The first four must end within STOP_LIMIT_MS of the signal, tool, deaf
+# and stopped (which wait out the deadline) within KILL_LIMIT_MS. After
+# every one nothing is left running and no lock is held: a fresh process
+# takes each lock whose file is there at once.
 
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -91,7 +94,7 @@ chmod +x "$work/backoffbin/curl" "$work/backoffbin/sleep"
 
 # A tool that takes its time (the provider runs it before its request), and a
 # curl that ignores SIGTERM. Each says it is there.
-mkdir -p "$work/toolbin" "$work/deafbin"
+mkdir -p "$work/toolbin" "$work/deafbin" "$work/stoppedbin"
 cat > "$work/toolbin/openssl" <<'PY'
 #!/usr/bin/env python3
 import os, time
@@ -105,7 +108,14 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN)
 open(os.environ['BURROW_RUN_DIR'] + '/deaf.pids', 'a').write('%d\n' % os.getpid())
 time.sleep(60)
 PY
-chmod +x "$work/toolbin/openssl" "$work/deafbin/curl"
+cat > "$work/stoppedbin/curl" <<'PY'
+#!/usr/bin/env python3
+import os, signal, time
+open(os.environ['BURROW_RUN_DIR'] + '/stopped.pids', 'a').write('%d\n' % os.getpid())
+os.kill(os.getpid(), signal.SIGSTOP)
+time.sleep(60)
+PY
+chmod +x "$work/toolbin/openssl" "$work/deafbin/curl" "$work/stoppedbin/curl"
 
 # Whether a lock file is free: taken by a fresh process at once (and let go).
 cat > "$work/take.uc" <<'UC'
@@ -129,6 +139,10 @@ ready() {
 		w=$(tail -n 1 "$dir/run/$name.pids" 2>/dev/null)
 		case "$w" in ''|*[!0-9]*) return 1 ;; esac
 		kill -0 "$w" 2>/dev/null ;;
+	stopped)
+		w=$(tail -n 1 "$dir/run/stopped.pids" 2>/dev/null)
+		case "$w" in ''|*[!0-9]*) return 1 ;; esac
+		grep -q '^[0-9]* (.*) T ' "/proc/$w/stat" 2>/dev/null ;;
 	backoff)
 		# The second pause, three seconds: longer than a stop may take, so
 		# it has to be ended rather than waited out.
@@ -164,11 +178,11 @@ EOF
 f = open(sys.argv[1], "a")
 fcntl.flock(f, fcntl.LOCK_EX)
 open(sys.argv[1] + ".held", "w").close()
-time.sleep(60)' "$dir/run/burrow_rotate_state_main.lock" &
+time.sleep(60)' "$dir/run/burrow_rotate_state_main.lock.flk" &
 		holder=$!
 		daemons="$daemons $holder"
 		w=0
-		while [ ! -e "$dir/run/burrow_rotate_state_main.lock.held" ] && [ $w -lt 50 ]; do
+		while [ ! -e "$dir/run/burrow_rotate_state_main.lock.flk.held" ] && [ $w -lt 50 ]; do
 			"$real_sleep" 0.1
 			w=$((w + 1))
 		done
@@ -178,6 +192,7 @@ time.sleep(60)' "$dir/run/burrow_rotate_state_main.lock" &
 	[ "$name" = backoff ] && path="$work/backoffbin:$path"
 	[ "$name" = tool ] && path="$work/toolbin:$path"
 	[ "$name" = deaf ] && path="$work/deafbin:$path"
+	[ "$name" = stopped ] && path="$work/stoppedbin:$path"
 	exec_first=''
 	[ "$name" = tool ] && exec_first=1
 	# A session of its own, so whatever it leaves running can be found.
@@ -222,21 +237,22 @@ time.sleep(60)' "$dir/run/burrow_rotate_state_main.lock" &
 		grep -q '^[0-9]* (.*) Z ' "/proc/$p/stat" 2>/dev/null && continue
 		left="$left$p "
 	done
-	# procd, where it gives a service a cgroup, kills whatever is left of it
-	# at once: what a job child holds then stays held.
+	# Whatever is left is killed here, so it cannot disturb the next case;
+	# it is reported below as left running all the same.
 	[ -n "$left" ] && kill -KILL $left 2>/dev/null
 	limit=$STOP_LIMIT_MS
-	case "$name" in tool|deaf) limit=$KILL_LIMIT_MS ;; esac
+	case "$name" in tool|deaf|stopped) limit=$KILL_LIMIT_MS ;; esac
 	check "$name ($sig): it is gone within ${limit} ms of SIG$sig" \
 		"$( [ $gone = 1 ] && [ $took -le "$limit" ] && echo 0 || echo 1)" "${took} ms"
 	"$real_sleep" 0.2
 	check "$name ($sig): and nothing it started is left running" "$( [ -z "$left" ] && echo 0 || echo 1)" "$left"
-	# No lock is held: every lock file left names an owner that is gone, and a
-	# fresh process takes it at once. (The lock case's own file stands for
-	# another process and is not the daemon's.)
+	# No lock is held: a fresh process takes every lock whose file is there at
+	# once. (The lock case's own lock stands for another process and is not
+	# the daemon's.)
 	held=''
-	for f in "$dir"/run/*.lock; do
-		[ -e "$f" ] || continue
+	for flk in "$dir"/run/*.lock.flk; do
+		[ -e "$flk" ] || continue
+		f=${flk%.flk}
 		[ "$name" = lock ] && [ "${f##*/}" = burrow_rotate_state_main.lock ] && continue
 		r=$(env BURROW_RUN_DIR="$dir/run" BURROW_STATE_DIR="$dir/state" "$B/ucode" -L "$here/mocks/*.uc" \
 			-L "$repo/burrow/files/usr/share/ucode/*.uc" -L "$B/*.so" "$work/take.uc" "$f" 2>&1)
@@ -258,7 +274,8 @@ time.sleep(60)' "$dir/run/burrow_rotate_state_main.lock" &
 	# Whatever is still there is the test's to clean up, not the next case's.
 	kill "$guard" 2>/dev/null
 	[ -n "$holder" ] && kill -KILL "$holder" 2>/dev/null
-	for f in "$dir/run/slow-sleep.pids" "$dir/run/slow-curl.pids" "$dir/run/tool.pids" "$dir/run/deaf.pids"; do
+	for f in "$dir/run/slow-sleep.pids" "$dir/run/slow-curl.pids" "$dir/run/tool.pids" "$dir/run/deaf.pids" \
+		"$dir/run/stopped.pids"; do
 		[ -f "$f" ] && kill -KILL $(cat "$f") 2>/dev/null
 	done
 	wait "$guard" 2>/dev/null
@@ -305,7 +322,7 @@ check "a job child holds none of its parent's locks, and one it takes is its own
 	"$( [ "$(cat "$fk/out" 2>/dev/null)" = 'none-held parents-busy own' ] && [ "$busy" = busy ] && echo 0 || echo 1)" \
 	"$(cat "$fk/out" 2>/dev/null) / $busy"
 
-for c in idle slow lock backoff tool deaf; do
+for c in idle slow lock backoff tool deaf stopped; do
 	run_case "$c"
 done
 for c in backoff tool deaf; do

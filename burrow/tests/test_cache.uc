@@ -615,7 +615,7 @@ function find(d, id) {
 	// One worker per list: a refresh that finds the list's lock held by
 	// another stands back at once, without waiting. (Held through an open
 	// file of its own: a flock conflicts with any other open file of it.)
-	let hold = function(p) { let fh = open(p, 'a'); fh.lock('xn'); return fh; };
+	let hold = function(p) { let fh = open(_common.lock_file(p), 'a'); fh.lock('xn'); return fh; };
 	let let_go = function(fh) { fh.lock('u'); fh.close(); };
 	let lockp = _common.cache_lock_path('local');
 	let other = hold(lockp);

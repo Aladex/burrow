@@ -367,7 +367,7 @@ function make(extra) {
 	check('and released afterwards', _common.lock_busy(lockfile) === false);
 
 	// Held elsewhere: a flock through an open file of its own.
-	let other = open(lockfile, 'a');
+	let other = open(_common.lock_file(lockfile), 'a');
 	other.lock('xn');
 	let ran = false;
 	r = ctx.lock('session', 60, function() { ran = true; return { ok: true }; });
@@ -817,12 +817,12 @@ no_response();
 		(stat(dir + '/accounts').mode & 0o777) == 0o700 && (stat(dir + '/accounts/wireguard1.json').mode & 0o777) == 0o600);
 	let held = [];
 	as_provider.lock('session', 30, function() {
-		held = filter(lsdir(RUN), (n) => match(n, /^burrow_.*wireguard1\.session\.lock$/));
+		held = filter(lsdir(RUN), (n) => match(n, /^burrow_.*wireguard1\.session\.lock\.flk$/));
 		// The account's lock of the same name is another lock: free here.
 		let r = as_account.lock('session', 30, function() { return 'inner'; });
 		check('the account takes its own lock of the same name while the provider holds its', r == 'inner');
 	});
-	check('the provider\'s lock keeps its old name', length(held) == 1 && held[0] == 'burrow_wireguard1.session.lock');
+	check('the provider\'s lock keeps its old name', length(held) == 1 && held[0] == 'burrow_wireguard1.session.lock.flk');
 	as_provider.progress({ stage: 'p' });
 	as_account.progress({ stage: 'a' });
 	let pp = json(readfile(RUN + '/burrow_wireguard1_fetch_status.json') || 'null');

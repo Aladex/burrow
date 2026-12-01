@@ -172,18 +172,18 @@ function update(fn) {
 	let l = store_lock();
 	if (!l)
 		return false;
-	let ld = load_all();
-	if (ld.error) {
-		_common.release_lock(l);
-		_common.log('registration store refused: ' + ld.error + '; it was left as it is');
-		return false;
-	}
-	fn(ld.all);
-	let ok = io.write_store(ld.all);
-	_common.release_lock(l);
-	if (!ok)
-		_common.log('the registration store could not be written; the previous one is unchanged');
-	return ok;
+	return _common.holding(l, function() {
+		let ld = load_all();
+		if (ld.error) {
+			_common.log('registration store refused: ' + ld.error + '; it was left as it is');
+			return false;
+		}
+		fn(ld.all);
+		let ok = io.write_store(ld.all);
+		if (!ok)
+			_common.log('the registration store could not be written; the previous one is unchanged');
+		return ok;
+	});
 }
 
 // The record of one instance: { provider, account, registration,

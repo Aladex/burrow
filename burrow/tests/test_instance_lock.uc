@@ -59,7 +59,7 @@ let ran = function() { return true; };
 	check('while it lives, the lock is busy', R.with_instance('lk', ran, 0).ok === false);
 	check('a check from this process says so too', _common.lock_busy(LOCK) === true);
 	check('once it let go, the lock is taken', until(() => R.with_instance('lk', ran, 0) === true, 3000));
-	check('and the file stays where it is', stat(LOCK) != null);
+	check('and the file stays where it is', stat(_common.lock_file(LOCK)) != null);
 }
 
 // A holder that ends without letting go: the lock is free at once. With a
@@ -87,7 +87,7 @@ for (let content in [ '1 1\n', sprintf('%d\n', time()), split(_common.lock_owner
 	check('is not taken again by it', _common.acquire_lock(LOCK) == null);
 	// Held through another open file of this very process: busy all the same.
 	_common.release_lock(a);
-	let other = open(LOCK, 'a');
+	let other = open(_common.lock_file(LOCK), 'a');
 	other.lock('xn');
 	check('a lock held through another open file is busy', _common.acquire_lock(LOCK) == null);
 	other.lock('u');
@@ -98,10 +98,70 @@ for (let content in [ '1 1\n', sprintf('%d\n', time()), split(_common.lock_owner
 	check('a lock let go is free', _common.lock_busy(LOCK) === false && length(_common.held_lock_paths()) == 0);
 }
 
-// Two processes taking one lock 100 times each are never in it together.
+// holding(): the locks are let go on every way out of the function, last
+// taken first, an exception included, which then reaches the caller.
+{
+	let a = RUN + '/holding-a.lock', b = RUN + '/holding-b.lock';
+	let ta = _common.acquire_lock(a), tb = _common.acquire_owned_lock(b);
+	let r = _common.holding([ ta, tb ], function() { return 'done'; });
+	check('holding() gives back what the function returned and lets both go', r == 'done' &&
+		length(_common.held_lock_paths()) == 0 && !_common.lock_busy(a) && !_common.lock_busy(b));
+	ta = _common.acquire_lock(a);
+	let thrown = null;
+	try {
+		_common.holding(ta, function() { die('it failed'); });
+	} catch (e) {
+		thrown = e.message;
+	}
+	check('and on an exception lets it go and raises it again', thrown == 'it failed' &&
+		length(_common.held_lock_paths()) == 0 && !_common.lock_busy(a), thrown);
+}
+
+// An upgrade from 0.1.x, whose locks are files of their names with an owner
+// record and no flock (fixtures/locks-0.1.uc), run by a second process.
+{
+	let lk = RUN + '/lock-upgrade.lock', mk = RUN + '/lock-upgrade.held';
+	let helper = (args) => sprintf('%s %s %s -S %s/instance-lock.uc', getenv('UCODE') || 'ucode',
+		getenv('PVT_UCODE_L') || '', args, getenv('PVT_HELPERS'));
+	let run1 = function(args) {
+		let p = require('fs').popen('PVT_TESTS=' + getenv('PVT_TESTS') + ' ' + helper(args) + ' 2>&1', 'r');
+		let out = p ? trim(p.read('all')) : '';
+		if (p)
+			p.close();
+		return out;
+	};
+	// A 0.1.x operation still holding the lock: this version waits for it.
+	unlink(mk);
+	system([ '/bin/sh', '-c', 'PVT_TESTS=' + getenv('PVT_TESTS') + ' ' +
+		helper('-D mode=old-hold -D lock=' + lk + ' -D ms=1200 -D marker=' + mk) + ' >/dev/null 2>&1 &' ]);
+	check('setup: a 0.1.x process holds the lock', until(() => readfile(mk) != null, 3000));
+	check('while it runs, this version finds the lock busy', _common.acquire_lock(lk) == null &&
+		_common.lock_busy(lk) === true);
+	let waited = null;
+	check('and takes it once the 0.1.x holder let go', until(() => (waited = _common.acquire_lock(lk)) != null, 4000));
+	_common.release_lock(waited);
+	// The reverse order: this version holds the lock, and a 0.1.x
+	// operation takes the file of its name and lets it go, removing that
+	// file. The lock stays this version's: another taker finds it busy.
+	for (let kind in [ 'owned', 'plain' ]) {
+		let mine = _common.acquire_lock(lk);
+		let old = run1('-D mode=old-cycle -D kind=' + kind + ' -D lock=' + lk);
+		check(sprintf('a 0.1.x operation (%s lock) that comes and goes, removing its file', kind),
+			old == 'old-held' && readfile(lk) == null, old);
+		let other = run1('-D mode=try -D lock=' + lk);
+		check('leaves this version\'s lock held: a second taker finds it busy', mine != null && other == 'busy', other);
+		_common.release_lock(mine);
+		check('which it takes once the holder lets go', run1('-D mode=try -D lock=' + lk) == 'got');
+	}
+	unlink(mk);
+}
+
+// Two processes taking one lock 100 times each are never in it together,
+// with the file an earlier version left at the lock's name (a time in it).
 {
 	let log = RUN + '/lock-stress.log', lk = RUN + '/lock-stress.lock';
 	unlink(log);
+	writefile(lk, sprintf('%d\n', time() - 10));
 	let cmd = sprintf('%s %s -D mode=stress -D lock=%s -D log=%s -D rounds=100 -S %s/instance-lock.uc',
 		getenv('UCODE') || 'ucode', getenv('PVT_UCODE_L') || '', lk, log, getenv('PVT_HELPERS'));
 	system([ '/bin/sh', '-c', cmd + ' & ' + cmd + ' & wait' ]);

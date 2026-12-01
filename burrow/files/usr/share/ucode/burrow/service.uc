@@ -236,9 +236,10 @@ const STOP_KILL_S = 0.6;
 // ends, if later on a loaded router.
 //
 // What this cannot reach: a process that left the tree before it was first
-// seen (one that double-forked). burrow starts none; on the router procd
-// kills the service's whole cgroup once the daemon exits, and a lock such a
-// process held goes with it (burrow.common: a flock). Every process ever
+// seen (one that double-forked): it can outlive the stop, with any lock it
+// holds. burrow itself never starts one, and procd does not clean up after
+// one either: on OpenWrt 24.10 and 25.12 it signals the daemon's own pid
+// only. Every process ever
 // seen is kept by its identity, so one whose parent went first is still
 // found and a pid taken over by another process is never touched.
 // `io.alive(pid, id)` says whether it still runs; `io.signal(sig, pids)`

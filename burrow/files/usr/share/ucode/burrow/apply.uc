@@ -1611,18 +1611,17 @@ function run_apply(instance) {
 	let started = time();
 	let base = { instance: name, started_at: iso_ts(started),
 		started_at_epoch: started };
-	write_apply_status({ ...base, state: 'running', pid: self_pid(),
-		finished_at: null, result: null, error: null });
-
-	let res;
-	try {
-		res = apply(cursor(), name);
-	} catch (e) {
-		// A throw must not leave the record on 'running' — the UI would wait out
-		// the whole ceiling for an apply that is already over.
-		res = { state: 'failure', error: 'apply error: ' + e };
-	}
-	_common.release_lock(lock);
+	let res = _common.holding(lock, function() {
+		write_apply_status({ ...base, state: 'running', pid: self_pid(),
+			finished_at: null, result: null, error: null });
+		try {
+			return apply(cursor(), name);
+		} catch (e) {
+			// A throw must not leave the record on 'running' — the UI would wait
+			// out the whole ceiling for an apply that is already over.
+			return { state: 'failure', error: 'apply error: ' + e };
+		}
+	});
 
 	let finished = time();
 	write_apply_status({ ...base, pid: null,

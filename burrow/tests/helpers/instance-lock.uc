@@ -12,6 +12,15 @@
 //   -D mode=stress -D lock=<path> -D log=<path> -D rounds=<n>
 //       takes `lock` `rounds` times, waiting for it, and logs entering and
 //       leaving each hold
+//   -D mode=old-hold -D lock=<path> -D ms=<n> -D marker=<path>
+//       takes `lock` as burrow 0.1.x did (fixtures/locks-0.1.uc), writes
+//       `marker` once it holds it, keeps it `ms` milliseconds, and lets it
+//       go as 0.1.x did: removing the file
+//   -D mode=old-cycle -D lock=<path> [-D kind=plain]
+//       takes `lock` as 0.1.x did (an owned lock, or with `kind` a plain
+//       one) and lets it go at once, file and all
+//   -D mode=try -D lock=<path>
+//       takes `lock` once, without waiting, and prints "got" or "busy"
 //   -D mode=rotate
 //       a rotation of `main` that may not wait (rpc), timed by the caller;
 //       prints its answer
@@ -52,6 +61,24 @@ if (global.mode == 'hold') {
 		_common.release_lock(got);
 	}
 	log.close();
+} else if (global.mode == 'old-hold' || global.mode == 'old-cycle') {
+	let OLD = loadfile(getenv('PVT_TESTS') + '/fixtures/locks-0.1.uc')();
+	let plain = global.kind == 'plain';
+	let got = plain ? OLD.acquire_lock(global.lock) : OLD.acquire_owned_lock(global.lock);
+	if (got && global.mode == 'old-hold') {
+		let fh = open(global.marker, 'w');
+		fh.write('held');
+		fh.close();
+		sleep(int(global.ms));
+	}
+	if (got)
+		plain ? OLD.release_lock(got) : OLD.release_owned_lock(got);
+	printf('%s\n', got ? 'old-held' : 'old-busy');
+} else if (global.mode == 'try') {
+	let got = _common.acquire_lock(global.lock);
+	printf('%s\n', got ? 'got' : 'busy');
+	if (got)
+		_common.release_lock(got);
 } else if (global.mode == 'rotate') {
 	printf('%J\n', require('burrow.rotate').rotate(cursor(), 'main', 0));
 }

@@ -219,7 +219,7 @@ const DEAD_PID = 1073741824;
 	// so the retry the user just pressed runs. (Held through a file of its
 	// own and closed without unlocking: what a process that dies does.)
 	_common.release_lock(token);
-	let killed = open(APPLY_LOCK_FILE, 'a');
+	let killed = open(_common.lock_file(APPLY_LOCK_FILE), 'a');
 	killed.lock('xn');
 	killed.close();
 	_apply.write_apply_status({ instance: 'main', state: 'running', pid: DEAD_PID,
@@ -228,7 +228,7 @@ const DEAD_PID = 1073741824;
 	ok('a killed worker\'s lock is free: the next worker runs', after.skipped == null);
 	eq('and records its own run', _apply.read_apply_status().state, 'failed');
 	ok('and lets the lock go', _common.lock_busy(APPLY_LOCK_FILE) === false);
-	ok('the lock file stays: removing a lock file would break the lock', stat(APPLY_LOCK_FILE) != null);
+	ok('the lock file stays: removing a lock file would break the lock', stat(_common.lock_file(APPLY_LOCK_FILE)) != null);
 
 	// A record that is merely absent is NOT evidence of a dead worker: that is
 	// also what a worker which took the lock a millisecond ago looks like.

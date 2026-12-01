@@ -66,7 +66,7 @@ const KEY = 'Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=';
 // Hold a lock as another process would: a flock through an open file of
 // its own, conflicting with any other open file of it, this process's too.
 function hold(path) {
-	let fh = open(path, 'a');
+	let fh = open(C.lock_file(path), 'a');
 	fh.lock('xn');
 	return fh;
 }

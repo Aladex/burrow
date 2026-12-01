@@ -617,23 +617,34 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 		length(filter(x, (s) => s[0] == 'KILL' && index(s, '301') > 0)) == 1, sprintf('%J', x));
 }
 
-// ── a lock file an earlier version left is just a file ───────────────────
-// Locks are flocks (burrow.common): what a lock file holds is never read, so
-// the owner records an earlier version wrote, of a process alive or gone,
-// hold nothing. (A lock whose holder is killed is free at once:
-// test_instance_lock.uc, and the stop in service-stop.sh.)
+// ── a lock file of 0.1.x at a lock's name ────────────────────────────────
+// 0.1.x held a lock by the file of its name, an owner record in it, and no
+// flock (burrow.common legacy_held). A record of a process that still runs
+// makes the lock busy, so a 0.1.x operation still running through an
+// upgrade is waited for; one of a process that is gone, or anything else
+// (a time, as older locks wrote), holds nothing. The file is never changed.
 {
 	let dir = getenv('BURROW_RUN_DIR') || '/tmp';
-	for (let kind in [ 'plain', 'owned' ])
-		for (let rec in [ '1 1', _cmn.lock_owner() ]) {
-			let path = dir + '/test_old_record_' + kind + '.lock';
+	for (let kind in [ 'plain', 'owned' ]) {
+		let path = dir + '/test_old_record_' + kind + '.lock';
+		let take = () => (kind == 'plain') ? _cmn.acquire_lock(path, 600) : _cmn.acquire_owned_lock(path);
+		let give = (t) => (kind == 'plain') ? _cmn.release_lock(t) : _cmn.release_owned_lock(t);
+		let label = (kind == 'plain') ? 'a plain' : 'an owned';
+		for (let rec in [ '1 1', sprintf('%d', time()) ]) {
 			writefile(path, rec + '\n');
-			let got = (kind == 'plain') ? _cmn.acquire_lock(path, 600) : _cmn.acquire_owned_lock(path);
-			ok(sprintf('%s lock file with an old owner record (%s) holds nothing', (kind == 'plain') ? 'a plain' : 'an owned',
-				rec == '1 1' ? 'gone' : 'this process'), got == path);
-			(kind == 'plain') ? _cmn.release_lock(got) : _cmn.release_owned_lock(got);
-			unlink(path);
+			let got = take();
+			ok(sprintf('%s lock whose 0.1.x file names %s is free', label, rec == '1 1' ? 'a process that is gone' : 'no owner (a time)'),
+				got == path && trim(readfile(path)) == rec);
+			give(got);
 		}
+		let live = _cmn.lock_owner();
+		writefile(path, live + '\n');
+		ok(sprintf('%s lock whose 0.1.x file names a process that runs is busy', label), take() == null &&
+			_cmn.lock_busy(path) === true);
+		ok('and the file is left as it was', trim(readfile(path)) == live);
+		unlink(path);
+		unlink(_cmn.lock_file(path));
+	}
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL SERVICE TESTS PASSED');
