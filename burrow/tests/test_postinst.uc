@@ -134,13 +134,16 @@ function same(a, b) {
 // The core postinst with what it knows burrow's processes by tagged, and
 // its waits shortened; null when one of them is not there to tag. The tag is
 // a directory of this run, so the test only ever finds its own processes.
+// The two waits stay apart, so that a drain using the wrong one shows: the
+// daemon fake ends on its own DAEMON_EXIT_S after SIGTERM, later than the
+// grace (with the scans of /proc it takes) and well before the wait.
 const TAG = RUN + '/pkgtest';
 const MOD = 'pkgtest' + split(readfile('/proc/self/stat') || '0', ' ')[0] + 'burrow.';
 function tagged(text) {
 	let swaps = [ [ '\tbin=/usr/bin/burrow-\n', '\tbin=' + TAG + '/usr/bin/burrow-\n' ],
 		[ '\tmods=/usr/share/ucode/burrow/\n', '\tmods=' + TAG + '/usr/share/ucode/burrow/\n' ],
 		[ '\tmod=burrow.\n', '\tmod=' + MOD + '\n' ],
-		[ '\twait_s=30\n', '\twait_s=1\n' ], [ '\tgrace_s=5\n', '\tgrace_s=1\n' ] ];
+		[ '\twait_s=30\n', '\twait_s=12\n' ], [ '\tgrace_s=5\n', '\tgrace_s=1\n' ] ];
 	for (let s in swaps) {
 		let at = index(text, s[0]);
 		if (at < 0)
@@ -173,8 +176,11 @@ function alive(pid) {
 
 // burrow's programs and modules, tagged. A worker records the SIGTERM it
 // gets and ends; the daemon records it and goes on (as one blocked would),
-// so that only SIGKILL ends it; TERMS shows SIGTERM came first.
+// and ends by itself only DAEMON_EXIT_S later, recording that too: ended
+// without that record, SIGKILL ended it, once the grace had run out. TERMS
+// shows SIGTERM came first.
 const TERMS = TAG + '/terms';
+const DAEMON_EXIT_S = 7;
 const UCODE = getenv('UCODE') || 'ucode';
 const FIFO = TAG + '/fifo';
 function make_programs() {
@@ -185,10 +191,18 @@ function make_programs() {
 		'trap \'echo "apply $$" >> ' + TERMS + '; exit 0\' TERM\n' +
 		'while :; do /bin/sleep 1 & wait $!; done\n');
 	writefile(TAG + '/usr/bin/burrow-service', 'import os, signal, time\n' +
+		'end = None\n' +
 		'def term(sig, frame):\n' +
+		'    global end\n' +
 		'    open("' + TERMS + '", "a").write("service %d\\n" % os.getpid())\n' +
+		'    if end is None:\n' +
+		'        end = time.monotonic() + ' + DAEMON_EXIT_S + '\n' +
 		'signal.signal(signal.SIGTERM, term)\n' +
-		'while True:\n    time.sleep(1)\n');
+		'while True:\n' +
+		'    time.sleep(0.1)\n' +
+		'    if end is not None and time.monotonic() >= end:\n' +
+		'        open("' + TERMS + '", "a").write("service-exit %d\\n" % os.getpid())\n' +
+		'        os._exit(0)\n');
 	writefile(TAG + '/usr/share/ucode/burrow/job.uc', 'sleep(60000);\n');
 	writefile(TAG + '/usr/share/ucode/burrow/common.uc', '// burrow\n');
 	writefile(TAG + '/usr/bin/burrow-parent', '#!/bin/sh\nsh "$@"\necho "rc=$?"\n');
@@ -380,6 +394,10 @@ for (let pkg in PACKAGES) {
 				ok('SIGTERM first: the worker ends on it, and the daemon that ignores it gets SIGKILL after it',
 					index(terms, 'apply ' + f.burrow[0]) >= 0 && index(terms, 'service ' + f.burrow[2]) >= 0,
 					sprintf('%J', terms));
+				ok(sprintf('SIGKILL once the grace has run out, not the wait: the daemon is killed before it ' +
+					'would have ended by itself (%d s after SIGTERM)', DAEMON_EXIT_S),
+					index(terms, 'service ' + f.burrow[2]) >= 0 && index(terms, 'service-exit ' + f.burrow[2]) < 0 &&
+					!alive(f.burrow[2]), sprintf('%J', terms));
 				ok('and touches nothing else: what only names burrow\'s files, nor the processes it runs from',
 					length(spared) == 5 && r.out == 'rc=0', sprintf('%J', { spared: spared, out: r.out }));
 				unlink(WATCH);
