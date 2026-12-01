@@ -941,6 +941,9 @@ function lock_owner() {
 // a lock of this one with it. A process holds a lock once: a second take of
 // one this process holds fails, as one held by another does.
 const FLOCK_SUFFIX = '.flk';
+// The age after which 0.1.x took a plain lock of its own for abandoned when
+// its caller named none (legacy_held).
+const LEGACY_PLAIN_MAX_AGE = 600;
 let held_locks = {};
 
 function lock_file(path) {
@@ -949,20 +952,28 @@ function lock_file(path) {
 
 // For upgrades from 0.1.x, whose operations may still be running when this
 // version starts; it can go once no such version is in the field. 0.1.x held
-// a lock by the file of its name, writing "<pid> <start time>" in it, and no
-// flock. While that file names a process that still runs (not a zombie,
-// not another process on a reused pid), the lock is busy. The file is only
-// read: never written, removed or taken over. One that names a process that
-// is gone, holds anything else (a time, as older locks wrote), cannot be
-// read, or is not there, holds nothing.
-function legacy_held(path) {
+// a lock by the file of its name, and no flock. An owned lock wrote
+// "<pid> <start time>" in it: while that names a process that still runs
+// (not a zombie, not another process on a reused pid), the lock is busy. A
+// plain lock wrote the time: given the lock's `max_age` (plain locks only),
+// it is busy until the file is older than that, by its modification time,
+// as 0.1.x itself judged it. The file is only read: never written, removed
+// or taken over. One that names a process that is gone, an aged one, one
+// with anything else in it, one that cannot be read, or none holds nothing.
+function legacy_held(path, max_age) {
 	let raw = readfile(path, 64);
-	let m = raw ? match(trim(raw), /^([0-9]+) ([0-9]+)$/) : null;
-	return m ? process_running(m[1], m[0]) : false;
+	let line = raw ? trim(raw) : '';
+	let m = match(line, /^([0-9]+) ([0-9]+)$/);
+	if (m)
+		return process_running(m[1], m[0]);
+	if (max_age == null || !match(line, /^[0-9]+$/))
+		return false;
+	let st = stat(path);
+	return st != null && (!st.mtime || time() - st.mtime <= max_age);
 }
 
-function lock_take(path, wait) {
-	if (!path || held_locks[path] || legacy_held(path))
+function lock_take(path, wait, max_age) {
+	if (!path || held_locks[path] || legacy_held(path, max_age))
 		return null;
 	let fh = open(lock_file(path), 'ae', 0o600);
 	if (!fh)
@@ -999,9 +1010,10 @@ function drop_inherited_locks() {
 }
 
 // Whether `path` is locked by anyone, this process included: a check that
-// takes the lock and lets it go at once, never waiting.
-function lock_busy(path) {
-	if (held_locks[path] || legacy_held(path))
+// takes the lock and lets it go at once, never waiting. `max_age` is that of
+// a plain lock (legacy_held), none for an owned one.
+function lock_busy(path, max_age) {
+	if (held_locks[path] || legacy_held(path, max_age))
 		return true;
 	let fh = open(lock_file(path), 'ae', 0o600);
 	if (!fh)
@@ -1016,7 +1028,7 @@ function lock_busy(path) {
 // Take `path` now, or null when it is held. `max_age` is no longer
 // consulted (a lock never outlives its holder) and stays for its callers.
 function acquire_lock(path, max_age) {
-	return lock_take(path, false);
+	return lock_take(path, false, max_age || LEGACY_PLAIN_MAX_AGE);
 }
 
 function release_lock(token) {

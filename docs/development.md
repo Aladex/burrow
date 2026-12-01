@@ -125,9 +125,11 @@ or the daemon, which live long, lets it go on an exception too
 burrow 0.1.x held a lock by creating the file of the lock's name, with no
 flock, and removed that file on release. So that an operation of 0.1.x
 still running during an upgrade is waited for, a lock is busy while that
-file names a process that is still running (its pid and start time). The
-file is only read, never changed or removed; one that names a process that
-is gone, or that holds a time (as 0.1.x plain locks did), blocks nothing.
+file names a process that is still running (its pid and start time, as
+0.1.x owned locks wrote), or, for a plain lock, while a file holding a time
+(as 0.1.x plain locks wrote) is younger than the lock's maximum age, as
+0.1.x itself judged it. The file is only read, never changed or removed;
+one that names a process that is gone, or an older one, blocks nothing.
 This check can go once no 0.1.x is installed anywhere.
 
 On SIGTERM `burrow-service` stops its jobs by their process trees, read

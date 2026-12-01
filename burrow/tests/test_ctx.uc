@@ -376,10 +376,17 @@ function make(extra) {
 	check('without calling the function', ran === false);
 	other.lock('u');
 	other.close();
-	// A lock file an earlier version left (a time in it) holds nothing.
+	// A plain lock file of 0.1.x (a time in it) holds the lock until it is
+	// older than the lock's max_age, as 0.1.x judged it; then nothing.
 	writefile(lockfile, sprintf('%d\n', time()));
 	r = ctx.lock('session', 60, function() { return { ok: true }; });
-	check('an old lock file holds nothing', r && r.ok === true);
+	check('a fresh 0.1.x lock file holds the lock', r && r.ok === false && r.error && r.error.code == 'busy',
+		sprintf('%J', r));
+	system([ 'touch', '-d', sprintf('@%d', time() - 61), lockfile ]);
+	r = ctx.lock('session', 60, function() { return { ok: true }; });
+	check('one older than max_age holds nothing, and is left as it was', r && r.ok === true &&
+		readfile(lockfile) != null);
+	unlink(lockfile);
 
 	let threw = false;
 	try {

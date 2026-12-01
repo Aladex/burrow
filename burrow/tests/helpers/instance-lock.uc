@@ -19,6 +19,9 @@
 //   -D mode=old-cycle -D lock=<path> [-D kind=plain]
 //       takes `lock` as 0.1.x did (an owned lock, or with `kind` a plain
 //       one) and lets it go at once, file and all
+//   -D mode=old-leave -D lock=<path>
+//       takes `lock` as a 0.1.x plain lock and ends without letting it go,
+//       as a killed 0.1.x worker did: its file stays
 //   -D mode=try -D lock=<path>
 //       takes `lock` once, without waiting, and prints "got" or "busy"
 //   -D mode=rotate
@@ -74,6 +77,9 @@ if (global.mode == 'hold') {
 	if (got)
 		plain ? OLD.release_lock(got) : OLD.release_owned_lock(got);
 	printf('%s\n', got ? 'old-held' : 'old-busy');
+} else if (global.mode == 'old-leave') {
+	let OLD = loadfile(getenv('PVT_TESTS') + '/fixtures/locks-0.1.uc')();
+	printf('%s\n', OLD.acquire_lock(global.lock) ? 'old-held' : 'old-busy');
 } else if (global.mode == 'try') {
 	let got = _common.acquire_lock(global.lock);
 	printf('%s\n', got ? 'got' : 'busy');

@@ -153,15 +153,38 @@ for (let content in [ '1 1\n', sprintf('%d\n', time()), split(_common.lock_owner
 		_common.release_lock(mine);
 		check('which it takes once the holder lets go', run1('-D mode=try -D lock=' + lk) == 'got');
 	}
+	// A plain lock of 0.1.x holds a time, not an owner: it is held until the
+	// file is older than the lock's max_age, as 0.1.x itself judged it.
+	unlink(mk);
+	system([ '/bin/sh', '-c', 'PVT_TESTS=' + getenv('PVT_TESTS') + ' ' +
+		helper('-D mode=old-hold -D kind=plain -D lock=' + lk + ' -D ms=1200 -D marker=' + mk) + ' >/dev/null 2>&1 &' ]);
+	check('setup: a 0.1.x process holds a plain lock', until(() => readfile(mk) != null, 3000));
+	check('while its file is fresh, this version finds it busy', _common.acquire_lock(lk, 600) == null &&
+		_common.lock_busy(lk, 600) === true);
+	let one = null;
+	check('once the 0.1.x holder let go (removing its file), this version takes it',
+		until(() => (one = _common.acquire_lock(lk, 600)) != null, 4000));
+	check('and only one taker gets it', run1('-D mode=try -D lock=' + lk) == 'busy');
+	_common.release_lock(one);
+	let left = run1('-D mode=old-leave -D lock=' + lk);
+	check('a 0.1.x plain lock left by a worker that died is busy while fresh', left == 'old-held' &&
+		readfile(lk) != null && _common.acquire_lock(lk, 600) == null);
+	system([ 'touch', '-d', sprintf('@%d', time() - 601), lk ]);
+	let aged = _common.acquire_lock(lk, 600);
+	check('and free once older than max_age, the file left as it was', aged != null && readfile(lk) != null);
+	_common.release_lock(aged);
+	unlink(lk);
 	unlink(mk);
 }
 
 // Two processes taking one lock 100 times each are never in it together,
-// with the file an earlier version left at the lock's name (a time in it).
+// with the file an earlier version left at the lock's name (a time in it,
+// older than max_age: abandoned).
 {
 	let log = RUN + '/lock-stress.log', lk = RUN + '/lock-stress.lock';
 	unlink(log);
-	writefile(lk, sprintf('%d\n', time() - 10));
+	writefile(lk, sprintf('%d\n', time() - 700));
+	system([ 'touch', '-d', sprintf('@%d', time() - 700), lk ]);
 	let cmd = sprintf('%s %s -D mode=stress -D lock=%s -D log=%s -D rounds=100 -S %s/instance-lock.uc',
 		getenv('UCODE') || 'ucode', getenv('PVT_UCODE_L') || '', lk, log, getenv('PVT_HELPERS'));
 	system([ '/bin/sh', '-c', cmd + ' & ' + cmd + ' & wait' ]);

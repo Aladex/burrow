@@ -621,8 +621,10 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 // 0.1.x held a lock by the file of its name, an owner record in it, and no
 // flock (burrow.common legacy_held). A record of a process that still runs
 // makes the lock busy, so a 0.1.x operation still running through an
-// upgrade is waited for; one of a process that is gone, or anything else
-// (a time, as older locks wrote), holds nothing. The file is never changed.
+// upgrade is waited for; one of a process that is gone holds nothing. A
+// time, as 0.1.x plain locks wrote, holds a plain lock until the file is
+// older than the lock's max_age, and an owned one not at all. The file is
+// never changed.
 {
 	let dir = getenv('BURROW_RUN_DIR') || '/tmp';
 	for (let kind in [ 'plain', 'owned' ]) {
@@ -630,13 +632,25 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 		let take = () => (kind == 'plain') ? _cmn.acquire_lock(path, 600) : _cmn.acquire_owned_lock(path);
 		let give = (t) => (kind == 'plain') ? _cmn.release_lock(t) : _cmn.release_owned_lock(t);
 		let label = (kind == 'plain') ? 'a plain' : 'an owned';
-		for (let rec in [ '1 1', sprintf('%d', time()) ]) {
-			writefile(path, rec + '\n');
-			let got = take();
-			ok(sprintf('%s lock whose 0.1.x file names %s is free', label, rec == '1 1' ? 'a process that is gone' : 'no owner (a time)'),
-				got == path && trim(readfile(path)) == rec);
-			give(got);
-		}
+		writefile(path, '1 1\n');
+		let got = take();
+		ok(sprintf('%s lock whose 0.1.x file names a process that is gone is free', label),
+			got == path && trim(readfile(path)) == '1 1');
+		give(got);
+		let stamp = sprintf('%d', time());
+		writefile(path, stamp + '\n');
+		got = take();
+		if (kind == 'plain')
+			ok('a plain lock whose 0.1.x file holds a time is busy while the file is younger than max_age',
+				got == null && _cmn.lock_busy(path, 600) === true && trim(readfile(path)) == stamp);
+		else
+			ok('an owned lock whose 0.1.x file holds a time is free', got == path && trim(readfile(path)) == stamp);
+		give(got);
+		system([ 'touch', '-d', sprintf('@%d', time() - 601), path ]);
+		got = take();
+		ok(sprintf('%s lock whose 0.1.x file holds a time older than max_age is free', label),
+			got == path && trim(readfile(path)) == stamp);
+		give(got);
 		let live = _cmn.lock_owner();
 		writefile(path, live + '\n');
 		ok(sprintf('%s lock whose 0.1.x file names a process that runs is busy', label), take() == null &&
