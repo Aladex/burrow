@@ -537,5 +537,92 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	unlink(state_lock_path);
 }
 
+// ── stopping the daemon's jobs ───────────────────────────────────────────
+// stop_jobs on a made-up host: its clock advances only when the code pauses,
+// and a pause costs `cost` seconds of it however short it asks for, as on a
+// loaded router where every scan of /proc takes its time.
+{
+	let SVC = require('burrow.service');
+	let run = function(procs, cost, deaf) {
+		let t = 0, sent = [], sleeps = 0, logged = [];
+		let living = {};
+		for (let p, id in procs)
+			living[p] = true;
+		let killed_at = null;
+		let r = SVC.stop_jobs({
+			scan: () => {
+				let out = {};
+				for (let p, id in procs)
+					if (living[p] && !(deaf.hidden && deaf.hidden[p]))
+						out[p] = id;
+				return out;
+			},
+			alive: (p, id) => living[p] === true,
+			signal: (sig, pids) => {
+				push(sent, [ sig, ...pids ]);
+				for (let p in pids)
+					if (sig == 'KILL' || !(deaf[p]))
+						living[p] = false;
+				if (sig == 'KILL')
+					killed_at = t;
+			},
+			mono: () => t,
+			sleep: (ms) => { sleeps++; t += cost; },
+			log: (m) => push(logged, m)
+		});
+		return { r: r, sent: sent, sleeps: sleeps, killed_at: killed_at, logged: logged, t: t };
+	};
+	let x = run({ '100': '100 1', '101': '101 1' }, 0.05, {});
+	ok('jobs that end on SIGTERM are not killed', length(x.r) == 0 && length(filter(x.sent, (s) => s[0] == 'KILL')) == 0 &&
+		x.sent[0][0] == 'TERM' && length(x.sent[0]) == 3);
+	// A process that ignores SIGTERM, on a host where each pause costs 0.3 s:
+	// killed when 1.5 s have passed, not after thirty pauses.
+	x = run({ '200': '200 1' }, 0.3, { '200': true });
+	ok('one that ignores SIGTERM is killed at the deadline, measured on the clock',
+		x.killed_at != null && x.killed_at >= SVC.STOP_TERM_S && x.killed_at < SVC.STOP_TERM_S + 0.3 && x.sleeps < 10,
+		sprintf('%J', x));
+	ok('it is told once, then killed once', length(filter(x.sent, (s) => s[0] == 'TERM')) == 1 &&
+		length(filter(x.sent, (s) => s[0] == 'KILL')) == 1 && length(x.logged) == 1);
+	// A process no longer in the tree (its parent went first) is still
+	// stopped: it was seen.
+	x = (function() {
+		let procs = { '300': '300 1', '301': '301 1' };
+		let living = { '300': true, '301': true }, t = 0, sent = [], scans = 0;
+		SVC.stop_jobs({
+			scan: () => { scans++; let o = {}; if (scans == 1) o['301'] = '301 1'; if (living['300']) o['300'] = '300 1'; return o; },
+			alive: (p, id) => living[p] === true,
+			signal: (sig, pids) => { push(sent, [ sig, ...pids ]); for (let p in pids) if (sig == 'KILL' || p == '300') living[p] = false; },
+			mono: () => t, sleep: (ms) => { t += 0.1; }, log: () => null
+		});
+		return sent;
+	})();
+	ok('a process gone from the tree after it was seen is still killed',
+		length(filter(x, (s) => s[0] == 'KILL' && index(s, '301') > 0)) == 1, sprintf('%J', x));
+}
+
+// ── a lock whose holder was killed is free at once ─────────────────────
+// burrow-service kills what of a job does not end on a stop: the lock files
+// it held stay behind, naming an owner that is gone, and the next taker must
+// not wait out an age for them.
+{
+	let dir = getenv('BURROW_RUN_DIR') || '/tmp';
+	// A process that has ended: a shell that reports its own pid and exits.
+	let p = popen('sh -c \'echo $$\'', 'r');
+	let dead_pid = trim(p.read('all'));
+	p.close();
+	let dead = dead_pid + ' 12345';
+	for (let kind in [ 'plain', 'owned' ]) {
+		let path = dir + '/test_dead_owner_' + kind + '.lock';
+		writefile(path, dead + '\n');
+		let got = (kind == 'plain') ? _cmn.acquire_lock(path, 600) : _cmn.acquire_owned_lock(path);
+		ok(sprintf('%s lock its dead owner left is taken at once', (kind == 'plain') ? 'a plain' : 'an owned'), got == path &&
+			trim(readfile(path)) == _cmn.lock_owner());
+		// Held by a live owner (this process), it is not.
+		let again = (kind == 'plain') ? _cmn.acquire_lock(path, 600) : _cmn.acquire_owned_lock(path);
+		ok(sprintf('while %s lock with a live owner is not', (kind == 'plain') ? 'a plain' : 'an owned'), again == null);
+		unlink(path);
+	}
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL SERVICE TESTS PASSED');
 exit(fails ? 1 : 0);

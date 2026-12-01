@@ -55,11 +55,6 @@ function stop() {
 }
 signal('SIGTERM', stop);
 signal('SIGINT', stop);
-// How long the daemon waits for its job children to finish after passing
-// the stop on: inside procd's five seconds between SIGTERM and SIGKILL.
-// Each job gives back what it holds as it ends; a rotation that already
-// wrote a peer finishes it (burrow.rotate restores or keeps it).
-const STOP_WAIT_MS = 3500;
 
 // The daemon's own standard output and error, which procd hands to the
 // system log (at info and error level), as paths a child can open.
@@ -94,38 +89,54 @@ function run_task(fn, done) {
 	return t;
 }
 
-// Whether process `pid` has ended (gone, or a zombie not yet reaped).
-function ended(pid) {
+// Whether process `pid`, known by its identity `id` ("<pid> <start time>",
+// burrow.common process_identity), is still running: not gone, not a
+// zombie, and not another process that took its pid over.
+function running_as(pid, id) {
 	let st = readfile('/proc/' + pid + '/stat');
-	return !st || match(st, /^[0-9]+ \(.*\) Z /) != null;
+	if (!st || match(st, /^[0-9]+ \(.*\) Z /) != null)
+		return false;
+	return _common.process_identity(pid) === id;
 }
 
-// The processes job child `pid` is waiting on that are only waits: a
-// request's curl and a pause's sleep, directly or through the shell that
-// started them (which execs them or not, depending on the shell). A child
-// cannot end them itself: its handler runs only once the command returns.
-// Any other command it runs is left to finish: it is bounded, and may be
-// in the middle of a change.
-const WAITS = { curl: true, sleep: true };
-function waits_of(pid) {
-	let parent = {}, waits = [];
+// The processes of the job children `roots`, as { pid: identity }: each
+// child and everything under it, whatever it runs (curl, a pause's sleep,
+// openssl, wg, ubus). A whole job is what a stop ends, so no blocking call
+// has to be known in advance; the tree stands in for the process group
+// ucode cannot give a child of its own.
+function job_trees(roots) {
+	let kids = {};
 	for (let d in (lsdir('/proc') || [])) {
 		if (!match(d, /^[0-9]+$/))
 			continue;
-		let m = match(readfile('/proc/' + d + '/stat') || '', /^([0-9]+) \((.*)\) [A-Za-z] ([0-9]+) /);
-		if (!m)
-			continue;
-		parent[m[1]] = m[3];
-		if (WAITS[m[2]])
-			push(waits, m[1]);
+		let raw = readfile('/proc/' + d + '/stat') || '';
+		let i = rindex(raw, ')');
+		let f = (i >= 0) ? split(trim(substr(raw, i + 1)), ' ') : [];
+		if (length(f) > 1) {
+			if (!kids[f[1]])
+				kids[f[1]] = [];
+			push(kids[f[1]], d);
+		}
 	}
-	return filter(waits, function(w) {
-		let p = parent[w];
-		for (let depth = 0; p != null && depth < 4; depth++, p = parent[p])
-			if (p == '' + pid)
-				return true;
-		return false;
-	});
+	let out = {}, todo = map(roots, (r) => '' + r);
+	while (length(todo)) {
+		let p = shift(todo);
+		if (out[p] != null)
+			continue;
+		let id = _common.process_identity(p);
+		if (!id)
+			continue;
+		out[p] = id;
+		for (let k in (kids[p] || []))
+			push(todo, k);
+	}
+	return out;
+}
+
+// Seconds on the monotonic clock (burrow.common clock.mono).
+function mono() {
+	let t = _common.clock.mono();
+	return (t == null) ? 0 : t;
 }
 
 // When this daemon last started a refresh of each provider's list, by
@@ -306,33 +317,22 @@ tick();
 if (!_common.stop_requested())
 	uloop.run();
 
-// Stopping: each job child still running is asked to stop as well, the
-// curl or sleep it waits on is ended (again, should it start another), and
-// the daemon leaves once every job has ended and given back what it holds.
-// One that has not by STOP_WAIT_MS is named, and the stop is not reported
-// done.
-let pids = [], told = {};
+// Stopping: every process of every job still running is asked to stop
+// (the job child unwinds on its stop flag, a tool it waits on ends), and
+// what is still there after burrow.service STOP_TERM_S is killed. A job that
+// ends gives back what it holds as it goes (a rotation that already wrote a
+// peer restores or keeps it); one that is killed leaves its lock files to an
+// owner that is gone, which the next taker recognises at once
+// (burrow.common acquire_lock).
+let roots = map(filter(tasks, (t) => !t.finished()), (t) => t.pid());
 for (let t in tasks)
-	if (!t.finished()) {
-		push(pids, t.pid());
+	if (!t.finished())
 		t.kill();
-	}
-for (let waited = 0; ; waited += 50) {
-	let alive = filter(pids, (p) => !ended(p));
-	if (!length(alive))
-		break;
-	if (waited >= STOP_WAIT_MS) {
-		log('stopping: job ' + join(', ', alive) + ' did not finish in time');
-		exit(1);
-	}
-	// Each wait is told once: a second signal could cut short what it does
-	// on the first (curl closing its connection).
-	for (let p in alive) {
-		let w = filter(waits_of(p), (x) => !told[x]);
-		for (let x in w)
-			told[x] = true;
-		if (length(w))
-			system([ 'kill', '-TERM', ...w ]);
-	}
-	sleep(50);
-}
+_service.stop_jobs({
+	scan: () => job_trees(roots),
+	alive: running_as,
+	signal: (sig, pids) => system([ 'kill', '-' + sig, ...pids ]),
+	mono: mono,
+	sleep: sleep,
+	log: log
+});

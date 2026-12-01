@@ -20,8 +20,15 @@
 #            handshake) and waiting out the pause before trying again: the
 #            child, its sleep and its locks must all be gone. By SIGTERM, as
 #            procd sends, and by SIGINT.
+#   tool   — a list refresh in a job child blocked in a tool (an openssl that
+#            takes 20 s): the whole job ends, the tool included.
+#   deaf   — a list refresh whose curl ignores SIGTERM: what is left at the
+#            daemon's deadline is killed.
 #
-# Each must end within STOP_LIMIT_MS of the signal.
+# The first four must end within STOP_LIMIT_MS of the signal, tool and deaf
+# (which wait out the deadline) within KILL_LIMIT_MS. After every one nothing
+# is left running and no lock is held: a lock file left behind names an owner
+# that is gone, and is taken at once.
 
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -29,6 +36,7 @@ repo=$(cd "$here/../.." && pwd)
 B=${ULOOP_UCODE:?set ULOOP_UCODE to a ucode build directory with uloop.so}
 [ -f "$B/uloop.so" ] || { echo "no uloop.so in $B" >&2; exit 2; }
 STOP_LIMIT_MS=${STOP_LIMIT_MS:-1500}
+KILL_LIMIT_MS=${KILL_LIMIT_MS:-2500}
 # The real sleep, found before the stubs come first on PATH.
 real_sleep=$(command -v sleep)
 work=$(mktemp -d "${TMPDIR:-/tmp}/burrow-stop.XXXXXX") || exit 1
@@ -81,6 +89,33 @@ printf '#!/bin/sh\necho $$ >> "$BURROW_RUN_DIR/backoff-sleep.pids"\nexec "%s" "$
 	> "$work/backoffbin/sleep"
 chmod +x "$work/backoffbin/curl" "$work/backoffbin/sleep"
 
+# A tool that takes its time (the provider runs it before its request), and a
+# curl that ignores SIGTERM. Each says it is there.
+mkdir -p "$work/toolbin" "$work/deafbin"
+cat > "$work/toolbin/openssl" <<'PY'
+#!/usr/bin/env python3
+import os, time
+open(os.environ['BURROW_RUN_DIR'] + '/tool.pids', 'a').write('%d\n' % os.getpid())
+time.sleep(20)
+PY
+cat > "$work/deafbin/curl" <<'PY'
+#!/usr/bin/env python3
+import os, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+open(os.environ['BURROW_RUN_DIR'] + '/deaf.pids', 'a').write('%d\n' % os.getpid())
+time.sleep(60)
+PY
+chmod +x "$work/toolbin/openssl" "$work/deafbin/curl"
+
+# Whether a lock file is free: taken by a fresh process at once (and let go).
+cat > "$work/take.uc" <<'UC'
+const C = require('burrow.common');
+let got = C.acquire_owned_lock(ARGV[0]);
+if (got)
+	C.release_owned_lock(got);
+print(got ? 'free\n' : 'held\n');
+UC
+
 KEY='MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE='
 
 # Whether the case's daemon is ready to be stopped (see run_case).
@@ -88,6 +123,10 @@ ready() {
 	case "$name" in
 	slow)
 		w=$(head -n 1 "$dir/run/slow-curl.pids" 2>/dev/null)
+		case "$w" in ''|*[!0-9]*) return 1 ;; esac
+		kill -0 "$w" 2>/dev/null ;;
+	tool|deaf)
+		w=$(tail -n 1 "$dir/run/$name.pids" 2>/dev/null)
 		case "$w" in ''|*[!0-9]*) return 1 ;; esac
 		kill -0 "$w" 2>/dev/null ;;
 	backoff)
@@ -123,9 +162,13 @@ EOF
 	path="$here/stubs:$PATH"
 	[ "$name" = slow ] && path="$work/slowbin:$path"
 	[ "$name" = backoff ] && path="$work/backoffbin:$path"
+	[ "$name" = tool ] && path="$work/toolbin:$path"
+	[ "$name" = deaf ] && path="$work/deafbin:$path"
+	exec_first=''
+	[ "$name" = tool ] && exec_first=1
 	# A session of its own, so whatever it leaves running can be found.
 	env BURROW_RUN_DIR="$dir/run" BURROW_STATE_DIR="$dir/state" BURROW_MOCK_UCI="$dir/uci.json" \
-		PATH="$path" LC_ALL=C \
+		PATH="$path" LC_ALL=C BURROW_LOCAL_EXEC_FIRST="$exec_first" \
 		setsid "$B/ucode" -L "$here/mocks/*.uc" -L "$repo/burrow/files/usr/share/ucode/*.uc" \
 		-L "$here/fixtures/loader/*.uc" -L "$B/*.so" "$repo/burrow/files/usr/bin/burrow-service" \
 		>"$dir/stdout" 2>"$dir/stderr" &
@@ -168,16 +211,28 @@ EOF
 	# procd, where it gives a service a cgroup, kills whatever is left of it
 	# at once: what a job child holds then stays held.
 	[ -n "$left" ] && kill -KILL $left 2>/dev/null
-	check "$name ($sig): it is gone within ${STOP_LIMIT_MS} ms of SIG$sig" \
-		"$( [ $gone = 1 ] && [ $took -le "$STOP_LIMIT_MS" ] && echo 0 || echo 1)" "${took} ms"
+	limit=$STOP_LIMIT_MS
+	case "$name" in tool|deaf) limit=$KILL_LIMIT_MS ;; esac
+	check "$name ($sig): it is gone within ${limit} ms of SIG$sig" \
+		"$( [ $gone = 1 ] && [ $took -le "$limit" ] && echo 0 || echo 1)" "${took} ms"
 	"$real_sleep" 0.2
 	check "$name ($sig): and nothing it started is left running" "$( [ -z "$left" ] && echo 0 || echo 1)" "$left"
+	# No lock is held: every lock file left names an owner that is gone, and a
+	# fresh process takes it at once. (The lock case's own file stands for
+	# another process and is not the daemon's.)
+	held=''
+	for f in "$dir"/run/*.lock; do
+		[ -e "$f" ] || continue
+		[ "$name" = lock ] && [ "${f##*/}" = burrow_rotate_state_main.lock ] && continue
+		r=$(env BURROW_RUN_DIR="$dir/run" BURROW_STATE_DIR="$dir/state" "$B/ucode" -L "$here/mocks/*.uc" \
+			-L "$repo/burrow/files/usr/share/ucode/*.uc" -L "$B/*.so" "$work/take.uc" "$f" 2>&1)
+		[ "$r" = free ] || held="$held${f##*/}($r) "
+	done
+	check "$name ($sig): and no lock is held" "$( [ -z "$held" ] && echo 0 || echo 1)" "$held"
 	if [ "$name" = backoff ]; then
 		sleep_pid=$(tail -n 1 "$dir/run/backoff-sleep.pids")
 		check "backoff ($sig): the sleep of the pause was ended" \
 			"$( ! kill -0 "$sleep_pid" 2>/dev/null && echo 0 || echo 1)"
-		locks=$(cd "$dir/run" && ls burrow_local_cache.lock burrow_refresh_slot.lock 2>/dev/null | tr '\n' ' ')
-		check "backoff ($sig): the locks the refresh took are given back" "$( [ -z "$locks" ] && echo 0 || echo 1)" "$locks"
 		check "backoff ($sig): no request is tried, nor pause slept, after the stop" \
 			"$( [ "$(grep -c . "$dir/run/backoff-sleep.pids")" = 2 ] && echo 0 || echo 1)"
 	fi
@@ -185,21 +240,21 @@ EOF
 		curl_pid=$(head -n 1 "$dir/run/slow-curl.pids")
 		check "slow: the curl of the job child was ended" \
 			"$( ! kill -0 "$curl_pid" 2>/dev/null && echo 0 || echo 1)"
-		locks=$(cd "$dir/run" && ls burrow_local_cache.lock burrow_refresh_slot.lock 2>/dev/null | tr '\n' ' ')
-		check "slow: the locks the refresh took are given back" "$( [ -z "$locks" ] && echo 0 || echo 1)" "$locks"
 	fi
 	# Whatever is still there is the test's to clean up, not the next case's.
 	kill "$guard" 2>/dev/null
-	for f in "$dir/run/slow-sleep.pids" "$dir/run/slow-curl.pids"; do
+	for f in "$dir/run/slow-sleep.pids" "$dir/run/slow-curl.pids" "$dir/run/tool.pids" "$dir/run/deaf.pids"; do
 		[ -f "$f" ] && kill -KILL $(cat "$f") 2>/dev/null
 	done
 	wait "$guard" 2>/dev/null
 }
 
-for c in idle slow lock backoff; do
+for c in idle slow lock backoff tool deaf; do
 	run_case "$c"
 done
-run_case backoff INT
+for c in backoff tool deaf; do
+	run_case "$c" INT
+done
 
 [ "$fails" = 0 ] && echo "ALL SERVICE STOP TESTS PASSED" || echo "$fails FAILED"
 [ "$fails" = 0 ]

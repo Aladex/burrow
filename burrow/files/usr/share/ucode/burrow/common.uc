@@ -886,27 +886,6 @@ function atomic_write(path, data, perm) {
 	return true;
 }
 
-// O_EXCL lock file with stale-lock reclamation. Returns the path token or
-// null when the lock is held by someone else.
-function acquire_lock(path, max_age) {
-	max_age = max_age || 600;
-	let fh = open(path, 'wx');
-	if (!fh) {
-		// Reclaim a lock left behind by a killed worker; without this a crash
-		// would block rotation forever.
-		let st = stat(path);
-		if (st && st.mtime && (time() - st.mtime) > max_age) {
-			unlink(path);
-			fh = open(path, 'wx');
-		}
-	}
-	if (!fh)
-		return null;
-	fh.write(sprintf('%d\n', time()));
-	fh.close();
-	return path;
-}
-
 function release_lock(token) {
 	if (token)
 		unlink(token);
@@ -1010,6 +989,29 @@ function release_owned_lock(token) {
 		unlink(token);
 }
 
+// O_EXCL lock file with stale-lock reclamation. Returns the path token or
+// null when the lock is held by someone else.
+//
+// The file names its holder (lock_owner), so a lock a killed process left
+// behind is taken at once rather than after `max_age`: burrow-service kills
+// what of a job does not end on a stop, locks and all. Past `max_age` a lock
+// is taken whoever holds it, as before: a holder that long is hung.
+function acquire_lock(path, max_age) {
+	max_age = max_age || 600;
+	let fh = open(path, 'wx');
+	if (!fh) {
+		let held = trim(readfile(path) || '');
+		let st = stat(path);
+		if (owner_alive(held) === false || (st && st.mtime && (time() - st.mtime) > max_age))
+			fh = take_over(path, held);
+	}
+	if (!fh)
+		return null;
+	fh.write((lock_owner() || sprintf('%d', time())) + '\n');
+	fh.close();
+	return path;
+}
+
 // ── Process helpers ──────────────────────────────────────────────────────
 
 // Single-quote a string for /bin/sh.
@@ -1067,20 +1069,35 @@ function run_merged(argv) {
 //     burrow's own decisions, not netifd's work.
 
 // The clock deadlines are read from; a test runs it at its own pace.
+let mono_source = null;
 const clock = {
 	now: function() { return time(); },
 	// Seconds on the monotonic clock, for elapsed time: a correction of the
 	// wall clock (NTP, or a router without a battery-backed clock setting
 	// its time after boot) neither shortens nor refunds it. ucode's
 	// clock(true) is CLOCK_MONOTONIC on every supported release; the
-	// kernel's uptime stands in only should it ever answer nothing.
+	// kernel's uptime stands in should it answer nothing. One source for the
+	// whole process, chosen at the first reading, so no budget mixes two;
+	// never the wall clock. Null when the source chosen cannot be read, or
+	// there is none: the caller then measures nothing (see burrow.ctx).
 	mono: function() {
-		let c = global.clock(true);
-		if (c)
-			return c[0] + c[1] / 1e9;
+		if (mono_source == null)
+			mono_source = (this.read_monotonic() != null) ? 'clock'
+				: ((this.read_uptime() != null) ? 'uptime' : 'none');
+		if (mono_source == 'clock') {
+			let c = this.read_monotonic();
+			return c ? c[0] + c[1] / 1e9 : null;
+		}
+		return (mono_source == 'uptime') ? this.read_uptime() : null;
+	},
+	read_monotonic: function() { return global.clock(true); },
+	read_uptime: function() {
 		let up = readfile('/proc/uptime');
-		return up ? +split(trim(up), ' ')[0] : time();
-	}
+		let m = up ? match(up, /^([0-9]+(\.[0-9]+)?) /) : null;
+		return m ? +m[1] : null;
+	},
+	// Forget the source chosen (the suite, to choose again).
+	reset_mono: function() { mono_source = null; }
 };
 // How a bounded command is run (argv, timeout in ms → exit code, -9 when
 // killed). A test stands in for it to run commands on its clock.

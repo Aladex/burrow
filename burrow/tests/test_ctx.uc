@@ -1003,11 +1003,55 @@ no_response();
 		a.r.status == 200 && a.calls == 3 && index(sent_argv(), '--max-time\n56\n') >= 0, sent_argv());
 	unlink(RUN + '/curl-fail-sequence');
 
+	// Every method against every failure curl reports: a request that never
+	// reached the server (6, 7, 35) is tried again whatever its method; one
+	// that may have (28, 52, 56) only when it is a GET.
+	for (let m in [ 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' ])
+		for (let code in [ 6, 7, 35, 28, 52, 56 ]) {
+			a = attempt(code + '\n', { method: m, url: 'https://api.example.invalid/x', body: (m == 'GET') ? null : {} });
+			let again = code == 6 || code == 7 || code == 35 || m == 'GET';
+			check(sprintf('%s failed with curl %d is %stried again', m, code, again ? '' : 'not '),
+				again ? (a.r.status == 200 && a.calls == 2) : (a.r.status == 0 && a.calls == 1), sprintf('%J', a));
+		}
+	unlink(RUN + '/curl-fail-sequence');
+
 	unlink(STATE + '/sleep-advances-clock');
 	unlink(STATE + '/clock');
 	unlink(RUN + '/curl-calls');
 	_common.clock.now = real_now;
 	_common.clock.mono = real_mono;
+
+	// On the real clock: a one-second request is made, with its second.
+	unlink(RUN + '/curl-calls');
+	let one = rctx.http({ url: 'https://api.example.invalid/list', timeout: 1 });
+	check('a one-second request is made, given a second', one.status == 200 && calls() == 1 &&
+		index(sent_argv(), '--max-time\n1\n') >= 0, sprintf('%J', one));
+
+	// The monotonic source: clock(true), else the kernel's uptime for the
+	// whole process, never the wall clock; with neither, one attempt and no
+	// retries.
+	let real_read = _common.clock.read_monotonic, real_up = _common.clock.read_uptime;
+	_common.clock.reset_mono();
+	_common.clock.read_monotonic = function() { return null; };
+	_common.clock.read_uptime = function() { return 500.25; };
+	let first = _common.clock.mono();
+	_common.clock.read_monotonic = real_read;
+	check('without clock(true) the uptime is the source, and stays it once chosen',
+		first == 500.25 && _common.clock.mono() == 500.25);
+	_common.clock.reset_mono();
+	_common.clock.read_monotonic = function() { return null; };
+	_common.clock.read_uptime = function() { return null; };
+	check('with neither there is no reading, not the wall clock', _common.clock.mono() == null);
+	writefile(RUN + '/curl-fail-sequence', '35\n');
+	unlink(RUN + '/curl-calls');
+	let blind = rctx.http({ url: 'https://api.example.invalid/list' });
+	check('and a request is made once, not tried again: nothing could bound a retry',
+		blind.status == 0 && calls() == 1 && blind.error == 'the TLS handshake failed', sprintf('%J', blind));
+	_common.clock.read_monotonic = real_read;
+	_common.clock.read_uptime = real_up;
+	_common.clock.reset_mono();
+	unlink(RUN + '/curl-fail-sequence');
+	unlink(RUN + '/curl-calls');
 	no_response();
 }
 

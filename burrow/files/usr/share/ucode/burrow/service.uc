@@ -220,7 +220,59 @@ function watchdog_result_update(result, fails) {
 	return n + 1;
 }
 
+// How long a stop of burrow-service's jobs gives them to end on SIGTERM
+// before what is left is killed, and how long it then waits for that, in
+// seconds on the monotonic clock: together well inside procd's five seconds
+// between its SIGTERM and its SIGKILL.
+const STOP_TERM_S = 1.5;
+const STOP_KILL_S = 0.6;
+
+// Stop the jobs whose processes `io.scan()` lists ({ pid: identity }: each
+// job child and everything under it). Each process is sent SIGTERM once, as
+// it is first seen; what is still running at STOP_TERM_S, measured on
+// `io.mono()` and never by counting the pauses (the scans take time too), is
+// killed, and that is waited for up to STOP_KILL_S more. Every process ever
+// seen is kept by its identity, so one whose parent went first is still
+// found and a pid taken over by another process is never touched.
+// `io.alive(pid, id)` says whether it still runs; `io.signal(sig, pids)`
+// sends; `io.sleep(ms)` pauses; `io.log(msg)` says what was killed.
+// Returns the pids killed.
+function stop_jobs(io) {
+	let seen = {}, told = {};
+	let alive = function() {
+		for (let p, id in io.scan())
+			if (seen[p] == null)
+				seen[p] = id;
+		let out = [];
+		for (let p, id in seen)
+			if (io.alive(p, id))
+				push(out, p);
+		return out;
+	};
+	let start = io.mono();
+	for (;;) {
+		let left = alive();
+		if (!length(left))
+			return [];
+		let fresh = filter(left, (p) => !told[p]);
+		for (let p in fresh)
+			told[p] = true;
+		if (length(fresh))
+			io.signal('TERM', fresh);
+		if (io.mono() - start >= STOP_TERM_S) {
+			io.log('stopping: killing what did not end in time: ' + join(', ', left));
+			io.signal('KILL', left);
+			let gone = io.mono();
+			while (length(alive()) && io.mono() - gone < STOP_KILL_S)
+				io.sleep(20);
+			return left;
+		}
+		io.sleep(50);
+	}
+}
+
 return {
+	STOP_TERM_S, STOP_KILL_S, stop_jobs,
 	should_refresh, cache_refreshed_at, cache_refresh_due, due_lists, COVERAGE_RETRY, tier_read_due, should_rotate, next_rotation,
 	should_recover,
 	watchdog_update, watchdog_result_update,

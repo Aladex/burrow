@@ -253,9 +253,12 @@ fake provider does, so the suite has to get this right).
     "… after N attempts". Nothing is retried while the core holds its
     accounts lock, nor while burrow is stopping. The time is kept on the
     monotonic clock and taken again before every attempt, the first
-    included: curl gets no more than what is left of `timeout`, or of the
-    deadline of the operation the call is part of, and once that is spent
-    no attempt starts and the call says it timed out.
+    included: curl gets what is left of `timeout`, or of the deadline of
+    the operation the call is part of, rounded up to a whole second (one at
+    least, so a one-second request is made), and once that is spent no
+    attempt starts and the call says it timed out. Should the router offer
+    no monotonic clock at all (neither ucode's nor the kernel's uptime), a
+    call is made once and never tried again.
   - `headers` names are lower-case.
   - `body` is the response text.
   - `json`: see the two modes.

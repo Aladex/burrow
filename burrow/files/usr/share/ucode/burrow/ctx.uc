@@ -683,10 +683,23 @@ function http_request(opts, req, say) {
 	// timeout, or the deadline of the operation it is part of when that
 	// comes first. What is left is taken again before every attempt, the
 	// first included, and is all curl gets.
-	let mono = _common.clock.mono;
+	let mono = function() { return _common.clock.mono(); };
 	let start = mono();
-	let end = start + timeout;
 	let caller = _common.time_left();
+	// No clock to measure by: one attempt, as long as the timeout and the
+	// caller's deadline allow, and no retries (nothing could bound them).
+	if (start == null) {
+		if (caller != null && caller <= 0)
+			return fail('the request timed out before it was made');
+		let once = timeout;
+		if (caller != null && caller < once)
+			once = (caller < 1) ? 1 : int(caller + 0.999);
+		let a = http_attempt(opts, req, method, once);
+		if (a.code != null && a.code != 0 && a.stderr)
+			_common.log_write(a.stderr + '\n');
+		return a.res;
+	}
+	let end = start + timeout;
 	if (caller != null && start + caller < end)
 		end = start + caller;
 	// The last failed attempt, and the failure as the caller gets it.
@@ -701,20 +714,25 @@ function http_request(opts, req, say) {
 	for (let n = 1; ; n++) {
 		if (_common.stop_requested())
 			return last ? failed(last, n - 1) : fail('burrow is stopping; the request was not made');
-		let left = end - mono();
-		// A first attempt needs a second at least; another one needs
+		let now = mono();
+		let left = (now == null) ? 0 : end - now;
+		// The first attempt is made while any time is left; another one needs
 		// MIN_ATTEMPT, or it is no retry worth its pause.
-		if (left < ((n == 1) ? 1 : MIN_ATTEMPT))
+		if ((n == 1) ? left <= 0 : left < MIN_ATTEMPT)
 			return last ? failed(last, n - 1) : fail('the request timed out before it was made');
-		// Whole seconds, never more than is left; the microseconds spent
-		// getting here do not cost the first attempt a second of its own.
-		let a = http_attempt(opts, req, method, int(left + 0.001));
+		// What is left in whole seconds, rounded up (curl takes whole
+		// seconds here), one at least: a one-second request gets its second.
+		let secs = int(left);
+		if (secs < left)
+			secs++;
+		let a = http_attempt(opts, req, method, (secs < 1) ? 1 : secs);
 		if (a.code == null || a.code == 0)
 			return a.res;
 		let key = '' + a.code;
 		let again = !a.answered && (NOT_SENT[key] || (method == 'GET' && MAYBE_SENT[key]));
 		let wait = RETRY_PAUSES[n - 1];
-		if (!again || n >= ATTEMPTS || end - mono() - wait < MIN_ATTEMPT || _common.accounts_lock_held() ||
+		let after = mono();
+		if (!again || n >= ATTEMPTS || after == null || end - after - wait < MIN_ATTEMPT || _common.accounts_lock_held() ||
 		    _common.stop_requested())
 			return failed(a, n);
 		if (say) {
