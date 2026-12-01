@@ -134,7 +134,20 @@ function for_instance(instance, provider_option, opts) {
 // Call one provider function the way the contract says the core does: a
 // throw does not escape, it becomes error code 'provider' (a provider bug,
 // logged by the caller).
+//
+// Which functions are the core's to call is what the provider's declared
+// tunnel kind says (contract tunnel_kind): a peer() exported by a process
+// provider, or a tunnel()/credentials() exported by a WireGuard one, is
+// refused here without running, whatever the caller asked for. Every
+// provider call goes through this function, so no path can reach one.
 function invoke(provider, fname, args) {
+	let caps = (type(provider) == 'object') ? provider.capabilities : null;
+	if (C.foreign_function(caps, fname)) {
+		let kind = C.tunnel_kind(caps);
+		return { ok: false, error: { code: 'unsupported', message: sprintf(
+			'%s() is not called for this provider: it declares a %s tunnel', fname,
+			(kind == 'process') ? 'process' : 'WireGuard') } };
+	}
 	let f = (type(provider) == 'object') ? provider[fname] : null;
 	if (type(f) != 'function')
 		return { ok: false, error: { code: 'unsupported', message: fname + '() is not provided' } };

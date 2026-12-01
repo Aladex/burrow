@@ -120,11 +120,22 @@ function make(opts) {
 		if (type(req) != 'object' || type(req.url) != 'string')
 			die('http: a request needs a url');
 		let large = req.large ? true : false;
+		// A form travels in place of a JSON body, as in production: the two
+		// together, or a form that is not one, never leave the router.
+		if (req.form != null) {
+			let problem = (req.body != null) ? 'http: a request carries a JSON body or a form, not both'
+				: C.validate_form(req.form)[0];
+			if (problem != null)
+				return { status: 0, headers: {}, body: '', json: null, error: problem };
+		}
 		let r = {
 			method: uc(req.method || 'GET'),
 			url: req.url,
 			headers: clone(req.headers || {}),
 			body: clone(req.body),
+			form: clone(req.form),
+			// The bytes production sends for that form.
+			form_body: (req.form != null) ? C.encode_form(req.form) : null,
 			timeout: req.timeout,
 			large: large
 		};

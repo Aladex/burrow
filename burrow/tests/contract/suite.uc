@@ -70,7 +70,20 @@
 // Calling contexts follow the document: session_status, login, logout,
 // maintain, account_info, fetch_servers, list_devices, remove_device and rpc
 // methods get an account context (instance null); register_key,
-// unregister_key and peer get the context of one instance. Every call gets a
+// unregister_key, peer, tunnel and credentials get the context of one
+// instance.
+//
+// What a provider's tunnel is decides what is checked (burrow.contract
+// tunnel_kind). A WireGuard provider answers peer(); a process-tunnel
+// provider (a userspace engine on a TUN) answers tunnel(), which must lead to
+// one endpoint of the server and carry nothing secret, and credentials(),
+// whose revision must follow the secrets it stands for; its register_key()
+// keeps the account's credentials fresh and goes to the service when the core
+// forces it. A provider that signs in with a device code is walked through
+// its own steps as well: start, a pending code, resume without a request,
+// cancel, an expired code, and maintain() finishing a sign-in on its own. For
+// such a provider the fixture's login.start is { step: 'start' } and
+// login.answer(next) is the poll. Every call gets a
 // fresh context over shared storage, as in production.
 //
 // UCI is watched, not just inspected afterwards: before each provider call
@@ -210,6 +223,10 @@ function run(module_or_path, fixture, opts) {
 	}
 	let caps = provider.capabilities;
 	let needs_login = (caps.login != 'none');
+	// A process tunnel (a userspace engine on a TUN) answers tunnel() and
+	// credentials() where a WireGuard provider answers peer().
+	let process = (C.tunnel_kind(caps) == 'process');
+	let tunnels = [];
 	let keypairs = fixture.keys || [];
 	let secrets = [];
 	for (let s in (fixture.secrets || []))
@@ -260,6 +277,15 @@ function run(module_or_path, fixture, opts) {
 		return e;
 	};
 
+	// A device-code sign-in polls no more often than the interval the service
+	// gave: before the next answer, the test's clock moves on by it, as the
+	// page and the daemon wait in real time. Other sign-ins answer at once.
+	let pace = function(e, next) {
+		if (caps.login == 'device_code' && type(next) == 'object' && type(next.data) == 'object' &&
+		    type(next.data.interval) == 'int' && next.data.interval > 0)
+			e.b.advance(next.data.interval);
+	};
+
 	// Drive a full login through every step the provider asks for, each step
 	// with a fresh account context.
 	let login_ok = function(e) {
@@ -268,6 +294,7 @@ function run(module_or_path, fixture, opts) {
 		let res = call('login', function() { return provider.login(e.A(), fixture.login.start); });
 		for (let i = 0; i < 8 && res && !res.ok && res.next; i++) {
 			let next = res.next;
+			pace(e, next);
 			res = call('login step', function() { return provider.login(e.A(), fixture.login.answer(next)); });
 		}
 		return res;
@@ -275,7 +302,7 @@ function run(module_or_path, fixture, opts) {
 	let status_of = function(e) {
 		let before = length(e.j.requests);
 		let st = call('session_status', function() { return provider.session_status(e.A()); });
-		valid('session_status() returns a valid status', C.validate_status(st));
+		valid('session_status() returns a valid status', C.validate_status(st, caps));
 		// The UI polls this every few seconds: it has to be local.
 		ok('session_status() makes no network request', length(e.j.requests) == before,
 			[ sprintf('%d request(s)', length(e.j.requests) - before) ]);
@@ -338,6 +365,7 @@ function run(module_or_path, fixture, opts) {
 			valid('a next step is a valid result', C.validate_result(res, true));
 			ok('a pending step is not logged in yet', status_of(e2).logged_in === false);
 			let next = res.next;
+			pace(e2, next);
 			res = call('login step', function() { return provider.login(e2.A(), fixture.login.answer(next)); });
 			steps++;
 		}
@@ -370,12 +398,14 @@ function run(module_or_path, fixture, opts) {
 			let r = call('login', function() { return provider.login(e3.A(), fixture.login.start); });
 			for (let i = 0; i < 8 && r && !r.ok && r.next && r.next.step != w.step; i++) {
 				let next = r.next;
+				pace(e3, next);
 				r = call('login step', function() { return provider.login(e3.A(), fixture.login.answer(next)); });
 			}
 			if (!ok(sprintf('the login reaches step "%s"', w.step), r && r.next && r.next.step == w.step,
 					[ sprintf('got %J', r) ]))
 				continue;
 			let next = r.next;
+			pace(e3, next);
 			let bad2 = call('login step', function() { return provider.login(e3.A(), w.payload(next)); });
 			valid(sprintf('a wrong "%s" returns a valid result', w.step), C.validate_result(bad2, true));
 			ok(sprintf('a wrong "%s" is refused with %s', w.step, w.code),
@@ -385,9 +415,11 @@ function run(module_or_path, fixture, opts) {
 				// The pending login survives a mistyped code.
 				ok(sprintf('after a wrong "%s" the router is still not logged in', w.step),
 					status_of(e3).logged_in === false);
+				pace(e3, next);
 				let again = call('login step', function() { return provider.login(e3.A(), fixture.login.answer(next)); });
 				for (let i = 0; i < 8 && again && !again.ok && again.next; i++) {
 					let n2 = again.next;
+					pace(e3, n2);
 					again = call('login step', function() { return provider.login(e3.A(), fixture.login.answer(n2)); });
 				}
 				ok(sprintf('and the right "%s" still completes the login', w.step), again && again.ok === true,
@@ -450,7 +482,59 @@ function run(module_or_path, fixture, opts) {
 		ok('ipv6 "per_server": the fixture holds servers with and without IPv6',
 			length(v6) > 0 && length(v6) < length(servers));
 	}
-	{
+	if (process) {
+		// Declared defaults: the tunnel leads to one endpoint the server record
+		// lists, address, port and TLS name together, and carries nothing
+		// secret: the core writes it to UCI.
+		let e = fresh(defaults);
+		for (let m in caps.hop_modes) {
+			let carriers = by_mode[m.id] || [];
+			if (!ok(sprintf('hop mode "%s" is carried by at least one server', m.id), length(carriers) > 0))
+				continue;
+			let exit = carriers[0];
+			if (length(servers) > 1) {
+				let other = filter(servers, function(s) { return s.id != exit.id; })[0];
+				let r0 = call('tunnel', function() { return provider.tunnel(e.I(), exit, m.id, other); });
+				ok(sprintf('tunnel() refuses an entry server for hop mode "%s"', m.id),
+					r0 && r0.ok === false && r0.error && r0.error.code == 'invalid_input', [ sprintf('got %J', r0) ]);
+			}
+			let before = length(e.j.requests);
+			let r = call('tunnel', function() { return provider.tunnel(e.I(), exit, m.id, null); });
+			valid(sprintf('tunnel() for "%s" returns a valid result', m.id), C.validate_result(r));
+			ok(sprintf('tunnel() accepts hop mode "%s" on a server that carries it', m.id),
+				r && r.ok === true, [ sprintf('got %J', r ? r.error : null) ]);
+			if (!r || !r.ok)
+				continue;
+			let t = r.tunnel;
+			push(tunnels, sprintf('%J', t));
+			valid(sprintf('tunnel() for "%s" is a valid tunnel', m.id), C.validate_tunnel(t, caps));
+			// Rotation asks for a tunnel per candidate: it has to be offline.
+			ok(sprintf('tunnel() for "%s" makes no network request', m.id), length(e.j.requests) == before);
+			ok(sprintf('tunnel() for "%s" is address, port and TLS name of one endpoint the server lists', m.id),
+				length(filter(exit.endpoints, function(x) {
+					return x.host == t.endpoint_host && x.port == t.endpoint_port &&
+						x.server_name == t.server_name; })) > 0,
+				[ sprintf('%s:%d %s not in %J', t.endpoint_host, t.endpoint_port, t.server_name, exit.endpoints) ]);
+		}
+		let declared = map(caps.hop_modes, function(m) { return m.id; });
+		let tried = false;
+		for (let s in servers) {
+			for (let mid in declared) {
+				if (index(s.hop_modes, mid) >= 0)
+					continue;
+				let r = call('tunnel', function() { return provider.tunnel(e.I(), s, mid, null); });
+				ok(sprintf('tunnel() refuses hop mode "%s" on server "%s", which does not carry it', mid, s.id),
+					r && r.ok === false && r.error && r.error.code == 'invalid_input', [ sprintf('got %J', r) ]);
+				tried = true;
+				break;
+			}
+			if (tried)
+				break;
+		}
+		let r = call('tunnel', function() { return provider.tunnel(e.I(), servers[0], 'no_such_mode', null); });
+		ok('tunnel() refuses an undeclared hop mode with invalid_input',
+			r && r.ok === false && r.error && r.error.code == 'invalid_input', [ sprintf('got %J', r) ]);
+	} else {
 		// Declared defaults: with nothing overridden, the peer must be one of
 		// the endpoints the server record lists, host, port and key together.
 		let e = fresh(defaults);
@@ -584,6 +668,22 @@ function run(module_or_path, fixture, opts) {
 		}
 		if (r2 && r2.ok)
 			registration = r2.registration;
+		// A renewal the core forces (a credential it suspects) goes to the
+		// service: an answer from a cache would hand back what failed.
+		if (process) {
+			let before_forced = length(e.j.requests);
+			let rf = call('register_key', function() {
+				return provider.register_key(e.I('main'), null, registration, { force: true }); });
+			ok('a forced renewal succeeds', rf && rf.ok === true, [ sprintf('got %J', rf ? rf.error : null) ]);
+			ok('a forced renewal asks the service', length(e.j.requests) > before_forced);
+			if (rf && rf.ok) {
+				valid('and returns a valid registration', C.validate_registration(rf.registration, caps));
+				// Optional; when a provider says it, it is a boolean.
+				if (rf.changed != null)
+					ok('and changed, when given, is a boolean', type(rf.changed) == 'bool', [ sprintf('%J', rf.changed) ]);
+				registration = rf.registration;
+			}
+		}
 
 		// A second instance on the same account has a registration of its own
 		// — unless the account holds a single device, and then the second one
@@ -598,7 +698,9 @@ function run(module_or_path, fixture, opts) {
 			ok('a second instance registers its own key', s1 && s1.ok === true, [ sprintf('got %J', s1) ]);
 			second = (s1 && s1.ok) ? s1.registration : null;
 		}
-		if (registration && second) {
+		// A process provider's registration stands for the account's
+		// credentials, which every instance of the account shares.
+		if (registration && second && !process) {
 			if (registration.id != null || second.id != null)
 				ok('the two instances hold different registrations', registration.id != second.id,
 					[ sprintf('%J / %J', registration.id, second.id) ]);
@@ -677,6 +779,141 @@ function run(module_or_path, fixture, opts) {
 			let again = register(e, 'over', caps.device_limit, null);
 			ok('and its slot can be registered again', again && again.ok === true, [ sprintf('got %J', again) ]);
 			reg_secret(again);
+		}
+	}
+
+	// ── credentials (process tunnels) ────────────────────────────────────
+	if (process) {
+		section('credentials');
+		let e = fresh();
+		// Every call below is offline: the core asks for the credentials
+		// whenever it renders the engine's configuration, in any state.
+		let offline = function(label, inst) {
+			let before = length(e.j.requests);
+			let r = call('credentials', function() { return provider.credentials(e.I(inst)); });
+			valid(label + ': credentials() returns a valid result', C.validate_result(r));
+			ok(label + ': credentials() makes no network request', length(e.j.requests) == before,
+				[ sprintf('%d request(s)', length(e.j.requests) - before) ]);
+			if (r && r.ok)
+				valid(label + ': the credentials are valid', C.validate_credentials(r.credentials));
+			return r;
+		};
+		let pair_rule = function(a, b) {
+			// The revision changes exactly when the pair does.
+			return a && b && ((a.username == b.username && a.password == b.password) == (a.revision == b.revision));
+		};
+		let c0 = offline('without a session');
+		ok('credentials() without a session is refused with not_logged_in',
+			c0 && c0.ok === false && c0.error && c0.error.code == 'not_logged_in', [ sprintf('got %J', c0) ]);
+		login_ok(e);
+		let reg = register(e, 'main', 0, null);
+		ok('register_key() succeeds before credentials are asked for', reg && reg.ok === true,
+			[ sprintf('got %J', reg ? reg.error : null) ]);
+		let c1 = offline('after a registration');
+		ok('credentials() succeeds after a registration', c1 && c1.ok === true, [ sprintf('got %J', c1) ]);
+		let p1 = (c1 && c1.ok) ? c1.credentials : null;
+		let c2 = offline('for a second instance', 'second');
+		ok('credentials() succeeds for a second instance of the account', c2 && c2.ok === true,
+			[ sprintf('got %J', c2) ]);
+		let p2 = (c2 && c2.ok) ? c2.credentials : null;
+		ok('the revision is stable while the credentials are', pair_rule(p1, p2),
+			[ sprintf('%J / %J', p1 ? p1.revision : null, p2 ? p2.revision : null) ]);
+		let rf = (reg && reg.ok) ? call('register_key', function() {
+			return provider.register_key(e.I('main'), null, reg.registration, { force: true }); }) : null;
+		ok('a forced renewal succeeds', rf && rf.ok === true, [ sprintf('got %J', rf ? rf.error : null) ]);
+		let c3 = offline('after a forced renewal');
+		ok('credentials() succeeds after a forced renewal', c3 && c3.ok === true, [ sprintf('got %J', c3) ]);
+		let p3 = (c3 && c3.ok) ? c3.credentials : null;
+		ok('after a forced renewal the revision changes exactly when the credentials did', pair_rule(p1, p3),
+			[ sprintf('%J -> %J', p1 ? p1.revision : null, p3 ? p3.revision : null) ]);
+		if (rf && rf.ok && rf.changed != null && p1 && p3)
+			ok('and register_key() said so', rf.changed == (p1.password != p3.password || p1.username != p3.username));
+		call('logout', function() { return provider.logout(e.A()); });
+		let c4 = offline('after a logout');
+		ok('after a logout credentials() is refused', c4 && c4.ok === false, [ sprintf('got %J', c4) ]);
+	}
+
+	// ── device-code sign-in ──────────────────────────────────────────────
+	if (caps.login == 'device_code') {
+		section('device-code sign-in');
+		let e = fresh();
+		let r = call('login', function() { return provider.login(e.A(), { step: 'start' }); });
+		valid('start returns a valid result', C.validate_result(r, true));
+		ok('start asks the user to confirm a code', r && r.ok === false && r.next && r.next.step == 'confirm',
+			[ sprintf('got %J', r) ]);
+		let data = (r && r.next) ? r.next.data : null;
+		valid('and the confirm step carries what the page shows', C.validate_device_code_next(r ? r.next : null));
+		let st = status_of(e);
+		ok('while the code waits, the account is not signed in', st.logged_in === false);
+		ok('and session_status() says a sign-in is pending', st.pending_action == 'device_pending',
+			[ sprintf('%J', st) ]);
+		let before = length(e.j.requests);
+		let rs = call('login', function() { return provider.login(e.A(), { step: 'resume' }); });
+		ok('resume hands back the same code', rs && rs.next && rs.next.step == 'confirm' &&
+			sprintf('%J', rs.next.data) == sprintf('%J', data), [ sprintf('got %J', rs) ]);
+		ok('without a network request', length(e.j.requests) == before);
+		let rc = call('login', function() { return provider.login(e.A(), { step: 'cancel' }); });
+		valid('cancel returns a valid result', C.validate_result(rc, true));
+		ok('cancel does not sign in', rc && rc.ok === false && rc.next == null, [ sprintf('got %J', rc) ]);
+		st = status_of(e);
+		ok('after cancel no sign-in is pending', st.pending_action == null && st.logged_in === false,
+			[ sprintf('%J', st) ]);
+		let rp = call('login', function() { return provider.login(e.A(), { step: 'poll' }); });
+		ok('a poll after cancel is refused with bad_credentials',
+			rp && rp.ok === false && rp.error && rp.error.code == 'bad_credentials', [ sprintf('got %J', rp) ]);
+
+		// Polling keeps to the interval: a poll that comes too early is answered
+		// with the pending code again and makes no request.
+		let ep = fresh();
+		let rs0 = call('login', function() { return provider.login(ep.A(), { step: 'start' }); });
+		if (rs0 && rs0.next) {
+			pace(ep, rs0.next);
+			let p1 = call('login', function() { return provider.login(ep.A(), { step: 'poll' }); });
+			ok('a poll after the interval asks the service', p1 && (p1.ok === true || p1.next != null),
+				[ sprintf('got %J', p1) ]);
+			if (p1 && p1.next) {
+				let before_early = length(ep.j.requests);
+				let p2 = call('login', function() { return provider.login(ep.A(), { step: 'poll' }); });
+				ok('a poll before the interval has passed is answered without a request',
+					p2 && p2.ok === false && p2.next && p2.next.step == 'confirm' &&
+					length(ep.j.requests) == before_early, [ sprintf('got %J, %d request(s)', p2,
+						length(ep.j.requests) - before_early) ]);
+			}
+		}
+
+		// A code that runs out is refused, and the pending sign-in goes.
+		let e2 = fresh();
+		let r2 = call('login', function() { return provider.login(e2.A(), { step: 'start' }); });
+		if (r2 && r2.next && r2.next.data && type(r2.next.data.expires_at) == 'int') {
+			e2.b.set_now(r2.next.data.expires_at + 1);
+			let rx = call('login', function() { return provider.login(e2.A(), { step: 'poll' }); });
+			ok('a poll after the code expired is refused with bad_credentials',
+				rx && rx.ok === false && rx.error && rx.error.code == 'bad_credentials', [ sprintf('got %J', rx) ]);
+			ok('and no sign-in is pending any more', status_of(e2).pending_action == null);
+		}
+
+		// The router finishes a sign-in whose page was closed: maintain()
+		// polls the pending code.
+		if (provider.maintain) {
+			let e3 = fresh();
+			let r3 = call('login', function() { return provider.login(e3.A(), { step: 'start' }); });
+			let cur = r3 ? r3.next : null;
+			// Four ticks: enough for a service that asks to slow down once
+			// (three at the right pace), too few for a pace that ignores it.
+			for (let i = 0; i < 4 && status_of(e3).logged_in !== true; i++) {
+				// Time passes by the interval in force: the provider's current
+				// one, read back offline with resume, which a slow_down raises.
+				pace(e3, cur);
+				call('maintain', function() { return provider.maintain(e3.A()); });
+				let rr = call('login', function() { return provider.login(e3.A(), { step: 'resume' }); });
+				if (rr && rr.next)
+					cur = rr.next;
+			}
+			let st3 = status_of(e3);
+			ok('maintain() completes a pending sign-in on its own', st3.logged_in === true, [ sprintf('%J', st3) ]);
+			ok('and then no sign-in is pending', st3.pending_action == null);
+			ok('and session_status() reports the session epoch', type(st3.session_epoch) == 'int',
+				[ sprintf('%J', st3) ]);
 		}
 	}
 
@@ -841,6 +1078,13 @@ function run(module_or_path, fixture, opts) {
 				if (index(m, s) >= 0)
 					push(in_msg, sprintf('%s… (in an error message)', substr(s, 0, 6)));
 		ok('no secret reaches an error message', length(in_msg) == 0, in_msg);
+		let in_tunnel = [];
+		for (let t in tunnels)
+			for (let sec in secrets)
+				if (index(t, sec) >= 0)
+					push(in_tunnel, sprintf('%s… in a tunnel', substr(sec, 0, 6)));
+		if (process)
+			ok('no secret reaches a tunnel (it is written to UCI)', length(in_tunnel) == 0, in_tunnel);
 	}
 
 	printf('[%s] %d checks, %d failed\n', pid, checks, fails);

@@ -26,8 +26,8 @@ The contract also exists as code:
 Where this document and `contract.uc` disagree, that is a bug: fix both in the
 same change.
 
-Provider names in this document (Proton VPN, NordVPN, Mullvad) are trademarks
-of their owners. burrow is not affiliated with any of them. Provider packages
+Provider names in this document (Proton VPN, NordVPN, Mullvad, AdGuard VPN)
+are trademarks of their owners. burrow is not affiliated with any of them. Provider packages
 are unofficial.
 
 ## Contents
@@ -131,11 +131,13 @@ runtime tripwires (§18) for the routes it can observe.
 | `maintain(ctx, opts?)` | function | no | §6.4 |
 | `account_info(ctx)` | function | no | §6.5 |
 | `fetch_servers(ctx)` | function | yes | §7 |
-| `register_key(ctx, key, prev)` | function | yes | §8.2 |
+| `register_key(ctx, key, prev, opts?)` | function | yes | §8.2 (`opts` is optional and set by the core only) |
 | `unregister_key(ctx, registration)` | function | yes | §8.3 |
 | `list_devices(ctx)` | function | when `device_limit` is set | §8.4 |
 | `remove_device(ctx, id)` | function | when `device_limit` is set | §8.4 |
-| `peer(ctx, server, hop_mode, entry)` | function | yes | §9 |
+| `peer(ctx, server, hop_mode, entry)` | function | for a WireGuard provider | §9. The declared `capabilities.tunnel` decides which of `peer()` or `tunnel()`/`credentials()` the core calls; a module may export the other kind's names, but the core never calls them (it refuses such a call as `unsupported` without running the function) |
+| `tunnel(ctx, server, hop_mode, entry)` | function | for a process-tunnel provider | §9.1 |
+| `credentials(ctx)` | function | for a process-tunnel provider | §9.1 |
 | `validate_options(opts)` | function | no | §11 |
 | `rpc` | object | no | §12 |
 
@@ -170,15 +172,16 @@ are optional and their absence means the default given below.
 
 | field | type | meaning | what the core and UI do with it |
 |---|---|---|---|
-| `login` | `'browser_srp' \| 'token' \| 'account_number' \| 'none'` | How the user signs in (§6.2). | The UI picks the plugin's login form. rpcd relays the payload unchanged. With `'none'`, no sign-in is offered and `session_status` always reports logged in. |
+| `login` | `'browser_srp' \| 'token' \| 'account_number' \| 'device_code' \| 'none'` | How the user signs in (§6.2). | The UI picks the plugin's login form. rpcd relays the payload unchanged. With `'none'`, no sign-in is offered and `session_status` always reports logged in. |
 | `hop_modes` | array of `{ id, entry, ipv6 }`, non-empty | The connection kinds the service offers. **The first entry is the default.** `id` matches `^[a-z][a-z0-9_]{0,31}$` and is the value of the instance's `option hop_mode`. `entry` is one of `'none'` (one server, one hop), `'fixed'` (the server record already encodes its entry, e.g. a Secure Core or Double VPN server) or `'select'` (the core picks a second server as the entry, §9). `ipv6` is a boolean: whether IPv6 can be routed into the tunnel in this mode at all. | The UI builds the hop-mode selector from it and the plugin labels it. Selection only ever considers servers whose `Server.hop_modes` lists the instance's mode. A Tor exit or a Secure Core server is never chosen by accident, and no mode falls back to another. For `'select'` modes the core also selects an entry server (§9). A server forwards IPv6 only if `Server.ipv6 && hop_mode.ipv6`. |
 | `ipv6` | `'none' \| 'per_server' \| 'all'` | Where tunnel IPv6 is decided: never, per server (`Server.ipv6` varies), or on every server (`Server.ipv6` always true). | `'none'`: the UI offers only `ipv6_mode` `block` and `off`. `'per_server'`: `auto`, the per-server badge and the `require_ipv6` option. `'all'`: `auto` without `require_ipv6`, because it would filter nothing. |
 | `dns` | array of `{ id, v4: [..], v6?: [..] }` or `{ id, from_registration: true }` | In-tunnel or provider resolver variants. `id` is the value of `option vpn_dns`; `'off'` is reserved by the core for "do not override DNS". `from_registration` means the resolvers come from the key registration (§8.2). | The DNS selector lists `off` plus these variants. The routing layer pushes the chosen addresses. The DNS stamp records the addresses, not just the variant id, so a change of addresses under the same id is applied too. |
 | `device_limit` | `null` or positive int | How many keys or devices the account may hold, when the service enforces a limit. | The UI shows used/free slots (`list_devices`) and warns that every instance takes one. Deleting an instance unregisters its key. A `device_limit` error leads the UI to the device list. Requires `list_devices` and `remove_device`. |
-| `key_source` | `'core' \| 'provider'` | Who makes the WireGuard keypair (§8.1). | `'core'`: the core runs `wg genkey`, keeps the private key and passes only the public key to `register_key`. `'provider'`: `register_key` gets `null` and returns the private key in the registration. |
+| `key_source` | `'core' \| 'provider'` | Who makes the WireGuard keypair (§8.1). Required for a WireGuard provider; a process-tunnel provider has no key and must not state it. | `'core'`: the core runs `wg genkey`, keeps the private key and passes only the public key to `register_key`. `'provider'`: `register_key` gets `null` and returns the private key in the registration. |
 | `servers_need_login` | bool | Whether `fetch_servers` needs a session. | If true, the core refreshes the cache only while logged in, and again after a login, because the list may depend on the account. If false, the server picker works before sign-in. |
 | `servers_scope` | `'provider' \| 'account'`, optional (default `'provider'`) | Whose list `fetch_servers` returns. `'provider'`: the same servers for every account of the service. `'account'`: each account has its own (the generic WireGuard provider: the configurations imported into it). | `'provider'`: one list per provider, shared by all its accounts and fetched with one of them (§7). `'account'`: one list per account, fetched in that account's context. |
 | `tiered` | bool, optional (default `false`) | Whether the service's plans differ in which servers they may use. A tiered provider puts `tier` on every server (§7) and reports the account's `tier` in `account_info` (§6.5), which it must therefore have. Not with `servers_scope: 'account'`. | Each account is offered and selects only the servers its plan includes (`Server.tier <= account tier`); an account whose tier was never read gets the tier-0 servers only, and an error never widens a known tier. Without `tiered` there is no such filter, whatever fields happen to be on the servers. |
+| `tunnel` | `{ kind: 'wireguard' }` or `{ kind: 'process', engine }`, optional (default `{ kind: 'wireguard' }`) | What carries the traffic. `'wireguard'`: a WireGuard interface and peer. `'process'`: a supervised userspace engine on a TUN the core owns. `engine` names one of the engines the core drives (`contract.ENGINES`: `trusttunnel`). A process tunnel has no `key_source`, no hop mode with `entry: 'select'`, no `dns` variant `from_registration`, `ipv6: 'none'` and `device_limit: null`. | `'wireguard'`: everything in §8 and §9. `'process'`: the provider answers `tunnel()` and `credentials()` instead of `peer()` (§9.1); the core renders the engine's configuration from them and owns routing, the kill switch and DNS as for WireGuard. |
 | `features` | array of ids | Server feature tags this provider may put in `Server.features` (`p2p`, `streaming`, `free`, `owned`, …). | Filter chips and badges in the server list, labelled by the plugin. The core never acts on a feature. Anything that changes behaviour must be a hop mode or a capability. |
 | `options` | array of option declarations | Provider-specific UCI options (§11). | The core reads, type-checks and passes them as `ctx.options`. The plugin renders them in "provider settings". |
 
@@ -229,9 +232,18 @@ fake provider does, so the suite has to get this right).
 
 **`ctx.http(req)`**
 
-- Request: `{ method, url, headers?, body?, timeout?, large?, max_size? }`.
+- Request: `{ method, url, headers?, body?, form?, timeout?, large?, max_size? }`.
   - `url` must be `https://`.
   - `body` is an object, sent as JSON with `Content-Type: application/json`.
+  - `form` is an object of non-empty field names and **string** values (an
+    empty value is allowed), sent as
+    `application/x-www-form-urlencoded` (what an OAuth token endpoint takes).
+    The core encodes it byte by byte: the unreserved characters of RFC 3986
+    stay, every other byte becomes `%XX`, a space included (`%20`, never `+`).
+    The fields keep their order. A request carries `body` or `form`, not both;
+    either is staged in the same 0600 file, never on a command line, and the
+    256 KiB limit applies to the encoded form. Form values are redacted from
+    the log like login payload values (§5 `ctx.log`).
   - `timeout` is in seconds: default 60, capped at 180. It bounds the whole
     call, retries included (below).
   - `large` selects the response mode (below). `max_size` (bytes) lowers the
@@ -343,7 +355,7 @@ for.
 
 ### 6.1 `session_status(ctx)` → status
 
-`{ logged_in: bool, account?: string, expires_at?: int, action?: id }`
+`{ logged_in: bool, account?: string, expires_at?: int, action?: id, session_epoch?: int, pending_action?: id }`
 
 - **Local only: no network request.** The UI polls it every few seconds. The
   suite checks this.
@@ -354,6 +366,13 @@ for.
 - `action`: what the UI should prompt for. The core knows `login` (show the
   login form) and `second_factor` (resume a pending login). Any other id
   (e.g. `account_expired`) is rendered by the plugin.
+- `session_epoch`: optional, a non-negative integer the provider raises with
+  every new sign-in. The core uses it to tell a session it has finished
+  setting up from a new one.
+- `pending_action`: optional, only for `login: 'device_code'`. A sign-in
+  waiting in the background (`'device_pending'`), **whether or not a session
+  is already working**: a new sign-in started before the old one runs out
+  shows here while `logged_in` stays true.
 
 ### 6.2 `login(ctx, payload)` → result
 
@@ -365,6 +384,7 @@ login type:
 | `token` | `{ token }` | One step (Nord: the access token from the dashboard). |
 | `account_number` | `{ account_number }` | One step (Mullvad: 16 digits). |
 | `browser_srp` | 1. `{ step: 'info', username }` → `next: { step: 'proof', data: { modulus, server_ephemeral, salt, srp_session, version } }` 2. `{ step: 'proof', username, srp_session, client_ephemeral, client_proof }` → `ok` or `next: { step: 'totp' }`, either with `data: { server_proof }` 3. `{ step: 'totp', code }` → `ok` | The password never leaves the browser. The plugin computes the proof and checks `server_proof`. |
+| `device_code` | `{ step: 'start' }`, `{ step: 'poll' }`, `{ step: 'resume' }`, `{ step: 'cancel' }` | OAuth 2.0 device authorization (RFC 8628). `start` answers `next: { step: 'confirm', data: { user_code, verification_uri, verification_uri_complete?, expires_at, interval } }`: the code and where the user confirms it. `poll` answers `ok` once the code is confirmed, the same `next` while it is not, `bad_credentials` when it expired or was refused (start again). `resume` hands the pending `confirm` back without a request (a closed dialog reopened). `cancel` drops the pending sign-in and answers `not_logged_in`. The device code itself never leaves the router. `maintain()` polls a pending code too, so a sign-in completes when the page was closed. |
 | `none` | — | `login` returns `{ ok: true }` and does nothing. |
 
 - Any type may answer `next` (e.g. a second factor). The plugin then sends
@@ -484,6 +504,7 @@ until its own is read.
 | `aliases` | array of ids | no | Other names that should match a pin, e.g. Proton per-server domains. They must not collide with another server's `id`. |
 | `tier` | int 0..99 | for a tiered provider (§4) | The lowest plan tier that may use this server (0: every plan). An account is offered, and the core selects, pins and enters through, only servers with `tier <= ` the account's tier (§6.5). In a tiered list a server without a valid `tier` is invalid and dropped. Proton: `logical.Tier`. |
 | `endpoints` | array of 1..16 `{ host, host6?, port, public_key, hop_port? }` | yes | How to reach the server. `host` is an **IPv4 or IPv6 literal, never a name**: the underlay gate, the endpoint guard and the uplink reconcile all key on the address, and a name would need a DNS lookup outside the tunnel. `host6` is an optional IPv6 entry address. `port` is the port a single-hop peer uses. `public_key` is the server's WireGuard key. `hop_port` is the port on an entry server that forwards to this server when it is the exit of an `entry: 'select'` mode (Mullvad's per-relay `multihop_port`). Proton: one endpoint per physical server of a logical. |
+| `endpoints` of a process-tunnel provider | array of 1..16 `{ host, port, server_name }` | yes | `host` is an **IPv4** literal (a process tunnel is reached over IPv4), `port` the port the engine connects to, `server_name` the host name its TLS certificate carries. `public_key`, `host6` and `hop_port` do not belong here. |
 | `raw` | object, ≤1 KiB as JSON | no | Provider-private data (e.g. a selection hint of the service's own). Stored for every server, so keep it small. The core and UI ignore it, and `peer()` must not need it for anything §9 checks. |
 
 All text fields are single-line and at most 128 characters. They travel over
@@ -504,7 +525,7 @@ server of the provider. Rotation and the apply loop only change the peer,
 never the key. This is why `peer()` must be offline (§9) and why the core
 never calls `register_key` while choosing a server.
 
-### 8.2 `register_key(ctx, key, prev)` → `{ ok: true, registration }`
+### 8.2 `register_key(ctx, key, prev, opts?)` → `{ ok: true, registration, changed? }`
 
 - `key`: `{ public_key }` when `key_source` is `core`, otherwise `null`. The
   core keeps the private half and never passes it to the provider.
@@ -515,6 +536,30 @@ never calls `register_key` while choosing a server.
   not take another device slot.
 - `ctx.instance` names the instance and `ctx.account` its account. Neither
   is sent to the service: an instance's name is the router's own business.
+- `opts`: optional, set by the core only; a provider that does not need it
+  ignores it, and the core may leave it out.
+  - `{ force: true }` asks for a renewal from the service now, whatever a
+    cache would say (the core suspects the credential it has); a provider
+    that keeps a cache must not answer such a call from it.
+  - `{ force: true, new_app_id: true }` additionally asks a provider whose
+    service identifies the client by an id of its own (a client-generated
+    application id, shared by the account's instances) to replace that id
+    and obtain new credentials with it. The core sends it only on evidence
+    that the current credentials were refused (the engine reported an
+    authentication failure), never for an endpoint that merely does not
+    answer; the provider may limit how often it honours it (once a day per
+    account) and otherwise treats the call as a plain forced renewal. A
+    provider without such an id ignores the flag. Process tunnels only.
+  - `changed` (optional, boolean) in the answer says whether what the
+    service handed out differs from what was there before. The core does not
+    rely on it: it compares the `credentials()` revision itself.
+- **Process tunnels.** For a provider whose `capabilities.tunnel` is of kind
+  `process`, `key` is always `null` and the call means "make sure this
+  instance can connect": typically, that the account's credentials exist and
+  are fresh. The registration then carries **no** `private_key`,
+  `public_key`, `addresses` or `dns`: there is no key, and the core allocates
+  the address the TUN carries. It carries `id?`, `name?`, `expires_at` and
+  `refresh_at`, by which the core schedules the renewal as for any key.
 
 **Registration**:
 
@@ -628,6 +673,37 @@ Single-peer constructions for every mode we know:
 
 A construction that needs two peers on one interface (Mullvad's own app
 nests WireGuard) is outside contract version 1.
+
+### 9.1 Process tunnels: `tunnel()` and `credentials()`
+
+A provider whose `capabilities.tunnel` is `{ kind: 'process', engine }` has
+no peer. The core runs the named engine on a TUN it owns, and renders the
+engine's configuration from two answers:
+
+**`tunnel(ctx, server, hop_mode, entry)` → `{ ok: true, tunnel }`.** The
+rules of `peer()`: offline and cheap (rotation asks for one per candidate),
+an instance context, `hop_mode` one the server carries (`invalid_input`
+otherwise), `entry` always `null` (a process tunnel has one hop). The tunnel
+is **non-secret**, because the core writes it to UCI:
+
+| field | type | meaning |
+|---|---|---|
+| `endpoint_host` | IPv4 literal | One endpoint E of `server`: `E.host`. |
+| `endpoint_port` | int 1..65535 | `E.port`. |
+| `server_name` | host name | `E.server_name`: what the engine checks the TLS certificate against. |
+| `options` | object | The engine's own options, from the provider's options. Only those the engine declares (`contract.ENGINES[<engine>].options`), with their types; everything else in the engine's configuration (routes, DNS, the kill switch, the device) is the core's. |
+
+Anything else on a tunnel is refused, a WireGuard key included. Host, port
+and TLS name always come from the same endpoint, as for a peer.
+
+**`credentials(ctx)` → `{ ok: true, credentials: { username, password, revision } }`.**
+Offline, an instance context, read from the provider's secret stores. The
+core puts `username` and `password` into the engine's configuration file on
+tmpfs (root-only, never UCI, never a command line) and keeps neither.
+`revision` is short, opaque and **not secret**: it must change exactly when
+`username` or `password` changes, and must not contain either. The core
+keeps it, and restarts the engine when it changes. Without a session the
+answer is `not_logged_in`; before the credentials exist, `provider`.
 
 ## 10. Error model
 
@@ -974,6 +1050,7 @@ as a build-only dependency.
 | 1 | First version. |
 | 2 | Accounts: several per provider, each with its own session, stores and locks; `ctx.account`. Option scope `globals` becomes `account`, read from the account's section. Optional `capabilities.servers_scope` (a list per provider or per account) and `capabilities.tiered` with `Server.tier` and `account_info`'s `tier`. rpc and plugin calls name the account; the plugin `api` gains `account`, `devices()`, `removeDevice()`, `refreshSession()`. |
 | 2 | Optional `Server.latitude` and `Server.longitude` (§7). Additive: a provider that does not set them is unchanged, so the version stays. |
+| 2 | Optional `capabilities.tunnel` with process tunnels: `tunnel()` and `credentials()` in place of `peer()`, the engine registry, process endpoints `{ host, port, server_name }`, registrations without key or addresses (§4, §7, §8.2, §9.1). Login type `device_code` (§6.2), `session_status.session_epoch` and `pending_action` (§6.1), `register_key` `opts` and `changed` (§8.2), `ctx.http` `form` (§5). Additive: a provider that sets none of them is unchanged, and one that does is refused by an older core (no `peer()`, an unknown login type), so the version stays. |
 
 ## 15. What the core guarantees
 
@@ -1357,6 +1434,28 @@ What did not fit, and the decision:
   refresh the server list; the plugin asks the user to use the page's
   refresh. An optional `api.refreshServers()` would be an additive change.
 
+### 16.5 A process-tunnel provider: AdGuard VPN
+
+AdGuard VPN has no WireGuard. Its clients reach a location's endpoint with
+the TrustTunnel protocol (HTTP/2 or HTTP/3 over TLS), authenticated with the
+account's VPN token and short-lived proxy credentials; the open
+TrustTunnel client is the engine (`tunnel: { kind: 'process', engine:
+'trusttunnel' }`).
+
+- **Sign-in:** OAuth device authorization (`device_code`). The router polls
+  the token endpoint, form-encoded with a Basic client header (`ctx.http`
+  `form`); no refresh token is issued, so the session has an `expires_at`.
+- **Servers:** locations, one endpoint each, `{ host: IPv4, port: 443,
+  server_name }`; premium locations as a tier (`tiered`).
+- **`register_key`:** keeps the account's proxy credentials fresh (they last
+  days, not months); `refresh_at` before they expire; `force` asks the
+  service again.
+- **`credentials`:** the VPN token and the proxy credentials, with a
+  revision that follows both.
+- **`tunnel`:** the location's endpoint and the protocol option.
+- **Does not fit:** a device limit the router could inspect or free (none is
+  published), tunnel IPv6 (`ipv6: 'none'`).
+
 ## 17. Feature mapping
 
 | concept | Proton | Nord | Mullvad | in the contract |
@@ -1395,6 +1494,11 @@ const suite = loadfile(HERE + '/contract/suite.uc')();      // burrow/tests/cont
 let res = suite.run('/path/to/burrow/provider/<id>.uc', fixture);   // always a path (below)
 exit(res.fails ? 1 : 0);
 ```
+
+`burrow/tests/test_contract_fake.uc` runs the suite against a small
+WireGuard provider, `burrow/tests/test_contract_fake_process.uc` against a
+small process-tunnel provider that signs in with a device code; between
+them every branch of the suite runs.
 
 The fixture (its shape is documented at the top of `suite.uc`) provides:
 
@@ -1530,3 +1634,12 @@ Each change from the initial design, and why:
     had no HTTP helper at all, and a helper that parsed every response
     would bring back the memory peak Proton's incremental logicals parser
     exists to avoid.
+16. **Process tunnels.** A service without WireGuard (AdGuard VPN) is reached
+    through a userspace engine. Rather than a second contract, the tunnel
+    became a capability: `peer()` stays for WireGuard, `tunnel()` and
+    `credentials()` describe the engine's endpoint and secrets, and the core
+    keeps routing, the kill switch and DNS for both kinds.
+17. **Device-code sign-in and form bodies.** OAuth device authorization is
+    how a router without a browser signs in; its token endpoint takes
+    form-encoded bodies, so `ctx.http` encodes forms itself instead of a
+    provider building the bytes.

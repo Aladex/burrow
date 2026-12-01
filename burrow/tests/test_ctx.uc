@@ -1075,5 +1075,69 @@ no_response();
 	no_response();
 }
 
+// ── http, form-encoded body ──────────────────────────────────────────────
+// An OAuth token endpoint takes application/x-www-form-urlencoded, not JSON.
+// The request names the fields in `form`; the core encodes them, every byte
+// outside the unreserved set as %XX, and sends them from the same 0600 body
+// file a JSON body travels in.
+{
+	let dir = RUN + '/form-state';
+	let ctx = make({ state_dir: dir });
+	const CODE = 'device-code-Rk41Tz88Nw03';
+	respond(200, { access_token: 'x' });
+	unlink(RUN + '/curl-body');
+	let r = ctx.http({ method: 'POST', url: 'https://auth.example.invalid/oauth/token',
+		headers: { 'Authorization': 'Basic Y2xpOg==' },
+		form: { grant_type: 'device_code', device_code: CODE, odd: 'a b+c&d%e=f' } });
+	let conf = sent_config(), argv = sent_argv();
+	check('a form request goes through', r.status == 200, sprintf('%J', r));
+	check('the form arrives as exactly these bytes',
+		(readfile(RUN + '/curl-body') || '') == 'grant_type=device_code&device_code=' + CODE +
+			'&odd=a%20b%2Bc%26d%25e%3Df', readfile(RUN + '/curl-body'));
+	check('and is declared as a form', index(conf, 'header = "Content-Type: application/x-www-form-urlencoded"') >= 0, conf);
+	check('and never as JSON', index(conf, 'application/json') < 0, conf);
+	check('the form is read from a second file, like a JSON body',
+		match(conf, /data-binary = "@[^"]*burrow_http_request[^"]*\.tmp"/) != null, conf);
+	check('no form value is in curl\'s argv', index(argv, CODE) < 0 && index(argv, 'device_code') < 0, argv);
+	check('the Basic header travels in the config file',
+		index(conf, 'header = "Authorization: Basic Y2xpOg=="') >= 0 && index(argv, 'Y2xpOg==') < 0, conf);
+	check('the staged files are gone afterwards', length(leftovers()) == 0, sprintf('%J', leftovers()));
+
+	logged = [];
+	ctx.log('poll with ' + CODE);
+	check('a form value is redacted from the log, like a login payload', index(logged[0] || '', CODE) < 0,
+		logged[0]);
+
+	let refused = function(label, req) {
+		unlink(RUN + '/curl-argv');
+		let x = ctx.http(req);
+		check(label, x.status == 0 && type(x.error) == 'string' && !stat(RUN + '/curl-argv'), sprintf('%J', x));
+	};
+	refused('a request carrying both a JSON body and a form is refused without running curl',
+		{ method: 'POST', url: 'https://auth.example.invalid/', body: { a: 1 }, form: { b: '2' } });
+	refused('a form value that is not a string is refused',
+		{ method: 'POST', url: 'https://auth.example.invalid/', form: { interval: 10 } });
+	refused('a form that is not an object is refused',
+		{ method: 'POST', url: 'https://auth.example.invalid/', form: 'a=b' });
+	let big = '';
+	for (let i = 0; i < 16000; i++)
+		big += 'abcdefghijklmnopq';
+	refused('a form over 256 KiB once encoded is refused',
+		{ method: 'POST', url: 'https://auth.example.invalid/', form: { blob: big } });
+	// Under 256 KiB as text, over it once every byte became %XX.
+	let wide = '';
+	for (let i = 0; i < 30000; i++)
+		wide += '&&&';
+	refused('the limit applies to the encoded form, not to the raw text',
+		{ method: 'POST', url: 'https://auth.example.invalid/', form: { w: wide } });
+
+	// A JSON body is unchanged by all this.
+	respond(200, {});
+	ctx.http({ method: 'POST', url: 'https://api.example.invalid/json', body: { k: 'v w' } });
+	check('a JSON body is still sent as JSON', (readfile(RUN + '/curl-body') || '') == '{ "k": "v w" }' &&
+		index(sent_config(), 'Content-Type: application/json') >= 0, readfile(RUN + '/curl-body'));
+	no_response();
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL CTX TESTS PASSED');
 exit(fails ? 1 : 0);

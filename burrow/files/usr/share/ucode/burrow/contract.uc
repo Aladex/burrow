@@ -60,7 +60,33 @@ const CAPABILITY_FIELDS = [
 // How the user signs in. The value picks the login form in the LuCI plugin
 // and tells the core which payload shape rpcd relays; see the document for
 // each type's payload.
-const LOGIN_TYPES = [ 'browser_srp', 'token', 'account_number', 'none' ];
+const LOGIN_TYPES = [ 'browser_srp', 'token', 'account_number', 'device_code', 'none' ];
+
+// The payload steps of a device-code sign-in (OAuth 2.0 device authorization,
+// RFC 8628): start shows a code, poll asks whether it was confirmed, resume
+// hands the pending code back without a request, cancel drops it.
+const DEVICE_CODE_STEPS = [ 'start', 'poll', 'resume', 'cancel' ];
+
+// What carries a provider's traffic. 'wireguard' (the default, when the
+// capability is absent): the core writes a WireGuard interface and peer.
+// 'process': a supervised userspace engine on a TUN the core owns; the
+// provider names the engine and answers tunnel() and credentials() instead
+// of peer().
+const TUNNEL_KINDS = [ 'wireguard', 'process' ];
+
+// The functions a process provider answers in place of peer().
+const PROCESS_FUNCTIONS = [ 'tunnel', 'credentials' ];
+
+// The engines the core can drive, each with the options a provider may set
+// in tunnel().options. Everything else in an engine's configuration is the
+// core's to decide. Tests register engines of their own (register_engine).
+const ENGINES = {
+	trusttunnel: { options: {
+		upstream_protocol: { type: 'enum', values: [ 'http2', 'http3' ] },
+		post_quantum: { type: 'bool' }
+	} }
+};
+const ENGINE_OPTION_TYPES = [ 'enum', 'bool' ];
 
 // Whether tunnel IPv6 can exist and where it is decided: never; per server
 // (Server.ipv6 varies); or on every server (Server.ipv6 is always true).
@@ -159,6 +185,13 @@ const PROVIDER_ID_RE = /^[a-z][a-z0-9]{1,15}$/;
 // carry '#' ('NL#85'), relay host names carry '-' and '.'.
 const SERVER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9#._:+-]{0,63}$/;
 const COUNTRY_RE = /^[a-z]{2}$/;
+// A host name a TLS certificate is checked against: dot-separated labels of
+// letters, digits and inner dashes, at least two of them.
+const HOSTNAME_RE = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+// A credentials revision: short, opaque, non-secret.
+const REVISION_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+// Longest credential a provider may hand over (a token, a password).
+const MAX_CREDENTIAL = 1024;
 const CITY_CODE_RE = /^[a-z]{2}-[a-z0-9]+(-[a-z0-9]+)*$/;
 // A WireGuard key: 32 bytes in base64 is 43 significant characters, the last
 // of which can only carry the 4 bits that remain, plus one '=' of padding.
@@ -216,6 +249,19 @@ function is_ip6(v) {
 	return is_ip(v) && index(v, ':') >= 0;
 }
 
+function is_ip4(v) {
+	return is_ip(v) && index(v, ':') < 0;
+}
+
+function is_hostname(v) {
+	return matches(v, HOSTNAME_RE) && length(v) <= 253;
+}
+
+// An https URL on one line, without quotes, spaces or backslashes.
+function is_https_url(v) {
+	return one_line(v) && length(v) <= 512 && match(v, /^https:\/\/[^ \t"\\]+$/) != null;
+}
+
 // address/prefix with the prefix in range for the family.
 function is_cidr(v) {
 	if (!one_line(v))
@@ -250,6 +296,102 @@ function fn(v) {
 // Bytes a JSON value takes once serialized; how Server.raw is bounded.
 function json_size(v) {
 	return length(sprintf('%J', v));
+}
+
+// ── Tunnel kinds and engines ─────────────────────────────────────────────
+
+// 'wireguard' or 'process'. An absent capability, or capabilities that are
+// not an object at all, are WireGuard: every provider written before process
+// tunnels existed is one, and nothing about it changes.
+function tunnel_kind(caps) {
+	if (type(caps) == 'object' && type(caps.tunnel) == 'object' && caps.tunnel.kind == 'process')
+		return 'process';
+	return 'wireguard';
+}
+
+// The functions a provider with these capabilities must export.
+function required_functions(caps) {
+	if (tunnel_kind(caps) != 'process')
+		return REQUIRED_FUNCTIONS;
+	return [ ...filter(REQUIRED_FUNCTIONS, function(f) { return f != 'peer'; }), ...PROCESS_FUNCTIONS ];
+}
+
+// Whether `fname` belongs to the other tunnel kind than `caps` declares:
+// peer() for a process tunnel, tunnel() and credentials() for WireGuard. A
+// module may export such a function (contract 2 never forbade extra
+// exports); the core must never call it.
+function foreign_function(caps, fname) {
+	if (tunnel_kind(caps) == 'process')
+		return fname == 'peer';
+	return in_list(PROCESS_FUNCTIONS, fname);
+}
+
+// An engine's declaration, or null when the core does not know it.
+function engine(id) {
+	return (type(id) == 'string' && exists(ENGINES, id)) ? ENGINES[id] : null;
+}
+
+// Adds an engine to the registry: the problems, or [] once it is registered.
+// The core's own engines are declared above; this is how a test brings one.
+function register_engine(id, decl) {
+	let out = [];
+	if (!matches(id, PROVIDER_ID_RE))
+		push(out, 'engine id must match ' + PROVIDER_ID_RE);
+	if (type(decl) != 'object' || type(decl.options) != 'object')
+		push(out, 'an engine is declared as { options: { <name>: { type, values? } } }');
+	else
+		for (let name, o in decl.options) {
+			if (!matches(name, ID_RE))
+				push(out, 'engine option name "' + name + '" must match ' + ID_RE);
+			if (type(o) != 'object' || !in_list(ENGINE_OPTION_TYPES, o.type)) {
+				push(out, 'engine option "' + name + '": type must be one of ' + join(', ', ENGINE_OPTION_TYPES));
+				continue;
+			}
+			if (o.type == 'enum' && (!is_list(o.values) || !length(o.values) ||
+			    length(filter(o.values, function(v) { return !is_text(v); }))))
+				push(out, 'engine option "' + name + '": an enum lists its values as single-line strings');
+		}
+	if (!length(out))
+		ENGINES[id] = decl;
+	return out;
+}
+
+function validate_tunnel_cap(c, out) {
+	let t = c.tunnel;
+	if (t == null)
+		return;
+	if (type(t) != 'object') {
+		push(out, 'capabilities.tunnel must be an object { kind, engine? } when present');
+		return;
+	}
+	if (!in_list(TUNNEL_KINDS, t.kind)) {
+		push(out, 'capabilities.tunnel.kind must be one of ' + join(', ', TUNNEL_KINDS));
+		return;
+	}
+	if (t.kind == 'wireguard') {
+		if (t.engine != null)
+			push(out, 'capabilities.tunnel names an engine, but a WireGuard tunnel has none');
+		return;
+	}
+	if (engine(t.engine) == null)
+		push(out, sprintf('capabilities.tunnel.engine %J is not an engine this core drives (known: %s)',
+			t.engine, join(', ', sort(keys(ENGINES)))));
+	// What a process tunnel cannot be: the core keeps its key-, entry-,
+	// resolver- and device-related machinery for WireGuard.
+	if (exists(c, 'key_source'))
+		push(out, 'capabilities.key_source belongs to WireGuard providers; a process tunnel has no key');
+	if (is_list(c.hop_modes))
+		for (let m in c.hop_modes)
+			if (type(m) == 'object' && m.entry == 'select')
+				push(out, 'capabilities.hop_modes "' + m.id + '": a process tunnel has one hop, so entry "select" is not available');
+	if (is_list(c.dns))
+		for (let d in c.dns)
+			if (type(d) == 'object' && d.from_registration === true)
+				push(out, 'capabilities.dns "' + d.id + '": a process tunnel has no registration to take resolvers from (from_registration)');
+	if (c.ipv6 != null && c.ipv6 != 'none')
+		push(out, 'capabilities.ipv6 must be "none" for a process tunnel: tunnel IPv6 is not supported');
+	if (c.device_limit != null)
+		push(out, 'capabilities.device_limit must be null for a process tunnel: it has no device slots');
 }
 
 // ── Capabilities ─────────────────────────────────────────────────────────
@@ -398,8 +540,9 @@ function validate_capabilities(c) {
 	let out = [];
 	if (type(c) != 'object')
 		return [ 'capabilities must be an object' ];
+	let process = (tunnel_kind(c) == 'process');
 	for (let f in CAPABILITY_FIELDS)
-		if (!exists(c, f))
+		if (!exists(c, f) && !(process && f == 'key_source'))
 			push(out, 'capabilities.' + f + ' is missing');
 
 	if (!in_list(LOGIN_TYPES, c.login))
@@ -414,8 +557,9 @@ function validate_capabilities(c) {
 	validate_dns(c.dns, c.ipv6, out);
 	if (c.device_limit !== null && !(is_int(c.device_limit) && c.device_limit > 0))
 		push(out, 'capabilities.device_limit must be null or a positive integer');
-	if (!in_list(KEY_SOURCES, c.key_source))
+	if (!process && !in_list(KEY_SOURCES, c.key_source))
 		push(out, 'capabilities.key_source must be one of ' + join(', ', KEY_SOURCES));
+	validate_tunnel_cap(c, out);
 	if (!is_bool(c.servers_need_login))
 		push(out, 'capabilities.servers_need_login must be a boolean');
 	if (!is_list(c.features))
@@ -456,7 +600,9 @@ function validate_provider(mod) {
 		push(out, 'id must match ' + PROVIDER_ID_RE);
 	if (!is_text(mod.name) || !length(mod.name))
 		push(out, 'name must be a non-empty single-line string');
-	for (let f in REQUIRED_FUNCTIONS)
+	// The declared capability decides which functions the core calls
+	// (tunnel_kind); an export beyond them is the module's own business.
+	for (let f in required_functions(mod.capabilities))
 		if (!fn(mod[f]))
 			push(out, 'function ' + f + '() is missing');
 	for (let f in OPTIONAL_FUNCTIONS)
@@ -576,6 +722,7 @@ function validate_server(s, caps) {
 					push(out, at + ': aliases holds "' + a + '", which is not a server id');
 	}
 
+	let process = (tunnel_kind(caps) == 'process');
 	if (!is_list(s.endpoints) || !length(s.endpoints))
 		push(out, at + ': endpoints must be a non-empty array');
 	else if (length(s.endpoints) > MAX_ENDPOINTS)
@@ -585,7 +732,23 @@ function validate_server(s, caps) {
 		for (let i, e in s.endpoints) {
 			let ea = sprintf('%s: endpoints[%d]', at, i);
 			if (type(e) != 'object') {
-				push(out, ea + ' must be an object { host, port, public_key }');
+				push(out, ea + (process ? ' must be an object { host, port, server_name }'
+					: ' must be an object { host, port, public_key }'));
+				continue;
+			}
+			if (process) {
+				// The engine connects to an IPv4 address and checks the TLS
+				// certificate against server_name; it has no WireGuard key and
+				// no second hop.
+				if (!is_ip4(e.host))
+					push(out, ea + '.host must be an IPv4 address (a process tunnel is reached over IPv4)');
+				if (!is_port(e.port))
+					push(out, ea + '.port must be an integer 1..65535');
+				if (!is_hostname(e.server_name))
+					push(out, ea + '.server_name must be the host name the endpoint\'s certificate carries');
+				for (let k in [ 'public_key', 'host6', 'hop_port' ])
+					if (e[k] != null)
+						push(out, ea + '.' + k + ' does not belong to a process tunnel endpoint');
 				continue;
 			}
 			// An IP literal: the underlay gate, the endpoint guard and the
@@ -694,6 +857,136 @@ function validate_peer(p) {
 	return out;
 }
 
+// ── Tunnel and credentials (process tunnels) ─────────────────────────────
+
+// What tunnel() answers: the non-secret half of what the engine needs, which
+// the core writes to UCI. `caps` names the engine whose options are checked.
+const TUNNEL_FIELDS = [ 'endpoint_host', 'endpoint_port', 'server_name', 'options' ];
+
+function validate_tunnel(t, caps) {
+	let out = [];
+	if (type(t) != 'object')
+		return [ 'a tunnel must be an object' ];
+	if (tunnel_kind(caps) != 'process')
+		push(out, 'a tunnel belongs to a provider whose capabilities.tunnel is of kind process');
+	if (!is_ip(t.endpoint_host))
+		push(out, 'tunnel.endpoint_host must be an IPv4 address, not a name');
+	else if (!is_ip4(t.endpoint_host))
+		push(out, 'tunnel.endpoint_host must be an IPv4 address: a tunnel reached over IPv6 is not supported');
+	if (!is_port(t.endpoint_port))
+		push(out, 'tunnel.endpoint_port must be an integer 1..65535');
+	if (!is_hostname(t.server_name))
+		push(out, 'tunnel.server_name must be the host name the endpoint\'s certificate carries');
+	let eng = (type(caps) == 'object' && type(caps.tunnel) == 'object') ? engine(caps.tunnel.engine) : null;
+	if (t.options != null && type(t.options) != 'object')
+		push(out, 'tunnel.options must be an object of the engine\'s options');
+	else
+		for (let k, v in (t.options || {})) {
+			let d = eng ? eng.options[k] : null;
+			if (d == null)
+				push(out, 'tunnel.options.' + k + ' is not an option the engine declares');
+			else if (d.type == 'bool' && !is_bool(v))
+				push(out, 'tunnel.options.' + k + ' must be a boolean');
+			else if (d.type == 'enum' && !in_list(d.values, v))
+				push(out, 'tunnel.options.' + k + ' must be one of ' + join(', ', d.values));
+		}
+	// The tunnel lands in UCI: anything else on it is either a typo or a
+	// value (a key, a password) that has no business there.
+	for (let k in keys(t))
+		if (!in_list(TUNNEL_FIELDS, k))
+			push(out, 'tunnel.' + k + ' is not a tunnel field');
+	return out;
+}
+
+// What credentials() answers. The core never stores the two secrets; it keeps
+// the revision, which must change whenever they do and give neither away.
+function validate_credentials(c) {
+	let out = [];
+	if (type(c) != 'object')
+		return [ 'credentials must be an object { username, password, revision }' ];
+	for (let f in [ 'username', 'password' ])
+		if (!is_text(c[f], MAX_CREDENTIAL) || !length(c[f]))
+			push(out, 'credentials.' + f + ' must be a non-empty single-line string');
+	if (!matches(c.revision, REVISION_RE))
+		push(out, 'credentials.revision must match ' + REVISION_RE);
+	else
+		for (let f in [ 'username', 'password' ])
+			if (is_text(c[f], MAX_CREDENTIAL) && length(c[f]) >= 4 && index(c.revision, c[f]) >= 0)
+				push(out, 'credentials.revision must not carry the ' + f);
+	for (let k in keys(c))
+		if (!in_list([ 'username', 'password', 'revision' ], k))
+			push(out, 'credentials.' + k + ' is not a credentials field');
+	return out;
+}
+
+// ── Device-code sign-in ──────────────────────────────────────────────────
+
+// The `next` a device-code provider answers to start, poll and resume: the
+// code the user confirms and where. The device code itself stays on the
+// router: whoever holds it can finish the sign-in.
+function validate_device_code_next(n) {
+	let out = [];
+	if (type(n) != 'object' || n.step != 'confirm')
+		return [ 'a device-code sign-in asks for step "confirm"' ];
+	let d = n.data;
+	if (type(d) != 'object')
+		return [ 'the confirm step carries data { user_code, verification_uri, expires_at, interval }' ];
+	if (!is_text(d.user_code) || !length(d.user_code))
+		push(out, 'data.user_code must be a non-empty single-line string');
+	if (!is_https_url(d.verification_uri))
+		push(out, 'data.verification_uri must be an https URL');
+	if (d.verification_uri_complete != null && !is_https_url(d.verification_uri_complete))
+		push(out, 'data.verification_uri_complete must be an https URL when present');
+	if (!(is_int(d.expires_at) && d.expires_at > 0))
+		push(out, 'data.expires_at must be a positive epoch timestamp');
+	if (!(is_int(d.interval) && d.interval >= 1 && d.interval <= 3600))
+		push(out, 'data.interval must be an integer number of seconds, 1..3600');
+	for (let k in keys(d))
+		if (!in_list([ 'user_code', 'verification_uri', 'verification_uri_complete', 'expires_at', 'interval' ], k))
+			push(out, 'data.' + k + ' is not part of the confirm step (the device code never leaves the router)');
+	return out;
+}
+
+// ── Form-encoded request bodies ──────────────────────────────────────────
+
+// A ctx.http form: field names and values, all strings.
+function validate_form(f) {
+	if (type(f) != 'object')
+		return [ 'form must be an object of field names and string values' ];
+	let out = [];
+	for (let k, v in f) {
+		if (!length(k))
+			push(out, 'form: a field name must not be empty');
+		if (type(v) != 'string')
+			push(out, 'form.' + k + ' must be a string');
+	}
+	return out;
+}
+
+// application/x-www-form-urlencoded, byte by byte: the unreserved characters
+// (RFC 3986) stay, every other byte becomes %XX, a space included, so a
+// value means the same to every server whatever it makes of '+'.
+function encode_form_part(s) {
+	let out = [];
+	for (let i = 0; i < length(s); i++) {
+		let b = ord(s, i);
+		if ((b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a) ||
+		    b == 0x2d || b == 0x2e || b == 0x5f || b == 0x7e)
+			push(out, chr(b));
+		else
+			push(out, sprintf('%%%02X', b));
+	}
+	return join('', out);
+}
+
+// The fields in the order the form lists them, joined with '&'.
+function encode_form(f) {
+	let parts = [];
+	for (let k, v in f)
+		push(parts, encode_form_part('' + k) + '=' + encode_form_part('' + v));
+	return join('&', parts);
+}
+
 // ── Registration ─────────────────────────────────────────────────────────
 
 // `caps` is optional; with it, the private key must be present exactly when
@@ -702,6 +995,24 @@ function validate_registration(r, caps) {
 	let out = [];
 	if (type(r) != 'object')
 		return [ 'a registration must be an object' ];
+	if (tunnel_kind(caps) == 'process') {
+		// A process tunnel registers no key and gets no address from its
+		// service: the core allocates the address the TUN carries. What
+		// stays is when the provider's credentials expire and want renewing.
+		for (let k in [ 'private_key', 'public_key', 'addresses', 'dns' ])
+			if (r[k] != null)
+				push(out, 'registration.' + k + ' does not belong to a process tunnel (no key; the core allocates the address)');
+		if (r.id != null && !is_text(r.id))
+			push(out, 'registration.id must be a single-line string when present');
+		if (r.name != null && !is_text(r.name))
+			push(out, 'registration.name must be a single-line string when present');
+		for (let f in [ 'expires_at', 'refresh_at' ])
+			if (r[f] != null && !(is_int(r[f]) && r[f] > 0))
+				push(out, 'registration.' + f + ' must be a positive epoch timestamp when present');
+		if (is_int(r.expires_at) && is_int(r.refresh_at) && r.refresh_at > r.expires_at)
+			push(out, 'registration.refresh_at lies after registration.expires_at');
+		return out;
+	}
 	if (r.private_key != null && !is_wg_key(r.private_key))
 		push(out, 'registration.private_key must be a base64 WireGuard key when present');
 	if (r.public_key != null && !is_wg_key(r.public_key))
@@ -997,7 +1308,9 @@ function validate_result(res, allow_next) {
 	return validate_error(res.error);
 }
 
-function validate_status(st) {
+// `caps` is optional; with it, only a device-code provider may report a
+// sign-in pending in the background.
+function validate_status(st, caps) {
 	let out = [];
 	if (type(st) != 'object')
 		return [ 'session_status() must return an object' ];
@@ -1009,6 +1322,19 @@ function validate_status(st) {
 		push(out, 'status.expires_at must be a positive epoch timestamp when present');
 	if (st.action != null && !matches(st.action, ID_RE))
 		push(out, 'status.action must be an id matching ' + ID_RE + ' when present');
+	// The provider's own session generation: a new sign-in raises it, so the
+	// core can tell a session it has finished setting up from a new one.
+	if (st.session_epoch != null && !(is_int(st.session_epoch) && st.session_epoch >= 0))
+		push(out, 'status.session_epoch must be a non-negative integer when present');
+	// A sign-in waiting in the background, whether or not a session is
+	// already working (a renewal started before the old one runs out).
+	if (st.pending_action != null) {
+		if (!matches(st.pending_action, ID_RE))
+			push(out, 'status.pending_action must be an id matching ' + ID_RE + ' when present');
+		else if (type(caps) == 'object' && caps.login != 'device_code')
+			push(out, 'status.pending_action reports a sign-in pending in the background, which only a ' +
+				'device_code sign-in has; this provider signs in with ' + sprintf('%J', caps.login));
+	}
 	return out;
 }
 
@@ -1030,6 +1356,9 @@ function validate_device(d) {
 return {
 	CONTRACT_VERSION, REQUIRED_FUNCTIONS, OPTIONAL_FUNCTIONS, CAPABILITY_FIELDS, SERVERS_SCOPES,
 	LOGIN_TYPES, IPV6_KINDS, KEY_SOURCES, ENTRY_KINDS, OPTION_TYPES, OPTION_SCOPES,
+	DEVICE_CODE_STEPS, TUNNEL_KINDS, PROCESS_FUNCTIONS, ENGINES, TUNNEL_FIELDS,
+	tunnel_kind, required_functions, foreign_function, engine, register_engine,
+	validate_tunnel, validate_credentials, validate_device_code_next, validate_form, encode_form,
 	RPC_ACCESS, ERROR_CODES, MAX_TEXT, MAX_RAW,
 	EXEC_ALLOW, FORBIDDEN_MODULES, FORBIDDEN_CALLS, validate_exec, validate_source,
 	validate_sources, strip_source,

@@ -476,6 +476,26 @@ function check_request(req) {
 	}
 	if (req.body != null && type(req.body) != 'object' && type(req.body) != 'array')
 		return 'http: the body must be an object or an array (sent as JSON)';
+	// A form is the other kind of body: application/x-www-form-urlencoded,
+	// as an OAuth token endpoint takes it. Every value is a string, and the
+	// core encodes them, so nothing a provider passes reaches curl unescaped.
+	if (req.form != null) {
+		if (req.body != null)
+			return 'http: a request carries a JSON body or a form, not both';
+		let fp = C.validate_form(req.form);
+		if (length(fp))
+			return 'http: ' + fp[0];
+	}
+	return null;
+}
+
+// The bytes a request sends and how they are declared: a JSON body, a form,
+// or nothing.
+function request_body(req) {
+	if (req.form != null)
+		return { text: C.encode_form(req.form), type: 'application/x-www-form-urlencoded' };
+	if (req.body != null)
+		return { text: sprintf('%J', req.body), type: 'application/json' };
 	return null;
 }
 
@@ -512,7 +532,8 @@ function http_attempt(opts, req, method, timeout) {
 	if (type(req.max_size) == 'int' && req.max_size > 0 && req.max_size < MAX_LARGE)
 		cap = req.max_size;
 
-	let body = (req.body != null) ? sprintf('%J', req.body) : null;
+	let payload = request_body(req);
+	let body = payload ? payload.text : null;
 	let done = function(res) { return { res: res, code: null, answered: false }; };
 
 	let rd = run_dir(opts);
@@ -533,7 +554,7 @@ function http_attempt(opts, req, method, timeout) {
 	let ofile = large ? staged('burrow_http_body', '') : null;
 	let bfile = (body != null) ? staged('burrow_http_request', body) : null;
 	body = null;
-	if (!hfile || !efile || (large && !ofile) || (req.body != null && !bfile)) {
+	if (!hfile || !efile || (large && !ofile) || (payload && !bfile)) {
 		cleanup();
 		return done(fail('http: could not stage the request on the run directory'));
 	}
@@ -548,7 +569,7 @@ function http_attempt(opts, req, method, timeout) {
 	if (!has_ua)
 		conf += 'header = "User-Agent: burrow/' + _common.VERSION + '"\n';
 	if (bfile) {
-		conf += 'header = "Content-Type: application/json"\n';
+		conf += 'header = "Content-Type: ' + payload.type + '"\n';
 		conf += 'data-binary = "@' + bfile + '"\n';
 	}
 	conf += 'request = "' + method + '"\n';
@@ -671,10 +692,10 @@ function http_request(opts, req, say) {
 	let problem = check_request(req);
 	if (problem)
 		return fail(problem);
-	let body = (req.body != null) ? sprintf('%J', req.body) : null;
-	if (body != null && length(body) > MAX_REQUEST_BODY)
+	let payload = request_body(req);
+	if (payload && length(payload.text) > MAX_REQUEST_BODY)
 		return fail('http: the request body is larger than ' + MAX_REQUEST_BODY + ' bytes');
-	body = null;
+	payload = null;
 	let method = uc('' + (req.method || 'GET'));
 	let timeout = DEFAULT_TIMEOUT;
 	if (type(req.timeout) == 'int' && req.timeout > 0)
@@ -918,6 +939,10 @@ function make(opts) {
 		settings: (instance != null) ? clone(opts.settings || {}) : null,
 		options: clone(options),
 		http: function(req) {
+			// A form carries what a login payload carries (a device code, a
+			// grant): its values are secrets for the rest of the process.
+			if (type(req) == 'object' && type(req.form) == 'object')
+				remember(key, req.form);
 			return http_request(opts, req, info);
 		},
 		secrets: make_store(key, null, opts, log),
