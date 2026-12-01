@@ -597,8 +597,9 @@ test('a late list keeps the caret and selection in the search', async () => {
 	const real = globalThis.window.matchMedia;
 	globalThis.window.matchMedia = () => ({ matches: false });
 	try {
-		for (const v of [ ctx, ctx.entrySrv ]) {
-			const role = v === ctx ? 'exit' : 'entry';
+		for (const [ v, range ] of [ [ ctx, [ 1, 2, 'backward' ] ], [ ctx.entrySrv, [ 1, 2, 'backward' ] ],
+			[ ctx, [ 3, 3, 'none' ] ], [ ctx.entrySrv, [ 3, 3, 'none' ] ] ]) {
+			const role = (v === ctx ? 'exit' : 'entry') + ' ' + range.join(',');
 			v._serverData = null;
 			resetFocus();
 			ctx.skOpenPanel(v);
@@ -607,12 +608,12 @@ test('a late list keeps the caret and selection in the search', async () => {
 			filter.value = 'SE#5';
 			(filter.listeners.input || []).forEach((fn) => fn({ target: filter }));
 			filter.focus();
-			filter.setSelectionRange(1, 2, 'backward');
+			filter.setSelectionRange(range[0], range[1], range[2]);
 			await ctx.skRefresh(v);
 			const now = fakeDocument.activeElement;
 			assert.equal(now && now.attrs['data-bw-focus'], filter.attrs['data-bw-focus'],
 				'the search lost the focus (' + role + ')');
-			assert.deepEqual([ now.selectionStart, now.selectionEnd, now.selectionDirection ], [ 1, 2, 'backward' ],
+			assert.deepEqual([ now.selectionStart, now.selectionEnd, now.selectionDirection ], range,
 				'the caret and selection were lost (' + role + ')');
 			ctx.skClosePanel(v);
 		}
