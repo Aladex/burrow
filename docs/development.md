@@ -111,6 +111,23 @@ can block is started once it has passed. Two things are outside the bound:
   asynchronously anyway; the instance lock serializes burrow's own
   decisions, not netifd's work.
 
+## Locks and stopping
+
+Every lock is a `flock(2)` on a file of its own in the run directory,
+opened close-on-exec and held for as long as the lock is: the kernel lets it
+go when its holder ends, however it ends. Lock files are never removed (a
+removed file would let a second taker lock a new one), and what they hold
+is never read, so a file an earlier version left behind blocks nothing. A
+job child of `burrow-service` closes the copies of the daemon's lock files
+it inherited before it does anything.
+
+On SIGTERM `burrow-service` stops its jobs by their process trees, read
+from `/proc`: each process gets SIGTERM, and what is still running after
+1.5 s gets SIGKILL. A process that leaves the tree before it is first seen
+(by double-forking) is out of its reach; burrow starts none, and on the
+router procd kills the service's whole cgroup once the daemon exits, the
+locks of anything in it going with it.
+
 ## Memory of the server lists
 
 A server list is kept on tmpfs in lines of at most 100 servers

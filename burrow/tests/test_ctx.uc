@@ -361,18 +361,25 @@ function make(extra) {
 	let ctx = make({ lock_wait_ms: 300 });
 	let lockfile = RUN + '/burrow_testprov.session.lock';
 	let inside = null;
-	let r = ctx.lock('session', 60, function() { inside = stat(lockfile) != null; return { ok: true, v: 7 }; });
+	let r = ctx.lock('session', 60, function() { inside = _common.lock_busy(lockfile); return { ok: true, v: 7 }; });
 	check('lock() runs the function and returns its value', r && r.v == 7);
 	check('the lock is held while it runs', inside === true);
-	check('and released afterwards', stat(lockfile) == null);
+	check('and released afterwards', _common.lock_busy(lockfile) === false);
 
-	writefile(lockfile, sprintf('%d\n', time()));
+	// Held elsewhere: a flock through an open file of its own.
+	let other = open(lockfile, 'a');
+	other.lock('xn');
 	let ran = false;
 	r = ctx.lock('session', 60, function() { ran = true; return { ok: true }; });
 	check('a lock held elsewhere answers busy', r && r.ok === false && r.error && r.error.code == 'busy',
 		sprintf('%J', r));
 	check('without calling the function', ran === false);
-	unlink(lockfile);
+	other.lock('u');
+	other.close();
+	// A lock file an earlier version left (a time in it) holds nothing.
+	writefile(lockfile, sprintf('%d\n', time()));
+	r = ctx.lock('session', 60, function() { return { ok: true }; });
+	check('an old lock file holds nothing', r && r.ok === true);
 
 	let threw = false;
 	try {
@@ -380,7 +387,7 @@ function make(extra) {
 	} catch (e) {
 		threw = true;
 	}
-	check('a throw inside still releases the lock', threw && stat(lockfile) == null);
+	check('a throw inside still releases the lock', threw && _common.lock_busy(lockfile) === false);
 	r = ctx.lock('../etc', 60, function() { return { ok: true }; });
 	check('a lock name cannot leave the run directory', r && r.ok === false && r.error.code == 'invalid_input');
 }
@@ -1047,6 +1054,12 @@ no_response();
 	let blind = rctx.http({ url: 'https://api.example.invalid/list' });
 	check('and a request is made once, not tried again: nothing could bound a retry',
 		blind.status == 0 && calls() == 1 && blind.error == 'the TLS handshake failed', sprintf('%J', blind));
+	unlink(RUN + '/curl-calls');
+	_common.request_stop();
+	blind = rctx.http({ url: 'https://api.example.invalid/list' });
+	_common.clear_stop();
+	check('and not at all once a stop is asked for', blind.status == 0 && calls() == 0 &&
+		index(blind.error, 'stopping') >= 0, sprintf('%J', blind));
 	_common.clock.read_monotonic = real_read;
 	_common.clock.read_uptime = real_up;
 	_common.clock.reset_mono();

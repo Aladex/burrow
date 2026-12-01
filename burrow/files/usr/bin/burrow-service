@@ -81,6 +81,10 @@ function run_task(fn, done) {
 		return null;
 	tasks = filter(tasks, (t) => !t.finished());
 	let t = uloop.task(function() {
+		// The child shares the daemon's open lock files: closed here, so a
+		// lock the daemon lets go is not kept by a job, and one a job takes
+		// is its own.
+		_common.drop_inherited_locks();
 		_common.log_to(DAEMON_STDERR, DAEMON_STDOUT);
 		return fn();
 	}, done, function() { return null; });
@@ -89,15 +93,9 @@ function run_task(fn, done) {
 	return t;
 }
 
-// Whether process `pid`, known by its identity `id` ("<pid> <start time>",
-// burrow.common process_identity), is still running: not gone, not a
-// zombie, and not another process that took its pid over.
-function running_as(pid, id) {
-	let st = readfile('/proc/' + pid + '/stat');
-	if (!st || match(st, /^[0-9]+ \(.*\) Z /) != null)
-		return false;
-	return _common.process_identity(pid) === id;
-}
+// Whether process `pid` known as `id` still runs (burrow.common
+// process_running).
+const running_as = _common.process_running;
 
 // The processes of the job children `roots`, as { pid: identity }: each
 // child and everything under it, whatever it runs (curl, a pause's sleep,
@@ -133,10 +131,10 @@ function job_trees(roots) {
 	return out;
 }
 
-// Seconds on the monotonic clock (burrow.common clock.mono).
+// Seconds on the monotonic clock (burrow.common clock.mono), or null with
+// none: the stop then counts its pauses (burrow.service stop_jobs).
 function mono() {
-	let t = _common.clock.mono();
-	return (t == null) ? 0 : t;
+	return _common.clock.mono();
 }
 
 // When this daemon last started a refresh of each provider's list, by

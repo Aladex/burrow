@@ -157,8 +157,22 @@ run_case() {
   "network": { "burrow": { ".type": "interface", "proto": "wireguard", "private_key": "$KEY" } },
   "firewall": {}, "dhcp": {} }
 EOF
-	# Held by another process, fresh: a waiter would wait for it.
-	[ "$name" = lock ] && date +%s > "$dir/run/burrow_rotate_state_main.lock"
+	# Held by another process: a waiter would wait for it.
+	holder=''
+	if [ "$name" = lock ]; then
+		python3 -c 'import fcntl, sys, time
+f = open(sys.argv[1], "a")
+fcntl.flock(f, fcntl.LOCK_EX)
+open(sys.argv[1] + ".held", "w").close()
+time.sleep(60)' "$dir/run/burrow_rotate_state_main.lock" &
+		holder=$!
+		daemons="$daemons $holder"
+		w=0
+		while [ ! -e "$dir/run/burrow_rotate_state_main.lock.held" ] && [ $w -lt 50 ]; do
+			"$real_sleep" 0.1
+			w=$((w + 1))
+		done
+	fi
 	path="$here/stubs:$PATH"
 	[ "$name" = slow ] && path="$work/slowbin:$path"
 	[ "$name" = backoff ] && path="$work/backoffbin:$path"
@@ -243,11 +257,53 @@ EOF
 	fi
 	# Whatever is still there is the test's to clean up, not the next case's.
 	kill "$guard" 2>/dev/null
+	[ -n "$holder" ] && kill -KILL "$holder" 2>/dev/null
 	for f in "$dir/run/slow-sleep.pids" "$dir/run/slow-curl.pids" "$dir/run/tool.pids" "$dir/run/deaf.pids"; do
 		[ -f "$f" ] && kill -KILL $(cat "$f") 2>/dev/null
 	done
 	wait "$guard" 2>/dev/null
 }
+
+# A job child (a uloop task, forked) and its parent's locks: once it has
+# dropped its inherited copies it holds none of them, its parent's lock is
+# busy for it, and once the parent lets go the child takes the lock as its
+# own, held while it runs and free when it ends.
+cat > "$work/fork.uc" <<'UC'
+import * as uloop from 'uloop';
+import { writefile } from 'fs';
+const C = require('burrow.common');
+let lk = ARGV[0], out = ARGV[1];
+uloop.init();
+let got = C.acquire_lock(lk);
+uloop.task(function() {
+	C.drop_inherited_locks();
+	let r = [ length(C.held_lock_paths()) ? 'still-held' : 'none-held',
+		C.acquire_lock(lk) ? 'took-parents' : 'parents-busy' ];
+	sleep(600);
+	push(r, C.acquire_lock(lk) ? 'own' : 'busy-after-parent');
+	writefile(out, join(' ', r) + '\n');
+	sleep(1500);
+	return 1;
+}, function() {}, function() { return null; });
+uloop.timer(200, function() {
+	C.release_lock(got);
+	uloop.end();
+});
+uloop.run();
+UC
+fk="$work/fork"
+mkdir -p "$fk"
+env BURROW_RUN_DIR="$fk" "$B/ucode" -L "$repo/burrow/files/usr/share/ucode/*.uc" -L "$B/*.so" \
+	"$work/fork.uc" "$fk/job.lock" "$fk/out" >/dev/null 2>&1 &
+fpid=$!
+daemons="$daemons $fpid"
+waited=0
+while [ ! -s "$fk/out" ] && [ $waited -lt 60 ]; do "$real_sleep" 0.1; waited=$((waited + 1)); done
+busy=$(env BURROW_RUN_DIR="$fk" "$B/ucode" -L "$repo/burrow/files/usr/share/ucode/*.uc" -L "$B/*.so" \
+	-e 'print(require("burrow.common").lock_busy(ARGV[0]) ? "busy" : "free");' "$fk/job.lock" 2>&1)
+check "a job child holds none of its parent's locks, and one it takes is its own" \
+	"$( [ "$(cat "$fk/out" 2>/dev/null)" = 'none-held parents-busy own' ] && [ "$busy" = busy ] && echo 0 || echo 1)" \
+	"$(cat "$fk/out" 2>/dev/null) / $busy"
 
 for c in idle slow lock backoff tool deaf; do
 	run_case "$c"

@@ -886,26 +886,99 @@ function atomic_write(path, data, perm) {
 	return true;
 }
 
-function release_lock(token) {
-	if (token)
-		unlink(token);
+// ── Locks ────────────────────────────────────────────────────────────────
+// Every lock is a flock(2) on a file of its own, opened for as long as the
+// lock is held: the kernel lets it go when its holder ends, however it ends
+// (SIGKILL included), so there is nothing to tell a dead holder from a live
+// one, nothing to take over and nothing to age out. The file stays where it
+// is: removing one somebody holds a lock on would let the next taker lock a
+// new file, and two would hold "the" lock. What a file holds is ignored, so
+// one an earlier version left behind (a pid, a time) is just a lock file.
+//
+// The file is opened close-on-exec, so a command run while a lock is held
+// does not hold it too. A forked child (a uloop task) shares the open file,
+// and with it the lock, until it closes its copy: drop_inherited_locks(),
+// first thing in a child.
+//
+// Tokens are the path, as before. A process holds a path once: a second
+// take of a lock this process holds fails, as one held by another does.
+let held_locks = {};
+
+function lock_take(path, wait) {
+	if (!path || held_locks[path])
+		return null;
+	let fh = open(path, 'ae', 0o600);
+	if (!fh)
+		return null;
+	if (!fh.lock(wait ? 'x' : 'xn')) {
+		fh.close();
+		return null;
+	}
+	held_locks[path] = fh;
+	return path;
 }
 
-// ── Locks that know their owner ──────────────────────────────────────────
-// For a lock held across a whole operation, which can take minutes: it is
-// stale only when the process holding it is gone, never merely because it
-// is old. The file says who holds it — the pid and that process's start time
-// (field 22 of /proc/<pid>/stat), since a pid alone is reused — and only an
-// owner that cannot be checked at all (a file with anything else in it, such
-// as a lock an earlier version left behind, or one still being written) is
-// judged by age, and then only past OWNED_LOCK_LAST_RESORT, longer than any
-// operation that holds such a lock is allowed to run.
-const OWNED_LOCK_LAST_RESORT = 900;
-// A takeover marker older than this belonged to a process that died in the
-// middle of the few steps a takeover takes.
-const TAKEOVER_STALE = 10;
+function lock_give(token) {
+	let fh = token ? held_locks[token] : null;
+	if (!fh)
+		return;
+	delete held_locks[token];
+	fh.lock('u');
+	fh.close();
+}
 
-// "<pid> <start time>" of a process, or null when it does not exist.
+// The locks this process holds, as paths.
+function held_lock_paths() {
+	return keys(held_locks);
+}
+
+// In a forked child: close the copies of the parent's lock files without
+// unlocking them, which would let the parent's locks go. The child holds
+// none of them after this, and the parent still holds each.
+function drop_inherited_locks() {
+	for (let p, fh in held_locks)
+		fh.close();
+	held_locks = {};
+}
+
+// Whether `path` is locked by anyone, this process included: a check that
+// takes the lock and lets it go at once, never waiting.
+function lock_busy(path) {
+	if (held_locks[path])
+		return true;
+	let fh = open(path, 'ae', 0o600);
+	if (!fh)
+		return false;
+	let free = fh.lock('xn');
+	if (free)
+		fh.lock('u');
+	fh.close();
+	return !free;
+}
+
+// Take `path` now, or null when it is held. `max_age` is no longer
+// consulted (a lock never outlives its holder) and stays for its callers.
+function acquire_lock(path, max_age) {
+	return lock_take(path, false);
+}
+
+function release_lock(token) {
+	lock_give(token);
+}
+
+// The same lock, for one held across a whole operation: the names stay so
+// their callers read as they did.
+function acquire_owned_lock(path) {
+	return lock_take(path, false);
+}
+
+function release_owned_lock(token) {
+	lock_give(token);
+}
+
+// "<pid> <start time>" of a process, or null when it does not exist: a pid
+// alone is reused, the pair names one process (burrow-service's stop walks
+// its jobs' processes by it).
 function process_identity(pid) {
 	let raw = readfile('/proc/' + pid + '/stat');
 	if (!raw)
@@ -920,96 +993,22 @@ function process_identity(pid) {
 	return (length(f) > 19 && match(own, /^[0-9]+$/)) ? own + ' ' + f[19] : null;
 }
 
-// This process, as an owner.
+// Whether process `pid`, known by its identity `id` (process_identity), is
+// still running: not gone, not a zombie, and not another process that took
+// its pid over (a pid alone is reused; its start time differs).
+function process_running(pid, id) {
+	let st = readfile('/proc/' + pid + '/stat');
+	if (!st)
+		return false;
+	let i = rindex(st, ')');
+	if (i < 0 || substr(trim(substr(st, i + 1)), 0, 1) == 'Z')
+		return false;
+	return process_identity(pid) === id;
+}
+
+// This process, by its identity.
 function lock_owner() {
 	return process_identity('self');
-}
-
-// Whether the owner a lock file names is alive: true, false, or null when
-// the file does not name one that can be checked.
-function owner_alive(text) {
-	let m = one_line(text) ? match(text, /^([0-9]+) ([0-9]+)$/) : null;
-	if (!m)
-		return null;
-	return process_identity(m[1]) === m[0];
-}
-
-// Take over `path`, whose content was `held` when its owner was found gone.
-// One contender at a time, under the takeover marker: two that both found it
-// stale must not both remove it. And only while it still says `held` — a
-// contender that read it before another one took it over (and let the marker
-// go) sees the new owner's content there and must not remove that lock.
-// Returns an open handle on the new lock file, or null.
-function take_over(path, held) {
-	let marker = path + '.takeover';
-	let tm = open(marker, 'wx');
-	if (!tm) {
-		let ms = stat(marker);
-		if (ms && ms.mtime && time() - ms.mtime > TAKEOVER_STALE)
-			unlink(marker);
-		return null;
-	}
-	tm.close();
-	if (trim(readfile(path) || '') == held)
-		unlink(path);
-	let fh = open(path, 'wx');
-	unlink(marker);
-	return fh;
-}
-
-// Take `path` for this process. Returns the path token, or null when a live
-// owner holds it (or another process is taking over a stale one right now).
-function acquire_owned_lock(path) {
-	let me = lock_owner();
-	if (!me)
-		return null;
-	let fh = open(path, 'wx');
-	if (!fh) {
-		let held = trim(readfile(path) || '');
-		let alive = owner_alive(held);
-		if (alive === true)
-			return null;
-		if (alive === null) {
-			let st = stat(path);
-			if (!st || !st.mtime || time() - st.mtime <= OWNED_LOCK_LAST_RESORT)
-				return null;
-		}
-		fh = take_over(path, held);
-		if (!fh)
-			return null;
-	}
-	fh.write(me + '\n');
-	fh.close();
-	return path;
-}
-
-// Let `token` go — only while this process still owns it.
-function release_owned_lock(token) {
-	if (token && trim(readfile(token) || '') == lock_owner())
-		unlink(token);
-}
-
-// O_EXCL lock file with stale-lock reclamation. Returns the path token or
-// null when the lock is held by someone else.
-//
-// The file names its holder (lock_owner), so a lock a killed process left
-// behind is taken at once rather than after `max_age`: burrow-service kills
-// what of a job does not end on a stop, locks and all. Past `max_age` a lock
-// is taken whoever holds it, as before: a holder that long is hung.
-function acquire_lock(path, max_age) {
-	max_age = max_age || 600;
-	let fh = open(path, 'wx');
-	if (!fh) {
-		let held = trim(readfile(path) || '');
-		let st = stat(path);
-		if (owner_alive(held) === false || (st && st.mtime && (time() - st.mtime) > max_age))
-			fh = take_over(path, held);
-	}
-	if (!fh)
-		return null;
-	fh.write((lock_owner() || sprintf('%d', time())) + '\n');
-	fh.close();
-	return path;
 }
 
 // ── Process helpers ──────────────────────────────────────────────────────
@@ -1531,9 +1530,10 @@ return {
 	ip_words, ip_in_prefix,
 	load_settings, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log, log_write, log_to,
 	info_write, request_stop, stop_requested, clear_stop,
-	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
+	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, lock_owner,
+	held_lock_paths, drop_inherited_locks, lock_busy, process_running,
 	process_identity,
-	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_merged, run_ip,
+	sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,

@@ -162,7 +162,9 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	ok('every job is started through run_task', length(split(daemon, 'uloop.task(')) == 2 &&
 		length(split(daemon, 'run_task(')) == 8);
 	ok('which sends the child\'s log where the daemon\'s goes before the job runs, with an input callback',
-		index(daemon, 'let t = uloop.task(function() {\n\t\t_common.log_to(DAEMON_STDERR, DAEMON_STDOUT);\n\t\treturn fn();\n' +
+		index(daemon, 'let t = uloop.task(function() {\n\t\t// The child shares the daemon\'s open lock files: closed here, so a\n' +
+			'\t\t// lock the daemon lets go is not kept by a job, and one a job takes\n\t\t// is its own.\n' +
+			'\t\t_common.drop_inherited_locks();\n\t\t_common.log_to(DAEMON_STDERR, DAEMON_STDOUT);\n\t\treturn fn();\n' +
 			'\t}, done, function() { return null; });') >= 0 &&
 		index(daemon, "const DAEMON_PID = split(_common.lock_owner() || '', ' ')[0];") >= 0 &&
 		index(daemon, "const DAEMON_STDERR = sprintf('/proc/%s/fd/2', DAEMON_PID);") >= 0 &&
@@ -581,6 +583,21 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	ok('one that ignores SIGTERM is killed at the deadline, measured on the clock',
 		x.killed_at != null && x.killed_at >= SVC.STOP_TERM_S && x.killed_at < SVC.STOP_TERM_S + 0.3 && x.sleeps < 10,
 		sprintf('%J', x));
+	// With no clock at all, the pauses are counted: a stop still ends.
+	let blind = (function() {
+		let living = true, sent = [], sleeps = 0;
+		SVC.stop_jobs({
+			scan: () => (living ? { '400': '400 1' } : {}),
+			alive: () => living,
+			signal: (sig, pids) => { push(sent, sig); if (sig == 'KILL') living = false; },
+			mono: () => null,
+			sleep: () => { sleeps++; if (sleeps > 1000) die('no end'); },
+			log: () => null
+		});
+		return { sent: sent, sleeps: sleeps };
+	})();
+	ok('with no clock it kills after its counted pauses, and ends', index(blind.sent, 'KILL') >= 0 &&
+		blind.sleeps >= SVC.STOP_TERM_S / 0.05 && blind.sleeps <= SVC.STOP_TERM_S / 0.05 + 2, sprintf('%J', blind));
 	ok('it is told once, then killed once', length(filter(x.sent, (s) => s[0] == 'TERM')) == 1 &&
 		length(filter(x.sent, (s) => s[0] == 'KILL')) == 1 && length(x.logged) == 1);
 	// A process no longer in the tree (its parent went first) is still
@@ -600,28 +617,23 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 		length(filter(x, (s) => s[0] == 'KILL' && index(s, '301') > 0)) == 1, sprintf('%J', x));
 }
 
-// ── a lock whose holder was killed is free at once ─────────────────────
-// burrow-service kills what of a job does not end on a stop: the lock files
-// it held stay behind, naming an owner that is gone, and the next taker must
-// not wait out an age for them.
+// ── a lock file an earlier version left is just a file ───────────────────
+// Locks are flocks (burrow.common): what a lock file holds is never read, so
+// the owner records an earlier version wrote, of a process alive or gone,
+// hold nothing. (A lock whose holder is killed is free at once:
+// test_instance_lock.uc, and the stop in service-stop.sh.)
 {
 	let dir = getenv('BURROW_RUN_DIR') || '/tmp';
-	// A process that has ended: a shell that reports its own pid and exits.
-	let p = popen('sh -c \'echo $$\'', 'r');
-	let dead_pid = trim(p.read('all'));
-	p.close();
-	let dead = dead_pid + ' 12345';
-	for (let kind in [ 'plain', 'owned' ]) {
-		let path = dir + '/test_dead_owner_' + kind + '.lock';
-		writefile(path, dead + '\n');
-		let got = (kind == 'plain') ? _cmn.acquire_lock(path, 600) : _cmn.acquire_owned_lock(path);
-		ok(sprintf('%s lock its dead owner left is taken at once', (kind == 'plain') ? 'a plain' : 'an owned'), got == path &&
-			trim(readfile(path)) == _cmn.lock_owner());
-		// Held by a live owner (this process), it is not.
-		let again = (kind == 'plain') ? _cmn.acquire_lock(path, 600) : _cmn.acquire_owned_lock(path);
-		ok(sprintf('while %s lock with a live owner is not', (kind == 'plain') ? 'a plain' : 'an owned'), again == null);
-		unlink(path);
-	}
+	for (let kind in [ 'plain', 'owned' ])
+		for (let rec in [ '1 1', _cmn.lock_owner() ]) {
+			let path = dir + '/test_old_record_' + kind + '.lock';
+			writefile(path, rec + '\n');
+			let got = (kind == 'plain') ? _cmn.acquire_lock(path, 600) : _cmn.acquire_owned_lock(path);
+			ok(sprintf('%s lock file with an old owner record (%s) holds nothing', (kind == 'plain') ? 'a plain' : 'an owned',
+				rec == '1 1' ? 'gone' : 'this process'), got == path);
+			(kind == 'plain') ? _cmn.release_lock(got) : _cmn.release_owned_lock(got);
+			unlink(path);
+		}
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL SERVICE TESTS PASSED');

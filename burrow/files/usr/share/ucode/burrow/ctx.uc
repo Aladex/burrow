@@ -689,6 +689,8 @@ function http_request(opts, req, say) {
 	// No clock to measure by: one attempt, as long as the timeout and the
 	// caller's deadline allow, and no retries (nothing could bound them).
 	if (start == null) {
+		if (_common.stop_requested())
+			return fail('burrow is stopping; the request was not made');
 		if (caller != null && caller <= 0)
 			return fail('the request timed out before it was made');
 		let once = timeout;
