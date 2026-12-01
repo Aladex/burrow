@@ -53,6 +53,10 @@ function maintain(ctx, opts) {
 
 function fetch_servers(ctx) {
 	count(ctx, 'fetch_servers');
+	// A provider that computes with a tool first (Proton's key derivation
+	// does): a test that sets BURROW_LOCAL_EXEC_FIRST finds the job in it.
+	if (getenv('BURROW_LOCAL_EXEC_FIRST'))
+		ctx.exec([ 'openssl', 'dgst', '-sha512', '-binary' ], 'input');
 	let res = ctx.http({ method: 'GET', url: 'https://servers.local.invalid/list', large: true });
 	if (res.status == 0 || res.status >= 500)
 		return fail('network', res.error || ('HTTP ' + res.status));

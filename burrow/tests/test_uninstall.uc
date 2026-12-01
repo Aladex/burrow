@@ -926,7 +926,7 @@ const WGC = loadfile(HERE + '/../../providers/wireguard/tests/fixtures/wg_confs.
 	ok('the removal held at once and took nothing back while the import ran', during.held === true &&
 		length(during.reloads) == 0 && index(during.out, 'rc=') < 0, sprintf('%J', during));
 	ok('it finished once the import was done', match(o, /"uninstalled": true/) && match(o, /rc=0/), o);
-	ok('and let the rpc write lock go', stat(C.RPC_WRITE_LOCK) == null);
+	ok('and let the rpc write lock go', C.lock_busy(C.RPC_WRITE_LOCK) === false);
 	let again = rpc.provider_rpc_write.call({ args: { provider: 'wireguard', method: 'import',
 		args: { name: 'late', country: 'nl', text: WGC.HOME } } });
 	ok('a later import is refused', again.code == 'busy' && index(again.error, 'being removed') >= 0,
@@ -969,7 +969,7 @@ const WGC = loadfile(HERE + '/../../providers/wireguard/tests/fixtures/wg_confs.
 	ok('a write that reaches the lock after the removal finds the hold and writes nothing', late.code == 'busy' &&
 		index(late.error, 'being removed') >= 0 && index(readfile(STATE + '/accounts/wireguard1.json') || '', 'stalled') < 0,
 		sprintf('%J', late));
-	ok('and lets the lock go', stat(C.RPC_WRITE_LOCK) == null);
+	ok('and lets the lock go', C.lock_busy(C.RPC_WRITE_LOCK) === false);
 	unlink(cfgfile);
 	unlink(out);
 	unlink(UBUS_OK);

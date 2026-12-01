@@ -15,7 +15,7 @@
 // provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
 global.MOCK_UCI_ADOPT = true;
 
-import { readfile, unlink, stat } from 'fs';
+import { readfile, unlink, stat, open } from 'fs';
 const _common = require('burrow.common');
 const _apply = require('burrow.apply');
 const APPLY_STATUS_FILE = _common.APPLY_STATUS_FILE,
@@ -187,7 +187,7 @@ const DEAD_PID = 1073741824;
 	eq('the finished record carries no pid', st.pid, null);
 	// A finished record must not read as running, or the next apply is refused.
 	ok('a finished record is not running', _apply.apply_running(st) == false);
-	ok('the worker released its lock', stat(APPLY_LOCK_FILE) == null);
+	ok('the worker released its lock', _common.lock_busy(APPLY_LOCK_FILE) === false);
 
 	// An invalid instance name is refused: the worker never acts on a section
 	// it made up, and there is no default instance to fall back to.
@@ -214,16 +214,21 @@ const DEAD_PID = 1073741824;
 	eq('the skipped worker did not touch the record',
 		_apply.read_apply_status().instance, 'other');
 
-	// ...but a lock left behind by a killed worker must not outlive the record
-	// that proves it is dead, or the retry the user just pressed would be
-	// refused for the whole runtime ceiling.
+	// ...and a worker killed while it held the lock leaves it free: the
+	// kernel lets a flock go with its holder, whatever the record still says,
+	// so the retry the user just pressed runs. (Held through a file of its
+	// own and closed without unlocking: what a process that dies does.)
+	_common.release_lock(token);
+	let killed = open(_common.lock_file(APPLY_LOCK_FILE), 'a');
+	killed.lock('xn');
+	killed.close();
 	_apply.write_apply_status({ instance: 'main', state: 'running', pid: DEAD_PID,
 		started_at: _common.iso_ts(now), started_at_epoch: now });
 	let after = _apply.run_apply('main');
-	ok('an orphaned lock is reclaimed', after.skipped == null);
-	eq('the reclaiming worker records its own run',
-		_apply.read_apply_status().state, 'failed');
-	ok('the reclaiming worker released the lock', stat(APPLY_LOCK_FILE) == null);
+	ok('a killed worker\'s lock is free: the next worker runs', after.skipped == null);
+	eq('and records its own run', _apply.read_apply_status().state, 'failed');
+	ok('and lets the lock go', _common.lock_busy(APPLY_LOCK_FILE) === false);
+	ok('the lock file stays: removing a lock file would break the lock', stat(_common.lock_file(APPLY_LOCK_FILE)) != null);
 
 	// A record that is merely absent is NOT evidence of a dead worker: that is
 	// also what a worker which took the lock a millisecond ago looks like.

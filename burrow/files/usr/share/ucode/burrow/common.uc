@@ -784,8 +784,22 @@ function redact(str) {
 	return replace('' + str, /[0-9a-fA-F]{64}/g, '<redacted-token>');
 }
 
-// Where the log goes: standard error, or the handle log_to() opened.
-let log_fh = null;
+// Where the log goes: standard error, or the handle log_to() opened. A
+// line that is only information goes to standard output (procd hands it to
+// the system log at info level, standard error at error level), or to the
+// handle log_to() opened for it.
+let log_fh = null, info_fh = null;
+
+// Write one finished line of information (prefixed, redacted, newline
+// included).
+function info_write(line) {
+	if (info_fh) {
+		info_fh.write(line);
+		info_fh.flush();
+	} else {
+		print(line);
+	}
+}
 
 // Write one finished log line (prefixed, redacted, newline included).
 function log_write(line) {
@@ -812,10 +826,36 @@ function log(msg) {
 // /dev/null and the lines are lost. The open here takes descriptor 2 where it
 // is free, so standard error is no other file's, and the log reaches `path`
 // through the handle on every ucode.
-function log_to(path) {
+//
+// `info_path`, when given, takes the lines of information the same way.
+function log_to(path, info_path) {
 	let fh = open(path, 'a');
 	log_fh = fh || open('/dev/null', 'a');
+	if (info_path)
+		info_fh = open(info_path, 'a') || log_fh;
 	return fh != null;
+}
+
+// ── Stopping ─────────────────────────────────────────────────────────────
+// A stop asked of this process: burrow-service on SIGTERM, and each of its
+// job children, which it hands the signal on to. From then on a wait for a
+// lock gives up instead of waiting, and no request to a provider starts
+// (burrow.ctx), so whatever is in progress ends on its ordinary failure
+// path: what it took it gives back, and nothing is cut off between a write
+// and its commit.
+let stopping = false;
+
+function request_stop() {
+	stopping = true;
+}
+
+function stop_requested() {
+	return stopping;
+}
+
+// For a process that goes on after a stop was taken back (the suite).
+function clear_stop() {
+	stopping = false;
 }
 
 // ── Filesystem helpers ───────────────────────────────────────────────────
@@ -868,47 +908,9 @@ function atomic_write(path, data, perm) {
 	return true;
 }
 
-// O_EXCL lock file with stale-lock reclamation. Returns the path token or
-// null when the lock is held by someone else.
-function acquire_lock(path, max_age) {
-	max_age = max_age || 600;
-	let fh = open(path, 'wx');
-	if (!fh) {
-		// Reclaim a lock left behind by a killed worker; without this a crash
-		// would block rotation forever.
-		let st = stat(path);
-		if (st && st.mtime && (time() - st.mtime) > max_age) {
-			unlink(path);
-			fh = open(path, 'wx');
-		}
-	}
-	if (!fh)
-		return null;
-	fh.write(sprintf('%d\n', time()));
-	fh.close();
-	return path;
-}
-
-function release_lock(token) {
-	if (token)
-		unlink(token);
-}
-
-// ── Locks that know their owner ──────────────────────────────────────────
-// For a lock held across a whole operation, which can take minutes: it is
-// stale only when the process holding it is gone, never merely because it
-// is old. The file says who holds it — the pid and that process's start time
-// (field 22 of /proc/<pid>/stat), since a pid alone is reused — and only an
-// owner that cannot be checked at all (a file with anything else in it, such
-// as a lock an earlier version left behind, or one still being written) is
-// judged by age, and then only past OWNED_LOCK_LAST_RESORT, longer than any
-// operation that holds such a lock is allowed to run.
-const OWNED_LOCK_LAST_RESORT = 900;
-// A takeover marker older than this belonged to a process that died in the
-// middle of the few steps a takeover takes.
-const TAKEOVER_STALE = 10;
-
-// "<pid> <start time>" of a process, or null when it does not exist.
+// "<pid> <start time>" of a process, or null when it does not exist: a pid
+// alone is reused, the pair names one process (burrow-service's stop walks
+// its jobs' processes by it).
 function process_identity(pid) {
 	let raw = readfile('/proc/' + pid + '/stat');
 	if (!raw)
@@ -923,73 +925,181 @@ function process_identity(pid) {
 	return (length(f) > 19 && match(own, /^[0-9]+$/)) ? own + ' ' + f[19] : null;
 }
 
-// This process, as an owner.
+// Whether process `pid`, known by its identity `id` (process_identity), is
+// still running: not gone, not a zombie, and not another process that took
+// its pid over (a pid alone is reused; its start time differs).
+function process_running(pid, id) {
+	let st = readfile('/proc/' + pid + '/stat');
+	if (!st)
+		return false;
+	let i = rindex(st, ')');
+	if (i < 0 || substr(trim(substr(st, i + 1)), 0, 1) == 'Z')
+		return false;
+	return process_identity(pid) === id;
+}
+
+// This process, by its identity.
 function lock_owner() {
 	return process_identity('self');
 }
 
-// Whether the owner a lock file names is alive: true, false, or null when
-// the file does not name one that can be checked.
-function owner_alive(text) {
-	let m = one_line(text) ? match(text, /^([0-9]+) ([0-9]+)$/) : null;
-	if (!m)
-		return null;
-	return process_identity(m[1]) === m[0];
+// ── Locks ────────────────────────────────────────────────────────────────
+// Every lock is a flock(2) on a file of its own, opened for as long as the
+// lock is held: the kernel lets it go when its holder ends, however it ends
+// (SIGKILL included), so there is nothing to tell a dead holder from a live
+// one, nothing to take over and nothing to age out. The file stays where it
+// is: removing one somebody holds a lock on would let the next taker lock a
+// new file, and two would hold "the" lock. What a file holds is ignored, so
+// one an earlier version left behind (a pid, a time) is just a lock file.
+//
+// The file is opened close-on-exec, so a command run while a lock is held
+// does not hold it too. A forked child (a uloop task) shares the open file,
+// and with it the lock, until it closes its copy: drop_inherited_locks(),
+// first thing in a child.
+//
+// Tokens are the lock's name, as before; the flock is taken on the file of
+// that name plus FLOCK_SUFFIX (lock_file), never on the name itself: an
+// earlier version's release removes the file of the name, and must not take
+// a lock of this one with it. A process holds a lock once: a second take of
+// one this process holds fails, as one held by another does.
+const FLOCK_SUFFIX = '.flk';
+// The age after which 0.1.x took a plain lock of its own for abandoned when
+// its caller named none (legacy_held).
+const LEGACY_PLAIN_MAX_AGE = 600;
+let held_locks = {};
+
+function lock_file(path) {
+	return path + FLOCK_SUFFIX;
 }
 
-// Take over `path`, whose content was `held` when its owner was found gone.
-// One contender at a time, under the takeover marker: two that both found it
-// stale must not both remove it. And only while it still says `held` — a
-// contender that read it before another one took it over (and let the marker
-// go) sees the new owner's content there and must not remove that lock.
-// Returns an open handle on the new lock file, or null.
-function take_over(path, held) {
-	let marker = path + '.takeover';
-	let tm = open(marker, 'wx');
-	if (!tm) {
-		let ms = stat(marker);
-		if (ms && ms.mtime && time() - ms.mtime > TAKEOVER_STALE)
-			unlink(marker);
-		return null;
-	}
-	tm.close();
-	if (trim(readfile(path) || '') == held)
-		unlink(path);
-	let fh = open(path, 'wx');
-	unlink(marker);
-	return fh;
+// For upgrades from 0.1.x, whose operations may still be running when this
+// version starts; it can go once no such version is in the field. 0.1.x held
+// a lock by the file of its name, and no flock. An owned lock wrote
+// "<pid> <start time>" in it: while that names a process that still runs
+// (not a zombie, not another process on a reused pid), the lock is busy. A
+// plain lock wrote the time: given the lock's `max_age` (plain locks only),
+// it is busy until the file is older than that, by its modification time,
+// as 0.1.x itself judged it. The file is only read: never written, removed
+// or taken over. One that names a process that is gone, an aged one, one
+// with anything else in it, one that cannot be read, or none holds nothing.
+function legacy_held(path, max_age) {
+	// Exactly one record, as 0.1.x wrote it: the line and its line break,
+	// nothing before or after (one_line; some ucode versions match ^ and $ at
+	// every line of a string). Anything else holds nothing.
+	let raw = readfile(path, 128);
+	if (type(raw) != 'string' || length(raw) >= 128)
+		return false;
+	let line = (substr(raw, -1) == '\n') ? substr(raw, 0, -1) : raw;
+	if (!one_line(line))
+		return false;
+	let m = match(line, /^([0-9]+) ([0-9]+)$/);
+	if (m)
+		return process_running(m[1], m[0]);
+	if (max_age == null || !match(line, /^[0-9]+$/))
+		return false;
+	let st = stat(path);
+	return st != null && (!st.mtime || time() - st.mtime <= max_age);
 }
 
-// Take `path` for this process. Returns the path token, or null when a live
-// owner holds it (or another process is taking over a stale one right now).
-function acquire_owned_lock(path) {
-	let me = lock_owner();
-	if (!me)
+function lock_take(path, wait, max_age) {
+	if (!path || held_locks[path] || legacy_held(path, max_age))
 		return null;
-	let fh = open(path, 'wx');
-	if (!fh) {
-		let held = trim(readfile(path) || '');
-		let alive = owner_alive(held);
-		if (alive === true)
-			return null;
-		if (alive === null) {
-			let st = stat(path);
-			if (!st || !st.mtime || time() - st.mtime <= OWNED_LOCK_LAST_RESORT)
-				return null;
-		}
-		fh = take_over(path, held);
-		if (!fh)
-			return null;
+	let fh = open(lock_file(path), 'ae', 0o600);
+	if (!fh)
+		return null;
+	if (!fh.lock(wait ? 'x' : 'xn')) {
+		fh.close();
+		return null;
 	}
-	fh.write(me + '\n');
-	fh.close();
+	held_locks[path] = fh;
 	return path;
 }
 
-// Let `token` go — only while this process still owns it.
+function lock_give(token) {
+	let fh = token ? held_locks[token] : null;
+	if (!fh)
+		return;
+	delete held_locks[token];
+	fh.lock('u');
+	fh.close();
+}
+
+// The locks this process holds, as paths.
+function held_lock_paths() {
+	return keys(held_locks);
+}
+
+// In a forked child: close the copies of the parent's lock files without
+// unlocking them, which would let the parent's locks go. The child holds
+// none of them after this, and the parent still holds each.
+function drop_inherited_locks() {
+	for (let p, fh in held_locks)
+		fh.close();
+	held_locks = {};
+}
+
+// Whether `path` is locked by anyone, this process included: a check that
+// takes the lock and lets it go at once, never waiting. `max_age` is that of
+// a plain lock (legacy_held), none for an owned one.
+function lock_busy(path, max_age) {
+	if (held_locks[path] || legacy_held(path, max_age))
+		return true;
+	let fh = open(lock_file(path), 'ae', 0o600);
+	if (!fh)
+		return false;
+	let free = fh.lock('xn');
+	if (free)
+		fh.lock('u');
+	fh.close();
+	return !free;
+}
+
+// Take `path` now, or null when it is held. The lock itself never outlives
+// its holder, whatever its age. `max_age` (default LEGACY_PLAIN_MAX_AGE)
+// counts only for a 0.1.x plain lock file at the lock's name: one younger
+// than that makes the lock busy (legacy_held), and the caller retries as it
+// would against any holder. Old and new code are not meant to run together:
+// an upgrade's postinst stops and drains every process of the old version
+// first. Until then, from the moment the files were replaced, a 0.1.x
+// operation already running and one of this version can overlap, since
+// 0.1.x does not see these locks.
+function acquire_lock(path, max_age) {
+	return lock_take(path, false, max_age || LEGACY_PLAIN_MAX_AGE);
+}
+
+function release_lock(token) {
+	lock_give(token);
+}
+
+// The same lock, for one held across a whole operation: the names stay so
+// their callers read as they did.
+function acquire_owned_lock(path) {
+	return lock_take(path, false);
+}
+
 function release_owned_lock(token) {
-	if (token && trim(readfile(token) || '') == lock_owner())
-		unlink(token);
+	lock_give(token);
+}
+
+// Run fn() with the locks `tokens` (a token, or a list of them in the order
+// they were taken) held, and let them go, last taken first, on every way out
+// of it: a return, or an exception, raised again once they are let go. A
+// lock left held by an exception would stay held for as long as the process
+// lives, which for rpcd or the daemon is until it is restarted. Returns what
+// fn returned.
+function holding(tokens, fn) {
+	let list = reverse((type(tokens) == 'array') ? tokens : [ tokens ]);
+	let res;
+	try {
+		res = fn();
+	} catch (e) {
+		for (let t in list)
+			lock_give(t);
+		die((type(e) == 'object') ? e.message : e);
+	}
+	for (let t in list)
+		lock_give(t);
+	return res;
 }
 
 // ── Process helpers ──────────────────────────────────────────────────────
@@ -1049,8 +1159,35 @@ function run_merged(argv) {
 //     burrow's own decisions, not netifd's work.
 
 // The clock deadlines are read from; a test runs it at its own pace.
+let mono_source = null;
 const clock = {
-	now: function() { return time(); }
+	now: function() { return time(); },
+	// Seconds on the monotonic clock, for elapsed time: a correction of the
+	// wall clock (NTP, or a router without a battery-backed clock setting
+	// its time after boot) neither shortens nor refunds it. ucode's
+	// clock(true) is CLOCK_MONOTONIC on every supported release; the
+	// kernel's uptime stands in should it answer nothing. One source for the
+	// whole process, chosen at the first reading, so no budget mixes two;
+	// never the wall clock. Null when the source chosen cannot be read, or
+	// there is none: the caller then measures nothing (see burrow.ctx).
+	mono: function() {
+		if (mono_source == null)
+			mono_source = (this.read_monotonic() != null) ? 'clock'
+				: ((this.read_uptime() != null) ? 'uptime' : 'none');
+		if (mono_source == 'clock') {
+			let c = this.read_monotonic();
+			return c ? c[0] + c[1] / 1e9 : null;
+		}
+		return (mono_source == 'uptime') ? this.read_uptime() : null;
+	},
+	read_monotonic: function() { return global.clock(true); },
+	read_uptime: function() {
+		let up = readfile('/proc/uptime');
+		let m = up ? match(up, /^([0-9]+(\.[0-9]+)?) /) : null;
+		return m ? +m[1] : null;
+	},
+	// Forget the source chosen (the suite, to choose again).
+	reset_mono: function() { mono_source = null; }
 };
 // How a bounded command is run (argv, timeout in ms → exit code, -9 when
 // killed). A test stands in for it to run commands on its clock.
@@ -1109,7 +1246,12 @@ function bounded(argv, runner) {
 
 // Wait `secs` seconds — or until the deadline, whichever comes first.
 // `runner` as for bounded().
+//
+// Not at all once a stop is asked for; one under way is ended by
+// burrow-service, which ends the sleep of each job it stops.
 function pause(secs, runner) {
+	if (stopping)
+		return;
 	let left = time_left();
 	if (left != null && left < secs)
 		secs = (left > 0) ? left : 0;
@@ -1237,6 +1379,7 @@ function deleted_accounts() {
 // instances' references to them (burrow.account, apply create_instance):
 // re-read, check, one commit. Never while a provider is called.
 const ACCOUNTS_LOCK = RUN_DIR + '/burrow_accounts.lock';
+let accounts_held = 0;
 
 // Run fn() under ACCOUNTS_LOCK, waiting up to `wait_ms` (default 5 s, on
 // the monotonic clock); fn's answer, or { ok: false, code: 'busy', error }.
@@ -1249,22 +1392,30 @@ function with_accounts_lock(fn, wait_ms) {
 		l = acquire_owned_lock(ACCOUNTS_LOCK);
 		let c = global.clock(true);
 		let now = c ? c[0] + c[1] / 1e9 : time();
-		if (l || (now - start) * 1000 >= limit)
+		if (l || (now - start) * 1000 >= limit || stopping)
 			break;
 		sleep(100);
 	}
 	if (!l)
 		return { ok: false, code: 'busy', error: 'the accounts are being changed by other work; try again' };
 	let r, raised = null;
+	accounts_held++;
 	try {
 		r = fn();
 	} catch (e) {
 		raised = e;
 	}
+	accounts_held--;
 	release_owned_lock(l);
 	if (raised)
 		die(raised);
 	return r;
+}
+
+// Whether this process holds ACCOUNTS_LOCK (with_accounts_lock): nothing
+// may pause under it, every change of an account would wait behind that.
+function accounts_lock_held() {
+	return accounts_held > 0;
 }
 
 // The token a removal in progress gives its own sign-out (the second word of
@@ -1389,6 +1540,8 @@ function with_tier_lock(id, fn) {
 	let l = null;
 	for (let i = 0; i < 50 && !l; i++) {
 		l = acquire_lock(path, 30);
+		if (!l && stopping)
+			break;
 		if (!l)
 			sleep(100);
 	}
@@ -1467,14 +1620,16 @@ return {
 	validate_country_code, validate_location_code, validate_instance, validate_routing_table, validate_dir,
 	ip_words, ip_in_prefix,
 	load_settings, exit_pinned, load_shared, list_instances, cli_instance, cache_file_path, iso_ts, redact, log, log_write, log_to,
-	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, take_over, lock_owner, owner_alive,
+	info_write, request_stop, stop_requested, clear_stop,
+	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, lock_owner,
+	held_lock_paths, drop_inherited_locks, lock_busy, lock_file, holding, process_running,
 	process_identity,
-	OWNED_LOCK_LAST_RESORT, sh_quote, open_cmd, run, run_merged, run_ip,
+	sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
 	account_write_allowed, open_removal_pass, close_removal_pass,
 	account_provider, provider_accounts, account_tier_path, account_tier, write_account_tier, forget_account_tier,
 	account_session, new_account_session, account_slots_used,
-	ACCOUNTS_LOCK, with_accounts_lock
+	ACCOUNTS_LOCK, with_accounts_lock, accounts_lock_held
 };

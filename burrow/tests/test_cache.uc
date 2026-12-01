@@ -23,7 +23,7 @@ const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
 
-import { readfile, writefile, unlink, popen, stat } from 'fs';
+import { readfile, writefile, unlink, popen, stat, open } from 'fs';
 import { cursor } from 'uci';
 const _common = require('burrow.common');
 const _instance = require('burrow.instance');
@@ -612,25 +612,30 @@ function find(d, id) {
 	ok('with a session it is fetched and published', r.ok === true && fetched == 1 &&
 		(read_cache(path) || {}).generation != gen);
 
-	// One worker per list: a refresh that finds the list's lock held by a
-	// live process stands back at once, without waiting (pid 1 always runs).
+	// One worker per list: a refresh that finds the list's lock held by
+	// another stands back at once, without waiting. (Held through an open
+	// file of its own: a flock conflicts with any other open file of it.)
+	let hold = function(p) { let fh = open(_common.lock_file(p), 'a'); fh.lock('xn'); return fh; };
+	let let_go = function(fh) { fh.lock('u'); fh.close(); };
 	let lockp = _common.cache_lock_path('local');
-	writefile(lockp, _common.process_identity('1') + '\n');
+	let other = hold(lockp);
 	let g0 = (read_cache(path) || {}).generation;
 	r = _cache.refresh(uci, 'local', { slot_wait_s: 0 });
 	ok('a refresh while another one runs or waits is skipped', r.skipped === true &&
 		index(r.reason, 'already running or waiting') >= 0);
 	eq('and changes nothing', (read_cache(path) || {}).generation, g0);
-	ok('and leaves the live owner\'s lock alone', trim(readfile(lockp) || '') == _common.process_identity('1'));
-	// A lock left by a process that is gone is taken over.
+	ok('and leaves the other\'s lock alone', _common.lock_busy(lockp) === true);
+	// A lock its holder let go, or held as it died, is free; a lock file an
+	// earlier version left (an owner record) is just a file.
+	let_go(other);
 	writefile(lockp, '1 1\n');
 	r = _cache.refresh(uci, 'local', { slot_wait_s: 0 });
-	ok('a lock whose owner is gone does not stop the refresh', r.ok === true);
-	ok('and the refresh lets its own lock go', stat(lockp) == null);
+	ok('a lock nobody holds does not stop the refresh', r.ok === true);
+	ok('and the refresh lets its own lock go', _common.lock_busy(lockp) === false);
 
 	// One download at a time on the router: a refresh waits for the slot,
 	// saying so, and gives up after its wait.
-	writefile(_common.REFRESH_SLOT, _common.process_identity('1') + '\n');
+	let slot = hold(_common.REFRESH_SLOT);
 	let states = [];
 	let real_wfs = _cache.write_fetch_status;
 	g0 = (read_cache(path) || {}).generation;
@@ -638,20 +643,20 @@ function find(d, id) {
 	ok('a refresh that cannot get the slot in time is skipped as busy', r.skipped === true && r.busy === true);
 	eq('and changes nothing', (read_cache(path) || {}).generation, g0);
 	eq('its status says why', (_cache.read_fetch_status('local') || {}).state, 'error');
-	ok('it let its list\'s lock go, and left the slot to its owner', stat(lockp) == null &&
-		trim(readfile(_common.REFRESH_SLOT) || '') == _common.process_identity('1'));
-	unlink(_common.REFRESH_SLOT);
+	ok('it let its list\'s lock go, and left the slot to its owner', _common.lock_busy(lockp) === false &&
+		_common.lock_busy(_common.REFRESH_SLOT) === true);
+	let_go(slot);
 	r = _cache.refresh(uci, 'local', { slot_wait_s: 0 });
-	ok('with the slot free it runs', r.ok === true && stat(_common.REFRESH_SLOT) == null);
+	ok('with the slot free it runs', r.ok === true && _common.lock_busy(_common.REFRESH_SLOT) === false);
 	// While it waits, the status says queued (seen from another process).
-	writefile(_common.REFRESH_SLOT, _common.process_identity('1') + '\n');
+	slot = hold(_common.REFRESH_SLOT);
 	let child = popen(sprintf('(sleep 1; cat %s) 2>/dev/null', _common.fetch_status_path('local')), 'r');
 	r = _cache.refresh(uci, 'local', { slot_wait_s: 2 });
 	let mid = child ? child.read('all') : '';
 	if (child)
 		child.close();
 	ok('while it waits for the slot, the status says queued', index(mid, '"queued"') >= 0, mid);
-	unlink(_common.REFRESH_SLOT);
+	let_go(slot);
 
 	// A new list that cannot be written leaves the old one in place.
 	let dir = RUN + '/ro_cache';

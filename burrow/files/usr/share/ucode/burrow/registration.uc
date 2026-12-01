@@ -157,6 +157,8 @@ function store_lock() {
 	let l = null;
 	for (let i = 0; i < 1500 && !l; i++) {
 		l = _common.acquire_lock(STORE_LOCK, 30);
+		if (!l && _common.stop_requested())
+			break;
 		if (!l)
 			sleep(20);
 	}
@@ -170,18 +172,18 @@ function update(fn) {
 	let l = store_lock();
 	if (!l)
 		return false;
-	let ld = load_all();
-	if (ld.error) {
-		_common.release_lock(l);
-		_common.log('registration store refused: ' + ld.error + '; it was left as it is');
-		return false;
-	}
-	fn(ld.all);
-	let ok = io.write_store(ld.all);
-	_common.release_lock(l);
-	if (!ok)
-		_common.log('the registration store could not be written; the previous one is unchanged');
-	return ok;
+	return _common.holding(l, function() {
+		let ld = load_all();
+		if (ld.error) {
+			_common.log('registration store refused: ' + ld.error + '; it was left as it is');
+			return false;
+		}
+		fn(ld.all);
+		let ok = io.write_store(ld.all);
+		if (!ok)
+			_common.log('the registration store could not be written; the previous one is unchanged');
+		return ok;
+	});
 }
 
 // The record of one instance: { provider, account, registration,
@@ -351,7 +353,7 @@ function with_instance(instance, fn, wait_ms, held) {
 		// Held for whole operations, so it knows its owner: stale only once
 		// that process is gone (burrow.common acquire_owned_lock).
 		l = _common.acquire_owned_lock(path);
-		if (l || waited >= limit)
+		if (l || waited >= limit || _common.stop_requested())
 			break;
 		sleep(200);
 	}

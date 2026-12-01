@@ -199,9 +199,7 @@ ok('and leaves no account number behind', index(readfile(sfile) || '', W.ACCOUNT
 // The production context: the lock is a file, the store the root-only one.
 // While context A refreshes the token of account A and waits for Mullvad,
 // context B signs in with account B. B must wait (here: busy, after a short
-// wait); A then stores A's token for A. Then the lock is taken from A as a
-// dead holder's would be, B's sign-in goes through, and A, coming back, must
-// leave B's session alone.
+// wait); A then stores A's token for A.
 {
 	const CTX = require('burrow.ctx');
 	const MV = require('burrow.provider.mullvad');
@@ -229,26 +227,9 @@ ok('and leaves no account number behind', index(readfile(sfile) || '', W.ACCOUNT
 		stored().account_number == W.ACCOUNT && stored().access_token == 'mva_core_a_2b3c4d5e6f7a8b9c',
 		sprintf('%J', t));
 
-	let lockfile = RUN + '/burrow_acct_mullvad1.session.lock';
-	a = mk();
-	b = null;
-	real_http = a.http;
-	a.http = function(req) {
-		if (b == null && match(req.url, /auth\/v1\/token/)) {
-			ok('(setup) A holds the session lock file while it waits for Mullvad', stat(lockfile) != null);
-			// A taken for dead: its lock file is reclaimed.
-			unlink(lockfile);
-			token_answer('mva_core_b_0a9b8c7d6e5f4a3b');
-			b = MV.login(mk(), { account_number: W.OTHER_ACCOUNT });
-			token_answer('mva_core_a_3c4d5e6f7a8b9c0d');
-		}
-		return real_http(req);
-	};
-	t = API.token(a, true);
-	ok('B signs in once the lock is taken over', b != null && b.ok === true, sprintf('%J', b));
-	ok('A, coming back, does not commit', t.ok === false && t.error.code == 'busy', sprintf('%J', t));
-	eq('the session is B\'s, with B\'s token', [ stored().account_number, stored().access_token ],
-		[ W.OTHER_ACCOUNT, 'mva_core_b_0a9b8c7d6e5f4a3b' ]);
+	// The lock is a flock (burrow.common): it cannot be taken from a holder
+	// that is still running, and goes with one that dies, so there is no
+	// takeover for A to come back from.
 	MV.logout(mk());
 	eq('(cleanup) signed out', stored().account_number, null);
 }

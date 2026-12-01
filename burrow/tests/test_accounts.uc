@@ -22,7 +22,7 @@ const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
 
-import { readfile, writefile, unlink, stat, mkdir } from 'fs';
+import { readfile, writefile, unlink, stat, mkdir, open } from 'fs';
 import { cursor } from 'uci';
 const C = require('burrow.common');
 const A = require('burrow.account');
@@ -63,7 +63,17 @@ function eq(label, got, want) {
 }
 
 const KEY = 'Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=';
-const LIVE = C.process_identity('1');
+// Hold a lock as another process would: a flock through an open file of
+// its own, conflicting with any other open file of it, this process's too.
+function hold(path) {
+	let fh = open(C.lock_file(path), 'a');
+	fh.lock('xn');
+	return fh;
+}
+function let_go(fh) {
+	fh.lock('u');
+	fh.close();
+}
 
 // netifd's reload, as routing asks for it; counted, and refused on demand.
 let RELOADS = 0, RELOAD_FAIL = 0;
@@ -198,11 +208,11 @@ function base_config() {
 	ok('so does a record that does not parse', C.account_dead('local18') === true);
 	unlink(C.ACCOUNTS_DELETED);
 	// The config lock bounds the wait for other work changing the accounts.
-	writefile(A.CONFIG_LOCK, LIVE + '\n');
+	let config = hold(A.CONFIG_LOCK);
 	eq('while another process changes the accounts, an add gives up as busy', A.with_config(function() {
 		return { ok: true };
 	}, 200).code, 'busy');
-	unlink(A.CONFIG_LOCK);
+	let_go(config);
 }
 
 // ── 2. removal and what may still write ──────────────────────────────────
@@ -238,13 +248,13 @@ function account_with_state(uci, label) {
 
 	// A refresh of the account's own list still running: the removal waits
 	// for it, and gives up after its wait, held.
-	writefile(C.cache_lock_path({ kind: 'account', id: x.id }), LIVE + '\n');
+	let refresh = hold(C.cache_lock_path({ kind: 'account', id: x.id }));
 	r = A.remove(uci, x.id, { drain_wait_s: 1 });
 	eq('a refresh still running: the removal waits, then stops, held', [ r.ok, r.stage, r.code ], [ false, 4, 'busy' ]);
 	ok('held: nothing is written for the account any more', C.account_dead(x.id) &&
 		x.ctx.secrets.set('token', 'late-write') === false);
-	ok('the running refresh\'s lock is left to it', trim(readfile(C.cache_lock_path({ kind: 'account', id: x.id }))) == LIVE);
-	unlink(C.cache_lock_path({ kind: 'account', id: x.id }));
+	ok('the running refresh\'s lock is left to it', C.lock_busy(C.cache_lock_path({ kind: 'account', id: x.id })) === true);
+	let_go(refresh);
 	r = A.remove(uci, x.id);
 	ok('once it ended, the retry completes', r.ok === true, sprintf('%J', r));
 	ok('the store, the list and its status are gone', stat(x.store) == null && stat(x.list) == null &&
@@ -427,14 +437,14 @@ function account_with_state(uci, label) {
 		token = C.account_hold_token(y.id);
 		return real(ctx);
 	};
-	writefile(C.cache_lock_path({ kind: 'account', id: y.id }), LIVE + '\n');
+	let refresh_y = hold(C.cache_lock_path({ kind: 'account', id: y.id }));
 	r = A.remove(uci, y.id, { drain_wait_s: 0 });
 	P.logout = real;
 	ok('setup: the removal stopped at stage 4, held', r.stage == 4 && C.account_dead(y.id));
 	ok('the sign-out had a token while it ran', token != null);
 	ok('which no longer opens the store', C.account_write_allowed(y.id, token) === false &&
 		C.account_hold_token(y.id) == null);
-	unlink(C.cache_lock_path({ kind: 'account', id: y.id }));
+	let_go(refresh_y);
 
 	// The list or its status that cannot be deleted: stage 4, held, retryable.
 	for (let what in [ 'list', 'status' ]) {

@@ -162,9 +162,13 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	ok('every job is started through run_task', length(split(daemon, 'uloop.task(')) == 2 &&
 		length(split(daemon, 'run_task(')) == 8);
 	ok('which sends the child\'s log where the daemon\'s goes before the job runs, with an input callback',
-		index(daemon, 'return uloop.task(function() {\n\t\t_common.log_to(DAEMON_STDERR);\n\t\treturn fn();\n' +
+		index(daemon, 'let t = uloop.task(function() {\n\t\t// The child shares the daemon\'s open lock files: closed here, so a\n' +
+			'\t\t// lock the daemon lets go is not kept by a job, and one a job takes\n\t\t// is its own.\n' +
+			'\t\t_common.drop_inherited_locks();\n\t\t_common.log_to(DAEMON_STDERR, DAEMON_STDOUT);\n\t\treturn fn();\n' +
 			'\t}, done, function() { return null; });') >= 0 &&
-		index(daemon, "const DAEMON_STDERR = sprintf('/proc/%s/fd/2', split(_common.lock_owner() || '', ' ')[0]);") >= 0);
+		index(daemon, "const DAEMON_PID = split(_common.lock_owner() || '', ' ')[0];") >= 0 &&
+		index(daemon, "const DAEMON_STDERR = sprintf('/proc/%s/fd/2', DAEMON_PID);") >= 0 &&
+		index(daemon, "const DAEMON_STDOUT = sprintf('/proc/%s/fd/1', DAEMON_PID);") >= 0);
 
 	// The child's first steps, with standard error closed and on /dev/null.
 	// Started this way, an interpreter that keeps its sources open (before
@@ -190,6 +194,25 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 			substr(logged, 0, length('an earlier line\n')) == 'an earlier line\n');
 		ok(sprintf('so does a provider\'s (%s)', start[0]), index(logged, 'burrow: taskprov: a line of a provider\n') >= 0);
 	}
+	// A line that is only information goes where the child was told to send
+	// those (the daemon's standard output, which procd logs at info level),
+	// and an error where errors go.
+	{
+		let errf = RUN + '/task-err', infof = RUN + '/task-info', prog = RUN + '/task-info.uc';
+		writefile(errf, '');
+		writefile(infof, '');
+		writefile(prog, "const C = require('burrow.common');\n" +
+			sprintf("C.log_to(%J, %J);\n", errf, infof) +
+			"C.info_write('burrow: retried\\n');\nC.log_write('burrow: failed\\n');\n");
+		system(sprintf("%s %s -S %s", getenv('UCODE') || 'ucode', getenv('PVT_UCODE_L') || '', prog));
+		ok('a task child\'s information goes to the daemon\'s standard output, its errors to standard error',
+			readfile(infof) == 'burrow: retried\n' && readfile(errf) == 'burrow: failed\n',
+			sprintf('%J', [ readfile(infof), readfile(errf) ]));
+		unlink(errf);
+		unlink(infof);
+		unlink(prog);
+	}
+
 	// Nowhere to send it: the log goes nowhere, but still takes standard
 	// error's place, so no file the job opens can.
 	{
@@ -514,6 +537,139 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	unlink(child_script);
 	unlink(state_path);
 	unlink(state_lock_path);
+}
+
+// ── stopping the daemon's jobs ───────────────────────────────────────────
+// stop_jobs on a made-up host: its clock advances only when the code pauses,
+// and a pause costs `cost` seconds of it however short it asks for, as on a
+// loaded router where every scan of /proc takes its time.
+{
+	let SVC = require('burrow.service');
+	let run = function(procs, cost, deaf) {
+		let t = 0, sent = [], sleeps = 0, logged = [];
+		let living = {};
+		for (let p, id in procs)
+			living[p] = true;
+		let killed_at = null;
+		let r = SVC.stop_jobs({
+			scan: () => {
+				let out = {};
+				for (let p, id in procs)
+					if (living[p] && !(deaf.hidden && deaf.hidden[p]))
+						out[p] = id;
+				return out;
+			},
+			alive: (p, id) => living[p] === true,
+			signal: (sig, pids) => {
+				push(sent, [ sig, ...pids ]);
+				for (let p in pids)
+					if (sig == 'KILL' || !(deaf[p]))
+						living[p] = false;
+				if (sig == 'KILL')
+					killed_at = t;
+			},
+			mono: () => t,
+			sleep: (ms) => { sleeps++; t += cost; },
+			log: (m) => push(logged, m)
+		});
+		return { r: r, sent: sent, sleeps: sleeps, killed_at: killed_at, logged: logged, t: t };
+	};
+	let x = run({ '100': '100 1', '101': '101 1' }, 0.05, {});
+	ok('jobs that end on SIGTERM are not killed', length(x.r) == 0 && length(filter(x.sent, (s) => s[0] == 'KILL')) == 0 &&
+		x.sent[0][0] == 'TERM' && length(x.sent[0]) == 3);
+	// A process that ignores SIGTERM, on a host where each pause costs 0.3 s:
+	// killed when 1.5 s have passed, not after thirty pauses.
+	x = run({ '200': '200 1' }, 0.3, { '200': true });
+	ok('one that ignores SIGTERM is killed at the deadline, measured on the clock',
+		x.killed_at != null && x.killed_at >= SVC.STOP_TERM_S && x.killed_at < SVC.STOP_TERM_S + 0.3 && x.sleeps < 10,
+		sprintf('%J', x));
+	// With no clock at all, the pauses are counted: a stop still ends.
+	let blind = (function() {
+		let living = true, sent = [], sleeps = 0;
+		SVC.stop_jobs({
+			scan: () => (living ? { '400': '400 1' } : {}),
+			alive: () => living,
+			signal: (sig, pids) => { push(sent, sig); if (sig == 'KILL') living = false; },
+			mono: () => null,
+			sleep: () => { sleeps++; if (sleeps > 1000) die('no end'); },
+			log: () => null
+		});
+		return { sent: sent, sleeps: sleeps };
+	})();
+	ok('with no clock it kills after its counted pauses, and ends', index(blind.sent, 'KILL') >= 0 &&
+		blind.sleeps >= SVC.STOP_TERM_S / 0.05 && blind.sleeps <= SVC.STOP_TERM_S / 0.05 + 2, sprintf('%J', blind));
+	ok('it is told once, then killed once', length(filter(x.sent, (s) => s[0] == 'TERM')) == 1 &&
+		length(filter(x.sent, (s) => s[0] == 'KILL')) == 1 && length(x.logged) == 1);
+	// A process no longer in the tree (its parent went first) is still
+	// stopped: it was seen.
+	x = (function() {
+		let procs = { '300': '300 1', '301': '301 1' };
+		let living = { '300': true, '301': true }, t = 0, sent = [], scans = 0;
+		SVC.stop_jobs({
+			scan: () => { scans++; let o = {}; if (scans == 1) o['301'] = '301 1'; if (living['300']) o['300'] = '300 1'; return o; },
+			alive: (p, id) => living[p] === true,
+			signal: (sig, pids) => { push(sent, [ sig, ...pids ]); for (let p in pids) if (sig == 'KILL' || p == '300') living[p] = false; },
+			mono: () => t, sleep: (ms) => { t += 0.1; }, log: () => null
+		});
+		return sent;
+	})();
+	ok('a process gone from the tree after it was seen is still killed',
+		length(filter(x, (s) => s[0] == 'KILL' && index(s, '301') > 0)) == 1, sprintf('%J', x));
+}
+
+// ── a lock file of 0.1.x at a lock's name ────────────────────────────────
+// 0.1.x held a lock by the file of its name, an owner record in it, and no
+// flock (burrow.common legacy_held). A record of a process that still runs
+// makes the lock busy, so a 0.1.x operation still running through an
+// upgrade is waited for; one of a process that is gone holds nothing. A
+// time, as 0.1.x plain locks wrote, holds a plain lock until the file is
+// older than the lock's max_age, and an owned one not at all. The file is
+// never changed.
+{
+	let dir = getenv('BURROW_RUN_DIR') || '/tmp';
+	for (let kind in [ 'plain', 'owned' ]) {
+		let path = dir + '/test_old_record_' + kind + '.lock';
+		let take = () => (kind == 'plain') ? _cmn.acquire_lock(path, 600) : _cmn.acquire_owned_lock(path);
+		let give = (t) => (kind == 'plain') ? _cmn.release_lock(t) : _cmn.release_owned_lock(t);
+		let label = (kind == 'plain') ? 'a plain' : 'an owned';
+		writefile(path, '1 1\n');
+		let got = take();
+		ok(sprintf('%s lock whose 0.1.x file names a process that is gone is free', label),
+			got == path && trim(readfile(path)) == '1 1');
+		give(got);
+		let stamp = sprintf('%d', time());
+		writefile(path, stamp + '\n');
+		got = take();
+		if (kind == 'plain')
+			ok('a plain lock whose 0.1.x file holds a time is busy while the file is younger than max_age',
+				got == null && _cmn.lock_busy(path, 600) === true && trim(readfile(path)) == stamp);
+		else
+			ok('an owned lock whose 0.1.x file holds a time is free', got == path && trim(readfile(path)) == stamp);
+		give(got);
+		system([ 'touch', '-d', sprintf('@%d', time() - 601), path ]);
+		got = take();
+		ok(sprintf('%s lock whose 0.1.x file holds a time older than max_age is free', label),
+			got == path && trim(readfile(path)) == stamp);
+		give(got);
+		// Anything but exactly one record holds nothing, a live owner's or a
+		// fresh time inside it included.
+		let me_rec = _cmn.lock_owner();
+		for (let raw in [ me_rec + '\ntrailing', 'trailing\n' + me_rec, me_rec + '\n\n', sprintf('%d\ntrailing', time()),
+		                  sprintf('%d junk', time()), me_rec + ' 7' ]) {
+			writefile(path, raw);
+			got = take();
+			ok(sprintf('%s lock whose 0.1.x file is not one record (%J) is free', label, raw), got == path &&
+				readfile(path) == raw);
+			give(got);
+		}
+		let live = _cmn.lock_owner();
+		writefile(path, live + '\n');
+		ok(sprintf('%s lock whose 0.1.x file names a process that runs is busy', label), take() == null &&
+			_cmn.lock_busy(path) === true);
+		ok('and the file is left as it was', trim(readfile(path)) == live);
+		unlink(path);
+		unlink(_cmn.lock_file(path));
+	}
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL SERVICE TESTS PASSED');

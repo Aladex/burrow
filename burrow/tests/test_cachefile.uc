@@ -101,7 +101,7 @@ ok('a list is published', SV.write(SV.doc(servers), path) == true);
 	unlink(old);
 	ok('a missing list', F.scan(RUN + '/no_such_list.json', function() {}, null, null, out) == null &&
 		out.error == 'missing');
-	let leaked = filter([ 0, 1 ], (i) => stat(F.reader_slot_path(i)) != null);
+	let leaked = filter([ 0, 1 ], (i) => _common.lock_busy(F.reader_slot_path(i)));
 	ok('the failed walks above gave their reader slots back', !length(leaked), sprintf('%J', leaked));
 	// Every later walk would wait for a slot that never comes back.
 	if (length(leaked)) {
@@ -129,8 +129,8 @@ ok('a list is published', SV.write(SV.doc(servers), path) == true);
 	let damaged = RUN + '/cachefile_damaged2.json';
 	writefile(damaged, sprintf('%J', { schema_version: _common.CACHE_SCHEMA_VERSION }) + '\n{ "code": "nl"\n');
 	F.scan(damaged, function() {});
-	ok('a walk that fails gives its slot back as well', stat(F.reader_slot_path(0)) == null &&
-		stat(F.reader_slot_path(1)) == null);
+	ok('a walk that fails gives its slot back as well', !_common.lock_busy(F.reader_slot_path(0)) &&
+		!_common.lock_busy(F.reader_slot_path(1)));
 	unlink(damaged);
 }
 
@@ -309,7 +309,7 @@ ok('a list is published', SV.write(SV.doc(servers), path) == true);
 		ok(sprintf('a reader that throws (%d): the exception reaches the caller', i + 1), threw);
 	}
 	ok('and both slots are free: the next walk runs at once', F.scan(path, function() {}, null, 0) != null &&
-		stat(F.reader_slot_path(0)) == null && stat(F.reader_slot_path(1)) == null);
+		!_common.lock_busy(F.reader_slot_path(0)) && !_common.lock_busy(F.reader_slot_path(1)));
 	let bad = RUN + '/cachefile_nullcity.json';
 	writefile(bad, sprintf('%J', { schema_version: _common.CACHE_SCHEMA_VERSION }) + '\n' +
 		'{ "code": "nl", "cities": [ null ] }\n');
@@ -321,7 +321,7 @@ ok('a list is published', SV.write(SV.doc(servers), path) == true);
 		threw = true;
 	}
 	ok('a city that is no object is a damaged list, not an exception', !threw && tree == null);
-	ok('and its slot is free', stat(F.reader_slot_path(0)) == null && stat(F.reader_slot_path(1)) == null);
+	ok('and its slot is free', !_common.lock_busy(F.reader_slot_path(0)) && !_common.lock_busy(F.reader_slot_path(1)));
 	unlink(bad);
 }
 

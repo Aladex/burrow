@@ -221,7 +221,7 @@ fake provider does, so the suite has to get this right).
 | `ctx.http(req)` | function → response | The only network access (below). |
 | `ctx.secrets` | store | Root-only secret storage, account scope (below). |
 | `ctx.instance_secrets` | store or null | The same, scoped to `ctx.instance`. Null when `ctx.instance` is null. |
-| `ctx.lock(name, max_age, fn)` | function | Runs `fn()` under an exclusive cross-process lock named `<name>`, one per account. A holder older than `max_age` seconds is treated as dead. Waits up to 30 s, then returns `{ ok: false, error: { code: 'busy', … } }` instead of calling `fn`. |
+| `ctx.lock(name, max_age, fn)` | function | Runs `fn()` under an exclusive cross-process lock named `<name>`, one per account. The lock is held for as long as its holder runs and let go when it ends, however it ends, whatever its age. `max_age` counts only for a lock file burrow 0.1.x left at the lock's name: one younger than `max_age` seconds makes the lock busy. Waits up to 30 s, then returns `{ ok: false, error: { code: 'busy', … } }` instead of calling `fn`. During an upgrade from 0.1.x, an old operation still running and a new one can overlap until the package's postinst has stopped the old ones. |
 | `ctx.log(msg)` | function | One syslog line, tagged `burrow` and the provider id. The core strips control characters, caps the length and **redacts every string that was ever in the account's secret file (all scopes) and every value of a login payload**, as seen by the process. Redaction is decided by that provenance, and it is remembered for the life of the process: a token that a logout deleted or a refresh replaced stays redacted afterwards. Only strings of fewer than 4 characters are exempt, because they cannot carry a credential and cutting them out would shred ordinary words. Even so, never log secrets. |
 | `ctx.progress(info)` | function | Optional progress of a long `fetch_servers`, e.g. `{ stage: 'download', loaded: 1250, total: 7000 }`. It lands in the provider's fetch-status file the UI polls. Only scalar fields are kept (strings single-line, at most 128 characters). |
 | `ctx.now()` | function → int | The clock in epoch seconds. Use it instead of `time()`, so tests can move it. |
@@ -232,7 +232,8 @@ fake provider does, so the suite has to get this right).
 - Request: `{ method, url, headers?, body?, timeout?, large?, max_size? }`.
   - `url` must be `https://`.
   - `body` is an object, sent as JSON with `Content-Type: application/json`.
-  - `timeout` is in seconds: default 60, capped at 180.
+  - `timeout` is in seconds: default 60, capped at 180. It bounds the whole
+    call, retries included (below).
   - `large` selects the response mode (below). `max_size` (bytes) lowers the
     cap of a large response; it cannot raise it above 32 MiB.
 - Response: `{ status, headers, body, json, error? }`.
@@ -241,6 +242,23 @@ fake provider does, so the suite has to get this right).
     transfer curl reports as failed is status 0 even when a status line had
     already arrived (a timeout or a broken connection mid-body, a size cap
     hit after the headers): the partial body is discarded, never handed over.
+  - A connection that failed is tried again by the core, three attempts in
+    all, 1 s and then 3 s apart, while the `timeout` leaves at least 5 s for
+    another: for any method when the request provably never reached the
+    server (the host did not resolve, the connection was refused, the TLS
+    handshake failed), and only for a GET when it may have (a timeout, an
+    empty reply, a connection broken off). Never once a status arrived: an
+    HTTP error or a rate limit is the provider's to handle. Each retry is
+    logged once, as information; a call that still fails says
+    "… after N attempts". Nothing is retried while the core holds its
+    accounts lock, nor while burrow is stopping. The time is kept on the
+    monotonic clock and taken again before every attempt, the first
+    included: curl gets what is left of `timeout`, or of the deadline of
+    the operation the call is part of, rounded up to a whole second (one at
+    least, so a one-second request is made), and once that is spent no
+    attempt starts and the call says it timed out. Should the router offer
+    no monotonic clock at all (neither ucode's nor the kernel's uptime), a
+    call is made once and never tried again.
   - `headers` names are lower-case.
   - `body` is the response text.
   - `json`: see the two modes.

@@ -148,6 +148,8 @@ function record(fields, instance) {
 	// silently dropping rotation or watchdog metadata.
 	for (let i = 0; i < 1550 && !lock; i++) {
 		lock = acquire_lock(state_lock_path(instance), 30);
+		if (!lock && _common.stop_requested())
+			break;
 		if (!lock)
 			sleep(20);
 	}
@@ -156,12 +158,14 @@ function record(fields, instance) {
 		return null;
 	}
 
-	let st = read_state(instance) || {};
-	for (let k in fields)
-		st[k] = fields[k];
-	st.updated_at = iso_ts();
-	let ok = atomic_write(state_path(instance), sprintf('%J', st));
-	release_lock(lock);
+	let st = null;
+	let ok = _common.holding(lock, function() {
+		st = read_state(instance) || {};
+		for (let k in fields)
+			st[k] = fields[k];
+		st.updated_at = iso_ts();
+		return atomic_write(state_path(instance), sprintf('%J', st));
+	});
 	if (!ok) {
 		log('could not write rotation state for ' + name);
 		return null;
@@ -496,7 +500,7 @@ function quiesce_for_uninstall(uci, wait_s) {
 				push(held, { owned: !aged, token: t });
 				return true;
 			}
-			if (monotonic() >= deadline)
+			if (monotonic() >= deadline || _common.stop_requested())
 				return false;
 			sleep(200);
 		}

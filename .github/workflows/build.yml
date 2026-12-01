@@ -172,6 +172,40 @@ jobs:
           UCODE="$UCODE_DIR/build/ucode" \
           UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
             sh burrow/tests/run.sh
+      - name: Build libubox and the same ucode with uloop
+        run: |
+          # burrow-service runs on uloop; how it answers SIGTERM is only seen
+          # on a real one. libubox at a fixed commit, into a prefix of its own.
+          LIBUBOX_COMMIT=184418767364cacbab01525b533a8717d5e117e1
+          UBOX_DIR="$RUNNER_TEMP/libubox-${{ matrix.release }}"
+          UBOX_PREFIX="$RUNNER_TEMP/ubox-prefix-${{ matrix.release }}"
+          echo "UBOX_PREFIX=$UBOX_PREFIX" >> "$GITHUB_ENV"
+          rm -rf "$UBOX_DIR" "$UBOX_PREFIX"
+          mkdir -p "$UBOX_DIR"
+          cd "$UBOX_DIR"
+          git init -q .
+          git remote add origin https://github.com/openwrt/libubox.git
+          git fetch -q --depth 1 origin "$LIBUBOX_COMMIT"
+          git checkout -q FETCH_HEAD
+          # Built in its source tree: its install step takes libubox.pc from
+          # there, not from a separate build directory.
+          cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_LUA=OFF -DBUILD_EXAMPLES=OFF \
+            -DCMAKE_INSTALL_PREFIX="$UBOX_PREFIX" .
+          cmake --build . -j"$(nproc)"
+          cmake --install .
+          cd "$UCODE_DIR"
+          cmake -B build-uloop -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$UBOX_PREFIX" -DCMAKE_C_FLAGS="-I$UBOX_PREFIX/include" \
+            -DFS_SUPPORT=ON -DMATH_SUPPORT=ON -DSTRUCT_SUPPORT=OFF \
+            -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=ON \
+            -DRTNL_SUPPORT=OFF -DNL80211_SUPPORT=OFF -DRESOLV_SUPPORT=OFF \
+            -DDEBUG_SUPPORT=OFF -DLOG_SUPPORT=OFF
+          cmake --build build-uloop -j"$(nproc)"
+          test -f build-uloop/uloop.so
+      - name: Stop burrow-service with SIGTERM
+        run: |
+          LD_LIBRARY_PATH="$UBOX_PREFIX/lib" ULOOP_UCODE="$UCODE_DIR/build-uloop" \
+            timeout -k 10 300 sh burrow/tests/service-stop.sh
 
   build-packages:
     name: Build packages (${{ matrix.flavor }})

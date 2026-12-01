@@ -111,6 +111,71 @@ can block is started once it has passed. Two things are outside the bound:
   asynchronously anyway; the instance lock serializes burrow's own
   decisions, not netifd's work.
 
+## Locks and stopping
+
+Every lock is a `flock(2)` on a file of its own in the run directory (the
+lock's name plus `.flk`), opened close-on-exec and held for as long as the
+lock is: the kernel lets it go when its holder ends, however it ends. Lock
+files are never removed (a removed file would let a second taker lock a new
+one). A job child of `burrow-service` closes the copies of the daemon's lock
+files it inherited before it does anything. Code that holds a lock in rpcd
+or the daemon, which live long, lets it go on an exception too
+(`burrow.common` `holding`).
+
+burrow 0.1.x held a lock by creating the file of the lock's name, with no
+flock, and removed that file on release. So that an operation of 0.1.x
+still running during an upgrade is waited for, a lock is busy while that
+file names a process that is still running (its pid and start time, as
+0.1.x owned locks wrote), or, for a plain lock, while a file holding a time
+(as 0.1.x plain locks wrote) is younger than the lock's maximum age, as
+0.1.x itself judged it. The file is only read, never changed or removed;
+one that names a process that is gone, an older one, or one that is not
+exactly one such record, blocks nothing. A fresh one left by a 0.1.x worker
+that died means `busy` until it ages out (600 s by default; the callers
+pass their own, mostly 30 to 90 s, apply 300 s): each caller waits only its
+usual time and retries later, as it would for any holder. This check can go
+once no 0.1.x is installed anywhere.
+
+The check only works one way: 0.1.x does not see this version's locks, so an
+old operation that starts after a new one holds a lock would go ahead. Old
+and new code are therefore not meant to run at the same time. On an upgrade
+the core package's postinst stops the service, waits up to 30 s for every
+process still executing burrow's code to end, then sends SIGTERM and, 5 s
+later, SIGKILL to what is left, reloads rpcd, and starts the service again
+when it is enabled. It starts it itself because OpenWrt's default_postinst
+runs before the package's own postinst on apk (25.12 and later), after it on
+opkg (24.10); a second start of a running service changes nothing.
+
+Executing burrow's code means: the program is one of burrow's, or it is
+ucode or a shell whose script is one of burrow's programs or modules (for a
+shell's `-c`, the command starts with one), or ucode running code given with
+`-e` or `-p` that requires burrow's modules. That covers detached apply,
+rotation and list refresh workers, the shell that started one, the hotplug
+pass, and the daemon with its job children. A process that only names one
+of those files, such as `tail -f /usr/bin/burrow-service` or a grep through
+a module, is left alone.
+
+Known limits of this drain:
+
+- What remains is the window between the package manager replacing the
+  files and the postinst finishing: an old operation already running then
+  and a new one can overlap.
+- The 30 s, 5 s and final 2 s are polling budgets, measured on the uptime
+  clock at one-second steps; the postinst as a whole takes them plus the
+  time the service stop and the scans of `/proc` take. They are not a
+  deadline for the whole script.
+- A process stuck in the kernel (uninterruptible sleep) may outlive even
+  SIGKILL; the postinst does not wait for it beyond the last budget and
+  goes on.
+
+On SIGTERM `burrow-service` stops its jobs by their process trees, read
+from `/proc`: each process gets SIGTERM, and what is still running after
+1.5 s gets SIGKILL. A process that leaves the tree before it is first seen
+(by double-forking) is out of its reach and can outlive the stop, together
+with the locks it holds. burrow itself never starts such a process. procd
+does not clean up after it either: on OpenWrt 24.10 and 25.12 it signals
+the daemon's own pid only.
+
 ## Memory of the server lists
 
 A server list is kept on tmpfs in lines of at most 100 servers

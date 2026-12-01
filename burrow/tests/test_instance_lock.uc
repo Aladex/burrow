@@ -1,10 +1,11 @@
 #!/usr/bin/ucode -S
 // SPDX-License-Identifier: MIT
-// The instance lock knows its owner. It is held for whole operations, which
-// can take minutes, so it must never be taken from a holder that is still
-// running just because it is old; it is taken over at once from one that is
-// gone, whatever its age; and only its owner lets it go. Driven with a second
-// process (helpers/instance-lock.uc). Run via tests/run.sh.
+// Locks are flocks (burrow.common): held by a live process however long, free
+// the moment their holder ends, however it ends, and never kept by a command
+// the holder started. A lock file an earlier version left behind (a pid in
+// it) blocks nothing. Two processes taking one lock over and over are never
+// inside it together. Driven with second processes (helpers/
+// instance-lock.uc). Run via tests/run.sh.
 
 'use strict';
 
@@ -12,7 +13,7 @@
 // provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
 global.MOCK_UCI_ADOPT = true;
 
-import { readfile, writefile, unlink, stat } from 'fs';
+import { readfile, writefile, unlink, stat, open } from 'fs';
 const _common = require('burrow.common');
 const R = require('burrow.registration');
 
@@ -48,164 +49,176 @@ function until(cond, ms) {
 	return cond();
 }
 
-// Make the lock look old: its age alone must decide nothing while its
-// owner runs. Relative to now, by the OWNED_LOCK_LAST_RESORT margin and more.
-function age(path) {
-	system([ 'touch', '-d', '@' + (time() - _common.OWNED_LOCK_LAST_RESORT - 3600), path ]);
-}
-
 let ran = function() { return true; };
 
-// A live owner keeps it, however old the lock looks.
+// A live holder keeps it, however long.
 {
-	unlink(LOCK);
 	unlink(MARKER);
-	child('-D mode=hold -D name=lk -D ms=3000 -D marker=' + MARKER, true);
-	check('another process takes the lock', until(function() { return readfile(MARKER) != null; }, 5000));
-	age(LOCK);
-	let r = R.with_instance('lk', ran, 0);
-	check('while it runs, its lock is not taken over, however old it looks', type(r) == 'object' && r.ok === false &&
-		r.error.code == 'busy', sprintf('%J', r));
-	check('and it is still the owner\'s', _common.owner_alive(trim(readfile(LOCK) || '')) === true);
-	check('the owner lets it go when it is done', until(function() { return stat(LOCK) == null; }, 6000));
-	check('after which it is free', R.with_instance('lk', ran, 0) === true);
+	child('-D mode=hold -D name=lk -D ms=1500 -D marker=' + MARKER, true);
+	check('setup: the other process holds the lock', until(() => readfile(MARKER) != null, 3000));
+	check('while it lives, the lock is busy', R.with_instance('lk', ran, 0).ok === false);
+	check('a check from this process says so too', _common.lock_busy(LOCK) === true);
+	check('once it let go, the lock is taken', until(() => R.with_instance('lk', ran, 0) === true, 3000));
+	check('and the file stays where it is', stat(_common.lock_file(LOCK)) != null);
 }
 
-// A gone owner loses it at once, however new the lock is.
-{
-	unlink(LOCK);
-	check('a process that dies holding the lock leaves it behind',
-		child('-D mode=die -D name=lk', false) == 0 && stat(LOCK) != null);
-	check('and the next one takes it over at once', R.with_instance('lk', ran, 0) === true);
-	check('and lets it go itself', stat(LOCK) == null);
+// A holder that ends without letting go: the lock is free at once. With a
+// command it started still running: that command does not hold it (lock
+// files are close-on-exec).
+for (let with_child in [ false, true ]) {
+	child('-D mode=die -D name=lk' + (with_child ? ' -D child=1' : ''), false);
+	check(sprintf('a holder gone without letting go leaves it free%s',
+		with_child ? ', a command it left running included' : ''),
+		R.with_instance('lk', ran, 0) === true && _common.lock_busy(LOCK) === false);
 }
 
-// A pid that lives on in another process is not the owner: the start time
-// tells them apart. Pid 1 always exists, and never started at time 1.
-{
-	unlink(LOCK);
-	writefile(LOCK, '1 1\n');
-	check('a lock whose pid now belongs to another process is taken over', R.with_instance('lk', ran, 0) === true);
-	unlink(LOCK);
+// A lock file an earlier version wrote (an owner record, or a time) is just a
+// file: it blocks nothing, and nothing reads it.
+for (let content in [ '1 1\n', sprintf('%d\n', time()), split(_common.lock_owner(), ' ')[0] + ' 0\n' ]) {
+	writefile(LOCK, content);
+	check(sprintf('an old lock file holding %J blocks nothing', trim(content)), R.with_instance('lk', ran, 0) === true);
 }
 
-// Only the owner lets it go.
+// Within one process: a lock it holds is not taken twice, and letting it go
+// frees it for the next.
 {
-	unlink(LOCK);
-	let seen = null;
-	R.with_instance('lk', function() {
-		child('-D mode=release -D name=lk', false);
-		seen = readfile(LOCK);
-		return null;
-	}, 0);
-	check('another process cannot let go a lock it does not hold', seen != null &&
-		trim(seen) == _common.lock_owner(), seen);
-	check('the owner can', stat(LOCK) == null);
+	let a = _common.acquire_lock(LOCK);
+	check('a lock this process holds', a == LOCK && _common.lock_busy(LOCK) === true);
+	check('is not taken again by it', _common.acquire_lock(LOCK) == null);
+	// Held through another open file of this very process: busy all the same.
+	_common.release_lock(a);
+	let other = open(_common.lock_file(LOCK), 'a');
+	other.lock('xn');
+	check('a lock held through another open file is busy', _common.acquire_lock(LOCK) == null);
+	other.lock('u');
+	other.close();
+	let b = _common.acquire_lock(LOCK);
+	check('and free once that lets go', b == LOCK);
+	_common.release_lock(b);
+	check('a lock let go is free', _common.lock_busy(LOCK) === false && length(_common.held_lock_paths()) == 0);
 }
 
-// A lock that names no owner that can be checked (as a lock left by an
-// earlier version does) is judged by age, and only past the last resort.
+// holding(): the locks are let go on every way out of the function, last
+// taken first, an exception included, which then reaches the caller.
 {
-	unlink(LOCK);
-	writefile(LOCK, sprintf('%d\n', time()));
-	let r = R.with_instance('lk', ran, 0);
-	check('a fresh lock without an owner is respected', type(r) == 'object' && r.ok === false && r.error.code == 'busy',
-		sprintf('%J', r));
-	age(LOCK);
-	check('one older than the last resort is taken over', R.with_instance('lk', ran, 0) === true);
-	unlink(LOCK);
-}
-
-// Two takeovers of one stale lock: the second waits for the first.
-{
-	unlink(LOCK);
-	child('-D mode=die -D name=lk', false);
-	writefile(LOCK + '.takeover', '');
-	let r = R.with_instance('lk', ran, 0);
-	check('while another process takes a stale lock over, it is not taken twice', type(r) == 'object' && r.ok === false,
-		sprintf('%J', r));
-	unlink(LOCK + '.takeover');
-	check('and once that is over it is taken', R.with_instance('lk', ran, 0) === true);
-	unlink(LOCK);
-}
-
-// Two processes reclaiming the same stale lock at the same moment: one wins,
-// and the other does not remove the winner's fresh lock. Repeated, since a
-// race shows itself only now and then.
-{
-	let rounds = 12, ok_rounds = 0, detail = [];
-	for (let i = 0; i < rounds; i++) {
-		unlink(LOCK);
-		unlink(LOCK + '.takeover');
-		child('-D mode=die -D name=lk', false);
-		let go = RUN + '/reclaim-go', a = RUN + '/reclaim-a', b = RUN + '/reclaim-b';
-		unlink(go);
-		unlink(a);
-		unlink(b);
-		child('-D mode=reclaim -D name=lk -D go=' + go + ' -D out=' + a, true);
-		child('-D mode=reclaim -D name=lk -D go=' + go + ' -D out=' + b, true);
-		sleep(100);
-		writefile(go, '');
-		until(function() { return length(readfile(a) || '') > 0 && length(readfile(b) || '') > 0; }, 15000);
-		let ra = readfile(a), rb = readfile(b);
-		let wins = (index(ra || '', 'won') == 0 ? 1 : 0) + (index(rb || '', 'won') == 0 ? 1 : 0);
-		let lost = (ra == 'won lost' || rb == 'won lost');
-		// Both winning in turn is fine (the first let go before the second
-		// looked); two holding it at once is not, and shows as "lost".
-		if (wins >= 1 && !lost)
-			ok_rounds++;
-		else
-			push(detail, [ ra, rb ]);
+	let a = RUN + '/holding-a.lock', b = RUN + '/holding-b.lock';
+	let ta = _common.acquire_lock(a), tb = _common.acquire_owned_lock(b);
+	let r = _common.holding([ ta, tb ], function() { return 'done'; });
+	check('holding() gives back what the function returned and lets both go', r == 'done' &&
+		length(_common.held_lock_paths()) == 0 && !_common.lock_busy(a) && !_common.lock_busy(b));
+	ta = _common.acquire_lock(a);
+	let thrown = null;
+	try {
+		_common.holding(ta, function() { die('it failed'); });
+	} catch (e) {
+		thrown = e.message;
 	}
-	check('two simultaneous reclaimers never both hold the lock, nor remove each other\'s', ok_rounds == rounds,
-		sprintf('%J', detail));
-	unlink(LOCK);
+	check('and on an exception lets it go and raises it again', thrown == 'it failed' &&
+		length(_common.held_lock_paths()) == 0 && !_common.lock_busy(a), thrown);
+	ta = _common.acquire_lock(a);
+	tb = _common.acquire_owned_lock(b);
+	thrown = null;
+	try {
+		_common.holding([ ta, tb ], function() { die('both failed'); });
+	} catch (e) {
+		thrown = e.message;
+	}
+	check('and lets every one of several go on an exception', thrown == 'both failed' &&
+		length(_common.held_lock_paths()) == 0 && !_common.lock_busy(a) && !_common.lock_busy(b),
+		sprintf('%J', _common.held_lock_paths()));
 }
 
-// The loser of such a race at its worst: it read the stale lock, and only
-// gets to take it over after the winner has done so and let the marker go.
-// What it read is no longer there, so it removes nothing.
+// An upgrade from 0.1.x, whose locks are files of their names with an owner
+// record and no flock (fixtures/locks-0.1.uc), run by a second process.
 {
-	unlink(LOCK);
-	unlink(MARKER);
-	child('-D mode=hold -D name=lk -D ms=2000 -D marker=' + MARKER, true);
-	until(function() { return readfile(MARKER) != null; }, 5000);
-	let winner = trim(readfile(LOCK) || '');
-	let fh = _common.take_over(LOCK, '1 1');
-	if (fh)
-		fh.close();
-	check('a takeover from a stale reading leaves the winner\'s lock in place', fh == null &&
-		trim(readfile(LOCK) || '') == winner && _common.owner_alive(winner) === true, readfile(LOCK));
-	until(function() { return stat(LOCK) == null; }, 5000);
+	let lk = RUN + '/lock-upgrade.lock', mk = RUN + '/lock-upgrade.held';
+	let helper = (args) => sprintf('%s %s %s -S %s/instance-lock.uc', getenv('UCODE') || 'ucode',
+		getenv('PVT_UCODE_L') || '', args, getenv('PVT_HELPERS'));
+	let run1 = function(args) {
+		let p = require('fs').popen('PVT_TESTS=' + getenv('PVT_TESTS') + ' ' + helper(args) + ' 2>&1', 'r');
+		let out = p ? trim(p.read('all')) : '';
+		if (p)
+			p.close();
+		return out;
+	};
+	// A 0.1.x operation still holding the lock: this version waits for it.
+	unlink(mk);
+	system([ '/bin/sh', '-c', 'PVT_TESTS=' + getenv('PVT_TESTS') + ' ' +
+		helper('-D mode=old-hold -D lock=' + lk + ' -D ms=1200 -D marker=' + mk) + ' >/dev/null 2>&1 &' ]);
+	check('setup: a 0.1.x process holds the lock', until(() => readfile(mk) != null, 3000));
+	check('while it runs, this version finds the lock busy', _common.acquire_lock(lk) == null &&
+		_common.lock_busy(lk) === true);
+	let waited = null;
+	check('and takes it once the 0.1.x holder let go', until(() => (waited = _common.acquire_lock(lk)) != null, 4000));
+	_common.release_lock(waited);
+	// The reverse order: this version holds the lock, and a 0.1.x
+	// operation takes the file of its name and lets it go, removing that
+	// file. The lock stays this version's: another taker finds it busy.
+	for (let kind in [ 'owned', 'plain' ]) {
+		let mine = _common.acquire_lock(lk);
+		let old = run1('-D mode=old-cycle -D kind=' + kind + ' -D lock=' + lk);
+		check(sprintf('a 0.1.x operation (%s lock) that comes and goes, removing its file', kind),
+			old == 'old-held' && readfile(lk) == null, old);
+		let other = run1('-D mode=try -D lock=' + lk);
+		check('leaves this version\'s lock held: a second taker finds it busy', mine != null && other == 'busy', other);
+		_common.release_lock(mine);
+		check('which it takes once the holder lets go', run1('-D mode=try -D lock=' + lk) == 'got');
+	}
+	// A plain lock of 0.1.x holds a time, not an owner: it is held until the
+	// file is older than the lock's max_age, as 0.1.x itself judged it.
+	unlink(mk);
+	system([ '/bin/sh', '-c', 'PVT_TESTS=' + getenv('PVT_TESTS') + ' ' +
+		helper('-D mode=old-hold -D kind=plain -D lock=' + lk + ' -D ms=1200 -D marker=' + mk) + ' >/dev/null 2>&1 &' ]);
+	check('setup: a 0.1.x process holds a plain lock', until(() => readfile(mk) != null, 3000));
+	check('while its file is fresh, this version finds it busy', _common.acquire_lock(lk, 600) == null &&
+		_common.lock_busy(lk, 600) === true);
+	let one = null;
+	check('once the 0.1.x holder let go (removing its file), this version takes it',
+		until(() => (one = _common.acquire_lock(lk, 600)) != null, 4000));
+	check('and only one taker gets it', run1('-D mode=try -D lock=' + lk) == 'busy');
+	_common.release_lock(one);
+	let left = run1('-D mode=old-leave -D lock=' + lk);
+	check('a 0.1.x plain lock left by a worker that died is busy while fresh', left == 'old-held' &&
+		readfile(lk) != null && _common.acquire_lock(lk, 600) == null);
+	system([ 'touch', '-d', sprintf('@%d', time() - 601), lk ]);
+	let aged = _common.acquire_lock(lk, 600);
+	check('and free once older than max_age, the file left as it was', aged != null && readfile(lk) != null);
+	_common.release_lock(aged);
+	unlink(lk);
+	unlink(mk);
 }
 
-// An owner whose lock was taken over (it was judged gone) and that lets go
-// late does not remove the lock of the process that replaced it.
+// Two processes taking one lock 100 times each are never in it together,
+// with the file an earlier version left at the lock's name (a time in it,
+// older than max_age: abandoned).
 {
-	unlink(LOCK);
-	unlink(MARKER);
-	let mine = _common.acquire_owned_lock(LOCK);
-	// What a takeover saw: an owner that cannot be alive.
-	writefile(LOCK, '1 1\n');
-	child('-D mode=hold -D name=lk -D ms=2000 -D marker=' + MARKER, true);
-	until(function() { return readfile(MARKER) != null; }, 5000);
-	_common.release_owned_lock(mine);
-	check('a replaced owner letting go late leaves the replacement\'s lock alone', mine != null &&
-		stat(LOCK) != null && _common.owner_alive(trim(readfile(LOCK) || '')) === true, readfile(LOCK));
-	until(function() { return stat(LOCK) == null; }, 5000);
-}
-
-// A takeover marker left by a process that died in the middle of one is
-// cleared once it is old, and the stale lock is then taken over.
-{
-	unlink(LOCK);
-	child('-D mode=die -D name=lk', false);
-	writefile(LOCK + '.takeover', '');
-	system([ 'touch', '-d', '@' + (time() - 60), LOCK + '.takeover' ]);
-	let first = _common.acquire_owned_lock(LOCK);
-	check('an old takeover marker is cleared', first == null && stat(LOCK + '.takeover') == null);
-	check('and the next attempt takes the stale lock over', R.with_instance('lk', ran, 0) === true);
-	unlink(LOCK);
+	let log = RUN + '/lock-stress.log', lk = RUN + '/lock-stress.lock';
+	unlink(log);
+	writefile(lk, sprintf('%d\n', time() - 700));
+	system([ 'touch', '-d', sprintf('@%d', time() - 700), lk ]);
+	let cmd = sprintf('%s %s -D mode=stress -D lock=%s -D log=%s -D rounds=100 -S %s/instance-lock.uc',
+		getenv('UCODE') || 'ucode', getenv('PVT_UCODE_L') || '', lk, log, getenv('PVT_HELPERS'));
+	system([ '/bin/sh', '-c', cmd + ' & ' + cmd + ' & wait' ]);
+	let lines = filter(split(readfile(log) || '', '\n'), (l) => l != '');
+	let inside = null, overlap = 0, holds = 0;
+	for (let l in lines) {
+		let m = match(l, /^(in|out) ([0-9]+)$/);
+		if (!m)
+			continue;
+		if (m[1] == 'in') {
+			if (inside != null)
+				overlap++;
+			inside = m[2];
+			holds++;
+		} else {
+			if (inside != m[2])
+				overlap++;
+			inside = null;
+		}
+	}
+	check('two contenders, 100 holds each, never inside together', holds == 200 && overlap == 0,
+		sprintf('%d holds, %d overlaps', holds, overlap));
+	unlink(log);
 }
 
 // A rotation that cannot have the instance lock answers at once: nothing

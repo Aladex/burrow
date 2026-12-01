@@ -11,6 +11,7 @@
 
 import * as uloop from 'uloop';
 import { cursor } from 'uci';
+import { readfile, lsdir } from 'fs';
 const _common = require('burrow.common');
 const load_settings = _common.load_settings,
       list_instances = _common.list_instances,
@@ -41,9 +42,25 @@ const _underlay = require('burrow.underlay');
 
 uloop.init();
 
-// The daemon's own standard error, which procd hands to the system log, as a
-// path a child can open.
-const DAEMON_STDERR = sprintf('/proc/%s/fd/2', split(_common.lock_owner() || '', ' ')[0]);
+// procd stops the daemon with SIGTERM and kills it outright when it is still
+// there some seconds later. The handler runs between any two instructions,
+// so also while a tick waits for a lock; it asks for a stop (burrow.common
+// request_stop): waits give up, no request starts, and whatever was in
+// progress ends on its ordinary failure path. A job child has the same
+// handler (it is a fork), and the daemon hands the signal on to each one
+// before it leaves.
+function stop() {
+	_common.request_stop();
+	uloop.end();
+}
+signal('SIGTERM', stop);
+signal('SIGINT', stop);
+
+// The daemon's own standard output and error, which procd hands to the
+// system log (at info and error level), as paths a child can open.
+const DAEMON_PID = split(_common.lock_owner() || '', ' ')[0];
+const DAEMON_STDOUT = sprintf('/proc/%s/fd/1', DAEMON_PID);
+const DAEMON_STDERR = sprintf('/proc/%s/fd/2', DAEMON_PID);
 
 // A job in a short-lived child (uloop.task), with `done` (optional) called
 // with what `fn` returned. The child first sends its log where the daemon's
@@ -55,11 +72,69 @@ const DAEMON_STDERR = sprintf('/proc/%s/fd/2', split(_common.lock_owner() || '',
 // 24.10 and 25.12) a task given no input callback never closes its output
 // pipe once it ends: one descriptor of this daemon per job, for good, until
 // a tick can no longer start one.
+//
+// Nothing starts once a stop was asked for; the children started are kept,
+// so the stop can be handed on to them.
+let tasks = [];
 function run_task(fn, done) {
-	return uloop.task(function() {
-		_common.log_to(DAEMON_STDERR);
+	if (_common.stop_requested())
+		return null;
+	tasks = filter(tasks, (t) => !t.finished());
+	let t = uloop.task(function() {
+		// The child shares the daemon's open lock files: closed here, so a
+		// lock the daemon lets go is not kept by a job, and one a job takes
+		// is its own.
+		_common.drop_inherited_locks();
+		_common.log_to(DAEMON_STDERR, DAEMON_STDOUT);
 		return fn();
 	}, done, function() { return null; });
+	if (t)
+		push(tasks, t);
+	return t;
+}
+
+// Whether process `pid` known as `id` still runs (burrow.common
+// process_running).
+const running_as = _common.process_running;
+
+// The processes of the job children `roots`, as { pid: identity }: each
+// child and everything under it, whatever it runs (curl, a pause's sleep,
+// openssl, wg, ubus). A whole job is what a stop ends, so no blocking call
+// has to be known in advance; the tree stands in for the process group
+// ucode cannot give a child of its own.
+function job_trees(roots) {
+	let kids = {};
+	for (let d in (lsdir('/proc') || [])) {
+		if (!match(d, /^[0-9]+$/))
+			continue;
+		let raw = readfile('/proc/' + d + '/stat') || '';
+		let i = rindex(raw, ')');
+		let f = (i >= 0) ? split(trim(substr(raw, i + 1)), ' ') : [];
+		if (length(f) > 1) {
+			if (!kids[f[1]])
+				kids[f[1]] = [];
+			push(kids[f[1]], d);
+		}
+	}
+	let out = {}, todo = map(roots, (r) => '' + r);
+	while (length(todo)) {
+		let p = shift(todo);
+		if (out[p] != null)
+			continue;
+		let id = _common.process_identity(p);
+		if (!id)
+			continue;
+		out[p] = id;
+		for (let k in (kids[p] || []))
+			push(todo, k);
+	}
+	return out;
+}
+
+// Seconds on the monotonic clock (burrow.common clock.mono), or null with
+// none: the stop then counts its pauses (burrow.service stop_jobs).
+function mono() {
+	return _common.clock.mono();
 }
 
 // When this daemon last started a refresh of each provider's list, by
@@ -233,7 +308,29 @@ function tick() {
 	}
 }
 
-// Re-check every 30s; run once immediately at startup.
+// Re-check every 30s; run once immediately at startup. A stop during that
+// first tick is not lost: uloop.run() would clear it.
 uloop.interval(30000, tick);
 tick();
-uloop.run();
+if (!_common.stop_requested())
+	uloop.run();
+
+// Stopping: every process of every job still running is asked to stop
+// (the job child unwinds on its stop flag, a tool it waits on ends), and
+// what is still there after burrow.service STOP_TERM_S is killed. A job that
+// ends gives back what it holds as it goes (a rotation that already wrote a
+// peer restores or keeps it); one that is killed leaves its lock files to an
+// owner that is gone, which the next taker recognises at once
+// (burrow.common acquire_lock).
+let roots = map(filter(tasks, (t) => !t.finished()), (t) => t.pid());
+for (let t in tasks)
+	if (!t.finished())
+		t.kill();
+_service.stop_jobs({
+	scan: () => job_trees(roots),
+	alive: running_as,
+	signal: (sig, pids) => system([ 'kill', '-' + sig, ...pids ]),
+	mono: mono,
+	sleep: sleep,
+	log: log
+});

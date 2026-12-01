@@ -32,18 +32,39 @@ function check(label, cond, detail) {
 	}
 }
 
-// ── a lock file's owner ──────────────────────────────────────────────────
-// Only "<pid> <start time>" names an owner that can be checked; anything
-// else is judged by its age (acquire_owned_lock), whatever its first line.
+// ── a process by its identity ────────────────────────────────────────────
+// "<pid> <start time>": what burrow-service's stop knows a job's processes
+// by, so a pid taken over by another process is never touched.
 {
 	let me = _common.lock_owner();
-	check('this process is an owner that can be checked', me != null && _common.owner_alive(me) === true, me);
-	check('a live owner followed by another line cannot be checked',
-		_common.owner_alive(me + '\nleft over') === null, sprintf('%J', _common.owner_alive(me + '\nleft over')));
-	check('nor one preceded by another line', _common.owner_alive('left over\n' + me) === null);
-	check('nor one with a line break after it', _common.owner_alive(me + '\n') === null);
-	check('a dead owner on one line is gone', _common.owner_alive('1 1') === false);
-	check('and one that is not "<pid> <start time>" cannot be checked', _common.owner_alive('x') === null);
+	check('this process has an identity of pid and start time', me != null && match(me, /^[0-9]+ [0-9]+$/) != null, me);
+	check('and it is its own', _common.process_identity(split(me, ' ')[0]) === me);
+	check('a process that does not exist has none', _common.process_identity('999999999') == null);
+	let pid = split(me, ' ')[0];
+	check('a process known by its identity runs', _common.process_running(pid, me) === true);
+	check('one whose pid was taken over by another process (another start time) does not',
+		_common.process_running(pid, pid + ' 1') === false);
+	check('nor one that is gone', _common.process_running('999999999', '999999999 1') === false);
+	// A zombie: a child that ended and was not reaped yet.
+	let p = require('fs').popen('sh -c \'(exit 0) & echo $!; sleep 1\'', 'r');
+	let zpid = p ? trim(p.read('line')) : '';
+	sleep(200);
+	let zid = _common.process_identity(zpid);
+	check('nor a zombie', zid == null || _common.process_running(zpid, zid) === false, zid);
+	if (p)
+		p.close();
+	// A stopped process (SIGSTOP, state T) still runs: it is not gone, and a
+	// stop that took it for gone would leave it behind.
+	p = require('fs').popen('sh -c \'sleep 5 >/dev/null 2>&1 & kill -STOP $!; echo $!\'', 'r');
+	let spid = p ? trim(p.read('line')) : '';
+	if (p)
+		p.close();
+	let stat_of = require('fs').readfile('/proc/' + spid + '/stat') || '';
+	let state = substr(trim(substr(stat_of, rindex(stat_of, ')') + 1)), 0, 1);
+	let sid = _common.process_identity(spid);
+	check('a stopped process runs', state == 'T' && sid != null && _common.process_running(spid, sid) === true,
+		sprintf('%s %s', state, sid));
+	system([ 'kill', '-KILL', spid ]);
 }
 
 // ── the validators the configuration goes through ────────────────────────

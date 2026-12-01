@@ -58,7 +58,7 @@ function take_reader_slot(wait_ms) {
 			if (t)
 				return t;
 		}
-		if (waited >= limit)
+		if (waited >= limit || _common.stop_requested())
 			return null;
 		sleep(100);
 	}

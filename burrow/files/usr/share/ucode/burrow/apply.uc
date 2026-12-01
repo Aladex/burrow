@@ -1601,46 +1601,31 @@ function apply_status_report(now) {
 
 // Apply one instance and record the outcome. This is the whole body of the
 // detached worker. The lock is what actually prevents two overlapping applies
-// (the status file is only what the UI reads), and its own stale reclamation
-// is the second recovery path for a killed worker.
+// (the status file is only what the UI reads); a killed worker's lock goes
+// with it (burrow.common: a flock).
 function run_apply(instance) {
 	let name = validate_instance(instance);
 	if (!name)
 		return { state: 'failure', error: NO_INSTANCE };
 	let lock = _common.acquire_lock(APPLY_LOCK_FILE, APPLY_MAX_RUNTIME);
-	if (!lock) {
-		// The lock ages out on its own, but the status record knows sooner: a
-		// 'running' record whose worker is gone means this lock is orphaned, and
-		// honouring it would block the user's retry for minutes. Reclaim it only
-		// on that evidence — a missing or terminal record is exactly what a
-		// worker that took the lock a millisecond ago also looks like, and
-		// stealing the lock from it would run two applies at once.
-		let st = read_apply_status();
-		if (!st || st.state != 'running' || apply_running(st))
-			// Leave the status file alone: it belongs to the running apply.
-			return { skipped: true, reason: 'apply already running' };
-		unlink(APPLY_LOCK_FILE);
-		lock = _common.acquire_lock(APPLY_LOCK_FILE, APPLY_MAX_RUNTIME);
-		if (!lock)
-			return { skipped: true, reason: 'apply already running' };
-		log('reclaimed the apply lock of a worker that never finished');
-	}
+	// Held means a worker is alive and applying: leave its status alone.
+	if (!lock)
+		return { skipped: true, reason: 'apply already running' };
 
 	let started = time();
 	let base = { instance: name, started_at: iso_ts(started),
 		started_at_epoch: started };
-	write_apply_status({ ...base, state: 'running', pid: self_pid(),
-		finished_at: null, result: null, error: null });
-
-	let res;
-	try {
-		res = apply(cursor(), name);
-	} catch (e) {
-		// A throw must not leave the record on 'running' — the UI would wait out
-		// the whole ceiling for an apply that is already over.
-		res = { state: 'failure', error: 'apply error: ' + e };
-	}
-	_common.release_lock(lock);
+	let res = _common.holding(lock, function() {
+		write_apply_status({ ...base, state: 'running', pid: self_pid(),
+			finished_at: null, result: null, error: null });
+		try {
+			return apply(cursor(), name);
+		} catch (e) {
+			// A throw must not leave the record on 'running' — the UI would wait
+			// out the whole ceiling for an apply that is already over.
+			return { state: 'failure', error: 'apply error: ' + e };
+		}
+	});
 
 	let finished = time();
 	write_apply_status({ ...base, pid: null,

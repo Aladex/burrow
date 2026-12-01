@@ -43,7 +43,15 @@
 # arrived (a timeout mid-body, a size cap) puts the exit status in
 # <response file>.exit: the response is written as usual and the stub then
 # exits with it, as curl does.
+#
+# A test that needs curl to fail on some calls and not others writes exit
+# statuses, one per line, to $BURROW_RUN_DIR/curl-fail-sequence: each call
+# takes the first line and, when it holds a status, fails with it at once,
+# writing nothing (a connection that never got as far as a response). A call
+# that finds the file empty answers as usual. Every call appends a line to
+# $BURROW_RUN_DIR/curl-calls, so a test can count the attempts.
 resp="${BURROW_RUN_DIR:-/tmp}/curl-response"
+echo call >> "${BURROW_RUN_DIR:-/tmp}/curl-calls" 2>/dev/null
 
 : > "${BURROW_RUN_DIR:-/tmp}/curl-argv" 2>/dev/null
 for a in "$@"; do
@@ -71,6 +79,13 @@ fi
 body=$(sed -n 's/^data-binary = "@\(.*\)"$/\1/p' "$conf" 2>/dev/null | head -1)
 rm -f "${BURROW_RUN_DIR:-/tmp}/curl-body"
 [ -n "$cfg" ] && [ -n "$body" ] && cat "$body" > "${BURROW_RUN_DIR:-/tmp}/curl-body" 2>/dev/null
+
+seq="${BURROW_RUN_DIR:-/tmp}/curl-fail-sequence"
+if [ -s "$seq" ]; then
+	first=$(sed -n '1p' "$seq")
+	sed -i '1d' "$seq"
+	[ -n "$first" ] && exit "$first"
+fi
 
 dir="${BURROW_RUN_DIR:-/tmp}/curl-responses"
 if [ -d "$dir" ]; then

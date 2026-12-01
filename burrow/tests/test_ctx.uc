@@ -361,17 +361,31 @@ function make(extra) {
 	let ctx = make({ lock_wait_ms: 300 });
 	let lockfile = RUN + '/burrow_testprov.session.lock';
 	let inside = null;
-	let r = ctx.lock('session', 60, function() { inside = stat(lockfile) != null; return { ok: true, v: 7 }; });
+	let r = ctx.lock('session', 60, function() { inside = _common.lock_busy(lockfile); return { ok: true, v: 7 }; });
 	check('lock() runs the function and returns its value', r && r.v == 7);
 	check('the lock is held while it runs', inside === true);
-	check('and released afterwards', stat(lockfile) == null);
+	check('and released afterwards', _common.lock_busy(lockfile) === false);
 
-	writefile(lockfile, sprintf('%d\n', time()));
+	// Held elsewhere: a flock through an open file of its own.
+	let other = open(_common.lock_file(lockfile), 'a');
+	other.lock('xn');
 	let ran = false;
 	r = ctx.lock('session', 60, function() { ran = true; return { ok: true }; });
 	check('a lock held elsewhere answers busy', r && r.ok === false && r.error && r.error.code == 'busy',
 		sprintf('%J', r));
 	check('without calling the function', ran === false);
+	other.lock('u');
+	other.close();
+	// A plain lock file of 0.1.x (a time in it) holds the lock until it is
+	// older than the lock's max_age, as 0.1.x judged it; then nothing.
+	writefile(lockfile, sprintf('%d\n', time()));
+	r = ctx.lock('session', 60, function() { return { ok: true }; });
+	check('a fresh 0.1.x lock file holds the lock', r && r.ok === false && r.error && r.error.code == 'busy',
+		sprintf('%J', r));
+	system([ 'touch', '-d', sprintf('@%d', time() - 61), lockfile ]);
+	r = ctx.lock('session', 60, function() { return { ok: true }; });
+	check('one older than max_age holds nothing, and is left as it was', r && r.ok === true &&
+		readfile(lockfile) != null);
 	unlink(lockfile);
 
 	let threw = false;
@@ -380,7 +394,7 @@ function make(extra) {
 	} catch (e) {
 		threw = true;
 	}
-	check('a throw inside still releases the lock', threw && stat(lockfile) == null);
+	check('a throw inside still releases the lock', threw && _common.lock_busy(lockfile) === false);
 	r = ctx.lock('../etc', 60, function() { return { ok: true }; });
 	check('a lock name cannot leave the run directory', r && r.ok === false && r.error.code == 'invalid_input');
 }
@@ -810,12 +824,12 @@ no_response();
 		(stat(dir + '/accounts').mode & 0o777) == 0o700 && (stat(dir + '/accounts/wireguard1.json').mode & 0o777) == 0o600);
 	let held = [];
 	as_provider.lock('session', 30, function() {
-		held = filter(lsdir(RUN), (n) => match(n, /^burrow_.*wireguard1\.session\.lock$/));
+		held = filter(lsdir(RUN), (n) => match(n, /^burrow_.*wireguard1\.session\.lock\.flk$/));
 		// The account's lock of the same name is another lock: free here.
 		let r = as_account.lock('session', 30, function() { return 'inner'; });
 		check('the account takes its own lock of the same name while the provider holds its', r == 'inner');
 	});
-	check('the provider\'s lock keeps its old name', length(held) == 1 && held[0] == 'burrow_wireguard1.session.lock');
+	check('the provider\'s lock keeps its old name', length(held) == 1 && held[0] == 'burrow_wireguard1.session.lock.flk');
 	as_provider.progress({ stage: 'p' });
 	as_account.progress({ stage: 'a' });
 	let pp = json(readfile(RUN + '/burrow_wireguard1_fetch_status.json') || 'null');
@@ -840,6 +854,225 @@ no_response();
 	unlink(RUN + '/burrow_wireguard1_fetch_status.json');
 	unlink(RUN + '/burrow_acct_wireguard1_fetch_status.json');
 	system([ 'rm', '-rf', dir ]);
+}
+
+// ── http: a request that never reached the server is tried again ────────
+// curl 6, 7 and 35 fail before anything is sent, so any method is tried
+// again; 28, 52 and 56 may come after the request went out, so only a GET
+// is. At most three attempts, paused 1 s and then 3 s, all inside the
+// request's own timeout. On a simulated clock the sleep stub advances.
+{
+	let real_now = _common.clock.now, real_mono = _common.clock.mono;
+	let clock = function() { return int(trim(readfile(STATE + '/clock') || '0')); };
+	let set_clock = function(t) { writefile(STATE + '/clock', sprintf('%d\n', t)); };
+	_common.clock.now = clock;
+	_common.clock.mono = clock;
+	writefile(STATE + '/sleep-advances-clock', '');
+	let infos = [];
+	let rctx = make({ info_sink: function(line) { push(infos, line); } });
+	let calls = function() { return length(filter(split(readfile(RUN + '/curl-calls') || '', '\n'), (l) => l != '')); };
+	let attempt = function(seq, req) {
+		set_clock(1000);
+		writefile(RUN + '/curl-fail-sequence', seq);
+		unlink(RUN + '/curl-calls');
+		infos = [];
+		logged = [];
+		let r = rctx.http(req);
+		return { r: r, calls: calls(), paused: clock() - 1000, infos: infos };
+	};
+	respond(200, { ok: true });
+
+	let a = attempt('35\n', { method: 'POST', url: 'https://api.example.invalid/register', body: { key: 'k' } });
+	check('a POST whose TLS handshake failed is tried again and succeeds', a.r.status == 200 && a.calls == 2,
+		sprintf('%J', a));
+	check('after one pause of a second', a.paused == 1, a.paused);
+	check('the retry is logged once, as information, with the reason and the attempt',
+		length(a.infos) == 1 && index(a.infos[0], 'the TLS handshake failed') >= 0 &&
+		index(a.infos[0], 'attempt 1 of 3') >= 0 && length(logged) == 0, sprintf('%J', a.infos));
+
+	a = attempt('35\n', { url: 'https://api.example.invalid/list' });
+	check('so is a GET of a list', a.r.status == 200 && a.calls == 2, sprintf('%J', a));
+	for (let code in [ 6, 7 ]) {
+		a = attempt(code + '\n', { method: 'POST', url: 'https://api.example.invalid/register', body: {} });
+		check(sprintf('a POST that failed with curl %d before sending is tried again', code),
+			a.r.status == 200 && a.calls == 2, sprintf('%J', a));
+	}
+
+	for (let code in [ 28, 52, 56 ]) {
+		a = attempt(code + '\n', { method: 'POST', url: 'https://api.example.invalid/register', body: {} });
+		check(sprintf('a POST that failed with curl %d, maybe after sending, is not tried again', code),
+			a.r.status == 0 && a.calls == 1 && a.paused == 0 && length(a.infos) == 0 &&
+			index(a.r.error, 'after') < 0, sprintf('%J', a));
+		a = attempt(code + '\n', { url: 'https://api.example.invalid/list' });
+		check(sprintf('a GET that failed with curl %d is tried again', code), a.r.status == 200 && a.calls == 2,
+			sprintf('%J', a));
+	}
+
+	// A transfer that failed after a status arrived is never tried again.
+	respond(200, { partial: true });
+	writefile(RESP + '.exit', '56');
+	a = attempt('', { url: 'https://api.example.invalid/list' });
+	check('a GET broken off after a status arrived is not tried again', a.r.status == 0 && a.calls == 1,
+		sprintf('%J', a));
+	unlink(RESP + '.exit');
+	respond(200, { ok: true });
+
+	a = attempt('35\n35\n35\n35\n', { method: 'POST', url: 'https://api.example.invalid/register', body: {} });
+	check('three attempts at most', a.r.status == 0 && a.calls == 3, sprintf('%J', a));
+	check('paused 1 s and then 3 s', a.paused == 4, a.paused);
+	check('the error says how many attempts it took', a.r.error == 'the TLS handshake failed after 3 attempts',
+		a.r.error);
+	check('each retry logged once', length(a.infos) == 2 && index(a.infos[1], 'attempt 2 of 3') >= 0,
+		sprintf('%J', a.infos));
+	unlink(RUN + '/curl-fail-sequence');
+
+	// The whole call stays inside the request's timeout: a retry needs time
+	// enough left for an attempt, and is given only what is left.
+	a = attempt('35\n35\n35\n', { url: 'https://api.example.invalid/list', timeout: 6 });
+	check('within a 6 s timeout there is time for one retry only', a.r.status == 0 && a.calls == 2 &&
+		a.r.error == 'the TLS handshake failed after 2 attempts', sprintf('%J', a));
+	check('and the retry is given what is left of it', index(sent_argv(), '--max-time\n5\n') >= 0, sent_argv());
+	a = attempt('35\n', { url: 'https://api.example.invalid/list', timeout: 5 });
+	check('within 5 s there is none', a.r.status == 0 && a.calls == 1 && a.paused == 0, sprintf('%J', a));
+	// Nor past the deadline of the operation it is part of.
+	a = _common.with_deadline(1000 + 3, function() {
+		return attempt('35\n', { url: 'https://api.example.invalid/list' });
+	});
+	check('nor past the deadline of the operation', a.r.status == 0 && a.calls == 1 && a.paused == 0,
+		sprintf('%J', a));
+	unlink(RUN + '/curl-fail-sequence');
+
+	// Never a pause while the accounts lock is held: that would hold every
+	// change of an account up behind it.
+	a = _common.with_accounts_lock(function() {
+		return attempt('35\n', { method: 'POST', url: 'https://api.example.invalid/register', body: {} });
+	});
+	check('under the accounts lock a request is not paused for, nor tried again',
+		a.r.status == 0 && a.calls == 1 && a.paused == 0 && a.r.error == 'the TLS handshake failed',
+		sprintf('%J', a));
+	unlink(RUN + '/curl-fail-sequence');
+
+	// A stop of the process (burrow-service on SIGTERM): nothing is tried
+	// again, nor started.
+	_common.request_stop();
+	a = attempt('35\n', { url: 'https://api.example.invalid/list' });
+	_common.clear_stop();
+	check('once a stop is asked for, no request starts', a.r.status == 0 && a.calls == 0 &&
+		index(a.r.error, 'stopping') >= 0, sprintf('%J', a));
+	// Nor does a pause: a stop ends the one under way (burrow-service ends
+	// its sleep) and starts no other.
+	_common.request_stop();
+	set_clock(1000);
+	_common.pause(3);
+	let paused = clock() - 1000;
+	_common.clear_stop();
+	check('once a stop is asked for, no pause starts', paused == 0, paused);
+	unlink(RUN + '/curl-fail-sequence');
+
+	// Every method is tried again after a failure that never reached the
+	// server: PUT, PATCH and DELETE as well (a device key's PUT, say).
+	for (let m in [ 'PUT', 'PATCH', 'DELETE' ]) {
+		a = attempt('35\n', { method: m, url: 'https://api.example.invalid/device', body: {} });
+		check(sprintf('a %s whose TLS handshake failed is tried again and succeeds', m),
+			a.r.status == 200 && a.calls == 2, sprintf('%J', a));
+		a = attempt('56\n', { method: m, url: 'https://api.example.invalid/device', body: {} });
+		check(sprintf('a %s broken off after it may have been sent is not', m), a.r.status == 0 && a.calls == 1,
+			sprintf('%J', a));
+	}
+	unlink(RUN + '/curl-fail-sequence');
+
+	// The caller's deadline bounds the first attempt too, and once it has
+	// passed nothing starts.
+	a = _common.with_deadline(1000 + 3, function() {
+		return attempt('', { url: 'https://api.example.invalid/list' });
+	});
+	check('a caller with 3 s left gives curl 3 s, not the request\'s 60',
+		a.r.status == 200 && index(sent_argv(), '--max-time\n3\n') >= 0, sent_argv());
+	a = _common.with_deadline(1000 - 1, function() {
+		return attempt('', { method: 'POST', url: 'https://api.example.invalid/register', body: {} });
+	});
+	check('a caller whose deadline has passed starts no request, and says it timed out',
+		a.r.status == 0 && a.calls == 0 && index(a.r.error, 'timed out') >= 0, sprintf('%J', a));
+
+	// A pause that took longer than it should (a loaded router) is taken
+	// into account: what is left is measured again before the attempt.
+	let real_pause = _common.pause;
+	_common.pause = function(secs) { set_clock(clock() + 10); };
+	a = attempt('35\n', { url: 'https://api.example.invalid/list', timeout: 6 });
+	_common.pause = real_pause;
+	check('a pause that ran over the budget leaves no attempt after it', a.r.status == 0 && a.calls == 1,
+		sprintf('%J', a));
+	unlink(RUN + '/curl-fail-sequence');
+
+	// The wall clock set back an hour between attempts refunds nothing: the
+	// budget is kept on the monotonic clock.
+	let wall = 1000;
+	_common.clock.now = function() { return wall; };
+	real_pause = _common.pause;
+	_common.pause = function(secs) { real_pause(secs); wall -= 3600; };
+	a = attempt('35\n35\n', { url: 'https://api.example.invalid/list' });
+	_common.pause = real_pause;
+	_common.clock.now = clock;
+	check('a wall clock set back does not refund time to the last attempt',
+		a.r.status == 200 && a.calls == 3 && index(sent_argv(), '--max-time\n56\n') >= 0, sent_argv());
+	unlink(RUN + '/curl-fail-sequence');
+
+	// Every method against every failure curl reports: a request that never
+	// reached the server (6, 7, 35) is tried again whatever its method; one
+	// that may have (28, 52, 56) only when it is a GET.
+	for (let m in [ 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' ])
+		for (let code in [ 6, 7, 35, 28, 52, 56 ]) {
+			a = attempt(code + '\n', { method: m, url: 'https://api.example.invalid/x', body: (m == 'GET') ? null : {} });
+			let again = code == 6 || code == 7 || code == 35 || m == 'GET';
+			check(sprintf('%s failed with curl %d is %stried again', m, code, again ? '' : 'not '),
+				again ? (a.r.status == 200 && a.calls == 2) : (a.r.status == 0 && a.calls == 1), sprintf('%J', a));
+		}
+	unlink(RUN + '/curl-fail-sequence');
+
+	unlink(STATE + '/sleep-advances-clock');
+	unlink(STATE + '/clock');
+	unlink(RUN + '/curl-calls');
+	_common.clock.now = real_now;
+	_common.clock.mono = real_mono;
+
+	// On the real clock: a one-second request is made, with its second.
+	unlink(RUN + '/curl-calls');
+	let one = rctx.http({ url: 'https://api.example.invalid/list', timeout: 1 });
+	check('a one-second request is made, given a second', one.status == 200 && calls() == 1 &&
+		index(sent_argv(), '--max-time\n1\n') >= 0, sprintf('%J', one));
+
+	// The monotonic source: clock(true), else the kernel's uptime for the
+	// whole process, never the wall clock; with neither, one attempt and no
+	// retries.
+	let real_read = _common.clock.read_monotonic, real_up = _common.clock.read_uptime;
+	_common.clock.reset_mono();
+	_common.clock.read_monotonic = function() { return null; };
+	_common.clock.read_uptime = function() { return 500.25; };
+	let first = _common.clock.mono();
+	_common.clock.read_monotonic = real_read;
+	check('without clock(true) the uptime is the source, and stays it once chosen',
+		first == 500.25 && _common.clock.mono() == 500.25);
+	_common.clock.reset_mono();
+	_common.clock.read_monotonic = function() { return null; };
+	_common.clock.read_uptime = function() { return null; };
+	check('with neither there is no reading, not the wall clock', _common.clock.mono() == null);
+	writefile(RUN + '/curl-fail-sequence', '35\n');
+	unlink(RUN + '/curl-calls');
+	let blind = rctx.http({ url: 'https://api.example.invalid/list' });
+	check('and a request is made once, not tried again: nothing could bound a retry',
+		blind.status == 0 && calls() == 1 && blind.error == 'the TLS handshake failed', sprintf('%J', blind));
+	unlink(RUN + '/curl-calls');
+	_common.request_stop();
+	blind = rctx.http({ url: 'https://api.example.invalid/list' });
+	_common.clear_stop();
+	check('and not at all once a stop is asked for', blind.status == 0 && calls() == 0 &&
+		index(blind.error, 'stopping') >= 0, sprintf('%J', blind));
+	_common.clock.read_monotonic = real_read;
+	_common.clock.read_uptime = real_up;
+	_common.clock.reset_mono();
+	unlink(RUN + '/curl-fail-sequence');
+	unlink(RUN + '/curl-calls');
+	no_response();
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL CTX TESTS PASSED');
