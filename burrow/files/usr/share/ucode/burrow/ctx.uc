@@ -289,29 +289,30 @@ function store_update(id, opts, say, fn) {
 		say('the secret store is locked by another process; nothing was written');
 		return false;
 	}
-	// An account that is being removed, or was, gets nothing written, by any
-	// process, whenever its context was made — except the removal's own
-	// sign-out, while it runs (opts.removal_pass: the token the hold carries
-	// then; never for an id already recorded as removed). Checked under the
-	// store lock, which the removal takes before it deletes the store.
-	if (substr(id, 0, 5) == 'acct_' &&
-	    !_common.account_write_allowed(substr(id, 5), (opts || {}).removal_pass)) {
-		_common.release_lock(lock);
-		say('the account is being removed or was removed; nothing was written');
-		return false;
-	}
-	let l = store_load(id, opts);
-	if (l.error) {
-		_common.release_lock(lock);
-		say('secret store refused: ' + l.error + '; it was left as it is and nothing was written');
-		return false;
-	}
-	fn(l.doc);
-	let ok = write_private(store_path(id, opts), sprintf('%J', l.doc));
-	_common.release_lock(lock);
-	if (!ok)
-		say('the secret store could not be written; the previous one is unchanged');
-	return ok;
+	// Let go on every way out, an exception of fn or the writer included.
+	return _common.holding(lock, function() {
+		// An account that is being removed, or was, gets nothing written, by
+		// any process, whenever its context was made — except the removal's
+		// own sign-out, while it runs (opts.removal_pass: the token the hold
+		// carries then; never for an id already recorded as removed). Checked
+		// under the store lock, which the removal takes before it deletes
+		// the store.
+		if (substr(id, 0, 5) == 'acct_' &&
+		    !_common.account_write_allowed(substr(id, 5), (opts || {}).removal_pass)) {
+			say('the account is being removed or was removed; nothing was written');
+			return false;
+		}
+		let l = store_load(id, opts);
+		if (l.error) {
+			say('secret store refused: ' + l.error + '; it was left as it is and nothing was written');
+			return false;
+		}
+		fn(l.doc);
+		let ok = write_private(store_path(id, opts), sprintf('%J', l.doc));
+		if (!ok)
+			say('the secret store could not be written; the previous one is unchanged');
+		return ok;
+	});
 }
 
 // The store interface over one scope: `instance` null is the provider scope.

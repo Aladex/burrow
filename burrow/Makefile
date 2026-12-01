@@ -115,15 +115,76 @@ rm -rf /etc/burrow
 exit 0
 endef
 
+# On an upgrade, first: no process of the old version may go on running next
+# to the new one. Their locks are not the same (0.1.x held a lock by a file
+# of its name, this version by a flock on another file), so an old process
+# and a new one could both hold what is one lock to each. The service is
+# stopped, and then every process left that runs burrow's code (one of its
+# programs, the shell that started one, or ucode code that requires its
+# modules: a detached apply, rotation or list refresh, the hotplug pass) is
+# waited for, up to wait_s seconds; what is still there then gets SIGTERM,
+# and what is there grace_s seconds later SIGKILL. This script and the
+# processes it runs from are never touched. The service is started again by
+# OpenWrt's default_postinst once this has returned, as on any install.
+# Until this has run, from the moment the package manager replaced the
+# files, an old process already running and a new one can still overlap.
+#
 # rpcd loads the burrow object, the core modules and every provider module it
 # uses once and keeps them, so after an install or an upgrade it would go on
 # answering with the code it loaded before. Reloaded here, on opkg (install
 # and upgrade) and on apk (post-install and post-upgrade run this same
 # script); never into a staging root, where no rpcd runs. A reload rpcd
-# refuses does not fail the install.
+# refuses does not fail the install. An upgrade is told by PKG_UPGRADE=1, or
+# by an "upgrade" argument, as the prerm tells it.
 define Package/burrow/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+upgrade=0
+[ "$${PKG_UPGRADE}" = "1" ] && upgrade=1
+for a in "$$@"; do
+	[ "$$a" = upgrade ] && upgrade=1
+done
+if [ "$$upgrade" = 1 ]; then
+	bin=/usr/bin/burrow-
+	mods=/usr/share/ucode/burrow/
+	mod=burrow.
+	wait_s=30
+	grace_s=5
+	keep=' '
+	p=$$$$
+	while [ -n "$$p" ] && [ "$$p" -gt 1 ] 2>/dev/null; do
+		keep="$$keep$$p "
+		p=$$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$$p/status" 2>/dev/null)
+	done
+	burrow_pids() {
+		for d in /proc/[0-9]*; do
+			p=$${d#/proc/}
+			case "$$keep" in *" $$p "*) continue ;; esac
+			tr '\000' '\n' 2>/dev/null < "$$d/cmdline" | while IFS= read -r a; do
+				case "$$a" in
+				"$$bin"*|"$$mods"*|*require*"$$mod"*) echo "$$p"; break ;;
+				esac
+			done
+		done
+	}
+	up() { cut -d. -f1 /proc/uptime; }
+	drain() {
+		end=$$(( $$(up) + $$1 ))
+		while [ -n "$$(burrow_pids)" ] && [ "$$(up)" -lt "$$end" ]; do
+			sleep 1
+		done
+	}
+	/etc/init.d/burrow stop >/dev/null 2>&1
+	drain "$$wait_s"
+	pids=$$(burrow_pids)
+	if [ -n "$$pids" ]; then
+		kill -TERM $$pids 2>/dev/null
+		drain "$$grace_s"
+		pids=$$(burrow_pids)
+		[ -n "$$pids" ] && kill -KILL $$pids 2>/dev/null
+		drain 2
+	fi
+fi
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
 exit 0
 endef

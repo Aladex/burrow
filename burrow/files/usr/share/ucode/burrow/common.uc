@@ -961,8 +961,15 @@ function lock_file(path) {
 // or taken over. One that names a process that is gone, an aged one, one
 // with anything else in it, one that cannot be read, or none holds nothing.
 function legacy_held(path, max_age) {
-	let raw = readfile(path, 64);
-	let line = raw ? trim(raw) : '';
+	// Exactly one record, as 0.1.x wrote it: the line and its line break,
+	// nothing before or after (one_line; some ucode versions match ^ and $ at
+	// every line of a string). Anything else holds nothing.
+	let raw = readfile(path, 128);
+	if (type(raw) != 'string' || length(raw) >= 128)
+		return false;
+	let line = (substr(raw, -1) == '\n') ? substr(raw, 0, -1) : raw;
+	if (!one_line(line))
+		return false;
 	let m = match(line, /^([0-9]+) ([0-9]+)$/);
 	if (m)
 		return process_running(m[1], m[0]);
@@ -1025,8 +1032,15 @@ function lock_busy(path, max_age) {
 	return !free;
 }
 
-// Take `path` now, or null when it is held. `max_age` is no longer
-// consulted (a lock never outlives its holder) and stays for its callers.
+// Take `path` now, or null when it is held. The lock itself never outlives
+// its holder, whatever its age. `max_age` (default LEGACY_PLAIN_MAX_AGE)
+// counts only for a 0.1.x plain lock file at the lock's name: one younger
+// than that makes the lock busy (legacy_held), and the caller retries as it
+// would against any holder. Old and new code are not meant to run together:
+// an upgrade's postinst stops and drains every process of the old version
+// first. Until then, from the moment the files were replaced, a 0.1.x
+// operation already running and one of this version can overlap, since
+// 0.1.x does not see these locks.
 function acquire_lock(path, max_age) {
 	return lock_take(path, false, max_age || LEGACY_PLAIN_MAX_AGE);
 }

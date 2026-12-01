@@ -115,6 +115,17 @@ for (let content in [ '1 1\n', sprintf('%d\n', time()), split(_common.lock_owner
 	}
 	check('and on an exception lets it go and raises it again', thrown == 'it failed' &&
 		length(_common.held_lock_paths()) == 0 && !_common.lock_busy(a), thrown);
+	ta = _common.acquire_lock(a);
+	tb = _common.acquire_owned_lock(b);
+	thrown = null;
+	try {
+		_common.holding([ ta, tb ], function() { die('both failed'); });
+	} catch (e) {
+		thrown = e.message;
+	}
+	check('and lets every one of several go on an exception', thrown == 'both failed' &&
+		length(_common.held_lock_paths()) == 0 && !_common.lock_busy(a) && !_common.lock_busy(b),
+		sprintf('%J', _common.held_lock_paths()));
 }
 
 // An upgrade from 0.1.x, whose locks are files of their names with an owner

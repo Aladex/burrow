@@ -441,10 +441,11 @@ function remove(uci, id, opts) {
 	}
 	if (!sl)
 		return fail('busy', 'the account\'s secrets are in use; the removal is retried', { stage: 5 });
-	if (stat(store))
-		unlink(store);
-	let left = stat(store) != null;
-	_common.release_lock(sl);
+	let left = _common.holding(sl, function() {
+		if (stat(store))
+			unlink(store);
+		return stat(store) != null;
+	});
 	if (left)
 		return fail('state', 'the account\'s secrets could not be deleted; the removal is retried', { stage: 5 });
 	if (!_common.forget_account_tier(id))

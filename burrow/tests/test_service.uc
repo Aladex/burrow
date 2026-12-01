@@ -651,6 +651,17 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 		ok(sprintf('%s lock whose 0.1.x file holds a time older than max_age is free', label),
 			got == path && trim(readfile(path)) == stamp);
 		give(got);
+		// Anything but exactly one record holds nothing, a live owner's or a
+		// fresh time inside it included.
+		let me_rec = _cmn.lock_owner();
+		for (let raw in [ me_rec + '\ntrailing', 'trailing\n' + me_rec, me_rec + '\n\n', sprintf('%d\ntrailing', time()),
+		                  sprintf('%d junk', time()), me_rec + ' 7' ]) {
+			writefile(path, raw);
+			got = take();
+			ok(sprintf('%s lock whose 0.1.x file is not one record (%J) is free', label, raw), got == path &&
+				readfile(path) == raw);
+			give(got);
+		}
 		let live = _cmn.lock_owner();
 		writefile(path, live + '\n');
 		ok(sprintf('%s lock whose 0.1.x file names a process that runs is busy', label), take() == null &&

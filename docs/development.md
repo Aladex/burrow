@@ -129,8 +129,24 @@ file names a process that is still running (its pid and start time, as
 0.1.x owned locks wrote), or, for a plain lock, while a file holding a time
 (as 0.1.x plain locks wrote) is younger than the lock's maximum age, as
 0.1.x itself judged it. The file is only read, never changed or removed;
-one that names a process that is gone, or an older one, blocks nothing.
-This check can go once no 0.1.x is installed anywhere.
+one that names a process that is gone, an older one, or one that is not
+exactly one such record, blocks nothing. A fresh one left by a 0.1.x worker
+that died means `busy` until it ages out (600 s by default; the callers
+pass their own, mostly 30 to 90 s, apply 300 s): each caller waits only its
+usual time and retries later, as it would for any holder. This check can go
+once no 0.1.x is installed anywhere.
+
+The check only works one way: 0.1.x does not see this version's locks, so an
+old operation that starts after a new one holds a lock would go ahead. Old
+and new code are therefore not meant to run at the same time. On an upgrade
+the core package's postinst stops the service, waits up to 30 s for every
+process still running burrow's code (detached apply, rotation and list
+refresh workers, the hotplug pass, any helper that runs a burrow program or
+requires its modules) to end, then sends SIGTERM and, 5 s later, SIGKILL to
+what is left, and only then reloads rpcd; OpenWrt starts the service again
+after that. What remains is the window between the package manager
+replacing the files and the postinst finishing: an old operation already
+running then and a new one can overlap.
 
 On SIGTERM `burrow-service` stops its jobs by their process trees, read
 from `/proc`: each process gets SIGTERM, and what is still running after
