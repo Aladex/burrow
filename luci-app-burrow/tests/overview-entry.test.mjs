@@ -72,6 +72,22 @@ function byKey(root, key) {
 const picked = (ctx) => ctx.entryPool.poolEntries.map((e) => e.code);
 // The names on the entry picker's picked rows.
 const rows = (ctx) => findAllClass(ctx.entryPool.poolChips, 'bw-selname').map(text);
+// Every branch of a chooser's tree open, and its list drawn again.
+function expandAll(ctx, v) {
+	v._srvExp = {};
+	for (const c of ctx.skTree(v)) {
+		v._srvExp[c.cc] = true;
+		for (const ci of c.cities)
+			v._srvExp[ci.key] = true;
+	}
+	ctx.skRenderList(v);
+}
+// Choose server `id` in an open chooser and press "Use server".
+function useServer(ctx, v, id) {
+	expandAll(ctx, v);
+	byKey(v.srvPanel, (v === ctx ? '' : 'entry-') + 'srv:' + id).attrs.change();
+	byKey(v.srvPanel, (v === ctx ? '' : 'entry-') + 'srv-use').attrs.click(EV);
+}
 function setMode(ctx, mode) {
 	ctx.entryMode.value = mode;
 	ctx.entryMode.attrs.change();
@@ -92,15 +108,15 @@ test('with no entry locations saved the entry is Automatic, near this router, an
 	assert.ok(!ctx.entryRow.classList.contains('hidden'));
 	assert.equal(ctx.entryMode.value, 'auto');
 	assert.match(text(ctx.entryMode), /Automatic \(near this router\)/);
-	assert.ok(ctx.entryPool.poolBox.classList.contains('hidden'), 'a picker under Automatic');
+	assert.ok(ctx.entryPool.poolRow.classList.contains('hidden'), 'a picker under Automatic');
 	assert.match(text(ctx.entryRow), /time zone/);
-	assert.match(text(ctx.entryRow), /exit's own country/);
+	assert.match(text(ctx.entryRow), /entry is in the exit's country while another is left/);
 });
 
 test('chosen entry locations use the page\'s location picker: picked rows with flags, a trigger, a panel', () => {
 	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], entry_locations: [ 'se', 'nl-ams' ] });
 	assert.equal(ctx.entryMode.value, 'chosen');
-	assert.ok(!ctx.entryPool.poolBox.classList.contains('hidden'));
+	assert.ok(!ctx.entryPool.poolRow.classList.contains('hidden'));
 	assert.equal(findAllClass(ctx.entryRow, 'cbi-input-select').filter((s) => s.attrs.multiple).length, 0,
 		'a bare multiple select is still there');
 	assert.ok(ctx.entryPool.poolChips.attrs.class.split(' ').includes('bw-pool'));
@@ -150,7 +166,7 @@ test('saved entry locations round-trip unchanged, countries and cities alike', (
 	ctx.collectIntoUci();
 	assert.deepEqual(L.uciData.burrow.main.entry_locations, [ 'nl-ams' ]);
 	setMode(ctx, 'auto');
-	assert.ok(ctx.entryPool.poolBox.classList.contains('hidden'));
+	assert.ok(ctx.entryPool.poolRow.classList.contains('hidden'));
 	ctx.collectIntoUci();
 	assert.deepEqual([ L.uciData.burrow.main.entry_mode, L.uciData.burrow.main.entry_locations ], [ 'auto', [ 'nl-ams' ] ],
 		'Automatic erased the chosen locations instead of keeping them for a switch back');
@@ -160,7 +176,7 @@ test('choosing locations from Automatic shows the picker, and a Save with none p
 	const { L, ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ] });
 	assert.equal(ctx.saveProblem(), null);
 	setMode(ctx, 'chosen');
-	assert.ok(!ctx.entryPool.poolBox.classList.contains('hidden'));
+	assert.ok(!ctx.entryPool.poolRow.classList.contains('hidden'));
 	assert.match(ctx.saveProblem() || '', /at least one entry location, or set the entry to Automatic/);
 	const panel = openEntry(ctx);
 	byKey(panel, 'entry-exp:se').attrs.click(EV);
@@ -175,7 +191,7 @@ test('the mode select and a pick in the entry picker mark the form changed', () 
 	let dirty = 0;
 	ctx.markDirty = () => { dirty++; };
 	setMode(ctx, 'chosen');
-	assert.ok(!ctx.entryPool.poolBox.classList.contains('hidden'));
+	assert.ok(!ctx.entryPool.poolRow.classList.contains('hidden'));
 	assert.equal(dirty, 1);
 	byKey(openEntry(ctx), 'entry-cc:se').attrs.click(EV);
 	assert.equal(dirty, 2);
@@ -195,18 +211,17 @@ test('one Entry control with three choices; each shows only its own part', async
 	await tick();
 	assert.deepEqual(ctx.entryMode.children.map((o) => o.attrs.value), [ 'auto', 'chosen', 'server' ]);
 	assert.match(text(ctx.entryMode), /Specific server/);
-	const shown = () => [ !ctx.entryPool.poolBox.classList.contains('hidden'),
-		!ctx.entrySrv.srvWrap.classList.contains('hidden') ];
+	const shown = () => [ !ctx.entryPool.poolRow.classList.contains('hidden'),
+		!ctx.entrySrv.srvRow.classList.contains('hidden') ];
 	assert.deepEqual(shown(), [ false, false ], 'Automatic shows more than the choice');
 	setMode(ctx, 'chosen');
 	assert.deepEqual(shown(), [ true, false ]);
 	setMode(ctx, 'server');
 	assert.deepEqual(shown(), [ false, true ]);
 	assert.ok(ctx.entrySrv.srvTrigger.attrs.class.split(' ').includes('bw-srv-trigger'), 'not the exit\'s Server control');
-	assert.equal(text(ctx.entrySrv.srvTrigger), 'Pick a server');
-	assert.equal(findAllClass(ctx.formNode, 'cbi-value-title').filter((t) => text(t) === 'Entry server').length, 0,
-		'a separate Entry server row is still there');
-	assert.match(text(ctx.entryRow), /rotation/i, 'the help says what a pinned entry does to rotation');
+	assert.equal(text(ctx.entrySrv.srvTrigger), 'Choose an entry server');
+	assert.equal(text(ctx.entrySrv.srvRow.children[0]), 'Entry server', 'no Entry server row under the Selection');
+	assert.match(text(ctx.entryRow), /exit keeps rotating/, 'the help says what a pinned entry does to rotation');
 });
 
 test('in multihop the exit\'s row is "Exit server"; in Standard it stays "Server"', async () => {
@@ -234,12 +249,14 @@ test('the entry server list is every server that carries the mode, grouped by co
 		'the entry list was not asked for every country of the mode: ' + JSON.stringify(serverCalls));
 	ctx.skOpenPanel(ctx.entrySrv);
 	const panel = ctx.entrySrv.srvPanel;
-	const groups = findAllClass(panel, 'bw-srv-grp').map(text);
-	assert.equal(groups.length, 2);
-	assert.ok(groups.some((g) => /Sweden \(2\)/.test(g)) && groups.some((g) => /Netherlands \(1\)/.test(g)), groups.join(' | '));
-	assert.ok(groups.every((g) => g.codePointAt(0) > 0x1F000), 'a group without its flag');
+	const groups = findAllClass(panel, 'bw-tree-row').map(text);
+	assert.deepEqual(groups.map((g) => g.replace(/^[^A-Za-z]+/, '')), [ 'Netherlands1', 'Sweden2' ],
+		'the countries of the mode, each with its count: ' + groups.join(' | '));
+	assert.ok(findAllClass(panel, 'bw-tree-exp').every((b) => findAllClass(b, 'bw-flag').length === 1),
+		'a country without its flag');
+	expandAll(ctx, ctx.entrySrv);
 	assert.equal(byKey(panel, 'entry-srv:NL#9'), null, 'a server without the mode was offered');
-	assert.equal(byKey(panel, 'entry-srv:auto'), null, 'an automatic row in a control that only pins');
+	assert.ok(byKey(panel, 'entry-srv:NL#1'), 'a server of the mode is missing');
 });
 
 test('the mode is saved, every mode\'s value is kept, and switching back finds it', async () => {
@@ -249,10 +266,10 @@ test('the mode is saved, every mode\'s value is kept, and switching back finds i
 	assert.equal(ctx.entryMode.value, 'chosen');
 	setMode(ctx, 'server');
 	ctx.skOpenPanel(ctx.entrySrv);
-	byKey(ctx.entrySrv.srvPanel, 'entry-srv:SE#2').attrs.click(EV);
+	useServer(ctx, ctx.entrySrv, 'SE#2');
 	assert.equal(ctx.entrySrv._serverChosen, 'SE#2');
 	assert.equal(ctx._serverChosen, 'NL#1', 'pinning the entry changed the exit pin');
-	assert.match(text(ctx.entrySrv.srvTrigger), /Gothenburg \/ SE#2/);
+	assert.match(text(ctx.entrySrv.srvTrigger), /Sweden, GothenburgSE#2/);
 	ctx.collectIntoUci();
 	const m = L.uciData.burrow.main;
 	assert.deepEqual([ m.entry_mode, m.entry_fixed_server, m.entry_locations, m.fixed_server ],
@@ -348,7 +365,7 @@ test('the entry server trigger opens the entry\'s list, and the exit\'s stays cl
 	ctx.entrySrv.srvTrigger.attrs.click(EV);
 	assert.ok(ctx.entrySrv._srvOpen && !ctx.entrySrv.srvPanel.classList.contains('hidden'));
 	assert.ok(!ctx._srvOpen && ctx.srvPanel.classList.contains('hidden'), 'the exit\'s server list opened');
-	assert.ok(byKey(ctx.entrySrv.srvPanel, 'entry-srv:SE#1'), 'the entry list carries the exit\'s keys');
+	assert.ok(byKey(ctx.entrySrv.srvPanel, 'entry-srv-exp:se'), 'the entry list carries the exit\'s keys');
 });
 
 test('outside a select-entry mode the row hides and the stored entry values stay', async () => {

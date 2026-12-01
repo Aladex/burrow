@@ -220,12 +220,21 @@ the provider offers: Standard, Secure Core (entry through a Proton-owned server
 in a privacy-friendly country) and Tor for Proton; Standard, Double VPN (the
 country you pick is the exit; each server row shows where it enters) and Onion
 over VPN for NordVPN; Standard and Multihop (one relay in, another out) for
-Mullvad. The modes are different fleets rather than filters over one list, so
-switching mode starts the location set empty: pick again for the new mode.
+Mullvad. Under it a line shows the route: *Router → Entry → Exit → Internet*
+in a mode whose entry burrow picks, *Router → Server → Internet* otherwise.
+Switching mode keeps the server settings: the server of a one-hop mode becomes
+the exit of Multihop, and back. A location or pinned server the new mode does
+not offer stays where it is, marked, and Save asks for another.
 
-**Entry** appears for Mullvad's Multihop, where burrow picks the relay the
-tunnel enters through. It is one choice of three, and the exit's server row is
-then labelled **Exit server**:
+The rest of the section follows the traffic. In Mullvad's Multihop, where
+burrow picks the relay the tunnel enters through, it has two groups, **Entry**
+(where traffic enters the VPN) and **Exit** (where it leaves to the internet);
+in every other mode one group, **Server**, which is the exit. Each group has one
+**Selection**, the control of the chosen kind under it, one line of help (the
+**?** beside it opens the rest), and a line saying which server the tunnel uses
+now, or *Not connected*.
+
+**Entry** is one choice of three:
 
 - **Automatic (near this router)**, the default: a relay in the city nearest to
   this router, or in another city at most 500 km further from the router than
@@ -234,11 +243,10 @@ then labelled **Exit server**:
   its time zone (**System → System → Timezone**); burrow asks no service for
   it. A router left on UTC has no known place, and then any relay may be the
   entry.
-- **Chosen locations**: the countries and cities you pick in the location
-  picker that appears below it.
-- **Specific server**: one server you pick in a list like the exit's (every
-  server that carries the mode, by country); it is the entry of every
-  connection.
+- **Chosen locations**: the countries and cities you pick under **Entry
+  locations** below it.
+- **Specific server**: one server you pick under **Entry server**, from every
+  server that carries the mode; it is the entry of every connection.
 
 Automatic and chosen locations never enter in the exit's own country while another country
 is left, since two hops in one country stay under one jurisdiction. If your
@@ -264,11 +272,27 @@ anything is written), the previous connection is left as it was and the status
 card says the configured entry is not in use yet. Reconnect applies it; so
 does the next rotation, on the same exit when that is the only one.
 
-**Locations** is the set the instance connects and rotates across. Picking a
+**Exit** (in a one-hop mode **Server**) is one choice of two:
+
+- **Chosen locations**: every connection and every rotation picks a server from
+  the countries and cities under **Exit locations** (**Locations** in a one-hop
+  mode).
+- **Specific server**: every connection uses the one server you pick under
+  **Exit server** (**Server**); rotation and the watchdog are off while this is
+  the choice.
+
+Only the chosen kind is in effect: the locations stay while a server is pinned,
+and the pin stays while the locations are in use, so switching back finds them.
+Save refuses a specific server with none picked, or one the server list of the
+mode does not have. A move to another account drops the pin and sets the exit
+back to chosen locations; the preview says so.
+
+**Exit locations** is the set the instance connects and rotates across. Picking a
 country adds the whole country; **Show cities** on its right expands that
 country's cities in place (**Hide cities** collapses them again), so the set
 can be narrowed to individual cities without leaving the list. Each row shows
-the number of servers and their average load in the current mode. Proton's
+the number of servers and their average load in the current mode; two or more
+locations are summed up under them as *N locations, about M servers*. Proton's
 picker also has a filter checkbox per feature (P2P, Streaming, Free); Mullvad's
 for its *Mullvad-owned* tag.
 
@@ -284,12 +308,19 @@ carries IPv6 (Secure Core, Tor) the toggle is unavailable.
 
 ![The IPv6 only filter](screenshots/location-filter.png)
 
-**Server** stays on **Automatic server** to let the initial connect and every
-rotation pick from the set. Picking one server pins it: rotation and the
-watchdog are off for that instance until **Clear** beside the pinned exit server
-(its tooltip reads *Back to automatic*). The server list is sorted by load,
-with a one-click **Lowest load** on top; within an equal load the order is by
-name, numerically, so `NL#5` comes before `NL#27`.
+The server chooser is titled for its role (**Choose entry server**, **Choose
+exit server**, **Choose server**). It lists countries, then their cities, then
+the servers, each branch opened with its arrow; a country with one city lists
+its servers straight away, numerically, so `NL#5` comes before `NL#27`. The
+search box searches the whole catalogue by country, city and server name,
+several words at once, and lists the servers found with their country and city,
+an exact name first, at most 50 at a time. A server row shows its load where
+the provider gives one, the provider's tags (Mullvad's *Mullvad-owned*, with a
+*Mullvad-owned only* filter), and *● Connected now* on the server this role uses
+now. Picking a row only selects it: **Use server** pins it, and **Cancel**, the
+cross or Escape leave the pin as it was. Reopened, the chooser starts at the
+chosen server. Closed, it shows that server's flag, country and city, and its
+full name on a line of its own.
 
 ![Choosing a server](screenshots/server-picker.png)
 

@@ -166,17 +166,23 @@ const RELAYS = [
 	{ id: 'NL#2', name: 'NL#2', country: 'nl', city: 'Rotterdam', load: 44,
 	  hop_modes: [ 'standard' ], ipv6: true, features: [] } ];
 
-test('every server row that picks a server is a real button', () => {
+test('every row of the server chooser is a native control: branches are buttons, servers radios', () => {
 	const ctx = F.ctxWith(spec, {
 		srvPanel: El('div', { class: 'bw-pool-panel' }),
-		_serverData: { relays: RELAYS.slice(0, 1) },
-		_serverChosen: '', poolEntries: []
+		_serverData: { relays: RELAYS },
+		_serverChosen: '', poolEntries: [], _srvExp: { nl: true }
 	});
 	ctx.srvRenderPanel();
-	const rows = findAllClass(ctx._srvListEl, 'bw-pool-row')
-		.filter((r) => typeof r.attrs.click === 'function');
-	assert.ok(rows.length >= 2, 'the quick rows and the server row all pick');
-	rows.forEach((r, i) => assertOperable(r, 'server picker row ' + i));
+	openAll(ctx);
+	const branches = findAllClass(ctx._srvListEl, 'bw-tree-exp');
+	assert.equal(branches.length, 3, 'the country and its two cities');
+	branches.forEach((b, i) => assertOperable(b, 'tree branch ' + i));
+	branches.forEach((b) => assert.ok([ 'true', 'false' ].includes(b.attrs['aria-expanded']), 'a branch that does not say whether it is open'));
+	const radios = srvRadios(ctx);
+	assert.equal(radios.length, 2);
+	radios.forEach((r) => assert.ok(r.tag === 'input' && r.attrs.type === 'radio', 'a server that is not a radio'));
+	assert.equal(findAllClass(ctx._srvListEl, 'bw-tree-srv').filter((l) => l.tag !== 'label').length, 0,
+		'a server row that is not the label of its radio');
 });
 
 test('the panel filter, its close control and its view filter are real controls', () => {
@@ -263,11 +269,14 @@ test('an unknown city code is removable through its country row too', () => {
 });
 
 test('an unknown location is not counted as part of the set', () => {
-	// The summary counts what the connection can actually pick from.
+	// The summary counts what the connection can actually pick from: one
+	// location, whose row shows its count already, so no summary at all.
 	const ctx = pickerCtx({ poolEntries: [
 		{ code: 'nl', kind: 'country' }, { code: 'zz', kind: 'country' } ] });
-	assert.match(text(ctx.poolCount), /^1 country\b/,
-		'got: ' + text(ctx.poolCount));
+	assert.equal(text(ctx.poolCount), '', 'got: ' + text(ctx.poolCount));
+	const two = pickerCtx({ poolEntries: [
+		{ code: 'nl', kind: 'country' }, { code: 'de', kind: 'country' }, { code: 'zz', kind: 'country' } ] });
+	assert.match(text(two.poolCount), /^2 locations, about 7 servers$/, 'got: ' + text(two.poolCount));
 });
 
 test('a location merely not offered in this hop mode is still hidden, not condemned', () => {
@@ -445,10 +454,20 @@ function srvCtx(state) {
 	return ctx;
 }
 
-const srvRows = (ctx) => findAllClass(ctx._srvListEl, 'bw-pool-row')
-	.filter((r) => typeof r.attrs.click === 'function');
-// The quick rows at the top are always offered; the filter narrows the rest.
-const srvServerRows = (ctx) => srvRows(ctx).filter((r) => !has(r, 'bw-srv-quick'));
+// Every branch of the chooser open, its list drawn again.
+function openAll(ctx) {
+	ctx._srvExp = {};
+	for (const c of ctx.skTree(ctx)) {
+		ctx._srvExp[c.cc] = true;
+		for (const ci of c.cities)
+			ctx._srvExp[ci.key] = true;
+	}
+	ctx.srvRenderList();
+}
+// The radios of the server rows drawn.
+const srvRadios = (ctx) => findAllClass(ctx._srvListEl, 'bw-tree-srv')
+	.map((r) => (r.children || []).find((c) => c && c.tag === 'input'));
+const radioFor = (ctx, id) => srvRadios(ctx).find((r) => r.attrs.value === id);
 
 // The Connection section as the view builds it, for the controls whose
 // wiring lives there (the Clear button beside the server trigger).
@@ -492,36 +511,51 @@ test('picking a server with the keyboard lands back on the trigger', () => {
 	const ctx = srvCtx();
 	ctx.srvTrigger.focus();
 	ctx.srvOpenPanel();
-	const row = srvRows(ctx).find((r) => text(r).includes('NL#2'));
-	row.focus();
-	row.attrs.click(EV);
+	openAll(ctx);
+	const radio = radioFor(ctx, 'NL#2');
+	radio.focus();
+	radio.attrs.change();
+	assert.equal(ctx._serverChosen, '', 'choosing a radio pinned it before "Use server"');
+	const use = findOneClass(ctx.srvPanel, 'bw-srv-use');
+	use.focus();
+	use.attrs.click(EV);
 	assert.equal(ctx._serverChosen, 'NL#2');
 	assert.equal(fakeDocument.activeElement, ctx.srvTrigger,
 		'focus ended up on a hidden panel row');
 });
 
-test('Clear sits beside the trigger, never inside it', async () => {
+test('the closed chooser is one button, with no control nested in it', async () => {
 	// A button inside a button is not something a browser or a screen
 	// reader can handle.
 	const ctx = await connectionCtx('NL#1');
-	assert.equal(findOneClass(ctx.srvTrigger, 'bw-srv-x'), null,
-		'the clear control must not be nested in the trigger');
-	assertOperable(ctx.srvClear, 'the clear control');
-	assert.equal(text(ctx.srvClear), '\u00D7');
-	assert.equal(ctx.srvClear.attrs['aria-label'], 'Clear the pinned server');
-	assert.ok(!ctx.srvClear.classList.contains('hidden'), 'a pin is there to clear');
+	assertOperable(ctx.srvTrigger, 'the chooser');
+	const nested = [];
+	const walk = (n) => {
+		for (const c of (n && n.children) || []) {
+			if (c && typeof c === 'object' && [ 'button', 'input', 'select', 'a' ].includes(c.tag))
+				nested.push(c.tag);
+			walk(c);
+		}
+	};
+	walk(ctx.srvTrigger);
+	assert.deepEqual(nested, [], 'a control nested in the chooser');
+	assert.match(text(ctx.srvTrigger), /Netherlands, AmsterdamNL#1/);
 });
 
-test('clearing a pinned server keeps focus on the trigger', async () => {
-	// Clear hides itself once nothing is pinned, so the keyboard is handed to
-	// the trigger it belonged to.
+test('Cancel leaves the pin as it was and hands the keyboard back', async () => {
 	resetFocus();
 	const ctx = await connectionCtx('NL#1');
 	assert.equal(ctx._serverChosen, 'NL#1');
-	ctx.srvClear.focus();
-	ctx.srvClear.attrs.click(EV);
-	assert.equal(ctx._serverChosen, '');
-	assert.ok(ctx.srvClear.classList.contains('hidden'), 'with no pin there is nothing to clear');
+	ctx.srvTrigger.focus();
+	ctx.srvOpenPanel();
+	openAll(ctx);
+	assert.equal(radioFor(ctx, 'NL#1').checked, true, 'the chooser does not start on the pinned server');
+	radioFor(ctx, 'NL#2').attrs.change();
+	const cancel = findOneClass(ctx.srvPanel, 'bw-srv-cancel');
+	cancel.focus();
+	cancel.attrs.click(EV);
+	assert.equal(ctx._serverChosen, 'NL#1', 'Cancel changed the pin');
+	assert.equal(ctx._srvOpen, false);
 	assert.equal(fakeDocument.activeElement, ctx.srvTrigger);
 });
 
@@ -602,28 +636,26 @@ test('rebuilding the server panel under the user keeps their place', async () =>
 	ctx.srvTrigger.focus();
 	ctx.srvOpenPanel();
 	await tick();
-	const row = srvRows(ctx).find((r) => text(r).includes('NL#2'));
+	openAll(ctx);
+	const row = radioFor(ctx, 'NL#2');
 	row.focus();
 	ctx.srvRenderPanel();
 	const back = fakeDocument.activeElement;
-	assert.ok(back && text(back).includes('NL#2'),
-		'focus landed on ' + JSON.stringify(back && text(back)));
+	assert.ok(back && back.attrs['data-bw-focus'] === 'srv:NL#2',
+		'focus landed on ' + JSON.stringify(back && back.attrs && back.attrs['data-bw-focus']));
 	assert.notEqual(back, row, 'the rebuild really did replace the row');
 	await tick();
-	assert.ok(text(fakeDocument.activeElement).includes('NL#2'),
+	assert.equal(fakeDocument.activeElement.attrs['data-bw-focus'], 'srv:NL#2',
 		'the deferred filter focus fired on a repaint');
 });
 
-test('the clear button keeps focus when the pin changes under it', async () => {
-	// Re-pinning leaves Clear in place, so focus stays on it; the trigger
-	// fallback is only for when it is gone.
+test('the chooser keeps focus when the pin changes under it', async () => {
 	resetFocus();
 	const ctx = await connectionCtx('NL#1');
-	ctx.srvClear.focus();
+	ctx.srvTrigger.focus();
 	ctx._serverChosen = 'NL#2';
 	ctx.srvRenderTrigger();
-	assert.equal(fakeDocument.activeElement, ctx.srvClear,
-		'focus fell back to the trigger instead of staying on the control');
+	assert.equal(fakeDocument.activeElement, ctx.srvTrigger, 'a repaint of the chooser threw focus out of it');
 	assert.match(text(ctx.srvTrigger), /NL#2/);
 });
 
@@ -637,7 +669,7 @@ test('filtering the server list keeps focus in the filter box', () => {
 	filt.listeners.input.forEach((fn) => fn());
 	assert.equal(fakeDocument.activeElement, filt,
 		'typing in the filter threw focus out of it');
-	assert.equal(srvServerRows(ctx).length, 1, 'and the filter still filtered');
+	assert.equal(srvRadios(ctx).length, 1, 'and the search still searched');
 });
 
 test('filtering the location list keeps focus in the filter box', () => {
@@ -768,7 +800,7 @@ test('Escape closes the server panel and hands the keyboard back', () => {
 	const ctx = srvCtx();
 	ctx.srvTrigger.focus();
 	ctx.srvOpenPanel();
-	srvRows(ctx)[0].focus();
+	findAllClass(ctx._srvListEl, 'bw-tree-exp')[0].focus();
 	press(ctx.srvPanel, 'Escape');
 	assert.equal(ctx._srvOpen, false);
 	assert.equal(fakeDocument.activeElement, ctx.srvTrigger);

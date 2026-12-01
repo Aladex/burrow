@@ -174,9 +174,7 @@ msgid ""
 msgstr ""
 
 #: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:54
-msgid ""
-"Traffic enters through one relay and leaves through another. Locations are "
-"where it leaves; Entry below is where it enters."
+msgid "Traffic enters through one relay and leaves through another."
 msgstr ""
 
 #: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:305
@@ -202,10 +200,6 @@ msgstr ""
 
 #: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:116
 msgid "no time left on the account"
-msgstr ""
-
-#: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:59
-msgid "owned"
 msgstr ""
 
 #: providers/mullvad/htdocs/luci-static/resources/burrow/provider/mullvad.js:141

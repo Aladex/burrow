@@ -649,6 +649,12 @@ function switch_plan(raw, from_caps, to_caps, to_codes, old_provider, new_provid
 	if (raw.fixed_server != null && raw.fixed_server != '') {
 		push(out.unset, 'fixed_server');
 		push(out.notes, 'the pinned server was dropped: a server id belongs to one account\'s list');
+		// A specific server with its pin gone has nothing to connect to: the
+		// exit goes back to its locations (burrow.common load_settings).
+		if (raw.exit_mode == null || raw.exit_mode == 'server') {
+			out.set.exit_mode = 'locations';
+			push(out.notes, 'the exit goes back to chosen locations');
+		}
 	}
 	// The entry's mode as the settings reader takes it (burrow.common
 	// load_settings): explicit, or what the stored values meant before it.

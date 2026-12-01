@@ -260,6 +260,10 @@ test('nothing in the opened pickers goes through innerHTML', async () => {
 	ctx.poolToggleExpand('de');
 	ctx.srvOpenPanel();
 	await tick();
+	// A search: each server says "Country, City" under it, names from the
+	// list.
+	ctx._srvFilter = 'DE';
+	ctx.srvRenderList();
 	assert.deepEqual(htmlAssignments(ctx.poolPanel), []);
 	assert.deepEqual(htmlAssignments(ctx.srvPanel), []);
 	assert.match(text(ctx.srvPanel), /Berlin <ber>/, 'the server row lost its tagged city');

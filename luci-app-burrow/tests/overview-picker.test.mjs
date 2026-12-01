@@ -141,7 +141,7 @@ function codes(ctx) {
 
 // ── row structure ──────────────────────────────────────────────────────────
 
-test('the Locations description matches the accordion picker', () => {
+test('the Locations row carries no paragraph: its help is the Selection\'s line', () => {
 	const { spec: s2 } = loadView({ uci: F.uciWith() });
 	const ctx = F.ctxWith(s2, { locations: locations() });
 	ctx._building = true;
@@ -152,14 +152,9 @@ test('the Locations description matches the accordion picker', () => {
 		return title && text(title) === 'Locations';
 	});
 	assert.ok(loc, 'the connection section renders no Locations row');
-	const desc = findAllClass(loc, 'cbi-value-description').map(text).join(' ');
-	assert.match(desc, /Picking a country adds all of it/, desc);
-	assert.match(desc, /the arrow at its right end shows its cities/,
-		'the description never says how a country is expanded: ' + desc);
-	assert.doesNotMatch(desc, /chip/i,
-		'the description still sends the user to the chips: ' + desc);
-	assert.doesNotMatch(desc, /back/i,
-		'the description still mentions a screen to go back from: ' + desc);
+	const desc = findAllClass(loc, 'cbi-value-description').map(text).filter((t) => t.length > 80);
+	assert.deepEqual(desc, [], 'a long paragraph under Locations');
+	assert.equal(text(ctx.exitGroup.helpText), 'The server is picked from these places. Rotation: off.');
 });
 
 test('country rows are acc rows built from a hit cell and a separate expand cell', () => {

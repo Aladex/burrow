@@ -184,8 +184,51 @@ var STYLE = '' +
 	'.bw-pool-acc .bw-acc-city .bw-acc-exp:hover{background:transparent}' +
 	// Server picker: the same panel, plus a load dot, a group header per
 	// country and the quick "Automatic" and "Lowest load" rows at the top.
-	'.bw-srv-trigger{max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left}' +
-	'.bw-srv-x{border:0;background:transparent;cursor:pointer;font:inherit;font-weight:700;color:inherit;padding:0 .2em;margin:0 0 0 .3em}' +
+	// Closed, the chooser shows the flag, "Country, City" and the full id on
+	// a line of its own: wrapping, never cut off.
+	'.bw-srv-trigger{display:flex;align-items:center;gap:.6em;max-width:100%;width:26em;height:auto;min-height:2.4em;text-align:left;white-space:normal;line-height:1.35}' +
+	'.bw-srv-text{flex:1;min-width:0;display:flex;flex-direction:column}' +
+	'.bw-srv-place{overflow-wrap:anywhere}' +
+	// A server id: the one place a fixed-width face helps, telling ids that
+	// differ by a digit apart. The system's own, no web font.
+	'.bw-sid{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;overflow-wrap:anywhere}' +
+	// The groups of the Connection section: a plain subheading each.
+	'.bw-grp{font-size:1.08em;line-height:1.3;font-weight:600;margin:1.3em 0 0;padding:0 0 .35em;border-bottom:2px solid var(--border-color-medium,#ddd);display:flex;flex-wrap:wrap;align-items:baseline;gap:.15em .7em}' +
+	'.bw-grp.hidden{display:none}' +
+	'.bw-grp small{font-weight:normal;font-size:.82em;color:var(--text-color-medium,#888)}' +
+	'.bw-route{margin-top:.45em;color:var(--text-color-medium,#666);font-size:.92em}' +
+	'.bw-help{display:flex;gap:.45em;align-items:flex-start;margin-top:.35em;color:var(--text-color-medium,#666);font-size:.92em}' +
+	'.bw-q{flex:none;width:1.5em;height:1.5em;border-radius:50%;border:1px solid var(--primary-color-medium,#0069d6);background:transparent;color:var(--primary-color-medium,#0069d6);font:inherit;font-weight:700;font-size:.85em;line-height:1;padding:0;margin:0;cursor:pointer}' +
+	'.bw-q[aria-expanded="true"]{background:var(--primary-color-medium,#0069d6);color:#fff}' +
+	'.bw-more{margin-top:.45em;padding:.5em .75em;border-left:3px solid var(--primary-color-medium,#0069d6);background:rgba(0,105,214,.08);max-width:70ch;font-size:.92em}' +
+	'.bw-more.hidden{display:none}' +
+	'.bw-live{margin:.55em 0 .2em;color:var(--success-color-medium,#3c8c3c);font-size:.92em}' +
+	'.bw-live.hidden{display:none}' +
+	'.bw-live.bw-live-off{color:var(--text-color-medium,#888)}' +
+	// The chooser: the tools on top, the list scrolling, the footer always
+	// in view.
+	'.bw-pool-panel.bw-srv-panel{width:30em;max-height:none;overflow:visible;padding:0;flex-direction:column}' +
+	'.bw-srv-panel:not(.hidden){display:flex}' +
+	'.bw-srv-panel .bw-pool-head{padding:.45em .5em .25em .7em}' +
+	'.bw-srv-tools{padding:0 .5em .45em;border-bottom:1px solid var(--border-color-medium,#ddd)}' +
+	'.bw-srv-tools .bw-pool-filterrow{margin:0 0 .35em}' +
+	'.bw-srv-tools .bw-feat-row{margin:0}' +
+	'.bw-srv-list{max-height:22em;overflow:auto;padding:.25em}' +
+	'.bw-srv-count{padding:.3em .45em;color:var(--text-color-medium,#888);font-size:.9em}' +
+	'.bw-srv-foot{border-top:1px solid var(--border-color-medium,#ddd);padding:.45em .5em;display:flex;flex-wrap:wrap;gap:.45em;align-items:center;justify-content:flex-end}' +
+	'.bw-srv-sel{flex:1 1 100%;color:var(--text-color-medium,#888);font-size:.92em}' +
+	'.bw-tree-row{display:flex;align-items:center;gap:.5em;min-height:2.5em;padding:0 .45em;border-radius:.3em;box-sizing:border-box}' +
+	'.bw-tree-row:hover{background:rgba(0,105,214,.1)}' +
+	'.bw-tree-exp{flex:1;min-width:0;display:flex;align-items:center;gap:.45em;background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;text-align:left;cursor:pointer;min-height:2.5em}' +
+	'.bw-tree-arw{width:1em;flex:none;color:var(--text-color-medium,#888)}' +
+	'.bw-tree-n{flex:none;color:var(--text-color-medium,#888);font-size:.9em;font-variant-numeric:tabular-nums}' +
+	'.bw-tree-city{padding-left:1.9em}' +
+	'label.bw-tree-srv{padding-left:3.2em;cursor:pointer;font-weight:normal;margin:0;width:100%}' +
+	'label.bw-tree-srv.bw-tree-one{padding-left:1.9em}' +
+	'label.bw-tree-srv.bw-tree-flat{padding-left:.45em}' +
+	'.bw-tree-srv input{flex:none;margin:0}' +
+	'.bw-srv-sub{display:block;font-size:.88em;color:var(--text-color-medium,#888)}' +
+	'.bw-tag{flex:none;font-size:.85em;color:var(--text-color-medium,#888);border:1px solid var(--border-color-medium,#ddd);border-radius:3px;padding:0 .35em;white-space:nowrap}' +
 	'.bw-dot{display:inline-block;width:.7em;height:.7em;border-radius:50%;flex:none}' +
 	'.bw-dot-lo{background:var(--success-color-medium,#3c8c3c)}' +
 	'.bw-dot-mid{background:var(--warn-color-medium,#c79100)}' +
@@ -204,7 +247,6 @@ var STYLE = '' +
 	// tags follow the name on its line while they fit and wrap under it as
 	// a group when they do not; the name itself wraps rather than being
 	// cut, because it is what tells two servers of one city apart.
-	'.bw-srv-panel{width:26em}' +
 	'.bw-pool-row.bw-srv-row{align-items:flex-start;white-space:normal}' +
 	'.bw-srv-row .bw-dot{margin-top:.35em}' +
 	'.bw-srv-main{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:.1em .6em}' +
@@ -1765,17 +1807,14 @@ return view.extend({
 	onHopChange: function () {
 		this.markDirty();
 		this.updateHopNote();
-		// Start the set empty. Hop modes are different products, not filters
-		// over one list: in a multi-hop mode the country is the exit reached
-		// through another, and a Tor exit is a different machine again.
-		// Carrying a pick across would read as "still selected" while it means
-		// something else. The cost is that a round trip through another mode
-		// no longer restores the old set.
-		this.poolEntries = [];
-		this._serverChosen = '';
+		// The exit's settings carry over: a one-hop mode's server becomes the
+		// exit of a multi-hop one and back. A location the new mode does not
+		// offer stays in the set, marked (pkRebuildRows), and a pinned server
+		// it does not carry shows as missing and stops a save while its mode
+		// is on (saveProblem); neither is dropped behind the user's back.
 		this.rebuildPoolWidget();
 		this.refreshServerList();
-		this.updateEntryRow();
+		this.updateGroups();
 		// Whether the IPv6 requirement may apply turns on the hop mode.
 		this.onRoutingToggle();
 	},
@@ -1903,12 +1942,11 @@ return view.extend({
 		if (!v.srvTrigger)
 			return;
 		var exit = (v === this);
-		// The exit's servers are the location set's; the entry's are every
-		// server that carries the mode, wherever it is.
-		var codes = exit ? (this.poolEntries || []).map(function (e) { return e.code; })
-			: this.filteredCountries().map(function (c) { return c.code; });
+		// Every server that carries the mode, wherever it is: a specific
+		// server is chosen from the whole catalogue, not from the locations
+		// of the other mode.
+		var codes = this.filteredCountries().map(function (c) { return c.code; });
 		var req = ++v._serversReq;
-		var userEdit = !this._building;
 		var hop = this.hopMode();
 		var aid = this.accountId();
 		var query = JSON.stringify([ aid, codes, hop ]);
@@ -1921,49 +1959,43 @@ return view.extend({
 			// Nothing to pin any more, so the rotation rows this gates are
 			// re-evaluated here too.
 			if (exit) {
+				var was = this._building;
 				this._building = true;
 				this.updateRotationAvailability();
-				this._building = false;
+				this._building = was;
 			}
 			return;
 		}
 		var stale = L.bind(function () { return req !== v._serversReq; }, this);
 		var repaint = L.bind(function () {
 			this.skRenderTrigger(v);
-			if (v._srvOpen)
+			if (v._srvOpen) {
+				// A list that arrives with the chooser already open shows the
+				// saved choice, as opening with it would have, unless the user
+				// has searched or chosen another meanwhile.
+				var reveal = !v._srvTouched && !(v._srvFilter || '').trim() &&
+					v._srvDraft === v._srvOpenDraft;
+				if (reveal)
+					this.skRevealChosen(v);
 				this.skRenderPanel(v);
+				if (reveal)
+					this.skScrollToChosen(v);
+			}
 			if (!exit)
 				return;
+			var was = this._building;
 			this._building = true;
 			this.updateRotationAvailability();
-			this._building = false;
+			this._building = was;
 		}, this);
 		return this.fetchServerPages(aid, codes, hop, stale).then(L.bind(function (relays) {
 			if (stale())
 				return;
 			v._serverData = { relays: relays, query: query };
-			// The exit's persisted pin is restored on a plain repaint; the
-			// entry's control keeps what the form holds (a choice not saved
-			// yet survives a list that arrives).
-			var pinned = exit ? (uci.get('burrow', this.instance, 'fixed_server') || '') : (v._serverChosen || '');
-			// A pin the requirement excludes is as unreachable as one in a
-			// region the user just left: the backend refuses to connect to it.
-			// The requirement is the exit's: an entry forwards nothing itself.
-			var onlyV6 = exit && this.requireV6Active();
-			var reachable = !pinned || v._serverData.relays.some(L.bind(function (r) {
-				if (!this.relayMatches(r, pinned))
-					return false;
-				return !onlyV6 || this.relayHasV6(r);
-			}, this));
-			// The entry's pin is kept whatever the list says: unused while its
-			// mode is inactive, and shown missing and refused on Save while it
-			// is active (saveProblem).
-			if (exit && userEdit && !reachable) {
-				v._serverChosen = '';
-				this.markDirty();
-			} else if (exit) {
-				v._serverChosen = pinned;
-			}
+			// A pin is kept whatever the list says: unused while its mode is
+			// inactive, and shown missing and refused on Save while it is
+			// active (saveProblem). A choice not saved yet survives a list
+			// that arrives.
 			repaint();
 		}, this)).catch(L.bind(function (e) {
 			if (stale())
@@ -2336,7 +2368,7 @@ return view.extend({
 					return self.handleRefreshLocations(aid);
 				self.rebuildPoolWidget();
 				self.refreshServerList();
-				self.updateEntryRow();
+				self.updateGroups();
 			});
 		});
 	},
@@ -2467,7 +2499,7 @@ return view.extend({
 							if (shared && self.locAccept(ticket, res)) {
 								self.rebuildPoolWidget();
 								self.refreshServerList();
-								self.updateEntryRow();
+								self.updateGroups();
 								if (self.cacheRow)
 									dom.content(self.cacheRow, nodes(self.cacheSummary()));
 							}
@@ -2589,9 +2621,6 @@ return view.extend({
 	pkCommit: function (s) {
 		this.markDirty();
 		this.pkRebuild(s);
-		// Only the exit's set decides the server list.
-		if (s === this)
-			this.refreshServerList();
 	},
 
 	_poolCommit: function () {
@@ -2787,20 +2816,12 @@ return view.extend({
 		if (list)
 			s.poolChips.appendChild(list);
 
-		// "Countries" only while every row is a whole country; a country
-		// narrowed to cities is a location, not a country picked.
-		var allWhole = groups.every(function (g) { return !!g.whole; });
+		// One location shows its count on its own row already; two or more
+		// are summed up.
 		var summary = '';
-		if (groups.length === 1)
-			summary = allWhole
-				? (total ? _('1 country, about %d servers').format(total) : _('1 country'))
-				: (total ? _('1 location, about %d servers').format(total) : _('1 location'));
-		else if (groups.length)
-			summary = allWhole
-				? (total ? _('%d countries, about %d servers').format(groups.length, total)
-					: _('%d countries').format(groups.length))
-				: (total ? _('%d locations, about %d servers').format(groups.length, total)
-					: _('%d locations').format(groups.length));
+		if (groups.length > 1)
+			summary = total ? _('%d locations, about %d servers').format(groups.length, total)
+				: _('%d locations').format(groups.length);
 		s.poolChips.appendChild(s.poolCount);
 		dom.content(s.poolCount, nodes(summary));
 
@@ -3227,8 +3248,19 @@ return view.extend({
 
 	// The server the tunnel is on right now (live status): the exit, or for
 	// the entry's control the entry.
+	// The status keeps a peer's servers while the interface is down: they
+	// are the tunnel's now only while it is up, as the groups' "Connected
+	// now" lines read it (tunnelUp).
 	skCurrentGateway: function (v) {
+		if (!this.tunnelUp())
+			return '';
 		return (this.status && (v === this ? this.status.gateway : this.status.entry)) || '';
+	},
+
+	// Whether the tunnel runs: connected, or up with a stale handshake.
+	tunnelUp: function () {
+		var st = (this.status || {}).state;
+		return st === 'connected' || st === 'degraded';
 	},
 
 	srvCurrentGateway: function () {
@@ -3258,28 +3290,8 @@ return view.extend({
 	},
 
 
-	// The quick "Lowest load" pick is a pin like any other, so it draws from
-	// the same pool the list shows: the requirement and the feature filters.
-	skLowestLoad: function (v) {
-		var best = null;
-		((v._serverData && v._serverData.relays) || []).forEach(L.bind(function (r) {
-			if (typeof r.load !== 'number')
-				return;
-			if (!this.skOffered(v, r))
-				return;
-			if (!best || r.load < best.load)
-				best = r;
-		}, this));
-		return best;
-	},
-
-	srvLowestLoad: function () {
-		return this.skLowestLoad(this);
-	},
-
-
-	// Whether a server is on offer in the panel: the IPv6 requirement (which
-	// the backend enforces) and the feature view filters.
+	// Whether a server is on offer in the chooser: the IPv6 requirement
+	// (which the backend enforces) and the feature view filters.
 	skOffered: function (v, r) {
 		if (v === this && this.requireV6Active() && !this.relayHasV6(r))
 			return false;
@@ -3310,17 +3322,27 @@ return view.extend({
 		return this._srvFeatures[pid];
 	},
 
-	// The trigger shows the current pin (load dot, city, name) or "Automatic
-	// server". Clear sits beside it, never inside it: a button inside a
-	// button is not something a browser or a screen reader handles, and it
-	// exists only while something is pinned.
+	// What a server control chooses: the 'entry', the 'exit', or the one
+	// 'server' of a mode whose entry is not selected.
+	skRole: function (v) {
+		if (v !== this)
+			return 'entry';
+		var info = this.hopInfo(this.hopMode());
+		return (info && info.entry === 'select') ? 'exit' : 'server';
+	},
+
+	// "Country, City" of a server, as the chooser and its closed control
+	// show it.
+	skPlace: function (r) {
+		var c = this.countryLabel(r.country);
+		return r.city ? c + ', ' + r.city : c;
+	},
+
+	// The closed control shows the chosen server: its flag, "Country, City"
+	// and its full id on a line of its own, wrapping, never cut off.
 	skRenderTrigger: function (v) {
-		var t = v.srvTrigger;
-		if (!t)
-			return;
-		this.skRenderTriggerBody(v, t);
-		if (v.srvClear)
-			v.srvClear.classList.toggle('hidden', !v._serverChosen || !!v._srvOpen);
+		if (v.srvTrigger)
+			this.skRenderTriggerBody(v, v.srvTrigger);
 	},
 
 	srvRenderTrigger: function () {
@@ -3328,47 +3350,30 @@ return view.extend({
 	},
 
 
-	// Clear the pin from the button beside the trigger. The button hides
-	// itself, so the keyboard is handed to the trigger it belonged to.
-	skClearPin: function (v, ev) {
-		if (ev && ev.preventDefault)
-			ev.preventDefault();
-		if (ev && ev.stopPropagation)
-			ev.stopPropagation();
-		var handBack = this.focusInside(v.srvClear);
-		this.skSetChosen(v, '');
-		if (handBack && v.srvTrigger && v.srvTrigger.focus)
-			v.srvTrigger.focus();
-	},
-
-	srvClearPin: function (ev) {
-		return this.skClearPin(this, ev);
-	},
-
-
 	skRenderTriggerBody: function (v, t) {
 		var id = v._serverChosen;
 		if (!id) {
-			// A control that only pins (the entry's Specific server) has no
-			// automatic choice to name.
-			dom.content(t, nodes(v.skPick ? _('Pick a server') : _('Automatic server')));
+			var role = this.skRole(v);
+			dom.content(t, nodes(E('span', { class: 'bw-srv-place' }, nodes(role === 'entry'
+				? _('Choose an entry server') : (role === 'exit' ? _('Choose an exit server') : _('Choose a server'))))));
 			return;
 		}
 		var r = this.skRelayByHost(v, id);
 		var kids;
 		if (r) {
-			var flag = this.countryFlag(r.country);
 			kids = [
-				E('span', { class: 'bw-dot ' + this.srvLoadClass(r.load) }),
-				E('span', {}, nodes(' ' + (flag ? flag + ' ' : '') +
-					'%s / %s'.format(r.city || '?', r.name || r.id) +
-					(r.load != null ? ' (%d%%)'.format(r.load) : '')))
+				this.flagNode(r.country),
+				E('span', { class: 'bw-srv-text' }, nodes([
+					E('span', { class: 'bw-srv-place' }, nodes(this.skPlace(r))),
+					E('span', { class: 'bw-sid' }, nodes(r.id))
+				]))
 			];
 		} else if (v._serverError) {
 			// Not found in a list that failed to load says nothing about the set.
-			kids = [ E('span', {}, nodes(id)) ];
+			kids = [ E('span', { class: 'bw-srv-text' }, nodes(E('span', { class: 'bw-sid' }, nodes(id)))) ];
 		} else {
-			kids = [ E('span', {}, nodes(_('%s (not in the set)').format(id))) ];
+			kids = [ E('span', { class: 'bw-srv-text' }, nodes(E('span', { class: 'bw-sid' },
+				nodes(_('%s (not in the set)').format(id))))) ];
 		}
 		dom.content(t, nodes(kids));
 	},
@@ -3378,17 +3383,61 @@ return view.extend({
 	},
 
 
-	// Opens the panel; see poolOpenPanel() for why this is not a toggle.
+	// Opens the chooser with the chosen server as its selection, the path
+	// to it expanded. Nothing changes until "Use server"; Close, Escape and a
+	// click outside are Cancel. Not a toggle: see pkOpenPanel().
 	skOpenPanel: function (v) {
 		if (v._srvOpen)
 			return;
 		v._srvFilter = '';
+		v._srvDraft = v._serverChosen || '';
+		v._srvExp = {};
+		// Set by any search or pick until the chooser is closed: a search
+		// typed and cleared again still counts.
+		v._srvTouched = false;
+		this.skRevealChosen(v);
 		v._srvOpen = true;
 		this.bindPanelEscape(v.srvPanel, L.bind(function () { this.skClosePanel(v); }, this));
 		if (v.srvTrigger) v.srvTrigger.classList.add('hidden');
-		if (v.srvClear) v.srvClear.classList.add('hidden');
 		v.srvPanel.classList.remove('hidden');
 		this.skRenderPanel(v);
+		this.skScrollToChosen(v);
+	},
+
+	// The saved choice as the chooser's selection, the path to it expanded:
+	// on opening, and again for a list that arrives while it is open. What
+	// the selection is then is what "untouched" is measured against.
+	skRevealChosen: function (v) {
+		var r = v._serverChosen ? this.skRelayByHost(v, v._serverChosen) : null;
+		if (r) {
+			v._srvDraft = r.id;
+			v._srvExp = v._srvExp || {};
+			v._srvExp[r.country] = true;
+			v._srvExp[this.skCityKey(r)] = true;
+		}
+		v._srvOpenDraft = v._srvDraft;
+	},
+
+	// Whether the page is used by touch: no keyboard to type into a search
+	// that is focused by itself, and a phone's on-screen one would cover the
+	// list.
+	coarsePointer: function () {
+		try {
+			return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+		} catch (e) {
+			return false;
+		}
+	},
+
+	// The chosen server's row in the middle of the list's own viewport: the
+	// list scrolls, never the page, and focus stays where it is (the search).
+	skScrollToChosen: function (v) {
+		var list = v._srvListEl, row = v._srvChosenRow;
+		if (!list || !row || typeof list.getBoundingClientRect !== 'function' ||
+			typeof row.getBoundingClientRect !== 'function')
+			return;
+		var lr = list.getBoundingClientRect(), rr = row.getBoundingClientRect();
+		list.scrollTop += (rr.top - lr.top) - (list.clientHeight - rr.height) / 2;
 	},
 
 	srvOpenPanel: function () {
@@ -3399,9 +3448,9 @@ return view.extend({
 	skClosePanel: function (v) {
 		var handBack = this.focusInside(v.srvPanel);
 		v._srvOpen = false;
+		v._srvDraft = '';
 		if (v.srvPanel) v.srvPanel.classList.add('hidden');
 		if (v.srvTrigger) v.srvTrigger.classList.remove('hidden');
-		if (v.srvClear) v.srvClear.classList.toggle('hidden', !v._serverChosen);
 		if (handBack && v.srvTrigger && v.srvTrigger.focus)
 			v.srvTrigger.focus();
 	},
@@ -3415,10 +3464,11 @@ return view.extend({
 		v._serverChosen = id || '';
 		this.markDirty();
 		// A pinned exit turns rotation off; a pinned entry does not, and the
-		// rotation rows read the exit's pin only.
+		// rotation rows read the exit's mode only.
 		this.updateRotationAvailability();
 		this.skRenderTrigger(v);
 		this.skClosePanel(v);
+		this.updateHelp();
 	},
 
 	srvSetChosen: function (id) {
@@ -3435,8 +3485,27 @@ return view.extend({
 		this.repaintKeepingFocus(panel, L.bind(function () {
 			filt = this.skRenderPanelBody(v, panel);
 		}, this));
-		if (!hadFocus && filt)
-			setTimeout(function () { try { filt.focus(); } catch (e) {} }, 0);
+		if (hadFocus || !filt)
+			return;
+		// With a keyboard, straight to the search. By touch, no keyboard
+		// comes up by itself: the checked server, or else the dialog, gets
+		// the focus, without moving the page; tapping Search brings the
+		// keyboard up.
+		var target = filt;
+		if (this.coarsePointer()) {
+			var kids = (v._srvChosenRow && v._srvChosenRow.children) || [];
+			target = panel;
+			for (var i = 0; i < kids.length; i++)
+				if (kids[i] && (kids[i].tagName == 'INPUT' || kids[i].tag == 'input')) {
+					target = kids[i];
+					break;
+				}
+		}
+		setTimeout(function () {
+			try {
+				target.focus({ preventScroll: true });
+			} catch (e) {}
+		}, 0);
 	},
 
 	srvRenderPanel: function () {
@@ -3444,19 +3513,30 @@ return view.extend({
 	},
 
 
+	// The chooser: its title names the role; the search covers the whole
+	// catalogue; the list scrolls between the tools and the footer, which
+	// says what is selected and holds Cancel and "Use server".
 	skRenderPanelBody: function (v, panel) {
+		var role = this.skRole(v);
+		var title = role === 'entry' ? _('Choose entry server')
+			: (role === 'exit' ? _('Choose exit server') : _('Choose server'));
 		dom.content(panel, nodes(''));
+		panel.setAttribute('role', 'dialog');
+		panel.setAttribute('aria-label', title);
+		// Focusable by script only: where focus goes on a touch screen.
+		panel.setAttribute('tabindex', '-1');
 		panel.appendChild(E('div', { class: 'bw-pool-head' }, nodes([
-			E('span', {}, nodes(_('Pick a server'))),
+			E('span', {}, nodes(title)),
 			E('button', { type: 'button', class: 'bw-pool-x', title: _('Close'),
 				'data-bw-focus': this.skKey(v, 'srv-panel-close'), 'aria-label': _('Close'),
 				click: L.bind(function (ev) { ev.stopPropagation(); this.skClosePanel(v); }, this) },
-				nodes('\u2715'))
+				nodes('✕'))
 		])));
 		var filt = E('input', { type: 'text', class: 'cbi-input-text bw-pool-filter',
-			'data-bw-focus': this.skKey(v, 'srv-panel-filter'), 'aria-label': _('Filter servers'),
-			placeholder: _('Filter servers'), value: v._srvFilter });
+			'data-bw-focus': this.skKey(v, 'srv-panel-filter'), 'aria-label': _('Search country, city or server'),
+			placeholder: _('Search country, city or server'), value: v._srvFilter });
 		filt.addEventListener('input', L.bind(function () {
+			v._srvTouched = true;
 			v._srvFilter = filt.value;
 			this.skRenderList(v);
 		}, this));
@@ -3473,21 +3553,50 @@ return view.extend({
 				}, this) });
 			box.checked = !!filters[id];
 			row.push(E('label', { class: 'bw-check bw-feat',
-				title: _('Show only servers with this feature') }, nodes([ box, this.featureInfo(id).label ])));
+				title: _('Show only servers with this feature') },
+				nodes([ box, _('%s only').format(this.featureInfo(id).label) ])));
 		}, this));
-		// The filter box takes the whole width; the feature filters follow
-		// on a line of their own, so they never split around it.
-		panel.appendChild(E('div', { class: 'bw-pool-filterrow' }, nodes([ filt ])));
+		var tools = [ E('div', { class: 'bw-pool-filterrow' }, nodes([ filt ])) ];
 		if (row.length)
-			panel.appendChild(E('div', { class: 'bw-feat-row' }, nodes(row)));
-		v._srvListEl = E('div', {});
+			tools.push(E('div', { class: 'bw-feat-row' }, nodes(row)));
+		panel.appendChild(E('div', { class: 'bw-srv-tools' }, nodes(tools)));
+		v._srvListEl = E('div', { class: 'bw-srv-list', role: 'radiogroup', 'aria-label': title });
 		panel.appendChild(v._srvListEl);
+		v._srvSelEl = E('span', { class: 'bw-srv-sel' });
+		v._srvUse = E('button', { type: 'button', class: 'cbi-button cbi-button-action important bw-srv-use',
+			'data-bw-focus': this.skKey(v, 'srv-use'),
+			click: L.bind(function (ev) {
+				ev.stopPropagation();
+				if (v._srvDraft)
+					this.skSetChosen(v, v._srvDraft);
+			}, this) }, nodes(_('Use server')));
+		panel.appendChild(E('div', { class: 'bw-srv-foot' }, nodes([
+			v._srvSelEl,
+			E('button', { type: 'button', class: 'cbi-button bw-srv-cancel',
+				'data-bw-focus': this.skKey(v, 'srv-cancel'),
+				click: L.bind(function (ev) { ev.stopPropagation(); this.skClosePanel(v); }, this) },
+				nodes(_('Cancel'))),
+			v._srvUse
+		])));
 		this.skRenderList(v);
+		this.skRenderFoot(v);
 		return filt;
 	},
 
 	srvRenderPanelBody: function (panel) {
 		return this.skRenderPanelBody(this, panel);
+	},
+
+
+	// The footer: what "Use server" would pin.
+	skRenderFoot: function (v) {
+		if (!v._srvSelEl)
+			return;
+		dom.content(v._srvSelEl, nodes(v._srvDraft
+			? [ _('Selected:') + ' ', E('span', { class: 'bw-sid' }, nodes(v._srvDraft)) ]
+			: _('Nothing selected yet')));
+		if (v._srvUse)
+			v._srvUse.disabled = !v._srvDraft;
 	},
 
 
@@ -3505,10 +3614,93 @@ return view.extend({
 		}
 	},
 
+	// The key of a server's city in the tree.
+	skCityKey: function (r) {
+		return r.country + '/' + (r.city_code || r.city || '');
+	},
+
+	// The catalogue as a tree: countries by name, their cities by name,
+	// their servers by id (numeric-aware, so NL#27 comes after NL#5), with
+	// only the servers on offer. Built once per list and set of filters,
+	// not on every keystroke: Proton lists some 18,000 servers.
+	skTree: function (v) {
+		var data = v._serverData;
+		if (!data)
+			return [];
+		var sig = JSON.stringify([ this.featureFilters(), v === this && this.requireV6Active() ]);
+		if (data.tree && data.treeSig === sig)
+			return data.tree;
+		var byCc = {}, out = [];
+		(data.relays || []).forEach(L.bind(function (r) {
+			if (!this.skOffered(v, r))
+				return;
+			var c = byCc[r.country];
+			if (!c) {
+				c = byCc[r.country] = { cc: r.country, name: this.countryLabel(r.country), cities: [], byKey: {}, n: 0 };
+				out.push(c);
+			}
+			var key = this.skCityKey(r);
+			var ci = c.byKey[key];
+			if (!ci) {
+				ci = c.byKey[key] = { key: key, name: r.city || '', rows: [] };
+				c.cities.push(ci);
+			}
+			ci.rows.push(r);
+			c.n++;
+		}, this));
+		var byName = function (a, b) { return a.name.localeCompare(b.name); };
+		var byId = function (a, b) {
+			return (a.name || a.id || '').localeCompare(b.name || b.id || '', undefined, { numeric: true });
+		};
+		out.sort(byName);
+		out.forEach(function (c) {
+			c.cities.sort(byName);
+			c.cities.forEach(function (ci) { ci.rows.sort(byId); });
+		});
+		data.tree = out;
+		data.treeSig = sig;
+		return out;
+	},
+
+	// The servers a search finds, over the whole catalogue: every word of it
+	// in the country, the city or the server's names; an exact id first.
+	skSearch: function (v, query) {
+		var words = query.toLowerCase().split(/\s+/).filter(function (w) { return w !== ''; });
+		var exact = query.trim().toLowerCase();
+		var hits = [];
+		this.skTree(v).forEach(function (c) {
+			var cname = c.name.toLowerCase();
+			c.cities.forEach(function (ci) {
+				var place = cname + ' ' + ci.name.toLowerCase();
+				ci.rows.forEach(function (r) {
+					var hay = place + ' ' + String(r.id).toLowerCase() + ' ' + String(r.name || '').toLowerCase() +
+						' ' + (Array.isArray(r.aliases) ? r.aliases.join(' ').toLowerCase() : '');
+					for (var i = 0; i < words.length; i++)
+						if (hay.indexOf(words[i]) < 0)
+							return;
+					hits.push(r);
+				});
+			});
+		});
+		hits.sort(function (a, b) {
+			return (String(b.id).toLowerCase() === exact) - (String(a.id).toLowerCase() === exact);
+		});
+		return hits;
+	},
+
+	// How many rows a search shows at most.
+	SK_SEARCH_CAP: 50,
+
+	// The rows of the chooser. Without a search, a tree: countries and
+	// cities only expand (they are not choices), a country with one city
+	// skips the city level, and only expanded branches are built. With a
+	// search, the servers found, flat, each with "Country, City" under it,
+	// at most SK_SEARCH_CAP of them.
 	skRenderList: function (v) {
 		var el = v._srvListEl;
 		if (!el)
 			return;
+		v._srvChosenRow = null;
 		dom.content(el, nodes(''));
 		// A list that could not be loaded completely says so above whatever it
 		// still shows (the last complete one), with the way out next to it.
@@ -3527,129 +3719,123 @@ return view.extend({
 					}, this) },
 					nodes(_('Try again')))
 			])));
-		var chosen = v._serverChosen;
-		var current = this.skCurrentGateway(v);
-		var f = (v._srvFilter || '').toLowerCase();
-		var feats = this.declaredFeatures();
-
-		// No automatic row in a control that only pins.
-		if (!v.skPick)
-			el.appendChild(E('button', { type: 'button', class: 'bw-rowbtn bw-pool-row bw-srv-quick' +
-				(chosen ? '' : ' is-chosen'),
-				'data-bw-focus': this.skKey(v, 'srv:auto'), 'aria-pressed': chosen ? 'false' : 'true',
-				click: L.bind(function (ev) { ev.stopPropagation(); this.skSetChosen(v, ''); }, this) }, nodes([
-					E('span', { class: 'box' }, nodes(chosen ? '' : '\u2611')),
-					E('span', { class: 'grow' }, nodes(_('Automatic: picked from the locations'))),
-					chosen ? '' : E('span', { class: 'bw-chosen' }, nodes(_('selected')))
-				])));
-		var best = this.skLowestLoad(v);
-		if (best) {
-			var bn = this.countryLabel(best.country);
-			el.appendChild(E('button', { type: 'button', class: 'bw-rowbtn bw-pool-row bw-srv-quick',
-				'data-bw-focus': this.skKey(v, 'srv:lowest'),
-				click: L.bind(function (ev) { ev.stopPropagation(); this.skSetChosen(v, best.id); }, this) }, nodes([
-					E('span', { class: 'box', 'aria-hidden': 'true' }, nodes('\u26A1')),
-					E('span', { class: 'grow' }, nodes(_('Lowest load: %s').format(best.city || bn) +
-						(best.load != null ? ' (%d%%)'.format(best.load) : ''))),
-					E('span', { class: 'bw-dot ' + this.srvLoadClass(best.load) })
-				])));
-		}
-		el.appendChild(E('div', { class: 'bw-pool-sep' }));
-
-		// The IPv6 badge only means something under ipv6_mode 'auto' and where
-		// the answer differs per server: that is the one case where it
-		// changes what happens to a client's traffic.
-		var showV6 = v === this && this.perServerV6() && (this.v6Sel ? this.v6Sel.value
-			: (uci.get('burrow', this.instance, 'ipv6_mode') || 'block')) === 'auto';
+		var query = (v._srvFilter || '').trim();
 		var onlyV6 = v === this && this.requireV6Active();
-
-		var groups = [], byCode = {};
-		((v._serverData && v._serverData.relays) || []).forEach(L.bind(function (r) {
-			// An ineligible server is not merely unlabelled: it is not on
-			// offer, because the backend would refuse it. Groups are built from
-			// the surviving rows, so an emptied country does not appear.
-			if (!this.skOffered(v, r))
+		var tree = this.skTree(v);
+		if (query) {
+			var hits = this.skSearch(v, query);
+			if (!hits.length) {
+				el.appendChild(E('div', { class: 'bw-pool-row is-in' }, nodes(
+					_('No servers match "%s".').format(query))));
 				return;
-			var cname = this.countryLabel(r.country);
-			var hay = (cname + ' / ' + (r.city || '') + ' / ' + (r.name || r.id)).toLowerCase();
-			if (f && !this.relayMatches(r, chosen) && hay.indexOf(f) < 0)
-				return;
-			var g = byCode[r.country];
-			if (!g) {
-				g = { name: cname, flag: this.countryFlag(r.country), rows: [] };
-				byCode[r.country] = g;
-				groups.push(g);
 			}
-			g.rows.push(r);
-		}, this));
-		groups.forEach(L.bind(function (g) {
-			// Sorted by the number the row shows; the tiebreak is numeric-aware
-			// so NL#27 does not come before NL#5.
-			g.rows.sort(function (a, b) {
-				var al = typeof a.load === 'number' ? a.load : 999;
-				var bl = typeof b.load === 'number' ? b.load : 999;
-				if (al !== bl)
-					return al - bl;
-				return (a.name || a.id || '').localeCompare(
-					b.name || b.id || '', undefined, { numeric: true });
-			});
-			el.appendChild(E('div', { class: 'bw-srv-grp' }, nodes((g.flag ? g.flag + ' ' : '') +
-				'%s (%d)'.format(g.name, g.rows.length))));
-			g.rows.forEach(L.bind(function (r) {
-				var isCur = current && this.relayMatches(r, current);
-				var isPin = this.relayMatches(r, chosen);
-				var badges = (Array.isArray(r.features) ? r.features : []).filter(function (x) {
-					return feats.indexOf(x) >= 0;
-				}).map(L.bind(function (x) {
-					return E('span', { class: 'bw-badge bw-feat-badge' }, nodes(this.featureInfo(x).badge));
-				}, this));
-				// Each tag is its own item of the meta group, so two never run
-				// together, and the group wraps under the name instead of
-				// squeezing it.
-				var meta = [];
-				var desc = this.describeServer(r);
-				if (desc.length)
-					meta.push(E('span', { class: 'bw-tagline' }, nodes(desc)));
-				meta = meta.concat(badges);
-				if (showV6 && this.relayHasV6(r))
-					meta.push(E('span', { class: 'bw-srv-v6',
-						title: _('This server forwards IPv6 through the tunnel') }, nodes(_('IPv6'))));
-				if (isCur)
-					meta.push(E('span', { class: 'bw-srv-cur' }, nodes('\u25CF ' + _('connected now'))));
-				if (isPin)
-					meta.push(E('span', { class: 'bw-chosen' }, nodes(_('selected'))));
-				el.appendChild(E('button', { type: 'button',
-					class: 'bw-rowbtn bw-pool-row bw-srv-row' + (isPin ? ' is-chosen' : ''),
-					'data-bw-focus': this.skKey(v, 'srv:' + r.id),
-					'aria-pressed': isPin ? 'true' : 'false',
-					click: L.bind(function (ev) { ev.stopPropagation(); this.skSetChosen(v, r.id); }, this) }, nodes([
-						E('span', { class: 'bw-dot ' + this.srvLoadClass(r.load) }),
-						E('span', { class: 'bw-srv-main' }, nodes([
-							E('span', { class: 'bw-srv-name' }, nodes('%s / %s'.format(r.city || '?', r.name || r.id))),
-							E('span', { class: 'bw-srv-meta' }, nodes(meta))
-						])),
-						E('span', { class: 'bw-srv-load', title: _('Server load') },
-							nodes(r.load != null ? _('%d%% load').format(r.load) : ''))
-					])));
+			el.appendChild(E('div', { class: 'bw-srv-count' }, nodes(hits.length > this.SK_SEARCH_CAP
+				? _('Showing %d of %d').format(this.SK_SEARCH_CAP, hits.length)
+				: N_(hits.length, '%d server', '%d servers').format(hits.length))));
+			hits.slice(0, this.SK_SEARCH_CAP).forEach(L.bind(function (r) {
+				el.appendChild(this.skServerRow(v, r, true));
 			}, this));
-		}, this));
-
-		if (chosen && !this.skChosenOfferable(v))
-			el.appendChild(E('div', { class: 'bw-pool-row is-in' }, nodes(
-				(this.skRelayByHost(v, chosen) && onlyV6 && !this.relayHasV6(this.skRelayByHost(v, chosen)))
-					? _('%s (does not forward IPv6)').format(chosen)
-					: _('%s (not in the set)').format(chosen))));
-		else if (!groups.length)
-			// Say which emptiness this is: "No matches" under an active
+			return;
+		}
+		if (!tree.length) {
+			// Say which emptiness this is: "No servers" under an active
 			// requirement would send the user to widen a filter that is not
 			// the problem.
-			el.appendChild(E('div', { class: 'bw-pool-row is-in' },
-				nodes((onlyV6 && !f) ? _('No server in these locations forwards IPv6.')
-					: _('No matches'))));
+			el.appendChild(E('div', { class: 'bw-pool-row is-in' }, nodes(onlyV6
+				? _('No server in this mode forwards IPv6.') : _('No servers.'))));
+			return;
+		}
+		var exp = v._srvExp || (v._srvExp = {});
+		tree.forEach(L.bind(function (c) {
+			var open = !!exp[c.cc];
+			el.appendChild(this.skBranch(v, c.cc, [ this.flagNode(c.cc), ' ', c.name ], c.n, open, false));
+			if (!open)
+				return;
+			var one = c.cities.length === 1;
+			c.cities.forEach(L.bind(function (ci) {
+				var copen = one || !!exp[ci.key];
+				if (!one)
+					el.appendChild(this.skBranch(v, ci.key, [ ci.name || '?' ], ci.rows.length, copen, true));
+				if (copen)
+					ci.rows.forEach(L.bind(function (r) {
+						el.appendChild(this.skServerRow(v, r, false, one));
+					}, this));
+			}, this));
+		}, this));
 	},
 
 	srvRenderList: function () {
 		return this.skRenderList(this);
+	},
+
+
+	// A country or city row: a button that expands it, with its count.
+	skBranch: function (v, key, label, count, open, city) {
+		return E('div', { class: 'bw-tree-row' + (city ? ' bw-tree-city' : '') }, nodes([
+			E('button', { type: 'button', class: 'bw-tree-exp', 'aria-expanded': open ? 'true' : 'false',
+				'data-bw-focus': this.skKey(v, 'srv-exp:' + key),
+				click: L.bind(function (ev) {
+					ev.stopPropagation();
+					if (ev.preventDefault)
+						ev.preventDefault();
+					v._srvExp[key] = !v._srvExp[key];
+					// The branch keeps the keyboard, so the next Tab enters what
+					// it opened (a rebuild would otherwise drop focus to <body>).
+					this.repaintKeepingFocus(v._srvListEl, L.bind(function () { this.skRenderList(v); }, this));
+				}, this) }, nodes([
+					E('span', { class: 'bw-tree-arw', 'aria-hidden': 'true' }, nodes(open ? '▾' : '▸')),
+					E('span', { class: 'bw-tree-name' }, nodes(label))
+				])),
+			E('span', { class: 'bw-tree-n' }, nodes(String(count)))
+		]));
+	},
+
+	// A server: a radio with its id ("Country, City" under it in a search),
+	// its tags, "Connected now" for this role's live server, and its load
+	// where the provider gives one. Picking it only selects it.
+	skServerRow: function (v, r, flat, oneCity) {
+		var current = this.skCurrentGateway(v);
+		var feats = this.declaredFeatures();
+		var showV6 = v === this && this.perServerV6() && (this.v6Sel ? this.v6Sel.value
+			: (uci.get('burrow', this.instance, 'ipv6_mode') || 'block')) === 'auto';
+		var radio = E('input', { type: 'radio', name: 'bw-srv-' + this.skRole(v), value: r.id,
+			'data-bw-focus': this.skKey(v, 'srv:' + r.id),
+			change: L.bind(function () {
+				v._srvTouched = true;
+				v._srvDraft = r.id;
+				this.skRenderFoot(v);
+			}, this),
+			click: function (ev) { ev.stopPropagation(); } });
+		radio.checked = v._srvDraft === r.id;
+		var tags = [];
+		var desc = this.describeServer(r);
+		if (desc.length)
+			tags.push(E('span', { class: 'bw-tagline' }, nodes(desc)));
+		(Array.isArray(r.features) ? r.features : []).forEach(L.bind(function (x) {
+			if (feats.indexOf(x) >= 0)
+				tags.push(E('span', { class: 'bw-tag bw-feat-badge' }, nodes(this.featureInfo(x).badge)));
+		}, this));
+		if (showV6 && this.relayHasV6(r))
+			tags.push(E('span', { class: 'bw-srv-v6',
+				title: _('This server forwards IPv6 through the tunnel') }, nodes(_('IPv6'))));
+		if (current && this.relayMatches(r, current))
+			tags.push(E('span', { class: 'bw-srv-cur' }, nodes('● ' + _('Connected now'))));
+		var name = [ E('span', { class: 'bw-sid' }, nodes(r.id)) ];
+		if (flat)
+			name.push(E('span', { class: 'bw-srv-sub' }, nodes([ this.flagNode(r.country), ' ', this.skPlace(r) ])));
+		var row = E('label', { class: 'bw-tree-row bw-tree-srv' + (flat ? ' bw-tree-flat' : (oneCity ? ' bw-tree-one' : '')),
+			click: function (ev) { ev.stopPropagation(); } }, nodes([
+				radio,
+				E('span', { class: 'bw-srv-main' }, nodes([
+					E('span', { class: 'bw-srv-name' }, nodes(name)),
+					tags.length ? E('span', { class: 'bw-srv-meta' }, nodes(tags)) : ''
+				])),
+				r.load != null ? E('span', { class: 'bw-srv-load', title: _('Server load') }, nodes([
+					E('span', { class: 'bw-dot ' + this.srvLoadClass(r.load) }), ' ', _('%d%% load').format(r.load) ])) : ''
+			]));
+		if (radio.checked)
+			v._srvChosenRow = row;
+		return row;
 	},
 
 
@@ -3697,6 +3883,11 @@ return view.extend({
 		if (active && active !== container && container.contains &&
 			container.contains(active) && active.getAttribute)
 			key = active.getAttribute('data-bw-focus');
+		// A text field's caret and selection go with it: typing on after
+		// the repaint must edit where the user left off.
+		var sel = null;
+		if (key != null && typeof active.selectionStart == 'number')
+			sel = [ active.selectionStart, active.selectionEnd, active.selectionDirection ];
 		build();
 		if (key == null)
 			return;
@@ -3706,6 +3897,11 @@ return view.extend({
 			back = fallback;
 		if (back && back.focus)
 			back.focus();
+		if (sel && back && back.setSelectionRange) {
+			try {
+				back.setSelectionRange(sel[0], sel[1], sel[2] || 'none');
+			} catch (e) {}
+		}
 	},
 
 	// Whether the keyboard is currently somewhere inside this element. Asked
@@ -4960,6 +5156,10 @@ return view.extend({
 	},
 
 	updateStatusBand: function () {
+		// The form's "Connected now" lines and the entry's help (its time
+		// zone) read the same status.
+		this.updateLiveLines();
+		this.updateHelp();
 		if (!this.stateEl)
 			return;
 		// No instance, no state to show: the instances list says what to do.
@@ -5578,6 +5778,8 @@ return view.extend({
 		if (unset.indexOf('entry_fixed_server') >= 0)
 			out.changes.push(_('The pinned entry server %s is dropped: a server belongs to one account\'s list.')
 				.format(uci.get('burrow', inst, 'entry_fixed_server') || ''));
+		if (set.exit_mode === 'locations')
+			out.changes.push(_('The exit goes back to chosen locations.'));
 		if (set.entry_mode === 'auto')
 			out.changes.push(_('The entry goes back to Automatic.'));
 		[ [ 'locations', _('locations'), _('Until you pick new ones, any of its servers may be used.') ],
@@ -5776,10 +5978,16 @@ return view.extend({
 		this.hopButtons = {};
 		this.poolChips = null;
 		this.srvTrigger = null;
-		this.srvClear = null;
 		this.entryPool = null;
 		this.entrySrv = null;
 		this.srvRow = null;
+		this.poolRow = null;
+		this.entryRow = null;
+		this.exitMode = null;
+		this.entryMode = null;
+		this.entryGroup = null;
+		this.exitGroup = null;
+		this.hopRoute = null;
 
 		if (!pid || !this.accountUsable(aid)) {
 			return E('fieldset', { class: 'cbi-section' }, nodes([
@@ -5838,39 +6046,48 @@ return view.extend({
 		this.poolWrap = E('div', { class: 'bw-pool-wrap' }, nodes([ this.poolTrigger, this.poolPanel ]));
 
 		this.srvTrigger = E('button', { type: 'button', class: 'cbi-button bw-pool-trigger bw-srv-trigger',
+			'data-bw-focus': 'srv-trigger',
 			click: L.bind(function (ev) {
 				ev.preventDefault();
 				ev.stopPropagation();
 				this.srvOpenPanel();
-			}, this) }, nodes(_('Automatic server')));
-		this.srvClear = E('button', { type: 'button', class: 'bw-srv-x hidden',
-			'data-bw-focus': 'srv-clear', title: _('Back to automatic'),
-			'aria-label': _('Clear the pinned server'),
-			click: L.bind(this.srvClearPin, this) }, nodes('\u00D7'));
+			}, this) });
 		this.srvPanel = E('div', { class: 'bw-pool-panel bw-srv-panel hidden' });
-		this.srvWrap = E('span', { class: 'bw-pool-wrap' }, nodes([ this.srvTrigger, this.srvClear, this.srvPanel ]));
+		this.srvWrap = E('div', { class: 'bw-pool-wrap' }, nodes([ this.srvTrigger, this.srvPanel ]));
 
-		this.entryRow = this.buildEntryRow();
+		// How the exit is chosen, saved as `exit_mode`: Chosen locations
+		// (`locations`) or a Specific server (`fixed_server`, which turns
+		// rotation off). Only the chosen mode is in effect; the other's value
+		// is kept, so switching back finds it. A configuration from before
+		// exit_mode reads as the backend reads it (burrow.common
+		// load_settings): a pin is a specific server.
+		var stored = uci.get('burrow', this.instance, 'exit_mode');
+		this.exitMode = E('select', { class: 'cbi-input-select', id: 'bw-exit-mode', 'data-bw-focus': 'exit-mode',
+			change: L.bind(function () {
+				this.updateExitMode();
+				this.markDirty();
+			}, this) }, nodes([
+			E('option', { value: 'chosen' }, nodes(_('Chosen locations'))),
+			E('option', { value: 'server' }, nodes(_('Specific server')))
+		]));
+		this.exitMode.value = ({ locations: 'chosen', server: 'server' })[stored] ||
+			(this._serverChosen ? 'server' : 'chosen');
+
+		this.hopRoute = E('div', { class: 'bw-route' });
+		this.entryGroup = this.buildEntryGroup();
+		this.exitGroup = this.buildExitGroup();
 
 		// Initial repaint: the same hooks a user edit would trigger.
 		this.updateHopNote();
 		this.rebuildPoolWidget();
 		this.refreshServerList();
-		this.updateEntryRow();
+		this.updateGroups();
+		this.updateExitMode();
 
 		var rows = [ accountRow ];
 		if (modes.length > 1)
-			rows.push(this.row(_('Hop mode'), [ this.hopSeg, this.hopNote ]));
-		rows.push(this.row(_('Locations'), [
-			E('div', {}, nodes([ this.poolChips ])),
-			this.poolWrap,
-			this.poolNote
-		], _('The places this instance picks its servers from, for the first connection and for every rotation. Picking a country adds all of it; the arrow at its right end shows its cities, to narrow it to some of them.')));
-		rows.push(this.entryRow);
-		var entryInfo = this.hopInfo(this.hopMode());
-		this.srvRow = this.row((entryInfo && entryInfo.entry === 'select') ? _('Exit server') : _('Server'), [ this.srvWrap ],
-			_('Automatic picks a server from the set and works with rotation. Pinning a specific server locks it and turns automatic rotation off.'));
-		rows.push(this.srvRow);
+			rows.push(this.row(_('Hop mode'), [ this.hopSeg, this.hopRoute, this.hopNote ]));
+		rows = rows.concat(this.entryGroup.nodes, this.exitGroup.nodes);
 
 		return E('fieldset', { class: 'cbi-section' }, nodes([
 			E('legend', {}, nodes(_('Connection'))),
@@ -5878,17 +6095,44 @@ return view.extend({
 		]));
 	},
 
-	// Where the tunnel may enter, for a hop mode whose entry server the core
+	// A group of the Connection section, in the order traffic takes: a
+	// heading, the Selection row with a line of help (more behind "?"), the
+	// row of each mode, of which only the active one shows, and the server
+	// the tunnel uses now. `modeRows` is [ { mode, row } ].
+	buildGroup: function (key, select, modeRows) {
+		var g = { key: key, select: select, modeRows: modeRows };
+		g.title = E('span', { class: 'bw-grp-title' });
+		g.sub = E('small', {});
+		g.head = E('h3', { class: 'bw-grp' }, nodes([ g.title, g.sub ]));
+		g.helpText = E('span', {});
+		g.more = E('div', { class: 'bw-more hidden' });
+		g.q = E('button', { type: 'button', class: 'bw-q', 'aria-expanded': 'false',
+			'data-bw-focus': key + '-more',
+			click: L.bind(function (ev) {
+				if (ev && ev.preventDefault)
+					ev.preventDefault();
+				var open = g.q.getAttribute('aria-expanded') !== 'true';
+				g.q.setAttribute('aria-expanded', open ? 'true' : 'false');
+				g.more.classList.toggle('hidden', !open);
+			}, this) }, nodes('?'));
+		g.selRow = this.row(_('Selection'), [ select,
+			E('div', { class: 'bw-help' }, nodes([ g.q, g.helpText ])), g.more ], null, select.id);
+		g.live = E('div', { class: 'bw-live' });
+		g.nodes = [ g.head, g.selRow ].concat(modeRows.map(function (m) { return m.row; })).concat([ g.live ]);
+		return g;
+	},
+
+	// Where the tunnel enters, for a hop mode whose entry server the core
 	// selects (contract: hop mode entry 'select'). One choice, saved as
 	// `entry_mode`: Automatic (near this router, by its time zone), Chosen
-	// locations (`entry_locations`, in the same location picker as the exit's
-	// Locations, with a state of its own: this.entryPool, see pkKey), or a
-	// Specific server (`entry_fixed_server`, in the same control as the exit's
-	// Server row, with its own state: this.entrySrv, see skKey). Only the
-	// chosen mode is in effect; the others' values are kept, so switching
-	// back finds them. A configuration from before entry_mode reads as the
-	// backend reads it (burrow.common load_settings).
-	buildEntryRow: function () {
+	// locations (`entry_locations`, in the same location picker as the exit's,
+	// with a state of its own: this.entryPool, see pkKey), or a Specific
+	// server (`entry_fixed_server`, in the same chooser as the exit's, with
+	// its own state: this.entrySrv, see skKey). Only the chosen mode is in
+	// effect; the others' values are kept, so switching back finds them. A
+	// configuration from before entry_mode reads as the backend reads it
+	// (burrow.common load_settings).
+	buildEntryGroup: function () {
 		var saved = uci.get('burrow', this.instance, 'entry_locations') || [];
 		if (typeof saved === 'string')
 			saved = saved.length ? [ saved ] : [];
@@ -5896,7 +6140,7 @@ return view.extend({
 		var stored = uci.get('burrow', this.instance, 'entry_mode');
 		var mode = ({ auto: 'auto', locations: 'chosen', server: 'server' })[stored] ||
 			(pin ? 'server' : (saved.length ? 'chosen' : 'auto'));
-		this.entryMode = E('select', { class: 'cbi-input-select', 'data-bw-focus': 'entry-mode',
+		this.entryMode = E('select', { class: 'cbi-input-select', id: 'bw-entry-mode', 'data-bw-focus': 'entry-mode',
 			change: L.bind(function () {
 				this.updateEntryMode();
 				this.markDirty();
@@ -5925,65 +6169,197 @@ return view.extend({
 			}, this) }, nodes('+ ' + _('Add a location')));
 		ep.poolPanel = E('div', { class: 'bw-pool-panel bw-pool-acc hidden' });
 		ep.poolWrap = E('div', { class: 'bw-pool-wrap' }, nodes([ ep.poolTrigger, ep.poolPanel ]));
-		ep.poolBox = E('div', { class: 'bw-entry-pool' }, nodes([
-			E('div', {}, nodes([ ep.poolChips ])), ep.poolWrap, ep.poolNote ]));
+		ep.poolRow = this.row(_('Entry locations'), [ E('div', {}, nodes([ ep.poolChips ])), ep.poolWrap, ep.poolNote ]);
 
-		var es = this.entrySrv = { skPrefix: 'entry-', skPick: true, _serversReq: 0, _srvOpen: false,
-			_serverChosen: pin };
+		var es = this.entrySrv = { skPrefix: 'entry-', _serversReq: 0, _srvOpen: false, _serverChosen: pin };
 		es.srvTrigger = E('button', { type: 'button', class: 'cbi-button bw-pool-trigger bw-srv-trigger',
-			'data-bw-focus': 'entry-srv-trigger', 'aria-label': _('Entry server'),
+			'data-bw-focus': 'entry-srv-trigger',
 			click: L.bind(function (ev) {
 				ev.preventDefault();
 				ev.stopPropagation();
 				this.skOpenPanel(es);
-			}, this) }, nodes(_('Pick a server')));
-		es.srvClear = E('button', { type: 'button', class: 'bw-srv-x hidden',
-			'data-bw-focus': 'entry-srv-clear', title: _('Clear the pinned entry server'),
-			'aria-label': _('Clear the pinned entry server'),
-			click: L.bind(function (ev) { return this.skClearPin(es, ev); }, this) }, nodes('×'));
+			}, this) });
 		es.srvPanel = E('div', { class: 'bw-pool-panel bw-srv-panel hidden' });
-		es.srvWrap = E('span', { class: 'bw-pool-wrap bw-entry-srv' }, nodes([ es.srvTrigger, es.srvClear, es.srvPanel ]));
+		es.srvWrap = E('div', { class: 'bw-pool-wrap bw-entry-srv' }, nodes([ es.srvTrigger, es.srvPanel ]));
+		es.srvRow = this.row(_('Entry server'), [ es.srvWrap ]);
 
-		var row = this.row(_('Entry'), [ E('div', {}, nodes(this.entryMode)), ep.poolBox,
-			E('div', {}, nodes(es.srvWrap)) ],
-			_('Where the tunnel enters before it reaches the exit. Automatic enters in a city near this router, by the time zone set under System; chosen locations enter only there; a specific server is the entry of every connection. The first two never enter in the exit\'s own country while another one is left. A specific entry server does not turn rotation off: the exit keeps rotating, the entry stays.'));
-		this.updateEntryMode();
-		return row;
+		var g = this.buildGroup('entry', this.entryMode,
+			[ { mode: 'chosen', row: ep.poolRow }, { mode: 'server', row: es.srvRow } ]);
+		// The Selection row stands for the group: entryIs() asks whether it
+		// is on screen.
+		this.entryRow = g.selRow;
+		return g;
 	},
 
-	// The location picker shows only for chosen locations, the server
-	// control only for a specific server; one hidden closes its panel.
+	// The exit (the one server of a mode whose entry is not selected): the
+	// view's own picker and chooser.
+	buildExitGroup: function () {
+		this.poolRow = this.row(_('Exit locations'), [ E('div', {}, nodes([ this.poolChips ])), this.poolWrap, this.poolNote ]);
+		this.srvRow = this.row(_('Exit server'), [ this.srvWrap ]);
+		return this.buildGroup('exit', this.exitMode,
+			[ { mode: 'chosen', row: this.poolRow }, { mode: 'server', row: this.srvRow } ]);
+	},
+
+	// Only the active mode's row shows; a row hidden closes its panel.
+	updateModeRows: function (g) {
+		if (!g)
+			return;
+		var mode = g.select.value;
+		g.modeRows.forEach(function (m) {
+			m.row.classList.toggle('hidden', m.mode !== mode);
+		});
+	},
+
 	updateEntryMode: function () {
 		var ep = this.entryPool, es = this.entrySrv;
 		if (!ep || !es || !this.entryMode)
 			return;
+		this.updateModeRows(this.entryGroup);
 		var mode = this.entryMode.value;
-		ep.poolBox.classList.toggle('hidden', mode !== 'chosen');
 		if (mode !== 'chosen' && ep._poolOpen)
 			this.pkClosePanel(ep);
-		es.srvWrap.classList.toggle('hidden', mode !== 'server');
 		if (mode !== 'server' && es._srvOpen)
 			this.skClosePanel(es);
+		this.updateHelp();
 	},
 
-	// The row shows only in a mode whose entry the core selects. Its picker
-	// is repainted with the exit's (rebuildPoolWidget), which every hop-mode
-	// change and list load already calls.
-	updateEntryRow: function () {
-		if (!this.entryPool || !this.entryRow)
+	updateExitMode: function () {
+		if (!this.exitMode)
 			return;
+		this.updateModeRows(this.exitGroup);
+		var mode = this.exitMode.value;
+		if (mode !== 'chosen' && this._poolOpen)
+			this.poolClosePanel();
+		if (mode !== 'server' && this._srvOpen)
+			this.srvClosePanel();
+		// A specific exit server turns rotation off, whatever is pinned yet.
+		this.updateRotationAvailability();
+		this.updateHelp();
+	},
+
+	// Whether the exit is a specific server: rotation and the watchdog stop.
+	exitPinned: function () {
+		return this.exitMode ? this.exitMode.value === 'server' : !!this._serverChosen;
+	},
+
+	// Whether the mode on screen selects its entry: two groups, Entry and
+	// Exit; otherwise one, Server.
+	hopSelectsEntry: function () {
 		var info = this.hopInfo(this.hopMode());
-		var on = !!(info && info.entry === 'select');
-		this.entryRow.classList.toggle('hidden', !on);
-		// With two servers in play the exit's row says which it is.
-		if (this.srvRow) {
-			var title = this.srvRow.children && this.srvRow.children[0];
-			if (title)
-				dom.content(title, nodes(on ? _('Exit server') : _('Server')));
+		return !!(info && info.entry === 'select');
+	},
+
+	// The groups as the hop mode has them: the Entry group only in a mode
+	// whose entry the core selects, the exit's titled Exit there and Server
+	// otherwise, and the route under the hop mode saying which.
+	updateGroups: function () {
+		var multi = this.hopSelectsEntry();
+		if (this.hopRoute)
+			dom.content(this.hopRoute, nodes(multi ? _('Router → Entry → Exit → Internet')
+				: _('Router → Server → Internet')));
+		var eg = this.entryGroup, xg = this.exitGroup;
+		if (eg) {
+			eg.nodes.forEach(function (n) { n.classList.toggle('hidden', !multi); });
+			if (multi)
+				this.updateModeRows(eg);
+			dom.content(eg.title, nodes(_('Entry')));
+			dom.content(eg.sub, nodes(_('where traffic enters the VPN')));
+			eg.select.setAttribute('aria-label', _('Entry selection'));
+			eg.q.setAttribute('aria-label', _('More about the entry selection'));
 		}
+		if (xg) {
+			dom.content(xg.title, nodes(multi ? _('Exit') : _('Server')));
+			dom.content(xg.sub, nodes(multi ? _('where traffic leaves to the internet') : ''));
+			xg.select.setAttribute('aria-label', multi ? _('Exit selection') : _('Server selection'));
+			xg.q.setAttribute('aria-label', multi ? _('More about the exit selection') : _('More about the server selection'));
+			this.setRowTitle(this.poolRow, multi ? _('Exit locations') : _('Locations'));
+			this.setRowTitle(this.srvRow, multi ? _('Exit server') : _('Server'));
+			if (this.poolTrigger)
+				this.poolTrigger.setAttribute('aria-label', multi ? _('Add an exit location') : _('Add a location'));
+		}
+		this.skRenderTrigger(this);
 		// The entry's server list is the mode's: asked when it shows.
-		if (on && this.entrySrv)
+		if (multi && this.entrySrv)
 			this.skRefresh(this.entrySrv);
+		this.updateHelp();
+		this.updateLiveLines();
+	},
+
+	setRowTitle: function (row, text) {
+		var title = row && row.children && row.children[0];
+		if (title)
+			dom.content(title, nodes(text));
+	},
+
+	// The line under each Selection, by its mode, and the longer text
+	// behind its "?".
+	updateHelp: function () {
+		var multi = this.hopSelectsEntry();
+		var eg = this.entryGroup, xg = this.exitGroup;
+		if (eg && this.entryMode) {
+			var zone = ((this.status || {}).entry_detail || {}).zone;
+			var em = this.entryMode.value;
+			dom.content(eg.helpText, nodes(em === 'auto'
+				? (zone ? _('Picked near this router by its time zone, %s.').format(zone)
+					: _('Picked near this router by its time zone.'))
+				: (em === 'chosen' ? _('The entry is picked from these places.')
+					// The exit rotates only while it uses its locations.
+					: ((this.exitMode && this.exitMode.value === 'server') ? _('The entry stays on this server.')
+						: _('The entry stays on this server; the exit keeps rotating.')))));
+			dom.content(eg.more, nodes(_('Automatic finds the router\'s city from its time zone (System, Time zone) and enters in a city with servers within 500 km of the nearest one. No automatic or chosen-locations entry is in the exit\'s country while another is left; a pinned entry is used as pinned. Chosen locations and a pinned server are kept when you switch away, and come back when you switch back.')));
+		}
+		if (xg && this.exitMode) {
+			var text;
+			if (this.exitMode.value === 'server')
+				text = multi ? _('Rotation is off while the exit is pinned.') : _('Rotation is off while the server is pinned.');
+			else
+				text = (multi ? _('The exit is picked from these places.') : _('The server is picked from these places.')) +
+					' ' + this.rotationSummary();
+			dom.content(xg.helpText, nodes(text));
+			dom.content(xg.more, nodes(_('Chosen locations: every connection and every rotation picks a server from these places. Specific server: every connection uses this one server, and rotation stops until you switch back. Your locations are kept meanwhile.')));
+		}
+	},
+
+	// The rotation schedule in a few words, as the rotation rows set it.
+	rotationSummary: function () {
+		var on = this.rotEnable ? this.rotEnable.checked
+			: (uci.get('burrow', this.instance, 'rotation_enabled') === '1');
+		if (!on)
+			return _('Rotation: off.');
+		var timeMode = this.rotModeTime ? this.rotModeTime.checked
+			: (uci.get('burrow', this.instance, 'rotation_mode') === 'time');
+		if (timeMode)
+			return _('Rotation: daily at %s.').format((this.rotTime && this.rotTime.value) ||
+				uci.get('burrow', this.instance, 'rotation_time') || '04:30');
+		var minutes = +((this.rotInterval && this.rotInterval.value) ||
+			uci.get('burrow', this.instance, 'rotation_interval') || 360);
+		var hours = Math.round(minutes / 60);
+		return N_(hours, 'Rotation: every hour.', 'Rotation: every %d hours.').format(hours);
+	},
+
+	// What the tunnel uses now, under each group, from the status: the
+	// entry's server under Entry, the exit's under Exit (the one server in
+	// a one-hop mode). "Not connected" while it is not.
+	updateLiveLines: function () {
+		var st = this.status || {};
+		var up = this.tunnelUp();
+		var line = L.bind(function (g, id, cc, city) {
+			if (!g || !g.live)
+				return;
+			g.live.classList.toggle('bw-live-off', !(up && id));
+			if (!(up && id)) {
+				dom.content(g.live, nodes(_('Not connected')));
+				return;
+			}
+			var names = this.locationNames(cc, city);
+			var place = names[1] ? names[0] + ', ' + names[1] : names[0];
+			dom.content(g.live, nodes([ _('Connected now:') + ' ', this.flagNode(cc), ' ',
+				E('b', {}, nodes(place)), ' ', E('span', { class: 'bw-sid' }, nodes(id)) ]));
+		}, this);
+		var ed = st.entry_detail || {};
+		line(this.entryGroup, st.entry, ed.country, ed.city);
+		var loc = st.location || {};
+		line(this.exitGroup, st.gateway, loc.country, loc.city);
 	},
 
 	// What the picker holds, whatever the mode, as saved: country and city
@@ -6344,9 +6720,19 @@ return view.extend({
 		// Turning the requirement on can strand a pinned server without IPv6:
 		// dropped on the same terms as a pin left behind by a region change,
 		// only on a real edit, never while the saved configuration loads.
-		if (!init && this._serverChosen && !this.srvChosenOfferable()) {
+		// Only a pin in effect (a specific exit server), and only a server the
+		// list has and the requirement excludes: one the list does not hold
+		// (yet) is no reason to drop anything, and a pin kept aside while the
+		// locations are in use is kept whatever it can carry.
+		var pinned = (this.exitPinned() && this._serverChosen) ? this.srvRelayByHost(this._serverChosen) : null;
+		if (!init && pinned && this.requireV6Active() && !this.relayHasV6(pinned)) {
 			var lost = this._serverChosen;
 			this.srvSetChosen('');
+			// Back on the locations, as before the pin.
+			if (this.exitMode && this.exitMode.value === 'server') {
+				this.exitMode.value = 'chosen';
+				this.updateExitMode();
+			}
 			this.notice(_('%s does not forward IPv6 and is no longer pinned.').format(lost),
 				'warning', 8000);
 		}
@@ -6382,14 +6768,14 @@ return view.extend({
 		this.rotModeTime = E('input', { type: 'radio', name: 'bw-rotmode', value: 'time', change: L.bind(this.onRotationToggle, this) });
 		(mode === 'time' ? this.rotModeTime : this.rotModeInterval).checked = true;
 
-		this.rotInterval = E('select', { class: 'cbi-input-select', change: L.bind(this.markDirty, this) });
+		this.rotInterval = E('select', { class: 'cbi-input-select', change: L.bind(this.onRotationToggle, this) });
 		[ [ '60', _('Every hour') ], [ '180', _('Every 3 hours') ], [ '360', _('Every 6 hours') ],
 		  [ '720', _('Every 12 hours') ], [ '1440', _('Every 24 hours') ] ].forEach(L.bind(function (o) {
 			this.rotInterval.appendChild(E('option', { value: o[0], selected: (o[0] === interval) || null }, nodes(o[1])));
 		}, this));
 		this.rotInterval.value = interval;
 
-		this.rotTime = E('input', { type: 'time', class: 'cbi-input-text', value: time, style: 'width:auto', change: L.bind(this.markDirty, this) });
+		this.rotTime = E('input', { type: 'time', class: 'cbi-input-text', value: time, style: 'width:auto', change: L.bind(this.onRotationToggle, this) });
 		this.refs.rotation_interval = this.rotInterval;
 		this.refs.rotation_time = this.rotTime;
 
@@ -6437,19 +6823,21 @@ return view.extend({
 
 	onRotationToggle: function () {
 		this.markDirty();
-		var on = this.rotEnable && this.rotEnable.checked && !this._serverChosen;
+		var on = this.rotEnable && this.rotEnable.checked && !this.exitPinned();
 		var timeMode = this.rotModeTime && this.rotModeTime.checked;
 		if (this.rotModeRow) this.rotModeRow.classList.toggle('hidden', !on);
 		if (this.rotIntervalRow) this.rotIntervalRow.classList.toggle('hidden', !on || timeMode);
 		if (this.rotTimeRow) this.rotTimeRow.classList.toggle('hidden', !on || !timeMode);
 		if (this.rotNextRow) this.rotNextRow.classList.toggle('hidden', !on);
+		// The exit's help line names the schedule.
+		this.updateHelp();
 	},
 
 	// With a pinned server there is nothing to rotate between and the
 	// watchdog never fires, so those controls are disabled or hidden rather
 	// than silently ignored.
 	updateRotationAvailability: function () {
-		var fixed = this._serverChosen;
+		var fixed = this.exitPinned();
 		if (this.rotEnable) {
 			this.rotEnable.disabled = !!fixed;
 			if (fixed)
@@ -6567,7 +6955,7 @@ return view.extend({
 				_('Which resolver to use while connected. The provider\'s resolvers only work through the tunnel.'))
 		]));
 
-		if (this._serverChosen) {
+		if (this.exitPinned()) {
 			this.maxRetriesRow.classList.add('hidden');
 			this.wdRow.classList.add('hidden');
 		}
@@ -6702,6 +7090,9 @@ return view.extend({
 				uci.unset('burrow', inst, 'locations');
 			uci.unset('burrow', inst, 'country_code');
 			uci.unset('burrow', inst, 'city_code');
+			// The mode decides what is in effect; both modes' values are kept.
+			if (this.exitMode)
+				setv('exit_mode', this.exitMode.value === 'server' ? 'server' : 'locations');
 			setv('fixed_server', this._serverChosen || '');
 		}
 
@@ -6755,8 +7146,7 @@ return view.extend({
 		if (this.dnsSel)
 			uci.set('burrow', inst, 'vpn_dns', this.dnsSel.value || 'off');
 
-		var fixed = this._serverChosen || '';
-		var rotOn = this.rotEnable && this.rotEnable.checked && !fixed;
+		var rotOn = this.rotEnable && this.rotEnable.checked && !this.exitPinned();
 		uci.set('burrow', inst, 'rotation_enabled', rotOn ? '1' : '0');
 		if (rotOn) {
 			var timeMode = this.rotModeTime && this.rotModeTime.checked;
@@ -6777,12 +7167,27 @@ return view.extend({
 			return _('The settings of this instance are still loading.');
 		if (!this.acct(this.accountId()))
 			return _('Choose the account of this instance first.');
-		if (this.poolChips) {
+		var multi = this.hopSelectsEntry();
+		if (this.poolChips && !this.exitPinned()) {
 			// A location set that resolves to nothing in the current mode
 			// would leave the backend with no candidates at all.
 			var valid = (this.poolEntries || []).filter(function (e) { return e.count != null; });
 			if (!valid.length)
-				return _('Pick at least one location that has servers in this mode.');
+				return multi ? _('Pick at least one exit location that has servers in this mode.')
+					: _('Pick at least one location that has servers in this mode.');
+		}
+		if (this.poolChips && this.exitPinned()) {
+			var xpin = this._serverChosen;
+			if (!xpin)
+				return multi ? _('Pick the exit server, or set the exit to Chosen locations.')
+					: _('Pick the server, or set it to Chosen locations.');
+			var xr = this.srvRelayByHost(xpin);
+			if (xr && this.requireV6Active() && !this.relayHasV6(xr))
+				return _('%s does not carry IPv6, which this instance requires. Pick another server, or set it to Chosen locations.')
+					.format(xpin);
+			if (this._serverData && !this._serverError && !xr)
+				return _('The server %s is not in the server list for this mode. Pick another, or set it to Chosen locations.')
+					.format(xpin);
 		}
 		if (this.entryChosen() && !((this.entryPool || {}).poolEntries || []).some(function (e) { return e.count != null; }))
 			return _('Pick at least one entry location, or set the entry to Automatic.');
@@ -6790,7 +7195,7 @@ return view.extend({
 			var epin = (this.entrySrv || {})._serverChosen;
 			if (!epin)
 				return _('Pick the entry server, or set the entry to Automatic.');
-			if (this._serverChosen && this._serverChosen === epin)
+			if (this.exitPinned() && this._serverChosen && this._serverChosen === epin)
 				return _('The entry and the exit are the same server. Pick another entry or exit server.');
 			var es = this.entrySrv;
 			if (es._serverData && !es._serverError && !this.skRelayByHost(es, epin))

@@ -182,7 +182,7 @@ function tick() {
 		// The first time rotation is active we only start the clock, so
 		// enabling rotation waits a full interval instead of firing at once.
 		if (last == 0 && s.enabled && s.rotation_enabled &&
-		    !(s.fixed_server && s.fixed_server != '')) {
+		    !_common.exit_pinned(s)) {
 			mark_attempt(now, inst);
 		} else if (should_rotate(s, last, now, hm)) {
 			mark_attempt(now, inst);
@@ -197,7 +197,7 @@ function tick() {
 		let last_recover = (type(st.last_recover) == 'int') ? st.last_recover : 0;
 		let fails = (type(st.recover_fails) == 'int') ? st.recover_fails : 0;
 		let active = s.enabled && s.watchdog &&
-			!(s.fixed_server && s.fixed_server != '');
+			!_common.exit_pinned(s);
 		let state = active ? status(uci, inst).state : null;
 		let upd = watchdog_update(state, {
 			degraded_since: ds, last_recover: last_recover, recover_fails: fails

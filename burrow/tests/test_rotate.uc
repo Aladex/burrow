@@ -857,6 +857,114 @@ SV.write(SV.doc(SERVERS), cpath);
 	_registration.forget('main');
 }
 
+// ── 8f. exit_mode: a pinned exit is a mode, as the entry's is ───────────
+{
+	let xdir = RUN + '/pvtest_exitmode_' + time();
+	mkdir(xdir);
+	let at = function(id, cc, city) {
+		return SV.server(id, { country: substr(cc, 0, 2), city: city, city_code: cc, key: KEY,
+			hop_modes: [ 'standard', 'multi' ], hop_port: 3100 });
+	};
+	SV.write(SV.doc([ at('DE#1', 'de-ber', 'Berlin'), at('US#1', 'us-nyc', 'New York') ]),
+		xdir + '/burrow_servers_local.json');
+	let setup = function(main) {
+		global.MOCK_UCI = {
+			burrow: { globals: { '.type': 'globals', cache_dir: xdir }, main: { '.type': 'instance', interface: 'burrow',
+				provider: 'local', hop_mode: 'standard', enabled: '1', verify_timeout: '1', locations: [ 'de' ],
+				rotation_enabled: '1', watchdog: '1', ...main },
+				local1: { '.type': 'account', provider: 'local', label: 'Local', n: '1' },
+				local2: { '.type': 'account', provider: 'local', label: 'Other', n: '2' } },
+			network: {
+				burrow: { '.type': 'interface', proto: 'wireguard', private_key: KEY, vpn_type: 'burrow',
+					burrow_country_code: 'de' },
+				peer0: { '.type': 'wireguard_burrow', interface: 'burrow', public_key: KEY, endpoint_host: '1.2.3.4',
+					endpoint_port: '51820', burrow_gateway: 'DE#1' }
+			},
+			firewall: {}, dhcp: {},
+			system: { cfg01: { '.type': 'system', '.anonymous': true, zonename: 'Europe/Berlin' } }
+		};
+		let uci = cursor();
+		ensure_registration(uci, _instance.resolve(uci, 'main'));
+		return uci;
+	};
+	let SVC = require('burrow.service'), ST = require('burrow.status'), ACC = require('burrow.account');
+
+	// What a stored configuration means.
+	let s = load_settings(setup({ fixed_server: 'US#1' }), 'main');
+	ok('a pin and no mode is a specific server, as before', s.exit_mode == 'server' && s.fixed_server == 'US#1');
+	s = load_settings(setup({}), 'main');
+	ok('no pin and no mode is chosen locations', s.exit_mode == 'locations' && s.fixed_server == '');
+	s = load_settings(setup({ exit_mode: 'locations', fixed_server: 'US#1' }), 'main');
+	ok('with chosen locations a stored pin is not in effect', s.exit_mode == 'locations' && s.fixed_server == '');
+	s = load_settings(setup({ exit_mode: 'server', fixed_server: 'US#1' }), 'main');
+	ok('and with a specific server it is', s.exit_mode == 'server' && s.fixed_server == 'US#1');
+	s = load_settings(setup({ exit_mode: 'bogus', fixed_server: 'US#1' }), 'main');
+	ok('an unknown mode is read as before', s.exit_mode == 'server' && s.fixed_server == 'US#1');
+
+	writefile(STATE + '/ifup-ok', '');
+	// Chosen locations with a stored pin: the locations decide, rotation and
+	// the watchdog run.
+	let uci = setup({ exit_mode: 'locations', fixed_server: 'US#1' });
+	let ap = apply(uci, 'main');
+	let st = ST.status(cursor(), 'main');
+	ok('an apply on chosen locations connects in them, not to the stored pin', ap.state == 'success' &&
+		ap.gateway == 'DE#1' && st.fixed === false && st.exit_mode == 'locations');
+	s = load_settings(cursor(), 'main');
+	ok('rotation runs on chosen locations whatever pin is stored', SVC.should_rotate(s, 0, time(), '00:00') === true &&
+		SVC.next_rotation(s, 0, time()) != null);
+	ok('and so does the watchdog', SVC.should_recover(s, 'disconnected', time() - 3600, 0, 0, time()) === true);
+	ok('the stored pin is kept', global.MOCK_UCI.burrow.main.fixed_server == 'US#1');
+	global.MOCK_UCI.burrow.main.locations = [ 'de', 'us' ];
+	unlink(RUN + '/burrow_rotate_main.lock');
+	let rr = rotate(cursor(), 'main');
+	ok('and a rotation runs, not skipped for a pin that is not in effect', rr.skipped !== true && rr.ok === true);
+
+	// A specific server: connects to the pin, rotation stops.
+	uci = setup({ exit_mode: 'server', fixed_server: 'US#1' });
+	ap = apply(uci, 'main');
+	st = ST.status(cursor(), 'main');
+	s = load_settings(cursor(), 'main');
+	ok('a specific server connects to the pin', ap.state == 'success' && ap.gateway == 'US#1' && st.fixed === true);
+	ok('and stops rotation and the watchdog', SVC.should_rotate(s, 0, time(), '00:00') === false &&
+		SVC.next_rotation(s, 0, time()) == null &&
+		SVC.should_recover(s, 'disconnected', time() - 3600, 0, 0, time()) === false);
+	unlink(RUN + '/burrow_rotate_main.lock');
+	ok('a rotation is skipped', rotate(cursor(), 'main').skipped === true);
+
+	// A specific server with no pin: refused, never a server of the locations.
+	uci = setup({ exit_mode: 'server' });
+	ap = apply(uci, 'main');
+	ok('a specific server with none pinned is refused, saying so', ap.state == 'failure' &&
+		index(ap.error || '', 'the exit is set to a specific server, but no server is pinned') >= 0);
+	s = load_settings(cursor(), 'main');
+	ok('and does not rotate either', SVC.should_rotate(s, 0, time(), '00:00') === false &&
+		SVC.next_rotation(s, 0, time()) == null);
+	ok('nor does the watchdog recover it', SVC.should_recover(s, 'disconnected', time() - 3600, 0, 0, time()) === false);
+	ok('the status calls it a pinned exit, rotation off', ST.status(cursor(), 'main').fixed === true);
+	unlink(STATE + '/ifup-ok');
+
+	// A move that drops the pin of a specific server sends the exit back to
+	// its locations; one that drops a pin not in effect leaves the mode.
+	let fw = _routing.activate_firewall, net = _routing.activate_network;
+	_routing.activate_firewall = function() { return true; };
+	_routing.activate_network = function() { return true; };
+	for (let mode in [ null, 'server' ]) {
+		uci = setup(mode ? { exit_mode: mode, fixed_server: 'US#1', account: 'local1' }
+			: { fixed_server: 'US#1', account: 'local1' });
+		let pv = ACC.set_instance_account(uci, 'main', 'local2', { preview: true });
+		ok(sprintf('a move dropping the pin of a specific server (%s) says the exit goes back to locations',
+			mode || 'no mode'), pv.plan && pv.plan.set.exit_mode == 'locations' &&
+			length(filter(pv.plan.notes, (n) => index(n, 'the exit goes back to chosen locations') >= 0)) == 1);
+	}
+	uci = setup({ exit_mode: 'locations', fixed_server: 'US#1', account: 'local1' });
+	let pv = ACC.set_instance_account(uci, 'main', 'local2', { preview: true });
+	ok('a move dropping a pin not in effect leaves the mode', pv.plan && pv.plan.set.exit_mode == null &&
+		index(pv.plan.unset, 'fixed_server') >= 0);
+	_routing.activate_firewall = fw;
+	_routing.activate_network = net;
+	_registration.forget('main');
+}
+
 // ── 9. routing detection: none vs manual vs steered vs auto ──────────────
 {
 	let mks = function(over) {

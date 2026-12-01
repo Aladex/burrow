@@ -234,14 +234,23 @@ die der Anbieter anbietet: Standard, Secure Core (Eintritt über einen
 Proton-eigenen Server in einem datenschutzfreundlichen Land) und
 Tor bei Proton; Standard, Double VPN (das gewählte Land ist der Ausgang; jede
 Serverzeile zeigt, wo eingetreten wird) und Onion over VPN bei NordVPN;
-Standard und Multihop (ein Relay hinein, ein anderes hinaus) bei Mullvad. Die
-Modi sind eigenständige Flotten und keine Filter über einer gemeinsamen Liste,
-deshalb beginnt ein Moduswechsel mit leerem Standort-Set: wähle für den neuen
-Modus neu aus.
+Standard und Multihop (ein Relay hinein, ein anderes hinaus) bei Mullvad.
+Darunter zeigt eine Zeile den Weg: *Router → Entry → Exit → Internet* in einem
+Modus, dessen Eintritt burrow wählt, sonst *Router → Server → Internet*. Ein
+Moduswechsel behält die Servereinstellungen: Der Server eines Ein-Hop-Modus
+wird zum Ausgang von Multihop und umgekehrt. Ein Standort oder festgelegter
+Server, den der neue Modus nicht anbietet, bleibt markiert stehen, und Save
+bittet um einen anderen.
 
-**Entry** erscheint bei Mullvads Multihop, wo burrow das Relay wählt, über das
-der Tunnel eintritt. Es ist eine Wahl aus dreien, und die Serverzeile des
-Ausgangs heißt dann **Exit server**:
+Der Rest des Abschnitts folgt dem Verkehr. Bei Mullvads Multihop, wo burrow das
+Relay wählt, über das der Tunnel eintritt, hat er zwei Gruppen, **Entry** (wo
+der Verkehr ins VPN eintritt) und **Exit** (wo er ins Internet austritt); in
+jedem anderen Modus eine, **Server**, die der Ausgang ist. Jede Gruppe hat eine
+**Selection**, darunter das Feld der gewählten Art, eine Zeile Hilfe (das **?**
+daneben öffnet den Rest) und eine Zeile, welchen Server der Tunnel gerade
+nutzt, oder *Not connected*.
+
+**Entry** ist eine Wahl aus dreien:
 
 - **Automatic (near this router)**, die Voreinstellung: ein Relay in der Stadt,
   die dem Router am nächsten liegt, oder in einer anderen, die höchstens
@@ -250,11 +259,10 @@ Ausgangs heißt dann **Exit server**:
   Wo der Router steht, entnimmt burrow seiner Zeitzone (**System → System →
   Timezone**) und fragt dafür keinen Dienst. Ein Router auf UTC hat keinen
   bekannten Ort; dann kann jedes Relay der Eintritt sein.
-- **Chosen locations**: die Länder und Städte, die du in der Standortauswahl
-  darunter auswählst.
-- **Specific server**: ein Server, den du in einer Liste wie der des Ausgangs
-  wählst (jeder Server, der den Modus trägt, nach Ländern); er ist der
-  Eintritt jeder Verbindung.
+- **Chosen locations**: die Länder und Städte, die du darunter unter **Entry
+  locations** auswählst.
+- **Specific server**: ein Server, den du unter **Entry server** aus allen
+  Servern wählst, die den Modus tragen; er ist der Eintritt jeder Verbindung.
 
 Automatic und gewählte Standorte treten nie im Land des Ausgangs ein, solange ein
 anderes Land bleibt, denn zwei Hops in einem Land unterliegen einer
@@ -283,12 +291,29 @@ und die Statuskarte sagt, dass der eingestellte Eintritt noch nicht genutzt
 wird. Reconnect wendet ihn an; die nächste Rotation ebenso, auf demselben
 Austritt, wenn es der einzige ist.
 
-**Locations** ist die Menge, innerhalb derer die Instanz verbindet und rotiert.
+**Exit** (in einem Ein-Hop-Modus **Server**) ist eine Wahl aus zweien:
+
+- **Chosen locations**: Jede Verbindung und jede Rotation wählt einen Server aus
+  den Ländern und Städten unter **Exit locations** (**Locations** in einem
+  Ein-Hop-Modus).
+- **Specific server**: Jede Verbindung nutzt den einen Server, den du unter
+  **Exit server** (**Server**) wählst; solange das die Wahl ist, sind Rotation
+  und Watchdog aus.
+
+Nur die gewählte Art gilt: Die Standorte bleiben, solange ein Server
+festgelegt ist, und die Festlegung bleibt, solange die Standorte gelten, sodass
+beim Zurückwechseln alles da ist. Save lehnt einen bestimmten Server ab, wenn
+keiner gewählt ist oder die Serverliste des Modus ihn nicht hat. Ein Umzug auf
+ein anderes Konto hebt die Festlegung auf und stellt den Ausgang auf gewählte
+Standorte zurück; die Vorschau sagt das.
+
+**Exit locations** ist die Menge, innerhalb derer die Instanz verbindet und rotiert.
 Ein Klick auf ein Land wählt es komplett aus, und **Show cities** rechts daneben
 klappt die Städte dieses Landes direkt in der Liste auf (**Hide cities** klappt
 sie wieder zu), sodass sich das Set auf einzelne Städte eingrenzen lässt, ohne
 die Liste zu verlassen. Jede Zeile zeigt die Zahl der Server und ihre mittlere
-Last im aktuellen Modus. Protons Auswahl
+Last im aktuellen Modus; zwei oder mehr Standorte werden darunter als *N
+locations, about M servers* zusammengefasst. Protons Auswahl
 hat außerdem eine Checkbox je Merkmal (P2P, Streaming, Free); Mullvads eine für
 die Markierung *Mullvad-owned*.
 
@@ -306,13 +331,20 @@ Tor), ist der Schalter nicht verfügbar.
 
 ![Der Filter „IPv6 only“](screenshots/location-filter.png)
 
-Lass **Server** auf **Automatic server**, damit die erste Verbindung und jede
-Rotation aus dem Set wählen. Die Wahl eines Servers pinnt ihn fest: Rotation und
-Watchdog sind für diese Instanz aus, bis **Clear** neben dem angepinnten Server
-(Titel der Schaltfläche: *Back to automatic*). Die Serverliste
-ist nach Last sortiert, ganz oben die Schaltfläche **Lowest load** (geringste
-Last) mit einem Klick; bei gleicher Last wird nach Namen sortiert, numerisch,
-sodass `NL#5` vor `NL#27` steht.
+Die Serverauswahl trägt den Titel ihrer Rolle (**Choose entry server**,
+**Choose exit server**, **Choose server**). Sie zeigt Länder, darunter ihre
+Städte, darunter die Server; jeder Zweig öffnet sich mit seinem Pfeil, und ein
+Land mit einer Stadt zeigt seine Server direkt, numerisch sortiert, sodass
+`NL#5` vor `NL#27` steht. Die Suche durchsucht den ganzen Katalog nach Land,
+Stadt und Servername, mehrere Wörter auf einmal, und listet die gefundenen
+Server mit Land und Stadt, einen exakten Namen zuerst, höchstens 50 auf einmal.
+Eine Serverzeile zeigt ihre Last, wo der Anbieter sie liefert, die Markierungen
+des Anbieters (Mullvads *Mullvad-owned*, mit dem Filter *Mullvad-owned only*)
+und *● Connected now* an dem Server, den diese Rolle gerade nutzt. Die Wahl
+einer Zeile markiert sie nur: **Use server** legt den Server fest, **Cancel**,
+das Kreuz oder Escape lassen die Festlegung, wie sie war. Erneut geöffnet,
+beginnt die Auswahl beim gewählten Server. Geschlossen zeigt sie Flagge, Land
+und Stadt dieses Servers und seinen vollen Namen in einer eigenen Zeile.
 
 ![Server wählen](screenshots/server-picker.png)
 

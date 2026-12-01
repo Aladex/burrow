@@ -302,12 +302,27 @@ test('a DNS option is the resolver\'s name; its addresses are on the line below'
 	assert.ok(!ctx.dnsAddrs.classList.contains('hidden'));
 });
 
+// Every branch of the exit's chooser open, its list drawn again.
+function openAll(ctx) {
+	ctx._srvExp = {};
+	for (const c of ctx.skTree(ctx)) {
+		ctx._srvExp[c.cc] = true;
+		for (const ci of c.cities)
+			ctx._srvExp[ci.key] = true;
+	}
+	ctx.srvRenderList();
+}
+// The row (the label) of server `id` in an open chooser.
+const srvRow = (ctx, id) => findAllClass(ctx.srvPanel, 'bw-tree-srv').find((l) =>
+	(l.children || []).some((c) => c && c.attrs && c.attrs['data-bw-focus'] === 'srv:' + id));
+
 test('a server row keeps its whole name and gives each tag its own place', async () => {
 	const { ctx } = await page();
 	ctx.srvOpenPanel();
-	const row = byFocus(ctx.srvPanel, 'srv:DE#7');
-	assert.ok(has(row, 'bw-srv-row'));
-	assert.equal(text(findOneClass(row, 'bw-srv-name')), 'Berlin / DE#7');
+	openAll(ctx);
+	const row = srvRow(ctx, 'DE#7');
+	assert.ok(row && row.tag === 'label', 'the server row is not the label of its radio');
+	assert.equal(text(findOneClass(row, 'bw-srv-name')), 'DE#7');
 	const meta = findOneClass(row, 'bw-srv-meta');
 	const tags = findAllClass(meta, 'bw-feat-badge').map(text);
 	assert.deepEqual(tags, [ 'P2P', 'free' ]);
@@ -345,7 +360,18 @@ test('the picked list counts servers in every row, and calls a narrowed country 
 	assert.equal(text(ctx.poolCount), '2 locations, about 16 servers');
 	ctx.poolEntries = [ { code: 'nl', kind: 'country', count: 9 }, { code: 'de', kind: 'country', count: 7 } ];
 	ctx.rebuildPoolRows();
-	assert.equal(text(ctx.poolCount), '2 countries, about 16 servers');
+	assert.equal(text(ctx.poolCount), '2 locations, about 16 servers');
+	ctx.poolEntries = [ { code: 'nl', kind: 'country', count: 9 } ];
+	ctx.rebuildPoolRows();
+	assert.equal(text(ctx.poolCount), '', 'one location repeats its own count as a total');
+});
+
+test('removing a location names it for a screen reader', async () => {
+	const { ctx } = await page();
+	ctx.poolEntries = [ { code: 'de-fra', kind: 'city', name: 'Frankfurt', count: 3 } ];
+	ctx.rebuildPoolRows();
+	const x = findOneClass(ctx.poolChips, 'bw-selx');
+	assert.equal(x.attrs['aria-label'], 'Remove Germany: Frankfurt');
 });
 
 test('the picker says what its figures are', async () => {
@@ -357,38 +383,38 @@ test('the picker says what its figures are', async () => {
 
 // ── 5. server picker ─────────────────────────────────────────────────────
 
-test('Automatic reads as chosen while it is, in words and not muted', async () => {
+test('with nothing pinned the chooser opens collapsed, nothing selected, Use server off', async () => {
 	const { ctx } = await page();
 	ctx.srvOpenPanel();
-	const auto = byFocus(ctx.srvPanel, 'srv:auto');
-	assert.ok(has(auto, 'is-chosen') && !has(auto, 'is-in'));
-	assert.equal(text(findOneClass(auto, 'bw-chosen')), 'selected');
-	assert.equal(text(findOneClass(auto, 'grow')), 'Automatic: picked from the locations');
-	assert.equal(text(findOneClass(auto, 'box')), '\u2611', 'the ticked box the picker marks a choice with');
-	// With the box in front, the label no longer fits a phone's line: it
-	// wraps, and is never cut.
-	assert.ok(loadView().src.includes('.bw-pool-row.bw-srv-quick{font-weight:600;white-space:normal}'));
-	// Between words: the theme gives every button word-break:break-all.
-	assert.match(loadView().src, /\.bw-rowbtn\{[^}]*word-break:normal\}/);
+	assert.equal(findAllClass(ctx.srvPanel, 'bw-tree-srv').length, 0, 'a branch opened by itself');
+	assert.ok(findAllClass(ctx.srvPanel, 'bw-tree-exp').every((b) => b.attrs['aria-expanded'] === 'false'));
+	assert.equal(text(findOneClass(ctx.srvPanel, 'bw-srv-sel')), 'Nothing selected yet');
+	assert.equal(findOneClass(ctx.srvPanel, 'bw-srv-use').disabled, true);
 });
 
-test('a pinned server reads as chosen, and Automatic no longer does', async () => {
+test('a pinned server opens with its path expanded, its radio on and its id in the footer', async () => {
 	const { ctx } = await page();
 	ctx._serverChosen = 'DE#8';
 	ctx.srvOpenPanel();
-	const pin = byFocus(ctx.srvPanel, 'srv:DE#8');
-	assert.ok(has(pin, 'is-chosen') && !has(pin, 'is-in'));
-	assert.equal(text(findOneClass(pin, 'bw-chosen')), 'selected');
-	assert.equal(findAllClass(byFocus(ctx.srvPanel, 'srv:auto'), 'bw-chosen').length, 0);
-	assert.ok(!has(byFocus(ctx.srvPanel, 'srv:auto'), 'is-chosen'));
+	const pin = srvRow(ctx, 'DE#8');
+	assert.ok(pin, 'the path to the pinned server is not expanded');
+	assert.equal(pin.children.find((c) => c.tag === 'input').checked, true);
+	assert.equal(text(findOneClass(ctx.srvPanel, 'bw-srv-sel')), 'Selected: DE#8');
+	assert.equal(findOneClass(ctx.srvPanel, 'bw-srv-use').disabled, false);
+	// Choosing another only selects it: the footer follows, the pin waits
+	// for "Use server".
+	srvRow(ctx, 'DE#7').children.find((c) => c.tag === 'input').attrs.change();
+	assert.equal(text(findOneClass(ctx.srvPanel, 'bw-srv-sel')), 'Selected: DE#7');
+	assert.equal(ctx._serverChosen, 'DE#8');
 });
 
 test('the server the tunnel uses says so apart from the one selected', async () => {
 	const { ctx } = await page();
 	ctx.srvOpenPanel();
-	const cur = byFocus(ctx.srvPanel, 'srv:DE#7');
-	assert.equal(text(findOneClass(cur, 'bw-srv-cur')), '\u25CF connected now');
-	assert.equal(findAllClass(cur, 'bw-chosen').length, 0);
+	openAll(ctx);
+	const cur = srvRow(ctx, 'DE#7');
+	assert.equal(text(findOneClass(cur, 'bw-srv-cur')), '\u25CF Connected now');
+	assert.equal(cur.children.find((c) => c.tag === 'input').checked, false);
 });
 
 test('the feature filters sit on a line of their own, under the filter box', async () => {
@@ -397,7 +423,7 @@ test('the feature filters sit on a line of their own, under the filter box', asy
 	const filterRow = findOneClass(ctx.srvPanel, 'bw-pool-filterrow');
 	assert.equal(findAllClass(filterRow, 'bw-feat').length, 0, 'a filter shares the row with the box');
 	const feats = findOneClass(ctx.srvPanel, 'bw-feat-row');
-	assert.deepEqual(findAllClass(feats, 'bw-feat').map(text), [ 'P2P', 'Free' ]);
+	assert.deepEqual(findAllClass(feats, 'bw-feat').map(text), [ 'P2P only', 'Free only' ]);
 });
 
 test('both pickers close with the cross, named Close for a screen reader', async () => {
@@ -461,13 +487,27 @@ test('the kill switch names the networks it covers, and only this instance\'s', 
 	assert.equal(text(ctx.ksLabel), 'Block internet access for the LAN zone while this VPN is down');
 });
 
-test('the Locations help is plain English, with no capitalised word mid-sentence', async () => {
+test('a Selection has one line of help, the rest behind a "?" a keyboard can open', async () => {
 	const { ctx } = await page();
-	const row = findAllClass(ctx.formNode, 'cbi-value').find((r) =>
-		text(findOneClass(r, 'cbi-value-title')) === 'Locations');
-	const desc = findAllClass(row, 'cbi-value-description').map(text).join(' ');
-	assert.doesNotMatch(desc, /; Cities on its right/);
-	assert.match(desc, /The places this instance picks its servers from/);
+	const g = ctx.exitGroup;
+	assert.equal(text(g.helpText), 'The server is picked from these places. Rotation: off.');
+	ctx.rotEnable.checked = true;
+	ctx.onRotationToggle();
+	assert.equal(text(g.helpText), 'The server is picked from these places. Rotation: every 6 hours.',
+		'the help does not follow the rotation settings');
+	assert.equal(g.q.tag, 'button');
+	assert.equal(g.q.attrs.type, 'button');
+	assert.equal(g.q.attrs['aria-label'], 'More about the server selection');
+	assert.equal(g.q.attrs['aria-expanded'], 'false');
+	assert.ok(g.more.classList.contains('hidden'));
+	g.q.attrs.click(EV);
+	assert.equal(g.q.attrs['aria-expanded'], 'true');
+	assert.ok(!g.more.classList.contains('hidden'));
+	assert.match(text(g.more), /Specific server: every connection uses this one server/);
+	g.q.attrs.click(EV);
+	assert.ok(g.more.classList.contains('hidden'));
+	// No long paragraph under the rows of the section any more.
+	assert.deepEqual(findAllClass(ctx.poolRow, 'cbi-value-description').map(text).filter((t) => t.length > 120), []);
 });
 
 // ── 8. the status card ───────────────────────────────────────────────────

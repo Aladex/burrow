@@ -187,7 +187,7 @@ function mark_attempt(ts, instance) {
 function rotate_inner(uci, instance) {
 	let res = _instance.resolve(uci, instance);
 	let s = res.s;
-	if (s.fixed_server && s.fixed_server != '')
+	if (_common.exit_pinned(s))
 		return { skipped: true, reason: 'fixed server configured' };
 	if (!res.ok)
 		return { skipped: true, reason: res.error, runnable: false };

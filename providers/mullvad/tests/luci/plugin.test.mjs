@@ -63,9 +63,18 @@ test('IPv6 on every relay: Automatic is offered, and nothing is decided per serv
 	ctx.poolClosePanel();
 	ctx.srvOpenPanel();
 	await tick();
+	// Every branch open, so the server rows are drawn.
+	ctx._srvExp = {};
+	for (const c of ctx.skTree(ctx)) {
+		ctx._srvExp[c.cc] = true;
+		for (const ci of c.cities)
+			ctx._srvExp[ci.key] = true;
+	}
+	ctx.srvRenderList();
 	assert.equal(findAllClass(ctx.srvPanel, 'bw-srv-v6').length, 0, 'a per-server IPv6 badge where every server has it');
-	assert.deepEqual(findAllClass(ctx.srvPanel, 'bw-feat').map(text), [ 'Mullvad-owned' ]);
-	assert.ok(findAllClass(ctx.srvPanel, 'bw-feat-badge').map(text).includes('owned'));
+	assert.deepEqual(findAllClass(ctx.srvPanel, 'bw-feat').map(text), [ 'Mullvad-owned only' ]);
+	assert.ok(findAllClass(ctx.srvPanel, 'bw-feat-badge').map(text).includes('Mullvad-owned'),
+		'the tag is the plain word "owned" rather than what it means');
 });
 
 test('multihop offers the entry locations from Mullvad\'s relay countries and cities, and saves them', async () => {

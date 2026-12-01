@@ -1175,6 +1175,10 @@ function apply_inner(uci, instance) {
 	let entry_pin = pinned_entry(cache, s);
 	let pin_id = (entry_pin && entry_pin.relay) ? entry_pin.relay.id : null;
 
+	// A specific server with none pinned has nothing to connect to, and
+	// picking from the locations instead would be a server nobody asked for.
+	if (_common.exit_pinned(s) && s.fixed_server == '')
+		return { state: 'failure', error: 'the exit is set to a specific server, but no server is pinned' };
 	if (s.fixed_server && s.fixed_server != '') {
 		let relay = by_id(cache, s.fixed_server, s.tier);
 		if (!relay)

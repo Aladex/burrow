@@ -360,10 +360,8 @@ const SCENES = [
 		run: (ctx) => { ctx.poolOpenPanel(); ctx.poolToggleExpand('de'); } },
 	{ name: 'location-filter', vp: D, clip: '#bw-connection',
 		run: (ctx) => { ctx.poolOpenPanel(); ctx._poolV6Only = true; ctx._poolFilter = 'land'; ctx.poolRenderPanel(); } },
-	{ name: 'server-picker', vp: D, clip: '#bw-connection',
-		run: (ctx) => { ctx.srvOpenPanel(); } },
-	{ name: 'server-picker-phone', vp: M, clip: '#bw-connection',
-		run: (ctx) => { ctx.srvOpenPanel(); } },
+	{ name: 'server-picker', vp: D, clip: '#bw-connection', run: openServerChooser },
+	{ name: 'server-picker-phone', vp: M, clip: '#bw-connection', run: openServerChooser },
 	{ name: 'routing', vp: D, clip: '#bw-routing' },
 	{ name: 'rotation', vp: D, clip: '#bw-rotation' },
 	{ name: 'advanced', vp: D, clip: '.bw-advanced',
@@ -371,6 +369,15 @@ const SCENES = [
 	{ name: 'nord-instance', vp: D, clip: '#bw-connection',
 		run: async (ctx) => { await ctx.selectInstance('media'); } }
 ];
+
+// The exit set to a specific server, its chooser open on the Netherlands.
+function openServerChooser(ctx) {
+	ctx.exitMode.value = 'server';
+	ctx.updateExitMode();
+	ctx.srvOpenPanel();
+	ctx._srvExp = { nl: true };
+	ctx.srvRenderList();
+}
 
 // The element with data-bw-focus `key` under `n`, or null.
 function byFocus(n, key) {

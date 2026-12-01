@@ -248,10 +248,17 @@ export function El(tag, attrs, children) {
 				return false;
 		return true;
 	};
-	el.focus = () => {
+	el.focus = (opts) => {
 		if (!el.isRendered())
 			return;
 		fakeDocument.activeElement = el;
+		el.focusOptions = opts;
+	};
+	// A text field's caret and selection, as a browser keeps them.
+	el.setSelectionRange = (start, end, dir) => {
+		el.selectionStart = start;
+		el.selectionEnd = end;
+		el.selectionDirection = dir;
 	};
 	el.blur = () => {
 		if (fakeDocument.activeElement === el)

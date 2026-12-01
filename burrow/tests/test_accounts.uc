@@ -460,9 +460,9 @@ function account_with_state(uci, label) {
 	let codes = { nl: true, 'nl-amsterdam': true, de: true };
 	let p = A.switch_plan({ hop_mode: 'standard', fixed_server: 'NL#1', locations: [ 'nl', 'se', 'de-berlin' ],
 		country_code: 'se', local_port: '1' }, local, auth, codes, 'local', 'rpcauth');
-	eq('the default mode stays, the pin goes, missing locations go, the legacy filter goes with a list',
+	eq('the default mode stays, the pin goes and the exit with it back to its locations, missing locations go, the legacy filter goes with a list',
 		[ p.set, sort(p.unset), length(p.needs) ],
-		[ { locations: [ 'nl' ] }, [ 'country_code', 'fixed_server', 'local_port' ], 0 ]);
+		[ { exit_mode: 'locations', locations: [ 'nl' ] }, [ 'country_code', 'fixed_server', 'local_port' ], 0 ]);
 	p = A.switch_plan({ hop_mode: 'standard', entry_fixed_server: 'SE#1', locations: [ 'nl' ] }, local, local, codes,
 		'local', 'local');
 	ok('a pinned entry server goes with a move as a pinned exit does, and says so',
