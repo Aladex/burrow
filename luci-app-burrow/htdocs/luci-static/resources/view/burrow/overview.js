@@ -1973,7 +1973,8 @@ return view.extend({
 				// A list that arrives with the chooser already open shows the
 				// saved choice, as opening with it would have, unless the user
 				// has searched or chosen another meanwhile.
-				var reveal = !(v._srvFilter || '').trim() && v._srvDraft === v._srvOpenDraft;
+				var reveal = !v._srvTouched && !(v._srvFilter || '').trim() &&
+					v._srvDraft === v._srvOpenDraft;
 				if (reveal)
 					this.skRevealChosen(v);
 				this.skRenderPanel(v);
@@ -3391,6 +3392,9 @@ return view.extend({
 		v._srvFilter = '';
 		v._srvDraft = v._serverChosen || '';
 		v._srvExp = {};
+		// Set by any search or pick until the chooser is closed: a search
+		// typed and cleared again still counts.
+		v._srvTouched = false;
 		this.skRevealChosen(v);
 		v._srvOpen = true;
 		this.bindPanelEscape(v.srvPanel, L.bind(function () { this.skClosePanel(v); }, this));
@@ -3532,6 +3536,7 @@ return view.extend({
 			'data-bw-focus': this.skKey(v, 'srv-panel-filter'), 'aria-label': _('Search country, city or server'),
 			placeholder: _('Search country, city or server'), value: v._srvFilter });
 		filt.addEventListener('input', L.bind(function () {
+			v._srvTouched = true;
 			v._srvFilter = filt.value;
 			this.skRenderList(v);
 		}, this));
@@ -3796,6 +3801,7 @@ return view.extend({
 		var radio = E('input', { type: 'radio', name: 'bw-srv-' + this.skRole(v), value: r.id,
 			'data-bw-focus': this.skKey(v, 'srv:' + r.id),
 			change: L.bind(function () {
+				v._srvTouched = true;
 				v._srvDraft = r.id;
 				this.skRenderFoot(v);
 			}, this),
@@ -3877,6 +3883,11 @@ return view.extend({
 		if (active && active !== container && container.contains &&
 			container.contains(active) && active.getAttribute)
 			key = active.getAttribute('data-bw-focus');
+		// A text field's caret and selection go with it: typing on after
+		// the repaint must edit where the user left off.
+		var sel = null;
+		if (key != null && typeof active.selectionStart == 'number')
+			sel = [ active.selectionStart, active.selectionEnd, active.selectionDirection ];
 		build();
 		if (key == null)
 			return;
@@ -3886,6 +3897,11 @@ return view.extend({
 			back = fallback;
 		if (back && back.focus)
 			back.focus();
+		if (sel && back && back.setSelectionRange) {
+			try {
+				back.setSelectionRange(sel[0], sel[1], sel[2] || 'none');
+			} catch (e) {}
+		}
 	},
 
 	// Whether the keyboard is currently somewhere inside this element. Asked

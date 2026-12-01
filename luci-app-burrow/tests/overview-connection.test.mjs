@@ -524,6 +524,9 @@ test('by touch the chooser opens without focusing the search; with a keyboard on
 					assert.equal(now, v.srvPanel, 'by touch with nothing chosen the dialog is not focused');
 				if (coarse)
 					assert.notEqual(now, filter, 'by touch the search was focused (' + role + ')');
+				if (coarse)
+					assert.equal(now && now.focusOptions && now.focusOptions.preventScroll, true,
+						'by touch the focus moved the page (' + role + ')');
 				ctx.skClosePanel(v);
 			}
 		}
@@ -562,5 +565,58 @@ test('a list that arrives with the chooser open shows the saved choice, unless t
 			}
 			ctx.skClosePanel(v);
 		}
+	}
+});
+
+test('a search typed and cleared again still keeps a late list from moving the chooser', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'server', fixed_server: 'SE#2',
+		entry_mode: 'server', entry_fixed_server: 'NL#10' });
+	await tick();
+	for (const v of [ ctx, ctx.entrySrv ]) {
+		const role = v === ctx ? 'exit' : 'entry';
+		v._serverData = null;
+		ctx.skOpenPanel(v);
+		const filter = findOneClass(v.srvPanel, 'bw-pool-filter');
+		for (const value of [ 'SE#5', '' ]) {
+			filter.value = value;
+			(filter.listeners.input || []).forEach((fn) => fn({ target: filter }));
+		}
+		const seen = geometry(ctx);
+		await ctx.skRefresh(v);
+		assert.deepEqual(v._srvExp, {}, 'the saved path was expanded under the user (' + role + ')');
+		assert.equal(v._srvListEl.scrollTop, 0, 'the list was moved under the user (' + role + ')');
+		assert.ok(!seen.row, 'the saved row was revealed (' + role + ')');
+		ctx.skClosePanel(v);
+	}
+});
+
+test('a late list keeps the caret and selection in the search', async () => {
+	const { ctx } = build({ hop_mode: 'multihop', locations: [ 'nl' ], exit_mode: 'server', fixed_server: 'SE#2',
+		entry_mode: 'server', entry_fixed_server: 'NL#10' });
+	await tick();
+	const real = globalThis.window.matchMedia;
+	globalThis.window.matchMedia = () => ({ matches: false });
+	try {
+		for (const v of [ ctx, ctx.entrySrv ]) {
+			const role = v === ctx ? 'exit' : 'entry';
+			v._serverData = null;
+			resetFocus();
+			ctx.skOpenPanel(v);
+			await tick();
+			const filter = findOneClass(v.srvPanel, 'bw-pool-filter');
+			filter.value = 'SE#5';
+			(filter.listeners.input || []).forEach((fn) => fn({ target: filter }));
+			filter.focus();
+			filter.setSelectionRange(1, 2, 'backward');
+			await ctx.skRefresh(v);
+			const now = fakeDocument.activeElement;
+			assert.equal(now && now.attrs['data-bw-focus'], filter.attrs['data-bw-focus'],
+				'the search lost the focus (' + role + ')');
+			assert.deepEqual([ now.selectionStart, now.selectionEnd, now.selectionDirection ], [ 1, 2, 'backward' ],
+				'the caret and selection were lost (' + role + ')');
+			ctx.skClosePanel(v);
+		}
+	} finally {
+		globalThis.window.matchMedia = real;
 	}
 });
