@@ -187,6 +187,20 @@ jobs:
             wireguard-tools=1.0.20210914-1ubuntu4
           sudo env UCODE="$UCODE_DIR/build/ucode" UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
             timeout -k 10 600 sh burrow/tests/netns/run.sh
+      # The engine runtime as the engine user: the run directory and the
+      # configuration with real owners and modes, a stand-in for the engine
+      # binary (built from tests/engine/standin.c with the runner's cc)
+      # started as the target uid, the check of a running engine's ids,
+      # groups and capabilities, and the stop of an engine respawned behind
+      # burrow's back, its binary also reached through a symlinked
+      # directory. In a mount and a PID namespace of its own with a fresh
+      # root and its own /proc, so the run directory's ancestors are root's
+      # as on a router and no process outside the test is seen. setpriv,
+      # unshare and chroot come with the pinned runner image.
+      - name: Engine runtime as the engine user
+        run: |
+          sudo env UCODE="$UCODE_DIR/build/ucode" UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
+            timeout -k 10 300 sh burrow/tests/engine/run.sh
       - name: Build libubox and the same ucode with uloop
         run: |
           # burrow-service runs on uloop; how it answers SIGTERM is only seen

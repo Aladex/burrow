@@ -1,0 +1,434 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The engine runtime as the engine user, measured: the run directory and the
+# configuration burrow writes, a stand-in for the engine binary started as
+# the target uid, the check of a running engine's ids, and the stop of an
+# engine procd respawned behind burrow's back. Real files, real chown,
+# real processes and signals.
+#
+# Everything runs in a mount and a PID namespace of its own, inside a fresh
+# root (a tmpfs with /usr and /dev bound in, and its own /proc: no process
+# outside the test is in it), so that the run directory's
+# ancestors are root's as on a router: as an unprivileged user through a
+# user namespace, or as root (CI) directly. The stand-in
+# (tests/engine/standin.c, built with cc) is put where the engine's binary
+# is installed: /opt/trusttunnel_client/trusttunnel_client.
+#
+#   UCODE=/path/to/ucode UCODE_EXTRA_L='/path/*.so' sh burrow/tests/engine/run.sh
+#
+# Needs cc, setpriv, unshare (util-linux 2.38 or later for
+# --map-users=auto when not root), chroot and mount.
+
+here="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$here/../../.." && pwd)"
+UCODE="${UCODE:-ucode}"
+
+# Which of the three stages this is comes from where it runs, not from the
+# environment: inside the fresh root (its marker file is on the root's own
+# tmpfs), as the first process of the new PID namespace (pid 1), or
+# outside both.
+if [ -e /.burrow-engine-root ]; then
+	stage=test
+elif [ "$$" = 1 ]; then
+	stage=root
+else
+	stage=outer
+fi
+
+if [ "$stage" = outer ]; then
+	W="$(mktemp -d "${TMPDIR:-/tmp}/burrow-engine.XXXXXX")" || exit 1
+	trap 'rm -rf "$W"' EXIT INT TERM
+	cc -O2 -Wall -o "$W/standin" "$here/standin.c" || { echo "FAIL the stand-in does not build"; exit 1; }
+	UCODE="$(command -v "$UCODE")"
+	export W UCODE
+	if [ "$(id -u)" = 0 ]; then
+		unshare -m -p -f sh "$0"
+	else
+		unshare -r --map-users=auto --map-groups=auto -m -p -f sh "$0"
+	fi
+	exit $?
+fi
+
+if [ "$stage" = root ]; then
+	[ -n "${W:-}" ] && [ -d "$W" ] || { echo "FAIL no work directory"; exit 1; }
+	set -e
+	NR="$W/root"
+	mkdir -p "$NR"
+	mount -t tmpfs -o mode=0755 tmpfs "$NR"
+	: > "$NR/.burrow-engine-root"
+	mkdir -p "$NR/usr" "$NR/proc" "$NR/dev" "$NR/tmp" "$NR/etc" "$NR/opt/trusttunnel_client"
+	chmod 1777 "$NR/tmp"
+	mount --rbind /usr "$NR/usr"
+	mount -t proc proc "$NR/proc"
+	mount --rbind /dev "$NR/dev"
+	for l in bin sbin lib lib64 lib32; do
+		if [ -L "/$l" ]; then
+			ln -s "$(readlink "/$l")" "$NR/$l"
+		elif [ -d "/$l" ]; then
+			mkdir -p "$NR/$l"
+			mount --rbind "/$l" "$NR/$l"
+		fi
+	done
+	for d in "$REPO" "$(dirname "$UCODE")" ${UCODE_EXTRA_L:+$(dirname "$UCODE_EXTRA_L")}; do
+		[ -d "$NR$d" ] && continue
+		mkdir -p "$NR$d"
+		mount --rbind "$d" "$NR$d"
+	done
+	cp "$W/standin" "$NR/opt/trusttunnel_client/trusttunnel_client"
+	chmod 0755 "$NR/opt/trusttunnel_client" "$NR/opt/trusttunnel_client/trusttunnel_client"
+	printf 'root:x:0:0:root:/root:/bin/sh\nburrowtun:x:427:427:burrowtun:/var:/bin/false\nother:x:428:428:other:/var:/bin/false\n' \
+		> "$NR/etc/passwd"
+	printf 'root:x:0:\nburrowtun:x:427:\nother:x:428:\n' > "$NR/etc/group"
+	set +e
+	chroot "$NR" /bin/sh "$REPO/burrow/tests/engine/run.sh"
+	exit $?
+fi
+
+# ── inside the fresh root ───────────────────────────────────────────────
+set -u
+LIB="$REPO/burrow/files/usr/share/ucode"
+MOCKS="$REPO/burrow/tests/mocks"
+BIN=/opt/trusttunnel_client/trusttunnel_client
+TOP=/tmp/burrow-tunnel
+export BURROW_TUNNEL_DIR="$TOP"
+
+fails=0
+passes=0
+ok() {
+	echo "ok   $1"
+	passes=$((passes + 1))
+}
+fail() {
+	echo "FAIL $1"
+	[ -n "${2:-}" ] && echo "       - $2"
+	fails=$((fails + 1))
+}
+check() {
+	label="$1"
+	shift
+	if "$@" >/dev/null 2>&1; then ok "$label"; else fail "$label" "$*"; fi
+}
+refuse() {
+	label="$1"
+	shift
+	if "$@" >/dev/null 2>&1; then fail "$label" "succeeded: $*"; else ok "$label"; fi
+}
+eng() {
+	if [ -n "${UCODE_EXTRA_L:-}" ]; then
+		timeout 30 "$UCODE" -L "$MOCKS/*.uc" -L "$LIB/*.uc" -L "$UCODE_EXTRA_L" "$@" -S "$REPO/burrow/tests/engine/eng.uc"
+	else
+		timeout 30 "$UCODE" -L "$MOCKS/*.uc" -L "$LIB/*.uc" "$@" -S "$REPO/burrow/tests/engine/eng.uc"
+	fi
+}
+as() {
+	u="$1"
+	shift
+	setpriv --reuid "$u" --regid "$u" --clear-groups "$@"
+}
+# gone_within PID: whether the process ends within a second; one that does
+# not is killed, so no wait below can hang on an engine a stop missed.
+gone_within() {
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		kill -0 "$1" 2>/dev/null || return 0
+		sleep 0.1
+	done
+	kill -9 "$1" 2>/dev/null
+	return 1
+}
+field() {
+	sed -n "s/.*\"$1\": *\"\\([^\"]*\\)\".*/\\1/p"
+}
+
+# ── the run directory and the configuration ─────────────────────────────
+R=$(eng -D cmd=write -D iface=pv_main)
+CFG=$(echo "$R" | field path)
+GEN=$(echo "$R" | field gen)
+if [ -n "$CFG" ] && [ -f "$CFG" ]; then ok "the configuration is written: $CFG"
+else fail 'the configuration is written' "$R"; fi
+[ "$(stat -c '%a %U %G' "$TOP")" = '710 root burrowtun' ] && ok 'the run directory is 0710 root:burrowtun' ||
+	fail 'the run directory is 0710 root:burrowtun' "$(stat -c '%a %U %G' "$TOP")"
+[ "$(stat -c '%a %U %G' "$TOP/pv_main")" = '750 root burrowtun' ] && ok "the instance's directory is 0750 root:burrowtun" ||
+	fail "the instance's directory is 0750 root:burrowtun" "$(stat -c '%a %U %G' "$TOP/pv_main")"
+[ "$(stat -c '%a %U %G' "$CFG")" = '640 root burrowtun' ] && ok 'the configuration is 0640 root:burrowtun' ||
+	fail 'the configuration is 0640 root:burrowtun' "$(stat -c '%a %U %G' "$CFG")"
+check 'the engine user reads its configuration' as 427 cat "$CFG"
+refuse 'the engine user cannot list the run directory' as 427 ls "$TOP"
+refuse 'another user cannot read the configuration' as 428 cat "$CFG"
+refuse 'another user cannot enter the run directory' as 428 ls "$TOP/pv_main"
+refuse 'another user cannot list the run directory' as 428 ls "$TOP"
+
+# ── the binary, run as the target uid ───────────────────────────────────
+out=$(STANDIN_ONESHOT=1 as 427 "$BIN" -c "$CFG" 2>&1)
+case "$out" in *'standin uid=427 euid=427 gid=427 egid=427'*) ok "the engine runs as the engine user and accepts the configuration ($out)" ;;
+	*) fail 'the engine runs as the engine user and accepts the configuration' "$out" ;; esac
+out=$(STANDIN_ONESHOT=1 as 428 "$BIN" -c "$CFG" 2>&1)
+case "$out" in *'Permission denied'*) ok 'another uid cannot start the engine on that configuration' ;;
+	*) fail 'another uid cannot start the engine on that configuration' "$out" ;; esac
+sed 's/^killswitch_enabled = true$/killswitch_enabled = false/' "$CFG" > /tmp/mutated.toml
+chmod 0644 /tmp/mutated.toml
+out=$(STANDIN_ONESHOT=1 as 427 "$BIN" -c /tmp/mutated.toml 2>&1)
+case "$out" in *'refused'*) ok 'the stand-in refuses a configuration with the kill switch off' ;;
+	*) fail 'the stand-in refuses a configuration with the kill switch off' "$out" ;; esac
+R=$(eng -D cmd=write -D iface=pv_two -D bound_if=)
+case "$R" in *'"why"'*bound_if*) ok 'no uplink device: nothing is written' ;; *) fail 'no uplink device: nothing is written' "$R" ;; esac
+
+# ── the engine user and the check after a start ─────────────────────────
+case "$(eng -D cmd=preflight -D user=burrowtun)" in *'"uid": 427'*) ok 'preflight: the engine user' ;;
+	*) fail 'preflight: the engine user' ;; esac
+case "$(eng -D cmd=preflight -D user=root)" in *'"why"'*) ok 'preflight: root is refused' ;; *) fail 'preflight: root is refused' ;; esac
+as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+P1=$!
+sleep 0.3
+R=$(eng -D cmd=post_start -D pid=$P1 -D uid=427 -D gid=427)
+[ "$R" = null ] && ok "post-start: the running engine's ids are the engine user's ($P1)" ||
+	fail "post-start: the running engine's ids are the engine user's" "$R"
+kill $P1 2>/dev/null
+wait $P1 2>/dev/null
+"$BIN" -c "$CFG" >/dev/null 2>&1 &
+P2=$!
+sleep 0.3
+R=$(eng -D cmd=post_start -D pid=$P2 -D uid=427 -D gid=427)
+case "$R" in *'runs with Uid 0/0/0/0'*) ok "post-start: an engine running as root is refused ($R)" ;;
+	*) fail 'post-start: an engine running as root is refused' "$R" ;; esac
+kill $P2 2>/dev/null
+wait $P2 2>/dev/null
+
+# ── the stop: an engine procd respawned since it was observed ───────────
+R=$(eng -D cmd=write -D iface=pv_main -D bound_if=eth8)
+CFG2=$(echo "$R" | field path)
+as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+E1=$!
+sleep 0.2
+kill -9 $E1
+wait $E1 2>/dev/null
+as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+E2=$!
+sleep 0.2
+R=$(eng -D cmd=stop -D iface=pv_main -D gen="$GEN" -D deadline=300)
+case "$R" in *'"done": true'*) ok "stop: the engine respawned as $E2 after $E1 is found and stopped ($R)" ;;
+	*) fail 'stop: the respawned engine is found and stopped' "$R" ;; esac
+if gone_within $E2; then ok "stop: process $E2 is gone"; else fail "stop: process $E2 is gone"; fi
+wait $E2 2>/dev/null
+[ ! -e "$CFG" ] && [ -f "$CFG2" ] && ok "stop: only the stopped generation's file is deleted" ||
+	fail "stop: only the stopped generation's file is deleted" "$(ls -la "$TOP/pv_main")"
+# One that ignores TERM is killed.
+R=$(eng -D cmd=write -D iface=pv_main)
+STANDIN_IGNORE_TERM=1 as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+E3=$!
+sleep 0.2
+R=$(eng -D cmd=stop -D iface=pv_main -D gen="$GEN" -D deadline=200)
+gone_within $E3
+wait $E3 2>/dev/null
+case "$R" in *'"KILL"'*'"done": true'*|*'"done": true'*'"KILL"'*) ok 'stop: an engine that ignores TERM gets KILL' ;;
+	*) fail 'stop: an engine that ignores TERM gets KILL' "$R" ;; esac
+# A teardown removes every configuration of the instance.
+R=$(eng -D cmd=stop -D iface=pv_main -D teardown=clear -D deadline=100)
+[ -z "$(ls "$TOP/pv_main")" ] && ok 'stop, teardown: no configuration of the instance is left' ||
+	fail 'stop, teardown: no configuration of the instance is left' "$(ls "$TOP/pv_main")"
+
+# ── an existing configuration is taken only as it was written ───────────
+R=$(eng -D cmd=write -D iface=pv_main)
+CFG=$(echo "$R" | field path)
+R=$(eng -D cmd=write -D iface=pv_main)
+case "$R" in *'"path"'*) ok 'writing the same generation again keeps the file' ;; *) fail 'writing the same generation again keeps the file' "$R" ;; esac
+refuse 'after the repeated write, the engine user cannot write its configuration' as 427 sh -c "echo '# edit' >> $CFG"
+for c in '428:427 640 another owner' '0:428 640 another group' '0:427 660 mode 0660' '0:427 666 mode 0666'; do
+	set -- $c
+	chown "$1" "$CFG"
+	chmod "$2" "$CFG"
+	R=$(eng -D cmd=write -D iface=pv_main)
+	case "$R" in *'"why"'*) ok "the same generation, the file left with $3 $4: refused" ;;
+		*) fail "the same generation, the file left with $3 $4: refused" "$R" ;; esac
+done
+chown 0:427 "$CFG"
+chmod 0640 "$CFG"
+grep -q '# edit' "$CFG" && fail 'the configuration was never edited' || ok 'the configuration was never edited'
+
+# ── a stop deletes nothing through what is not the instance's ───────────
+mkdir -p /tmp/foreign
+GEN=$(eng -D cmd=write -D iface=pv_main | field gen)
+printf 'FOREIGN\n' > "/tmp/foreign/engine-$GEN.toml"
+ln -s /tmp/foreign "$TOP/pv_foreign"
+R=$(eng -D cmd=stop -D iface=pv_foreign -D teardown=delete -D deadline=100)
+case "$R" in *'"debt"'*) ok 'stop through a symlinked instance directory: a stop debt' ;;
+	*) fail 'stop through a symlinked instance directory: a stop debt' "$R" ;; esac
+[ -f "/tmp/foreign/engine-$GEN.toml" ] && ok 'and the file behind it is kept' || fail 'and the file behind it is kept'
+rm "$TOP/pv_foreign"
+eng -D cmd=write -D iface=pv_other >/dev/null
+chown 428 "$TOP/pv_other"
+R=$(eng -D cmd=stop -D iface=pv_other -D teardown=clear -D deadline=100)
+case "$R" in *'"debt"'*'not owned by root'*) ok 'stop with an instance directory of another user: a stop debt' ;;
+	*) fail 'stop with an instance directory of another user: a stop debt' "$R" ;; esac
+[ -n "$(ls "$TOP/pv_other")" ] && ok 'and nothing in it is deleted' || fail 'and nothing in it is deleted'
+mkdir -p /tmp/real2
+mv "$TOP" /tmp/real2/burrow-tunnel
+ln -s real2 /tmp/lnk2
+R=$(BURROW_TUNNEL_DIR=/tmp/lnk2/burrow-tunnel eng -D cmd=stop -D iface=pv_main -D teardown=clear -D deadline=100)
+case "$R" in *'"debt"'*symlink*) ok 'stop under a symlinked ancestor: a stop debt' ;;
+	*) fail 'stop under a symlinked ancestor: a stop debt' "$R" ;; esac
+[ -n "$(ls /tmp/real2/burrow-tunnel/pv_main)" ] && ok 'and nothing under it is deleted' || fail 'and nothing under it is deleted'
+rm /tmp/lnk2
+mv /tmp/real2/burrow-tunnel "$TOP"
+
+# ── the binary under a symlinked directory ─────────────────────────────
+# /opt kept elsewhere and linked back: the kernel reports the engine's
+# binary by its resolved path, and the stop must still find the engine.
+mkdir -p /store-opt
+mv /opt/trusttunnel_client /store-opt/
+rmdir /opt
+ln -s /store-opt /opt
+R=$(eng -D cmd=write -D iface=pv_main)
+CFG=$(echo "$R" | field path)
+GEN=$(echo "$R" | field gen)
+as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+E4=$!
+sleep 0.2
+exe=$(readlink /proc/$E4/exe)
+case "$exe" in /store-opt/*) ok "the engine's binary reads as its resolved path ($exe)" ;;
+	*) fail "the engine's binary reads as its resolved path" "$exe" ;; esac
+R=$(eng -D cmd=stop -D iface=pv_main -D gen="$GEN" -D deadline=200)
+case "$R" in *'"done": true'*"$E4"*) ok "stop: the engine under the symlinked directory is found and stopped ($R)" ;;
+	*) fail 'stop: the engine under the symlinked directory is found and stopped' "$R" ;; esac
+if gone_within $E4; then ok "stop: process $E4 is gone"; else fail "stop: process $E4 is gone"; fi
+wait $E4 2>/dev/null
+rm /opt
+mkdir /opt
+mv /store-opt/trusttunnel_client /opt/
+chmod 0755 /opt
+
+# ── the engine is the engine user's process naming its configuration ────
+# Whatever its binary has become: renamed aside and a new file put at the
+# path (an upgrade by rename), or replaced (it reads "(deleted)").
+for how in renamed replaced; do
+	R=$(eng -D cmd=write -D iface=pv_main)
+	CFG=$(echo "$R" | field path)
+	GEN=$(echo "$R" | field gen)
+	as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+	E5=$!
+	sleep 0.2
+	if [ "$how" = renamed ]; then
+		mv "$BIN" "$BIN.old"
+		cp "$BIN.old" "$BIN"
+	else
+		cp "$BIN" "$BIN.new"
+		mv "$BIN.new" "$BIN"
+	fi
+	exe=$(readlink /proc/$E5/exe)
+	R=$(eng -D cmd=stop -D iface=pv_main -D gen="$GEN" -D deadline=200)
+	case "$R" in *'"done": true'*"$E5"*) ok "stop: an engine whose binary was $how ($exe) is found and stopped" ;;
+		*) fail "stop: an engine whose binary was $how is found and stopped" "$exe: $R" ;; esac
+	if gone_within $E5; then ok "stop: process $E5 is gone"; else fail "stop: process $E5 is gone"; fi
+	wait $E5 2>/dev/null
+	rm -f "$BIN.old"
+done
+# A process of another user whose command line names the configuration is
+# not the engine: left alone, never signalled.
+R=$(eng -D cmd=write -D iface=pv_main)
+CFG=$(echo "$R" | field path)
+GEN=$(echo "$R" | field gen)
+setpriv --reuid 428 --regid 428 --clear-groups sh -c 'while :; do /bin/sleep 1; done' other "$CFG" >/dev/null 2>&1 &
+O1=$!
+sleep 0.2
+R=$(eng -D cmd=stop -D iface=pv_main -D gen="$GEN" -D deadline=200)
+case "$R" in *'"done": true'*'"signalled": [ ]'*) ok "stop: a process of another user naming the configuration is left alone ($R)" ;;
+	*) fail 'stop: a process of another user naming the configuration is left alone' "$R" ;; esac
+kill -0 $O1 2>/dev/null && ok 'and it still runs' || fail 'and it still runs'
+kill $O1 2>/dev/null
+wait $O1 2>/dev/null
+
+# ── a write on a full filesystem ────────────────────────────────────────
+mkdir -p /tmp/full
+mount -t tmpfs -o size=64k,mode=0755 tmpfs /tmp/full
+R=$(BURROW_TUNNEL_DIR=/tmp/full/burrow-tunnel eng -D cmd=ensure -D iface=pv_main)
+dd if=/dev/zero of=/tmp/full/fill bs=4k 2>/dev/null
+R=$(BURROW_TUNNEL_DIR=/tmp/full/burrow-tunnel eng -D cmd=write -D iface=pv_main)
+case "$R" in *'"why"'*) ok 'a write on a full filesystem is refused' ;; *) fail 'a write on a full filesystem is refused' "$R" ;; esac
+[ -z "$(ls -A /tmp/full/burrow-tunnel/pv_main)" ] && ok 'and nothing is left in the instance directory' ||
+	fail 'and nothing is left in the instance directory' "$(ls -lA /tmp/full/burrow-tunnel/pv_main)"
+rm -f /tmp/full/fill
+R=$(BURROW_TUNNEL_DIR=/tmp/full/burrow-tunnel eng -D cmd=write -D iface=pv_main)
+case "$R" in *'"path"'*) ok 'the same generation is written once there is room' ;;
+	*) fail 'the same generation is written once there is room' "$R" ;; esac
+umount /tmp/full
+
+# ── after a start: supplementary groups and capabilities ───────────────
+R=$(eng -D cmd=write -D iface=pv_main)
+CFG=$(echo "$R" | field path)
+setpriv --reuid 427 --regid 427 --groups 0 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+P3=$!
+sleep 0.3
+R=$(eng -D cmd=post_start -D pid=$P3 -D uid=427 -D gid=427)
+case "$R" in *"root's group"*) ok "post-start: an engine with root's group among its groups is refused ($R)" ;;
+	*) fail "post-start: an engine with root's group among its groups is refused" "$R" ;; esac
+kill $P3 2>/dev/null
+wait $P3 2>/dev/null
+setpriv --reuid 427 --regid 427 --clear-groups --inh-caps +net_admin,+net_raw --ambient-caps +net_admin,+net_raw \
+	"$BIN" -c "$CFG" >/dev/null 2>&1 &
+P4=$!
+sleep 0.3
+caps=$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/$P4/status)
+R=$(eng -D cmd=post_start -D pid=$P4 -D uid=427 -D gid=427)
+case "$R" in *'holds capabilities'*) ok "post-start: an engine holding capabilities ($caps) is refused" ;;
+	*) fail 'post-start: an engine holding capabilities is refused' "CapEff $caps: $R" ;; esac
+kill $P4 2>/dev/null
+wait $P4 2>/dev/null
+
+# ── the run directory as the publisher makes it ────────────────────────
+# Before any engine, the publisher makes the run directory root:root 0710:
+# only root can write to it, so a stop goes through it.
+mkdir -m 0710 /tmp/pubtop
+TOPS="$(stat -c '%a %U:%G' /tmp/pubtop)"
+mkdir -m 0710 /tmp/pubtop/burrow-tunnel
+R=$(BURROW_TUNNEL_DIR=/tmp/pubtop/burrow-tunnel eng -D cmd=stop -D iface=pv_main -D gen="$GEN")
+case "$R" in *'"done": true'*) ok "stop under the publisher's run directory ($TOPS), nothing of the instance there: done" ;;
+	*) fail "stop under the publisher's run directory, nothing of the instance there: done" "$R" ;; esac
+mkdir -m 0750 /tmp/pubtop/burrow-tunnel/pv_main
+chgrp 427 /tmp/pubtop/burrow-tunnel/pv_main
+printf 'x\n' > "/tmp/pubtop/burrow-tunnel/pv_main/engine-$GEN.toml"
+R=$(BURROW_TUNNEL_DIR=/tmp/pubtop/burrow-tunnel eng -D cmd=stop -D iface=pv_main -D gen="$GEN")
+case "$R" in *'"done": true'*) [ ! -e "/tmp/pubtop/burrow-tunnel/pv_main/engine-$GEN.toml" ] &&
+		ok "stop under the publisher's run directory: the generation's file is deleted" ||
+		fail "stop under the publisher's run directory: the generation's file is deleted" ;;
+	*) fail "stop under the publisher's run directory: the generation's file is deleted" "$R" ;; esac
+chmod 0770 /tmp/pubtop/burrow-tunnel
+printf 'x\n' > "/tmp/pubtop/burrow-tunnel/pv_main/engine-$GEN.toml"
+R=$(BURROW_TUNNEL_DIR=/tmp/pubtop/burrow-tunnel eng -D cmd=stop -D iface=pv_main -D gen="$GEN")
+case "$R" in *'"debt"'*) [ -e "/tmp/pubtop/burrow-tunnel/pv_main/engine-$GEN.toml" ] &&
+		ok 'a run directory its group may write to: a stop debt, nothing deleted' ||
+		fail 'a run directory its group may write to: a stop debt, nothing deleted' ;;
+	*) fail 'a run directory its group may write to: a stop debt, nothing deleted' "$R" ;; esac
+
+# ── ancestors ───────────────────────────────────────────────────────────
+mkdir -p /tmp/real
+ln -s real /tmp/lnk
+R=$(BURROW_TUNNEL_DIR=/tmp/lnk/burrow-tunnel eng -D cmd=ensure -D iface=pv_main)
+case "$R" in *'"why"'*symlink*) ok 'a symlinked ancestor of the run directory is refused' ;;
+	*) fail 'a symlinked ancestor of the run directory is refused' "$R" ;; esac
+mkdir -p /tmp/open
+chmod 0777 /tmp/open
+R=$(BURROW_TUNNEL_DIR=/tmp/open/burrow-tunnel eng -D cmd=ensure -D iface=pv_main)
+case "$R" in *'"why"'*writable*) ok 'a writable ancestor of the run directory is refused' ;;
+	*) fail 'a writable ancestor of the run directory is refused' "$R" ;; esac
+[ ! -e /tmp/real/burrow-tunnel ] && [ ! -e /tmp/open/burrow-tunnel ] && ok 'and nothing was created under either' ||
+	fail 'and nothing was created under either'
+# The run directory itself, or the instance's, left by another user.
+mkdir -p /tmp/own/burrow-tunnel /tmp/own2/burrow-tunnel/pv_main
+chown 428 /tmp/own/burrow-tunnel /tmp/own2/burrow-tunnel/pv_main
+R=$(BURROW_TUNNEL_DIR=/tmp/own/burrow-tunnel eng -D cmd=ensure -D iface=pv_main)
+case "$R" in *'"why"'*'/tmp/own/burrow-tunnel is not owned by root'*) ok 'a run directory of another user is refused' ;;
+	*) fail 'a run directory of another user is refused' "$R" ;; esac
+R=$(BURROW_TUNNEL_DIR=/tmp/own2/burrow-tunnel eng -D cmd=ensure -D iface=pv_main)
+case "$R" in *'"why"'*'pv_main is not owned by root'*) ok "an instance's directory of another user is refused" ;;
+	*) fail "an instance's directory of another user is refused" "$R" ;; esac
+[ "$(stat -c %u /tmp/own/burrow-tunnel /tmp/own2/burrow-tunnel/pv_main | sort -u)" = 428 ] &&
+	ok 'and neither is taken over' || fail 'and neither is taken over'
+mkdir -p /tmp/hand
+chown 428 /tmp/hand
+R=$(BURROW_TUNNEL_DIR=/tmp/hand/burrow-tunnel eng -D cmd=ensure -D iface=pv_main)
+case "$R" in *'"why"'*'owned by root'*) ok 'an ancestor of another user is refused' ;;
+	*) fail 'an ancestor of another user is refused' "$R" ;; esac
+
+echo
+echo "$passes passed, $fails failed"
+[ "$fails" = 0 ] && echo 'ALL ENGINE UID TESTS PASSED' || echo 'FAILURES: '"$fails"
+[ "$fails" = 0 ]

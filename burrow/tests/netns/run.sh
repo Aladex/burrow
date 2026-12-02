@@ -711,6 +711,35 @@ ip rule add iif br-guest lookup 100 priority 20000
 ip link del fresh0
 R=$(pub update)
 check "the guest back with the first instance on its bridge ($R)" table_has '"br-guest" . "pv_main"'
+# The guest deleted from the configuration while netifd still has it (not
+# applied): its clients may still be on the bridge, so it stays guarded;
+# once netifd no longer has it, it is released.
+echo "── [$(date +%s)] a protected network deleted"
+ip rule del iif br-guest lookup 100 priority 20000
+refuse 'deleted: control, without steering the guest does not reach the WAN' pings guest 198.51.100.10
+nsx wan nft add table inet probe_d
+nsx wan nft add chain inet probe_d in '{ type filter hook input priority -300; policy accept; }'
+nsx wan nft add rule inet probe_d in ip saddr 192.168.3.2 icmp type echo-request counter
+cp "$W/uci.json" "$W/uci.saved"
+cp "$W/dump.json" "$W/dump.saved"
+cp "$W/tunnel/pubstate.json" "$W/pub.saved"
+sed -i '/^  "guest": { ".type": "interface", "proto": "static", "device": "br-guest" },$/d' "$W/uci.json"
+R=$(pub update)
+check "deleted, not applied: the bridge stays guarded ($R)" table_has '"br-guest" . "pv_main"'
+refuse 'deleted, not applied: the guest still does not reach the WAN' pings guest 198.51.100.10
+n=$(nsx wan nft list chain inet probe_d in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
+if [ "${n:-1}" = 0 ]; then ok 'deleted, not applied: no echo request of the guest reached the WAN'
+else fail 'deleted, not applied: no echo request of the guest reached the WAN' "$n arrived; publish: $R"; fi
+sed -i '/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest" },/d' "$W/dump.json"
+R=$(pub update)
+refuse "deleted and applied (netifd no longer has it): the bridge is released ($R)" table_has '"br-guest"'
+cp "$W/uci.saved" "$W/uci.json"
+cp "$W/dump.saved" "$W/dump.json"
+cp "$W/pub.saved" "$W/tunnel/pubstate.json"
+nsx wan nft delete table inet probe_d
+ip rule add iif br-guest lookup 100 priority 20000
+R=$(pub update)
+check "the guest configured again ($R)" table_has '"br-guest" . "pv_main"'
 
 echo "── [$(date +%s)] the protected guest"
 need_table 'protect_dns4'

@@ -44,7 +44,9 @@ if (getenv('PVT_PUBLISH_CHILD') != '1') {
 		'esac\n' +
 		'[ -f "$f" ] && cat "$f" || exit 1\n');
 	chmod(BIN + '/ip', 0o755);
-	let p = popen('PVT_PUBLISH_CHILD=1 BURROW_TUNNEL_DIR=' + RUN + '/burrow-tunnel BURROW_TEST_ROOT=' + RUN +
+	// A strict umask: what the publisher creates must have its modes
+	// whatever the umask leaves.
+	let p = popen('umask 077; PVT_PUBLISH_CHILD=1 BURROW_TUNNEL_DIR=' + RUN + '/burrow-tunnel BURROW_TEST_ROOT=' + RUN +
 		'/publish-root PATH=' + BIN + ':' + getenv('PATH') + ' ' + getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') +
 		' -S ' + sourcepath() + ' 2>&1; echo "rc=$?"', 'r');
 	let out = p.read('all');
@@ -197,6 +199,19 @@ const MAIN = { '.type': 'instance', interface: 'pv_main', enabled: '1', source_n
 const TWO = { '.type': 'instance', interface: 'pv_two', enabled: '1', source_network: [ 'kids' ],
 	routing_table: 'pv_two' };
 const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network: [ 'iot' ], routing_table: 'wgt' };
+
+// ── the run directory, as the publisher makes it ─────────────────────────
+// root:root 0710 whatever the umask (this child runs under umask 077): the
+// stop of an engine goes through it only as only root can write to it.
+{
+	reset();
+	config({ main: MAIN });
+	require('fs').popen('rm -rf ' + TUNNEL_DIR).close();
+	PUB.publish('update');
+	let st = stat(TUNNEL_DIR);
+	ok('the publisher makes the run directory 0710, whatever the umask', st != null && (st.mode & 0o7777) == 0o710,
+		st ? sprintf('%o', st.mode & 0o7777) : null);
+}
 
 // ── nothing to protect: nothing is done to nft at all ────────────────────
 {
@@ -773,10 +788,11 @@ reset();
 //   (a) the router's own lookup goes out through the device,
 //   (b) netifd shows the network up on another device,
 //   (c) no enabled instance lists the network,
-//   (d) a draining instance still holds it (then it is guarded anyway).
+//   (d) a draining instance still holds it (then it is guarded anyway),
+//   (e) the network is deleted and netifd answers without it.
 // Each row is a start state and its transitions; after every publication
 // each binding of the state before it is checked: guarded, or which of
-// (a)-(c) holds, computed here from the inputs, and that it is the one the
+// (a)-(c) or (e) holds, computed here from the inputs, and that it is the one the
 // row expects. Every row runs with the instances named in both orders.
 {
 	dev('br-new', { linkinfo: { info_kind: 'bridge' } });
@@ -847,6 +863,29 @@ reset();
 		[ 'a move pending, then the old device the router\'s way out', [ { cfg: A1, live: 'br-guest' },
 			{ cfg: A1, ...MOVE, want: { 'br-guest': 'guarded' } },
 			{ cfg: A1, ...MOVE, way_out: 'br-guest', want: { 'br-guest': 'a', 'br-new': 'guarded' } } ] ],
+		[ 'the network deleted and the deletion applied', [ { cfg: A1, live: 'br-guest' },
+			{ cfg: A1, gone: true, want: { 'br-guest': 'e' } } ] ],
+		[ 'the network deleted, netifd still showing it up', [ { cfg: A1, live: 'br-guest' },
+			{ cfg: A1, gone: true, live: 'br-guest', want: { 'br-guest': 'guarded' } },
+			{ cfg: A1, gone: true, want: { 'br-guest': 'e' } } ] ],
+		[ 'the network deleted, netifd still has it but down', [ { cfg: A1, live: 'br-guest' },
+			{ cfg: A1, gone: true, down: 'br-guest', want: { 'br-guest': 'guarded' } } ] ],
+		[ 'the network deleted, netifd not answering', [ { cfg: A1, live: 'br-guest' },
+			{ cfg: A1, gone: true, nodump: true, want: { 'br-guest': 'guarded' } } ] ],
+		[ 'the network deleted and applied, another instance listing it too', [ { cfg: A1, live: 'br-guest' },
+			{ cfg: { A: inst('pv_main', [ 'guest' ], OFF), B: inst('pv_two', [ 'guest' ]) }, gone: true,
+			  want: { 'br-guest': 'e' } } ] ],
+		[ 'the network\'s device gone from the system, the network still configured', [ { cfg: A1, live: 'br-guest' },
+			{ cfg: A1, nodev: true, live: 'br-guest', want: { 'br-guest': 'guarded' } } ] ],
+		[ 'two instances listing the network of a disabled owner: the previous owner keeps it', [
+			{ cfg: { A: inst('pv_main', [ 'guest' ]) } },
+			{ cfg: { A: inst('pv_main', [ 'guest' ]), B: inst('pv_two', [ 'guest' ]) },
+			  want: { 'br-guest': 'guarded' }, by: { 'br-guest': 'pv_main' } } ] ],
+		[ 'two instances listing the network of a released owner: the first of them by name keeps it', [
+			{ cfg: { A: inst('pv_main', [ 'guest' ]), B: inst('pv_two', [ 'kids' ]), C: inst('pv_three', [ 'iot' ]) } },
+			{ cfg: { A: inst('pv_main', [ 'guest' ], OFF), B: inst('pv_two', [ 'kids', 'guest' ]),
+				C: inst('pv_three', [ 'iot', 'guest' ]) },
+			  want: { 'br-guest': 'guarded', 'br-kids': 'guarded', 'br-iot': 'guarded' }, first: { 'br-guest': [ 'B', 'C' ] } } ] ],
 		[ 'three instances, one disabled and its network taken by the third', [
 			{ cfg: { A: inst('pv_main', [ 'guest' ]), B: inst('pv_two', [ 'kids' ]), C: inst('pv_three', [ 'iot' ]) } },
 			{ cfg: { A: inst('pv_main', [ 'guest' ], OFF), B: inst('pv_two', [ 'kids' ]),
@@ -874,7 +913,11 @@ reset();
 				let g = { '.type': 'interface', proto: 'static', device: st.guest_dev || 'br-guest' };
 				if (st.gateway)
 					g.gateway = '192.168.3.254';
-				config(bur, network({ guest: g, ...TUNS }));
+				config(bur, network({ guest: st.gone ? null : g, ...TUNS }));
+				if (st.nodev)
+					unlink(BIN + '/link-br-guest.json');
+				else
+					dev('br-guest', { linkinfo: { info_kind: 'bridge' } });
 				let own = {};
 				for (let t in (st.own || []))
 					own[t] = { iface: t, kind: 'process', state: 'active' };
@@ -885,9 +928,10 @@ reset();
 				kclear();
 				if (st.way_out)
 					kroute('4', 'self', { dst: '1.1.1.1', dev: st.way_out });
-				dump = { interface: [ ...saved.interface,
+				dump = st.nodump ? null : { interface: [ ...saved.interface,
 					...(st.live ? [ { interface: 'guest', up: true, proto: 'static', l3_device: st.live,
-						device: st.live } ] : []) ] };
+						device: st.live } ] : []),
+					...(st.down ? [ { interface: 'guest', up: false, proto: 'static', device: st.down } ] : []) ] };
 				let before = [];
 				for (let o, oi in ((pubstate() || {}).instances || {}))
 					for (let c in (oi.last_safe_claims || []))
@@ -902,7 +946,9 @@ reset();
 					for (let k, v in st.cfg)
 						if (v.enabled != '0' && index(v.source_network, c.net) >= 0)
 							listed = true;
-					let excuse = !listed ? 'c' : (st.way_out == c.dev) ? 'a'
+					let excuse = !listed ? 'c'
+						: (c.net == 'guest' && st.gone && !st.nodump && st.live == null && st.down == null) ? 'e'
+						: (st.way_out == c.dev) ? 'a'
 						: (c.net == 'guest' && st.live != null && st.live != c.dev) ? 'b' : null;
 					let status = guarded ? 'guarded' : excuse;
 					ok(label + ': ' + c.net + ' on ' + c.dev + ' is ' + (st.want[c.dev] || '?') +
@@ -911,14 +957,35 @@ reset();
 				}
 				for (let d, t in (st.by || {}))
 					ok(label + ': ' + d + ' is guarded by ' + t, has(kernel, '"' + d + '" . "' + t + '"'), kernel);
+				for (let d, letters in (st.first || {})) {
+					let n0 = sort(map(letters, (l) => name[l]))[0];
+					let t = st.cfg[filter(letters, (l) => name[l] == n0)[0]].interface;
+					ok(label + ': ' + d + ' is guarded by the first by name (' + n0 + ', ' + t + ')',
+						has(kernel, '"' + d + '" . "' + t + '"'), kernel);
+				}
 			}
 		}
 	}
 	kclear();
 	unlink(STATE + '/tunnels.json');
 	dump = saved;
+	dev('br-guest', { linkinfo: { info_kind: 'bridge' } });
 	unlink(BIN + '/link-br-new.json');
 	unlink(BIN + '/members-br-new.json');
+	reset();
+}
+
+// Two enabled instances listing one network are both refused it: neither
+// is given the network, so which of them keeps an old binding is never a
+// question of admission.
+{
+	kclear();
+	reset();
+	config({ main: MAIN, two: { ...TWO, source_network: [ 'guest' ] } });
+	PUB.publish('update');
+	let ps = pubstate();
+	ok('two enabled instances listing one network: neither is admitted to it', !has(kernel, '"br-guest"') &&
+		length(ps.instances.main.claim_refused) == 1 && length(ps.instances.two.claim_refused) == 1, ps.instances);
 	reset();
 }
 

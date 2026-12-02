@@ -274,6 +274,8 @@ define Package/burrow/install
 
 	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow
 	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/*.uc $(1)/usr/share/ucode/burrow/
+	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/engine
+	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/engine/*.uc $(1)/usr/share/ucode/burrow/engine/
 	$(SED) "s|^const VERSION = .*|const VERSION = '$(PKG_VERSION)-r$(PKG_RELEASE)';|" \
 		$(1)/usr/share/ucode/burrow/common.uc
 

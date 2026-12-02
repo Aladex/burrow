@@ -26,7 +26,8 @@
 //      starts stays guarded when it ends unless the kernel routes the
 //      router's own way out through its device (routing.kernel_way_out),
 //      netifd shows its network up on another device, no enabled instance
-//      lists its network any more, or a draining instance still holds it;
+//      lists its network any more, its network is deleted and netifd no
+//      longer has it, or a draining instance still holds it;
 //      one nothing else guards is attached to an enabled instance that
 //      lists its network.
 //   4. Render the whole table from every instance's state, whoever asked.
@@ -56,7 +57,7 @@
 
 'use strict';
 
-import { readfile, writefile, mkdir, stat, unlink } from 'fs';
+import { readfile, writefile, mkdir, chmod, stat, unlink } from 'fs';
 import { cursor } from 'uci';
 
 const _common = require('burrow.common');
@@ -116,9 +117,11 @@ function save_json(path, v) {
 	return _common.atomic_write(path, sprintf('%J', v), 0o600);
 }
 
+// A directory of the publisher's, created with `mode` exactly (not as the
+// umask leaves it) when it is missing.
 function ensure_dir(path, mode) {
-	if (!stat(path))
-		mkdir(path, mode);
+	if (!stat(path) && mkdir(path, mode))
+		chmod(path, mode);
 	return stat(path) != null;
 }
 
@@ -247,7 +250,6 @@ function publish_locked(mode, opts) {
 			held[n] = map(last, (c) => c.dev);
 	}
 	let instances = {};
-	let given = {};   // network -> the instance admission gave it to
 	for (let n in names) {
 		let prev = ps.instances[n] || {};
 		let last = (type(prev.last_safe_claims) == 'array') ? prev.last_safe_claims : [];
@@ -267,9 +269,6 @@ function publish_locked(mode, opts) {
 			// is not given again is the invariant pass's (below).
 			inst.last_safe_claims = map(adm.admitted, (a) => ({ net: a.net, dev: a.device }));
 			inst.claim_refused = adm.refused;
-			for (let a in adm.admitted)
-				if (given[a.net] == null)
-					given[a.net] = n;
 			instances[n] = inst;
 			continue;
 		}
@@ -296,11 +295,14 @@ function publish_locked(mode, opts) {
 	//       released it, or its last owner is released in full);
 	//   (d) an instance that is still draining holds the device (it guards
 	//       it anyway).
+	//   (e) the network is deleted and netifd no longer has it.
 	// Every other binding nothing guards now is attached to an enabled
-	// instance that lists the network: the one admission gave the network
-	// to, else the one it was bound to, else the first by name. This one
-	// pass covers a refused claim, a move not yet applied, and a network
-	// handed between instances, in any combination.
+	// instance that lists the network: the one it was bound to, else the
+	// first by name. (Had admission given the network to an instance, that
+	// one would be the only one listing it: two instances listing one
+	// network are both refused.) This one pass covers a refused claim, a
+	// move not yet applied, and a network handed between instances, in any
+	// combination.
 	//
 	// Configuration alone never drops a binding. The costs: when the guest
 	// is turned into the way out, traffic routed there is cut between
@@ -326,6 +328,16 @@ function publish_locked(mode, opts) {
 				index(procs[x].source_networks || [], c.net) >= 0);
 			if (!length(listing))
 				continue;
+			// (e) The network is gone: deleted from the configuration, and
+			// the deletion applied (netifd answered and has no interface of
+			// that name). While netifd still has it, or has not answered,
+			// its clients may still be on the device.
+			if (uci.get('network', c.net) != 'interface' && type(data) == 'object' &&
+			    type(data.interface) == 'array' &&
+			    !length(filter(data.interface, (x) => type(x) == 'object' && x.interface == c.net))) {
+				_common.log(sprintf('%s: the claim of %s on %s is released: the network is deleted', o, c.net, c.dev));
+				continue;
+			}
 			let ev = _routing.kernel_way_out(c.dev);
 			if (ev != null) {
 				_common.log(sprintf('%s: the claim of %s on %s is dropped: %s', o, c.net, c.dev, ev));
@@ -337,7 +349,7 @@ function publish_locked(mode, opts) {
 					c.net, c.dev, now_on));
 				continue;
 			}
-			let to = (given[c.net] != null) ? given[c.net] : (index(listing, o) >= 0) ? o : listing[0];
+			let to = (index(listing, o) >= 0) ? o : listing[0];
 			push(instances[to].last_safe_claims, { net: c.net, dev: c.dev });
 			_common.log(sprintf('%s: %s on %s stays guarded%s: %s', to, c.net, c.dev,
 				(to == o) ? '' : ' (it was ' + o + '\'s)',

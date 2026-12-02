@@ -1,0 +1,80 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// /etc/init.d/burrow-tunnel at boot: the engine user's group gets the TUN
+// device (it is 0600 root:root on devtmpfs after every boot, and the engine
+// runs unprivileged), and the publisher runs. Only when the device is there
+// and the group exists; nothing else changes. The script runs in a shell
+// with its paths moved into a scratch directory and chgrp, chmod, logger
+// and the publisher recorded.
+
+'use strict';
+
+import { writefile, readfile, mkdir, popen, symlink, unlink, chmod } from 'fs';
+
+let fails = 0;
+function ok(label, cond, detail) {
+	if (cond) {
+		printf('ok   %s\n', label);
+	} else {
+		fails++;
+		printf('FAIL %s\n', label);
+		if (detail != null)
+			printf('       - %s\n', (type(detail) == 'string') ? detail : sprintf('%J', detail));
+	}
+}
+function sh(cmd) {
+	let p = popen(cmd + ' 2>&1', 'r');
+	let o = p.read('all');
+	p.close();
+	return o;
+}
+
+const T = getenv('BURROW_RUN_DIR') + '/tun-grant';
+const INIT = sourcepath(0, true) + '/../files/etc/init.d/burrow-tunnel';
+sh('rm -rf ' + T);
+mkdir(T);
+mkdir(T + '/bin');
+for (let c in [ 'chgrp', 'chmod', 'logger' ]) {
+	writefile(T + '/bin/' + c, '#!/bin/sh\necho "' + c + ' $*" >> "' + T + '/log"\n');
+	chmod(T + '/bin/' + c, 0o755);
+}
+writefile(T + '/publish', '#!/bin/sh\necho "publish $*" >> "' + T + '/log"\n');
+chmod(T + '/publish', 0o755);
+let script = readfile(INIT);
+script = replace(script, '/dev/net/tun', T + '/tun');
+script = replace(script, '/etc/group', T + '/group');
+script = replace(script, '/usr/libexec/burrow-publish', T + '/publish');
+writefile(T + '/burrow-tunnel', script);
+ok('the init script names the device, the group file and the publisher', index(script, T + '/tun') >= 0 &&
+	index(script, T + '/group') >= 0 && index(script, T + '/publish') >= 0);
+
+function run() {
+	unlink(T + '/log');
+	sh('PATH=' + T + '/bin:$PATH sh -c ". ' + T + '/burrow-tunnel; start_service"');
+	return readfile(T + '/log') || '';
+}
+
+for (let c in [
+	[ 'the device and the group are there', 'char', 'root:x:0:\nburrowtun:x:427:\n', true ],
+	[ 'no engine user\'s group', 'char', 'root:x:0:\n', false ],
+	[ 'a group whose name only starts like it', 'char', 'root:x:0:\nburrowtun2:x:428:\n', false ],
+	[ 'no TUN device', null, 'root:x:0:\nburrowtun:x:427:\n', false ],
+	[ 'a regular file where the device should be', 'file', 'root:x:0:\nburrowtun:x:427:\n', false ]
+]) {
+	unlink(T + '/tun');
+	if (c[1] == 'char')
+		symlink('/dev/null', T + '/tun');
+	else if (c[1] == 'file')
+		writefile(T + '/tun', '');
+	writefile(T + '/group', c[2]);
+	let log = run();
+	if (c[3])
+		ok(c[0] + ': the group gets the device, 0660', index(log, 'chgrp burrowtun ' + T + '/tun\n') >= 0 &&
+			index(log, 'chmod 0660 ' + T + '/tun\n') >= 0, log);
+	else
+		ok(c[0] + ': the device is left alone', index(log, 'chgrp') < 0 && index(log, 'chmod') < 0, log);
+	ok(c[0] + ': the publisher runs at boot', index(log, 'publish boot\n') >= 0, log);
+}
+
+printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL TUN GRANT TESTS PASSED');
+exit(fails ? 1 : 0);
