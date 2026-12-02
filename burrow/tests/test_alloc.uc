@@ -424,6 +424,13 @@ for (let c in [
 	ok('the allocation-only record goes, a live one stays, a registration stays without its allocation',
 		R.all().a == null && R.all().b != null && R.all().c && R.all().c.alloc == null &&
 		type(R.all().c.registration) == 'object', R.all());
+	// Nothing left to release: the store is not written (the tick sweeps
+	// every half minute, on flash).
+	let writes = 0, real_write = R.io.write_store;
+	R.io.write_store = function(all) { writes++; return real_write(all); };
+	eq('a sweep with nothing to release releases nothing', AL.reap(), 0);
+	eq('and does not write the store', writes, 0);
+	R.io.write_store = real_write;
 }
 // The provider failed and the release could not be written (store read-only
 // or full): the reservation stays, the same instance takes it up again in its

@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: MIT
+// The instance reconcile of a process tunnel: what its engine should be
+// doing now, written as its intent, and the publication that carries it
+// out. Under the instance lock (burrow.registration with_instance).
+//
+//   1. Observe: the settings, what the publisher recorded (claims,
+//      activation, the engine's identity, backoff), the TUN, the provider.
+//   2. Derive the uplink: the device the router reaches the endpoint
+//      through (bound_if) and what an engine may send through it besides
+//      its own packets (the envelope, burrow.routing uplink_envelope). Here,
+//      never in the publisher.
+//   3. Decide intent.run. An instance that is not a process instance is
+//      not reconciled at all: nothing is written, nothing published. The
+//      first rule that fails sets run = false, with its reason:
+//        1. disabled or uninstalling;
+//        2. a claim refused or not activated (the activation commit,
+//           burrow.activation, is tried here);
+//        3. the profile invalid;
+//        4. the uplink unsupported or unresolved;
+//        5. the engine user's preflight failed;
+//        6. not ready to attach: no TUN owned by the engine user, up, with
+//           its MTU;
+//        7. backed off;
+//        8. the provider or its credentials unavailable: the generation that
+//           runs is kept while it runs (render_unavailable), else stop;
+//        9. otherwise run = true, with the rendered generation.
+//   4. Write the intent, with the generation's configuration written as
+//      burrow.engine write_config leaves it (re-written when it is missing,
+//      whether or not the generation changed), then publish('update'),
+//      unless rule 2's publication already carried an intent that did not
+//      change. The publisher stops an old generation before it admits a new
+//      one.
+//   5. Wait, only when this reconcile caused a start or a restart, for the
+//      new generation's engine to be seen running and checked (bounded by
+//      `wait_ms`). When nothing changed and the generation is live, the
+//      current identity is answered at once.
+//
+// The daemon's tick runs tick_jobs(): a publication whenever anything of an
+// engine is recorded, then this for every enabled process instance; it is
+// reachable only with a process provider installed.
+//
+// CommonJS return, like the other core modules.
+
+'use strict';
+
+import { readfile, lstat } from 'fs';
+import { cursor } from 'uci';
+
+const _common = require('burrow.common');
+const _tunnel = require('burrow.tunnel');
+const _routing = require('burrow.routing');
+const C = require('burrow.contract');
+const E = require('burrow.engine');
+const A = require('burrow.activation');
+const PUB = require('burrow.publish');
+
+const DEFAULT_MTU = 1280;
+
+// What a test may replace.
+const io = {
+	cursor: function() { return cursor(); },
+	provider: function(id) { return require('burrow.instance').provider(id); },
+	credentials: function(prov, name, uci) {
+		let I = require('burrow.instance');
+		let r = I.resolve(uci, name);
+		return I.call(prov, 'credentials', { uci: uci, instance: name,
+			settings: (type(r) == 'object') ? r.s : null }, []);
+	},
+	binary_id: function(path) { return E.binary_id(path); },
+	// The IPv4 resolver the instance's DNS variant names, or null.
+	dns4: function(uci, name) {
+		let r = require('burrow.instance').resolve(uci, name);
+		let d = (type(r) == 'object' && type(r.s) == 'object') ? r.s.dns_servers : null;
+		return (type(d) == 'object' && type(d.v4) == 'array' && type(d.v4[0]) == 'string') ? d.v4[0] : null;
+	},
+	route_device: function(addr) { return _routing.route_device('-4', addr); },
+	netifd_dump: function() { return _routing.netifd_dump(); },
+	uplink_envelope: function(dev, proto) { return _routing.uplink_envelope(dev, proto); },
+	publish: function(caller) { return PUB.publish('update', { caller: caller }); },
+	activate: function(name) { return A.activate(name); },
+	reset_activation: function(name) { A.reset_backoff(name); },
+	uninstalling: function() { return _common.uninstall_held(); },
+	with_instance: function(name, fn, wait_ms, held) {
+		return require('burrow.registration').with_instance(name, fn, wait_ms, held);
+	},
+	now: time,
+	mono_ms: function() {
+		let c = global.clock(true);
+		return (type(c) == 'array') ? c[0] * 1000 + int(c[1] / 1000000) : null;
+	},
+	sleep: function(ms) { sleep(ms); }
+};
+
+function sys_root() {
+	return getenv('BURROW_SYS_ROOT') || '/sys';
+}
+
+function load_json(path) {
+	let raw = readfile(path);
+	if (raw == null)
+		return null;
+	try {
+		let v = json(raw);
+		return (type(v) == 'object') ? v : null;
+	} catch (e) {
+		return null;
+	}
+}
+
+function published(name) {
+	let ps = load_json(PUB.PUBSTATE);
+	return (ps && type(ps.instances) == 'object' && type(ps.instances[name]) == 'object') ? ps.instances[name] : {};
+}
+
+// Why the TUN `iface` is not ready to attach an engine (owned by the
+// engine user `uid`, up, with MTU `mtu`), or null when it is.
+function attach_why(iface, uid, mtu) {
+	let base = sys_root() + '/class/net/' + iface;
+	if (lstat(base) == null)
+		return 'the TUN ' + iface + ' does not exist';
+	let flags = trim(readfile(base + '/tun_flags') || '');
+	if (!_common.one_line(flags) || !match(flags, /^0x[0-9a-fA-F]{1,8}$/) || (hex(substr(flags, 2)) & 0x0003) != 0x0001)
+		return iface + ' is not a TUN';
+	let owner = trim(readfile(base + '/owner') || '');
+	if (!_common.one_line(owner) || !match(owner, /^[0-9]+$/) || int(owner) != uid)
+		return 'the TUN ' + iface + ' is not the engine user\'s';
+	let lf = trim(readfile(base + '/flags') || '');
+	if (!_common.one_line(lf) || !match(lf, /^0x[0-9a-fA-F]{1,8}$/) || (hex(substr(lf, 2)) & 0x1) == 0)
+		return 'the TUN ' + iface + ' is not up';
+	let m = trim(readfile(base + '/mtu') || '');
+	if (!_common.one_line(m) || !match(m, /^[0-9]+$/) || int(m) != mtu)
+		return 'the TUN ' + iface + ' does not have its MTU (' + mtu + ')';
+	return null;
+}
+
+// The endpoint section of interface `iface`: { tunnel, mtu } or { why }.
+function endpoint_of(uci, iface) {
+	let sec = _tunnel.section(uci, iface);
+	if (sec == null)
+		return { why: 'the interface has no endpoint section' };
+	let g = (k) => uci.get('network', sec, k);
+	let port = g('endpoint_port');
+	let t = { endpoint_host: g('endpoint_host'),
+		endpoint_port: (port != null && match('' + port, /^[0-9]+$/)) ? int(port) : port,
+		server_name: g('server_name'), options: {} };
+	if (g('upstream_protocol') != null)
+		t.options.upstream_protocol = g('upstream_protocol');
+	if (g('post_quantum') != null)
+		t.options.post_quantum = (g('post_quantum') == '1');
+	let mtu = uci.get('network', iface, 'mtu');
+	return { tunnel: t, mtu: (mtu != null && match('' + mtu, /^[0-9]+$/)) ? int(mtu) : DEFAULT_MTU };
+}
+
+// The uplink to `addr`: { bound_if, envelope } or { why }.
+function uplink_of(addr) {
+	let dev = io.route_device(addr);
+	if (dev == null || !_common.validate_interface(dev))
+		return { why: 'no route to the endpoint ' + addr };
+	let proto = null;
+	let data = io.netifd_dump();
+	for (let ifc in ((type(data) == 'object' && type(data.interface) == 'array') ? data.interface : []))
+		if (type(ifc) == 'object' && ifc.up === true && ifc.l3_device == dev)
+			proto = ifc.proto;
+	if (proto == null)
+		return { why: 'the device ' + dev + ' toward the endpoint is no uplink netifd runs' };
+	if (_tunnel.is_tunnel_proto(proto))
+		return { why: 'the endpoint is reached through a tunnel (' + dev + ')' };
+	let env = io.uplink_envelope(dev, proto);
+	if (type(env) != 'object' || env.why != null || type(env.elements) != 'array')
+		return { why: (type(env) == 'object' && env.why) ? env.why : 'the uplink cannot be derived' };
+	return { bound_if: dev, envelope: env.elements };
+}
+
+function write_intent(iface, intent) {
+	let d = E.ensure_dirs(iface);
+	if (d.why != null)
+		return d.why;
+	return _common.atomic_write(d.dir + '/intent.json', sprintf('%J', intent), 0o600) ? null :
+		'the intent cannot be written';
+}
+
+// Decides and writes the intent: { run, reason, intent, changed, pub? } or
+// { why } when it cannot be written. `changed`: the intent differs from the
+// one before; `pub`: the publication rule 2 ran, when it ran.
+function decide(uci, name) {
+	if (!_tunnel.is_process(uci, name))
+		return { why: 'not a process instance' };
+	let s = _common.load_settings(uci, name);
+	let iface = _common.validate_interface(s.interface);
+	if (!iface)
+		return { why: 'the instance has no interface' };
+	let prev = load_json(E.tunnel_dir() + '/' + iface + '/intent.json') || {};
+	let pub = null;
+	let differs = (intent) => sprintf('%J', intent) != sprintf('%J', prev);
+	let stop = function(reason, extra) {
+		let intent = { run: false, reason: reason, ...(extra || {}) };
+		let why = write_intent(iface, intent);
+		return (why != null) ? { why: why } : { run: false, reason: reason, intent: intent, iface: iface,
+			changed: differs(intent), pub: pub };
+	};
+	// 1.
+	if (io.uninstalling())
+		return stop('uninstalling');
+	if (!s.enabled)
+		return stop('disabled');
+	// 2.
+	pub = io.publish(name);
+	let inst = published(name);
+	if (type(inst.claim_refused) == 'array' && length(inst.claim_refused))
+		return stop('claim refused: ' + inst.claim_refused[0].net + ' ' + inst.claim_refused[0].why);
+	if (type(inst.last_safe_claims) != 'array' || !length(inst.last_safe_claims))
+		return stop('no network is claimed');
+	let act = io.activate(name);
+	if (act.activated !== true)
+		return stop('protection_not_activated: ' + act.why);
+	// 3.
+	// Without the provider, what of the profile depends on it (its DNS
+	// variants) cannot be checked here: rule 8 decides on the provider.
+	let pr = io.provider(s.provider);
+	let caps = (pr && pr.ok && pr.provider) ? pr.provider.capabilities : null;
+	let problems = _tunnel.validate_profile(uci, _tunnel.force_profile(uci, { ...s }),
+		caps || { dns: [ { id: s.vpn_dns } ] });
+	if (length(problems))
+		return stop('profile invalid: ' + problems[0]);
+	// 4.
+	let ep = endpoint_of(uci, iface);
+	if (ep.why != null)
+		return stop('uplink unresolved: ' + ep.why);
+	let up = uplink_of(ep.tunnel.endpoint_host);
+	if (up.why != null)
+		return stop('uplink unsupported: ' + up.why);
+	// 5.
+	let user = E.preflight(E.ENGINE_USER);
+	if (user.why != null)
+		return stop('preflight: ' + user.why);
+	// 6.
+	let why = attach_why(iface, user.uid, ep.mtu);
+	if (why != null)
+		return stop('not ready to attach: ' + why);
+	// 7.
+	if (type(inst.backoff_until) == 'int' && inst.backoff_until > io.now())
+		return stop('backed off');
+	// 8.
+	let live = (type(inst.engine) == 'object' && inst.engine.gen == prev.gen && prev.run === true) ? prev : null;
+	let unavailable = function(reason) {
+		if (live == null)
+			return stop(reason);
+		let why = E.config_ready(iface, live.gen, live.config_sha);
+		if (why != null)
+			return stop(reason);
+		return { run: true, reason: 'render_unavailable: ' + reason, intent: live, iface: iface, kept: true,
+			changed: false, pub: pub };
+	};
+	let drv = caps ? E.driver(C.tunnel_kind(caps) == 'process' ? caps.tunnel.engine : null) : null;
+	if (drv == null)
+		return unavailable('the provider is unavailable');
+	let cr = io.credentials(pr.provider, name, uci);
+	if (type(cr) != 'object' || cr.ok !== true || length(C.validate_credentials(cr.credentials)))
+		return unavailable('the credentials are unavailable');
+	// 9.
+	let host = { device: iface, mtu: ep.mtu, bound_if: up.bound_if, endpoint_v4: ep.tunnel.endpoint_host };
+	let r = drv.render(ep.tunnel, cr.credentials, host);
+	if (r.problems != null)
+		return stop('the engine cannot be configured: ' + r.problems[0]);
+	let text = r.files[drv.CONFIG];
+	let bid = io.binary_id(drv.binary);
+	if (bid == null)
+		return stop('the engine\'s binary ' + drv.binary + ' is not installed');
+	let endpoint = { addr: ep.tunnel.endpoint_host, port: ep.tunnel.endpoint_port };
+	let g = E.gen({ toml_text: text, argv: r.argv, env: r.env, user: E.ENGINE_USER, bound_if: up.bound_if,
+		endpoint: endpoint, envelope: up.envelope, binary_id: bid });
+	if (g == null)
+		return stop('no generation');
+	let w = E.write_config(iface, g, text);
+	if (w.why != null)
+		return stop('the configuration cannot be written: ' + w.why);
+	let argv = E.resolve_argv(r.argv, { [drv.CONFIG]: w.path });
+	let dns = io.dns4(uci, name);
+	let intent = { run: true, gen: g, revision: cr.credentials.revision, endpoint: endpoint, bound_if: up.bound_if,
+		envelope: up.envelope, binary_id: bid, reason: 'ready', argv: argv, env: r.env, config_sha: E.sha256(text) };
+	if (dns != null)
+		intent.dns4 = dns;
+	why = write_intent(iface, intent);
+	return (why != null) ? { why: why } : { run: true, reason: 'ready', intent: intent, iface: iface,
+		changed: differs(intent), pub: pub };
+}
+
+// Reconciles process instance `name`: { ok, run, reason, gen?, identity?,
+// waiting? } or { ok: false, error }. opts: { wait_ms, held, user }; `user`
+// says an explicit action of the user (apply, Connect) asked for it: the
+// activation's failed attempts are forgotten, so it is tried at once.
+function reconcile(name, opts) {
+	opts = opts || {};
+	let wait_ms = (type(opts.wait_ms) == 'int' && opts.wait_ms > 0) ? opts.wait_ms : 0;
+	return io.with_instance(name, function() {
+		let uci = io.cursor();
+		if (opts.user === true)
+			io.reset_activation(name);
+		let before = published(name).engine;
+		let d = decide(uci, name);
+		if (d.why != null)
+			return { ok: false, error: d.why };
+		// Rule 2's publication already carried an intent that did not change.
+		let p = (d.pub != null && !d.changed) ? d.pub : io.publish(name);
+		let res = { ok: p.ok === true, run: d.run, reason: d.reason };
+		if (p.ok !== true)
+			res.error = p.error;
+		if (!d.run)
+			return res;
+		res.gen = d.intent.gen;
+		let caused = !(type(before) == 'object' && before.gen == d.intent.gen);
+		let e = published(name).engine;
+		if (type(e) == 'object' && e.gen == d.intent.gen) {
+			res.identity = e;
+			return res;
+		}
+		if (!caused || !wait_ms) {
+			res.waiting = true;
+			return res;
+		}
+		// The new engine is seen once a publication finds procd running it
+		// and its process passes the check after the start.
+		let t0 = io.mono_ms(), last = t0, left = wait_ms, still = 0;
+		while (true) {
+			io.sleep(200);
+			io.publish(name);
+			e = published(name).engine;
+			if (type(e) == 'object' && e.gen == d.intent.gen) {
+				res.identity = e;
+				return res;
+			}
+			let t = io.mono_ms();
+			if (type(t) != 'int' || type(last) != 'int')
+				break;
+			if (t > last)
+				left -= t - last;
+			else
+				still++;
+			last = t;
+			if (left <= 0 || still > int(wait_ms / 200) + 2)
+				break;
+		}
+		res.waiting = true;
+		return res;
+	}, opts.lock_wait_ms, opts.held);
+}
+
+// The process tunnels' share of the daemon's tick: the jobs to run, each in
+// a task of its own. A publication whenever anything of an engine is
+// recorded (a stop owed, an engine, an ownership record, or one that
+// cannot be read), whatever the instances' state, so that an owed stop is
+// retried and an engine procd lost is started again; then a reconcile of
+// each enabled process instance. None on a router without process tunnels.
+function tick_jobs(uci) {
+	let jobs = [];
+	if (PUB.engines_recorded())
+		push(jobs, function() { return PUB.publish('update', { caller: 'tick' }); });
+	// A loop variable is one binding for the whole loop in ucode, and a
+	// closure keeps the binding: each job gets its own through a call.
+	let job_of = (n) => function() { return reconcile(n, { wait_ms: 0 }); };
+	for (let name in _common.list_instances(uci))
+		if (_tunnel.is_process(uci, name) && _common.load_settings(uci, name).enabled)
+			push(jobs, job_of(name));
+	return jobs;
+}
+
+return { io, reconcile, decide, attach_why, uplink_of, endpoint_of, tick_jobs };

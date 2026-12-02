@@ -6,13 +6,21 @@
 # endpoint routed through another tunnel. The daemon runs the same reconcile
 # every 30 seconds; this only makes it immediate.
 #
+# And into the guard publication of process tunnels (burrow-publish update):
+# a network that comes up, goes down or moves to another device is what
+# decides whether a claim's binding is released (a move applied, a deleted
+# network gone, a device that became the way out). On a router without
+# process tunnels the publication does nothing: no nft, no procd.
+#
 # A trigger and nothing else — the decisions and their tests live in ucode.
 # Detached, because hotplug-call runs these scripts one after another and a
-# slow one delays every handler behind it; the worker takes its own lock, so
-# a burst of events costs one run, not one per event.
+# slow one delays every handler behind it. Each event starts one run of
+# each; the runs take their locks in turn, one after another, and a
+# publication that finds nothing changed loads nothing.
 case "$ACTION" in
 	ifup|ifupdate|ifdown) ;;
 	*) exit 0 ;;
 esac
+[ -x /usr/libexec/burrow-publish ] && /usr/libexec/burrow-publish update >/dev/null 2>&1 &
 [ -x /usr/bin/burrow-uplink ] || exit 0
 /usr/bin/burrow-uplink >/dev/null 2>&1 &

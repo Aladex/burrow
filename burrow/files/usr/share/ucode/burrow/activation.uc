@@ -1,0 +1,539 @@
+// SPDX-License-Identifier: MIT
+// The activation commit of a process instance's claims: the moment its
+// protected networks become *protected*, may forward into their tunnel, and
+// after which its engine may be admitted. Until then the publisher guards
+// each claimed network and lets it forward nothing at all, its own tunnel
+// included (the tunnel's forward pairs are rendered for committed claims
+// only), so no flow of the network can enter a fast path while it waits.
+//
+//   1. The guards are in the kernel: the table of the publication that
+//      holds the claims (its epoch counter, burrow_epoch_<n>, is in the same
+//      batch, so its presence proves the batch), each claimed device in its
+//      guarded set, and netifd's prohibit rules (iif <dev> prohibit at
+//      21000, IPv4 and IPv6).
+//   2. Whether a drain is needed is read from the kernel, never from the
+//      configuration: conntrack is read (a table that cannot be read is a
+//      refusal, and nothing is reloaded); an entry flagged [OFFLOAD] or
+//      [HW_OFFLOAD] with an address of a host of a claimed device needs
+//      one. The hosts of a device are what the kernel routes through it, in
+//      every table and both families: its connected prefixes, a subnet
+//      behind a gateway on it, the host routes odhcpd's NDP relay installs
+//      for the neighbours it learned (ndproxy_routing, on unless set off);
+//      and, besides, the addresses and prefix assignments netifd lists for
+//      the network. A route dump that fails, a default route through the
+//      device, and IPv6 relayed with no host routes (a dhcp section of the
+//      network with ra, dhcpv6 or ndp other than server or disabled, and
+//      ndproxy_routing off; or a dhcp configuration that cannot be read
+//      while the device proxies NDP) are refusals with nothing reloaded:
+//      the hosts of the device cannot be told apart. With nothing of them
+//      flagged, no reload: the commit follows (this is the case at every
+//      boot).
+//   3. The drain: fw4's flowtable must be there (flowtables that cannot be
+//      listed, or none of fw4's, is a refusal with nothing reloaded); fw4 is
+//      reloaded, which re-creates its flowtable (a different handle proves
+//      the object was replaced), then a completion barrier: no flagged entry
+//      of a claimed network left (the kernel clears the flag only once the
+//      entry's teardown, hardware included, has run). Bounded.
+//   4. The commit: the publisher records activated_epoch and publishes, if
+//      the claims and the table are still the ones checked.
+//
+// Anything not established leaves the claims not activated: the guards
+// stay, the engine is not admitted, and the reconcile tries again. A
+// refusal of steps 2 and 3 is rate-limited per instance (from 30 s,
+// doubling, at most 10 min during the first hour of failures of one claim
+// set and 60 min after it; the state in the run directory, reset by a
+// success, by another claim set, or by an explicit action of the user
+// (reset_backoff), never by netifd's events), so a cause that lasts costs
+// about ten fw4 reloads in its first hour and one an hour after. The
+// reason, and the log, carry the fw4 reloads spent on the claim set and
+// the time of the next attempt. A commit the publisher refuses (step 4, nothing
+// reloaded by it) is tried again at the next tick, not sooner, and does
+// not count as a failure. A monotonic clock that does not answer holds
+// every attempt back. While an attempt is held back its reason names the
+// wall-clock time of the next one, not a countdown, so that it reads the
+// same on every tick.
+//
+// BURROW_CONNTRACK relocates /proc/net/nf_conntrack for the tests; nothing
+// on a router sets it.
+//
+// CommonJS return, like the other core modules.
+
+'use strict';
+
+import { readfile, unlink, access } from 'fs';
+import { cursor } from 'uci';
+
+const _common = require('burrow.common');
+const _routing = require('burrow.routing');
+const PUB = require('burrow.publish');
+
+const PROHIBIT_PRIORITY = 21000;
+const BARRIER_MS = 30000;
+const STEP_MS = 200;
+const BACKOFF_FIRST_MS = 30000;
+const BACKOFF_MOST_MS = 600000;
+// After an hour of failed attempts of one claim set, at most 60 min.
+const HOUR_MS = 3600000;
+const BACKOFF_LATER_MS = 3600000;
+// A refused commit is tried again at the next tick (every 30 s), not
+// sooner: within a tick it is held back.
+const COMMIT_RETRY_MS = 25000;
+
+// The bytes of address `a`: 4 for IPv4, 16 for IPv6, or null.
+function ip_bytes(a) {
+	if (type(a) != 'string' || !_common.one_line(a) || !match(a, /^[0-9a-fA-F:.]+$/))
+		return null;
+	let w = iptoarr(a);
+	return (type(w) == 'array' && (length(w) == 4 || length(w) == 16)) ? w : null;
+}
+
+// What a test may replace.
+const io = {
+	nft: function(args) { return _common.run([ 'nft', ...args ]); },
+	ip_json: function(args) {
+		let r = _common.run([ 'ip', '-j', ...args ]);
+		if (r.code != 0)
+			return null;
+		try { return json(r.stdout || ''); } catch (e) { return null; }
+	},
+	// The dhcp sections of the configuration (odhcpd's), or null when the
+	// configuration is there and cannot be read. No configuration at all is
+	// no section: nothing relays by it.
+	dhcp_sections: function() {
+		let uci = cursor();
+		let out = [];
+		let r = uci.foreach('dhcp', 'dhcp', function(s) { push(out, s); });
+		if (r == null && access('/etc/config/dhcp'))
+			return null;
+		return out;
+	},
+	// Whether the kernel proxies NDP on device `dev` (odhcpd's NDP relay
+	// sets it): true, false, or null when that cannot be read.
+	proxy_ndp: function(dev) {
+		let v = readfile('/proc/sys/net/ipv6/conf/' + dev + '/proxy_ndp');
+		if (v == null)
+			return access('/proc/sys/net/ipv6/conf/' + dev) ? null : false;
+		return trim(v) != '0';
+	},
+	wall: time,
+	firewall_reload: function() { return _routing.reload_firewall().code == 0; },
+	conntrack: function() { return readfile(getenv('BURROW_CONNTRACK') || '/proc/net/nf_conntrack'); },
+	netifd_dump: function() { return _routing.netifd_dump(); },
+	mono_ms: function() {
+		let c = global.clock(true);
+		return (type(c) == 'array') ? c[0] * 1000 + int(c[1] / 1000000) : null;
+	},
+	sleep: function(ms) { sleep(ms); },
+	barrier_ms: BARRIER_MS
+};
+
+function load_json(path) {
+	let raw = readfile(path);
+	if (raw == null)
+		return null;
+	try {
+		let v = json(raw);
+		return (type(v) == 'object') ? v : null;
+	} catch (e) {
+		return null;
+	}
+}
+
+function devs(claims) {
+	return join(',', sort(map(claims || [], (c) => c.dev)));
+}
+
+// The elements block of set `name` in `nft list table` output, or null.
+function set_text(text, name) {
+	let at = index(text, 'set ' + name + ' {');
+	if (at < 0)
+		return null;
+	let rest = substr(text, at);
+	let end = index(rest, '\n\t}');
+	return (end >= 0) ? substr(rest, 0, end) : rest;
+}
+
+// Why the guards of `claims` (on tunnel `tun`, published at `epoch`) are
+// not all in the kernel, or null when they are.
+function guards_why(claims, tun, epoch) {
+	if (type(epoch) != 'int' || epoch <= 0)
+		return 'no publication holds the claims';
+	if (io.nft([ 'list', 'counter', 'inet', 'burrow', 'burrow_epoch_' + epoch ]).code != 0)
+		return 'the publication of epoch ' + epoch + ' is not in the kernel';
+	let t = io.nft([ 'list', 'table', 'inet', 'burrow' ]);
+	if (t.code != 0)
+		return 'the guard table cannot be read';
+	let guarded = set_text(t.stdout || '', 'protected_devs');
+	for (let c in claims)
+		if (guarded == null || index(guarded, sprintf('"%s"', c.dev)) < 0)
+			return 'the guards of ' + c.dev + ' are not in the kernel';
+	for (let fam in [ '-4', '-6' ]) {
+		let rules = io.ip_json([ fam, 'rule' ]);
+		if (type(rules) != 'array')
+			return 'the routing rules cannot be read (' + fam + ')';
+		for (let c in claims) {
+			let found = false;
+			for (let r in rules)
+				if (type(r) == 'object' && r.iif === c.dev && r.priority === PROHIBIT_PRIORITY && r.action === 'prohibit')
+					found = true;
+			if (!found)
+				return sprintf('the %s prohibit rule of %s is not in the kernel', (fam == '-4') ? 'IPv4' : 'IPv6', c.dev);
+		}
+	}
+	return null;
+}
+
+// The handle of fw4's flowtable, or null when there is none or the
+// flowtables cannot be listed.
+function flowtable_handle() {
+	let r = io.nft([ '-a', 'list', 'flowtables' ]);
+	if (r.code != 0)
+		return null;
+	let in_fw4 = false;
+	for (let line in split(r.stdout || '', '\n')) {
+		if (match(line, /^table /))
+			in_fw4 = (trim(line) == 'table inet fw4 {');
+		let m = in_fw4 ? match(line, /^[ \t]*flowtable [A-Za-z0-9_]+ \{ # handle ([0-9]+)[ \t]*$/) : null;
+		if (m)
+			return int(m[1]);
+	}
+	return null;
+}
+
+// A route's destination as [ bytes, len ] of family `bits` (32 or 128),
+// 'default' for a default route, or null when it cannot be read.
+function route_dst(dst, bits) {
+	if (dst == 'default')
+		return 'default';
+	if (type(dst) != 'string' || !_common.one_line(dst))
+		return null;
+	let m = match(dst, /^([0-9a-fA-F:.]+)(\/([0-9]+))?$/);
+	let w = m ? ip_bytes(m[1]) : null;
+	if (!w || length(w) * 8 != bits)
+		return null;
+	let len = (m[3] != null) ? int(m[3]) : bits;
+	if (len < 0 || len > bits)
+		return null;
+	return (len == 0) ? 'default' : [ w, len ];
+}
+
+// Whether route `r` (one entry of `ip -j route show`) leaves through `dev`,
+// itself or as one of its nexthops.
+function route_via(r, dev) {
+	if (r.dev === dev)
+		return true;
+	for (let n in ((type(r.nexthops) == 'array') ? r.nexthops : []))
+		if (type(n) == 'object' && n.dev === dev)
+			return true;
+	return false;
+}
+
+// Why the IPv6 hosts of claim `c`'s network cannot be told from the
+// kernel's routes, or null when they can. odhcpd relays IPv6 for a network
+// with ra, dhcpv6 or ndp other than server or disabled (relay, and hybrid,
+// which relays whenever the master does), and installs a host route for
+// each neighbour it learns there unless ndproxy_routing is off (odhcpd
+// takes only '0' and 'false' as off; anything but '1' and 'true' is taken
+// as off here). A section is the network's by its interface option, or by
+// its name when it has none.
+function relay_why(c, sections) {
+	if (sections == null) {
+		let p = io.proxy_ndp(c.dev);
+		return (p !== false) ? sprintf('the dhcp configuration cannot be read while %s %s NDP: IPv6 relay ' +
+			'without known host routes, the network\'s IPv6 hosts cannot be told apart', c.dev,
+			(p == null) ? 'may proxy' : 'proxies') : null;
+	}
+	for (let s in sections) {
+		if (type(s) != 'object')
+			continue;
+		if (s.interface != null ? s.interface != c.net : s['.name'] != c.net)
+			continue;
+		let relays = false;
+		for (let o in [ 'ra', 'dhcpv6', 'ndp' ])
+			if (s[o] != null && s[o] != 'server' && s[o] != 'disabled')
+				relays = true;
+		let routing = s.ndproxy_routing;
+		if (relays && routing != null && routing != '1' && routing != 'true')
+			return sprintf('IPv6 relay without host routes on %s (ndproxy_routing off): the network\'s IPv6 ' +
+				'hosts cannot be told apart', c.net);
+	}
+	return null;
+}
+
+// The hosts of the claimed devices: { v4, v6 }, each a list of [ bytes,
+// len ], or { why } when they cannot be told apart. From the kernel's
+// routes through each device (every table; its own entries, and multipath
+// nexthops, matched here rather than by `ip route show dev`), and the
+// addresses and prefix assignments netifd's dump `data` lists for the
+// claimed networks. Broadcast, multicast and anycast routes name no host.
+function claim_prefixes(claims, data) {
+	let v4 = [], v6 = [];
+	let add = function(out, list, bits) {
+		for (let a in ((type(list) == 'array') ? list : [])) {
+			let w = (type(a) == 'object') ? ip_bytes(a.address) : null;
+			if (w && length(w) * 8 == bits && type(a.mask) == 'int' && a.mask >= 0 && a.mask <= bits)
+				push(out, [ w, a.mask ]);
+		}
+	};
+	let sections = null, sections_read = false;
+	for (let fam in [ [ '-4', 32, v4, 'IPv4' ], [ '-6', 128, v6, 'IPv6' ] ]) {
+		let routes = io.ip_json([ fam[0], 'route', 'show', 'table', 'all' ]);
+		if (type(routes) != 'array')
+			return { why: 'the ' + fam[3] + ' routes cannot be read, so the hosts of the claimed devices cannot be told' };
+		for (let c in claims)
+			for (let r in routes) {
+				if (type(r) != 'object' || !route_via(r, c.dev))
+					continue;
+				if (r.type != null && r.type != 'unicast' && r.type != 'local')
+					continue;
+				let p = route_dst(r.dst, fam[1]);
+				if (p == null)
+					return { why: sprintf('a %s route through %s cannot be read (%J)', fam[3], c.dev, r.dst) };
+				if (p == 'default')
+					return { why: sprintf('a default %s route leaves through %s (table %s): the hosts behind it ' +
+						'cannot be told apart', fam[3], c.dev, r.table || 'main') };
+				push(fam[2], p);
+			}
+	}
+	for (let c in claims) {
+		for (let ifc in ((type(data) == 'object' && type(data.interface) == 'array') ? data.interface : [])) {
+			if (type(ifc) != 'object' || ifc.interface != c.net)
+				continue;
+			add(v4, ifc['ipv4-address'], 32);
+			add(v6, ifc['ipv6-address'], 128);
+			add(v6, ifc['ipv6-prefix-assignment'], 128);
+		}
+		if (!sections_read) {
+			sections = io.dhcp_sections();
+			sections_read = true;
+		}
+		let why = relay_why(c, sections);
+		if (why != null)
+			return { why: why };
+	}
+	return { v4: v4, v6: v6 };
+}
+
+// Whether address `addr` is in prefix `p` ([ bytes, len ], same family).
+function in_prefix(addr, p) {
+	let w = ip_bytes(addr);
+	if (!w || length(w) != length(p[0]))
+		return false;
+	let left = p[1];
+	for (let i = 0; i < length(w) && left > 0; i++) {
+		let m = (left >= 8) ? 0xff : ((0xff << (8 - left)) & 0xff);
+		if ((w[i] & m) != (p[0][i] & m))
+			return false;
+		left -= 8;
+	}
+	return true;
+}
+
+// Whether conntrack text `raw` holds an offloaded entry with an address in
+// `prefixes` (as claim_prefixes gives them): true, false, or null when
+// there is no text.
+function flagged_in(raw, prefixes) {
+	if (raw == null)
+		return null;
+	for (let line in split(raw, '\n')) {
+		if (index(line, '[OFFLOAD]') < 0 && index(line, '[HW_OFFLOAD]') < 0)
+			continue;
+		let fam = (substr(line, 0, 4) == 'ipv6') ? 'v6' : 'v4';
+		let known = (type(prefixes) == 'object' && type(prefixes[fam]) == 'array') ? prefixes[fam] : [];
+		for (let m in (match(line, /(src|dst)=([0-9a-fA-F:.]+)/g) || []))
+			for (let p in known)
+				if (in_prefix(m[2], p))
+					return true;
+	}
+	return false;
+}
+
+// Whether conntrack still holds an offloaded entry of the claimed networks:
+// true, false, or null when the table cannot be read.
+function offloaded(prefixes) {
+	return flagged_in(io.conntrack(), prefixes);
+}
+
+// The drain: why the claims cannot be committed, or null when no offloaded
+// entry of theirs is left. Reloads fw4 only when an entry of theirs is
+// flagged and fw4's flowtable is there to re-create, and counts the reload
+// in `reloads.n`.
+function drain(claims, reloads) {
+	let prefixes = claim_prefixes(claims, io.netifd_dump());
+	if (prefixes.why != null)
+		return prefixes.why;
+	let o = offloaded(prefixes);
+	if (o == null)
+		return 'conntrack cannot be read, so the offloaded flows cannot be told gone';
+	if (o === false)
+		return null;
+	let before = flowtable_handle();
+	if (before == null)
+		return 'offloaded flows of the claimed networks, and fw4\'s flowtable cannot be found to drain them';
+	reloads.n++;
+	if (!io.firewall_reload())
+		return 'fw4 did not reload';
+	let after = flowtable_handle();
+	if (after == null)
+		return 'fw4\'s flowtable cannot be found after the reload';
+	if (after == before)
+		return 'fw4\'s flowtable was not re-created (handle ' + before + ' unchanged)';
+	let start = io.mono_ms(), left = io.barrier_ms, last = start, looks = 0;
+	let most = int(io.barrier_ms / STEP_MS) + 2;
+	for (;;) {
+		o = offloaded(prefixes);
+		if (o == null)
+			return 'conntrack cannot be read, so the offloaded flows cannot be told gone';
+		if (o === false)
+			return null;
+		let t = io.mono_ms();
+		if (type(t) != 'int' || type(last) != 'int')
+			return 'the clock did not answer';
+		if (t > last)
+			left -= t - last;
+		else
+			looks++;
+		last = t;
+		if (left <= 0 || looks >= most)
+			return 'offloaded flows of the claimed networks are still in conntrack';
+		io.sleep(STEP_MS);
+	}
+}
+
+// ── the rate limit ───────────────────────────────────────────────────────
+// One file per instance in the publisher's run directory (tmpfs), for the
+// claim set `claims` ("devs>tun"): { claims, failures, first_at, reloads,
+// retry_at, retry_wall, why, commit? }. first_at and retry_at are on the
+// monotonic clock in ms (first_at: the first failed attempt of this claim
+// set); retry_wall is the next attempt in wall-clock seconds, for the
+// reason only; reloads counts the fw4 reloads spent on this claim set; why
+// is the last refusal; commit is set when that was a refused commit.
+function backoff_path(name) {
+	return PUB.TUNNEL_DIR + '/activation-' + name + '.json';
+}
+
+function backoff_of(name, key) {
+	let b = load_json(backoff_path(name));
+	if (b == null || b.claims !== key || type(b.failures) != 'int' || type(b.retry_at) != 'int')
+		return null;
+	return b;
+}
+
+// A wall-clock time for a reason: 'YYYY-MM-DD hh:mm:ss UTC'.
+function wall_text(t) {
+	let g = (type(t) == 'int') ? gmtime(t) : null;
+	return g ? sprintf('%04d-%02d-%02d %02d:%02d:%02d UTC', g.year, g.mon, g.mday, g.hour, g.min, g.sec) : 'unknown';
+}
+
+// Records the next attempt of claim set `key`, `wait` ms after the end of
+// this one (after the barrier; from `now` when the clock no longer
+// answers). `b` is the record before this attempt, `reloaded` the fw4
+// reloads this attempt made. Returns the record.
+function hold(name, key, b, now, failures, wait, reloaded, why, commit) {
+	let t = io.mono_ms();
+	if (type(t) == 'int')
+		now = t;
+	let w = io.wall();
+	let first = (b != null && type(b.first_at) == 'int') ? b.first_at : null;
+	if (first == null && !commit)
+		first = now;
+	let rec = { claims: key, failures: failures, first_at: first,
+		reloads: ((b != null && type(b.reloads) == 'int') ? b.reloads : 0) + reloaded, retry_at: now + wait,
+		retry_wall: (type(w) == 'int') ? w + int((wait + 999) / 1000) : null, why: why };
+	if (commit)
+		rec.commit = true;
+	_common.atomic_write(backoff_path(name), sprintf('%J', rec), 0o600);
+	return rec;
+}
+
+// A failed attempt: the wait doubles from 30 s, at most 10 min during the
+// first hour of failures of this claim set and 60 min after it.
+function backoff_failed(name, key, b, now, reloaded, why) {
+	let failures = (b != null) ? b.failures + 1 : 1;
+	let t = io.mono_ms();
+	let end = (type(t) == 'int') ? t : now;
+	let first = (b != null && type(b.first_at) == 'int') ? b.first_at : end;
+	let most = (end - first >= HOUR_MS) ? BACKOFF_LATER_MS : BACKOFF_MOST_MS;
+	let wait = BACKOFF_FIRST_MS;
+	for (let i = 1; i < failures && wait < most; i++)
+		wait *= 2;
+	if (wait > most)
+		wait = most;
+	return hold(name, key, b, now, failures, wait, reloaded, why, false);
+}
+
+// What record `b` says of the attempts so far.
+function spent(b) {
+	return sprintf('fw4 reloaded %d times for these claims', (type(b.reloads) == 'int') ? b.reloads : 0);
+}
+
+// Why an attempt is held back by record `b`: the same on every tick until
+// the next attempt.
+function held_why(b) {
+	if (b.commit === true)
+		return sprintf('backed off until the next tick (%s): the commit was refused (%s); %s', wall_text(b.retry_wall),
+			b.why, spent(b));
+	return sprintf('backed off until %s after %d failed attempts, %s (the last: %s)', wall_text(b.retry_wall),
+		b.failures, spent(b), b.why);
+}
+
+// Forgets instance `name`'s failed attempts: an explicit action of the user
+// (apply, Connect) tries again at once.
+function reset_backoff(name) {
+	if (_common.validate_instance(name))
+		unlink(backoff_path(name));
+}
+
+// Activates the claims of process instance `name`: { activated: true,
+// epoch } or { activated: false, why }. Already activated is answered as
+// it is.
+function activate(name) {
+	if (!_common.validate_instance(name))
+		return { activated: false, why: 'not an instance' };
+	let ps = load_json(PUB.PUBSTATE);
+	let inst = (ps && type(ps.instances) == 'object') ? ps.instances[name] : null;
+	if (type(inst) != 'object')
+		return { activated: false, why: 'the instance has no published state' };
+	let claims = (type(inst.last_safe_claims) == 'array') ? inst.last_safe_claims : [];
+	if (!length(claims))
+		return { activated: false, why: 'the instance has no admitted claim' };
+	let tun = _common.validate_interface(inst.tun);
+	if (!tun)
+		return { activated: false, why: 'the instance has no tunnel interface' };
+	if (type(inst.activated_epoch) == 'int')
+		return { activated: true, epoch: inst.activated_epoch };
+	let key = devs(claims) + '>' + tun;
+	let now = io.mono_ms();
+	// Without the clock no rate can be kept: nothing is tried.
+	if (type(now) != 'int')
+		return { activated: false, why: 'backed off: the monotonic clock does not answer' };
+	let b = backoff_of(name, key);
+	if (b != null && now < b.retry_at)
+		return { activated: false, why: held_why(b) };
+	let why = guards_why(claims, tun, ps.epoch);
+	if (why != null)
+		return { activated: false, why: why };
+	let reloads = { n: 0 };
+	why = drain(claims, reloads);
+	if (why != null) {
+		// Only an attempt that reloaded fw4 was a drain that failed.
+		why = ((reloads.n > 0) ? 'offload drain failed (' : 'not drained, nothing reloaded (') + why + ')';
+		let rec = backoff_failed(name, key, b, now, reloads.n, why);
+		why = sprintf('%s; next attempt at %s, %s', why, wall_text(rec.retry_wall), spent(rec));
+		_common.log(sprintf('%s: its protection is not activated: %s', name, why));
+		return { activated: false, why: why };
+	}
+	let r = PUB.commit_activation(name, claims, tun, ps.epoch);
+	if (r.ok) {
+		unlink(backoff_path(name));
+		return { activated: true, epoch: ps.epoch };
+	}
+	// The publisher refused the commit (the claims or the publication
+	// changed meanwhile): the commit itself reloads nothing, and the next
+	// tick tries again; the failures so far are kept, not added to.
+	let rec = hold(name, key, b, now, (b != null) ? b.failures : 0, COMMIT_RETRY_MS, reloads.n, r.why, true);
+	return { activated: false, why: sprintf('%s; next attempt at the next tick, %s', r.why, spent(rec)) };
+}
+
+return { io, activate, reset_backoff, guards_why, flowtable_handle, offloaded, flagged_in, claim_prefixes, wall_text,
+	PROHIBIT_PRIORITY };

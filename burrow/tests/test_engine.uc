@@ -326,6 +326,37 @@ function fake_proc(pid, o) {
 		sh('rm -rf ' + PROC + '/' + p);
 }
 
+// ── whether any engine can be alive ─────────────────────────────────────
+// What a record that cannot be read is set aside on: no process anywhere
+// is, or may be, an engine (its command line names an instance's engine
+// configuration).
+{
+	let cfg = E.tunnel_dir() + '/pv_x/engine-' + E.sha256('x') + '.toml';
+	ok('no process names an engine configuration: none can be alive', E.alive_why() == null, E.alive_why());
+	fake_proc(510, { argv: [ BINARY, '-c', cfg ] });
+	ok('the engine user\'s process naming one: alive', E.alive_why() == 'engine process 510 is alive', E.alive_why());
+	sh('rm -rf ' + PROC + '/510');
+	fake_proc(511, { argv: [ BINARY, '-c', cfg ], uid: 0, gid: 0 });
+	ok('root\'s process naming one: it may be an engine', E.alive_why() == 'process 511 may be an engine', E.alive_why());
+	sh('rm -rf ' + PROC + '/511');
+	fake_proc(512, { argv: [ BINARY, '-c', cfg ], uid: 428 });
+	fake_proc(513, { argv: [ BINARY, '-c', W + '/elsewhere/pv_x/engine-' + E.sha256('x') + '.toml' ] });
+	fake_proc(514, { argv: [ BINARY, '-c', E.tunnel_dir() + '/pv_x/old/engine-' + E.sha256('x') + '.toml' ] });
+	fake_proc(515, { argv: [ BINARY, '-c', E.tunnel_dir() + '/pv_x/engine.toml' ] });
+	fake_proc(517, { argv: [ BINARY, '-c', E.tunnel_dir() + '/not-an-interface/engine-' + E.sha256('x') + '.toml' ] });
+	fake_proc(518, { argv: [ BINARY, '-c', E.tunnel_dir() + '/engine-' + E.sha256('x') + '.toml' ] });
+	ok('another user\'s process, and paths that are not an instance\'s engine configuration (another directory, one level too deep or too shallow, a directory that is no interface, another file name): none alive',
+		E.alive_why() == null, E.alive_why());
+	fake_proc(516, { argv: [ BINARY, '-c', cfg ] });
+	writefile(W + '/root/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\n');
+	ok('an engine user that fails its check rules nothing out', index(E.alive_why() || '', 'engine user') >= 0,
+		E.alive_why());
+	writefile(W + '/root/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\n' +
+		sprintf('burrowtun:x:427:%d:burrowtun:/var:/bin/false\n', MYGID));
+	for (let p in [ 512, 513, 514, 515, 516, 517, 518 ])
+		sh('rm -rf ' + PROC + '/' + p);
+}
+
 // ── the procd service payload ───────────────────────────────────────────
 {
 	let path = TOP + '/pv_main/engine-' + G1 + '.toml';
@@ -410,6 +441,13 @@ function spec(extra) {
 	ok('stop: the engine was taken off the service first', steps[0] == 'stopping' && steps[1] == 'dropped', steps);
 	ok('stop: only the stopped generation\'s file is deleted', stat(config_of(G1)) == null && stat(config_of(G2)) != null,
 		glob(DIR + '/*'));
+	// The generation about to be admitted again keeps its file.
+	reset_stop();
+	E.write_config('pv_main', G1, PARTS.toml_text);
+	fake_proc(704, { argv: [ D.binary, '-c', config_of(G1) ] });
+	r = E.stop(spec({ keep_file: true }), sio());
+	ok('stop, keep_file: the engine is stopped and its generation\'s file kept', r.done === true &&
+		stat(PROC + '/704') == null && stat(config_of(G1)) != null, [ r, glob(DIR + '/*') ]);
 	// One that exits by itself before the deadline gets no signal.
 	reset_stop();
 	E.write_config('pv_main', G1, PARTS.toml_text);
@@ -579,6 +617,14 @@ function spec(extra) {
 	r = E.stop(spec({ teardown: 'purge' }), sio());
 	keep_all('stop with an unknown teardown', r, [ config_of(G1), config_of(G2) ]);
 	unlink(config_of(G2));
+	reset_stop();
+	E.write_config('pv_main', G2, 'g2\n');
+	r = E.stop(spec({ keep_file: true, teardown: 'clear' }), sio());
+	keep_all('stop, keep_file with a teardown', r, [ config_of(G1), config_of(G2) ]);
+	unlink(config_of(G2));
+	reset_stop();
+	r = E.stop(spec({ keep_file: 'yes' }), sio());
+	keep_all('stop, keep_file that is not true or false', r, [ config_of(G1) ]);
 	// An instance directory that is not there: nothing to delete, done.
 	reset_stop();
 	r = E.stop(spec({ iface: 'pv_none' }), sio());
@@ -1101,12 +1147,67 @@ function spec(extra) {
 	E.write_config('pv_main', G1, PARTS.toml_text);
 }
 
-// ── nothing in the package calls any of this yet ────────────────────────
+// ── clocks that are not monotonic ───────────────────────────────────────
+{
+	let r, n = 0, sleeps = 0;
+	E.write_config('pv_main', G1, PARTS.toml_text);
+	// Back and forth (5, 4, 5, …): it cannot hold the stop. The test ends
+	// it after 20000 readings by answering null.
+	reset_stop();
+	fake_proc(961, { argv: [ D.binary, '-c', config_of(G1) ] });
+	r = E.stop(spec({ deadline_ms: 3000 }), sio({ now: function() {
+		n++;
+		return (n > 20000) ? null : 4 + (n % 2);
+	}, sleep: function(ms) { sleeps++; return null; } }));
+	ok('a clock that goes back and forth cannot hold the stop', n <= 20000, [ n, sleeps, r ]);
+	sh('rm -rf ' + PROC + '/961');
+	E.write_config('pv_main', G1, PARTS.toml_text);
+	// Set back by an hour once: the wait is not lengthened.
+	reset_stop();
+	fake_proc(962, { argv: [ D.binary, '-c', config_of(G1) ] });
+	let t = 1000000000, back = false, gave_up = false, at = {};
+	sleeps = 0;
+	r = E.stop(spec({ deadline_ms: 3000 }), sio({ now: () => gave_up ? null : t, sleep: function(ms) {
+		sleeps++;
+		t += 100;
+		if (sleeps == 5 && !back) {
+			back = true;
+			t -= 3600000;
+		}
+		if (sleeps >= 5000)
+			gave_up = true;
+		return null;
+	}, kill: function(pid, sig) {
+		at[sig] = sleeps;
+		if (sig == 'KILL')
+			sh('rm -rf ' + PROC + '/' + pid);
+		return true;
+	} }));
+	ok('a clock set back once does not lengthen the wait', at.TERM != null && at.TERM <= 40, [ at, sleeps ]);
+	sh('rm -rf ' + PROC + '/962');
+	E.write_config('pv_main', G1, PARTS.toml_text);
+	// Forward once, then standing still: it cannot hold the stop.
+	reset_stop();
+	fake_proc(965, { argv: [ D.binary, '-c', config_of(G1) ] });
+	n = 0;
+	r = E.stop(spec({ deadline_ms: 3000 }), sio({ now: function() {
+		n++;
+		return (n > 20000) ? null : ((n == 1) ? 0 : 50);
+	}, sleep: (x) => null }));
+	ok('a clock that advances once and then stands still cannot hold the stop', n <= 20000, [ n, r ]);
+	sh('rm -rf ' + PROC + '/965');
+	E.write_config('pv_main', G1, PARTS.toml_text);
+}
+
+// ── who calls the engine runtime ─────────────────────────────────────────
+// The publisher (which starts and stops engines) and the reconcile (which
+// writes their configurations) only; each acts on process instances alone.
 {
 	let lib = sourcepath(0, true) + '/../files';
 	let hits = trim(sh('grep -rlE "burrow\\.engine|burrow/engine" ' + lib + ' | grep -v "/usr/share/ucode/burrow/engine\\.uc$" | ' +
-		'grep -v "/usr/share/ucode/burrow/engine/"'));
-	ok('no shipped file but the engine modules themselves requires them', hits == '', hits);
+		'grep -v "/usr/share/ucode/burrow/engine/" | grep -v "/usr/share/ucode/burrow/publish\\.uc$" | ' +
+		'grep -v "/usr/share/ucode/burrow/reconcile\\.uc$"'));
+	ok('no shipped file but the publisher, the reconcile and the engine modules themselves requires them', hits == '', hits);
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL ENGINE TESTS PASSED');

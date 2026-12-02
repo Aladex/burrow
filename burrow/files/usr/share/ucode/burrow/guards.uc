@@ -77,14 +77,15 @@ function fnv(s) {
 }
 
 // The model, with everything that is not what it claims to be left out:
-// { claims: [ { dev, tun, dns4 } ], engines: [ { bound_if, endpoints, envelope } ],
-//   uid }.
+// { claims: [ { dev, tun, dns4, committed } ], engines: [ { bound_if, endpoints, envelope } ],
+//   uid }. A claim is committed only when it says so (committed === true):
+// only a committed claim's network may forward into its tunnel.
 function clean(model) {
 	let claims = [];
 	for (let c in ((type(model.claims) == 'array') ? model.claims : [])) {
 		if (type(c) != 'object' || !ifname(c.dev) || !ifname(c.tun))
 			continue;
-		push(claims, { dev: c.dev, tun: c.tun, dns4: addr(c.dns4, 4) });
+		push(claims, { dev: c.dev, tun: c.tun, dns4: addr(c.dns4, 4), committed: c.committed === true });
 	}
 	let engines = [];
 	for (let e in ((type(model.engines) == 'array') ? model.engines : [])) {
@@ -155,8 +156,11 @@ function render(model) {
 	t += '\tcounter burrow_engine_drops {\n\t}\n';
 
 	t += set_block('protected_devs', 'ifname', devs_of(m));
-	t += set_block('protect_pairs', 'ifname . ifname', uniq(map(m.claims, (c) => quoted(c.dev) + ' . ' + quoted(c.tun))));
-	t += set_block('protect_rpairs', 'ifname . ifname', uniq(map(m.claims, (c) => quoted(c.tun) + ' . ' + quoted(c.dev))));
+	// The pairs of committed claims only: until its claims are committed a
+	// network forwards nothing, not even into its own tunnel.
+	let committed = filter(m.claims, (c) => c.committed);
+	t += set_block('protect_pairs', 'ifname . ifname', uniq(map(committed, (c) => quoted(c.dev) + ' . ' + quoted(c.tun))));
+	t += set_block('protect_rpairs', 'ifname . ifname', uniq(map(committed, (c) => quoted(c.tun) + ' . ' + quoted(c.dev))));
 	t += set_block('protect_dns4', 'ifname : ipv4_addr',
 		uniq(map(filter(m.claims, (c) => c.dns4 != null), (c) => quoted(c.dev) + ' : ' + c.dns4)), 'map');
 
@@ -342,8 +346,10 @@ function admitted(model) {
 		engine_if: {}, engine_env6: {}, engine_env4: {} };
 	for (let c in m.claims) {
 		out.protected_devs[c.dev] = true;
-		out.protect_pairs[c.dev + '>' + c.tun] = true;
-		out.protect_rpairs[c.tun + '>' + c.dev] = true;
+		if (c.committed) {
+			out.protect_pairs[c.dev + '>' + c.tun] = true;
+			out.protect_rpairs[c.tun + '>' + c.dev] = true;
+		}
 		if (c.dns4)
 			out.protect_dns4[c.dev + ':' + c.dns4] = true;
 	}

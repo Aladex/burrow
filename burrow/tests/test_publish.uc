@@ -47,7 +47,8 @@ if (getenv('PVT_PUBLISH_CHILD') != '1') {
 	// A strict umask: what the publisher creates must have its modes
 	// whatever the umask leaves.
 	let p = popen('umask 077; PVT_PUBLISH_CHILD=1 BURROW_TUNNEL_DIR=' + RUN + '/burrow-tunnel BURROW_TEST_ROOT=' + RUN +
-		'/publish-root PATH=' + BIN + ':' + getenv('PATH') + ' ' + getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') +
+		'/publish-root BURROW_PROC_ROOT=' + RUN + '/publish-proc PATH=' + BIN + ':' + getenv('PATH') + ' ' +
+		getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') +
 		' -S ' + sourcepath() + ' 2>&1; echo "rc=$?"', 'r');
 	let out = p.read('all');
 	p.close();
@@ -70,6 +71,21 @@ function ok(label, cond, detail) {
 		if (detail != null)
 			printf('       - %s\n', (type(detail) == 'string') ? detail : sprintf('%J', detail));
 	}
+}
+// Whether `dev` is in the guarded set of table text `t`.
+function guarded(t, d) {
+	let at = (t != null) ? index(t, 'set protected_devs {') : -1;
+	if (at < 0)
+		return false;
+	let rest = substr(t, at);
+	let end = index(rest, '\n\t}');
+	return index((end >= 0) ? substr(rest, 0, end) : rest, '"' + d + '"') >= 0;
+}
+// Commits instance `n`'s claims as the activation does: its epoch recorded.
+function commit(n) {
+	let ps = json(readfile(getenv('BURROW_TUNNEL_DIR') + '/pubstate.json'));
+	ps.instances[n].activated_epoch = ps.epoch;
+	writefile(getenv('BURROW_TUNNEL_DIR') + '/pubstate.json', sprintf('%J', ps));
 }
 function has(t, p) {
 	return type(t) == 'string' && index(t, p) >= 0;
@@ -95,7 +111,63 @@ dev('eth1');
 const ROOT = RUN + '/publish-root';
 mkdir(ROOT);
 mkdir(ROOT + '/etc');
-writefile(ROOT + '/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\nburrowtun:x:427:427:burrowtun:/var:/bin/false\n');
+const ME = int(trim(popen('id -u').read('all')));
+const MYGID = int(trim(popen('id -g').read('all')));
+const PASSWD = 'root:x:0:0:root:/root:/bin/ash\n' + sprintf('burrowtun:x:427:%d:burrowtun:/var:/bin/false\n', MYGID);
+writefile(ROOT + '/etc/passwd', PASSWD);
+writefile(ROOT + '/etc/group', 'root:x:0:\n' + sprintf('burrowtun:x:%d:\n', MYGID));
+
+// The engine runtime as root would run it, scaled to the test's user: the
+// test's uid owns what is created, chown only records.
+const E = require('burrow.engine');
+E.io.root_uid = ME;
+E.io.chown = (path, uid, gid) => true;
+
+// ── a fake procd and a fake /proc ────────────────────────────────────────
+// `service set` starts a process for each new instance of the engines
+// service (in the fake /proc, as the engine user unless `as_uid` says
+// otherwise) and ends the processes of instances it no longer has; `list`
+// shows them. `kill` ends a process; a clock moves with each sleep.
+const PROC = RUN + '/publish-proc';
+mkdir(PROC);
+mkdir(PROC + '/sys');
+mkdir(PROC + '/sys/kernel');
+mkdir(PROC + '/sys/kernel/random');
+writefile(PROC + '/sys/kernel/random/boot_id', 'b0071d00-0000-4000-8000-0000000000aa\n');
+let procd = {}, next_pid = 3000, as_uid = 427, svc_calls = [], procd_down = false, set_fails = false, clock_ms = 0;
+function proc_write(pid, cmd, uid) {
+	let d = PROC + '/' + pid;
+	popen('rm -rf ' + d).close();
+	mkdir(d);
+	writefile(d + '/cmdline', join('\u0000', cmd) + '\u0000');
+	writefile(d + '/stat', sprintf('%d (engine) S 1 %d %d 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %d 0 0\n', pid, pid, pid, pid * 7));
+	writefile(d + '/status', sprintf('Name:\tengine\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nGroups:\t%d \n' +
+		'CapEff:\t0000000000000000\nCapPrm:\t0000000000000000\n', uid, uid, uid, uid, MYGID, MYGID, MYGID, MYGID, MYGID));
+}
+function proc_gone(pid) {
+	popen('rm -rf ' + PROC + '/' + pid).close();
+}
+function procd_reset() {
+	for (let k, v in procd)
+		proc_gone(v.pid);
+	procd = {};
+	svc_calls = [];
+	as_uid = 427;
+	procd_down = false;
+	set_fails = false;
+}
+
+// An intent to run with its configuration written, as the reconcile leaves
+// it: the generation, the command line, the environment and the hash.
+const D = require('burrow.engine.trusttunnel');
+function ready_intent(iface, extra, text) {
+	text = text || ('the configuration of ' + iface + '\n');
+	let g = E.sha256(iface + ':' + text);
+	let w = E.write_config(iface, g, text);
+	return { run: true, gen: g, config_sha: E.sha256(text), argv: [ D.binary, '-c', w.path ],
+		env: { SSL_CERT_FILE: '/etc/ssl/certs/ca-certificates.crt' }, bound_if: 'eth1',
+		endpoint: { addr: '185.199.0.10', port: 443 }, envelope: [], ...(extra || {}) };
+}
 
 // ── the fake nft: a kernel with at most one `inet burrow` table ──────────
 let kernel = null;          // the table's text, or null
@@ -135,6 +207,40 @@ let dump = { interface: [
 	{ interface: 'wan', up: true, proto: 'dhcp', l3_device: 'eth1', device: 'eth1' }
 ] };
 PUB.io.netifd_dump = function() { return dump; };
+PUB.io.service_list = function() {
+	push(svc_calls, 'list');
+	if (procd_down)
+		return null;
+	let out = {};
+	for (let k, v in procd)
+		out[k] = { ...v };
+	return out;
+};
+let kernel_at_set = null;   // the kernel's table when procd was last set
+PUB.io.service_set = function(payload) {
+	push(svc_calls, 'set ' + join(',', sort(keys(payload.instances))));
+	kernel_at_set = kernel;
+	if (set_fails)
+		return false;
+	for (let k, v in procd)
+		if (payload.instances[k] == null || sprintf('%J', payload.instances[k].command) != sprintf('%J', v.command)) {
+			proc_gone(v.pid);
+			delete procd[k];
+		}
+	for (let k, i in payload.instances)
+		if (procd[k] == null) {
+			let pid = next_pid++;
+			proc_write(pid, i.command, as_uid);
+			procd[k] = { running: true, pid: pid, command: i.command, respawn: {} };
+		}
+	return true;
+};
+PUB.io.service_delete = function() { push(svc_calls, 'delete'); procd = {}; return true; };
+PUB.io.kill = function(pid, sig) { push(svc_calls, 'kill ' + pid + ' ' + sig); proc_gone(pid); return true; };
+PUB.io.mono_ms = () => clock_ms;
+PUB.io.sleep = function(ms) { clock_ms += ms; };
+PUB.io.delete_tun = function(dev) { push(svc_calls, 'deltun ' + dev); return true; };
+PUB.io.stop_deadline_ms = 300;
 
 const TUNNEL_DIR = getenv('BURROW_TUNNEL_DIR');
 const STATE = getenv('BURROW_STATE_DIR');
@@ -146,6 +252,22 @@ function reset() {
 	fail_full_only = false;
 	popen('rm -rf ' + TUNNEL_DIR + ' ' + STATE + '/tunnels.json ' + STATE + '/nft').close();
 	PUB.io.after_apply = null;
+	procd_reset();
+}
+// The claims of the publication the kernel holds, from pubstate's snapshot.
+function published_claims() {
+	let raw = readfile(getenv('BURROW_TUNNEL_DIR') + '/pubstate.json');
+	let ps = raw ? json(raw) : null;
+	let m = (ps && type(ps.snapshot) == 'string') ? json(ps.snapshot) : null;
+	return (m && type(m.claims) == 'array') ? m.claims : [];
+}
+// Whether device `d` is guarded in the kernel for tunnel `t`'s instance.
+function pub(d, t) {
+	return guarded(kernel, d) && length(filter(published_claims(), (c) => c.dev == d && c.tun == t)) > 0;
+}
+// Whether anything is published for tunnel `t`.
+function pub_tun(t) {
+	return kernel != null && length(filter(published_claims(), (c) => c.tun == t)) > 0;
 }
 function nft_loads() {
 	return length(filter(calls, (c) => c[0] == '-f'));
@@ -222,6 +344,7 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 		ok('a WireGuard-only router, ' + mode + ': succeeds', r.ok === true, r);
 	}
 	ok('a WireGuard-only router: no nft command is run in any mode', length(calls) == 0, calls);
+	ok('a WireGuard-only router: procd is not asked about engines in any mode', length(svc_calls) == 0, svc_calls);
 	ok('and no table exists', kernel == null);
 	ok('and nothing is persisted as published', !(pubstate() || {}).published, pubstate());
 	reset();
@@ -242,8 +365,9 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	let r = PUB.publish('update');
 	ok('an enabled process instance: published', r.ok === true && r.loaded == 'full', r);
 	ok('one batch loaded', nft_loads() == 1, calls);
-	ok('it protects the claimed network\'s device, into the instance\'s tunnel only',
-		has(loads[0], '"br-guest"') && has(loads[0], '"br-guest" . "pv_main"'), loads[0]);
+	ok('it guards the claimed network\'s device, which forwards nothing before its claims are committed',
+		guarded(loads[0], 'br-guest') && !has(loads[0], '"br-guest" . "pv_main"') &&
+		!has(loads[0], '"pv_main" . "br-guest"'), loads[0]);
 	ok('and nothing of the WireGuard instance\'s networks', !has(loads[0], 'br-iot'), loads[0]);
 	ok('the batch names epoch 1 and passes the static check', has(loads[0], 'counter burrow_epoch_1 {') &&
 		length(G.check(loads[0])) == 0, G.check(loads[0]));
@@ -272,16 +396,37 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 		has(kernel, 'counter burrow_epoch_2 {'), r);
 }
 
+// ── a committed claim forwards into its tunnel ───────────────────────────
+{
+	reset();
+	config({ main: MAIN, wgonly: WG });
+	PUB.publish('update');
+	commit('main');
+	PUB.publish('update');
+	ok('committed: the device forwards into the instance\'s tunnel only, both ways', guarded(kernel, 'br-guest') &&
+		has(kernel, '"br-guest" . "pv_main"') && has(kernel, '"pv_main" . "br-guest"') &&
+		length(match(kernel, /"br-guest" \. "/g) || []) == 1, kernel);
+	ok('and the static check accepts the pairs of committed claims', length(G.check(loads[-1])) == 0,
+		G.check(loads[-1]));
+	config({ main: { ...MAIN, source_network: [ 'guest', 'kids' ] } });
+	PUB.publish('update');
+	ok('a claim set that changes is no longer committed: no pair, both devices guarded',
+		guarded(kernel, 'br-guest') && !has(kernel, '" . "pv_main"') && pubstate().instances.main.activated_epoch == null,
+		[ kernel, pubstate() ]);
+}
+
 // ── whoever asks, every instance's claims are published ──────────────────
 {
 	reset();
 	config({ main: MAIN, two: TWO });
 	PUB.publish('update', { caller: 'main' });
 	ok('a publication asked for by one instance carries the other\'s claims too',
-		has(kernel, '"br-guest" . "pv_main"') && has(kernel, '"br-kids" . "pv_two"'), kernel);
+		guarded(kernel, 'br-guest') && guarded(kernel, 'br-kids'), kernel);
+	commit('two');
 	PUB.publish('update', { caller: 'two' });
-	ok('and so does the next one, asked for by the other', has(kernel, '"br-guest" . "pv_main"') &&
-		has(kernel, '"br-kids" . "pv_two"'), kernel);
+	ok('and so does the next one, asked for by the other, with only the committed one\'s pair',
+		guarded(kernel, 'br-guest') && guarded(kernel, 'br-kids') && has(kernel, '"br-kids" . "pv_two"') &&
+		!has(kernel, '"br-guest" . "pv_main"'), kernel);
 }
 
 // ── claim admission decides what is published ────────────────────────────
@@ -304,7 +449,7 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	// A newly claimed network that is refused was never safe: not published.
 	config({ main: { ...MAIN, source_network: [ 'guest', 'kids', 'wan' ] }, two: TWO });
 	PUB.publish('update');
-	ok('a device another instance claims is not published for this one', !has(kernel, '"br-kids" . "pv_main"'), kernel);
+	ok('a device another instance claims is not published for this one', !pub('br-kids', 'pv_main'), kernel);
 	// A network taken out of the claims is no longer protected.
 	config({ main: { ...MAIN, source_network: [ 'kids' ] } });
 	reset();
@@ -338,14 +483,14 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 		state: 'stopping' } }));
 	config({ main: { ...MAIN, enabled: '0' } });
 	PUB.publish('update');
-	ok('a disabled instance whose engine is still owned: its guards stay', has(kernel, '"br-guest" . "pv_main"'),
-		kernel);
+	ok('a disabled instance whose engine is still owned: its guards stay', guarded(kernel, 'br-guest') &&
+		!has(kernel, '"br-guest" . "pv_main"'), kernel);
 	let ps = pubstate();
 	ps.instances.main.stop_debt = 'the engine did not stop';
 	put_pubstate(ps);
 	unlink(STATE + '/tunnels.json');
 	PUB.publish('update');
-	ok('a disabled instance with a stop debt: its guards stay', has(kernel, '"br-guest" . "pv_main"'), kernel);
+	ok('a disabled instance with a stop debt: its guards stay', guarded(kernel, 'br-guest'), kernel);
 
 	reset();
 	config({ main: MAIN });
@@ -434,24 +579,22 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	writefile(STATE + '/nft/burrow.nft', 'table inet burrow {}\ndelete table inet burrow\ntable inet burrow {\n' +
 		'\tset protected_devs {\n\t\ttype ifname\n\t\telements = { "STALE" }\n\t}\n}\n');
 	let r = PUB.publish('boot');
-	ok('boot with a committed claim and no allocation, ownership or pubstate: the guards load', r.ok &&
-		has(kernel, '"br-guest" . "pv_main"'), r);
+	ok('boot with a committed claim and no allocation, ownership or pubstate: the guards load, nothing forwards',
+		r.ok && guarded(kernel, 'br-guest') && !has(kernel, '"br-guest" . "pv_main"'), [ r, kernel ]);
 	ok('rendered from the configuration, not from the stored copy', !has(kernel, 'STALE'), kernel);
 	// An instance whose interface is not written yet (claims committed, the
 	// registration not done) is a process instance by its option.
 	reset();
 	config({ main: { ...MAIN, tunnel: 'process' } }, network({ pv_main: null }));
 	r = PUB.publish('boot');
-	ok('a claim committed before the interface exists is protected at boot', has(kernel, '"br-guest" . "pv_main"'),
-		kernel);
+	ok('a claim committed before the interface exists is protected at boot', guarded(kernel, 'br-guest'), kernel);
 }
 
 // ── engines ──────────────────────────────────────────────────────────────
 {
-	const INTENT = { run: true, gen: 'g1', bound_if: 'eth1', endpoint: { addr: '185.199.0.10', port: 443 },
-		envelope: [], dns4: '94.140.14.14' };
 	reset();
 	config({ main: MAIN });
+	const INTENT = ready_intent('pv_main', { dns4: '94.140.14.14' });
 	put_intent('pv_main', INTENT);
 	PUB.publish('update');
 	ok('an intent to run with claims not yet activated: no engine admitted', !has(kernel, '185.199.0.10'), kernel);
@@ -482,7 +625,9 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	put_intent('pv_main', { ...INTENT, run: false });
 	PUB.publish('update');
 	ok('an intent not to run: not admitted', !has(kernel, '185.199.0.10'), kernel);
-	put_intent('pv_main', INTENT);
+	// The stop deleted that generation's configuration; the reconcile
+	// writes it again before it asks to run.
+	put_intent('pv_main', ready_intent('pv_main', { dns4: '94.140.14.14' }));
 	PUB.publish('update');
 	ok('and admitted again once it runs', has(kernel, '185.199.0.10'), kernel);
 	// The claims are remapped (another network): activation starts over.
@@ -497,7 +642,184 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	put_intent('pv_main', INTENT);
 	PUB.publish('update');
 	ok('no engine user: no engine filter and no engine', !has(kernel, 'skuid') && has(kernel, '"br-guest"'), kernel);
-	writefile(ROOT + '/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\nburrowtun:x:427:427:burrowtun:/var:/bin/false\n');
+	writefile(ROOT + '/etc/passwd', PASSWD);
+}
+
+// ── the engines service ──────────────────────────────────────────────────
+// procd is made to run exactly the admitted engines; what runs is checked
+// once procd names it; an engine is stopped through the stop protocol.
+{
+	let has_call = (c) => index(svc_calls, c) >= 0;
+	let activate = function() {
+		let ps = pubstate();
+		ps.instances.main.activated_epoch = ps.epoch;
+		put_pubstate(ps);
+	};
+	let own = () => json(readfile(STATE + '/tunnels.json') || '{}');
+	reset();
+	config({ main: MAIN });
+	let i1 = ready_intent('pv_main');
+	put_intent('pv_main', i1);
+	PUB.publish('update');
+	ok('claims not activated: procd runs no engine', !length(keys(procd)), procd);
+	activate();
+	let r = PUB.publish('update');
+	let pid1 = procd.pv_main ? procd.pv_main.pid : null;
+	ok('activated: procd is set to run the engine with its command line', pid1 != null && has_call('set pv_main') &&
+		procd.pv_main.command[2] == i1.argv[2], [ svc_calls, procd ]);
+	let e = pubstate().instances.main.engine;
+	ok('the engine is set in procd only once the table that carries it (its endpoint, this publication) is in the kernel',
+		kernel_at_set != null && has(kernel_at_set, '185.199.0.10') &&
+		has(kernel_at_set, 'counter burrow_epoch_' + pubstate().epoch + ' {'), kernel_at_set);
+	ok('its process passed the check after the start, and its identity is recorded', type(e) == 'object' &&
+		e.pid == pid1 && e.gen == i1.gen && e.start != null && e.boot != null, e);
+	ok('the ownership record says the engine user\'s engine is active', own().pv_main != null &&
+		own().pv_main.state == 'active' && own().pv_main.uid == 427 && own().pv_main.kind == 'process', own());
+	svc_calls = [];
+	PUB.publish('update');
+	ok('an unchanged publication sets nothing and the engine keeps running', !length(filter(svc_calls,
+		(c) => substr(c, 0, 3) == 'set')) && procd.pv_main.pid == pid1, svc_calls);
+
+	// A new generation: the old engine is stopped first, the new one only
+	// started after; a process of the old generation that procd respawned
+	// behind its back is found and stopped too.
+	let stray = 4999;
+	proc_write(stray, i1.argv, 427);
+	let i2 = ready_intent('pv_main', null, 'the next configuration of pv_main\n');
+	put_intent('pv_main', i2);
+	svc_calls = [];
+	r = PUB.publish('update');
+	let drop = index(svc_calls, 'set '), start = index(svc_calls, 'set pv_main');
+	ok('a new generation: the old engine goes off the service before the new one is set', drop >= 0 && start > drop,
+		svc_calls);
+	ok('the old generation\'s respawned process is found and stopped', has_call('kill ' + stray + ' TERM') &&
+		stat(PROC + '/' + stray) == null, svc_calls);
+	ok('the old generation\'s configuration is deleted, the new one kept', stat(i1.argv[2]) == null &&
+		stat(i2.argv[2]) != null);
+	ok('the new engine runs with the new configuration', procd.pv_main.command[2] == i2.argv[2] &&
+		pubstate().instances.main.engine.gen == i2.gen, [ procd, pubstate().instances.main ]);
+
+	// A stop that cannot be finished: a debt, and the new generation is not
+	// started while it lasts.
+	let immortal = 5555;
+	proc_write(immortal, i2.argv, 427);
+	let real_kill = PUB.io.kill;
+	PUB.io.kill = function(pid, sig) { push(svc_calls, 'kill ' + pid + ' ' + sig); if (pid != immortal) proc_gone(pid); return true; };
+	let i3 = ready_intent('pv_main', null, 'a third configuration of pv_main\n');
+	put_intent('pv_main', i3);
+	svc_calls = [];
+	r = PUB.publish('update');
+	ok('a stop that does not finish: a stop debt, and the new generation is not started', r.engines != null &&
+		pubstate().instances.main.stop_debt != null && !has_call('set pv_main') && procd.pv_main == null,
+		[ r, svc_calls, pubstate().instances.main ]);
+	ok('and its configuration is kept while the engine may run', stat(i2.argv[2]) != null);
+	PUB.io.kill = real_kill;
+	proc_gone(immortal);
+	put_intent('pv_main', ready_intent('pv_main', null, 'a third configuration of pv_main\n'));
+	r = PUB.publish('update');
+	ok('once it is gone, the next publication pays the debt and starts the new generation',
+		pubstate().instances.main.stop_debt == null && procd.pv_main != null && procd.pv_main.command[2] == i3.argv[2],
+		[ r, pubstate().instances.main ]);
+
+	// A process that is not what was started: stopped at once, and its
+	// generation refused.
+	reset();
+	config({ main: MAIN });
+	let i4 = ready_intent('pv_main');
+	put_intent('pv_main', i4);
+	PUB.publish('update');
+	activate();
+	as_uid = 1000;
+	r = PUB.publish('update');
+	let inst = pubstate().instances.main;
+	ok('an engine that runs as another user: refused after its start, and stopped', inst.refused != null &&
+		inst.refused.gen == i4.gen && procd.pv_main == null && inst.engine == null, [ inst, procd ]);
+	as_uid = 427;
+	svc_calls = [];
+	PUB.publish('update');
+	ok('and that generation is not admitted again', procd.pv_main == null && !has(kernel, '185.199.0.10'), svc_calls);
+	// The reconcile writes the same generation again (same render): still
+	// refused, not restarted.
+	let i4b = ready_intent('pv_main');
+	put_intent('pv_main', i4b);
+	svc_calls = [];
+	PUB.publish('update');
+	ok('nor once its configuration is written again', i4b.gen == i4.gen && procd.pv_main == null &&
+		!has_call('set pv_main'), [ svc_calls, procd ]);
+
+	// procd that cannot be asked: nothing is started or stopped, the table
+	// is still loaded.
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	procd_down = true;
+	r = PUB.publish('update');
+	ok('procd that cannot be asked: the guards are loaded, the engines say why, nothing is set', r.ok === true &&
+		r.engines != null && has(kernel, '185.199.0.10') && !has_call('set pv_main'), [ r, svc_calls ]);
+	procd_down = false;
+	set_fails = true;
+	r = PUB.publish('update');
+	ok('procd that does not take the set: the engines say why', r.engines != null && procd.pv_main == null, r);
+	set_fails = false;
+
+	// procd gave up on it: backed off, not admitted, taken off the service.
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	PUB.publish('update');
+	procd.pv_main.running = false;
+	delete procd.pv_main.respawn;
+	PUB.publish('update');
+	inst = pubstate().instances.main;
+	ok('procd gave up on the engine: it is backed off', type(inst.backoff_until) == 'int' && inst.gave_up_at != null, inst);
+	PUB.publish('update');
+	ok('and, backed off, it is not admitted and procd no longer runs it', procd.pv_main == null &&
+		!has(kernel, '185.199.0.10'), [ procd, kernel ]);
+
+	// A disable carried out: the engine stopped with the teardown, every
+	// configuration deleted, the ownership record gone, and the claims
+	// released in the same publication.
+	reset();
+	config({ main: MAIN });
+	let i5 = ready_intent('pv_main');
+	put_intent('pv_main', i5);
+	PUB.publish('update');
+	activate();
+	PUB.publish('update');
+	ok('before the disable: the engine runs and the guest is guarded', procd.pv_main != null && has(kernel, '"br-guest"'));
+	config({ main: { ...MAIN, enabled: '0' } });
+	put_intent('pv_main', { run: false, teardown: 'disable' });
+	r = PUB.publish('update');
+	ok('disabled: the engine is stopped, every configuration deleted, the ownership record gone',
+		procd.pv_main == null && stat(i5.argv[2]) == null && own().pv_main == null, [ procd, own() ]);
+	ok('and the claims are released in the same publication', !has(kernel, '"br-guest"'), [ r, kernel ]);
+
+	// A full table that does not load: the minimal one admits no engine.
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	fail_full_only = true;
+	r = PUB.publish('update');
+	fail_full_only = false;
+	ok('the minimal table admits no engine: procd runs none', r.loaded == 'fallback' && procd.pv_main == null,
+		[ r, procd ]);
+
+	// Uninstall: every engine stopped and the service deleted.
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	PUB.publish('update');
+	put_intent('pv_main', { run: false, teardown: 'delete' });
+	PUB.publish('uninstall');
+	ok('uninstall: the engine is stopped and the service deleted', procd.pv_main == null && has_call('delete'), svc_calls);
 }
 
 // ── a cold boot, before netifd ───────────────────────────────────────────
@@ -524,7 +846,7 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	dump = saved;
 	r = PUB.publish('update');
 	ok('once netifd answers, the next publication admits the claims in full', r.loaded == 'full' &&
-		has(kernel, '"br-guest" . "pv_main"'), r);
+		pub('br-guest', 'pv_main'), r);
 	reset();
 	config({ wgonly: WG });
 	dump = null;
@@ -746,14 +1068,14 @@ for (let order in [ [ 'main', 'two' ], [ 'two', 'main' ] ]) {
 		PUB.publish('update');
 	};
 	start();
-	ok('the guest protected by the first instance' + what, has(kernel, '"br-guest" . "pv_main"'), kernel);
+	ok('the guest protected by the first instance' + what, pub('br-guest', 'pv_main'), kernel);
 	for (let c in [ [ 'disabled', { [A]: { ...from_a, enabled: '0' }, [B]: to_b } ],
 	                [ 'deleted', { [B]: to_b } ] ]) {
 		start();
 		config(c[1]);
 		let r = PUB.publish('update');
 		ok('the first instance ' + c[0] + ' and released in full: the second takes the guest in the same ' +
-			'publication' + what, has(kernel, '"br-guest" . "pv_two"') && !has(kernel, '"pv_main"'), r);
+			'publication' + what, pub('br-guest', 'pv_two') && !pub_tun('pv_main'), r);
 		ok('and nothing of it is refused' + what, !length(pubstate().instances[B].claim_refused || []),
 			pubstate().instances[B]);
 		start();
@@ -763,21 +1085,21 @@ for (let order in [ [ 'main', 'two' ], [ 'two', 'main' ] ]) {
 		r = PUB.publish('update');
 		let ref = pubstate().instances[B].claim_refused || [];
 		ok('the first instance ' + c[0] + ' but still draining: it keeps guarding the guest' + what,
-			has(kernel, '"br-guest" . "pv_main"') && !has(kernel, '"pv_two"'), r);
+			pub('br-guest', 'pv_main') && !pub_tun('pv_two'), r);
 		ok('and the second is refused, saying by whom' + what, length(ref) == 1 &&
 			index(ref[0].why, 'claimed by instance ' + A) >= 0, ref);
 		unlink(STATE + '/tunnels.json');
 		r = PUB.publish('update');
 		ok('once it has drained, the next publication hands the guest over' + what,
-			has(kernel, '"br-guest" . "pv_two"') && !has(kernel, '"pv_main"'), r);
+			pub('br-guest', 'pv_two') && !pub_tun('pv_main'), r);
 	}
 	// The guest moved from one enabled instance's networks to another's.
 	start();
 	config({ [A]: { ...from_a, source_network: [ 'kids' ] }, [B]: to_b });
 	let r = PUB.publish('update');
 	ok('the guest moved from one enabled instance\'s networks to another\'s: taken in the same publication' + what,
-		has(kernel, '"br-guest" . "pv_two"') && has(kernel, '"br-kids" . "pv_main"') &&
-		!has(kernel, '"br-guest" . "pv_main"'), r);
+		pub('br-guest', 'pv_two') && pub('br-kids', 'pv_main') &&
+		!pub('br-guest', 'pv_main'), r);
 }
 kclear();
 reset();
@@ -941,7 +1263,7 @@ reset();
 					continue;
 				let label = row[0] + ', step ' + i + ' (' + join('/', order) + ')';
 				for (let c in before) {
-					let guarded = has(kernel, '"' + c.dev + '" . "');
+					let is_guarded = guarded(kernel, c.dev);
 					let listed = false;
 					for (let k, v in st.cfg)
 						if (v.enabled != '0' && index(v.source_network, c.net) >= 0)
@@ -950,18 +1272,18 @@ reset();
 						: (c.net == 'guest' && st.gone && !st.nodump && st.live == null && st.down == null) ? 'e'
 						: (st.way_out == c.dev) ? 'a'
 						: (c.net == 'guest' && st.live != null && st.live != c.dev) ? 'b' : null;
-					let status = guarded ? 'guarded' : excuse;
+					let status = is_guarded ? 'guarded' : excuse;
 					ok(label + ': ' + c.net + ' on ' + c.dev + ' is ' + (st.want[c.dev] || '?') +
-						(guarded ? '' : ' (excused by (' + excuse + '))'),
-						(guarded || excuse != null) && status == st.want[c.dev], { status: status, r: r, kernel: kernel });
+						(is_guarded ? '' : ' (excused by (' + excuse + '))'),
+						(is_guarded || excuse != null) && status == st.want[c.dev], { status: status, r: r, kernel: kernel });
 				}
 				for (let d, t in (st.by || {}))
-					ok(label + ': ' + d + ' is guarded by ' + t, has(kernel, '"' + d + '" . "' + t + '"'), kernel);
+					ok(label + ': ' + d + ' is guarded by ' + t, pub(d, t), kernel);
 				for (let d, letters in (st.first || {})) {
 					let n0 = sort(map(letters, (l) => name[l]))[0];
 					let t = st.cfg[filter(letters, (l) => name[l] == n0)[0]].interface;
 					ok(label + ': ' + d + ' is guarded by the first by name (' + n0 + ', ' + t + ')',
-						has(kernel, '"' + d + '" . "' + t + '"'), kernel);
+						pub(d, t), kernel);
 				}
 			}
 		}
@@ -1067,10 +1389,9 @@ reset();
 
 // ── the full mapping decides activation ──────────────────────────────────
 {
-	const INTENT = { run: true, gen: 'g1', bound_if: 'eth1', endpoint: { addr: '185.199.0.10', port: 443 },
-		envelope: [] };
 	reset();
 	config({ main: MAIN });
+	const INTENT = ready_intent('pv_main');
 	put_intent('pv_main', INTENT);
 	PUB.publish('update');
 	let ps = pubstate();
@@ -1080,11 +1401,11 @@ reset();
 	ok('activated: the engine is admitted', has(kernel, '185.199.0.10'), kernel);
 	// The same source network, another tunnel.
 	config({ main: { ...MAIN, interface: 'pv_two' } });
-	put_intent('pv_two', INTENT);
+	put_intent('pv_two', ready_intent('pv_two'));
 	PUB.publish('update');
 	ok('a remap to another tunnel loses the activation: the engine is not admitted', !has(kernel, '185.199.0.10') &&
 		pubstate().instances.main.activated_epoch == null, pubstate().instances.main);
-	ok('and the claim is published with its new tunnel', has(kernel, '"br-guest" . "pv_two"'), kernel);
+	ok('and the claim is published with its new tunnel', pub('br-guest', 'pv_two'), kernel);
 	// Disabled and remapped at once while the old engine is still owned
 	// under the old interface: the old guards stay.
 	reset();
@@ -1093,7 +1414,7 @@ reset();
 	writefile(STATE + '/tunnels.json', sprintf('%J', { pv_main: { iface: 'pv_main', kind: 'process', state: 'active' } }));
 	config({ main: { ...MAIN, enabled: '0', interface: 'pv_two' } });
 	PUB.publish('update');
-	ok('disabled and remapped with the old engine still owned: the old guards stay', has(kernel, '"br-guest" . "pv_main"'),
+	ok('disabled and remapped with the old engine still owned: the old guards stay', pub('br-guest', 'pv_main'),
 		kernel);
 	unlink(STATE + '/tunnels.json');
 	PUB.publish('update');
@@ -1113,6 +1434,519 @@ reset();
 	config({});
 	PUB.publish('update');
 	ok('a table deleted: its drops are added too', pubstate().drops_total == 15, pubstate());
+}
+
+// ── an engine's configuration, procd losing it, and what is not recorded ─
+{
+	let activate = function() {
+		let ps = pubstate();
+		ps.instances.main.activated_epoch = ps.epoch;
+		put_pubstate(ps);
+	};
+	let own = () => json(readfile(STATE + '/tunnels.json') || '{}');
+	let running_start = function() {
+		reset();
+		config({ main: MAIN });
+		let i = ready_intent('pv_main');
+		put_intent('pv_main', i);
+		PUB.publish('update');
+		activate();
+		PUB.publish('update');
+		return i;
+	};
+	let real_set = PUB.io.service_set, real_kill = PUB.io.kill, real_sleep = PUB.io.sleep;
+
+	// procd lost the service and its processes (it was restarted): the
+	// engine is started again, on its configuration, which stays.
+	let i = running_start();
+	let old = procd.pv_main.pid;
+	proc_gone(old);
+	procd = {};
+	svc_calls = [];
+	let r = PUB.publish('update');
+	ok('an engine procd no longer lists is started again', procd.pv_main != null && procd.pv_main.pid != old &&
+		r.engines == null, [ r, svc_calls, procd ]);
+	ok('on its configuration, which the stop before it left in place', procd.pv_main != null &&
+		stat(procd.pv_main.command[2]) != null && procd.pv_main.command[2] == i.argv[2], [ svc_calls, procd ]);
+	ok('and which still passes the check admission made', E.config_ready('pv_main', i.gen, i.config_sha) == null,
+		E.config_ready('pv_main', i.gen, i.config_sha));
+	ok('its new identity is recorded', procd.pv_main != null &&
+		(pubstate().instances.main.engine || {}).pid == procd.pv_main.pid, pubstate().instances.main);
+
+	// procd lost the service while the process lives: it is ended before
+	// the engine is set again, and the configuration stays.
+	i = running_start();
+	old = procd.pv_main.pid;
+	procd = {};
+	svc_calls = [];
+	r = PUB.publish('update');
+	ok('procd lost the service, the process lives: it is ended before the engine is set again',
+		stat(PROC + '/' + old) == null && index(svc_calls, 'kill ' + old + ' TERM') >= 0 &&
+		index(svc_calls, 'kill ' + old + ' TERM') < index(svc_calls, 'set pv_main') &&
+		procd.pv_main != null && stat(procd.pv_main.command[2]) != null, [ svc_calls, procd ]);
+
+	// A stop interrupted (the publication killed while it waited for the
+	// engine to exit), then the same generation wanted again.
+	i = running_start();
+	put_intent('pv_main', { run: false, reason: 'not ready to attach: the TUN pv_main is not up' });
+	let straggler = 7777;
+	proc_write(straggler, i.argv, 427);
+	PUB.io.sleep = function(ms) { die('the publication is killed here'); };
+	try { PUB.publish('update'); } catch (e) { }
+	PUB.io.sleep = real_sleep;
+	proc_gone(straggler);
+	let i2 = ready_intent('pv_main');
+	put_intent('pv_main', i2);
+	svc_calls = [];
+	r = PUB.publish('update');
+	ok('a stop interrupted, the same generation wanted again: started on its configuration, still there',
+		procd.pv_main != null && stat(procd.pv_main.command[2]) != null &&
+		E.config_ready('pv_main', i2.gen, i2.config_sha) == null, [ r, svc_calls, procd ]);
+
+	// A configuration gone between admission and the set (not now): the
+	// engine is not set on it, and the answer says why.
+	i = running_start();
+	old = procd.pv_main.pid;
+	proc_gone(old);
+	procd = {};
+	let real_stop_kill = PUB.io.kill;
+	PUB.io.kill = function(pid, sig) {
+		unlink(i.argv[2]);
+		return real_stop_kill(pid, sig);
+	};
+	proc_write(8800, i.argv, 427);
+	svc_calls = [];
+	r = PUB.publish('update');
+	PUB.io.kill = real_stop_kill;
+	ok('a configuration gone after admission: the engine is not set on it, and the answer says so',
+		procd.pv_main == null && index(svc_calls, 'set pv_main') < 0 && index(r.engines || '', 'not ready') >= 0,
+		[ r, svc_calls ]);
+	proc_gone(8800);
+
+	// An instance deleted from the configuration while its engine runs.
+	i = running_start();
+	let pid = procd.pv_main.pid;
+	config({});
+	svc_calls = [];
+	r = PUB.publish('update');
+	ok('an instance deleted from the configuration: its engine is stopped', procd.pv_main == null &&
+		stat(PROC + '/' + pid) == null, [ svc_calls, procd ]);
+
+	// procd respawned the engine under another pid.
+	i = running_start();
+	pid = procd.pv_main.pid;
+	proc_gone(pid);
+	let again = next_pid++;
+	proc_write(again, procd.pv_main.command, 0);
+	procd.pv_main.pid = again;
+	svc_calls = [];
+	r = PUB.publish('update');
+	ok('a respawned engine that runs as root: refused and stopped', procd.pv_main == null &&
+		type((pubstate().instances.main || {}).refused) == 'object' && stat(PROC + '/' + again) == null,
+		[ svc_calls, procd, pubstate().instances.main ]);
+	i = running_start();
+	pid = procd.pv_main.pid;
+	proc_gone(pid);
+	again = next_pid++;
+	proc_write(again, procd.pv_main.command, 427);
+	procd.pv_main.pid = again;
+	r = PUB.publish('update');
+	ok('a respawned engine of the engine user: its new identity is recorded',
+		((pubstate().instances.main || {}).engine || {}).pid == again && procd.pv_main.pid == again,
+		pubstate().instances.main);
+
+	// A refused engine whose stop cannot be finished: the answer says so.
+	reset();
+	config({ main: MAIN });
+	i = ready_intent('pv_main');
+	put_intent('pv_main', i);
+	PUB.publish('update');
+	activate();
+	as_uid = 0;
+	let root_pid = null;
+	PUB.io.service_set = function(payload) {
+		let was = procd.pv_main ? procd.pv_main.pid : null;
+		let a = real_set(payload);
+		if (procd.pv_main)
+			root_pid = procd.pv_main.pid;
+		else if (was != null)
+			proc_write(was, i.argv, 0);
+		return a;
+	};
+	r = PUB.publish('update');
+	PUB.io.service_set = real_set;
+	as_uid = 427;
+	ok('a refused engine whose stop is owed: the answer says a stop is owed', pubstate().instances.main.stop_debt != null &&
+		index(r.engines || '', 'a stop is owed for pv_main') >= 0, [ r, pubstate().instances.main ]);
+	if (root_pid != null)
+		proc_gone(root_pid);
+	PUB.publish('update');
+
+	// procd takes the set but does not answer the list after it.
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	PUB.io.service_set = function(payload) {
+		let a = real_set(payload);
+		procd_down = true;
+		return a;
+	};
+	r = PUB.publish('update');
+	PUB.io.service_set = real_set;
+	procd_down = false;
+	ok('procd does not answer after the set: the answer says the engines are not checked',
+		index(r.engines || '', 'not checked') >= 0, r);
+	r = PUB.publish('update');
+	ok('and the next publication checks it', r.engines == null && pubstate().instances.main.engine != null, r);
+
+	// The engine user fails its check: procd is not asked, and the answer
+	// says the check failed, not that procd refused.
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	writefile(ROOT + '/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\nburrowtun:x:427:0:burrowtun:/var:/bin/false\n');
+	svc_calls = [];
+	r = PUB.publish('update');
+	writefile(ROOT + '/etc/passwd', PASSWD);
+	ok('a failed engine user check is reported as such, and procd is not set',
+		index(r.engines || '', 'engine user') >= 0 && index(r.engines || '', 'procd did not take') < 0 &&
+		!length(filter(svc_calls, (c) => substr(c, 0, 3) == 'set')), [ r, svc_calls ]);
+
+	// A disable: the claims stay while anything of the engine is known or
+	// cannot be ruled out.
+	let immortal = 6100;
+	PUB.io.kill = function(pid, sig) { push(svc_calls, 'kill ' + pid + ' ' + sig); if (pid != immortal) proc_gone(pid); return true; };
+	i = running_start();
+	proc_write(immortal, i.argv, 427);
+	writefile(STATE + '/tunnels.json', '{ "pv_main": ');
+	config({ main: { ...MAIN, enabled: '0' } });
+	put_intent('pv_main', { run: false, teardown: 'disable' });
+	r = PUB.publish('update');
+	ok('the ownership record unreadable, the engine recorded and alive: the guest stays guarded',
+		guarded(kernel, 'br-guest'), [ r, kernel ]);
+	ok('and the unreadable record is not overwritten', readfile(STATE + '/tunnels.json') == '{ "pv_main": ',
+		readfile(STATE + '/tunnels.json'));
+	ok('and the publication says the engine is owed a stop', index(r.engines || '', 'pv_main') >= 0, r);
+	proc_gone(immortal);
+	r = PUB.publish('update');
+	ok('the engine gone but the record still unreadable: the guest still stays guarded', guarded(kernel, 'br-guest'),
+		[ r, kernel ]);
+	unlink(STATE + '/tunnels.json');
+	PUB.publish('update');
+	r = PUB.publish('update');
+	ok('once the record reads again and nothing of the engine is left: released', kernel == null, [ r, kernel ]);
+
+	// Other instances' records in a record file that cannot be read: kept.
+	reset();
+	config({ main: MAIN, two: TWO });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	PUB.publish('update');
+	let text = readfile(STATE + '/tunnels.json');
+	writefile(STATE + '/tunnels.json', substr(text, 0, length(text) - 2));
+	let bad = readfile(STATE + '/tunnels.json');
+	config({ main: { ...MAIN, enabled: '0' }, two: TWO });
+	put_intent('pv_main', { run: false, teardown: 'disable' });
+	r = PUB.publish('update');
+	ok('a record file that cannot be read is left as it is: no other instance\'s record is lost',
+		readfile(STATE + '/tunnels.json') == bad && guarded(kernel, 'br-guest'), [ r, readfile(STATE + '/tunnels.json') ]);
+	// An enabled, committed instance whose engine is not started yet, the
+	// record file cannot be read, and a process of root names an engine's
+	// configuration (it may be one): the engine is not admitted.
+	let maybe = 6200;
+	let root_engine = () => proc_write(maybe, [ D.binary, '-c', TUNNEL_DIR + '/pv_two/engine-' +
+		E.sha256('another') + '.toml' ], 0);
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	writefile(STATE + '/tunnels.json', '{ "pv_two": ');
+	root_engine();
+	svc_calls = [];
+	r = PUB.publish('update');
+	ok('no engine is admitted while the record file cannot be read and an engine may be alive', procd.pv_main == null &&
+		!has(kernel, '185.199.0.10') && readfile(STATE + '/tunnels.json') == '{ "pv_two": ', [ r, svc_calls, procd ]);
+	ok('and the answer names the record, and why it is kept', index(r.engines || '', 'tunnels.json cannot be read and ' +
+		'process ' + maybe + ' may be an engine') >= 0, r);
+	unlink(STATE + '/tunnels.json');
+	r = PUB.publish('update');
+	ok('and it is admitted once the file reads again', procd.pv_main != null && has(kernel, '185.199.0.10'), [ r, procd ]);
+	proc_gone(maybe);
+
+	// A disabled instance whose engine only pubstate records: procd lost it,
+	// its record file is gone, no stop owed; its process lives on. The
+	// claims stay at the publication that stops it.
+	i = running_start();
+	old = procd.pv_main.pid;
+	procd = {};
+	unlink(STATE + '/tunnels.json');
+	config({ main: { ...MAIN, enabled: '0' } });
+	put_intent('pv_main', { run: false, teardown: 'disable' });
+	let at_load = null, kill_before = PUB.io.kill;
+	PUB.io.after_apply = function() {
+		if (at_load == null)
+			at_load = guarded(kernel, 'br-guest');
+	};
+	PUB.io.kill = function(pid, sig) { push(svc_calls, 'kill ' + pid + ' ' + sig); if (pid != old) proc_gone(pid); return true; };
+	r = PUB.publish('update');
+	PUB.io.after_apply = null;
+	ok('only pubstate records the engine (procd lost it, no record file): the guest stays guarded',
+		at_load !== false && guarded(kernel, 'br-guest') && pubstate().instances.main != null, [ r, at_load, kernel ]);
+	PUB.io.kill = kill_before;
+	proc_gone(old);
+	PUB.publish('update');
+	r = PUB.publish('update');
+	ok('and goes once the engine is stopped', kernel == null, [ r, kernel ]);
+
+	// A disabled instance, nothing of its engine recorded anywhere but a
+	// record file that cannot be read, and a process of root that names an
+	// engine's configuration: the claims stay while it may be an engine.
+	reset();
+	config({ main: MAIN });
+	PUB.publish('update');
+	writefile(STATE + '/tunnels.json', '{ "pv_main": ');
+	root_engine();
+	config({ main: { ...MAIN, enabled: '0' } });
+	r = PUB.publish('update');
+	ok('a record file that cannot be read, an engine that may be alive: a disabled instance\'s claims stay',
+		guarded(kernel, 'br-guest') && readfile(STATE + '/tunnels.json') == '{ "pv_main": ', [ r, kernel ]);
+	proc_gone(maybe);
+	r = PUB.publish('update');
+	ok('and go once nothing of an engine can be alive: the record set aside', kernel == null &&
+		stat(STATE + '/tunnels.json') == null && readfile(STATE + '/tunnels.json.bad') == '{ "pv_main": ', [ r, kernel ]);
+	unlink(STATE + '/tunnels.json.bad');
+
+	// procd runs an engine that nothing records (the publication that set
+	// it was killed before it wrote anything).
+	reset();
+	config({ main: MAIN });
+	i = ready_intent('pv_main');
+	put_intent('pv_main', i);
+	PUB.publish('update');
+	activate();
+	let before_ps = readfile(TUNNEL_DIR + '/pubstate.json');
+	PUB.publish('update');
+	writefile(TUNNEL_DIR + '/pubstate.json', before_ps);
+	unlink(STATE + '/tunnels.json');
+	proc_write(immortal, i.argv, 427);
+	config({ main: { ...MAIN, enabled: '0' } });
+	put_intent('pv_main', { run: false, teardown: 'disable' });
+	let at_drop = null;
+	PUB.io.service_set = function(payload) {
+		if (procd.pv_main != null && payload.instances.pv_main == null && at_drop == null)
+			at_drop = guarded(kernel, 'br-guest');
+		return real_set(payload);
+	};
+	r = PUB.publish('update');
+	ok('an engine procd runs that nothing records: the guest is guarded when it is dropped, and after',
+		at_drop === true && guarded(kernel, 'br-guest'), [ r, at_drop, kernel ]);
+	proc_gone(immortal);
+	r = PUB.publish('update');
+	ok('once it is stopped, the claims go', kernel == null, [ r, kernel ]);
+	PUB.io.service_set = real_set;
+	// procd that cannot be asked, an instance disabled with nothing
+	// recorded: the claims stay, procd may run its engine.
+	reset();
+	config({ main: MAIN });
+	PUB.publish('update');
+	put_pubstate({ ...pubstate() });
+	config({ main: { ...MAIN, enabled: '0' } });
+	procd_down = true;
+	r = PUB.publish('update');
+	ok('procd cannot be asked: a disabled instance\'s claims stay', guarded(kernel, 'br-guest'), [ r, kernel ]);
+	procd_down = false;
+	r = PUB.publish('update');
+	ok('procd answers, nothing of the engine: released', kernel == null, [ r, kernel ]);
+	PUB.io.kill = real_kill;
+
+	// A record file of zero length after a power cut, at boot: nothing of
+	// an engine is alive, procd lists nothing, pubstate is gone. The record
+	// is set aside and the engine runs again with no hand on the router.
+	reset();
+	config({ main: MAIN });
+	i = ready_intent('pv_main');
+	put_intent('pv_main', i);
+	writefile(STATE + '/tunnels.json', '');
+	r = PUB.publish('boot');
+	ok('a zero-length record at boot, nothing of an engine alive: set aside, logged as such, the guest guarded',
+		stat(STATE + '/tunnels.json') == null && readfile(STATE + '/tunnels.json.bad') == '' &&
+		guarded(kernel, 'br-guest') && r.engines == null, [ r, kernel ]);
+	activate();
+	r = PUB.publish('update');
+	ok('and once its claims are committed the engine runs again', procd.pv_main != null &&
+		own().pv_main != null && own().pv_main.state == 'active', [ r, procd, own() ]);
+	// One copy only, overwritten by the next.
+	writefile(STATE + '/tunnels.json', '{');
+	procd_reset();
+	put_pubstate({ ...pubstate(), instances: { main: { ...pubstate().instances.main, engine: null } } });
+	r = PUB.publish('update');
+	ok('a second unreadable record replaces the first copy', readfile(STATE + '/tunnels.json.bad') == '{' &&
+		procd.pv_main != null, [ r, procd ]);
+	unlink(STATE + '/tunnels.json.bad');
+
+	// The same record with an engine process alive (the engine user's,
+	// naming its configuration; procd lost it): nothing is moved, no engine
+	// is admitted, and the answer says the record is why.
+	i = running_start();
+	let alive = procd.pv_main.pid;
+	procd = {};
+	put_pubstate({ ...pubstate(), instances: { main: { ...pubstate().instances.main, engine: null } } });
+	writefile(STATE + '/tunnels.json', '');
+	svc_calls = [];
+	r = PUB.publish('update');
+	ok('a zero-length record and an engine process alive: the record is kept as it is',
+		readfile(STATE + '/tunnels.json') == '' && stat(STATE + '/tunnels.json.bad') == null, r);
+	ok('no engine is started', procd.pv_main == null && !length(filter(svc_calls, (c) => substr(c, 0, 3) == 'set')),
+		[ r, svc_calls ]);
+	ok('and the publication says the record is why, and what is alive', index(r.engines || '',
+		'the ownership record ' + STATE + '/tunnels.json cannot be read and engine process ' + alive + ' is alive') == 0, r);
+	ok('the guest stays guarded meanwhile', guarded(kernel, 'br-guest'), kernel);
+	proc_gone(alive);
+	r = PUB.publish('update');
+	ok('once it is gone, the record is set aside and the engine started', stat(STATE + '/tunnels.json.bad') != null &&
+		procd.pv_main != null && r.engines == null, [ r, procd ]);
+	unlink(STATE + '/tunnels.json.bad');
+	// procd that cannot be asked, or that lists an engine, or a stop owed in
+	// pubstate: kept, each named.
+	for (let c in [
+		[ 'procd cannot be asked', () => { procd_down = true; }, 'procd cannot be asked about the engines' ],
+		[ 'procd lists an engine', () => {}, 'procd lists an engine' ],
+		[ 'pubstate records a stop owed', () => {
+			proc_gone(procd.pv_main.pid);
+			procd = {};
+			put_pubstate({ ...pubstate(), instances: { main: { ...pubstate().instances.main, engine: null,
+				stop_debt: 'the engine did not stop' } } }); }, 'pubstate records an engine of main' ]
+	]) {
+		i = running_start();
+		writefile(STATE + '/tunnels.json', '');
+		c[1]();
+		r = PUB.publish('update');
+		procd_down = false;
+		ok('an unreadable record, ' + c[0] + ': kept, and named in the answer', readfile(STATE + '/tunnels.json') == '' &&
+			index(r.engines || '', 'cannot be read and ' + c[2]) >= 0, r);
+	}
+
+	// A disabled instance that still drains (its stop owed) keeps its guard
+	// and loses its pair; so does one on uninstall.
+	let pair = () => kernel != null && (has(kernel, '"br-guest" . "pv_main"') || has(kernel, '"pv_main" . "br-guest"'));
+	let immortal2 = 6150;
+	for (let c in [ [ 'disabled', function() {
+			config({ main: { ...MAIN, enabled: '0' } });
+			put_intent('pv_main', { run: false, teardown: 'disable' });
+			return PUB.publish('update');
+		} ], [ 'on uninstall', function() { return PUB.publish('uninstall'); } ] ]) {
+		i = running_start();
+		let before = pair();
+		proc_write(immortal2, i.argv, 427);
+		PUB.io.kill = function(pid, sig) { if (pid != immortal2) proc_gone(pid); return true; };
+		r = c[1]();
+		ok('committed and running, then ' + c[0] + ' with the stop owed: the guest stays guarded, its pair goes',
+			before && guarded(kernel, 'br-guest') && !pair() && pubstate().instances.main.stop_debt != null, [ r, kernel ]);
+		proc_gone(immortal2);
+		PUB.io.kill = real_kill;
+	}
+
+	// What the daemon's tick asks: whether anything of an engine is
+	// recorded.
+	reset();
+	config({ wgonly: WG });
+	PUB.publish('update');
+	ok('a WireGuard-only router records nothing of an engine', PUB.engines_recorded() === false &&
+		!length(svc_calls), svc_calls);
+	reset();
+	config({ main: MAIN });
+	PUB.publish('update');
+	ok('a process instance with no engine yet: nothing recorded', PUB.engines_recorded() === false);
+	i = running_start();
+	ok('an engine running: recorded', PUB.engines_recorded() === true);
+	reset();
+	writefile(STATE + '/tunnels.json', '{ "pv_main": ');
+	ok('a record file that cannot be read counts as recorded', PUB.engines_recorded() === true);
+	unlink(STATE + '/tunnels.json');
+	reset();
+	put_pubstate({ epoch: 1, instances: { main: { tun: 'pv_main', stop_debt: 'the engine did not stop' } } });
+	ok('a stop owed that only pubstate records counts as recorded', PUB.engines_recorded() === true);
+	put_pubstate({ epoch: 1, instances: { main: { tun: 'pv_main', engine: { gen: 'x', pid: 1 } } } });
+	ok('an engine that only pubstate records counts as recorded', PUB.engines_recorded() === true);
+	put_pubstate({ epoch: 1, instances: { main: { tun: 'pv_main' } } });
+	ok('an instance with neither: nothing recorded', PUB.engines_recorded() === false);
+
+	// An instance deleted from the configuration whose engine only pubstate
+	// records (the record file gone): procd is asked, the engine stopped.
+	i = running_start();
+	pid = procd.pv_main.pid;
+	unlink(STATE + '/tunnels.json');
+	config({});
+	svc_calls = [];
+	r = PUB.publish('update');
+	ok('an instance deleted, its engine only in pubstate: procd is asked and the engine stopped',
+		procd.pv_main == null && stat(PROC + '/' + pid) == null, [ r, svc_calls, procd ]);
+
+	// A disabled instance whose stop is owed because procd did not answer;
+	// procd answers later: the tick's publication stops it.
+	i = running_start();
+	pid = procd.pv_main.pid;
+	config({ main: { ...MAIN, enabled: '0' } });
+	put_intent('pv_main', { run: false, teardown: 'disable' });
+	procd_down = true;
+	r = PUB.publish('update');
+	ok('a disable while procd does not answer: the stop is owed, the guest stays guarded',
+		procd.pv_main != null && guarded(kernel, 'br-guest') && r.engines != null, [ r, procd ]);
+	procd_down = false;
+	// The daemon's tick, as it runs it (burrow.reconcile tick_jobs): the
+	// instance is disabled, so the only job is the publication.
+	let RC = require('burrow.reconcile');
+	let jobs = RC.tick_jobs(cursor());
+	ok('the tick has one job: the publication, since an engine is recorded', length(jobs) == 1, length(jobs));
+	r = (type(jobs[0]) == 'function') ? jobs[0]() : {};
+	ok('the tick\'s publication stops it, and the claims go', procd.pv_main == null && stat(PROC + '/' + pid) == null &&
+		kernel == null && PUB.engines_recorded() === false && r.ok === true, [ r, procd, kernel ]);
+	ok('and with nothing recorded and no enabled process instance, the tick has no job',
+		length(RC.tick_jobs(cursor())) == 0);
+	reset();
+	config({ wgonly: WG });
+	PUB.publish('update');
+	ok('a WireGuard-only router: no job at all', length(RC.tick_jobs(cursor())) == 0 && !length(svc_calls), svc_calls);
+	config({ main: MAIN, wgonly: WG });
+	ok('an enabled process instance, nothing recorded: one job, its reconcile', length(RC.tick_jobs(cursor())) == 1);
+
+	// Which instance each job reconciles: the jobs are run after the list is
+	// built, as the daemon runs them.
+	let real_with = RC.io.with_instance;
+	let seen = [];
+	RC.io.with_instance = function(name, fn, wait_ms, held) {
+		push(seen, name);
+		return { ok: false, error: 'not run here' };
+	};
+	let reconciled = function(cfg) {
+		reset();
+		config(cfg);
+		seen = [];
+		let js = RC.tick_jobs(cursor());
+		for (let i = 0; i < length(js); i++)
+			js[i]();
+		return [ ...seen ];
+	};
+	let s = reconciled({ main: MAIN, wgonly: WG });
+	ok('a process instance with a WireGuard instance after it in the list: the tick reconciles the process instance',
+		length(s) == 1 && s[0] == 'main', s);
+	s = reconciled({ alpha: WG, main: MAIN });
+	ok('the same two with the process instance last in the list: reconciled', length(s) == 1 && s[0] == 'main', s);
+	s = reconciled({ main: MAIN, second: TWO });
+	ok('two process instances: each is reconciled once, in the order of the list',
+		length(s) == 2 && s[0] == 'main' && s[1] == 'second', s);
+	s = reconciled({ main: MAIN, zoff: { ...TWO, enabled: '0' } });
+	ok('a disabled process instance after it in the list: the enabled one is reconciled', length(s) == 1 && s[0] == 'main', s);
+	s = reconciled({ aoff: { ...TWO, enabled: '0' }, main: MAIN, wgonly: WG, zsecond: TWO });
+	ok('a disabled instance, a WireGuard instance and two enabled process instances: the two, each once',
+		length(s) == 2 && s[0] == 'main' && s[1] == 'zsecond', s);
+	RC.io.with_instance = real_with;
 }
 
 reset();

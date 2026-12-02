@@ -158,6 +158,7 @@ bg_in() {
 pub_env() {
 	set -- env BURROW_MOCK_UCI="$W/uci.json" NETIFD_DUMP="$W/dump.json" BURROW_TUNNEL_DIR="$W/tunnel" \
 		BURROW_STATE_DIR="$W/state" BURROW_RUN_DIR="$W/run" BURROW_TEST_ROOT="$W/root" PATH="$W/bin:$PATH" \
+		BURROW_FIREWALL_INIT="${FWINIT:-/nonexistent}" \
 		timeout 60 "$UCODE" -L "$MOCKS/*.uc" -L "$LIB/*.uc" "$@"
 	if [ -n "${UCODE_EXTRA_L:-}" ]; then
 		"$@" -L "$UCODE_EXTRA_L" -S "$here/pub.uc"
@@ -190,6 +191,12 @@ envelope() {
 }
 table_has() {
 	nft list table inet burrow 2>/dev/null | grep -q -- "$1"
+}
+# guards DEV TUN: DEV is guarded in the kernel, claimed for TUN's instance
+# by the publication the kernel holds (committed or not).
+guards() {
+	nft list set inet burrow protected_devs 2>/dev/null | grep -q -- "\"$1\"" &&
+		[ "$(pub_env -D cmd=holds -D dev="$1" -D tun="$2")" = true ]
 }
 drops() {
 	nft list counter inet burrow burrow_engine_drops 2>/dev/null | sed -n 's/.*packets \([0-9]*\).*/\1/p'
@@ -363,13 +370,20 @@ case "$ENV" in
 esac
 ELEMENTS=$(echo "$ENV" | sed -n 's/^{ "elements": \(.*\) }$/\1/p')
 mkdir -p "$W/tunnel/pv_main"
-printf '{ "run": true, "gen": "g1", "bound_if": "ds-wan", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s, "dns4": "94.140.14.14" }\n' \
+printf '{ "run": true, "gen": "1111111111111111111111111111111111111111111111111111111111111111", "argv": [ "/opt/trusttunnel_client/trusttunnel_client", "-c", "/tmp/burrow-tunnel/pv_main/engine.toml" ], "config_sha": "3333333333333333333333333333333333333333333333333333333333333333", "bound_if": "ds-wan", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s, "dns4": "94.140.14.14" }\n' \
 	"$ELEMENTS" > "$W/tunnel/pv_main/intent.json"
 R=$(pub update)
 case "$R" in *'"loaded": "full"'*) ok "published: $R" ;; *) fail 'published' "$R" ;; esac
+# Before its claims are committed the guest forwards nothing, not even into
+# its own tunnel.
+check 'not committed: the guest is guarded' guards br-guest pv_main
+refuse 'not committed: the guest has no forward pair' table_has '"br-guest" . "pv_main"'
+refuse 'not committed: the guest does not reach its own tunnel' pings guest 198.51.100.10
+refuse 'not committed: the engine is not admitted' table_has '185.199.0.10 . 443'
 activate main
 R=$(pub update)
 check 'the engine is admitted once its claims are activated' table_has '185.199.0.10 . 443'
+check 'committed: the guest reaches its tunnel' pings guest 198.51.100.10
 refuse "the WireGuard instance's networks are not claimed" table_has br-lan
 
 echo "── [$(date +%s)] the house incident: nothing else is touched"
@@ -599,8 +613,8 @@ cp "$W/dump.json" "$W/dump.saved"
 cp "$W/tunnel/pubstate.json" "$W/pub.saved"
 sed -i 's/  "guest": { ".type": "interface", "proto": "static", "device": "br-guest" },/  "guest": { ".type": "interface", "proto": "static", "device": "fresh0" },/' "$W/uci.json"
 R=$(pub update)
-check "moved, not applied: the new device is protected ($R)" table_has '"fresh0" . "pv_main"'
-check 'moved, not applied: the old bridge the guest is still on stays protected' table_has '"br-guest" . "pv_main"'
+check "moved, not applied: the new device is protected ($R)" guards fresh0 pv_main
+check 'moved, not applied: the old bridge the guest is still on stays protected' guards br-guest pv_main
 refuse 'moved, not applied: the guest on the old bridge still does not reach the WAN' pings guest 198.51.100.10
 n=$(nsx wan nft list chain inet probe_m in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
 if [ "${n:-1}" = 0 ]; then ok 'moved, not applied: no echo request of the guest reached the WAN'
@@ -609,7 +623,7 @@ sed -i 's/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "b
 R=$(pub update)
 refuse "moved and applied (netifd shows the guest on the new device): the old bridge is released ($R)" \
 	table_has '"br-guest"'
-check 'moved and applied: the new device stays protected' table_has '"fresh0" . "pv_main"'
+check 'moved and applied: the new device stays protected' guards fresh0 pv_main
 cp "$W/uci.saved" "$W/uci.json"
 cp "$W/dump.saved" "$W/dump.json"
 cp "$W/pub.saved" "$W/tunnel/pubstate.json"
@@ -641,7 +655,7 @@ handover_uci() {
 handover_uci
 R=$(pub update)
 check "handover, the first instance released in full: the second guards the guest in the same publication ($R)" \
-	table_has '"br-guest" . "pv_two"'
+	guards br-guest pv_two
 refuse 'handover: the first instance no longer guards it' table_has '"pv_main"'
 refuse 'handover: the guest without steering still does not reach the WAN' pings guest 198.51.100.10
 n=$(nsx wan nft list chain inet probe_h in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
@@ -654,13 +668,13 @@ pub update >/dev/null
 printf '{ "pv_main": { "iface": "pv_main", "kind": "process", "state": "active" } }\n' > "$W/state/tunnels.json"
 handover_uci
 R=$(pub update)
-check "handover, the first instance still draining: it keeps guarding the guest ($R)" table_has '"br-guest" . "pv_main"'
+check "handover, the first instance still draining: it keeps guarding the guest ($R)" guards br-guest pv_main
 case "$(cat "$W/tunnel/pubstate.json")" in *'claimed by instance main'*) ok 'and the second is refused, saying by whom' ;;
 	*) fail 'and the second is refused, saying by whom' "$(cat "$W/tunnel/pubstate.json")" ;; esac
 refuse 'handover while draining: the guest without steering still does not reach the WAN' pings guest 198.51.100.10
 rm -f "$W/state/tunnels.json"
 R=$(pub update)
-check "once it has drained, the next publication hands the guest over ($R)" table_has '"br-guest" . "pv_two"'
+check "once it has drained, the next publication hands the guest over ($R)" guards br-guest pv_two
 refuse 'handover after draining: the guest without steering still does not reach the WAN' pings guest 198.51.100.10
 n=$(nsx wan nft list chain inet probe_h in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
 if [ "${n:-1}" = 0 ]; then ok 'handover, all of it: no echo request of the guest reached the WAN'
@@ -688,12 +702,12 @@ cp "$W/dump.json" "$W/dump.saved"
 cp "$W/tunnel/pubstate.json" "$W/pub.saved"
 sed -i 's/  "guest": { ".type": "interface", "proto": "static", "device": "br-guest" },/  "guest": { ".type": "interface", "proto": "static", "device": "fresh0" },/' "$W/uci.json"
 R=$(pub update)
-check "move and handover: the move pending, both devices guarded ($R)" sh -c \
-	"nft list table inet burrow | grep -q '\"fresh0\" . \"pv_main\"' && nft list table inet burrow | grep -q '\"br-guest\" . \"pv_main\"'"
+check "move and handover: the move pending, both devices guarded ($R)" eval \
+	'guards fresh0 pv_main && guards br-guest pv_main'
 handover_uci
 R=$(pub update)
-check "move and handover: the second instance guards the new device ($R)" table_has '"fresh0" . "pv_two"'
-check 'move and handover: and the old bridge the guest is still on' table_has '"br-guest" . "pv_two"'
+check "move and handover: the second instance guards the new device ($R)" guards fresh0 pv_two
+check 'move and handover: and the old bridge the guest is still on' guards br-guest pv_two
 refuse 'move and handover: the guest on the old bridge still does not reach the WAN' pings guest 198.51.100.10
 n=$(nsx wan nft list chain inet probe_mh in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
 if [ "${n:-1}" = 0 ]; then ok 'move and handover: no echo request of the guest reached the WAN'
@@ -702,7 +716,7 @@ sed -i 's/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "b
 R=$(pub update)
 refuse "move and handover, the move applied: the old bridge is released ($R)" table_has '"br-guest"'
 check 'move and handover, the move applied: the new device stays guarded by the second instance' \
-	table_has '"fresh0" . "pv_two"'
+	guards fresh0 pv_two
 cp "$W/uci.saved" "$W/uci.json"
 cp "$W/dump.saved" "$W/dump.json"
 cp "$W/pub.saved" "$W/tunnel/pubstate.json"
@@ -793,7 +807,7 @@ veth eth2 wan w2
 ip addr add 203.0.113.5/24 dev eth2
 nsx wan ip addr add 203.0.113.1/24 dev w2
 ip route add 185.199.0.10/32 via 203.0.113.1 dev eth2
-printf '{ "run": true, "gen": "g2", "bound_if": "eth2", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": [ ], "dns4": "94.140.14.14" }\n' \
+printf '{ "run": true, "gen": "2222222222222222222222222222222222222222222222222222222222222222", "argv": [ "/opt/trusttunnel_client/trusttunnel_client", "-c", "/tmp/burrow-tunnel/pv_main/engine.toml" ], "config_sha": "3333333333333333333333333333333333333333333333333333333333333333", "bound_if": "eth2", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": [ ], "dns4": "94.140.14.14" }\n' \
 	> "$W/tunnel/pv_main/intent.json"
 pub update >/dev/null
 need_table '"eth2"'
@@ -814,7 +828,7 @@ else
 fi
 # The drop count survives a new table: the publisher keeps the total.
 before=$(drops)
-printf '{ "run": true, "gen": "g1", "bound_if": "ds-wan", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s, "dns4": "94.140.14.14" }\n' \
+printf '{ "run": true, "gen": "1111111111111111111111111111111111111111111111111111111111111111", "argv": [ "/opt/trusttunnel_client/trusttunnel_client", "-c", "/tmp/burrow-tunnel/pv_main/engine.toml" ], "config_sha": "3333333333333333333333333333333333333333333333333333333333333333", "bound_if": "ds-wan", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s, "dns4": "94.140.14.14" }\n' \
 	"$ELEMENTS" > "$W/tunnel/pv_main/intent.json"
 pub update >/dev/null
 total=$(sed -n 's/.*"drops_total": \([0-9]*\).*/\1/p' "$W/tunnel/pubstate.json" | head -1)
@@ -827,7 +841,7 @@ ip route del 185.199.0.10/32 via 203.0.113.1 dev eth2
 ip link del eth2
 
 # ── DNS with no resolver known: the router refuses it ───────────────────
-printf '{ "run": true, "gen": "g1", "bound_if": "ds-wan", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s }\n' \
+printf '{ "run": true, "gen": "1111111111111111111111111111111111111111111111111111111111111111", "argv": [ "/opt/trusttunnel_client/trusttunnel_client", "-c", "/tmp/burrow-tunnel/pv_main/engine.toml" ], "config_sha": "3333333333333333333333333333333333333333333333333333333333333333", "bound_if": "ds-wan", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s }\n' \
 	"$ELEMENTS" > "$W/tunnel/pv_main/intent.json"
 pub update >/dev/null
 a=$(udp_from guest 192.168.3.1)
@@ -836,7 +850,7 @@ else fail 'no resolver known: the guest'"'"'s DNS to the router is refused' "ans
 a=$(udp_from lan 192.168.1.1)
 [ "$a" = router-dns ] && ok 'no resolver known: the LAN'"'"'s DNS to the router is still answered' || \
 	fail 'no resolver known: the LAN'"'"'s DNS still answered' "answer: $a"
-printf '{ "run": true, "gen": "g1", "bound_if": "ds-wan", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s, "dns4": "94.140.14.14" }\n' \
+printf '{ "run": true, "gen": "1111111111111111111111111111111111111111111111111111111111111111", "argv": [ "/opt/trusttunnel_client/trusttunnel_client", "-c", "/tmp/burrow-tunnel/pv_main/engine.toml" ], "config_sha": "3333333333333333333333333333333333333333333333333333333333333333", "bound_if": "ds-wan", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s, "dns4": "94.140.14.14" }\n' \
 	"$ELEMENTS" > "$W/tunnel/pv_main/intent.json"
 pub update >/dev/null
 
@@ -891,6 +905,203 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
 		fail 'its requests no longer leave for the WAN' "$r1 -> $r2 at the WAN"
 	fi
 	ip rule add iif br-guest lookup 100 priority 20000
+
+	# ── the activation commit, in this kernel ───────────────────────────
+	# The guards checked in the kernel (the publication's epoch counter, the
+	# guarded device, netifd's prohibit rules); whether a drain is needed
+	# read from conntrack, never from the firewall's configuration (which
+	# says offloading is off here); the drain, when an entry of the guest is
+	# offloaded: fw4 reloaded, its flowtable re-created, no offloaded entry
+	# of the guest left. Every fw4 reload leaves a mark, so that a refusal
+	# that must not reload can be told apart.
+	echo "── [$(date +%s)] activation"
+	cp "$W/uci.json" "$W/uci.act"
+	cp "$W/tunnel/pubstate.json" "$W/pub.act"
+	sed -i 's/ "firewall": {/ "firewall": {\n  "fwdef": { ".type": "defaults", "flow_offloading": "0" },/' "$W/uci.json"
+	CT=0
+	cat /proc/net/nf_conntrack >/dev/null 2>&1 && CT=1
+	handle() { nft -a list flowtables | sed -n '/^table inet fw4 {/,/^}/s/.*flowtable ft { # handle \([0-9]*\).*/\1/p'; }
+	# fw4's reload as fw4 renders it on a router whose flowtable exists
+	# (its ruleset template: `flush table inet fw4`, then, when
+	# check_flowtable() finds one, `delete flowtable inet fw4 ft`), in one
+	# transaction with the ruleset; and a reload that only flushes (the
+	# flowtable kept as the same object, offloaded flows and all).
+	reloader() {
+		printf '#!/bin/sh\ntouch "%s/reloaded"\n{ echo "flush table inet fw4"; echo "delete flowtable inet fw4 ft"; cat "%s"; } | nft -f -\n' \
+			"$W" "$2" > "$1"
+		chmod 0755 "$1"
+	}
+	flusher() {
+		printf '#!/bin/sh\ntouch "%s/reloaded"\nnft -f "%s"\n' "$W" "$2" > "$1"
+		chmod 0755 "$1"
+	}
+	reloader "$W/fw4-reload" "$FW4"
+	# The claims not committed (the pair gone from the table), no backoff,
+	# no mark.
+	deact() {
+		rm -f "$W/tunnel/activation-main.json" "$W/reloaded"
+		pub_env -D cmd=deactivate -D inst=main >/dev/null
+		pub update >/dev/null
+	}
+	act() {
+		pub_env -D cmd=activate_real -D inst=main -D barrier=3000
+	}
+	ip rule add iif br-guest prohibit priority 21000
+	ip -6 rule add iif br-guest prohibit priority 21000
+	deact
+	check 'not committed (with fw4): the guest is guarded, and has no pair' eval \
+		'guards br-guest pv_main && ! table_has "\"br-guest\" . \"pv_main\""'
+	ip rule del iif br-guest prohibit priority 21000
+	R=$(FWINIT="$W/fw4-reload" act)
+	case "$R" in *'"activated": false'*'IPv4 prohibit rule of br-guest'*)
+		[ ! -e "$W/reloaded" ] && ok 'without the IPv4 prohibit rule: not activated, and fw4 not reloaded' ||
+			fail 'without the IPv4 prohibit rule: fw4 not reloaded' "$R" ;;
+		*) fail 'without the IPv4 prohibit rule: not activated' "$R" ;; esac
+	ip rule add iif br-guest prohibit priority 21000
+	if [ $CT = 0 ]; then
+		# Conntrack this user cannot read: refused before anything is
+		# reloaded, and the next attempt is backed off.
+		deact
+		R=$(FWINIT="$W/fw4-reload" act)
+		case "$R" in *'"activated": false'*'conntrack cannot be read'*)
+			[ ! -e "$W/reloaded" ] && ok 'conntrack not readable here: not activated, and fw4 not reloaded' ||
+				fail 'conntrack not readable: fw4 not reloaded' "$R" ;;
+			*) fail 'conntrack not readable here: not activated' "$R" ;; esac
+		R=$(FWINIT="$W/fw4-reload" act)
+		case "$R" in *'"activated": false'*'backed off'*)
+			[ ! -e "$W/reloaded" ] && ok 'and the attempt right after is backed off, nothing reloaded' ||
+				fail 'the attempt right after: nothing reloaded' "$R" ;;
+			*) fail 'the attempt right after is backed off' "$R" ;; esac
+	else
+		# As at every boot: nothing of the guest offloaded, so no reload.
+		deact
+		R=$(FWINIT="$W/fw4-reload" act)
+		case "$R" in *'"activated": true'*)
+			[ ! -e "$W/reloaded" ] && ok "nothing of the guest offloaded: committed with no reload of fw4 ($R)" ||
+				fail 'nothing of the guest offloaded: no reload of fw4' "$R" ;;
+			*) fail 'nothing of the guest offloaded: committed' "$R" ;; esac
+		check 'and the commit published the guest'"'"'s pair' table_has '"br-guest" . "pv_main"'
+	fi
+	# With conntrack readable (as root): a real TCP flow of the LAN, in
+	# fw4's fast path, is what the barrier reads as offloaded, for the LAN's
+	# prefix and not another; fw4's reload takes it out of the fast path.
+	# Over IPv6, which leaves on eth1 itself (IPv4 leaves through the
+	# DS-Lite tunnel, whose flows this kernel does not offload). fw4 puts
+	# the zones' physical devices in its flowtable, the bridge's ports among
+	# them; the fixture names br-lan, so lan0 is added as fw4 would list it.
+	# The flow goes quiet before the reload, so no packet of it puts it
+	# back before it is looked at.
+	if [ $CT = 1 ]; then
+		nft add flowtable inet fw4 ft '{ hook ingress priority 0; devices = { "lan0" }; }'
+		bg_in wan socat TCP6-LISTEN:5001,bind=[2001:db8:9::10],reuseaddr,fork EXEC:cat
+		sleep 0.3
+		( i=0; while [ $i -lt 8 ]; do echo $i; i=$((i+1)); sleep 0.2; done; sleep 5 ) |
+			nsx lan timeout 10 socat - TCP6:[2001:db8:9::10]:5001 >/dev/null 2>&1 &
+		FLOW=$!
+		sleep 2
+		ct=$(grep 'dport=5001 ' /proc/net/nf_conntrack | head -1)
+		lan=$(pub_env -D cmd=offloaded -D net=2001:db8:2:: -D len=64)
+		guest=$(pub_env -D cmd=offloaded -D net=2001:db8:3:: -D len=64)
+		case "$ct" in *'[OFFLOAD]'*)
+			[ "$lan" = true ] && [ "$guest" = false ] &&
+				ok 'a real offloaded flow of the LAN: the barrier sees it for the LAN, not for the guest network' ||
+				fail 'a real offloaded flow: the barrier sees it for the LAN only' "lan=$lan guest=$guest: $ct" ;;
+			*) fail 'a TCP flow of the LAN is offloaded by fw4' "$ct" ;; esac
+		deact
+		R=$(FWINIT="$W/fw4-reload" act)
+		case "$R" in *'"activated": true'*)
+			[ ! -e "$W/reloaded" ] && ok 'an offloaded flow of the LAN only: the guest committed with no reload' ||
+				fail 'an offloaded flow of the LAN only: no reload' "$R" ;;
+			*) fail 'an offloaded flow of the LAN only: the guest committed' "$R" ;; esac
+		"$W/fw4-reload"
+		lan=$(pub_env -D cmd=offloaded -D net=2001:db8:2:: -D len=64)
+		ct=$(grep 'dport=5001 ' /proc/net/nf_conntrack | head -1)
+		[ "$lan" = false ] && ok "fw4's reload takes the flow out of the fast path" ||
+			fail "fw4's reload takes the flow out of the fast path" "$lan: $ct"
+		wait $FLOW 2>/dev/null
+
+		# A flow of the guest into its own tunnel, offloaded while its claims
+		# were committed, then the claims not committed any more (as after a
+		# reboot, or a changed claim set): the entry stays in the fast path,
+		# which the guards do not see. fw4 lists the tunnel among its
+		# flowtable's devices (resolve_offload_devices takes every zone's
+		# devices) and, for the test, lets the guest forward into it.
+		sed -e 's/devices = { "br-guest", "br-lan", "ds-wan", "eth1" };/devices = { "guest0", "pv_main", "br-lan", "ds-wan", "eth1" };/' \
+			-e 's/^\t\tct state vmap { established : accept, related : accept } comment "!fw4: Handle forwarded flows"$/&\n\t\tiifname "br-guest" oifname "pv_main" accept/' \
+			"$FW4" > "$W/fw4-tun.nft"
+		reloader "$W/fw4-tun-reload" "$W/fw4-tun.nft"
+		flusher "$W/fw4-tun-flush" "$W/fw4-tun.nft"
+		"$W/fw4-tun-reload"
+		pub_env -D cmd=activate -D inst=main >/dev/null
+		pub update >/dev/null
+		# A host of a subnet routed behind the guest (10.9.0.0/24 via the
+		# guest's 192.168.3.2): in neither the guest's own prefix nor
+		# netifd's dump, a host of the guarded device by the kernel's route
+		# only. Its flow into the tunnel, offloaded while the claims were
+		# committed, is drained before they are committed again. Nothing
+		# else of the guest is in the fast path at that moment.
+		nsx guest ip addr add 10.9.0.5/32 dev lo
+		ip route add 10.9.0.0/24 via 192.168.3.2 dev br-guest
+		bg_in tun socat -u UDP-RECV:9998,bind=198.51.100.10 /dev/null
+		sleep 0.3
+		( while :; do echo x; sleep 0.25; done ) |
+			nsx guest socat -u - UDP4-SENDTO:198.51.100.10:9998,bind=10.9.0.5:40001 >/dev/null 2>&1 &
+		SUBNET=$!
+		sleep 2
+		ct=$(grep 'dport=9998 ' /proc/net/nf_conntrack | head -1)
+		case "$ct" in *'src=10.9.0.5 '*'[OFFLOAD]'*) ok 'committed: a flow of a host routed behind the guest is offloaded' ;;
+			*) fail 'committed: a flow of a host routed behind the guest is offloaded' "$ct" ;; esac
+		others=$(grep '\[OFFLOAD\]' /proc/net/nf_conntrack | grep -v 'dport=9998 ' | grep -c 'src=192\.168\.3\.')
+		deact
+		R=$(FWINIT="$W/fw4-tun-reload" act)
+		case "$R" in *'"activated": true'*)
+			[ -e "$W/reloaded" ] && [ "$others" = 0 ] &&
+				ok "an offloaded flow of a host routed behind the guest, by the kernel's route only: drained (fw4 reloaded), then committed" ||
+				fail 'a flow routed behind the guest: drained before the commit' "reloaded=$([ -e "$W/reloaded" ] && echo yes || echo no) others=$others: $R" ;;
+			*) fail 'a flow routed behind the guest: committed after the drain' "$R" ;; esac
+		kill "$SUBNET" 2>/dev/null
+		wait "$SUBNET" 2>/dev/null
+		ip route del 10.9.0.0/24 via 192.168.3.2 dev br-guest
+		nsx guest ip addr del 10.9.0.5/32 dev lo
+		bg_in tun socat -u UDP-RECV:9999,bind=198.51.100.10 /dev/null
+		( while :; do echo x; sleep 0.25; done ) |
+			nsx guest socat -u - UDP4-SENDTO:198.51.100.10:9999,sourceport=40000 >/dev/null 2>&1 &
+		SENDER=$!
+		sleep 2
+		ct=$(grep 'dport=9999 ' /proc/net/nf_conntrack | head -1)
+		case "$ct" in *'[OFFLOAD]'*) ok 'committed: a UDP flow of the guest into its tunnel is offloaded' ;;
+			*) fail 'committed: a UDP flow of the guest into its tunnel is offloaded' "$ct" ;; esac
+		deact
+		ct=$(grep 'dport=9999 ' /proc/net/nf_conntrack | head -1)
+		case "$ct" in *'[OFFLOAD]'*) ok 'not committed any more: the flow stays offloaded, past the guards' ;;
+			*) fail 'not committed any more: the flow stays offloaded' "$ct" ;; esac
+		# The configuration says offloading is off; the kernel decides.
+		R=$(FWINIT="$W/fw4-tun-flush" act)
+		h1=$(handle)
+		case "$R" in *'"activated": false'*'was not re-created'*)
+			[ -e "$W/reloaded" ] &&
+				ok "the flow offloaded, offloading off in the configuration: drained first; a reload that keeps the flowtable (handle $h1) is not a drain, not activated" ||
+				fail 'the flow offloaded, offloading off in the configuration: fw4 reloaded' "$R" ;;
+			*) fail 'the flow offloaded, offloading off in the configuration: not activated without a drain' "$R" ;; esac
+		rm -f "$W/tunnel/activation-main.json" "$W/reloaded"
+		R=$(FWINIT="$W/fw4-tun-reload" act)
+		h2=$(handle)
+		if kill -0 "$SENDER" 2>/dev/null; then alive=sending; else alive=stopped; fi
+		case "$R" in *'"activated": true'*)
+			[ "$h1" != "$h2" ] && [ "$alive" = sending ] &&
+				ok "the flow still sending: fw4's reload drains it (handle $h1 -> $h2), the guards keep it out of the fast path, the barrier passes, committed" ||
+				fail 'the flow still sending: committed after the drain' "handle $h1 -> $h2, sender $alive: $R" ;;
+			*) fail 'the flow still sending: committed after the drain' "handle $h1 -> $h2, sender $alive: $R" ;; esac
+		check 'and the commit published the guest'"'"'s pair' table_has '"br-guest" . "pv_main"'
+		kill "$SENDER" 2>/dev/null
+		wait "$SENDER" 2>/dev/null
+	fi
+	ip rule del iif br-guest prohibit priority 21000
+	ip -6 rule del iif br-guest prohibit priority 21000
+	cp "$W/uci.act" "$W/uci.json"
+	cp "$W/pub.act" "$W/tunnel/pubstate.json"
+	rm -f "$W/tunnel/activation-main.json" "$W/reloaded"
+	pub update >/dev/null
 	nft delete table inet fw4
 else
 	fail 'the fw4 fixture loads' "$(cat "$W/fw4.err")"
@@ -973,7 +1184,7 @@ while [ $i -lt 8 ]; do
 	p2=$!
 	wait $p1 $p2
 	i=$((i + 1))
-	if ! table_has '"br-guest" . "pv_main"' || ! table_has '"br-kids" . "pv_two"'; then
+	if ! guards br-guest pv_main || ! guards br-kids pv_two; then
 		fail "concurrent publications: round $i left an instance's claims out" "$(nft list table inet burrow 2>&1 | head -20)"
 		break
 	fi
@@ -1028,8 +1239,11 @@ check 'cold boot: the LAN flows' pings lan 198.51.100.10
 refuse 'cold boot: the engine uid is confined' tcp_as $ENGINE_UID ds-wan 198.51.100.10 443
 mv "$W/dump.later" "$W/dump.json"
 R=$(pub update)
-check 'once netifd answers: the claims are admitted in full' table_has '"br-guest" . "pv_main"'
-check 'once netifd answers: the guest reaches its tunnel again' pings guest 198.51.100.10
+check 'once netifd answers: the claims are admitted in full' guards br-guest pv_main
+refuse 'once netifd answers, not committed: the guest still reaches nothing, its tunnel included' pings guest 198.51.100.10
+activate main
+pub update >/dev/null
+check 'committed: the guest reaches its tunnel again' pings guest 198.51.100.10
 uci2 '"kids", "iot"'
 
 # A cold boot beside a native automatic WWAN: the WAN names a USB bus, not a
@@ -1115,7 +1329,8 @@ mkdir -p "$W/tunnel" "$W/state/nft"
 printf 'table inet burrow {}\ndelete table inet burrow\ntable inet burrow {\n\tset protected_devs {\n\t\ttype ifname\n\t\telements = { "STALE" }\n\t}\n}\n' \
 	> "$W/state/nft/burrow.nft"
 pub boot >/dev/null
-check 'boot: the committed claim is protected again' table_has '"br-guest" . "pv_main"'
+check 'boot: the configured claim is protected again' guards br-guest pv_main
+refuse 'boot: before its commit the guest does not reach its tunnel either' pings guest 198.51.100.10
 refuse 'boot: the stale stored batch is not what is loaded' table_has 'STALE'
 refuse 'boot: the guest is cut off from the WAN before anything else runs' sh -c \
 	"ip rule del iif br-guest lookup 100 priority 20000; nsenter -t $NS_guest -n ping -c 1 -W 1 198.51.100.10; r=\$?; ip rule add iif br-guest lookup 100 priority 20000; exit \$r"
@@ -1172,7 +1387,7 @@ matrix() {
 	ELEMENTS=$(echo "$ENV" | sed -n 's/^{ "elements": \(.*\) }$/\1/p')
 	reset_state
 	mkdir -p "$W/tunnel/pv_main"
-	printf '{ "run": true, "gen": "g1", "bound_if": "%s", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s }\n' \
+	printf '{ "run": true, "gen": "1111111111111111111111111111111111111111111111111111111111111111", "argv": [ "/opt/trusttunnel_client/trusttunnel_client", "-c", "/tmp/burrow-tunnel/pv_main/engine.toml" ], "config_sha": "3333333333333333333333333333333333333333333333333333333333333333", "bound_if": "%s", "endpoint": { "addr": "185.199.0.10", "port": 443 }, "envelope": %s }\n' \
 		"$bound" "$ELEMENTS" > "$W/tunnel/pv_main/intent.json"
 	pub update >/dev/null
 	activate main

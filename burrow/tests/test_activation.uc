@@ -1,0 +1,757 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// The activation commit (burrow.activation): a process instance's claims
+// become protected only with their guards in the kernel and no offloaded
+// conntrack entry of a host of a claimed device left. Whether a drain is
+// needed is read from the kernel (conntrack, the routes through the
+// device, fw4's flowtable), never from the firewall's configuration;
+// failed attempts are rate-limited; the commit publishes, under the
+// publication lock, the pairs that let the network forward into its
+// tunnel. Anything not established leaves the claims not activated.
+//
+// nft, ip, the firewall reload, conntrack, proxy_ndp and the clocks are
+// fakes. Run via tests/run.sh, in a child process with BURROW_TUNNEL_DIR
+// relocated.
+
+'use strict';
+
+import { writefile, readfile, mkdir, popen, chmod, unlink, stat } from 'fs';
+
+const RUN = getenv('BURROW_RUN_DIR');
+const BIN = RUN + '/act-bin';
+
+if (getenv('PVT_ACT_CHILD') != '1') {
+	// An `ip` that knows the bridges and nothing else: the publication of
+	// the commit runs against it.
+	mkdir(BIN);
+	writefile(BIN + '/ip', '#!/bin/sh\n' +
+		'case "$*" in\n' +
+		'  "-d -j link show dev br-guest") echo \'[{"ifname":"br-guest","linkinfo":{"info_kind":"bridge"}}]\' ;;\n' +
+		'  "-d -j link show dev lan1") echo \'[{"ifname":"lan1","link":"eth0","linkinfo":{"info_kind":"dsa"}}]\' ;;\n' +
+		'  "-d -j link show dev eth0") echo \'[{"ifname":"eth0"}]\' ;;\n' +
+		'  "-d -j link show dev eth1") echo \'[{"ifname":"eth1"}]\' ;;\n' +
+		'  "-j link show master br-guest") echo \'[{"ifname":"lan1"}]\' ;;\n' +
+		'  "-j link show master "*) echo "[]" ;;\n' +
+		'  *) exit 1 ;;\n' +
+		'esac\n');
+	chmod(BIN + '/ip', 0o755);
+	let p = popen('PVT_ACT_CHILD=1 BURROW_TUNNEL_DIR=' + RUN + '/act-tunnel BURROW_STATE_DIR=' + RUN + '/act-state ' +
+		'BURROW_TEST_ROOT=' + RUN + '/act-root PATH=' + BIN + ':' + getenv('PATH') + ' ' +
+		getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') + ' -S ' + sourcepath() + ' 2>&1; echo "rc=$?"', 'r');
+	let out = p.read('all');
+	p.close();
+	let m = match(out, /rc=([0-9]+)\s*$/);
+	print(replace(out, /rc=[0-9]+\s*$/, ''));
+	exit(m ? int(m[1]) : 1);
+}
+
+import { cursor } from 'uci';
+const A = require('burrow.activation');
+const PUB = require('burrow.publish');
+
+let fails = 0;
+function ok(label, cond, detail) {
+	if (cond) {
+		printf('ok   %s\n', label);
+	} else {
+		fails++;
+		printf('FAIL %s\n', label);
+		if (detail != null)
+			printf('       - %s\n', (type(detail) == 'string') ? detail : sprintf('%J', detail));
+	}
+}
+
+const TD = getenv('BURROW_TUNNEL_DIR');
+popen('rm -rf ' + TD + ' ' + getenv('BURROW_STATE_DIR')).close();
+mkdir(TD);
+mkdir(getenv('BURROW_STATE_DIR'));
+
+// ── the configuration ────────────────────────────────────────────────────
+// `offloading`: the firewall's flow_offloading option as written, or null.
+// `dhcp`: the dhcp configuration's sections, or null for none.
+function config(offloading, dhcp) {
+	global.MOCK_UCI = {
+		burrow: { main: { '.type': 'instance', interface: 'pv_main', enabled: '1', source_network: [ 'guest' ],
+			routing_table: 'pv_main' } },
+		network: {
+			guest: { '.type': 'interface', proto: 'static', device: 'br-guest' },
+			wan: { '.type': 'interface', proto: 'dhcp', device: 'eth1' },
+			pv_main: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ] }
+		},
+		firewall: {
+			d: { '.type': 'defaults', ...((offloading != null) ? { flow_offloading: offloading } : {}) },
+			zl: { '.type': 'zone', name: 'lan', network: [ 'guest' ] },
+			zw: { '.type': 'zone', name: 'wan', masq: '1', network: [ 'wan' ] }
+		},
+		dhcp: dhcp || {}
+	};
+	return cursor();
+}
+
+// The guest's dhcp section as odhcpd reads it: ra, dhcpv6 and ndp set to
+// `mode`, with `extra` options.
+function relay(mode, extra) {
+	return { g: { '.type': 'dhcp', '.name': 'g', interface: 'guest', ra: mode, dhcpv6: mode, ndp: mode,
+		...(extra || {}) } };
+}
+
+// ── the fakes ────────────────────────────────────────────────────────────
+// The kernel: the guard table (`table`, its text, as the publisher loads it
+// or a test writes it), the routing rules, the routes of every table
+// (`routes4`, `routes6`, as `ip -j route show table all` prints them), fw4's
+// flowtable (`handle`, or null), conntrack, the device's proxy_ndp, the
+// clocks.
+let table = '', loads = [], load_ok = true, rules4 = [], rules6 = [], handle = 7, reload_ok = true,
+	reload_renews = true, conntrack = '', conntrack_readable = true, clock = 0, reloads = 0, on_sleep = null,
+	on_reload = null, dump = null, rules_readable = true, flowtables_readable = true, other_handle = 3,
+	routes4 = [], routes6 = [], routes_readable = { '-4': true, '-6': true }, proxy_ndp = false, wall = 0,
+	route_dumps = 0;
+let fake_nft = function(args) {
+	if (args[0] == '-f') {
+		let batch = readfile(args[1]);
+		if (!load_ok)
+			return { code: 1, stdout: '', stderr: 'Error: Could not process rule' };
+		push(loads, batch);
+		table = replace(batch, /^table inet burrow \{\}\ndelete table inet burrow\n/, '');
+		return { code: 0, stdout: '' };
+	}
+	let a = join(' ', args);
+	if (a == 'list table inet burrow')
+		return { code: length(table) ? 0 : 1, stdout: table };
+	let m = match(a, /^list counter inet burrow (burrow_epoch_[0-9]+)$/);
+	if (m)
+		return { code: (index(table, 'counter ' + m[1] + ' {') >= 0) ? 0 : 1, stdout: '' };
+	if (a == 'delete table inet burrow') {
+		let had = length(table);
+		table = '';
+		return { code: had ? 0 : 1, stdout: '' };
+	}
+	if (a == '-a list flowtables') {
+		if (!flowtables_readable)
+			return { code: 1, stdout: '', stderr: 'Error: Operation not permitted' };
+		// Another table's flowtable first: only fw4's is the one drained.
+		let t = sprintf('table inet other {\n\tflowtable ft { # handle %d\n\t\thook ingress priority filter\n\t}\n}\n',
+			other_handle);
+		if (handle != null)
+			t += sprintf('table inet fw4 {\n\tflowtable ft { # handle %d\n\t\thook ingress priority filter\n\t}\n}\n',
+				handle);
+		return { code: 0, stdout: t };
+	}
+	return { code: 1, stdout: '' };
+};
+A.io.nft = fake_nft;
+PUB.io.nft = fake_nft;
+A.io.ip_json = function(args) {
+	if (args[1] == 'route') {
+		route_dumps++;
+		if (join(' ', slice(args, 1)) != 'route show table all' || !routes_readable[args[0]])
+			return null;
+		return (args[0] == '-4') ? routes4 : routes6;
+	}
+	if (!rules_readable)
+		return null;
+	return (args[0] == '-4') ? rules4 : rules6;
+};
+A.io.proxy_ndp = (dev) => proxy_ndp;
+A.io.wall = () => wall;
+A.io.firewall_reload = function() {
+	reloads++;
+	if (reload_ok && reload_renews)
+		handle++;
+	if (on_reload)
+		on_reload();
+	return reload_ok;
+};
+A.io.conntrack = () => conntrack_readable ? conntrack : null;
+A.io.netifd_dump = () => dump;
+PUB.io.netifd_dump = () => dump;
+PUB.io.service_list = () => ({});
+PUB.io.service_set = () => true;
+PUB.io.service_delete = () => true;
+A.io.mono_ms = () => clock;
+// A barrier that would never end is let go after 10000 looks (its flows
+// gone), so the row that bounds it fails instead of the suite hanging.
+let sleeps = 0;
+A.io.sleep = function(ms) {
+	clock += ms;
+	if (++sleeps > 10000)
+		conntrack = '';
+	if (on_sleep)
+		on_sleep();
+};
+A.io.barrier_ms = 2000;
+
+function stored() {
+	let ps = json(readfile(TD + '/pubstate.json'));
+	return (ps.instances || {}).main || {};
+}
+function has(t, p) {
+	return t != null && index(t, p) >= 0;
+}
+const CLAIMED = { tun: 'pv_main', last_safe_claims: [ { net: 'guest', dev: 'br-guest' } ] };
+const GUEST = 'ipv4     2 tcp      6 src=192.168.3.20 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+const BACKOFF = TD + '/activation-main.json';
+
+// A published, healthy state: the guards of the claims in the kernel (the
+// table the publisher renders, the prohibit rules), nothing offloaded, no
+// backoff.
+function healthy(offloading, dhcp) {
+	config(offloading, dhcp);
+	unlink(BACKOFF);
+	unlink(TD + '/pubstate.json');
+	table = '';
+	loads = [];
+	load_ok = true;
+	rules4 = [ { priority: 0, src: 'all', table: 'local' }, { priority: 21000, src: 'all', iif: 'br-guest', action: 'prohibit' } ];
+	rules6 = [ { priority: 21000, src: 'all', iif: 'br-guest', action: 'prohibit' } ];
+	routes4 = [
+		{ dst: '192.168.3.0/24', dev: 'br-guest', protocol: 'kernel', scope: 'link', prefsrc: '192.168.3.1' },
+		{ type: 'local', dst: '192.168.3.1', dev: 'br-guest', table: 'local', scope: 'host' },
+		{ type: 'broadcast', dst: '192.168.3.255', dev: 'br-guest', table: 'local', scope: 'link' },
+		{ dst: 'default', gateway: '10.0.0.1', dev: 'eth1' },
+		{ dst: '10.0.0.0/24', dev: 'eth1', scope: 'link' } ];
+	routes6 = [
+		{ dst: '2001:db8:3::/64', dev: 'br-guest', metric: 1024 },
+		{ dst: 'fe80::/64', dev: 'br-guest', metric: 256 },
+		{ type: 'anycast', dst: '2001:db8:3::', dev: 'br-guest', table: 'local' },
+		{ type: 'multicast', dst: 'ff00::/8', dev: 'br-guest', table: 'local' },
+		{ dst: 'default', gateway: 'fe80::1', dev: 'eth1' } ];
+	routes_readable = { '-4': true, '-6': true };
+	proxy_ndp = false;
+	wall = time();
+	route_dumps = 0;
+	handle = 7;
+	other_handle = 3;
+	reload_ok = true;
+	reload_renews = true;
+	conntrack = '';
+	conntrack_readable = true;
+	flowtables_readable = true;
+	clock = 0;
+	reloads = 0;
+	on_sleep = null;
+	on_reload = null;
+	rules_readable = true;
+	dump = { interface: [
+		{ interface: 'guest', up: true, proto: 'static', l3_device: 'br-guest', device: 'br-guest',
+			'ipv4-address': [ { address: '192.168.3.1', mask: 24 } ],
+			'ipv6-prefix-assignment': [ { address: '2001:db8:3::', mask: 64 } ] },
+		{ interface: 'wan', up: true, proto: 'dhcp', l3_device: 'eth1', device: 'eth1' } ] };
+	let r = PUB.publish('update');
+	if (!r.ok || type(stored().last_safe_claims) != 'array')
+		die(sprintf('the healthy state cannot be published: %J %J', r, stored()));
+}
+
+// ── before the commit: guarded, and forwarding nothing ──────────────────
+healthy();
+ok('published, not committed: the guest is guarded and has no pair into its tunnel',
+	has(table, 'set protected_devs {\n\t\ttype ifname\n\t\telements = { "br-guest" }') &&
+	!has(table, '"br-guest" . "pv_main"') && !has(table, '"pv_main" . "br-guest"') &&
+	stored().activated_epoch == null, table);
+
+// ── the guards ───────────────────────────────────────────────────────────
+for (let c in [
+	[ 'no publication of the claims in the kernel', () => { table = replace(table, /counter burrow_epoch_/g, 'counter x_'); } ],
+	[ 'the guard table gone', () => { table = ''; } ],
+	[ 'the claimed device not in the guarded set', () => { table = replace(table, '{ "br-guest" }', '{ "br-kids" }'); } ],
+	[ 'the device only in another set (no guarded set)', () => {
+		table = replace(table, 'set protected_devs {', 'set unrelated {') + '"br-guest"\n'; } ],
+	[ 'the IPv4 prohibit rule missing', () => { rules4 = [ { priority: 21000, iif: 'br-lan', action: 'prohibit' } ]; } ],
+	[ 'the IPv6 prohibit rule missing', () => { rules6 = []; } ],
+	[ 'a prohibit rule at another priority', () => { rules4 = [ { priority: 21001, iif: 'br-guest', action: 'prohibit' } ]; } ],
+	[ 'a rule of the device that looks a table up', () => { rules6 = [ { priority: 21000, iif: 'br-guest', table: '100' } ]; } ],
+	[ 'the rules cannot be read', () => { rules_readable = false; } ]
+]) {
+	healthy();
+	c[1]();
+	let r = A.activate('main');
+	ok('not activated: ' + c[0], r.activated === false && r.why != null && stored().activated_epoch == null, r);
+}
+// A guard not yet in the kernel is not backed off: the publication that
+// loads it is moments away, and nothing was reloaded.
+healthy();
+rules6 = [];
+A.activate('main');
+rules6 = [ { priority: 21000, src: 'all', iif: 'br-guest', action: 'prohibit' } ];
+let r = A.activate('main');
+ok('a guard missing is not backed off: the next attempt, at once, activates', r.activated === true &&
+	stat(BACKOFF) == null, r);
+
+// ── nothing offloaded: no reload (as at every boot) ─────────────────────
+healthy();
+r = A.activate('main');
+ok('conntrack shows nothing offloaded: activated with no reload of fw4', r.activated === true && r.epoch != null &&
+	stored().activated_epoch == r.epoch && reloads == 0, [ r, stored(), reloads ]);
+ok('the commit publishes: the guest now forwards into its tunnel, both ways, in a publication after the checked one',
+	has(table, '"br-guest" . "pv_main"') && has(table, '"pv_main" . "br-guest"') &&
+	has(table, 'counter burrow_epoch_' + (r.epoch + 1) + ' {') && stored().activated_epoch == r.epoch,
+	[ table, stored() ]);
+let ae = stored().activated_epoch;
+r = A.activate('main');
+ok('already activated: answered as it is', r.activated === true && r.epoch == ae && reloads == 0, r);
+healthy();
+flowtables_readable = false;
+handle = null;
+r = A.activate('main');
+ok('nothing offloaded, flowtables that cannot be listed and no fw4 flowtable: no drain needed, activated',
+	r.activated === true && reloads == 0, r);
+for (let c in [ [ 'no published state', null ], [ 'no claim', { tun: 'pv_main', last_safe_claims: [] } ],
+                [ 'no tunnel', { last_safe_claims: CLAIMED.last_safe_claims } ] ]) {
+	healthy();
+	writefile(TD + '/pubstate.json', (c[1] == null) ? '{}' :
+		sprintf('%J', { epoch: 5, published: true, instances: { main: c[1] } }));
+	ok('not activated: ' + c[0], A.activate('main').activated === false);
+}
+
+// ── the drain: read from the kernel, whatever the option says ───────────
+// An offloaded flow of the guest: fw4 reloaded (its flowtable re-created),
+// the flow's entry torn down on the next look.
+for (let opt in [ '1', 'on', 'true', 'yes', '0', null ]) {
+	healthy(opt);
+	conntrack = GUEST;
+	on_reload = () => { conntrack = ''; };
+	r = A.activate('main');
+	let label = (opt == null) ? 'no flow_offloading option' : 'flow_offloading \'' + opt + '\'';
+	ok(sprintf('%s, fw4\'s flowtable and an offloaded flow of the guest: drained (fw4 reloaded once) before the commit',
+		label), r.activated === true && reloads == 1 && handle == 8, [ r, reloads, handle ]);
+	healthy(opt);
+	conntrack = GUEST;
+	reload_renews = false;
+	r = A.activate('main');
+	ok(sprintf('%s, an offloaded flow of the guest that a reload does not drain: not activated, the drain named as failed', label),
+		r.activated === false && stored().activated_epoch == null && index(r.why, 'offload drain failed (') == 0, r);
+}
+healthy('0');
+conntrack = GUEST;
+handle = null;
+r = A.activate('main');
+ok('the option off, an offloaded flow of the guest and no fw4 flowtable: not activated, nothing reloaded',
+	r.activated === false && reloads == 0 && index(r.why, 'flowtable') >= 0 && index(r.why, 'not drained, nothing reloaded (') == 0, r);
+for (let c in [
+	[ 'fw4 does not reload', () => { reload_ok = false; } ],
+	[ 'fw4\'s reload fails after its flowtable was replaced', () => {
+		reload_ok = false;
+		A.io.firewall_reload = function() { reloads++; handle++; return false; }; } ],
+	[ 'the flowtable is not re-created (the handle is unchanged)', () => { reload_renews = false; } ],
+	[ 'another table\'s flowtable re-created, fw4\'s not', () => {
+		reload_renews = false;
+		on_reload = () => { other_handle++; }; } ],
+	[ 'fw4\'s flowtable gone after the reload', () => { on_reload = () => { handle = null; }; } ],
+	[ 'an offloaded flow of the claimed network stays', () => {} ],
+	[ 'a hardware-offloaded flow of the claimed network stays, by its destination', () => {
+		conntrack = 'ipv4     2 udp      17 src=1.1.1.1 dst=192.168.3.20 sport=53 dport=9 [HW_OFFLOAD] mark=0\n'; } ],
+	[ 'an offloaded IPv6 flow of the claimed network (its prefix assignment) stays', () => {
+		conntrack = 'ipv6     10 tcp      6 src=2001:db8:3::20 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n'; } ],
+	[ 'an offloaded IPv6 flow of the claimed network (its address, written in full) stays', () => {
+		dump.interface[0]['ipv6-prefix-assignment'] = null;
+		dump.interface[0]['ipv6-address'] = [ { address: 'fd00:3::1', mask: 64 } ];
+		conntrack = 'ipv6     10 udp      17 src=2001:0db8:0009:0000:0000:0000:0000:0010 ' +
+			'dst=fd00:0003:0000:0000:0000:0000:0000:0020 sport=53 dport=9 [HW_OFFLOAD] mark=0\n'; } ],
+	[ 'an offloaded flow inside a prefix that ends inside a byte (/20)', () => {
+		dump.interface[0]['ipv4-address'] = [ { address: '192.168.0.1', mask: 20 } ];
+		conntrack = 'ipv4     2 tcp      6 src=192.168.7.20 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n'; } ],
+	[ 'netifd listing no IPv4 address of the network: its connected route names the host', () => {
+		dump.interface[0]['ipv4-address'] = []; } ],
+	[ 'a host of a subnet routed behind the guest (10.9.0.0/24 via 192.168.3.2)', () => {
+		push(routes4, { dst: '10.9.0.0/24', gateway: '192.168.3.2', dev: 'br-guest' });
+		conntrack = 'ipv4     2 tcp      6 src=10.9.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n'; } ],
+	[ 'a host of a subnet routed behind the guest in another table', () => {
+		push(routes4, { dst: '10.9.0.0/24', gateway: '192.168.3.2', dev: 'br-guest', table: '100' });
+		conntrack = 'ipv4     2 tcp      6 src=10.9.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n'; } ],
+	[ 'a host of a subnet behind the guest by one nexthop of a multipath route', () => {
+		push(routes4, { dst: '10.9.0.0/24', nexthops: [ { gateway: '10.0.0.7', dev: 'eth1' },
+			{ gateway: '192.168.3.2', dev: 'br-guest' } ] });
+		conntrack = 'ipv4     2 tcp      6 src=10.9.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n'; } ],
+	[ 'a single host routed through the guest (a /32 written without its length)', () => {
+		push(routes4, { dst: '10.9.0.5', gateway: '192.168.3.2', dev: 'br-guest' });
+		conntrack = 'ipv4     2 tcp      6 src=10.9.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n'; } ],
+	[ 'IPv6 relayed, written "relay": the relayed host by odhcpd\'s host route', () => {
+		config(null, relay('relay'));
+		delete dump.interface[0]['ipv6-prefix-assignment'];
+		push(routes6, { dst: '2001:db8:77::5', dev: 'br-guest', metric: 1024 });
+		conntrack = 'ipv6     10 tcp      6 src=2001:db8:77::5 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n'; } ],
+	[ 'IPv6 relayed, written "hybrid": the relayed host by odhcpd\'s host route', () => {
+		config(null, { ...relay('hybrid'), w: { '.type': 'dhcp', '.name': 'w', interface: 'wan6', ra: 'relay',
+			dhcpv6: 'relay', ndp: 'relay', master: '1' } });
+		delete dump.interface[0]['ipv6-prefix-assignment'];
+		push(routes6, { dst: '2001:db8:77::5', dev: 'br-guest', metric: 1024 });
+		conntrack = 'ipv6     10 tcp      6 src=2001:db8:77::5 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n'; } ]
+]) {
+	healthy();
+	conntrack = GUEST;
+	let real_reload = A.io.firewall_reload;
+	c[1]();
+	r = A.activate('main');
+	A.io.firewall_reload = real_reload;
+	ok('not activated, ' + c[0], r.activated === false &&
+		index(r.why, (reloads > 0) ? 'offload drain failed (' : 'not drained, nothing reloaded (') == 0 &&
+		stored().activated_epoch == null, [ r, reloads ]);
+}
+// What fails before a reload could change it reloads nothing.
+healthy();
+conntrack_readable = false;
+r = A.activate('main');
+ok('conntrack cannot be read: not activated, and fw4 is not reloaded', r.activated === false && reloads == 0, r);
+healthy();
+conntrack = GUEST;
+flowtables_readable = false;
+r = A.activate('main');
+ok('an offloaded flow of the guest and flowtables that cannot be listed: not activated, nothing reloaded',
+	r.activated === false && reloads == 0, r);
+healthy();
+conntrack = 'ipv4     2 tcp      6 src=192.168.1.20 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n' +
+	'ipv4     2 tcp      6 src=192.168.3.20 dst=1.1.1.1 sport=1 dport=443 [ASSURED] mark=0\n';
+r = A.activate('main');
+ok('offloaded flows of another network only: activated, nothing reloaded', r.activated === true && reloads == 0, r);
+healthy();
+dump.interface[0]['ipv4-address'] = [ { address: '192.168.0.1', mask: 20 } ];
+conntrack = 'ipv4     2 tcp      6 src=192.168.16.20 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('an offloaded flow just outside a /20: activated', r.activated === true && reloads == 0, r);
+healthy();
+// 32.1.13.184 is 0x20 0x01 0x0d 0xb8, the first bytes of 2001:db8:3::/64;
+// c0a8:3ff::1 begins with the bytes of 192.168.3.0/24.
+conntrack = 'ipv4     2 tcp      6 src=32.1.13.184 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n' +
+	'ipv6     10 tcp      6 src=c0a8:3ff::1 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('an address is compared with the prefixes of its own family only: activated', r.activated === true, r);
+healthy();
+conntrack = 'ipv6     10 tcp      6 src=2001:db8:2::2 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n' +
+	'ipv6     10 tcp      6 src=2001:db8:3:1::2 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('offloaded IPv6 flows outside the claimed network\'s prefixes only: activated', r.activated === true, r);
+healthy();
+delete dump.interface[0]['ipv6-prefix-assignment'];
+routes6 = filter(routes6, (x) => x.dst != '2001:db8:3::/64');
+conntrack = 'ipv6     10 tcp      6 src=2001:db8:3::20 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('a claimed network with no IPv6 of the router\'s, no IPv6 route through it and no relay: no IPv6 flow is its, activated',
+	r.activated === true && reloads == 0, r);
+healthy();
+conntrack = 'ipv4     2 tcp      6 src=10.9.9.9 dst=1.1.1.1 [OFFLOAD]\n' +
+	'ipv6     10 tcp      6 src=2001:db8:77::6 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n';
+config(null, relay('relay'));
+push(routes6, { dst: '2001:db8:77::5', dev: 'br-guest', metric: 1024 });
+r = A.activate('main');
+ok('IPv6 relayed with host routes: flows of addresses routed elsewhere do not count, activated with no reload',
+	r.activated === true && reloads == 0, r);
+healthy();
+conntrack = 'ipv4     2 tcp      6 src=10.9.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n' +
+	'ipv6     10 tcp      6 src=ff05::2 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n';
+push(routes4, { dst: '10.9.0.0/24', gateway: '192.168.3.9', dev: 'br-lan' });
+push(routes4, { dst: '10.9.0.0/16', nexthops: [ { gateway: '10.0.0.7', dev: 'eth1' } ] });
+r = A.activate('main');
+ok('routes through other devices, and the broadcast, multicast and anycast routes of the guest, name no host of it',
+	r.activated === true && reloads == 0, r);
+
+// ── what the routes cannot tell: refused, nothing reloaded ──────────────
+for (let c in [
+	[ 'the IPv4 routes cannot be read', 'IPv4 routes cannot be read', () => { routes_readable['-4'] = false; } ],
+	[ 'the IPv6 routes cannot be read', 'IPv6 routes cannot be read', () => { routes_readable['-6'] = false; } ],
+	[ 'a default IPv4 route through the guest (another table)', 'default IPv4 route leaves through br-guest (table 100)',
+		() => { push(routes4, { dst: 'default', gateway: '192.168.3.2', dev: 'br-guest', table: '100' }); } ],
+	[ 'a default IPv6 route through the guest, as ::/0', 'default IPv6 route leaves through br-guest',
+		() => { push(routes6, { dst: '::/0', gateway: 'fe80::2', dev: 'br-guest' }); } ],
+	[ 'a route through the guest whose destination cannot be read', 'route through br-guest cannot be read',
+		() => { push(routes4, { dst: '10.9.0.0/33', dev: 'br-guest' }); } ]
+]) {
+	healthy();
+	conntrack = GUEST;
+	on_reload = () => { conntrack = ''; };
+	c[2]();
+	r = A.activate('main');
+	ok('not activated, nothing reloaded: ' + c[0], r.activated === false && reloads == 0 && index(r.why, c[1]) >= 0 &&
+		index(r.why, 'not drained, nothing reloaded (') == 0 &&
+		json(readfile(BACKOFF) || '{}').failures == 1, [ r, reloads ]);
+}
+// IPv6 relayed by odhcpd with its host routes off: refused whatever the
+// guest's flows are, whichever option relays, however it is written.
+for (let c in [
+	[ 'ra, dhcpv6 and ndp "relay", ndproxy_routing "0"', relay('relay', { ndproxy_routing: '0' }) ],
+	[ 'ra, dhcpv6 and ndp "hybrid", ndproxy_routing "false"', relay('hybrid', { ndproxy_routing: 'false' }) ],
+	[ 'ra alone "relay", ndproxy_routing "0"', { g: { '.type': 'dhcp', '.name': 'g', interface: 'guest', ra: 'relay',
+		ndproxy_routing: '0' } } ],
+	[ 'dhcpv6 alone "relay", ndproxy_routing "0"', { g: { '.type': 'dhcp', '.name': 'g', interface: 'guest',
+		dhcpv6: 'relay', ndproxy_routing: '0' } } ],
+	[ 'ndp alone "hybrid", ndproxy_routing "0"', { g: { '.type': 'dhcp', '.name': 'g', interface: 'guest', ndp: 'hybrid',
+		ndproxy_routing: '0' } } ],
+	[ 'a section named after the network, with no interface option', { guest: { '.type': 'dhcp', '.name': 'guest',
+		ra: 'relay', ndp: 'relay', ndproxy_routing: '0' } } ],
+	[ 'ndproxy_routing written in a way odhcpd does not take ("off")', relay('relay', { ndproxy_routing: 'off' }) ]
+]) {
+	healthy(null, c[1]);
+	r = A.activate('main');
+	ok('IPv6 relay without host routes, ' + c[0] + ': refused, nothing reloaded, the reason says so',
+		r.activated === false && reloads == 0 && index(r.why, 'not drained, nothing reloaded (IPv6 relay without host routes on guest') == 0, r);
+}
+for (let c in [
+	[ 'ra, dhcpv6 and ndp "server", ndproxy_routing "0"', relay('server', { ndproxy_routing: '0' }) ],
+	[ 'ra, dhcpv6 and ndp "disabled", ndproxy_routing "0"', relay('disabled', { ndproxy_routing: '0' }) ],
+	[ '"relay", ndproxy_routing "1"', relay('relay', { ndproxy_routing: '1' }) ],
+	[ '"relay", ndproxy_routing "true"', relay('relay', { ndproxy_routing: 'true' }) ],
+	[ 'another network\'s section relays with ndproxy_routing "0"', { l: { '.type': 'dhcp', '.name': 'lan',
+		interface: 'lan', ra: 'relay', ndp: 'relay', ndproxy_routing: '0' } } ]
+]) {
+	healthy(null, c[1]);
+	r = A.activate('main');
+	ok('no IPv6 relay without host routes for the guest, ' + c[0] + ': activated', r.activated === true, r);
+}
+// The dhcp configuration cannot be read: the kernel's proxy_ndp of the
+// device tells whether odhcpd relays there.
+for (let c in [ [ true, false, 'proxies NDP' ], [ null, false, 'may proxy NDP' ], [ false, true, null ] ]) {
+	healthy();
+	let real = A.io.dhcp_sections;
+	A.io.dhcp_sections = () => null;
+	proxy_ndp = c[0];
+	r = A.activate('main');
+	A.io.dhcp_sections = real;
+	ok(sprintf('the dhcp configuration cannot be read, proxy_ndp of the guest %J: %s', c[0],
+		c[1] ? 'activated' : 'refused, nothing reloaded'),
+		c[1] ? r.activated === true : (r.activated === false && reloads == 0 && index(r.why, c[2]) >= 0 &&
+			index(r.why, 'not drained, nothing reloaded (') == 0), r);
+}
+
+// The guest relayed (with its host routes), the LAN's IPv6 flow
+// offloaded again after every reload: it is not the guest's, so it neither
+// reloads fw4 nor holds the guest back.
+healthy(null, relay('relay'));
+delete dump.interface[0]['ipv6-prefix-assignment'];
+push(dump.interface, { interface: 'lan', up: true, proto: 'static', l3_device: 'br-lan', device: 'br-lan',
+	'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ],
+	'ipv6-prefix-assignment': [ { address: '2001:db8:1::', mask: 64 } ] });
+push(routes6, { dst: '2001:db8:1::/64', dev: 'br-lan' }, { dst: '2001:db8:77::5', dev: 'br-guest', metric: 1024 });
+conntrack = 'ipv6     10 tcp      6 src=2001:db8:1::20 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('a relayed guest with host routes is activated while the LAN has an offloaded IPv6 flow, with no reload',
+	r.activated === true && reloads == 0, [ r, reloads ]);
+healthy();
+conntrack = GUEST;
+let looks = 0;
+on_sleep = function() {
+	if (++looks == 3)
+		conntrack = '';
+};
+r = A.activate('main');
+ok('the flag clears while the barrier waits: activated once it is gone', r.activated === true && looks == 3 &&
+	reloads == 1, [ r, looks ]);
+healthy();
+conntrack = GUEST;
+A.io.mono_ms = () => 0;
+sleeps = 0;
+r = A.activate('main');
+A.io.mono_ms = () => clock;
+ok('a clock that stands still does not hold the barrier: not activated', r.activated === false && sleeps <= 20, [ r, sleeps ]);
+
+// ── the rate limit ───────────────────────────────────────────────────────
+// A cause that lasts: an offloaded flow no reload drains. Ten attempts
+// 10 s apart over 100 s: at 0 s (then 30 s to wait), at 30 s (then 60 s),
+// at 90 s; the other seven are backed off.
+healthy();
+conntrack = GUEST;
+let tries = [];
+for (let i = 0; i < 10; i++) {
+	r = A.activate('main');
+	push(tries, r.activated);
+	clock += 10000;
+}
+ok('an offloaded flow that stays: ten attempts over 100 s reload fw4 three times (at 0, 30 and 90 s)', reloads == 3 &&
+	length(filter(tries, (x) => x === true)) == 0, [ reloads, tries ]);
+let b = json(readfile(BACKOFF) || 'null');
+ok('the rate limit is kept per instance in the run directory, for the claim set', b != null && b.failures == 3 &&
+	b.claims == 'br-guest>pv_main', b);
+r = A.activate('main');
+ok('a refusal while backed off says until when and why', r.activated === false && index(r.why, 'backed off until ') == 0 &&
+	index(r.why, 'after 3 failed attempts, fw4 reloaded 3 times for these claims (the last: offload drain failed (') > 0, r);
+// The reason names the time of the next attempt, not a countdown: it reads
+// the same on every tick until then.
+let whys = [];
+for (let i = 0; i < 3; i++) {
+	clock += 10000;
+	wall += 10;
+	push(whys, A.activate('main').why);
+}
+ok('while backed off the reason is the same on every tick', whys[0] == r.why && whys[1] == r.why && whys[2] == r.why &&
+	reloads == 3, [ r.why, whys ]);
+ok('and it names the wall-clock time of the next attempt', index(r.why, 'backed off until ' +
+	A.wall_text(json(readfile(BACKOFF) || '{}').retry_wall) + ' ') == 0 && match(r.why, /until [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} UTC /),
+	[ r.why, readfile(BACKOFF) ]);
+// It doubles up to 10 min during the first hour of failures, then waits
+// 60 min.
+let waits = [];
+for (let i = 0; i < 12; i++) {
+	clock = json(readfile(BACKOFF) || '{}').retry_at;
+	A.activate('main');
+	b = json(readfile(BACKOFF) || '{}');
+	push(waits, [ int((clock - b.first_at) / 1000), int((b.retry_at - clock) / 1000) ]);
+}
+ok('the wait doubles from 30 s and stops at 10 min in the first hour of failures, then at 60 min',
+	length(filter(waits, (w) => w[0] < 3600 && w[1] > 600)) == 0 && waits[2][1] == 600 &&
+	length(filter(waits, (w) => w[0] >= 3600 && w[1] != 3600)) == 0 && waits[11][1] == 3600 && b.failures == 15,
+	waits);
+// A cause that lasts three hours of ticks, every 30 s: about ten fw4
+// reloads in the first hour, then one an hour.
+healthy();
+conntrack = GUEST;
+let first_hour = 0;
+for (let i = 0; i < 360; i++) {
+	A.activate('main');
+	if (i == 119)
+		first_hour = reloads;
+	clock += 30000;
+}
+b = json(readfile(BACKOFF) || '{}');
+ok('a cause that lasts three hours of 30 s ticks: at most 12 fw4 reloads, about ten of them in the first hour',
+	reloads <= 12 && first_hour >= 9 && first_hour <= 11 && b.reloads == reloads, [ first_hour, reloads, b ]);
+r = A.activate('main');
+ok('and the reason carries the reloads spent and the time of the next attempt', index(r.why, 'backed off until ' +
+	A.wall_text(b.retry_wall) + ' after ') == 0 && index(r.why, 'fw4 reloaded ' + reloads + ' times for these claims') > 0,
+	r);
+// An explicit action of the user forgets the failures: tried at once.
+A.reset_backoff('main');
+let at = reloads;
+r = A.activate('main');
+ok('an explicit action of the user (reset_backoff): the next attempt is made at once, counted afresh',
+	reloads == at + 1 && json(readfile(BACKOFF) || '{}').failures == 1 && json(readfile(BACKOFF) || '{}').reloads == 1, [ r, readfile(BACKOFF) ]);
+// Another claim set starts over.
+let ps = json(readfile(TD + '/pubstate.json'));
+ps.instances.main.last_safe_claims = [ { net: 'guest', dev: 'br-guest' }, { net: 'kids', dev: 'br-kids' } ];
+writefile(TD + '/pubstate.json', sprintf('%J', ps));
+let before = reloads;
+r = A.activate('main');
+ok('another claim set is not held by the old one\'s backoff', index(r.why || '', 'backed off') < 0, r);
+// A success resets it.
+healthy();
+conntrack = GUEST;
+reload_renews = false;
+A.activate('main');
+reload_renews = true;
+on_reload = () => { conntrack = ''; };
+clock += 30000;
+r = A.activate('main');
+ok('once the cause is gone, the next attempt after the wait activates, and the backoff is dropped',
+	r.activated === true && stat(BACKOFF) == null, [ r, readfile(BACKOFF) ]);
+// Causes a reload cannot change: rate-limited, and never a reload.
+healthy();
+conntrack_readable = false;
+for (let i = 0; i < 10; i++) {
+	A.activate('main');
+	clock += 10000;
+}
+ok('conntrack that cannot be read: ten attempts over 100 s, fw4 never reloaded, three looks (rate-limited)',
+	reloads == 0 && json(readfile(BACKOFF) || '{}').failures == 3, [ reloads, readfile(BACKOFF) ]);
+healthy();
+conntrack = GUEST;
+handle = null;
+for (let i = 0; i < 10; i++) {
+	A.activate('main');
+	clock += 10000;
+}
+ok('no fw4 flowtable to drain an offloaded flow with: ten attempts, fw4 never reloaded, rate-limited',
+	reloads == 0 && json(readfile(BACKOFF) || '{}').failures == 3, [ reloads, readfile(BACKOFF) ]);
+
+// A monotonic clock that does not answer: no rate can be kept, so no
+// attempt is made at all.
+healthy();
+conntrack = GUEST;
+A.io.mono_ms = () => null;
+let refused = 0;
+for (let i = 0; i < 10; i++)
+	if (A.activate('main').activated !== true)
+		refused++;
+r = A.activate('main');
+A.io.mono_ms = () => clock;
+ok('the clock does not answer: ten attempts in a row do not reload fw4, each is backed off',
+	refused == 10 && reloads == 0 && index(r.why, 'backed off') == 0 && route_dumps == 0, [ refused, reloads, r ]);
+healthy();
+A.io.mono_ms = () => null;
+r = A.activate('main');
+A.io.mono_ms = () => clock;
+ok('nor is a commit that needs no drain made without the clock', r.activated === false && stored().activated_epoch == null,
+	r);
+
+// A commit the publisher refuses: nothing of it reloaded, so it is tried
+// again at the next tick (30 s on), never twice within one, and it does not
+// count as a failure.
+healthy();
+let real_commit = PUB.commit_activation, commits = 0;
+PUB.commit_activation = function() {
+	commits++;
+	return { ok: false, why: 'the publication changed while the claims were checked' };
+};
+r = A.activate('main');
+clock += 1000;
+let r2 = A.activate('main');
+let c_same = commits;
+clock += 29000;
+let r3 = A.activate('main');
+PUB.commit_activation = real_commit;
+ok('a refused commit: not activated, the reason says so', r.activated === false &&
+	index(r.why, 'the publication changed while the claims were checked') == 0, r);
+ok('within the same tick it is not tried again', r2.activated === false && index(r2.why, 'backed off until the next tick') == 0 &&
+	c_same == 1, [ r2, c_same ]);
+ok('at the next tick it is', commits == 2, [ commits, r3 ]);
+ok('a refused commit is not counted as a failed attempt', json(readfile(BACKOFF) || '{}').failures == 0, readfile(BACKOFF));
+clock += 30000;
+r = A.activate('main');
+ok('and once the publisher takes it, activated, the record dropped', r.activated === true && stat(BACKOFF) == null, r);
+// A refused commit after failed drains keeps their count.
+healthy();
+conntrack = GUEST;
+reload_renews = false;
+A.activate('main');
+clock += 30000;
+A.activate('main');
+reload_renews = true;
+on_reload = () => { conntrack = ''; };
+clock += 60000;
+PUB.commit_activation = () => ({ ok: false, why: 'another publication holds the lock' });
+r = A.activate('main');
+PUB.commit_activation = real_commit;
+let bk = json(readfile(BACKOFF) || '{}');
+ok('a refused commit after two failed drains: their count kept, held to the next tick only',
+	r.activated === false && bk.failures == 2 && bk.retry_at - clock == 25000 && bk.commit === true, bk);
+clock += 30000;
+r = A.activate('main');
+ok('and the next tick commits, with no reload (nothing of the guest offloaded any more)', r.activated === true &&
+	reloads == 3, [ r, reloads ]);
+
+// The guards' check on its own: the publication's counter must be in the
+// kernel (the commit checks it again; this is the first look).
+healthy();
+let ep = json(readfile(TD + '/pubstate.json')).epoch;
+let gw = A.guards_why(CLAIMED.last_safe_claims, 'pv_main', ep + 1);
+ok('the guards\' check: the publication not in the kernel', gw != null && index(gw, 'epoch ' + (ep + 1)) >= 0, gw);
+ok('the guards\' check: all in place, no pair needed', A.guards_why(CLAIMED.last_safe_claims, 'pv_main', ep) == null &&
+	!has(table, '"br-guest" . "pv_main"'));
+
+// ── the commit ───────────────────────────────────────────────────────────
+healthy();
+ep = json(readfile(TD + '/pubstate.json')).epoch;
+let c1 = PUB.commit_activation('main', [ { net: 'kids', dev: 'br-kids' } ], 'pv_main', ep);
+ok('the commit refuses claims that changed while they were checked', c1.ok === false && stored().activated_epoch == null, c1);
+c1 = PUB.commit_activation('main', CLAIMED.last_safe_claims, 'pv_two', ep);
+ok('the commit refuses another tunnel', c1.ok === false, c1);
+c1 = PUB.commit_activation('main', CLAIMED.last_safe_claims, 'pv_main', ep - 1);
+ok('the commit refuses another publication', c1.ok === false, c1);
+let saved = table;
+table = '';
+c1 = PUB.commit_activation('main', CLAIMED.last_safe_claims, 'pv_main', ep);
+ok('the commit refuses a publication no longer in the kernel', c1.ok === false && stored().activated_epoch == null, c1);
+table = saved;
+c1 = PUB.commit_activation('main', CLAIMED.last_safe_claims, 'pv_main', ep);
+ok('the commit records the epoch otherwise, and publishes the pairs', c1.ok === true && stored().activated_epoch == ep &&
+	type(c1.publication) == 'object' && c1.publication.ok === true && has(table, '"br-guest" . "pv_main"'),
+	[ c1, stored() ]);
+healthy();
+ep = json(readfile(TD + '/pubstate.json')).epoch;
+load_ok = false;
+c1 = PUB.commit_activation('main', CLAIMED.last_safe_claims, 'pv_main', ep);
+ok('a publication after the commit that fails: the commit stands, the pairs wait for the next publication',
+	c1.ok === true && c1.publication.ok === false && !has(table, '"br-guest" . "pv_main"') &&
+	stored().activated_epoch == ep, [ c1, stored() ]);
+load_ok = true;
+PUB.publish('update');
+ok('and the next publication loads them', has(table, '"br-guest" . "pv_main"'), table);
+
+printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL ACTIVATION TESTS PASSED');
+exit(fails ? 1 : 0);

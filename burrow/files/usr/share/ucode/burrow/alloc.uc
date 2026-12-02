@@ -419,8 +419,15 @@ function drop(instance) {
 }
 
 // Release every reservation whose owner is gone (the tick). Returns how
-// many were released.
+// many were released. The store is written only when there is one: the
+// tick runs this every half minute, on flash.
 function reap() {
+	let any = false;
+	for (let k, rec in (R.all() || {}))
+		if (stale(rec))
+			any = true;
+	if (!any)
+		return 0;
 	let count = 0;
 	let wrote = R.update(function(all) {
 		for (let k, rec in all)

@@ -35,8 +35,18 @@ if (cmd == 'write') {
 		exit(0);
 	}
 	let w = E.write_config(iface, g, r.files['engine.toml']);
-	printf('%J\n', (w.why != null) ? w : { path: w.path, gen: g,
+	printf('%J\n', (w.why != null) ? w : { path: w.path, gen: g, sha: E.sha256(r.files['engine.toml']),
 		argv: E.resolve_argv(r.argv, { 'engine.toml': w.path }) });
+} else if (cmd == 'publish') {
+	// The publisher, with procd's service object answered by
+	// tests/engine/procd.uc (ubus on PATH) and netifd's dump from a file.
+	const PUB = require('burrow.publish');
+	PUB.io.netifd_dump = function() {
+		let raw = require('fs').readfile(getenv('NETIFD_DUMP') || '/nonexistent');
+		return raw ? json(raw) : null;
+	};
+	PUB.io.stop_deadline_ms = 500;
+	printf('%J\n', PUB.publish('update', { caller: 'engine-suite' }));
 } else if (cmd == 'ensure') {
 	printf('%J\n', E.ensure_dirs(iface));
 } else if (cmd == 'preflight') {

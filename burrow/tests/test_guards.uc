@@ -61,9 +61,9 @@ const MODEL = {
 	epoch: 7,
 	uid: 427,
 	claims: [
-		{ instance: 'main', dev: 'br-guest', tun: 'pv_main', dns4: '94.140.14.14' },
-		{ instance: 'main', dev: 'br-iot', tun: 'pv_main', dns4: '94.140.14.14' },
-		{ instance: 'kids', dev: 'br-kids', tun: 'pv_kids', dns4: null }
+		{ instance: 'main', dev: 'br-guest', tun: 'pv_main', dns4: '94.140.14.14', committed: true },
+		{ instance: 'main', dev: 'br-iot', tun: 'pv_main', dns4: '94.140.14.14', committed: true },
+		{ instance: 'kids', dev: 'br-kids', tun: 'pv_kids', dns4: null, committed: true }
 	],
 	engines: [
 		{ instance: 'main', bound_if: 'ds-wan_4', endpoints: [ { addr: '185.199.0.10', port: 443 } ],
@@ -87,6 +87,25 @@ const MODEL = {
 		has(t, 'elements = { "br-guest" . "pv_main", "br-iot" . "pv_main", "br-kids" . "pv_kids" }'), t);
 	ok('protect_rpairs is the reverse direction',
 		has(t, 'elements = { "pv_main" . "br-guest", "pv_main" . "br-iot", "pv_kids" . "br-kids" }'), t);
+	// A claim not committed: its device is guarded, and forwards nowhere,
+	// not into its own tunnel either.
+	let m = json(sprintf('%J', MODEL));
+	m.claims[2].committed = false;
+	m.claims[1].committed = 'yes';
+	let u = G.render(m);
+	ok('an uncommitted claim\'s device is guarded like the others',
+		has(u, 'set protected_devs {\n\t\ttype ifname\n\t\telements = { "br-guest", "br-iot", "br-kids" }'), u);
+	ok('but has no pair in either direction (committed is true, nothing else)',
+		has(u, 'set protect_pairs {\n\t\ttype ifname . ifname\n\t\telements = { "br-guest" . "pv_main" }') &&
+		has(u, 'set protect_rpairs {\n\t\ttype ifname . ifname\n\t\telements = { "pv_main" . "br-guest" }'), u);
+	ok('and the static check accepts the batch, and refuses a pair of an uncommitted claim',
+		!length(G.check(u, m)) && length(G.check(replace(u, '{ "br-guest" . "pv_main" }',
+			'{ "br-guest" . "pv_main", "br-kids" . "pv_kids" }'), m)) > 0, G.check(u, m));
+	m.claims = map(m.claims, (c) => ({ ...c, committed: false }));
+	u = G.render(m);
+	ok('no claim committed: both pair sets are declared, empty, and the batch passes the check',
+		has(u, 'set protect_pairs {\n\t\ttype ifname . ifname\n\t}') &&
+		has(u, 'set protect_rpairs {\n\t\ttype ifname . ifname\n\t}') && !length(G.check(u)), [ u, G.check(u) ]);
 	ok('the DNS map holds a resolver only where one is known',
 		has(t, 'map protect_dns4 {\n\t\ttype ifname : ipv4_addr\n\t\telements = { "br-guest" : 94.140.14.14, ' +
 			'"br-iot" : 94.140.14.14 }'), t);

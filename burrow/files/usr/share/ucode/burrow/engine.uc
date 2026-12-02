@@ -496,6 +496,15 @@ function boot_id() {
 	return (b != '') ? b : null;
 }
 
+// The identity of process `pid`: { pid, start, boot }, or null when its
+// start time or the boot cannot be read.
+function identity(pid) {
+	if (type(pid) != 'int' || pid <= 0)
+		return null;
+	let s = starttime(pid), b = boot_id();
+	return (s != null && b != null) ? { pid: pid, start: s, boot: b } : null;
+}
+
 // What process `pid` is: { state: 'gone' | 'other' | 'match' | 'unknown',
 // start }. `wants` accepts an argument that names the configuration; `uid`
 // is the engine user's.
@@ -570,6 +579,34 @@ function scan(uid, wants) {
 	return { found: found, unknown: unknown };
 }
 
+// Why an engine process may be alive anywhere, or null when none can be:
+// /proc listed to its end, and no process whose command line names an
+// instance's engine configuration (<tunnel dir>/<interface>/engine-<hex>.toml)
+// is the engine user's (`match`) or cannot be told apart (`unknown`, root
+// among its uids included). An engine user that fails its check rules
+// nothing out.
+function alive_why() {
+	let engine = preflight(ENGINE_USER);
+	if (engine.why != null)
+		return 'the engine user fails its check: ' + engine.why;
+	let top = tunnel_dir() + '/';
+	let wants = function(a) {
+		if (!_common.one_line(a) || substr(a, 0, length(top)) != top)
+			return false;
+		let rest = split(substr(a, length(top)), '/');
+		return length(rest) == 2 && _common.validate_interface(rest[0]) != null &&
+			match(rest[1], /^engine-[0-9a-f]{64}\.toml$/) != null;
+	};
+	let look = scan(engine.uid, wants);
+	if (look.error != null)
+		return look.error;
+	if (length(look.found))
+		return 'engine process ' + look.found[0].pid + ' is alive';
+	if (length(look.unknown))
+		return 'process ' + look.unknown[0] + ' may be an engine';
+	return null;
+}
+
 // What device `dev` is: 'absent' (no such device), 'ours' (a TUN, IFF_TUN
 // set and IFF_TAP not, owned by `uid`, the engine user's as preflight
 // established it, never root), 'foreign' (positively anything else: not a
@@ -624,6 +661,31 @@ function instance_dir_state(iface) {
 	return (why != null) ? { why: why } : { dir: dir };
 }
 
+// Why generation `g`'s configuration of instance `iface` is not ready to
+// start an engine on, or null when it is: the file is there as
+// write_config leaves it (a regular file, root's and the engine group's,
+// 0640, under directories only root writes) and its text has SHA-256 `sha`.
+function config_ready(iface, g, sha) {
+	if (!_common.validate_interface(iface) || iface == '.' || iface == '..' || !is_gen(g))
+		return 'not a configuration to start on';
+	if (type(sha) != 'string' || !_common.one_line(sha) || length(sha) != 64)
+		return 'no hash of the configuration';
+	let st = instance_dir_state(iface);
+	if (st.why != null)
+		return st.why;
+	if (st.dir == null)
+		return 'the instance has no run directory';
+	let gid = group_gid(ENGINE_USER);
+	let path = config_path(iface, g);
+	let why = owned_why(path, FILE_MODE, gid, true);
+	if (why != null)
+		return why;
+	let text = readfile(path);
+	if (text == null || sha256(text) !== sha)
+		return path + ' does not hold the configuration of its generation';
+	return null;
+}
+
 // Stops an engine, as the publisher carries it out under its lock.
 //
 // spec: { iface; gen, a generation (required without a teardown, checked
@@ -638,10 +700,11 @@ function instance_dir_state(iface) {
 //   drop_service()   true: the engine is off the burrow-engines service;
 //   procd_lists()    false: procd answered and does not list the engine
 //                    (true, null or anything else: a debt);
-//   now()            the time in ms, an integer (a clock that stands still
-//                    cannot hold the stop: each wait allows at most
-//                    span / 100 ms + 2 looks at /proc during which the clock
-//                    did not advance; a running clock keeps the full span);
+//   now()            the time in ms on a monotonic clock, an integer (only
+//                    its forward steps spend a wait; a clock that stands
+//                    still, goes back or goes back and forth cannot hold
+//                    the stop: each wait allows at most span / 100 ms + 2
+//                    looks at /proc during which it did not go forward);
 //   sleep(ms)        waits;
 //   kill(pid, sig)   sends a signal; its answer is not trusted, the next
 //                    look at /proc decides;
@@ -668,7 +731,8 @@ function instance_dir_state(iface) {
 //      and found unchanged immediately before every signal. A process /proc
 //      cannot tell about is never taken as gone.
 //   4. Once none is left: the stopped generation's configuration (and the
-//      probe file) is deleted, and on a teardown every configuration of the
+//      probe file) is deleted, unless spec.keep_file says that generation
+//      is about to be admitted again, and on a teardown every configuration of the
 //      instance and every temporary file of its writer, but only through a
 //      run directory and an instance directory that only root can write
 //      to; on a disable or delete, the TUN too, if the ownership record
@@ -687,6 +751,8 @@ function stop(spec, sio) {
 		return { debt: 'not a generation: ' + spec.gen };
 	if (type(spec.deadline_ms) != 'int' || spec.deadline_ms <= 0)
 		return { debt: 'not a deadline: ' + spec.deadline_ms };
+	if (spec.keep_file != null && (type(spec.keep_file) != 'bool' || (spec.keep_file && teardown != null)))
+		return { debt: 'keep_file is a bool, and only without a teardown' };
 	if (spec.probe != null && type(spec.probe) != 'bool')
 		return { debt: 'probe must be true or false' };
 	if (spec.tun != null && (type(spec.tun) != 'object' || !_common.validate_interface(spec.tun.dev) ||
@@ -724,15 +790,22 @@ function stop(spec, sio) {
 		look = scan(engine.uid, mine);
 		if (t0 == null)
 			return;
-		let until = t0 + span;
-		let still = 0, most = int(span / STEP_MS) + 2, last = t0;
+		// The span is spent by the clock's forward steps only, so a clock set
+		// back never lengthens it; a look during which the clock did not go
+		// forward counts against a bound of its own, so a clock that stands
+		// still or goes back and forth cannot hold the stop.
+		let left = span, still = 0, most = int(span / STEP_MS) + 2, last = t0;
 		while (look.error == null && (length(look.found) || length(look.unknown)) && still < most) {
 			let t = now();
-			if (t == null || t >= until)
+			if (t == null)
 				break;
-			if (t == last)
+			if (t > last)
+				left -= t - last;
+			else
 				still++;
 			last = t;
+			if (left <= 0)
+				break;
 			sio.sleep(STEP_MS);
 			look = scan(engine.uid, mine);
 		}
@@ -765,7 +838,7 @@ function stop(spec, sio) {
 		return { debt: st.why + ': nothing of the instance is deleted through it' };
 	if (st.dir != null) {
 		let gone = [];
-		if (spec.gen != null)
+		if (spec.gen != null && spec.keep_file !== true)
 			push(gone, config_path(spec.iface, spec.gen));
 		if (spec.probe === true)
 			push(gone, dir + '/' + PROBE_FILE);
@@ -799,5 +872,7 @@ function stop(spec, sio) {
 return {
 	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, io,
 	driver, sha256, canonical, gen, binary_id, account, group_gid, preflight, post_start,
-	tunnel_dir, ensure_dirs, config_path, write_config, resolve_argv, service_payload, stop
+	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
+	alive_why,
+	is_gen
 };

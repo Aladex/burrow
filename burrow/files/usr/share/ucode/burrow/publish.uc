@@ -15,10 +15,18 @@
 //      claim_refused, and what it guarded is kept by the invariant below. A claim whose
 //      mapping changed loses its activation. A disabled or deleted instance,
 //      and every instance on uninstall, is released once nothing of its
-//      engine is left: no stop debt, no ownership record.
+//      engine is left or can be: no stop debt, no recorded engine, no
+//      ownership record (and one that exists but cannot be read counts as
+//      one), nothing procd lists (and procd that cannot be asked counts as
+//      listing it).
 //   3. Engines: an instance's engine is admitted only with an intent to
-//      run, no stop debt, no backoff, a known engine uid and activated
-//      claims.
+//      run, no stop debt, no backoff, a known engine uid, a readable
+//      ownership record, its configuration ready and committed claims.
+//      A claim is committed once burrow.activation established that no
+//      offloaded flow of its network is left (activated_epoch): only then
+//      does the table let its network forward into its tunnel
+//      (protect_pairs, protect_rpairs). Before, the network is guarded and
+//      forwards nothing at all.
 //      At boot, before netifd has answered, admission works from the
 //      configuration alone and the claims are loaded in the minimal form
 //      (cut off); the next publication with netifd's answer loads them in
@@ -45,9 +53,17 @@
 //      batch for diagnosis only. Boot never reads that copy: it renders
 //      from the configuration like every other mode, so a claim committed
 //      just before a crash is protected at the next boot.
+//   7. Engines: procd's burrow-engines service made to run exactly the
+//      admitted engines (engines_phase below), after the table that
+//      carries them is loaded.
 //
-// The engines' procd service and the stop protocol are not here yet; no
-// engine is ever started by this module.
+// An ownership record file that is there and cannot be parsed (a power cut
+// after a write that was not synced leaves one of zero length) is set
+// aside as tunnels.json.bad, logged, and taken as no record, once nothing
+// of an engine can be alive: no process anywhere is or may be an engine
+// (burrow.engine alive_why), procd answers and lists no engine, and
+// pubstate records no engine and no stop owed. Until then it is kept, no
+// engine is admitted, and the publication's answer and the log say why.
 //
 // BURROW_TUNNEL_DIR and BURROW_STATE_DIR relocate /tmp/burrow-tunnel and
 // /etc/burrow for the offline suite; BURROW_TEST_ROOT relocates
@@ -57,13 +73,14 @@
 
 'use strict';
 
-import { readfile, writefile, mkdir, chmod, stat, unlink } from 'fs';
+import { readfile, writefile, mkdir, chmod, stat, unlink, rename } from 'fs';
 import { cursor } from 'uci';
 
 const _common = require('burrow.common');
 const _tunnel = require('burrow.tunnel');
 const _routing = require('burrow.routing');
 const G = require('burrow.guards');
+const E = require('burrow.engine');
 
 const TUNNEL_DIR = getenv('BURROW_TUNNEL_DIR') || '/tmp/burrow-tunnel';
 const STATE_DIR = getenv('BURROW_STATE_DIR') || '/etc/burrow';
@@ -96,6 +113,44 @@ const io = {
 		return null;
 	},
 	now: time,
+	// procd's view of the engines service: { <iface>: { running, pid,
+	// command, respawn } }, an empty object when the service has none, or
+	// null when procd could not be asked.
+	service_list: function() {
+		let r = _common.run([ 'ubus', 'call', 'service', 'list', sprintf('%J', { name: E.SERVICE }) ]);
+		if (r.code != 0)
+			return null;
+		let v;
+		try { v = json(r.stdout || '{}'); } catch (e) { return null; }
+		if (type(v) != 'object')
+			return null;
+		let svc = v[E.SERVICE];
+		if (svc == null)
+			return {};
+		return (type(svc) == 'object' && (svc.instances == null || type(svc.instances) == 'object')) ? (svc.instances || {}) : null;
+	},
+	// Sets the engines service to `payload` (engine.service_payload): true
+	// when ubus answered success.
+	service_set: function(payload) {
+		return _common.run([ 'ubus', 'call', 'service', 'set', sprintf('%J', payload) ]).code == 0;
+	},
+	service_delete: function() {
+		return _common.run([ 'ubus', 'call', 'service', 'delete', sprintf('%J', { name: E.SERVICE }) ]).code == 0;
+	},
+	// The monotonic clock in ms, and a sleep, for the stop's waits.
+	mono_ms: function() {
+		let c = global.clock(true);
+		return (type(c) == 'array') ? c[0] * 1000 + int(c[1] / 1000000) : null;
+	},
+	sleep: function(ms) { sleep(ms); },
+	kill: function(pid, sig) {
+		return _common.run([ 'kill', '-s', sig, '' + pid ]).code == 0;
+	},
+	delete_tun: function(dev) {
+		return _common.run([ 'ip', 'link', 'del', 'dev', dev ]).code == 0;
+	},
+	// How long an engine gets to exit before TERM, in ms.
+	stop_deadline_ms: 3000,
 	// Called right after a batch was applied, before anything is persisted:
 	// the tests stop a publication there.
 	after_apply: null
@@ -196,13 +251,309 @@ function owned(own, iface) {
 	return type(own) == 'object' && iface != null && type(own[iface]) == 'object';
 }
 
-// Whether a disabled or deleted instance (`prev` its published state, `s`
-// its settings or null) still has something of its engine: a stop debt, or
-// an ownership record under the interface it ran on or the one it is
-// configured with now. Until it has none, its claims stay.
-function draining(own, prev, s) {
-	return !!(prev.stop_debt || owned(own, prev.tun) || (s && owned(own, s.interface)));
+// Whether something of an engine under interface `iface` is listed by
+// procd, or cannot be ruled out: procd was asked and did not answer.
+function listed(pre, iface) {
+	if (iface == null || !pre.asked)
+		return false;
+	return pre.list == null || (type(pre.list) == 'object' && pre.list[iface] != null);
 }
+
+// Whether a disabled or deleted instance (`prev` its published state, `s`
+// its settings or null) still has something of its engine, or something of
+// it cannot be ruled out: a stop debt, a recorded engine, an ownership
+// record under the interface it ran on or the one it is configured with
+// now, an ownership record file that cannot be read, or an engine procd
+// lists under either interface. Until it has none, its claims stay.
+function draining(own, prev, s, pre) {
+	let ifs = [ prev.tun, s ? s.interface : null ];
+	return !!(prev.stop_debt || type(prev.engine) == 'object' || pre.own_bad ||
+		owned(own, ifs[0]) || owned(own, ifs[1]) || listed(pre, ifs[0]) || listed(pre, ifs[1]));
+}
+
+// What of engines the state records: a stop debt or an engine in pubstate
+// `ps`, or an ownership record (or a record file that cannot be read).
+function engine_traces(ps, own, own_bad) {
+	if (own_bad || length(keys(own || {})))
+		return true;
+	for (let n, inst in ((type(ps.instances) == 'object') ? ps.instances : {}))
+		if (type(inst) == 'object' && (type(inst.engine) == 'object' || inst.stop_debt != null))
+			return true;
+	return false;
+}
+
+// The ownership record: { own, bad }. A file that is there but cannot be
+// read or parsed is bad: it is never overwritten, and nothing it may record
+// is taken as gone.
+function load_own() {
+	let raw = readfile(TUNNELS);
+	if (raw == null)
+		return { own: {}, bad: stat(TUNNELS) != null };
+	try {
+		let v = json(raw);
+		if (type(v) == 'object')
+			return { own: v, bad: false };
+	} catch (e) {
+	}
+	return { own: {}, bad: true };
+}
+
+// Why an ownership record file that cannot be read must be kept (something
+// of an engine may be alive), or null when it can be set aside: procd
+// answered (`pre`) and lists no engine, pubstate `ps` records no engine and
+// no stop owed, and no process is or may be an engine.
+function own_bad_keep_why(ps, pre) {
+	if (!pre.asked || pre.list == null)
+		return 'procd cannot be asked about the engines';
+	if (type(pre.list) != 'object' || length(keys(pre.list)))
+		return 'procd lists an engine';
+	for (let n, inst in ((type(ps.instances) == 'object') ? ps.instances : {}))
+		if (type(inst) == 'object' && (type(inst.engine) == 'object' || inst.stop_debt != null))
+			return 'pubstate records an engine of ' + n;
+	return E.alive_why();
+}
+
+// The generation an engine's command line runs (the configuration it is
+// given), or null.
+function gen_of(cmd) {
+	for (let a in ((type(cmd) == 'array') ? cmd : [])) {
+		let m = _common.one_line(a) ? match(a, /\/engine-([0-9a-f]{64})\.toml$/) : null;
+		if (m)
+			return m[1];
+	}
+	return null;
+}
+
+// How long an engine procd gave up on is not admitted again (the recovery
+// decides more; this only keeps the publisher from restarting it at once).
+const GAVE_UP_BACKOFF_S = 300;
+
+// 7. The engines: procd's burrow-engines service made to run exactly the
+// admitted engines (`starts`: { <iface>: { instance, gen, argv, env } }).
+//
+//   * An engine procd lists, or pubstate records, whose generation is not
+//     the admitted one (or that is not admitted at all) is stopped through
+//     the stop protocol (burrow.engine stop): off the service, then every
+//     process of it found and ended, then its files; a teardown (the
+//     intent's) also deletes every configuration and, on a disable or
+//     delete, the TUN, and the ownership record goes. A stop that cannot be
+//     established is a stop debt: the instance's engine is not started
+//     again while it lasts.
+//   * Then the service is set to the admitted engines; one procd already
+//     runs with the same command line is left as it runs.
+//   * Then each admitted engine's process is checked once procd names its
+//     pid: post_start (its uids, gids, groups and capabilities); one that
+//     fails is stopped at once and its generation refused. One procd gave
+//     up on (not running, no respawn) is backed off.
+//
+// Nothing is asked of procd on a router without process instances and
+// without anything of an engine recorded. Returns { ok, why?, released }:
+// `pre` is what procd was asked before the claims: { asked, list, own_bad }.
+// released is true when a teardown finished (claims may go) or a stop debt
+// was paid (the engine may be admitted again): the publication then makes
+// one more pass.
+function engines_phase(ps, procs, starts, own, mode, now, pre) {
+	if (!pre.asked)
+		return { ok: true, released: false };
+	let list = pre.list;
+	if (list == null)
+		return { ok: false, why: 'procd could not be asked about the engines', released: false };
+	let user = E.preflight(E.ENGINE_USER);
+	let by_iface = {};
+	for (let n, inst in ps.instances)
+		if (_common.validate_interface(inst.tun))
+			by_iface[inst.tun] = n;
+	let own_dirty = false, released = false;
+	// A record file that cannot be read is never replaced.
+	let save_own = function() {
+		if (pre.own_bad)
+			return false;
+		own_dirty = false;
+		return ensure_dir(STATE_DIR, 0o700) && save_json(TUNNELS, own);
+	};
+	let running = function(l, iface) {
+		let i = (type(l) == 'object') ? l[iface] : null;
+		return (type(i) == 'object') ? i : null;
+	};
+	// The engines that keep running as they are.
+	let kept = {};
+	let payload_of = function(set) {
+		return E.service_payload(map(sort(keys(set)), (iface) => ({ name: iface, argv: set[iface].argv,
+			env: set[iface].env, user: E.ENGINE_USER })));
+	};
+	let stop_one = function(iface, gen, teardown, keep) {
+		let n = by_iface[iface];
+		let inst = (n != null) ? ps.instances[n] : null;
+		let sio = {
+			mark_stopping: function() {
+				own[iface] = { ...((type(own[iface]) == 'object') ? own[iface] : { iface: iface, kind: 'process',
+					engine: 'trusttunnel', device: iface }), state: 'stopping' };
+				return save_own();
+			},
+			drop_service: function() {
+				let p = payload_of(kept);
+				return p != null && io.service_set(p) === true;
+			},
+			procd_lists: function() {
+				let l = io.service_list();
+				return (l == null) ? null : (running(l, iface) != null);
+			},
+			now: io.mono_ms,
+			sleep: io.sleep,
+			kill: io.kill,
+			delete_tun: io.delete_tun
+		};
+		let spec = { iface: iface, deadline_ms: io.stop_deadline_ms, teardown: teardown };
+		if (gen != null)
+			spec.gen = gen;
+		else if (teardown == null)
+			spec.teardown = 'clear';
+		// The generation about to be admitted again keeps its configuration.
+		if (gen != null && teardown == null && keep === true)
+			spec.keep_file = true;
+		if (spec.teardown == 'disable' || spec.teardown == 'delete')
+			spec.tun = { dev: iface, owned: owned(own, iface) };
+		let r = E.stop(spec, sio);
+		if (r.debt != null) {
+			_common.log(sprintf('%s: the engine could not be stopped: %s', iface, r.debt));
+			if (inst)
+				inst.stop_debt = r.debt;
+			return false;
+		}
+		if (inst) {
+			// A debt paid: the engine may be admitted again, in this
+			// publication's second pass.
+			if (inst.stop_debt != null)
+				released = true;
+			delete inst.stop_debt;
+			delete inst.engine;
+		}
+		if (spec.teardown == 'disable' || spec.teardown == 'delete') {
+			delete own[iface];
+			released = true;
+		} else if (type(own[iface]) == 'object') {
+			own[iface].state = 'active';
+		}
+		own_dirty = true;
+		return true;
+	};
+	// What must stop: an engine listed or recorded whose generation is not
+	// the admitted one, or one with a stop still owed.
+	let candidates = {};
+	for (let iface in keys(list))
+		if (_common.validate_interface(iface))
+			candidates[iface] = true;
+	for (let n, inst in ps.instances)
+		if (_common.validate_interface(inst.tun) && (type(inst.engine) == 'object' || inst.stop_debt != null))
+			candidates[inst.tun] = true;
+	for (let iface, o in (own || {}))
+		if (type(o) == 'object' && o.state == 'stopping' && _common.validate_interface(iface))
+			candidates[iface] = true;
+	let stops = [];
+	for (let iface in sort(keys(candidates))) {
+		let want = starts[iface];
+		let r = running(list, iface);
+		let n = by_iface[iface];
+		let inst = (n != null) ? ps.instances[n] : null;
+		let gen = (r != null) ? gen_of(r.command) : ((inst && type(inst.engine) == 'object') ? inst.engine.gen : null);
+		if (want != null && gen == want.gen && !(inst && inst.stop_debt != null) && r != null) {
+			kept[iface] = want;
+			continue;
+		}
+		let intent = load_json(TUNNEL_DIR + '/' + iface + '/intent.json') || {};
+		let teardown = (want == null && intent.run === false && index([ 'clear', 'disable', 'delete' ],
+			intent.teardown) >= 0) ? intent.teardown : null;
+		push(stops, { iface: iface, gen: gen, teardown: teardown,
+			keep: want != null && gen == want.gen && teardown == null });
+	}
+	let owed = {};
+	for (let x in stops)
+		if (!stop_one(x.iface, x.gen, x.teardown, x.keep))
+			owed[x.iface] = true;
+	// The admitted engines, but none with a stop owed, and none whose
+	// configuration is no longer ready after the stops (not now).
+	let final = { ...kept };
+	let trouble = [];
+	for (let iface, w in starts) {
+		if (owed[iface] || kept[iface])
+			continue;
+		let why = E.config_ready(iface, w.gen, w.config_sha);
+		if (why != null) {
+			push(trouble, iface + ': not started, its configuration is not ready (' + why + ')');
+			continue;
+		}
+		final[iface] = w;
+	}
+	if (length(keys(final)) != length(keys(kept)) || length(stops)) {
+		let p = payload_of(final);
+		let why = (p == null) ? ((user.why != null) ? 'the engine user fails its check: ' + user.why
+			: 'the engines cannot be described to procd') : null;
+		if (why == null && io.service_set(p) !== true)
+			why = 'procd did not take the engines';
+		if (why != null) {
+			if (own_dirty)
+				save_own();
+			return { ok: false, why: why, released: released };
+		}
+	}
+	if (mode == 'uninstall' && !length(keys(final)) && !length(keys(owed)) && length(keys(list)))
+		io.service_delete();
+	// Each admitted engine's process, checked once procd names it.
+	let after = length(keys(final)) ? io.service_list() : {};
+	if (after == null)
+		push(trouble, 'procd could not be asked after the set: the engines are not checked');
+	for (let iface in sort(keys(final))) {
+		let want = final[iface], n = want.instance, inst = ps.instances[n];
+		let i = running(after, iface);
+		if (i == null)
+			continue;
+		if (i.running !== true && i.respawn == null) {
+			_common.log(sprintf('%s: procd gave up on the engine', n));
+			inst.gave_up_at = now;
+			inst.backoff_until = now + GAVE_UP_BACKOFF_S;
+			continue;
+		}
+		if (type(i.pid) != 'int' || i.pid <= 0)
+			continue;
+		if (type(inst.engine) == 'object' && inst.engine.pid == i.pid && inst.engine.gen == want.gen)
+			continue;
+		let why = (user.why != null) ? user.why : E.post_start(i.pid, { uid: user.uid, gid: user.gid });
+		let id = (why == null) ? E.identity(i.pid) : null;
+		if (why == null && id == null)
+			why = 'the identity of process ' + i.pid + ' could not be read';
+		if (why != null) {
+			_common.log(sprintf('%s: the engine is refused after its start: %s', n, why));
+			inst.refused = { gen: want.gen, why: why };
+			delete final[iface];
+			delete kept[iface];
+			if (!stop_one(iface, want.gen, null))
+				owed[iface] = true;
+			continue;
+		}
+		inst.engine = { gen: want.gen, ...id };
+		own[iface] = { iface: iface, kind: 'process', engine: 'trusttunnel', device: iface, uid: user.uid,
+			state: 'active' };
+		own_dirty = true;
+	}
+	if (own_dirty && !save_own())
+		return { ok: false, why: 'the ownership record could not be written', released: released };
+	if (length(keys(owed)))
+		unshift(trouble, 'a stop is owed for ' + join(', ', sort(keys(owed))));
+	if (length(trouble))
+		return { ok: false, why: join('; ', trouble), released: released };
+	return { ok: true, released: released };
+}
+
+// What the engines phase said (`eng`), with `trouble` (a reason, or null)
+// put first.
+function with_trouble(eng, trouble) {
+	if (trouble == null)
+		return eng;
+	return { ...eng, ok: false, why: (eng.ok === true) ? trouble : trouble + '; ' + eng.why };
+}
+
+// Declared here, defined after publish_locked, which it calls again.
+let finish;
 
 // One publication. `opts.caller` names the instance that asked (for the
 // log only: the publication is the same whoever asks). Returns { ok, mode,
@@ -214,10 +565,44 @@ function publish_locked(mode, opts) {
 		ps.instances = {};
 	if (type(ps.epoch) != 'int')
 		ps.epoch = 0;
-	let own = load_json(TUNNELS) || {};
+	let ol = load_own();
+	let own = ol.own;
 	let procs = process_instances(uci);
 	let uid = io.uid();
 	let now = io.now();
+	// procd is asked what it runs before the claims are decided, so that a
+	// disabled instance whose engine procd still runs keeps its claims; it
+	// is not asked at all on a router with no process instance and nothing
+	// of an engine recorded.
+	let pre = { asked: false, list: null, own_bad: ol.bad };
+	if (length(keys(procs)) || engine_traces(ps, own, ol.bad)) {
+		pre.asked = true;
+		pre.list = io.service_list();
+	}
+	// An ownership record that cannot be read: set aside once nothing of an
+	// engine can be alive, kept (and named as the reason) until then.
+	let own_trouble = null;
+	if (ol.bad) {
+		let keep = own_bad_keep_why(ps, pre);
+		if (keep == null && rename(TUNNELS, TUNNELS + '.bad')) {
+			_common.log('the ownership record ' + TUNNELS + ' could not be read and nothing of an engine is alive: ' +
+				'set aside as ' + TUNNELS + '.bad');
+			ol = { own: {}, bad: false };
+			own = ol.own;
+			pre.own_bad = false;
+			delete ps.own_bad;
+		} else {
+			if (keep == null)
+				keep = 'it cannot be set aside';
+			own_trouble = 'the ownership record ' + TUNNELS + ' cannot be read and ' + keep +
+				': it is kept, and no engine is admitted';
+			if (ps.own_bad != own_trouble)
+				_common.log(own_trouble);
+			ps.own_bad = own_trouble;
+		}
+	} else {
+		delete ps.own_bad;
+	}
 
 	// 2. Claims.
 	let names = sort(keys({ ...ps.instances, ...procs }));
@@ -246,7 +631,7 @@ function publish_locked(mode, opts) {
 		let s = procs[n];
 		if (mode != 'uninstall' && s && s.enabled)
 			held[n] = map(filter(last, (c) => index(s.source_networks || [], c.net) >= 0), (c) => c.dev);
-		else if (draining(own, prev, s))
+		else if (draining(own, prev, s, pre))
 			held[n] = map(last, (c) => c.dev);
 	}
 	let instances = {};
@@ -277,7 +662,7 @@ function publish_locked(mode, opts) {
 		// well as under the one it is configured with now.
 		if (inst.tun == null && s)
 			inst.tun = s.interface;
-		if (draining(own, prev, s)) {
+		if (draining(own, prev, s, pre)) {
 			instances[n] = inst;
 			continue;
 		}
@@ -368,24 +753,36 @@ function publish_locked(mode, opts) {
 			delete inst.activated_epoch;
 	}
 
-	// 3. Engines and the claims to publish.
-	let claims = [], engines = [];
+	// 3. Engines and the claims to publish. An engine is admitted with its
+	// configuration ready (the intent's generation, written as write_config
+	// leaves it, with the intent's hash), and not a generation refused after
+	// an earlier start.
+	let claims = [], engines = [], starts = {};
 	for (let n in sort(keys(instances))) {
 		let inst = instances[n];
 		let iface = _common.validate_interface(inst.tun);
 		if (!iface)
 			continue;
 		let intent = load_json(TUNNEL_DIR + '/' + iface + '/intent.json') || {};
-		for (let c in (inst.last_safe_claims || []))
-			push(claims, { instance: n, dev: c.dev, tun: iface, dns4: intent.dns4 });
 		let s = procs[n];
-		let admit = mode != 'uninstall' && s && s.enabled && intent.run === true && !inst.stop_debt &&
+		// Committed: the network may forward into its tunnel.
+		let committed = mode != 'uninstall' && s != null && s.enabled === true &&
+			type(inst.activated_epoch) == 'int';
+		for (let c in (inst.last_safe_claims || []))
+			push(claims, { instance: n, dev: c.dev, tun: iface, dns4: intent.dns4, committed: committed });
+		let admit = mode != 'uninstall' && s && s.enabled && intent.run === true && !inst.stop_debt && !ol.bad &&
 			!(type(inst.backoff_until) == 'int' && inst.backoff_until > now) && uid != null &&
 			length(inst.last_safe_claims || []) && type(inst.activated_epoch) == 'int' &&
-			type(intent.endpoint) == 'object' && type(intent.envelope) == 'array';
-		if (admit)
+			type(intent.endpoint) == 'object' && type(intent.envelope) == 'array' &&
+			E.is_gen(intent.gen) && type(intent.argv) == 'array' &&
+			!(type(inst.refused) == 'object' && inst.refused.gen == intent.gen) &&
+			E.config_ready(iface, intent.gen, intent.config_sha) == null;
+		if (admit) {
 			push(engines, { instance: n, bound_if: intent.bound_if,
 				endpoints: [ { addr: intent.endpoint.addr, port: intent.endpoint.port } ], envelope: intent.envelope });
+			starts[iface] = { instance: n, gen: intent.gen, argv: intent.argv, config_sha: intent.config_sha,
+				env: (type(intent.env) == 'object') ? intent.env : {} };
+		}
 	}
 
 	ps.instances = instances;
@@ -411,14 +808,17 @@ function publish_locked(mode, opts) {
 		ps.published = false;
 		delete ps.snapshot;
 		delete ps.degraded;
-		if (ensure_dir(TUNNEL_DIR, 0o710))
+		let eng = with_trouble(engines_phase(ps, procs, {}, own, mode, now, pre), own_trouble);
+		// A router that never had a process tunnel gets nothing written.
+		if ((length(keys(ps.instances)) || ps.epoch || loaded != 'none') && ensure_dir(TUNNEL_DIR, 0o710))
 			save_json(PUBSTATE, ps);
-		return { ok: true, mode: mode, loaded: loaded, epoch: ps.epoch };
+		return finish({ ok: true, mode: mode, loaded: loaded, epoch: ps.epoch }, eng, opts);
 	}
 
 	if (mode != 'boot' && ps.published && !ps.degraded && ps.snapshot == snapshot && epoch_in_kernel(ps.epoch)) {
+		let eng = with_trouble(engines_phase(ps, procs, starts, own, mode, now, pre), own_trouble);
 		save_json(PUBSTATE, ps);
-		return { ok: true, mode: mode, loaded: 'noop', epoch: ps.epoch };
+		return finish({ ok: true, mode: mode, loaded: 'noop', epoch: ps.epoch }, eng, opts);
 	}
 
 	// 5. Load. Marked as published before the load, so that a publication
@@ -469,8 +869,23 @@ function publish_locked(mode, opts) {
 		_common.atomic_write(NFT_COPY, batch, 0o600);
 	if (opts && opts.caller)
 		_common.log(sprintf('guard table epoch %d published (%s, asked by %s)', epoch, loaded, opts.caller));
-	return { ok: true, mode: mode, loaded: loaded, epoch: epoch };
+	// A minimal table admits no engine.
+	let eng = with_trouble(engines_phase(ps, procs, (loaded == 'full') ? starts : {}, own, mode, now, pre), own_trouble);
+	save_json(PUBSTATE, ps);
+	return finish({ ok: true, mode: mode, loaded: loaded, epoch: epoch }, eng, opts);
 }
+
+// A publication's answer with what the engines phase said: the engines'
+// trouble (`engines`, a reason) does not undo the table, which is loaded.
+// A teardown that finished asks for one more pass, so that the claims it
+// held go in the same publication.
+finish = function(res, eng, opts) {
+	if (eng.ok !== true)
+		res.engines = eng.why;
+	if (eng.released === true && !(opts && opts.again))
+		return publish_locked(res.mode, { ...(opts || {}), again: true });
+	return res;
+};
 
 function publish(mode, opts) {
 	if (index([ 'boot', 'update', 'uninstall' ], mode) < 0)
@@ -488,4 +903,43 @@ function publish(mode, opts) {
 	});
 }
 
-return { io, publish, PUBSTATE, TUNNELS, NFT_COPY, TUNNEL_DIR };
+// The activation commit (burrow.activation): records `epoch` as instance
+// `name`'s activated_epoch, under the publication lock, only if its claims
+// are still `claims` on tunnel `tun` and the publication of `epoch` is the
+// one in pubstate and in the kernel; then, under the same lock, publishes:
+// the claims are committed, their network may forward into its tunnel, and
+// its engine may be admitted. { ok, publication } or { ok: false, why }.
+function commit_activation(name, claims, tun, epoch) {
+	let lock = null;
+	for (let waited = 0; waited < LOCK_WAIT_MS && !lock; waited += 20) {
+		lock = _common.acquire_owned_lock(LOCK);
+		if (!lock)
+			sleep(20);
+	}
+	if (!lock)
+		return { ok: false, why: 'another publication holds the lock' };
+	return _common.holding(lock, function() {
+		let ps = load_json(PUBSTATE);
+		let inst = (ps && type(ps.instances) == 'object') ? ps.instances[name] : null;
+		if (type(inst) != 'object')
+			return { ok: false, why: 'the instance has no published state' };
+		if (inst.tun != tun || devs(inst.last_safe_claims) != devs(claims) || !length(claims))
+			return { ok: false, why: 'the claims changed while they were checked' };
+		if (ps.epoch !== epoch || !epoch_in_kernel(epoch))
+			return { ok: false, why: 'the publication changed while the claims were checked' };
+		inst.activated_epoch = epoch;
+		if (!save_json(PUBSTATE, ps))
+			return { ok: false, why: 'pubstate cannot be written' };
+		return { ok: true, publication: publish_locked('update', { caller: 'activation of ' + name }) };
+	});
+}
+
+// Whether anything of an engine is recorded: a stop debt or an engine in
+// pubstate, or an ownership record (or a record file that cannot be read).
+// Reads two files and nothing else: the daemon's tick asks it.
+function engines_recorded() {
+	let ol = load_own();
+	return engine_traces(load_json(PUBSTATE) || {}, ol.own, ol.bad);
+}
+
+return { io, publish, commit_activation, engines_recorded, PUBSTATE, TUNNELS, NFT_COPY, TUNNEL_DIR };

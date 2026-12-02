@@ -39,6 +39,8 @@ const status = require('burrow.status').status;
 const _apply = require('burrow.apply');
 const _account = require('burrow.account');
 const _underlay = require('burrow.underlay');
+const _alloc = require('burrow.alloc');
+const _reconcile = require('burrow.reconcile');
 
 uloop.init();
 
@@ -233,6 +235,20 @@ function tick() {
 	// hotplug hook runs the same thing on interface events; both take one
 	// lock, so they never overlap.
 	run_task(function() { _rotate.uplink_reconcile(); });
+
+	// Process tunnels: a reservation of an address whose owner is gone is
+	// released (written only when there is one), and each enabled process
+	// instance is reconciled (burrow.reconcile): its engine started,
+	// restarted or stopped as its intent decides. Nothing on a router
+	// without process instances.
+	_alloc.reap();
+	// Whatever is recorded of an engine (a stop owed, an engine, an
+	// ownership record), whether or not its instance is still enabled, gets
+	// a publication each tick: an owed stop is retried, an engine procd lost
+	// is started again (burrow.reconcile tick_jobs). Nothing is recorded on
+	// a router without process tunnels, and nothing runs there.
+	for (let job in _reconcile.tick_jobs(uci))
+		run_task(job);
 
 	// Per-instance rotation + watchdog. The rotation clock and the watchdog
 	// timers are persisted (burrow.rotate state), not in memory: procd

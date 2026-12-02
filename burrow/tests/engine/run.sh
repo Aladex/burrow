@@ -398,6 +398,125 @@ case "$R" in *'"debt"'*) [ -e "/tmp/pubtop/burrow-tunnel/pv_main/engine-$GEN.tom
 		fail 'a run directory its group may write to: a stop debt, nothing deleted' ;;
 	*) fail 'a run directory its group may write to: a stop debt, nothing deleted' "$R" ;; esac
 
+# ── the publisher runs the engines ─────────────────────────────────────
+# The real publisher, with procd's service object answered by procd.uc (it
+# starts and ends real processes as the payload says) and a kernel table
+# kept in a file. What is real: the processes, their uids, /proc, the
+# signals, the files. The claims are taken as published and activated.
+EMU=/tmp/emu
+rm -rf "$TOP" "$EMU"
+mkdir -p "$EMU/bin" "$EMU/state" "$EMU/run"
+LARG=''
+[ -n "${UCODE_EXTRA_L:-}" ] && LARG="-L '$UCODE_EXTRA_L'"
+cat > "$EMU/bin/ubus" <<EOF
+#!/bin/sh
+exec "$UCODE" $LARG -S "$REPO/burrow/tests/engine/procd.uc" "\$@"
+EOF
+cat > "$EMU/bin/nft" <<'EOF'
+#!/bin/sh
+t=/tmp/emu/nft-table
+case "$1 $2 $3 $4" in
+	"-f "*) cp "$2" "$t" ;;
+	"list table inet burrow") [ -f "$t" ] && cat "$t" || exit 1 ;;
+	"list counter inet burrow") grep -q "counter $5 {" "$t" 2>/dev/null || exit 1 ;;
+	"delete table inet burrow") rm -f "$t" ;;
+	*) exit 1 ;;
+esac
+EOF
+chmod 0755 "$EMU/bin/ubus" "$EMU/bin/nft"
+cat > "$EMU/uci.json" <<'EOF'
+{ "burrow": { "main": { ".type": "instance", "interface": "pv_main", "enabled": "1", "tunnel": "process",
+    "source_network": [ "guest" ], "routing_table": "pv_main" } },
+  "network": { "guest": { ".type": "interface", "proto": "static", "device": "br-guest" },
+    "pv_main": { ".type": "interface", "proto": "burrowtun" } },
+  "firewall": { "zl": { ".type": "zone", "name": "lan", "network": [ "guest" ] } }, "dhcp": {} }
+EOF
+echo '{ "interface": [ { "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest" } ] }' \
+	> "$EMU/dump.json"
+mkdir -m 0710 "$TOP"
+echo '{ "epoch": 0, "instances": { "main": { "tun": "pv_main", "last_safe_claims": [ { "net": "guest", "dev": "br-guest" } ], "activated_epoch": 0 } } }' \
+	> "$TOP/pubstate.json"
+publish() {
+	(
+		export BURROW_MOCK_UCI="$EMU/uci.json" BURROW_STATE_DIR="$EMU/state" BURROW_RUN_DIR="$EMU/run" \
+			NETIFD_DUMP="$EMU/dump.json" EMU_STATE="$EMU/procd.json" PATH="$EMU/bin:$PATH"
+		eng -D cmd=publish
+	)
+}
+intent() {
+	R=$(eng -D cmd=write -D iface=pv_main -D bound_if="$1")
+	CFG=$(echo "$R" | field path)
+	GEN=$(echo "$R" | field gen)
+	SHA=$(echo "$R" | field sha)
+	printf '{ "run": true, "gen": "%s", "config_sha": "%s", "argv": [ "%s", "-c", "%s" ], "env": { "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt" }, "bound_if": "%s", "endpoint": { "addr": "192.0.2.10", "port": 443 }, "envelope": [ ] }\n' \
+		"$GEN" "$SHA" "$BIN" "$CFG" "$1" > "$TOP/pv_main/intent.json"
+	chmod 0600 "$TOP/pv_main/intent.json"
+}
+engine_pid() {
+	sed -n 's/.*"pv_main": { "pid": \([0-9]*\).*/\1/p' "$EMU/procd.json" 2>/dev/null
+}
+intent eth9
+CFG1=$CFG
+R=$(publish)
+P1=$(engine_pid)
+if [ -n "$P1" ] && grep -q "^Uid:[[:space:]]*427[[:space:]]427" "/proc/$P1/status" 2>/dev/null; then
+	ok "the publisher has procd run the engine, as the engine user (pid $P1)"
+else fail 'the publisher has procd run the engine, as the engine user' "$R / $(cat "$EMU/procd.json" 2>/dev/null)"; fi
+case "$(cat "$TOP/pubstate.json")" in *"\"pid\": $P1"*) ok "its identity is recorded after the check of its ids" ;;
+	*) fail 'its identity is recorded after the check of its ids' "$(cat "$TOP/pubstate.json")" ;; esac
+case "$(cat "$EMU/state/tunnels.json" 2>/dev/null)" in *'"pv_main"'*'"state": "active"'*) ok 'the ownership record says active' ;;
+	*) fail 'the ownership record says active' "$(cat "$EMU/state/tunnels.json" 2>/dev/null)" ;; esac
+# A new generation, with a process of the old one procd knows nothing of.
+as 427 "$BIN" -c "$CFG1" >/dev/null 2>&1 &
+X=$!
+sleep 0.2
+intent eth8
+CFG2=$CFG
+R=$(publish)
+P2=$(engine_pid)
+if gone_within $P1; then ok "a new generation: the old engine ($P1) is gone"; else fail "a new generation: the old engine ($P1) is gone"; fi
+if gone_within $X; then ok "and the old generation's process procd did not start ($X) is found and stopped too"
+else fail "the old generation's process procd did not start is found and stopped" "$R"; fi
+[ ! -e "$CFG1" ] && [ -f "$CFG2" ] && ok "only the old generation's configuration is deleted" ||
+	fail "only the old generation's configuration is deleted" "$(ls -la "$TOP/pv_main")"
+if [ -n "$P2" ] && [ "$P2" != "$P1" ] && tr '\0' ' ' < "/proc/$P2/cmdline" | grep -q "$CFG2"; then
+	ok "the new engine ($P2) runs the new configuration"
+else fail 'the new engine runs the new configuration' "$R / $P2"; fi
+wait $X 2>/dev/null
+# procd restarted: it no longer has the service, and the engine's process
+# is gone with it. The next publication starts the same generation again,
+# on its configuration, which the stop before the start leaves in place.
+kill -9 "$P2" 2>/dev/null
+gone_within "$P2" >/dev/null
+rm -f "$EMU/procd.json"
+R=$(publish)
+P2b=$(engine_pid)
+if [ -n "$P2b" ] && [ "$P2b" != "$P2" ] && [ -f "$CFG2" ] && tr '\0' ' ' < "/proc/$P2b/cmdline" | grep -q "$CFG2"; then
+	ok "procd lost the engine: started again ($P2 -> $P2b) on its configuration, still there"
+else fail 'procd lost the engine: started again on its configuration, still there' "$R / $P2b / $(ls "$TOP/pv_main")"; fi
+# procd starts the next generation as root: refused after its start, stopped.
+intent eth7
+CFG3=$CFG
+R=$(export EMU_AS_UID=0; publish)
+P3=$(engine_pid)
+case "$(cat "$TOP/pubstate.json")" in *'"refused"'*"$GEN"*) ok 'an engine that procd started as root is refused after its start' ;;
+	*) fail 'an engine that procd started as root is refused after its start' "$(cat "$TOP/pubstate.json")" ;; esac
+[ -z "$P3" ] && ok 'and it no longer runs' || { gone_within "$P3" && ok 'and it no longer runs' || fail 'and it no longer runs' "$P3"; }
+# A disable carried out: the engine stopped, every configuration deleted,
+# the ownership record gone.
+intent eth6
+R=$(publish)
+P4=$(engine_pid)
+sed -i 's/"enabled": "1"/"enabled": "0"/' "$EMU/uci.json"
+echo '{ "run": false, "teardown": "disable" }' > "$TOP/pv_main/intent.json"
+R=$(publish)
+if [ -n "$P4" ] && gone_within "$P4"; then ok "disabled: the engine ($P4) is stopped"; else fail 'disabled: the engine is stopped' "$P4 / $R"; fi
+[ -z "$(ls "$TOP/pv_main" | grep '^engine-')" ] && ok 'every configuration of the instance is deleted' ||
+	fail 'every configuration of the instance is deleted' "$(ls "$TOP/pv_main")"
+case "$(cat "$EMU/state/tunnels.json" 2>/dev/null)" in *'"pv_main"'*) fail 'the ownership record is gone' "$(cat "$EMU/state/tunnels.json")" ;;
+	*) ok 'the ownership record is gone' ;; esac
+rm -rf "$TOP"
+
 # ── ancestors ───────────────────────────────────────────────────────────
 mkdir -p /tmp/real
 ln -s real /tmp/lnk

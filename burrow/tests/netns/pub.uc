@@ -9,7 +9,16 @@
 //       used.
 //   -D cmd=activate -D inst=<name>
 //       records the instance's claims as activated at the current epoch
-//       (what the activation commit does once it exists).
+//       (the activation commit's record, without its checks); the next
+//       publication commits them.
+//   -D cmd=deactivate -D inst=<name>
+//       takes that record away.
+//   -D cmd=activate_real -D inst=<name> [-D barrier=<ms>]
+//       the activation commit itself, on this namespace's kernel.
+//   -D cmd=offloaded -D net=<prefix address> -D len=<length>
+//       whether conntrack holds an offloaded entry in that prefix.
+//   -D cmd=holds -D dev=<device> -D tun=<tunnel>
+//       whether the publication in pubstate claims `dev` for `tun`.
 //   -D cmd=envelope -D dev=<bound device> -D proto=<netifd proto>
 //       prints routing.uplink_envelope for it, from the real kernel.
 //
@@ -21,6 +30,16 @@
 import { readfile, writefile } from 'fs';
 
 const PUB = require('burrow.publish');
+const E = require('burrow.engine');
+
+// This suite measures the guard table in a real kernel. procd and the
+// engines' configuration files are not in it (tests/engine/run.sh measures
+// those): the engines service is an empty procd that takes any set, and a
+// generation's configuration is taken as ready.
+E.config_ready = (iface, g, sha) => null;
+PUB.io.service_list = () => ({});
+PUB.io.service_set = (payload) => true;
+PUB.io.service_delete = () => true;
 
 PUB.io.netifd_dump = function() {
 	let raw = readfile(getenv('NETIFD_DUMP') || '/nonexistent');
@@ -44,6 +63,29 @@ if (global.cmd == 'publish') {
 	ps.instances[global.inst].activated_epoch = ps.epoch;
 	writefile(PUB.PUBSTATE, sprintf('%J', ps));
 	print('activated\n');
+} else if (global.cmd == 'deactivate') {
+	let ps = json(readfile(PUB.PUBSTATE));
+	delete ps.instances[global.inst].activated_epoch;
+	writefile(PUB.PUBSTATE, sprintf('%J', ps));
+	print('deactivated\n');
+} else if (global.cmd == 'activate_real') {
+	// The activation commit itself (burrow.activation), on the real nft,
+	// ip rules, fw4 reload and conntrack of this namespace.
+	const A = require('burrow.activation');
+	A.io.netifd_dump = PUB.io.netifd_dump;
+	if (global.barrier)
+		A.io.barrier_ms = int(global.barrier);
+	printf('%J\n', A.activate(global.inst));
+} else if (global.cmd == 'offloaded') {
+	// What the activation's barrier reads from this namespace's conntrack
+	// for the prefix net/len (of its own family; nothing of the other).
+	const A = require('burrow.activation');
+	let p = [ [ iptoarr(global.net), int(global.len) ] ];
+	printf('%J\n', A.offloaded((length(p[0][0]) == 4) ? { v4: p, v6: [] } : { v4: [], v6: p }));
+} else if (global.cmd == 'holds') {
+	let ps = json(readfile(PUB.PUBSTATE) || '{}');
+	let m = (type(ps.snapshot) == 'string') ? json(ps.snapshot) : {};
+	printf('%J\n', length(filter(m.claims || [], (c) => c.dev == global.dev && c.tun == global.tun)) > 0);
 } else if (global.cmd == 'envelope') {
 	printf('%J\n', require('burrow.routing').uplink_envelope(global.dev, global.proto));
 }
