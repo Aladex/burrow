@@ -172,6 +172,21 @@ jobs:
           UCODE="$UCODE_DIR/build/ucode" \
           UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
             sh burrow/tests/run.sh
+      # The guard table of process tunnels in a real kernel: the real
+      # publisher loads it with the real nft into network namespaces of the
+      # test's own, and real packets measure what it lets through (the
+      # house's forwarded and DS-Lite-encapsulated traffic, kernel
+      # WireGuard, the router's own) and what it stops (the protected
+      # network outside its tunnel, the engine uid outside its endpoint),
+      # beside a ruleset rendered by firewall4. As root here: the runner
+      # restricts unprivileged user namespaces. iproute2, ping, setpriv and
+      # unshare come with the pinned runner image.
+      - name: Guard table in a real kernel (network namespaces)
+        run: |
+          sudo apt-get install -y nftables=1.0.9-1ubuntu0.1 socat=1.8.0.0-4ubuntu0.1 \
+            wireguard-tools=1.0.20210914-1ubuntu4
+          sudo env UCODE="$UCODE_DIR/build/ucode" UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
+            timeout -k 10 600 sh burrow/tests/netns/run.sh
       - name: Build libubox and the same ucode with uloop
         run: |
           # burrow-service runs on uloop; how it answers SIGTERM is only seen

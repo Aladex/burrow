@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: MIT
+// `table inet burrow`: the guards of the networks process tunnels protect,
+// and the egress filter of their engines, rendered as one nft batch.
+//
+// The batch replaces the whole table in one transaction and carries its own
+// epoch (a counter named after it, and the table's comment), so a table in
+// the kernel always says which publication it is. burrow.publish is the only
+// caller and the only loader.
+//
+// What every rendering keeps, and check() refuses to load otherwise:
+//
+//   * a base chain has policy accept and holds nothing but jumps on a
+//     positive match of an identity burrow owns: `iifname @protected_devs`
+//     or `oifname @protected_devs` (devices that passed claim admission),
+//     `meta skuid <engine uid>` (the engine's own sockets). Forwarded
+//     traffic of any other network, kernel WireGuard and the kernel's own
+//     tunnel encapsulation carry neither and never enter a chain that can
+//     drop;
+//   * no negated test anywhere, so no drop can follow a non-match;
+//   * protocols by number: `meta l4proto 4` is IPv4-in-IP;
+//   * no loopback exemption in the engine's egress.
+//
+// The guards (protected network N on device D, its instance's tunnel T):
+//
+//   protect_fwd  forwarded from D only into T (protect_out), forwarded to D
+//                only from T (protect_back), at a priority before fw4's
+//                forward chain, so neither its flow offload nor its
+//                established-accept sees anything else of D;
+//   protect_pre  new DNS flows from D are sent to the instance's resolver;
+//   protect_in   DNS that reaches the router itself from D is refused;
+//   engine_out   the engine uid may send only to its endpoints through its
+//                bound device, and the outer packets of the uplink's own
+//                tunnel (the envelope); everything else of it is dropped and
+//                counted.
+//
+// CommonJS return, like the other core modules.
+
+'use strict';
+
+const IFNAME = /^[A-Za-z0-9._@:+-]{1,15}$/;
+
+function ifname(s) {
+	return (type(s) == 'string' && match(s, IFNAME)) ? s : null;
+}
+
+// Canonical text of an IPv4 (4) or IPv6 (16) address, or null.
+function addr(s, len) {
+	if (type(s) != 'string')
+		return null;
+	let a = iptoarr(s);
+	return (type(a) == 'array' && length(a) == len) ? arrtoip(a) : null;
+}
+
+function quoted(s) {
+	return '"' + s + '"';
+}
+
+function uniq(list) {
+	let seen = {}, out = [];
+	for (let x in list)
+		if (!seen[x]) {
+			seen[x] = true;
+			push(out, x);
+		}
+	return out;
+}
+
+// A 32-bit FNV-1a of a string, as 8 hex digits: the snapshot's short name in
+// the table comment.
+function fnv(s) {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < length(s); i++) {
+		h = h ^ ord(s, i);
+		h = (h * 0x01000193) & 0xffffffff;
+	}
+	return sprintf('%08x', h);
+}
+
+// The model, with everything that is not what it claims to be left out:
+// { claims: [ { dev, tun, dns4 } ], engines: [ { bound_if, endpoints, envelope } ],
+//   uid }.
+function clean(model) {
+	let claims = [];
+	for (let c in ((type(model.claims) == 'array') ? model.claims : [])) {
+		if (type(c) != 'object' || !ifname(c.dev) || !ifname(c.tun))
+			continue;
+		push(claims, { dev: c.dev, tun: c.tun, dns4: addr(c.dns4, 4) });
+	}
+	let engines = [];
+	for (let e in ((type(model.engines) == 'array') ? model.engines : [])) {
+		if (type(e) != 'object' || !ifname(e.bound_if))
+			continue;
+		let eps = [], env = [];
+		for (let p in ((type(e.endpoints) == 'array') ? e.endpoints : [])) {
+			let a = (type(p) == 'object') ? addr(p.addr, 4) : null;
+			if (a && type(p.port) == 'int' && p.port > 0 && p.port < 65536)
+				push(eps, { addr: a, port: p.port });
+		}
+		for (let x in ((type(e.envelope) == 'array') ? e.envelope : [])) {
+			if (type(x) != 'object' || !ifname(x.dev) || type(x.proto) != 'int' || x.proto < 0 || x.proto > 255)
+				continue;
+			let a = addr(x.addr, (x.family == 'ipv6') ? 16 : 4);
+			if (a && (x.family == 'ipv6' || x.family == 'ipv4'))
+				push(env, { dev: x.dev, family: x.family, addr: a, proto: x.proto });
+		}
+		push(engines, { bound_if: e.bound_if, endpoints: eps, envelope: env });
+	}
+	let uid = (type(model.uid) == 'int' && model.uid > 0) ? model.uid : null;
+	return { claims: claims, engines: engines, uid: uid };
+}
+
+function set_block(name, typ, elements, kind) {
+	let s = '\t' + (kind || 'set') + ' ' + name + ' {\n\t\ttype ' + typ + '\n';
+	if (length(elements))
+		s += '\t\telements = { ' + join(', ', elements) + ' }\n';
+	return s + '\t}\n';
+}
+
+function chain_block(name, lines) {
+	return '\tchain ' + name + ' {\n' + join('', map(lines, (l) => '\t\t' + l + '\n')) + '\t}\n';
+}
+
+function header(epoch, snapshot) {
+	return 'table inet burrow {}\ndelete table inet burrow\ntable inet burrow {\n' +
+		'\tcomment "burrow epoch ' + epoch + ' ' + fnv(snapshot) + '"\n' +
+		'\tcounter burrow_epoch_' + epoch + ' {\n\t}\n';
+}
+
+function devs_of(m) {
+	return uniq(map(m.claims, (c) => quoted(c.dev)));
+}
+
+const PROTECT_FWD = [
+	'type filter hook forward priority filter - 20; policy accept;',
+	'iifname @protected_devs jump protect_out',
+	'oifname @protected_devs jump protect_back'
+];
+const PROTECT_IN = [
+	'type filter hook input priority filter - 5; policy accept;',
+	'iifname @protected_devs jump protect_in_check'
+];
+const PROTECT_IN_CHECK = [
+	'tcp dport 53 reject with tcp reset',
+	'udp dport 53 reject'
+];
+
+// The full batch for `model` ({ epoch, uid, claims, engines }), or null when
+// there is nothing to protect and no engine to filter: then no table at all.
+function render(model) {
+	let m = clean(model);
+	if (!length(m.claims) && !length(m.engines))
+		return null;
+	let snap = sprintf('%J', m);
+	let t = header(model.epoch, snap);
+	t += '\tcounter burrow_engine_drops {\n\t}\n';
+
+	t += set_block('protected_devs', 'ifname', devs_of(m));
+	t += set_block('protect_pairs', 'ifname . ifname', uniq(map(m.claims, (c) => quoted(c.dev) + ' . ' + quoted(c.tun))));
+	t += set_block('protect_rpairs', 'ifname . ifname', uniq(map(m.claims, (c) => quoted(c.tun) + ' . ' + quoted(c.dev))));
+	t += set_block('protect_dns4', 'ifname : ipv4_addr',
+		uniq(map(filter(m.claims, (c) => c.dns4 != null), (c) => quoted(c.dev) + ' : ' + c.dns4)), 'map');
+
+	t += chain_block('protect_fwd', PROTECT_FWD);
+	t += chain_block('protect_out', [
+		'iifname . oifname @protect_pairs accept',
+		'reject with icmpx type admin-prohibited'
+	]);
+	t += chain_block('protect_back', [
+		'iifname . oifname @protect_rpairs accept',
+		'drop'
+	]);
+	t += chain_block('protect_pre', [
+		'type nat hook prerouting priority dstnat - 5; policy accept;',
+		'iifname @protected_devs jump protect_dns'
+	]);
+	t += chain_block('protect_dns', [
+		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4'
+	]);
+	t += chain_block('protect_in', PROTECT_IN);
+	t += chain_block('protect_in_check', PROTECT_IN_CHECK);
+
+	if (m.uid != null) {
+		let eps = [], ifs = [], env6 = [], env4 = [];
+		for (let e in m.engines) {
+			push(ifs, quoted(e.bound_if));
+			for (let p in e.endpoints)
+				push(eps, p.addr + ' . ' + p.port);
+			for (let x in e.envelope)
+				push((x.family == 'ipv6') ? env6 : env4, quoted(x.dev) + ' . ' + x.addr + ' . ' + x.proto);
+		}
+		t += set_block('engine_ep4', 'ipv4_addr . inet_service', uniq(eps));
+		t += set_block('engine_if', 'ifname', uniq(ifs));
+		t += set_block('engine_env6', 'ifname . ipv6_addr . inet_proto', uniq(env6));
+		t += set_block('engine_env4', 'ifname . ipv4_addr . inet_proto', uniq(env4));
+		t += chain_block('engine_out', [
+			'type filter hook output priority filter - 10; policy accept;',
+			'meta skuid ' + m.uid + ' jump engine_egress'
+		]);
+		t += chain_block('engine_egress', [
+			'oifname @engine_if ip daddr . tcp dport @engine_ep4 accept',
+			'oifname @engine_if ip daddr . udp dport @engine_ep4 accept',
+			'oifname . ip6 daddr . meta l4proto @engine_env6 accept',
+			'oifname . ip daddr . meta l4proto @engine_env4 accept',
+			'counter name burrow_engine_drops drop'
+		]);
+	}
+	return t + '}\n';
+}
+
+// The minimal batch, for when the full one does not load: the claimed
+// devices are cut off from forwarding in both directions and their DNS to
+// the router is refused. No maps, no sets but the devices'. No engine is
+// admitted while it is in place, but one may still be running: the engine
+// uid keeps its filter, and every packet of it is dropped and counted. Null
+// when nothing is claimed.
+function render_fallback(model) {
+	let m = clean(model);
+	if (!length(m.claims))
+		return null;
+	let t = header(model.epoch, 'fallback ' + sprintf('%J', m.claims));
+	t += '\tcounter burrow_engine_drops {\n\t}\n';
+	t += set_block('protected_devs', 'ifname', devs_of(m));
+	t += chain_block('protect_fwd', PROTECT_FWD);
+	t += chain_block('protect_out', [ 'reject with icmpx type admin-prohibited' ]);
+	t += chain_block('protect_back', [ 'drop' ]);
+	t += chain_block('protect_in', PROTECT_IN);
+	t += chain_block('protect_in_check', PROTECT_IN_CHECK);
+	// An engine may still be running: its uid stays confined, to nothing.
+	if (m.uid != null) {
+		t += chain_block('engine_out', [
+			'type filter hook output priority filter - 10; policy accept;',
+			'meta skuid ' + m.uid + ' jump engine_egress'
+		]);
+		t += chain_block('engine_egress', [ 'counter name burrow_engine_drops drop' ]);
+	}
+	return t + '}\n';
+}
+
+// ── the load gate ────────────────────────────────────────────────────────
+//
+// check() decides whether a batch may be loaded, and it does not trust the
+// renderer: what a batch may say is written out here a second time, on
+// purpose, as a closed grammar of the format render() and render_fallback()
+// produce. Every line has to be one this grammar knows, in the place it
+// knows it; anything else, a comment, a hook in an unexpected place, a verdict
+// map, a rule over two lines, a second table, fails the batch. Each chain's
+// rules must be exactly one of the bodies listed for it, and every identity
+// in a set must be one the model admits.
+
+const UID_RULE = /^meta skuid ([1-9][0-9]*) jump engine_egress$/;
+const ALLOWED_CHAINS = {
+	protect_fwd: [ [
+		'type filter hook forward priority filter - 20; policy accept;',
+		'iifname @protected_devs jump protect_out',
+		'oifname @protected_devs jump protect_back' ] ],
+	protect_out: [
+		[ 'iifname . oifname @protect_pairs accept', 'reject with icmpx type admin-prohibited' ],
+		[ 'reject with icmpx type admin-prohibited' ] ],
+	protect_back: [
+		[ 'iifname . oifname @protect_rpairs accept', 'drop' ],
+		[ 'drop' ] ],
+	protect_pre: [ [
+		'type nat hook prerouting priority dstnat - 5; policy accept;',
+		'iifname @protected_devs jump protect_dns' ] ],
+	protect_dns: [ [
+		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4' ] ],
+	protect_in: [ [
+		'type filter hook input priority filter - 5; policy accept;',
+		'iifname @protected_devs jump protect_in_check' ] ],
+	protect_in_check: [ [
+		'tcp dport 53 reject with tcp reset',
+		'udp dport 53 reject' ] ],
+	// The uid line is checked apart (UID_RULE, and the model's uid).
+	engine_out: [ [
+		'type filter hook output priority filter - 10; policy accept;',
+		'UID' ] ],
+	engine_egress: [
+		[ 'oifname @engine_if ip daddr . tcp dport @engine_ep4 accept',
+			'oifname @engine_if ip daddr . udp dport @engine_ep4 accept',
+			'oifname . ip6 daddr . meta l4proto @engine_env6 accept',
+			'oifname . ip daddr . meta l4proto @engine_env4 accept',
+			'counter name burrow_engine_drops drop' ],
+		[ 'counter name burrow_engine_drops drop' ] ]
+};
+// What each chain needs declared before it may be loaded.
+const CHAIN_NEEDS = {
+	protect_fwd: [ 'protected_devs', 'protect_out', 'protect_back' ],
+	protect_pre: [ 'protected_devs', 'protect_dns' ],
+	protect_dns: [ 'protect_dns4' ],
+	protect_in: [ 'protected_devs', 'protect_in_check' ],
+	engine_out: [ 'engine_egress' ],
+	engine_egress: [ 'burrow_engine_drops' ]
+};
+const ALLOWED_SETS = {
+	protected_devs: [ 'set', 'ifname' ],
+	protect_pairs: [ 'set', 'ifname . ifname' ],
+	protect_rpairs: [ 'set', 'ifname . ifname' ],
+	protect_dns4: [ 'map', 'ifname : ipv4_addr' ],
+	engine_ep4: [ 'set', 'ipv4_addr . inet_service' ],
+	engine_if: [ 'set', 'ifname' ],
+	engine_env6: [ 'set', 'ifname . ipv6_addr . inet_proto' ],
+	engine_env4: [ 'set', 'ifname . ipv4_addr . inet_proto' ]
+};
+
+function q_ifname(x) {
+	let m = match(x, /^"([A-Za-z0-9._@:+-]{1,15})"$/);
+	return m ? m[1] : null;
+}
+function int_in(x, lo, hi) {
+	return match(x, /^[0-9]{1,10}$/) && int(x) >= lo && int(x) <= hi;
+}
+// One element of a set of type `typ`, as its canonical string, or null.
+function element(typ, x) {
+	let p;
+	if (typ == 'ifname')
+		return q_ifname(x);
+	if (typ == 'ifname . ifname') {
+		p = split(x, ' . ');
+		return (length(p) == 2 && q_ifname(p[0]) && q_ifname(p[1])) ? q_ifname(p[0]) + '>' + q_ifname(p[1]) : null;
+	}
+	if (typ == 'ifname : ipv4_addr') {
+		p = split(x, ' : ');
+		return (length(p) == 2 && q_ifname(p[0]) && addr(p[1], 4) == p[1]) ? q_ifname(p[0]) + ':' + p[1] : null;
+	}
+	if (typ == 'ipv4_addr . inet_service') {
+		p = split(x, ' . ');
+		return (length(p) == 2 && addr(p[0], 4) == p[0] && int_in(p[1], 1, 65535)) ? p[0] + ':' + int(p[1]) : null;
+	}
+	if (typ == 'ifname . ipv6_addr . inet_proto' || typ == 'ifname . ipv4_addr . inet_proto') {
+		p = split(x, ' . ');
+		let len = (typ == 'ifname . ipv6_addr . inet_proto') ? 16 : 4;
+		return (length(p) == 3 && q_ifname(p[0]) && addr(p[1], len) == p[1] && int_in(p[2], 0, 255))
+			? q_ifname(p[0]) + '|' + p[1] + '|' + int(p[2]) : null;
+	}
+	return null;
+}
+
+// The elements of every set the model admits, keyed like element().
+function admitted(model) {
+	let m = clean(model);
+	let out = { protected_devs: {}, protect_pairs: {}, protect_rpairs: {}, protect_dns4: {}, engine_ep4: {},
+		engine_if: {}, engine_env6: {}, engine_env4: {} };
+	for (let c in m.claims) {
+		out.protected_devs[c.dev] = true;
+		out.protect_pairs[c.dev + '>' + c.tun] = true;
+		out.protect_rpairs[c.tun + '>' + c.dev] = true;
+		if (c.dns4)
+			out.protect_dns4[c.dev + ':' + c.dns4] = true;
+	}
+	for (let e in m.engines) {
+		out.engine_if[e.bound_if] = true;
+		for (let p in e.endpoints)
+			out.engine_ep4[p.addr + ':' + p.port] = true;
+		for (let x in e.envelope)
+			out[(x.family == 'ipv6') ? 'engine_env6' : 'engine_env4'][x.dev + '|' + x.addr + '|' + x.proto] = true;
+	}
+	return { sets: out, uid: m.uid };
+}
+
+// Why batch `text` must not be loaded: a list of problems, empty when every
+// line is one the grammar knows. With `model` ({ uid, claims, engines }),
+// every identity in the batch must also be one the model admits.
+function check(text, model) {
+	if (type(text) != 'string' || !length(text))
+		return [ 'no batch' ];
+	let out = [];
+	let want = (model != null) ? admitted(model) : null;
+	let lines = split(text, '\n');
+	if (lines[length(lines) - 1] != '')
+		return [ 'the batch does not end with a line break' ];
+	if (lines[0] != 'table inet burrow {}' || lines[1] != 'delete table inet burrow' || lines[2] != 'table inet burrow {')
+		return [ 'the batch does not replace table inet burrow as one transaction' ];
+	let declared = {}, needs = [], epoch = null, counter_epoch = null;
+	let i = 3, closed = false;
+	let n = length(lines) - 1;
+	while (i < n && !closed) {
+		let l = lines[i];
+		let m;
+		if (l == '}') {
+			closed = true;
+			i++;
+			break;
+		}
+		if ((m = match(l, /^\tcomment "burrow epoch ([0-9]+) [0-9a-f]{8}"$/))) {
+			if (epoch != null)
+				push(out, 'a second comment');
+			epoch = m[1];
+			i++;
+			continue;
+		}
+		if ((m = match(l, /^\tcounter (burrow_epoch_([0-9]+)|burrow_engine_drops) \{$/))) {
+			if (declared[m[1]])
+				push(out, 'counter ' + m[1] + ' declared twice');
+			declared[m[1]] = true;
+			if (m[2] != null) {
+				if (counter_epoch != null)
+					push(out, 'a second epoch counter');
+				counter_epoch = m[2];
+			}
+			if (lines[i + 1] != '\t}')
+				push(out, 'counter ' + m[1] + ' has a body');
+			i += 2;
+			continue;
+		}
+		if ((m = match(l, /^\t(set|map) ([a-z0-9_]+) \{$/))) {
+			let kind = m[1], name = m[2];
+			let spec = ALLOWED_SETS[name];
+			if (!spec || spec[0] != kind) {
+				push(out, 'unknown ' + kind + ' ' + name);
+				i++;
+				continue;
+			}
+			if (declared[name])
+				push(out, name + ' declared twice');
+			declared[name] = true;
+			if (lines[i + 1] != '\t\ttype ' + spec[1])
+				push(out, name + ': not of type ' + spec[1]);
+			i += 2;
+			if ((m = match(lines[i], /^\t\telements = \{ (.*) \}$/))) {
+				for (let x in split(m[1], ', ')) {
+					let e = element(spec[1], x);
+					if (e == null)
+						push(out, name + ': not an element of its type: ' + x);
+					else if (want && !want.sets[name][e])
+						push(out, name + ': ' + x + ' is not admitted');
+				}
+				i++;
+			}
+			if (lines[i] != '\t}')
+				push(out, name + ': unexpected line: ' + lines[i]);
+			i++;
+			continue;
+		}
+		if ((m = match(l, /^\tchain ([a-z_]+) \{$/))) {
+			let name = m[1];
+			let bodies = ALLOWED_CHAINS[name];
+			let body = [];
+			i++;
+			while (i < n && lines[i] != '\t}') {
+				push(body, lines[i]);
+				i++;
+			}
+			i++;
+			if (!bodies) {
+				push(out, 'unknown chain ' + name);
+				continue;
+			}
+			if (declared[name])
+				push(out, 'chain ' + name + ' declared twice');
+			declared[name] = true;
+			let fits = false;
+			for (let b in bodies) {
+				if (length(b) != length(body))
+					continue;
+				let same = true;
+				for (let k = 0; k < length(b); k++) {
+					if (b[k] == 'UID') {
+						let um = match(body[k], /^\t\t(.*)$/);
+						let u = um ? match(um[1], UID_RULE) : null;
+						if (!u || (want && (want.uid == null || int(u[1]) != want.uid)))
+							same = false;
+					} else if (body[k] != '\t\t' + b[k]) {
+						same = false;
+					}
+				}
+				if (same)
+					fits = true;
+			}
+			if (!fits)
+				push(out, 'chain ' + name + ' is not one the grammar knows: ' + join(' | ', map(body, (x) => trim(x))));
+			for (let x in (CHAIN_NEEDS[name] || []))
+				push(needs, [ name, x ]);
+			if (index(body, '\t\tiifname . oifname @protect_pairs accept') >= 0)
+				push(needs, [ name, 'protect_pairs' ]);
+			if (index(body, '\t\tiifname . oifname @protect_rpairs accept') >= 0)
+				push(needs, [ name, 'protect_rpairs' ]);
+			if (length(body) == 5 && name == 'engine_egress')
+				for (let x in [ 'engine_if', 'engine_ep4', 'engine_env6', 'engine_env4' ])
+					push(needs, [ name, x ]);
+			continue;
+		}
+		push(out, 'a line the grammar does not know: ' + l);
+		i++;
+	}
+	if (!closed)
+		push(out, 'the table is not closed');
+	for (; i < n; i++)
+		push(out, 'text after the table: ' + lines[i]);
+	if (epoch == null || counter_epoch == null || epoch != counter_epoch)
+		push(out, 'the epoch counter and the comment do not name one epoch');
+	for (let x in needs)
+		if (!declared[x[1]])
+			push(out, 'chain ' + x[0] + ' needs ' + x[1] + ', which is not declared');
+	return out;
+}
+
+return { render, render_fallback, check, fnv };

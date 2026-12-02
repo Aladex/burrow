@@ -251,6 +251,8 @@ define Package/burrow/install
 
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/burrow $(1)/etc/init.d/burrow
+	# The guards of process tunnels at boot (START=19); a no-op without them.
+	$(INSTALL_BIN) ./files/etc/init.d/burrow-tunnel $(1)/etc/init.d/burrow-tunnel
 
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/etc/uci-defaults/90-burrow-migrate $(1)/etc/uci-defaults/90-burrow-migrate
@@ -277,6 +279,10 @@ define Package/burrow/install
 
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/ucode
 	$(INSTALL_DATA) ./files/usr/share/rpcd/ucode/burrow.uc $(1)/usr/share/rpcd/ucode/burrow.uc
+
+	# The only loader of the guard table (burrow.publish).
+	$(INSTALL_DIR) $(1)/usr/libexec
+	$(INSTALL_BIN) ./files/usr/libexec/burrow-publish $(1)/usr/libexec/burrow-publish
 
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) ./files/usr/bin/burrow-apply $(1)/usr/bin/burrow-apply

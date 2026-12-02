@@ -866,6 +866,54 @@ function uplink_stack(dev) {
 	return (why == null) ? { layers: layers } : { why: why };
 }
 
+// netifd protocols whose uplink a process tunnel's engine cannot use, and
+// why: the outer packet carries the wrong family, or whether it still
+// carries the engine's socket (which the egress filter matches on) is
+// unverified.
+const ENVELOPE_REFUSED = {
+	'6in4': 'carries IPv6 in IPv4 (sit), and the endpoint is IPv4',
+	'6rd': 'carries IPv6 in IPv4 (sit), and the endpoint is IPv4',
+	'464xlat': 'translates rather than encapsulates',
+	l2tp: 'wraps PPP in UDP, and whether that packet keeps the engine\'s socket is unverified',
+	pptp: 'wraps PPP in GRE, and whether that packet keeps the engine\'s socket is unverified'
+};
+
+// What a process tunnel's engine may send through the uplink on `bound_if`
+// (netifd protocol `proto`) besides its packets to the endpoint: the outer
+// packets of an encapsulating layer, which the kernel sends with the
+// engine's socket still attached (measured on DS-Lite). One element per
+// such layer: { dev, family, addr, proto }, the device the outer packet
+// leaves through, its family, the remote, and protocol 4 (IPv4 inside).
+// Layers that only frame (VLAN, bridge, bond, DSA, macvlan, PPP, a modem's
+// data device) add nothing. Returns { elements } or { why } for a shape that
+// is not supported.
+function uplink_envelope(bound_if, proto) {
+	if (bound_if == null || bound_if == '')
+		return { why: 'no bound device' };
+	if (ENVELOPE_REFUSED[proto] != null)
+		return { why: 'the uplink (' + proto + ', device ' + bound_if + ') ' + ENVELOPE_REFUSED[proto] };
+	let st = uplink_stack(bound_if);
+	if (st.why != null)
+		return { why: 'the uplink (' + proto + ', device ' + bound_if + ') is not supported: ' + st.why };
+	let out = [];
+	for (let l in st.layers) {
+		if (l.kind == 'sit')
+			return { why: 'the uplink (' + proto + ', device ' + l.dev + ', kind sit) carries IPv6 in IPv4, ' +
+				'and the endpoint is IPv4' };
+		if (l.kind != 'ip6tnl' && l.kind != 'ipip')
+			continue;
+		if (l.kind == 'ip6tnl' && l.proto != 'ipip6')
+			return { why: 'the uplink (' + proto + ', device ' + l.dev + ', ip6tnl mode ' + (l.proto || 'unknown') +
+				') is not IPv4 in IPv6' };
+		let family = (l.kind == 'ip6tnl') ? 'ipv6' : 'ipv4';
+		let under = l.link || route_device((family == 'ipv6') ? '-6' : '-4', l.remote);
+		if (under == null)
+			return { why: 'the uplink (' + proto + ', device ' + l.dev + '): no route to its remote ' + l.remote };
+		push(out, { dev: under, family: family, addr: l.remote, proto: 4 });
+	}
+	return { elements: out };
+}
+
 // Why the device stack under `dev` is not a provider attachment, or null.
 function stack_refusal(dev, path) {
 	return walk_stack(dev, path, []);
@@ -3243,6 +3291,50 @@ function uninstall(uci) {
 	return out;
 }
 
+// ── The floor of a process instance's table (G4) ─────────────────────────
+
+// A blackhole default route, IPv4 and IPv6, at metric 4096 in the routing
+// table of process instance `iface`, as netifd route/route6 sections on the
+// loopback interface, stamped as the package's with role `floor`. The
+// tunnel's own default route sits above it; when that one is gone, what is
+// steered into the table is dropped here instead of reaching main. `on`
+// false (or no table) takes it back. Returns true when anything changed.
+function reconcile_floor(uci, iface, table, on) {
+	let want = (on && type(table) == 'string' && table != '') ? table : null;
+	let changed = false;
+	let have = {};
+	for (let t in [ 'route', 'route6' ])
+		uci.foreach('network', t, function(sec) {
+			if (sec[MARK] != '1' || sec[ROLE] != 'floor' || sec.burrow_iface != iface)
+				return;
+			let target = (t == 'route') ? '0.0.0.0/0' : '::/0';
+			if (want != null && have[t] == null && sec.table == want && sec.target == target &&
+			    sec.type == 'blackhole' && sec.interface == 'loopback' && sec.metric == '4096') {
+				have[t] = sec['.name'];
+				return;
+			}
+			uci.delete('network', sec['.name']);
+			changed = true;
+		});
+	if (want == null)
+		return changed;
+	for (let t in [ 'route', 'route6' ]) {
+		if (have[t] != null)
+			continue;
+		let sec = uci.add('network', t);
+		uci.set('network', sec, 'interface', 'loopback');
+		uci.set('network', sec, 'type', 'blackhole');
+		uci.set('network', sec, 'target', (t == 'route') ? '0.0.0.0/0' : '::/0');
+		uci.set('network', sec, 'table', want);
+		uci.set('network', sec, 'metric', '4096');
+		uci.set('network', sec, MARK, '1');
+		uci.set('network', sec, ROLE, 'floor');
+		uci.set('network', sec, 'burrow_iface', iface);
+		changed = true;
+	}
+	return changed;
+}
+
 // ── Claim admission (process tunnels) ────────────────────────────────────
 
 // BURROW_TEST_ROOT relocates /sys for the offline suite, as it does for the
@@ -3356,40 +3448,265 @@ function leaf_overlay(dev) {
 	return li != null && !li.foreign && index(LEAF_OVERLAY_KINDS, li.kind) >= 0;
 }
 
-// Whether a netifd interface of a dump holds a default route.
-function holds_default(ifc) {
-	for (let key in [ 'route', 'route6' ])
-		for (let r in ((type(ifc[key]) == 'array') ? ifc[key] : []))
-			if (type(r) == 'object' && (r.target == '0.0.0.0' || r.target == '::') && r.mask == 0)
-				return true;
-	return false;
+// The data devices of the modem a native `proto wwan` network finds on USB
+// bus `bus` (its handler looks there for a known modem and hands it to the
+// matching protocol): the net/ of the interfaces of that USB device. Empty
+// when no bus is named (the handler then scans every USB device) or sysfs
+// does not have it.
+function wwan_netdevs(bus) {
+	if (type(bus) != 'string' || !match(bus, /^[0-9]+-[0-9.]+$/))
+		return [];
+	let base = realpath(SYS_ROOT + '/sys/bus/usb/devices/' + bus);
+	return base ? nets_under(base, false) : [];
 }
 
-// Every interface of a netifd dump that may carry traffic out of the router,
-// for claim admission: up, with an L3 device, not a tunnel burrow makes, and
-// in a WAN-side zone (listed, or placed there by its data.zone) or holding a
-// default route. Unlike wan_uplinks(), an interface whose device stack
+// ── Does a network send traffic out of the router? ───────────────────────
+//
+// One answer, classify_net(), for admitting process-tunnel claims: admission
+// refuses on `uplink` and on `unknown`. It never withdraws a claim already
+// safe; only the kernel's own routing does (kernel_way_out).
+
+// Protocols that bring a default route with them unless told not to.
+const DEFAULT_ROUTE_PROTOS = [ 'dhcp', 'dhcpv6', 'pppoe', 'pppoa', 'ppp', '3g', 'qmi', 'mbim', 'ncm', 'wwan',
+	'directip', 'modemmanager', 'dslite', 'map', '464xlat', 'l2tp', 'pptp', '6in4', '6rd', '6to4' ];
+// Modem protocols, whose data device is found at runtime.
+const MODEM_PROTOS = [ 'wwan', 'qmi', 'mbim', 'ncm', 'directip', 'modemmanager', '3g' ];
+// Tunnels carried by another network, named in their `tunlink`.
+const TUNLINK_PROTOS = [ 'dslite', 'map', 'ipip', 'gre', 'gretap', 'grev6', 'grev6tap', '6in4', '6rd', '6to4',
+	'464xlat', 'vti', 'vtiv6', 'xfrm' ];
+// Layer-2 protocols: they join or relay links, they route nothing out.
+const L2_PROTOS = [ 'batadv', 'batadv_hardif', 'batadv_vlan', 'relay' ];
+
+// The rule selectors this module evaluates; a rule with any other selector
+// (src, dest, out, mark, tos, uidrange, ports, ipproto,
+// suppress_prefixlength, goto, an action other than a lookup) narrows what
+// it matches in a way not followed here, so it proves nothing.
+const RULE_UNEVALUATED = [ 'src', 'dest', 'out', 'mark', 'tos', 'uidrange', 'sport', 'dport', 'ipproto',
+	'suppress_prefixlength', 'goto' ];
+// The priority of the kernel's rule for the main table. A rule at or past it
+// is consulted only for what main does not route.
+const MAIN_RULE_PRIORITY = 32766;
+
+// Whether routing table `table` is shown to be looked up, before main, for
+// traffic other than network `net`'s own, in the family of `rules` ('rule'
+// for IPv4, 'rule6' for IPv6): 'yes', 'no', or 'unknown'.
+//
+// Main and local are always 'yes' (consulted at priorities 32766 and 0).
+// Another table, the kernel's `default` among them (consulted after main, at
+// 32767), is 'yes' only through an enabled rule of that family that looks it
+// up, whose ingress is not only `net`'s (no `in`, another `in`, or `invert`),
+// that carries no selector this module does not evaluate, and whose priority
+// comes before main's: none (netifd then numbers its rules from 1) or a
+// number below 32766. A rule that matches the table but fails one of the
+// rest makes it 'unknown': selection is not established, and not disproved.
+function table_selected(uci, table, net, rules) {
+	if (table == null || table == '')
+		return 'yes';
+	let tid = _tunnel.table_id('' + table);
+	if (tid === 254 || tid === 255)
+		return 'yes';
+	// A name rt_tables does not resolve: netifd installs no route into it,
+	// so nothing is shown either way.
+	if (type(tid) != 'int')
+		return 'unknown';
+	// The kernel's `default` table is consulted after main (32767): what it
+	// routes is reached only when main routes nothing, which is not shown.
+	let res = (tid === 253) ? 'unknown' : 'no';
+	uci.foreach('network', rules, function(sec) {
+		if (sec.disabled == '1' || sec.lookup == null || _tunnel.table_id('' + sec.lookup) !== tid)
+			return;
+		if (sec.invert != '1' && sec.in != null && sec.in != '' && sec.in == net)
+			return;
+		let unsure = (sec.action != null && sec.action != '' && sec.action != 'lookup');
+		for (let q in RULE_UNEVALUATED)
+			if (sec[q] != null && sec[q] != '')
+				unsure = true;
+		if (sec.priority != null && sec.priority != '' &&
+		    (!match('' + sec.priority, /^[0-9]+$/) || int(sec.priority) >= MAIN_RULE_PRIORITY))
+			unsure = true;
+		if (!unsure) {
+			res = 'yes';
+			return false;
+		}
+		res = 'unknown';
+	});
+	return res;
+}
+
+// Whether a source prefix is the whole address space (or none is given).
+function any_source(src) {
+	return src == null || src == '' || src == '0.0.0.0/0' || src == '::/0';
+}
+
+// A default route that leads somewhere, as evidence: { state, why } with
+// state 'yes' (shown to be in effect) or 'unknown' (present, not shown), or
+// null. It must be enabled (netifd never installs a disabled one), of type
+// unicast (no type, `unicast`, or numeric 1), for every source, in a table
+// shown to be used for other traffic (table_selected). Configured on `net`
+// (route/route6 sections), or live in its netifd interface `ifc` while it is
+// up; netifd lists both families in its `route` array, so a live route's
+// family is read from its own addresses.
+function egress_default(uci, net, ifc) {
+	let best = null;
+	let take = function(sel, why) {
+		if (sel == 'yes')
+			best = { state: 'yes', why: why };
+		else if (sel == 'unknown' && best == null)
+			best = { state: 'unknown', why: why + ', in a table not shown to be used for other traffic' };
+		else if (sel == 'source' && best == null)
+			best = { state: 'unknown', why: why + ', which is not shown to carry other traffic' };
+	};
+	for (let t in [ 'route', 'route6' ])
+		uci.foreach('network', t, function(sec) {
+			if (sec.interface != net || sec.disabled == '1' || !is_default_target(sec.target, sec.netmask))
+				return;
+			if (sec.type != null && sec.type != '' && sec.type != 'unicast')
+				return;
+			if (!any_source(sec.source)) {
+				take('source', 'routes a default for one source prefix');
+				return;
+			}
+			take(table_selected(uci, sec.table, net, (t == 'route') ? 'rule' : 'rule6'),
+				'routes a default out through it');
+			if (best && best.state == 'yes')
+				return false;
+		});
+	if ((best && best.state == 'yes') || type(ifc) != 'object' || !ifc.up)
+		return best;
+	for (let key in [ 'route', 'route6' ])
+		for (let r in ((type(ifc[key]) == 'array') ? ifc[key] : [])) {
+			if (type(r) != 'object' || (r.target != '0.0.0.0' && r.target != '::') || r.mask != 0)
+				continue;
+			if (r.type != null && r.type != 1)
+				continue;
+			let v6 = index('' + r.target, ':') >= 0 || index('' + (r.nexthop || ''), ':') >= 0;
+			if (!any_source(r.source)) {
+				take('source', 'routes a default for one source prefix (netifd)');
+				continue;
+			}
+			take(table_selected(uci, r.table, net, v6 ? 'rule6' : 'rule'), 'routes a default out through it (netifd)');
+			if (best && best.state == 'yes')
+				return best;
+		}
+	return best;
+}
+
+// The devices network `net` (protocol `proto`) carries traffic on, from the
+// configuration: { devs, unresolved }. A tunnel is carried by its tunlink's
+// device; a native wwan modem by the data devices on its USB bus; a modem
+// that names a control device by the data devices its handler finds. An
+// enabled modem whose data device cannot be found is unresolved; a serial
+// PPP modem has no data device and nothing unresolved.
+function carried_on(uci, net, proto, has) {
+	if (index(TUNLINK_PROTOS, proto) >= 0) {
+		let tl = has ? uci.get('network', net, 'tunlink') : null;
+		let d = (tl && uci.get('network', tl) == 'interface') ? net_device(uci, tl) : null;
+		return { devs: (d && substr(d, 0, 1) != '/') ? [ d ] : [], unresolved: null };
+	}
+	let d = has ? net_device(uci, net) : null;
+	if (d == null) {
+		if (proto == 'wwan') {
+			let bus = uci.get('network', net, 'bus');
+			let devs = wwan_netdevs(bus);
+			return { devs: devs, unresolved: length(devs) ? null : 'on USB bus ' + (bus || '(any)') };
+		}
+		if (index(MODEM_PROTOS, proto) >= 0 && proto != '3g')
+			return { devs: [], unresolved: 'naming no device (proto ' + proto + ')' };
+		return { devs: [], unresolved: null };
+	}
+	if (substr(d, 0, 1) == '/') {
+		let devs = modem_netdevs(uci, net, proto, d);
+		if (devs == null)
+			return { devs: [], unresolved: null };
+		return { devs: devs, unresolved: length(devs) ? null : d };
+	}
+	return { devs: [ d ], unresolved: null };
+}
+
+// Whether network `net` sends traffic out of the router: { state, why, devs,
+// unresolved }, state 'uplink' (positive evidence), 'not_uplink' (positively
+// not) or 'unknown'. `ifc` is its netifd interface when netifd answered (a
+// child netifd made, like DS-Lite's wan_4, has no section of its own).
+//
+//   uplink      an uplink zone (masq, masq6, or named wan/wan6; listed or
+//               given by netifd's data.zone), a gateway or ip6gw, a default
+//               route that leads somewhere (egress_default), or a protocol
+//               that brings a default route and is not told otherwise;
+//   not_uplink  disabled (netifd skips it; auto 0 still starts by hand), a
+//               tunnel burrow runs on top of the uplinks, static with none
+//               of the above, a layer-2 protocol, a DHCPv6 client that takes
+//               a prefix only with no default route, unmanaged without a
+//               device;
+//   unknown     everything else: a DHCP client told not to take a default
+//               route, an unmanaged network on a device, a protocol not
+//               known here.
+function classify_net(uci, net, ifc) {
+	let has = uci.get('network', net) == 'interface';
+	let g = function(o) {
+		return has ? uci.get('network', net, o) : null;
+	};
+	let proto = g('proto') || ((type(ifc) == 'object') ? ifc.proto : null);
+	if (has && g('disabled') == '1')
+		return { state: 'not_uplink', why: 'is disabled', devs: [], unresolved: null };
+	if (_tunnel.is_tunnel_proto(proto))
+		return { state: 'not_uplink', why: 'is a tunnel run on top of the uplinks', devs: [], unresolved: null };
+	let dv = carried_on(uci, net, proto, has);
+	let r = function(state, why) {
+		return { state: state, why: why, devs: dv.devs, unresolved: dv.unresolved };
+	};
+	for (let z in (has ? zones_of(uci, net) : []))
+		if (zone_is_uplink(uci, z))
+			return r('uplink', 'is in ' + uci.get('firewall', z, 'name') + ', an uplink zone');
+	let dz = (type(ifc) == 'object' && type(ifc.data) == 'object') ? ifc.data.zone : null;
+	if (dz) {
+		let up = false;
+		uci.foreach('firewall', 'zone', function(sec) {
+			if (sec.name == dz && zone_is_uplink(uci, sec['.name']))
+				up = true;
+		});
+		if (up)
+			return r('uplink', 'is in ' + dz + ', an uplink zone');
+	}
+	for (let o in [ 'gateway', 'ip6gw' ]) {
+		let gw = g(o);
+		if (gw != null && gw != '')
+			return r('uplink', 'has a gateway (' + o + ')');
+	}
+	let def = egress_default(uci, net, ifc);
+	if (def && def.state == 'yes')
+		return r('uplink', def.why);
+	if (index(DEFAULT_ROUTE_PROTOS, proto) >= 0) {
+		if (proto == 'dhcpv6' && g('reqaddress') == 'none' && g('defaultroute') == '0')
+			return r('not_uplink', 'is a DHCPv6 client that takes a prefix only, with no default route');
+		if (g('defaultroute') == '0')
+			return r('unknown', 'uses proto ' + proto + ' without a default route of its own');
+		return r('uplink', 'uses proto ' + proto + ', which brings a default route');
+	}
+	// A default route that may lead out, without proof: not known either way.
+	if (def)
+		return r('unknown', def.why);
+	if (proto == 'static')
+		return r('not_uplink', 'is static, with no gateway, uplink zone or default route out');
+	if (index(L2_PROTOS, proto) >= 0)
+		return r('not_uplink', 'is a layer-2 protocol (' + proto + ')');
+	if (proto == 'none')
+		return length(dv.devs) ? r('unknown', 'is unmanaged (proto none): what runs on it is not known')
+			: r('not_uplink', 'is unmanaged and has no device');
+	return r('unknown', (proto == null || proto == '') ? 'names no protocol'
+		: 'uses proto ' + proto + ', which is not known here');
+}
+
+// Every interface of a netifd dump not classified not_uplink, with its
+// device stack walked once: up, with an L3 device. An interface whose stack
 // cannot be walked is kept, with why: for admission an unknown uplink is a
 // reason to refuse, never to forget it. Returns [ { iface, dev, layers, why } ]
 // where `layers` are the devices the walk established before it stopped.
 function possible_uplinks(uci, data) {
-	// The WAN side as the LAN-side rule sees it (zone_is_uplink: masq or
-	// masq6, or named wan or wan6), which is wider than wan_zone_sets().
-	let wz = { zones: {}, nets: {} };
-	uci.foreach('firewall', 'zone', function(sec) {
-		if (!zone_is_uplink(uci, sec['.name']))
-			return;
-		if (sec.name)
-			wz.zones[sec.name] = 1;
-		for (let n in as_list(sec.network))
-			wz.nets[n] = 1;
-	});
 	let out = [];
 	for (let ifc in ((data ? data.interface : null) || [])) {
 		if (type(ifc) != 'object' || !ifc.up || !ifc.l3_device || _tunnel.is_tunnel_proto(ifc.proto))
 			continue;
-		let zone = (type(ifc.data) == 'object') ? ifc.data.zone : null;
-		if (!wz.nets[ifc.interface] && !(zone && wz.zones[zone]) && !holds_default(ifc))
+		if (classify_net(uci, ifc.interface, ifc).state == 'not_uplink')
 			continue;
 		let layers = [];
 		let why = walk_stack(ifc.l3_device, [], layers);
@@ -3404,6 +3721,115 @@ function possible_uplinks(uci, data) {
 		push(out, { iface: ifc.interface, dev: ifc.l3_device, layers: map(layers, (l) => l.dev), why: why });
 	}
 	return out;
+}
+
+// The devices of the configured networks classified uplink or unknown:
+// their carriers, up or not. { carriers:
+// { dev: { net, why } }, unresolved: [ { net, control } ] }. A PPPoE WAN
+// dials over one that is in no kernel stack of its (pppoe-wan has no
+// parent), so the stacks alone do not show it.
+function way_out_carriers(uci) {
+	let carriers = {}, unresolved = [];
+	uci.foreach('network', 'interface', function(sec) {
+		let c = classify_net(uci, sec['.name'], null);
+		if (c.state == 'not_uplink')
+			return;
+		if (c.unresolved != null)
+			push(unresolved, { net: sec['.name'], control: c.unresolved });
+		for (let x in c.devs)
+			if (carriers[x] == null)
+				carriers[x] = { net: sec['.name'], why: c.why };
+	});
+	return { carriers: carriers, unresolved: unresolved };
+}
+
+// The device stack of `dev` as the configuration alone says it, for when the
+// kernel cannot be asked (boot, before netifd): the device, the ports of a
+// bridge `config device` of that name, and the parent of a VLAN (a 8021q or
+// 8021ad `config device`, or netifd's dotted name eth1.7). Layers carry no
+// kind: the configuration does not say. Depth first, bounded.
+function config_layers(uci, dev) {
+	let out = [];
+	let walk;
+	walk = function(d, depth) {
+		if (d == null || depth > MAX_STACK || index(map(out, (l) => l.dev), d) >= 0)
+			return;
+		push(out, { dev: d, kind: null });
+		let under = [];
+		uci.foreach('network', 'device', function(sec) {
+			if (sec.name != d)
+				return;
+			if (sec.type == 'bridge')
+				for (let p in as_list(sec.ports))
+					push(under, p);
+			if (sec.type == '8021q' || sec.type == '8021ad')
+				push(under, sec.ifname);
+		});
+		let m = match(d, /^([^.]+)\.[0-9]+$/);
+		if (m)
+			push(under, m[1]);
+		for (let u in under)
+			walk(u, depth + 1);
+	};
+	walk(dev, 0);
+	return out;
+}
+
+// The destinations the kernel is asked about: one public IPv4 and one public
+// IPv6 address. Any public address serves: what is asked is where the
+// router's traffic to the internet leaves, which the default route decides,
+// and a public address reaches the default route of whatever table a rule
+// selects. A policy that sends only some destinations elsewhere is
+// deliberately not looked for: what matters is the way out of everything
+// else.
+const WAY_OUT_PROBES = [ [ '-4', '1.1.1.1' ], [ '-6', '2606:4700:4700::1111' ] ];
+
+// The device the kernel routes the router's own traffic to `dst` through.
+// Null unless the answer is a unicast route through a named device: a lookup
+// that fails or errors, or a prohibit, unreachable, blackhole or throw,
+// sends nothing out.
+function route_lookup(family, dst) {
+	let j = ip_json([ '-j', family, 'route', 'get', dst ]);
+	if (type(j) != 'array' || type(j[0]) != 'object')
+		return null;
+	let r = j[0];
+	if (r.type != null && r.type != 'unicast')
+		return null;
+	return (type(r.dev) == 'string' && r.dev != '') ? r.dev : null;
+}
+
+// Kernel evidence that claimed device `dev` is now the way out: why, or null
+// when there is none. The kernel is asked where the router's own traffic to
+// one public IPv4 and one public IPv6 destination goes; evidence is an
+// answer through a device of `dev`'s stack: `dev`, a port of it, a device it
+// is built on, as far as the stack can be walked.
+//
+// Only the router's own lookups are asked: they have no input made up here.
+// A lookup for traffic arriving on a household network would need a source
+// address and an ingress chosen here, and would answer for that made-up
+// packet (a source policy of one host, or a network another claim already
+// confines), not for the household.
+//
+// Nothing from the configuration counts here: which route the kernel picks
+// (tables, rule order, priorities, metrics, routes not yet applied, networks
+// that are down) is the kernel's to say, and every wrong answer would remove
+// a guard that works. The configuration still refuses new claims (see
+// claim_admission); it never withdraws one.
+function kernel_way_out(dev) {
+	if (dev == null)
+		return null;
+	let layers = [];
+	walk_stack(dev, [], layers);
+	let stack = map(layers, (l) => l.dev);
+	if (index(stack, dev) < 0)
+		push(stack, dev);
+	for (let p in WAY_OUT_PROBES) {
+		let out = route_lookup(p[0], p[1]);
+		if (out != null && index(stack, out) >= 0)
+			return sprintf('the kernel routes the router\'s own traffic to %s through %s%s', p[1], out,
+				(out == dev) ? '' : ', under ' + dev);
+	}
+	return null;
 }
 
 // Which of `nets` a process-tunnel instance `instance` may claim as source
@@ -3427,7 +3853,9 @@ function possible_uplinks(uci, data) {
 //
 // Whatever cannot be established refuses: a device stack that cannot be
 // walked, or no netifd answer at all (`opts.data` null; absent, netifd is
-// asked). Returns { admitted: [ { net, device } ], refused: [ { net, why } ] }.
+// asked). With `opts.config_only` (boot, before netifd) the stacks are the
+// configuration's (config_layers) and nothing of the kernel or netifd is
+// asked. Returns { admitted: [ { net, device } ], refused: [ { net, why } ] }.
 function claim_admission(uci, instance, nets, opts) {
 	opts = opts || {};
 	let out = { admitted: [], refused: [] };
@@ -3445,26 +3873,8 @@ function claim_admission(uci, instance, nets, opts) {
 	// protocol, its zone or its default route, so it is among these.
 	// A modem's network names its control device; its data interfaces are
 	// the carriers then, and one that cannot be resolved is remembered.
-	let carriers = {}, unresolved = [];
-	uci.foreach('network', 'interface', function(sec) {
-		if (_tunnel.is_tunnel_proto(sec.proto))
-			return;
-		let why = way_out_reason(uci, sec['.name']);
-		let d = (why != null) ? net_device(uci, sec['.name']) : null;
-		if (d == null)
-			return;
-		let devs = [ d ];
-		if (substr(d, 0, 1) == '/') {
-			devs = modem_netdevs(uci, sec['.name'], sec.proto, d);
-			if (devs == null)
-				devs = [];
-			else if (!length(devs))
-				push(unresolved, { net: sec['.name'], control: d });
-		}
-		for (let x in devs)
-			if (carriers[x] == null)
-				carriers[x] = { net: sec['.name'], why: why };
-	});
+	let wc = way_out_carriers(uci);
+	let carriers = wc.carriers, unresolved = wc.unresolved;
 
 	// The devices other enabled instances claim.
 	let others = {};
@@ -3505,19 +3915,43 @@ function claim_admission(uci, instance, nets, opts) {
 			refuse(why);
 			continue;
 		}
+		let own = classify_net(uci, net, filter((data ? data.interface : null) || [],
+			(x) => type(x) == 'object' && x.interface == net)[0]);
+		if (own.state != 'not_uplink') {
+			refuse((own.state == 'uplink') ? own.why : 'is not known to stay inside the router: ' + own.why);
+			continue;
+		}
 		let dev = net_device(uci, net);
 		if (dev == null) {
 			refuse('resolves to no single device');
 			continue;
 		}
-		if (data == null) {
-			refuse('the uplinks could not be read from netifd, so device ' + dev + ' cannot be told apart from them');
-			continue;
-		}
-		let mine = uplink_stack(dev);
-		if (mine.why != null) {
-			refuse('the device stack of ' + dev + ' cannot be established: ' + mine.why);
-			continue;
+		let mine;
+		if (opts.config_only) {
+			// Before netifd: the stack the configuration gives the device,
+			// and no device a configured way out stands on may be under it,
+			// or stand on it.
+			mine = { layers: config_layers(uci, dev) };
+			for (let c, cw in carriers)
+				if (c != dev && index(map(config_layers(uci, c), (l) => l.dev), dev) >= 0) {
+					why = 'device ' + dev + ' is under ' + c + ', the device of network ' + cw.net + ', which ' + cw.why;
+					break;
+				}
+			if (why != null) {
+				refuse(why);
+				continue;
+			}
+		} else {
+			if (data == null) {
+				refuse('the uplinks could not be read from netifd, so device ' + dev +
+					' cannot be told apart from them');
+				continue;
+			}
+			mine = uplink_stack(dev);
+			if (mine.why != null) {
+				refuse('the device stack of ' + dev + ' cannot be established: ' + mine.why);
+				continue;
+			}
 		}
 		let mine_devs = map(mine.layers, (l) => l.dev);
 		for (let u in uplinks) {
@@ -3584,7 +4018,8 @@ return { MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force,
 	has_default_route, zones_of, zone_is_uplink, net_device, device_path,
 	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu,
 	ensure_rt_table, drop_rt_table, drop_all_rt_tables, netifd_dump, wan_verdicts, wan_uplinks,
-	stack_refusal, uplink_stack, route_device, claim_admission, reconcile_endpoint_guard, endpoint_literal,
+	stack_refusal, uplink_stack, uplink_envelope, route_device, claim_admission, reconcile_floor,
+	kernel_way_out, config_layers, classify_net, reconcile_endpoint_guard, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
 	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,

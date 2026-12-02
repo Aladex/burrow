@@ -38,7 +38,7 @@
 #            so membership IS the claim "this is a shell script"; .sh is the
 #            extension this repository gives its tooling.
 #
-#   ucode  — everything shipped under usr/bin or ending in .uc.
+#   ucode  — everything shipped under usr/bin or usr/libexec, or ending in .uc.
 #
 # Both read the PAYLOAD TREES — burrow/files, luci-app-burrow/root,
 # luci-app-burrow/htdocs, and each provider's files/ and htdocs/ — and not
@@ -147,7 +147,7 @@ floor_shell() {
 floor_ucode() {
 	payload | while read -r f; do
 		case "$f" in
-			*/usr/bin/*|*.uc) echo "$f" ;;
+			*/usr/bin/*|*/usr/libexec/*|*.uc) echo "$f" ;;
 		esac
 	done
 }
@@ -164,7 +164,7 @@ classify() {
 			*/etc/uci-defaults/*) continue ;;   # floor_shell, `sh -n`
 			*/etc/hotplug.d/*)    continue ;;   # floor_shell, `sh -n`
 			*/lib/netifd/proto/*.sh) continue ;; # floor_shell (*.sh), `sh -n`
-			*/usr/bin/*|*.uc)     continue ;;   # floor_ucode, `ucode -c`
+			*/usr/bin/*|*/usr/libexec/*|*.uc) continue ;; # floor_ucode, `ucode -c`
 			*.json)               continue ;;   # the "Validate all JSON" step
 			*.js)                 continue ;;   # eslint (app and provider plugins)
 			*.LICENSE)            continue ;;   # a bundled dependency's licence

@@ -1,0 +1,28 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// Publish the guard table of burrow's process tunnels (burrow.publish).
+//
+//   burrow-publish boot       from /etc/init.d/burrow-tunnel, before any
+//                             network comes up
+//   burrow-publish update     after a change of claims or engines
+//   burrow-publish uninstall  the package's removal: every claim released,
+//                             the table deleted
+//
+// On a router without process tunnels every mode does nothing. Exits 0 on
+// success, 1 with the reason on stderr otherwise.
+
+'use strict';
+
+const P = require('burrow.publish');
+
+let mode = ARGV[0];
+if (index([ 'boot', 'update', 'uninstall' ], mode) < 0) {
+	warn('usage: burrow-publish boot|update|uninstall\n');
+	exit(2);
+}
+let r = P.publish(mode);
+if (!r.ok) {
+	warn(sprintf('burrow-publish %s: %s\n', mode, r.error || 'failed'));
+	exit(1);
+}
+exit(0);

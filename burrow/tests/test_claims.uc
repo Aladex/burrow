@@ -22,7 +22,7 @@
 
 'use strict';
 
-import { writefile, mkdir, popen, chmod, unlink, symlink } from 'fs';
+import { writefile, readfile, mkdir, popen, chmod, unlink, symlink } from 'fs';
 
 const RUN = getenv('BURROW_RUN_DIR');
 const BIN = RUN + '/claims-bin';
@@ -41,7 +41,9 @@ if (getenv('PVT_CLAIMS_CHILD') != '1') {
 		'    if [ -f "$d/ok-${6}" ]; then n=$(cat "$d/ok-${6}"); [ "$n" -gt 0 ] || exit 1; ' +
 		'echo $((n - 1)) > "$d/ok-${6}"; fi ;;\n' +
 		'  "-j link show master "*) f="$d/members-${5}.json"; [ -f "$f" ] || { echo "[]"; exit 0; } ;;\n' +
-		'  "-j -4 route get "*|"-j -6 route get "*) f="$d/route-${5}.json" ;;\n' +
+		'  "-j -4 route get "*|"-j -6 route get "*) echo "$*" >> "' + BIN + '/route-get.log"; dst=$5; shift 5; ' +
+		'f="$d/route-$dst.json"; ' +
+		'[ "$1" = from ] && f="$d/route-$dst-$4-$2.json" ;;\n' +
 		'  *) exit 1 ;;\n' +
 		'esac\n' +
 		'[ -f "$f" ] && cat "$f" || exit 1\n');
@@ -750,6 +752,238 @@ for (let c in [
 	ok(c.name + ': the uplink\'s own network is refused', all_own && length(res.admitted) == 2, res);
 }
 unlink(BIN + '/current');
+
+// ── before netifd: admission from the configuration alone ────────────────
+// At boot the guards load before netifd has brought anything up: no answer
+// from it, and the bridges may not exist yet. Admission then judges only
+// what the configuration says: the network is LAN-side, has one device,
+// shares it with no other network or instance, and neither that device nor
+// a port the configuration gives it is the configured device of a way out.
+{
+	let net = network({
+		g3: { '.type': 'interface', proto: 'static', device: 'br-g3', ipaddr: '192.168.7.1/24' },
+		g4: { '.type': 'interface', proto: 'static', device: 'br-g4', ipaddr: '192.168.8.1/24' },
+		pw: { '.type': 'interface', proto: 'pppoe', device: 'wan' },
+		d3: { '.type': 'device', name: 'br-g3', type: 'bridge', ports: [ 'lan9' ] },
+		d4: { '.type': 'device', name: 'br-g4', type: 'bridge', ports: [ 'lan8', 'wan' ] }
+	});
+	let uci = config(net);
+	global.MOCK_UCI.firewall.zg.network = [ 'guest', 'g3', 'g4' ];
+	global.MOCK_UCI.firewall.zw.network = [ 'wan', 'wanb', 'pw' ];
+	let res = RT.claim_admission(uci, 'main', [ 'g3', 'g4', 'wan', 'modem' ],
+		{ data: null, config_only: true });
+	ok('before netifd: a LAN-side bridge that does not exist yet is admitted from the configuration',
+		admitted(res, 'g3') == 'br-g3', res);
+	ok('before netifd: a bridge configured with a WAN\'s port is refused, naming the port\'s network',
+		index(refused(res, 'g4') || '', 'is built on wan, which is the device of network') >= 0, res);
+	ok('before netifd: a WAN network is refused', refused(res, 'wan') != null, res);
+	ok('before netifd: the parent of the WAN\'s VLAN (eth1 under eth1.7) is refused, naming the WAN',
+		index(refused(res, 'modem') || '', 'network wan') >= 0, res);
+}
+
+// ── kernel evidence that a claimed device has become a way out ───────────
+// Only the kernel's own route lookups for the router's own traffic are
+// evidence; the configuration never is, whatever it says, and no lookup is
+// made for a packet with a source or an ingress chosen here.
+{
+	let route = function(key, answer) {
+		let f = BIN + '/route-' + key + '.json';
+		if (answer == null)
+			unlink(f);
+		else
+			writefile(f, sprintf('%J', [ answer ]));
+	};
+	let net = network({ guest: { '.type': 'interface', proto: 'dhcp', device: 'br-guest' } });
+	config(net);
+	global.MOCK_UCI.firewall.zw.network = [ 'wan', 'wanb', 'guest' ];
+	ok('a guest turned into a DHCP WAN in the WAN zone, the kernel answering nothing: no evidence',
+		RT.kernel_way_out('br-guest') == null);
+	route('1.1.1.1', { dst: '1.1.1.1', dev: 'eth1.7' });
+	ok('the router\'s own lookup through the WAN: no evidence', RT.kernel_way_out('br-guest') == null);
+	route('1.1.1.1', { dst: '1.1.1.1', dev: 'br-guest' });
+	let ev = RT.kernel_way_out('br-guest');
+	ok('the router\'s own lookup through the guest\'s bridge: evidence that names the lookup',
+		index(ev || '', '1.1.1.1 through br-guest') >= 0, ev);
+	route('1.1.1.1', { dst: '1.1.1.1', dev: 'eth1.7' });
+	for (let src in [ '192.168.1.2', '192.168.1.100' ])
+		route('1.1.1.1-br-lan-' + src, { dst: '1.1.1.1', from: src, iif: 'br-lan', dev: 'br-guest' });
+	unlink(BIN + '/route-get.log');
+	ok('the LAN\'s traffic routed through the guest\'s bridge, the router\'s own through the WAN: no evidence',
+		RT.kernel_way_out('br-guest') == null);
+	let asked = readfile(BIN + '/route-get.log') || '';
+	ok('and only the router\'s own lookups are made (no source, no ingress)',
+		asked != '' && index(asked, ' from ') < 0 && index(asked, ' iif ') < 0, asked);
+	for (let src in [ '192.168.1.2', '192.168.1.100' ])
+		route('1.1.1.1-br-lan-' + src, null);
+	route('1.1.1.1', null);
+	// A claimed device whose stack cannot be walked: what the walk did
+	// establish, and the device itself, are still its stack; a lookup
+	// through anything else is no evidence.
+	writefile(BIN + '/link-br-odd2.json', sprintf('%J', [ { ifname: 'br-odd2', linkinfo: { info_kind: 'frobnicator' } } ]));
+	route('1.1.1.1', { dst: '1.1.1.1', dev: 'eth1.7' });
+	ok('a device of an unknown kind, the router\'s lookup through the WAN: no evidence',
+		RT.kernel_way_out('br-odd2') == null);
+	ok('a device the kernel does not describe, the router\'s lookup through the WAN: no evidence',
+		RT.kernel_way_out('br-missing') == null);
+	route('1.1.1.1', { dst: '1.1.1.1', dev: 'br-missing' });
+	ok('a device the kernel does not describe, the router\'s lookup through it: evidence',
+		RT.kernel_way_out('br-missing') != null);
+	unlink(BIN + '/link-br-odd2.json');
+	route('1.1.1.1', null);
+	config(network({ g2: { '.type': 'interface', proto: 'pppoe', device: 'br-g2' } }));
+	global.MOCK_UCI.firewall.zw.network = [ 'wan', 'wanb', 'g2' ];
+	ok('the configured device of a way-out network, the kernel answering nothing: no evidence',
+		RT.kernel_way_out('br-g2') == null);
+	config();
+	ok('a device in an up uplink\'s stack, the kernel answering nothing: no evidence', RT.kernel_way_out('eth1') == null);
+	ok('no device: no evidence', RT.kernel_way_out(null) == null);
+}
+
+// ── a WAN that names no device ───────────────────────────────────────────
+// Native `proto wwan` names a USB bus, not a device: its handler finds the
+// modem there and its data device at runtime. Before netifd, the bus is
+// resolved through sysfs to the data devices; when it cannot be, the WAN is
+// an unresolved modem and nothing that looks like a modem's data device is
+// admitted. No way-out network is ever left out.
+{
+	const ROOT = RUN + '/claims-root';
+	popen('mkdir -p ' + ROOT + '/sys/bus/usb/devices').close();
+	symlink(ROOT + '/sys/devices/usb1/1-1', ROOT + '/sys/bus/usb/devices/1-1');
+	for (let c in [ [ '1-1', 'resolvable', 'is the device of network wan' ],
+	                [ '9-9', 'not resolvable', 'could not be resolved' ] ]) {
+		let net = network({
+			wan: { '.type': 'interface', proto: 'wwan', bus: c[0] },
+			admin: { '.type': 'interface', proto: 'static', device: 'wwan0', ipaddr: '192.168.100.2/24' }
+		});
+		let uci = config(net);
+		global.MOCK_UCI.firewall.zl.network = [ 'lan', 'admin' ];
+		let res = RT.claim_admission(uci, 'main', [ 'admin', 'guest' ], { data: null, config_only: true });
+		ok('before netifd, a native wwan WAN on bus ' + c[0] + ' (' + c[1] + '): its data device is not admitted',
+			admitted(res, 'admin') == null && index(refused(res, 'admin') || '', c[2]) >= 0, res);
+		ok('before netifd, a native wwan WAN (' + c[1] + '): a separate guest is admitted',
+			admitted(res, 'guest') == 'br-guest', res);
+		res = RT.claim_admission(uci, 'main', [ 'admin' ], { data: { interface: [ DUMP.interface[2] ] } });
+		ok('with netifd, the wwan WAN down (' + c[1] + '): its data device is not admitted either',
+			admitted(res, 'admin') == null, res);
+	}
+}
+
+// An 802.1ad VLAN carries a WAN: its parent is not admitted before netifd.
+{
+	let net = network({
+		qwan: { '.type': 'interface', proto: 'dhcp', device: 'qinq0' },
+		qdev: { '.type': 'device', type: '8021ad', name: 'qinq0', ifname: 'eth3', vid: '100' },
+		e3: { '.type': 'interface', proto: 'static', device: 'eth3', ipaddr: '10.33.0.1/24' }
+	});
+	let uci = config(net);
+	global.MOCK_UCI.firewall.zl.network = [ 'lan', 'e3' ];
+	global.MOCK_UCI.firewall.zw.network = [ 'wan', 'wanb', 'qwan' ];
+	let res = RT.claim_admission(uci, 'main', [ 'e3' ], { data: null, config_only: true });
+	ok('before netifd: the parent of an 802.1ad WAN VLAN is refused, naming it',
+		index(refused(res, 'e3') || '', 'under qinq0') >= 0, res);
+}
+
+// Only a route that sends traffic somewhere makes a network an uplink for
+// admission. A blackhole, unreachable, prohibit or throw default drops or
+// hands back; a unicast default in a table that nothing selects for other
+// traffic sends nothing of anyone else's.
+for (let c in [
+	[ 'a blackhole default in table 1234', { type: 'blackhole', table: '1234' }, null, false ],
+	[ 'an unreachable default', { type: 'unreachable' }, null, false ],
+	[ 'a prohibit default', { type: 'prohibit' }, null, false ],
+	[ 'a throw default in table 1234', { type: 'throw', table: '1234' }, null, false ],
+	[ 'a unicast default in table 1234 that no rule selects', { table: '1234', gateway: '192.168.3.254' }, null, false ],
+	[ 'a unicast default in table 1234 that a rule selects for the LAN', { table: '1234', gateway: '192.168.3.254' },
+		{ '.type': 'rule', in: 'lan', lookup: '1234' }, true ],
+	[ 'a unicast default in table 1234 that a rule selects only for the guest\'s own traffic',
+		{ table: '1234', gateway: '192.168.3.254' }, { '.type': 'rule', in: 'guest', lookup: '1234' }, false ],
+	[ 'a unicast default in main', { gateway: '192.168.3.254' }, null, true ]
+]) {
+	let extra = { gr: { '.type': 'route', interface: 'guest', target: '0.0.0.0/0', ...c[1] } };
+	if (c[2])
+		extra.rl = c[2];
+	let uci = config(network(extra));
+	let st = RT.classify_net(uci, 'guest', null).state;
+	ok(c[0] + ' on the guest: ' + (c[3] ? 'an uplink' : 'not an uplink') + ' for admission', (st == 'uplink') == c[3], st);
+	ok(c[0] + ' on the guest: no withdrawal evidence by itself', RT.kernel_way_out('br-guest') == null);
+}
+{
+	let uci = config(network({ guest: { '.type': 'interface', proto: 'static', device: 'br-guest',
+		gateway: '192.168.3.254' } }));
+	ok('a gateway on the guest itself: an uplink for admission', RT.classify_net(uci, 'guest', null).state == 'uplink');
+	ok('a gateway on the guest itself: no withdrawal evidence by itself', RT.kernel_way_out('br-guest') == null);
+}
+
+// ── the classifier's consequences for admission ──────────────────────────
+// A static network with an IPv6 gateway, in a zone that neither masquerades
+// nor is named wan, is the household's IPv6 uplink: neither it nor anything
+// on its device is admitted, before netifd or after.
+{
+	let net = network({
+		uplink6: { '.type': 'interface', proto: 'static', device: 'eth1', ip6addr: '2001:db8:1::5/64',
+			ip6gw: '2001:db8:1::1' },
+		over6: { '.type': 'interface', proto: 'static', device: 'br-o6', ipaddr: '10.66.6.1/24' },
+		do6: { '.type': 'device', type: 'bridge', name: 'br-o6', ports: [ 'eth1' ] }
+	});
+	let uci = config(net);
+	global.MOCK_UCI.firewall.zi = { '.type': 'zone', name: 'inside', network: [ 'uplink6', 'over6' ] };
+	let res = RT.claim_admission(uci, 'main', [ 'uplink6', 'over6', 'guest' ], { data: null, config_only: true });
+	ok('before netifd: a static IPv6 uplink (ip6gw, zone inside) is refused', index(refused(res, 'uplink6') || '',
+		'gateway') >= 0, res);
+	ok('before netifd: a bridge over its device is refused', refused(res, 'over6') != null, res);
+	ok('before netifd: the guest is admitted beside it', admitted(res, 'guest') == 'br-guest', res);
+	res = RT.claim_admission(uci, 'main', [ 'uplink6' ], { data: DUMP });
+	ok('with netifd: the static IPv6 uplink is refused too', index(refused(res, 'uplink6') || '', 'gateway') >= 0, res);
+}
+// What is not known to stay inside the router is refused, from netifd's
+// answer and from the configuration alike: an interface of a protocol not
+// known here on the WAN VLAN, and a configured one on the DSA port.
+{
+	let net = network();
+	delete net.wan;
+	delete net.wanb;
+	let uci = config(net);
+	let dump = { interface: [ DUMP.interface[2], { interface: 'dyn', up: true, proto: 'frobnicate',
+		l3_device: 'eth1.7', device: 'eth1.7' } ] };
+	let res = RT.claim_admission(uci, 'main', [ 'modem', 'guest' ], { data: dump });
+	ok('a netifd interface of an unknown protocol on eth1.7: its VLAN parent is refused',
+		index(refused(res, 'modem') || '', 'uplink dyn') >= 0, res);
+	ok('and a separate guest is admitted', admitted(res, 'guest') == 'br-guest', res);
+	net = network({ mystery: { '.type': 'interface', proto: 'frobnicate', device: 'wan' },
+		g2: { '.type': 'interface', proto: 'static', device: 'br-g2', ipaddr: '192.168.5.1/24' },
+		dg2: { '.type': 'device', type: 'bridge', name: 'br-g2', ports: [ 'lan4', 'wan' ] } });
+	delete net.wanb;
+	uci = config(net);
+	global.MOCK_UCI.firewall.zg.network = [ 'guest', 'g2' ];
+	res = RT.claim_admission(uci, 'main', [ 'g2', 'guest' ], { data: null, config_only: true });
+	ok('before netifd: a bridge over the device of a configured network of an unknown protocol is refused',
+		index(refused(res, 'g2') || '', 'network mystery') >= 0, res);
+}
+// A plain USB Ethernet LAN beside networks that are no unresolved modem.
+for (let c in [
+	[ 'a disabled native wwan modem', { wwanx: { '.type': 'interface', proto: 'wwan', bus: '9-9', disabled: '1' } } ],
+	[ 'DS-Lite over a DHCPv6 underlay', { dsl: { '.type': 'interface', proto: 'dslite', tunlink: 'wan6',
+		peeraddr: '2001:db8::af7' }, wan6: { '.type': 'interface', proto: 'dhcpv6', device: 'eth1' } } ],
+	[ 'batman-adv', { bat0: { '.type': 'interface', proto: 'batadv', gw_mode: 'off' } } ],
+	[ 'a relay of the LAN and the Wi-Fi', { rep: { '.type': 'interface', proto: 'relay', network: [ 'lan', 'wifi' ] } } ]
+]) {
+	let net = network({ usbnet: { '.type': 'interface', proto: 'static', device: 'usb0', ipaddr: '10.44.4.1/24' },
+		...c[1] });
+	let uci = config(net);
+	global.MOCK_UCI.firewall.zl.network = [ 'lan', 'usbnet' ];
+	global.MOCK_UCI.firewall.zw.network = [ 'wan', 'wanb', 'dsl', 'wan6' ];
+	let res = RT.claim_admission(uci, 'main', [ 'usbnet' ], { data: null, config_only: true });
+	ok('before netifd, a USB Ethernet LAN beside ' + c[0] + ': admitted', admitted(res, 'usbnet') == 'usb0', res);
+}
+{
+	let net = network({ usbnet: { '.type': 'interface', proto: 'static', device: 'usb0', ipaddr: '10.44.4.1/24' },
+		wwanx: { '.type': 'interface', proto: 'wwan', bus: '9-9' } });
+	let uci = config(net);
+	global.MOCK_UCI.firewall.zl.network = [ 'lan', 'usbnet' ];
+	let res = RT.claim_admission(uci, 'main', [ 'usbnet' ], { data: null, config_only: true });
+	ok('before netifd, the same USB LAN beside an enabled wwan modem that does not resolve: refused',
+		index(refused(res, 'usbnet') || '', 'could not be resolved') >= 0, res);
+}
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL CLAIM ADMISSION TESTS PASSED');
 exit(fails ? 1 : 0);

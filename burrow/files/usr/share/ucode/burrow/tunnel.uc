@@ -105,6 +105,20 @@ function alloc_of(rec) {
 	return out;
 }
 
+// Whether instance `name` is a process tunnel's, from the committed
+// configuration alone (the publisher decides this at boot, without loading
+// any provider): its interface is `proto burrowtun`, or, before that
+// interface is written (claims are committed and published first), the
+// instance says `option tunnel 'process'`.
+function is_process(uci, name) {
+	if (uci.get('burrow', name) != 'instance')
+		return false;
+	if (uci.get('burrow', name, 'tunnel') == 'process')
+		return true;
+	let iface = _common.load_settings(uci, name).interface;
+	return iface != null && uci.get('network', iface, 'proto') == PROTO.process;
+}
+
 // ── The protected profile of a process instance ──────────────────────────
 
 // The values a process instance runs with whatever its configuration says:
@@ -198,5 +212,5 @@ return {
 	PROTO, SECTION_PREFIX,
 	kind, proto_of, is_tunnel_proto, section_type, is_section_type, is_own_section, section, configured,
 	alloc_of,
-	force, force_profile, validate_profile, table_id
+	force, force_profile, validate_profile, table_id, is_process
 };

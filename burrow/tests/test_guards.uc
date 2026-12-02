@@ -1,0 +1,265 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// The renderer of `table inet burrow` (burrow.guards): the guards of the
+// protected networks of process tunnels and the egress filter of their
+// engines, as one nft batch that replaces the table atomically and carries
+// its own epoch.
+//
+// The rules every rendering keeps, and the static check enforces:
+//
+//   * a base chain has policy accept and nothing but jumps on a positive
+//     match of an identity burrow owns: `iifname @protected_devs`,
+//     `oifname @protected_devs`, `meta skuid <engine uid>`;
+//   * no negated test anywhere, and no drop or reject in a base chain;
+//   * protocols by number (`meta l4proto 4` is IPv4-in-IP);
+//   * the engine's egress has no loopback exemption.
+//
+// Run via tests/run.sh; the same tables are loaded into a real kernel by
+// tests/netns/run.sh.
+
+'use strict';
+
+const G = require('burrow.guards');
+
+let fails = 0;
+function ok(label, cond, detail) {
+	if (cond) {
+		printf('ok   %s\n', label);
+	} else {
+		fails++;
+		printf('FAIL %s\n', label);
+		if (detail != null)
+			printf('       - %s\n', (type(detail) == 'string') ? detail : sprintf('%J', detail));
+	}
+}
+function has(text, piece) {
+	return index(text, piece) >= 0;
+}
+// The lines of chain `name` in a rendered batch, read independently of the
+// module: from its opening line to the first lone closing brace.
+function chain_lines(text, name) {
+	let lines = split(text, '\n');
+	let i = index(lines, '\tchain ' + name + ' {');
+	if (i < 0)
+		return null;
+	let out = [];
+	i++;
+	while (i < length(lines) && lines[i] != '\t}') {
+		if (trim(lines[i]) != '')
+			push(out, trim(lines[i]));
+		i++;
+	}
+	return out;
+}
+
+function eq_chain(name, text, want) {
+	let got = chain_lines(text, name);
+	ok('chain ' + name + ': ' + join(' | ', want), sprintf('%J', got) == sprintf('%J', want), { got: got });
+}
+
+const MODEL = {
+	epoch: 7,
+	uid: 427,
+	claims: [
+		{ instance: 'main', dev: 'br-guest', tun: 'pv_main', dns4: '94.140.14.14' },
+		{ instance: 'main', dev: 'br-iot', tun: 'pv_main', dns4: '94.140.14.14' },
+		{ instance: 'kids', dev: 'br-kids', tun: 'pv_kids', dns4: null }
+	],
+	engines: [
+		{ instance: 'main', bound_if: 'ds-wan_4', endpoints: [ { addr: '185.199.0.10', port: 443 } ],
+			envelope: [ { dev: 'eth1', family: 'ipv6', addr: '2001:db8::af7', proto: 4 } ] },
+		{ instance: 'kids', bound_if: 'eth2', endpoints: [ { addr: '198.51.100.20', port: 443 } ],
+			envelope: [ { dev: 'eth2', family: 'ipv4', addr: '198.51.100.99', proto: 4 } ] }
+	]
+};
+
+// ── the full batch ───────────────────────────────────────────────────────
+{
+	let t = G.render(MODEL);
+	ok('the batch replaces the table in one transaction',
+		index(t, 'table inet burrow {}\ndelete table inet burrow\ntable inet burrow {') == 0, t);
+	ok('and names its own epoch: a counter and the table comment',
+		has(t, '\tcounter burrow_epoch_7 {\n\t}') && match(t, /\tcomment "burrow epoch 7 [0-9a-f]{8}"/) != null, t);
+	ok('the drop counter is declared', has(t, '\tcounter burrow_engine_drops {\n\t}'), t);
+	ok('protected_devs holds the admitted devices',
+		has(t, 'set protected_devs {\n\t\ttype ifname\n\t\telements = { "br-guest", "br-iot", "br-kids" }'), t);
+	ok('protect_pairs maps each device to its own tunnel only',
+		has(t, 'elements = { "br-guest" . "pv_main", "br-iot" . "pv_main", "br-kids" . "pv_kids" }'), t);
+	ok('protect_rpairs is the reverse direction',
+		has(t, 'elements = { "pv_main" . "br-guest", "pv_main" . "br-iot", "pv_kids" . "br-kids" }'), t);
+	ok('the DNS map holds a resolver only where one is known',
+		has(t, 'map protect_dns4 {\n\t\ttype ifname : ipv4_addr\n\t\telements = { "br-guest" : 94.140.14.14, ' +
+			'"br-iot" : 94.140.14.14 }'), t);
+	ok('the engine endpoints, by address and port',
+		has(t, 'set engine_ep4 {\n\t\ttype ipv4_addr . inet_service\n\t\telements = { 185.199.0.10 . 443, ' +
+			'198.51.100.20 . 443 }'), t);
+	ok('the engines\' bound devices', has(t, 'set engine_if {\n\t\ttype ifname\n\t\telements = { "ds-wan_4", "eth2" }'), t);
+	ok('the IPv4-in-IPv6 envelope: device, remote, protocol 4',
+		has(t, 'set engine_env6 {\n\t\ttype ifname . ipv6_addr . inet_proto\n\t\telements = { "eth1" . 2001:db8::af7 . 4 }'), t);
+	ok('the IPv4-in-IPv4 envelope', has(t, 'set engine_env4 {\n\t\ttype ifname . ipv4_addr . inet_proto\n\t\t' +
+		'elements = { "eth2" . 198.51.100.99 . 4 }'), t);
+
+	eq_chain('protect_fwd', t, [
+		'type filter hook forward priority filter - 20; policy accept;',
+		'iifname @protected_devs jump protect_out',
+		'oifname @protected_devs jump protect_back' ]);
+	eq_chain('protect_out', t, [
+		'iifname . oifname @protect_pairs accept',
+		'reject with icmpx type admin-prohibited' ]);
+	eq_chain('protect_back', t, [
+		'iifname . oifname @protect_rpairs accept',
+		'drop' ]);
+	eq_chain('protect_pre', t, [
+		'type nat hook prerouting priority dstnat - 5; policy accept;',
+		'iifname @protected_devs jump protect_dns' ]);
+	eq_chain('protect_dns', t, [
+		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4' ]);
+	eq_chain('protect_in', t, [
+		'type filter hook input priority filter - 5; policy accept;',
+		'iifname @protected_devs jump protect_in_check' ]);
+	eq_chain('protect_in_check', t, [
+		'tcp dport 53 reject with tcp reset',
+		'udp dport 53 reject' ]);
+	eq_chain('engine_out', t, [
+		'type filter hook output priority filter - 10; policy accept;',
+		'meta skuid 427 jump engine_egress' ]);
+	eq_chain('engine_egress', t, [
+		'oifname @engine_if ip daddr . tcp dport @engine_ep4 accept',
+		'oifname @engine_if ip daddr . udp dport @engine_ep4 accept',
+		'oifname . ip6 daddr . meta l4proto @engine_env6 accept',
+		'oifname . ip daddr . meta l4proto @engine_env4 accept',
+		'counter name burrow_engine_drops drop' ]);
+	let p = G.check(t, MODEL);
+	ok('the full batch passes the static check, against its own model', length(p) == 0, p);
+}
+
+// ── shapes ───────────────────────────────────────────────────────────────
+{
+	let t = G.render({ epoch: 1, uid: 427, claims: MODEL.claims, engines: [] });
+	ok('claims and no admitted engine: the engine filter is still there, admitting nothing',
+		has(t, 'meta skuid 427 jump engine_egress') && has(t, 'set engine_ep4 {\n\t\ttype ipv4_addr . inet_service\n\t}'),
+		t);
+	t = G.render({ epoch: 1, uid: null, claims: MODEL.claims, engines: [] });
+	ok('no engine user: no engine chains at all', !has(t, 'skuid') && !has(t, 'engine_egress'), t);
+	ok('and the protect chains stay', has(t, 'chain protect_fwd'), t);
+	ok('no claims and no engines: nothing to render', G.render({ epoch: 1, uid: 427, claims: [], engines: [] }) == null);
+}
+
+// ── inputs that are not what they claim are left out ─────────────────────
+{
+	let t = G.render({ epoch: 2, uid: 427, claims: [
+		{ instance: 'a', dev: 'br-guest', tun: 'pv_a', dns4: '94.140.14.14' },
+		{ instance: 'a', dev: 'bad"dev', tun: 'pv_a' },
+		{ instance: 'a', dev: 'br-x', tun: 'pv_a', dns4: '1.2.3.4; drop' },
+		{ instance: 'a', dev: 'thisnameiswaytoolong', tun: 'pv_a' }
+	], engines: [ { instance: 'a', bound_if: 'eth1', endpoints: [ { addr: '1.2.3.4 } drop {', port: 443 },
+		{ addr: '192.0.2.1', port: 70000 } ], envelope: [ { dev: 'eth1', family: 'ipv6', addr: 'nonsense', proto: 4 } ] } ] });
+	ok('an ifname with a quote is never rendered', !has(t, 'bad'), t);
+	ok('nor one longer than 15 characters', !has(t, 'thisnameis'), t);
+	ok('a resolver that is no address is left out, the device stays', has(t, '"br-x"') && !has(t, '1.2.3.4;'), t);
+	ok('an endpoint that is no address, or a port out of range, is left out', !has(t, '} drop {') && !has(t, '70000'), t);
+	ok('an envelope element that is no address is left out', !has(t, 'nonsense'), t);
+	ok('and the result still passes the check', length(G.check(t)) == 0, G.check(t));
+	ok('an engine uid of 0 renders no engine filter', !has(G.render({ epoch: 1, uid: 0, claims: MODEL.claims,
+		engines: [] }), 'skuid'));
+}
+
+// ── the minimal fallback batch ───────────────────────────────────────────
+{
+	let t = G.render_fallback(MODEL);
+	ok('the fallback replaces the table too, with its epoch',
+		index(t, 'table inet burrow {}\ndelete table inet burrow\ntable inet burrow {') == 0 &&
+		has(t, 'counter burrow_epoch_7 {'), t);
+	ok('and only the device set: no maps, no pairs, no engine sets', has(t, 'set protected_devs') &&
+		!has(t, 'map ') && !has(t, 'protect_pairs') && !has(t, 'engine_ep4') && !has(t, 'engine_if'), t);
+	ok('the engine uid stays confined: everything of it is dropped and counted', has(t, 'counter burrow_engine_drops {'),
+		t);
+	eq_chain('engine_out', t, [
+		'type filter hook output priority filter - 10; policy accept;',
+		'meta skuid 427 jump engine_egress' ]);
+	eq_chain('engine_egress', t, [ 'counter name burrow_engine_drops drop' ]);
+	eq_chain('protect_fwd', t, [
+		'type filter hook forward priority filter - 20; policy accept;',
+		'iifname @protected_devs jump protect_out',
+		'oifname @protected_devs jump protect_back' ]);
+	eq_chain('protect_out', t, [ 'reject with icmpx type admin-prohibited' ]);
+	eq_chain('protect_back', t, [ 'drop' ]);
+	eq_chain('protect_in_check', t, [ 'tcp dport 53 reject with tcp reset', 'udp dport 53 reject' ]);
+	ok('the fallback passes the check', length(G.check(t, MODEL)) == 0, G.check(t, MODEL));
+	let nou = G.render_fallback({ ...MODEL, uid: null });
+	ok('a fallback without an engine user has no engine chain', !has(nou, 'skuid'), nou);
+	ok('no claims: no fallback either', G.render_fallback({ epoch: 1, uid: 427, claims: [], engines: [] }) == null);
+}
+
+// ── the static check catches what must never be loaded ───────────────────
+{
+	let base = G.render(MODEL);
+	for (let c in [
+		[ 'a negated identity in a base chain', 'meta skuid 427 jump engine_egress',
+			'meta skuid != 427 jump engine_egress' ],
+		[ 'a drop in a base chain', 'oifname @protected_devs jump protect_back',
+			'oifname @protected_devs jump protect_back\n\t\tdrop' ],
+		[ 'a base chain with policy drop', 'type filter hook forward priority filter - 20; policy accept;',
+			'type filter hook forward priority filter - 20; policy drop;' ],
+		[ 'a base chain matching something other than an owned identity', 'iifname @protected_devs jump protect_dns',
+			'ip daddr 0.0.0.0/0 jump protect_dns' ],
+		[ 'a loopback exemption in the engine egress', 'oifname @engine_if ip daddr . tcp dport @engine_ep4 accept',
+			'oifname "lo" accept\n\t\toifname @engine_if ip daddr . tcp dport @engine_ep4 accept' ],
+		[ 'a negated test in a regular chain', 'iifname . oifname @protect_pairs accept',
+			'iifname != "x" iifname . oifname @protect_pairs accept' ],
+		[ 'a protocol by name that means something else', 'oifname . ip daddr . meta l4proto @engine_env4 accept',
+			'meta l4proto ipip accept' ],
+		[ 'a negated test in a chain whose rules hold braces', 'th dport 53 dnat ip to iifname map @protect_dns4',
+			'th dport != 53 dnat ip to iifname map @protect_dns4' ]
+	]) {
+		let bad = replace(base, c[1], c[2]);
+		ok('the check refuses ' + c[0], bad != base && length(G.check(bad)) > 0, G.check(bad));
+	}
+}
+
+// ── the check is a closed grammar, not a recogniser ──────────────────────
+// Valid nft that the kernel would load, each of which the check must refuse
+// before anything is loaded: a base chain on one line, a comment before a
+// chain's hook, verdict maps, uid ranges, and text it does not know at all.
+{
+	let base = G.render(MODEL);
+	let tail = function(extra) {
+		return replace(base, /\}\n$/, extra + '}\n');
+	};
+	for (let c in [
+		[ 'a one-line base chain that drops everything',
+			'table inet burrow { chain ordinary { type filter hook output priority -300; policy accept; drop; }; }\n' ],
+		[ 'a chain whose hook follows a comment, then drops',
+			tail('\tchain sneaky {\n\t\t# a comment first\n\t\ttype filter hook output priority -300; policy accept;\n\t\tdrop\n\t}\n') ],
+		[ 'a forward chain with a verdict map that drops',
+			tail('\tchain sneaky {\n\t\t# x\n\t\ttype filter hook forward priority -300; policy accept;\n' +
+				'\t\tmeta nfproto vmap { ipv4 : drop, ipv6 : drop }\n\t}\n') ],
+		[ 'a uid range that takes root and every user',
+			tail('\tchain sneaky {\n\t\t# x\n\t\ttype filter hook output priority -300; policy accept;\n' +
+				'\t\tmeta skuid 0-4294967294 drop\n\t}\n') ],
+		[ 'an extra rule in a known chain', replace(base, '\t\tudp dport 53 reject\n', '\t\tudp dport 53 reject\n\t\tdrop\n') ],
+		[ 'a known chain redefined', tail('\tchain protect_fwd {\n\t\ttype filter hook forward priority filter - 20; policy accept;\n\t\tdrop\n\t}\n') ],
+		[ 'text the grammar does not know', tail('\tflowtable ft {\n\t\thook ingress priority 0;\n\t}\n') ],
+		[ 'a rule spread over two lines', replace(base, '\t\tudp dport 53 reject\n', '\t\tudp dport 53 \\\n\t\treject\n') ],
+		[ 'a negation spelled with a keyword', replace(base, 'meta skuid 427 jump engine_egress',
+			'meta skuid ne 427 jump engine_egress') ],
+		[ 'nothing at all', '' ],
+		[ 'only the header', 'table inet burrow {}\ndelete table inet burrow\n' ],
+		[ 'a second table', base + 'table inet other {\n}\n' ]
+	]) {
+		let p = G.check(c[1], MODEL);
+		ok('the check refuses ' + c[0], length(p) > 0, p);
+	}
+	// Against the model: the identities in the table must be the admitted
+	// ones.
+	let other_uid = G.render({ ...MODEL, uid: 0 + 1000 });
+	ok('the check refuses an engine uid that is not the model\'s', length(G.check(other_uid, MODEL)) > 0);
+	let other_dev = G.render({ ...MODEL, claims: [ ...MODEL.claims, { instance: 'x', dev: 'eth1', tun: 'pv_x' } ] });
+	ok('the check refuses a protected device the model does not admit', length(G.check(other_dev, MODEL)) > 0);
+	ok('the check refuses an endpoint the model does not admit', length(G.check(G.render({ ...MODEL, engines: [
+		{ instance: 'main', bound_if: 'eth9', endpoints: [ { addr: '203.0.113.1', port: 443 } ], envelope: [] } ] }),
+		MODEL)) > 0);
+}
+
+printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL GUARD RENDER TESTS PASSED');
+exit(fails ? 1 : 0);
