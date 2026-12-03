@@ -91,6 +91,9 @@ MOCKS="$REPO/burrow/tests/mocks"
 BIN=/opt/trusttunnel_client/trusttunnel_client
 TOP=/tmp/burrow-tunnel
 export BURROW_TUNNEL_DIR="$TOP"
+# The directories of the caller's environment are not in this root: the
+# run directory is the default (/tmp), the state directory set where needed.
+unset BURROW_RUN_DIR BURROW_STATE_DIR
 
 fails=0
 passes=0
@@ -494,6 +497,15 @@ P2b=$(engine_pid)
 if [ -n "$P2b" ] && [ "$P2b" != "$P2" ] && [ -f "$CFG2" ] && tr '\0' ' ' < "/proc/$P2b/cmdline" | grep -q "$CFG2"; then
 	ok "procd lost the engine: started again ($P2 -> $P2b) on its configuration, still there"
 else fail 'procd lost the engine: started again on its configuration, still there' "$R / $P2b / $(ls "$TOP/pv_main")"; fi
+# The recovery's SIGHUP (dead_path): the engine reconnects and goes on, the
+# same process; its identity, start time included, is unchanged.
+st0=$(cut -d' ' -f22 "/proc/$P2b/stat" 2>/dev/null)
+R=$(eng -D cmd=signal -D pid="$P2b" -D sig=HUP)
+sleep 0.2
+if [ "$R" = true ] && [ -d "/proc/$P2b" ] && [ "$(cut -d' ' -f22 "/proc/$P2b/stat" 2>/dev/null)" = "$st0" ] &&
+	[ "$(sed -n 's/^State:[[:space:]]*\([A-Z]\).*/\1/p' "/proc/$P2b/status")" != Z ]; then
+	ok "the recovery's SIGHUP: the engine ($P2b, the engine user's) goes on as the same process"
+else fail "the recovery's SIGHUP leaves the engine running as the same process" "$R / $(cat "/proc/$P2b/status" 2>/dev/null | head -3)"; fi
 # procd starts the next generation as root: refused after its start, stopped.
 intent eth7
 CFG3=$CFG
@@ -546,6 +558,49 @@ chown 428 /tmp/hand
 R=$(BURROW_TUNNEL_DIR=/tmp/hand/burrow-tunnel eng -D cmd=ensure -D iface=pv_main)
 case "$R" in *'"why"'*'owned by root'*) ok 'an ancestor of another user is refused' ;;
 	*) fail 'an ancestor of another user is refused' "$R" ;; esac
+
+# ── the bounded commands' files: no name another user makes is used ────
+# The run directory is /tmp; the engine user plants names where root's
+# bounded commands (the recovery's, the status's, the probe's) keep their
+# files.
+ms_of() { sed -n 's/.*"ms": \([0-9]*\).*/\1/p'; }
+rm -rf /tmp/burrow
+R=$(eng -D cmd=bounded -D plant=dir)
+case "$R" in *'"planted": 0'*'"ran": false'*"is not this process's user's"*)
+	[ "$(echo "$R" | ms_of)" -lt 2000 ] && ok 'the private directory made first by the engine user (a pipe in it at the next output'"'"'s path): refused at once, said so, the command not run' ||
+		fail 'the private directory made first by the engine user: refused at once' "$R" ;;
+	*) fail 'the private directory made first by the engine user (a pipe in it at the next output'"'"'s path): refused at once, said so, the command not run' "$R" ;; esac
+[ "$(stat -c %u /tmp/burrow)" = 427 ] && ok 'and it is not taken over' || fail 'and it is not taken over' "$(stat -c '%u %a' /tmp/burrow)"
+R=$(eng -D cmd=bounded -D plant=dir -D what=drops)
+[ "$(echo "$R" | ms_of)" -lt 2000 ] && case "$R" in *'"res": null'*) true ;; *) false ;; esac &&
+	ok "the status's read of the drop counter beside it: no count, at once" || fail "the status's read of the drop counter beside it: no count, at once" "$R"
+rm -rf /tmp/burrow
+R=$(eng -D cmd=bounded)
+case "$R" in *'"code": 0'*'"stdout": "x\n"'*)
+	[ "$(stat -c '%u %a' /tmp/burrow)" = '0 700' ] && ok "made by root's first bounded command: root's, 0700; the command runs" ||
+		fail "made by root's first bounded command: root's, 0700" "$(stat -c '%u %a' /tmp/burrow)" ;;
+	*) fail "made by root's first bounded command: root's, 0700; the command runs" "$R" ;; esac
+R=$(eng -D cmd=bounded -D plant=in_dir)
+case "$R" in *'"planted": 0'*) fail 'the engine user cannot make a name in it' "$R" ;;
+	*'"code": 0'*'"stdout": "x\n"'*) ok 'the engine user cannot make a name in it, and the command runs' ;;
+	*) fail 'the engine user cannot make a name in it, and the command runs' "$R" ;; esac
+R=$(eng -D cmd=bounded -D plant=old)
+case "$R" in *'"planted": 0'*'"code": 0'*'"stdout": "x\n"'*)
+	[ "$(echo "$R" | ms_of)" -lt 2000 ] && ok 'a pipe the engine user planted in /tmp at the old name of the output: not used, the command runs' ||
+		fail 'a pipe the engine user planted in /tmp at the old name: not used' "$R" ;;
+	*) fail 'a pipe the engine user planted in /tmp at the old name of the output: not used, the command runs' "$R" ;; esac
+R=$(eng -D cmd=bounded -D plant=old -D what=drops)
+case "$R" in *'"planted": 0'*'"res": null'*)
+	[ "$(echo "$R" | ms_of)" -lt 2000 ] && ok "the status's read of the drop counter, a pipe planted at the old name of its output: answered at once" ||
+		fail "the status's read of the drop counter, a pipe planted at the old name: answered at once" "$R" ;;
+	*) fail "the status's read of the drop counter, a pipe planted at the old name of its output: answered at once" "$R" ;; esac
+rm -rf /tmp/burrow /tmp/burrow_out_*
+R=$(eng -D cmd=recover_state)
+case "$R" in *'"planted": 0'*'"state": null'*)
+	[ "$(echo "$R" | ms_of)" -lt 2000 ] && ok "a pipe the engine user planted at the recovery state's name in /tmp: not read, answered at once" ||
+		fail "a pipe the engine user planted at the recovery state's name in /tmp: answered at once" "$R" ;;
+	*) fail "a pipe the engine user planted at the recovery state's name in /tmp: not read, answered at once" "$R" ;; esac
+rm -rf /tmp/burrow /tmp/burrow_recover_*
 
 echo
 echo "$passes passed, $fails failed"

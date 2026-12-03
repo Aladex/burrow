@@ -324,9 +324,20 @@ function gen_of(cmd) {
 	return null;
 }
 
-// How long an engine procd gave up on is not admitted again (the recovery
-// decides more; this only keeps the publisher from restarting it at once).
-const GAVE_UP_BACKOFF_S = 300;
+// How long an engine procd gave up on is not admitted again: 60 s after a
+// give-up, doubling with each give-up within an hour of the one before, at
+// most 30 min. The recovery (burrow.recover, process_down) runs the
+// credential ladder meanwhile and lifts the wait once it has fetched new
+// credentials (lift_backoff).
+const GAVE_UP_FIRST_S = 60, GAVE_UP_MOST_S = 1800, GAVE_UP_SPAN_S = 3600;
+
+// The wait after give-up number `n` (1 for the first).
+function gave_up_wait(n) {
+	let wait = GAVE_UP_FIRST_S;
+	for (let i = 1; i < n && wait < GAVE_UP_MOST_S; i++)
+		wait *= 2;
+	return (wait > GAVE_UP_MOST_S) ? GAVE_UP_MOST_S : wait;
+}
 
 // 7. The engines: procd's burrow-engines service made to run exactly the
 // admitted engines (`starts`: { <iface>: { instance, gen, argv, env } }).
@@ -508,9 +519,14 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 		if (i == null)
 			continue;
 		if (i.running !== true && i.respawn == null) {
-			_common.log(sprintf('%s: procd gave up on the engine', n));
+			let k = (type(inst.gave_up_at) == 'int' && now - inst.gave_up_at < GAVE_UP_SPAN_S &&
+				type(inst.gave_ups) == 'int') ? inst.gave_ups + 1 : 1;
 			inst.gave_up_at = now;
-			inst.backoff_until = now + GAVE_UP_BACKOFF_S;
+			// The generation procd gave up on: what the recovery may act on.
+			inst.gave_up_gen = want.gen;
+			inst.gave_ups = k;
+			inst.backoff_until = now + gave_up_wait(k);
+			_common.log(sprintf('%s: procd gave up on the engine; not started again for %d s', n, gave_up_wait(k)));
 			continue;
 		}
 		if (type(i.pid) != 'int' || i.pid <= 0)
@@ -530,7 +546,12 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 				owed[iface] = true;
 			continue;
 		}
-		inst.engine = { gen: want.gen, ...id };
+		// `since`: when it was first seen (wall clock); `restarts`: how
+		// often a process of the same generation was seen replaced.
+		let was = inst.engine;
+		let same = type(was) == 'object' && was.gen == want.gen;
+		inst.engine = { gen: want.gen, ...id, since: now,
+			restarts: (same ? ((type(was.restarts) == 'int') ? was.restarts : 0) + ((was.pid != i.pid) ? 1 : 0) : 0) };
 		own[iface] = { iface: iface, kind: 'process', engine: 'trusttunnel', device: iface, uid: user.uid,
 			state: 'active' };
 		own_dirty = true;
@@ -591,6 +612,8 @@ function publish_locked(mode, opts) {
 			own = ol.own;
 			pre.own_bad = false;
 			delete ps.own_bad;
+			delete ps.own_bad_at;
+			delete ps.own_bad_slow;
 		} else {
 			if (keep == null)
 				keep = 'it cannot be set aside';
@@ -599,9 +622,16 @@ function publish_locked(mode, opts) {
 			if (ps.own_bad != own_trouble)
 				_common.log(own_trouble);
 			ps.own_bad = own_trouble;
+			// Kept only because the engine user fails its check: a cause
+			// that does not pass on its own, so the tick asks again at a
+			// slower pace (engines_recorded).
+			ps.own_bad_at = now;
+			ps.own_bad_slow = (index(keep, 'the engine user fails its check') == 0);
 		}
 	} else {
 		delete ps.own_bad;
+		delete ps.own_bad_at;
+		delete ps.own_bad_slow;
 	}
 
 	// 2. Claims.
@@ -934,12 +964,70 @@ function commit_activation(name, claims, tun, epoch) {
 	});
 }
 
-// Whether anything of an engine is recorded: a stop debt or an engine in
-// pubstate, or an ownership record (or a record file that cannot be read).
-// Reads two files and nothing else: the daemon's tick asks it.
-function engines_recorded() {
-	let ol = load_own();
-	return engine_traces(load_json(PUBSTATE) || {}, ol.own, ol.bad);
+// Runs `fn` under the publication lock, waiting for it at most `wait_ms`
+// (and never past the deadline in force): { held: true, value } or
+// { held: false } when it could not be taken. For what must not interleave
+// with a publication (the recovery's check of the engine and its signal).
+// `fn` must not publish: the lock is not taken twice.
+function under_lock(fn, wait_ms) {
+	let lock = null;
+	for (let waited = 0; !lock; waited += 20) {
+		lock = _common.acquire_owned_lock(LOCK);
+		if (lock || waited >= wait_ms || _common.expired())
+			break;
+		sleep(20);
+	}
+	if (!lock)
+		return { held: false };
+	return { held: true, value: _common.holding(lock, fn) };
 }
 
-return { io, publish, commit_activation, engines_recorded, PUBSTATE, TUNNELS, NFT_COPY, TUNNEL_DIR };
+// Lifts the gave-up backoff of instance `name` (the recovery fetched new
+// credentials: the engine may start again at once). Under the publication
+// lock; the give-ups counted stay. Bool: whether nothing holds it back now.
+function lift_backoff(name) {
+	let lock = null;
+	for (let waited = 0; waited < LOCK_WAIT_MS && !lock; waited += 20) {
+		lock = _common.acquire_owned_lock(LOCK);
+		// Never past the deadline in force (the recovery runs in a job of
+		// the daemon's tick).
+		if (!lock && _common.expired())
+			break;
+		if (!lock)
+			sleep(20);
+	}
+	if (!lock)
+		return false;
+	return _common.holding(lock, function() {
+		let ps = load_json(PUBSTATE);
+		let inst = (ps && type(ps.instances) == 'object') ? ps.instances[name] : null;
+		if (type(inst) != 'object' || inst.backoff_until == null)
+			return true;
+		delete inst.backoff_until;
+		return save_json(PUBSTATE, ps);
+	});
+}
+
+// How often the tick publishes for an unreadable ownership record alone,
+// when it is kept only because the engine user fails its check.
+const OWN_BAD_SLOW_S = 300;
+
+// Whether anything of an engine is recorded: a stop debt or an engine in
+// pubstate, or an ownership record (or a record file that cannot be read).
+// A record that cannot be read, kept only because the engine user fails
+// its check and with nothing else recorded, counts once per OWN_BAD_SLOW_S
+// after the publication that kept it. Reads two files and nothing else:
+// the daemon's tick asks it.
+function engines_recorded() {
+	let ol = load_own();
+	let ps = load_json(PUBSTATE) || {};
+	if (ol.bad && ps.own_bad_slow === true && type(ps.own_bad_at) == 'int' && !engine_traces(ps, ol.own, false)) {
+		let t = io.now();
+		if (type(t) == 'int' && t >= ps.own_bad_at && t - ps.own_bad_at < OWN_BAD_SLOW_S)
+			return false;
+	}
+	return engine_traces(ps, ol.own, ol.bad);
+}
+
+return { io, publish, commit_activation, lift_backoff, under_lock, LOCK, engines_recorded, gave_up_wait, PUBSTATE, TUNNELS, NFT_COPY,
+	TUNNEL_DIR, OWN_BAD_SLOW_S, GAVE_UP_FIRST_S, GAVE_UP_MOST_S, GAVE_UP_SPAN_S };

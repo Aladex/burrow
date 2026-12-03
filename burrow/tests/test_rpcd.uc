@@ -1163,6 +1163,31 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 		probe('not an address').ip == null);
 }
 
+// ── the external IP of a process instance: the trace through its TUN ────
+{
+	const resp = RUN + '/curl-response';
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance',
+		interface: 'pv_main', tunnel: 'process', provider: 'local' } },
+		network: { pv_main: { '.type': 'interface', proto: 'burrowtun', addresses: [ '172.16.219.2/32' ] } } };
+	let trace = function(code, body) {
+		let f = open(resp, 'w');
+		f.write(code + '\n' + body);
+		f.close();
+		let r = m.external_ip.call({ args: { instance: 'main' } });
+		unlink(resp);
+		return r;
+	};
+	let r = trace('200', readfile(HERE + '/fixtures/trace/full.txt'));
+	let argv = split(trim(readfile(RUN + '/curl-argv') || ''), '\n');
+	ok('a process instance: the ip= line of the trace through its TUN', r.ip == '203.0.113.7' &&
+		r.interface == 'pv_main' && index(argv, '--interface') >= 0 && argv[index(argv, '--interface') + 1] == 'pv_main' &&
+		argv[length(argv) - 1] == 'https://1.1.1.1/cdn-cgi/trace');
+	ok('two ip= lines: refused', index(trace('200', readfile(HERE + '/fixtures/trace/two_ip.txt')).error || '',
+		'could not determine') >= 0);
+	ok('a status other than 200: refused', trace('503', readfile(HERE + '/fixtures/trace/full.txt')).ip == null);
+	ok('a bare address, as the WireGuard path takes it: refused here', trace('200', '203.0.113.7\n').ip == null);
+}
+
 unlink(RUN + '/burrow_rotate_state_main.json');
 for (let id in [ 'local', 'rpcauth' ])
 	unlink(CTX.store_path(id));

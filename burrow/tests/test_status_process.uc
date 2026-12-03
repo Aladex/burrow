@@ -1,0 +1,322 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// The status of a process instance (burrow.status, its process branch):
+// the state from the guards, the intent, the engine's process and the
+// probe record tagged with it; the new fields (tunnel_kind, protection with
+// the activation's pending attempts, engine, liveness); the reason a kept
+// unreadable ownership record blocks the engines. The WireGuard status is
+// pinned by test_status.uc, unchanged.
+//
+// pubstate, the intent, the activation and probe records are files in a
+// relocated tunnel directory; the kernel (guards, drop counter), the
+// processes and the clocks are fakes. Run via tests/run.sh, in a child
+// process.
+
+'use strict';
+
+import { writefile, readfile, mkdir, popen } from 'fs';
+import { cursor } from 'uci';
+
+const RUN = getenv('BURROW_RUN_DIR');
+const W = RUN + '/status-process-test';
+
+if (getenv('PVT_STP_CHILD') != '1') {
+	popen('rm -rf ' + W).close();
+	mkdir(W);
+	let p = popen('PVT_STP_CHILD=1 BURROW_TUNNEL_DIR=' + W + '/burrow-tunnel BURROW_TEST_ROOT=' + W + '/root ' +
+		getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') + ' -S ' + sourcepath() + ' 2>&1; echo "rc=$?"', 'r');
+	let out = p.read('all');
+	p.close();
+	let m = match(out, /rc=([0-9]+)\s*$/);
+	print(replace(out, /rc=[0-9]+\s*$/, ''));
+	exit(m ? int(m[1]) : 1);
+}
+
+const ST = require('burrow.status');
+const E = require('burrow.engine');
+const P = require('burrow.probe');
+
+let fails = 0;
+function ok(label, cond, detail) {
+	if (cond) {
+		printf('ok   %s\n', label);
+	} else {
+		fails++;
+		printf('FAIL %s\n', label);
+		if (detail != null)
+			printf('       - %s\n', (type(detail) == 'string') ? detail : sprintf('%J', detail));
+	}
+}
+function sh(cmd) {
+	let p = popen(cmd + ' 2>&1', 'r');
+	let o = p.read('all');
+	p.close();
+	return o;
+}
+const TD = getenv('BURROW_TUNNEL_DIR');
+const MYGID = int(trim(sh('id -g')));
+mkdir(W + '/root');
+mkdir(W + '/root/etc');
+writefile(W + '/root/etc/passwd', sprintf('root:x:0:0:root:/root:/bin/ash\nburrowtun:x:427:%d:burrowtun:/var:/bin/false\n',
+	MYGID));
+writefile(W + '/root/etc/group', 'root:x:0:\n' + sprintf('burrowtun:x:%d:\n', MYGID));
+E.io.root_uid = int(trim(sh('id -u')));
+E.io.chown = (p, u, g) => true;
+
+const G1 = E.sha256('generation one'), G2 = E.sha256('generation two');
+const T1 = { gen: G1, pid: 4100, start: '700', boot: 'boot-a' };
+const T2 = { gen: G2, pid: 4200, start: '900', boot: 'boot-a' };
+const CLAIMS = [ { net: 'guest', dev: 'br-guest' } ];
+
+// ── the fakes ────────────────────────────────────────────────────────────
+let mono = 5000000, wall = 0, procs = {}, guards = null, drops = 12;
+ST.process_io.mono_ms = () => mono;
+ST.process_io.now = () => wall;
+ST.process_io.identity = (pid) => procs[pid];
+ST.process_io.guards_why = (claims, tun, epoch) => guards;
+ST.process_io.drops = () => drops;
+
+function config(extra) {
+	global.MOCK_UCI = {
+		burrow: { main: { '.type': 'instance', interface: 'pv_main', enabled: '1', tunnel: 'process',
+			provider: 'fakeproc', source_network: [ 'guest' ], ...(extra || {}) } },
+		network: {
+			guest: { '.type': 'interface', proto: 'static', device: 'br-guest' },
+			pv_main: { '.type': 'interface', proto: 'burrowtun', addresses: [ '172.16.219.2/32' ] }
+		}
+	};
+	return cursor();
+}
+function put(path, v) {
+	E.ensure_dirs('pv_main');
+	writefile(TD + '/' + path, sprintf('%J', v));
+}
+// A healthy running instance: published and committed, the intent to run
+// generation `gen`, the engine `tag` published and alive.
+function healthy(tag, gen) {
+	sh('rm -rf ' + TD);
+	config();
+	wall = time();
+	mono = 5000000;
+	guards = null;
+	drops = 12;
+	tag = tag || T1;
+	procs = { [tag.pid]: { pid: tag.pid, start: tag.start, boot: tag.boot } };
+	put('pubstate.json', { epoch: 4, instances: { main: { tun: 'pv_main', last_safe_claims: CLAIMS, activated_epoch: 4,
+		engine: { ...tag, since: wall - 600, restarts: 2 } } } });
+	put('pv_main/intent.json', { run: true, gen: gen || tag.gen, reason: 'ready' });
+}
+function edit(f) {
+	let ps = json(readfile(TD + '/pubstate.json'));
+	f(ps, ps.instances.main);
+	put('pubstate.json', ps);
+}
+let st = () => ST.status(cursor(), 'main');
+
+// ── the states ───────────────────────────────────────────────────────────
+healthy();
+let s = st();
+ok('running the desired generation, no probe yet: connecting', s.state == 'connecting' && s.tunnel_kind == 'process' &&
+	s.liveness.age_seconds == null && s.liveness.misses == 0, s);
+ok('the engine fields: running, its pid, since, restarts, the drops of its filter', s.engine.running === true &&
+	s.engine.pid == T1.pid && s.engine.since == wall - 600 && s.engine.restarts == 2 && s.engine.blocked_packets == 12 &&
+	s.engine.gave_up === false && s.engine.backoff_until == null && s.engine.reason == null, s.engine);
+ok('the protection: confirmed, nothing missing, no pending activation', s.protection.confirmed === true &&
+	!length(s.protection.missing) && s.protection.activation == null, s.protection);
+ok('no WireGuard handshake for a process tunnel', s.latest_handshake_seconds == null && s.configured === true, s);
+P.note('pv_main', T1, { ok: true }, mono - 30000);
+s = st();
+ok('a success of this engine 30 s ago: connected, its age', s.state == 'connected' && s.liveness.age_seconds == 30, s);
+mono += 60000;
+s = st();
+ok('90 s ago: still connected', s.state == 'connected' && s.liveness.age_seconds == 90, s.liveness);
+mono += 1000;
+P.note('pv_main', T1, { ok: false }, mono);
+P.note('pv_main', T1, { ok: false }, mono);
+s = st();
+ok('91 s ago, two misses since: degraded', s.state == 'degraded' && s.liveness.age_seconds == 91 &&
+	s.liveness.misses == 2, s);
+// Another engine's success does not count.
+healthy();
+P.note('pv_main', { ...T1, pid: 4101 }, { ok: true }, mono - 5000);
+s = st();
+ok('a success recorded for another process: connecting, not connected', s.state == 'connecting' &&
+	s.liveness.age_seconds == null, s);
+// The process of the published identity is gone, or another one.
+healthy();
+procs = {};
+s = st();
+ok('the engine\'s process gone: disconnected, not running', s.state == 'disconnected' && s.engine.running === false &&
+	s.engine.pid == null && s.engine.reason == 'not running yet', s.engine);
+healthy();
+procs = { [T1.pid]: { pid: T1.pid, start: '1', boot: T1.boot } };
+P.note('pv_main', T1, { ok: true }, mono);
+s = st();
+ok('its pid now another process: disconnected, its old success not counted', s.state == 'disconnected' &&
+	s.liveness.age_seconds == null, s);
+// An older generation still runs while a new one is wanted.
+healthy(T1, G2);
+P.note('pv_main', T1, { ok: true }, mono);
+s = st();
+ok('an older generation runs, a new one wanted: connecting, and the reason says so', s.state == 'connecting' &&
+	index(s.engine.reason, 'older generation') >= 0, s);
+// Nothing of an engine published.
+healthy();
+edit((ps, i) => { delete i.engine; });
+s = st();
+ok('no engine published: disconnected', s.state == 'disconnected' && s.engine.running === false &&
+	s.engine.restarts == 0, s.engine);
+// The intent not to run: its reason.
+healthy();
+put('pv_main/intent.json', { run: false, reason: 'not ready to attach: the TUN pv_main is not up' });
+s = st();
+ok('no intent to run: disconnected, with the intent\'s reason', s.state == 'disconnected' &&
+	s.engine.reason == 'not ready to attach: the TUN pv_main is not up', s.engine);
+// procd gave up: backed off.
+healthy();
+edit((ps, i) => { i.gave_up_at = wall - 10; i.backoff_until = wall + 290; });
+s = st();
+ok('procd gave up, backed off: disconnected, gave_up and backoff_until', s.state == 'disconnected' &&
+	s.engine.gave_up === true && s.engine.backoff_until == wall + 290 && index(s.engine.reason, 'gave up') >= 0, s.engine);
+edit((ps, i) => { i.backoff_until = wall - 1; });
+s = st();
+ok('the backoff over: no longer reported', s.engine.gave_up === false && s.engine.backoff_until == null, s.engine);
+// A stop owed.
+healthy();
+edit((ps, i) => { i.stop_debt = 'process 4100 did not exit'; });
+ok('a stop owed: its reason', index(st().engine.reason, 'a stop is owed') == 0);
+// The ownership record cannot be read and is kept: the reason the
+// engines are blocked.
+healthy();
+edit((ps, i) => { ps.own_bad = 'the ownership record /etc/burrow/tunnels.json cannot be read and the engine user fails ' +
+	'its check: x: it is kept, and no engine is admitted'; delete i.engine; });
+s = st();
+ok('an unreadable ownership record kept: its reason, disconnected', s.state == 'disconnected' &&
+	index(s.engine.reason, 'the ownership record') == 0, s.engine);
+// The guards.
+healthy();
+guards = 'the guards of br-guest are not in the kernel';
+P.note('pv_main', T1, { ok: true }, mono);
+s = st();
+ok('the guards not in the kernel: disconnected, the protection not confirmed, and what is missing',
+	s.state == 'disconnected' && s.protection.confirmed === false && s.protection.missing[0] == guards, s.protection);
+healthy();
+edit((ps, i) => { delete i.activated_epoch; });
+s = st();
+ok('the activation not committed: not confirmed', s.state == 'disconnected' &&
+	index(s.protection.missing, 'the activation is not committed') >= 0, s.protection);
+healthy();
+edit((ps, i) => { i.last_safe_claims = []; i.claim_refused = [ { net: 'guest', why: 'is an uplink' } ]; });
+s = st();
+ok('a claim refused and none admitted: both named', s.protection.confirmed === false &&
+	s.protection.missing[0] == 'guest is refused: is an uplink' && s.protection.missing[1] == 'no network is claimed',
+	s.protection);
+// The activation's pending attempts: reason, reloads, next attempt and
+// next reload.
+healthy();
+edit((ps, i) => { delete i.activated_epoch; });
+put('activation-main.json', { claims: 'br-guest>pv_main', failures: 3, reloads: 2, first_at: 1, retry_at: mono + 20000,
+	drain_at: mono + 100000, drain_wall: wall + 100, why: 'offload drain failed (x)' });
+s = st();
+ok('the activation pending: its reason, failures, reloads, the next attempt and the next reload',
+	s.protection.activation != null && s.protection.activation.reason == 'offload drain failed (x)' &&
+	s.protection.activation.failures == 3 && s.protection.activation.reloads == 2 &&
+	s.protection.activation.next_attempt == wall + 20 && s.protection.activation.next_reload == wall + 100,
+	s.protection.activation);
+put('activation-main.json', { claims: 'br-kids>pv_main', failures: 3, reloads: 2, retry_at: 1, why: 'x' });
+ok('a record of another claim set is not this one\'s', st().protection.activation == null);
+// Not configured: no address yet.
+healthy();
+global.MOCK_UCI.network.pv_main.addresses = [];
+s = ST.status(cursor(), 'main');
+ok('no address yet: not_configured, the process fields still given', s.state == 'not_configured' &&
+	s.tunnel_kind == 'process' && s.engine != null, s);
+// The drop counter unknown.
+healthy();
+drops = null;
+ok('a drop counter that cannot be read: null', st().engine.blocked_packets == null);
+
+// ── a coherent sample ────────────────────────────────────────────────────
+healthy();
+P.note('pv_main', T1, { ok: true }, mono + 600000);
+s = st();
+ok('a success recorded with a time still to come is no result: not connected, no age', s.state == 'connecting' &&
+	s.liveness.age_seconds == null, { state: s.state, liveness: s.liveness });
+healthy();
+P.note('pv_main', T1, { ok: true }, mono);
+{
+	let read0 = P.read_record;
+	P.read_record = function(iface) { procs = {}; return read0(iface); };
+	s = st();
+	P.read_record = read0;
+}
+ok('the engine gone while its record is read: not connected', s.state != 'connected' && s.state != 'degraded',
+	{ state: s.state, engine: s.engine });
+healthy();
+P.note('pv_main', T1, { ok: true }, mono);
+{
+	let read0 = P.read_record;
+	P.read_record = function(iface) { edit((ps, i) => { i.engine = { ...T2 }; }); procs[T2.pid] = T2; return read0(iface); };
+	s = st();
+	P.read_record = read0;
+}
+ok('the publication changed while the record is read: not connected on the old engine\'s record',
+	s.state != 'connected' && s.state != 'degraded', { state: s.state, engine: s.engine });
+healthy();
+P.note('pv_main', T1, { ok: true }, mono);
+{
+	let read0 = P.read_record, n = 0;
+	P.read_record = function(iface) { if (n++ == 0) procs = {}; return read0(iface); };
+	s = st();
+	P.read_record = read0;
+	ok('a sample that changes once is taken again: the second, coherent, says nothing runs', n == 1 &&
+		s.state == 'disconnected' && s.engine.running === false, { n: n, state: s.state, engine: s.engine });
+}
+healthy();
+P.note('pv_main', T1, { ok: true }, mono);
+{
+	let read0 = P.read_record, n = 0;
+	P.read_record = function(iface) {
+		n++;
+		edit((ps, i) => { i.engine = { ...((n % 2) ? T2 : T1) }; });
+		procs = { [T1.pid]: T1, [T2.pid]: T2 };
+		return read0(iface);
+	};
+	s = st();
+	P.read_record = read0;
+	ok('a sample that changes twice: no liveness, never connected', n == 2 && s.liveness.age_seconds == null &&
+		s.state != 'connected' && s.state != 'degraded', { n: n, state: s.state, liveness: s.liveness });
+}
+healthy();
+P.note('pv_main', T1, { ok: true }, mono - 10000);
+{
+	let id0 = ST.process_io.identity, n = 0;
+	// The process reads as itself before each sample's reads, as another
+	// after them: no sample is coherent.
+	ST.process_io.identity = function(pid) { n++; return (n % 2) ? procs[pid] : { ...procs[pid], start: '1' }; };
+	s = st();
+	ST.process_io.identity = id0;
+	ok('two samples, neither coherent, the record matching each: no liveness, connecting, not connected',
+		n == 4 && s.state == 'connecting' && s.liveness.age_seconds == null, { n: n, state: s.state, liveness: s.liveness });
+}
+healthy();
+P.note('pv_main', { ...T1, boot: 'boot-b' }, { ok: true }, mono);
+s = st();
+ok('a success of the same pid and start under another boot: no result (connecting)', s.state == 'connecting',
+	s.liveness);
+
+// What the engine block says when neither sample was coherent.
+healthy();
+P.note('pv_main', T1, { ok: true }, mono - 10000);
+{
+	let id0 = ST.process_io.identity, n = 0;
+	ST.process_io.identity = function(pid) { n++; return (n % 2) ? procs[pid] : { ...procs[pid], start: '1' }; };
+	s = st();
+	ST.process_io.identity = id0;
+	ok('two samples, neither coherent: the engine block does not say that process runs (no pid, no since), and says why',
+		n == 4 && s.engine.running !== true && s.engine.pid == null && s.engine.since == null &&
+		index(s.engine.reason || '', 'changed while it was read') >= 0, { n: n, state: s.state, engine: s.engine });
+}
+
+printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL PROCESS STATUS TESTS PASSED');
+exit(fails ? 1 : 0);

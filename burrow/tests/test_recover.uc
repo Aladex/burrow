@@ -1,0 +1,1299 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// The recovery of a process tunnel (burrow.recover): dead_path (SIGHUP once
+// per episode, the restart 60 s later, the credential ladder after the
+// second failed episode), process_down (procd gave up, fast exits; the
+// ladder at most once an hour), registration_expired (the renewal first);
+// the ladder's second rung only with auth evidence of the instance's own
+// engine within 10 min; the order pinned: never a rotation, whatever the
+// pin, the watchdog or the number of servers.
+//
+// The provider is the fake process provider behind its scripted API,
+// through the contract's context double; pubstate, the processes, the
+// signals, the log and the clocks are fakes; the probe records are real
+// files in a relocated tunnel directory. Run via tests/run.sh, in a child
+// process.
+
+'use strict';
+
+import { writefile, mkdir, popen } from 'fs';
+import { cursor } from 'uci';
+
+const RUN = getenv('BURROW_RUN_DIR');
+const W = RUN + '/recover-test';
+
+if (getenv('PVT_RECOVER_CHILD') != '1') {
+	popen('rm -rf ' + W).close();
+	mkdir(W);
+	let p = popen('PVT_RECOVER_CHILD=1 BURROW_TUNNEL_DIR=' + W + '/burrow-tunnel BURROW_TEST_ROOT=' + W + '/root ' +
+		getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') + ' -S ' + sourcepath() + ' 2>&1; echo "rc=$?"', 'r');
+	let out = p.read('all');
+	p.close();
+	let m = match(out, /rc=([0-9]+)\s*$/);
+	print(replace(out, /rc=[0-9]+\s*$/, ''));
+	exit(m ? int(m[1]) : 1);
+}
+
+const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+const RC = require('burrow.recover');
+const E = require('burrow.engine');
+const P = require('burrow.probe');
+const CTX = loadfile(HERE + '/contract/ctx.uc')();
+const API = loadfile(HERE + '/fixtures/fake_process_api.uc')();
+const PROV = loadfile(HERE + '/fixtures/fake_process_provider.uc')();
+const C = require('burrow.contract');
+C.register_engine('fake', { options: { mode: { type: 'enum', values: [ 'fast', 'slow' ] } } });
+
+let fails = 0;
+function ok(label, cond, detail) {
+	if (cond) {
+		printf('ok   %s\n', label);
+	} else {
+		fails++;
+		printf('FAIL %s\n', label);
+		if (detail != null)
+			printf('       - %s\n', (type(detail) == 'string') ? detail : sprintf('%J', detail));
+	}
+}
+function sh(cmd) {
+	let p = popen(cmd + ' 2>&1', 'r');
+	let o = p.read('all');
+	p.close();
+	return o;
+}
+const TD = getenv('BURROW_TUNNEL_DIR');
+const MYGID = int(trim(sh('id -g')));
+mkdir(W + '/root');
+mkdir(W + '/root/etc');
+writefile(W + '/root/etc/passwd', sprintf('root:x:0:0:root:/root:/bin/ash\nburrowtun:x:427:%d:burrowtun:/var:/bin/false\n',
+	MYGID));
+writefile(W + '/root/etc/group', 'root:x:0:\n' + sprintf('burrowtun:x:%d:\n', MYGID));
+E.io.root_uid = int(trim(sh('id -u')));
+E.io.chown = (p, u, g) => true;
+
+const G1 = E.sha256('generation one'), G2 = E.sha256('generation two');
+const MONTHS = [ 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec' ];
+const DAYS = [ 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat' ];
+// A logread line written at wall time `t` by `prog[pid]`.
+function log_line(t, prog, pid, text) {
+	let l = localtime(t);
+	return sprintf('%s %s %2d %02d:%02d:%02d %04d daemon.err %s[%d]: %s', DAYS[l.wday], MONTHS[l.mon - 1], l.mday, l.hour,
+		l.min, l.sec, l.year, prog, pid, text);
+}
+
+// ── the fakes ────────────────────────────────────────────────────────────
+let mono, wall, ps, procs, calls, log, world, backing, reg_rec, intent, boot_wall;
+function config(extra) {
+	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'pv_main', enabled: '1', tunnel: 'process',
+		provider: 'fakeproc', ...(extra || {}) }, wgo: { '.type': 'instance', interface: 'wg0', enabled: '1' } },
+		network: { pv_main: { '.type': 'interface', proto: 'burrowtun' }, wg0: { '.type': 'interface',
+		proto: 'wireguard' } } };
+	return cursor();
+}
+RC.io.mono_ms = () => mono;
+RC.io.now = () => wall;
+RC.io.pubstate = () => ps;
+RC.io.intent = (iface) => intent;
+RC.io.identity = (pid) => procs[pid];
+// A process of this boot ('b1') started `start` clock ticks after it.
+RC.io.started = (tag) => (type(tag) == 'object' && tag.boot == 'b1') ? boot_wall + int(int(tag.start) / 100) : null;
+RC.io.kill = function(pid, sig) { push(calls, 'kill ' + sig + ' ' + pid); return true; };
+RC.io.registration = (name) => reg_rec;
+RC.io.register = function(uci, name, opts) {
+	push(calls, 'register ' + sprintf('%J', opts));
+	return PROV.register_key(backing.instance(name), null, (reg_rec != null) ? reg_rec.registration : null, opts);
+};
+RC.io.record = function(uci, name, registration) {
+	push(calls, 'record');
+	reg_rec = { provider: 'fakeproc', registration: registration, registered_at: wall };
+	return true;
+};
+RC.io.reconcile = function(name) { push(calls, 'reconcile'); return { ok: true }; };
+RC.io.lift_backoff = function(name) { push(calls, 'lift'); return true; };
+RC.io.logread = () => join('\n', log) + '\n';
+
+// The engine `pid` (start time `start`) of generation `gen` published and
+// alive, `restarts` so far.
+function engine(gen, pid, start, restarts) {
+	ps = { epoch: 3, instances: { main: { tun: 'pv_main', last_safe_claims: [ { net: 'guest', dev: 'br-guest' } ],
+		activated_epoch: 3, engine: { gen: gen, pid: pid, start: start, boot: 'b1', since: wall, restarts: restarts || 0 } } } };
+	procs = { [pid]: { pid: pid, start: start, boot: 'b1' } };
+	intent = { run: true, gen: gen, argv: [ '/usr/bin/trusttunnel_client', '-c', '/var/run/burrow/x.toml' ] };
+	return ps.instances.main.engine;
+}
+// procd gives up on the engine of generation `gen`, as the daemon brings
+// it to the recovery: the publisher records the give-up, its generation and
+// the backoff (burrow.publish); the reconcile of the same job holds the
+// engine out for the backoff (its intent says only "backed off") and its
+// publication stops the engine (none recorded, no process).
+function gives_up(gen, wait_s) {
+	let inst = ps.instances.main;
+	inst.gave_up_at = wall;
+	inst.gave_up_gen = gen;
+	inst.gave_ups = (type(inst.gave_ups) == 'int') ? inst.gave_ups + 1 : 1;
+	inst.backoff_until = wall + (wait_s || 60);
+	delete inst.engine;
+	procs = {};
+	intent = { run: false, reason: 'backed off' };
+}
+function fresh(world_opts) {
+	config();
+	sh('rm -rf ' + TD + ' ' + RUN + '/burrow/burrow_recover_main.json');
+	E.ensure_dirs('pv_main');
+	mono = 50000000;
+	wall = time();
+	boot_wall = wall - 3600;
+	calls = [];
+	log = [];
+	// An instance whose engine runs has its registration stored.
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall + 30 * 86400 },
+		registered_at: wall - 86400 };
+	backing = CTX.make({ provider: 'fakeproc', now: wall, options: { speed: 'fast' },
+		respond: function(req) { return world.respond(req); } });
+	world = API.make({ now: () => wall });
+	world.tokens['tok-1'] = true;
+	backing.account().secrets.set('session', { token: 'tok-1', epoch: 1, expires_at: wall + 30 * 86400 });
+	engine(G1, 4100, '700');
+}
+// A probe of the running engine after the last recovery step (the next
+// tick's, which comes before its recovery): `ok` or a miss, recorded.
+function probe(okk) {
+	let e = ps.instances.main.engine;
+	P.note('pv_main', { gen: e.gen, pid: e.pid, start: e.start, boot: e.boot }, { ok: okk }, mono + 1000);
+}
+// One tick, `s` seconds after the last.
+function tick(s) {
+	mono += s * 1000;
+	wall += s;
+	backing.set_now(wall);
+	return RC.tick('main', cursor());
+}
+function readfile_src() {
+	return require('fs').readfile(HERE + '/../files/usr/share/ucode/burrow/recover.uc') || '';
+}
+
+let acts = () => filter(calls, (c) => substr(c, 0, 6) != 'record');
+
+// ── dead_path: the episode, step by step ─────────────────────────────────
+fresh();
+probe(true);
+let r = tick(30);
+ok('the engine answers: nothing to recover', r.reason == null && r.action == null && !length(calls), [ r, calls ]);
+probe(false);
+r = tick(30);
+ok('one miss: nothing yet', r.reason == null && !length(calls), [ r, calls ]);
+probe(false);
+r = tick(30);
+ok('two misses in a row: SIGHUP to the engine, once', r.reason == 'dead_path' && sprintf('%J', calls) == '[ "kill HUP 4100" ]',
+	[ r, calls ]);
+probe(false);
+r = tick(30);
+ok('30 s later, still missing: nothing more (no second SIGHUP)', length(calls) == 1 && r.action == null, [ r, calls ]);
+probe(false);
+r = tick(30);
+ok('60 s after the SIGHUP, still missing: the engine is restarted (TERM, procd starts it again)',
+	sprintf('%J', calls) == '[ "kill HUP 4100", "kill TERM 4100" ]', [ r, calls ]);
+// procd started it again: another pid of the same generation.
+engine(G1, 4101, '760', 1);
+r = tick(30);
+ok('the new process has not been probed yet: the episode waits', length(calls) == 2 && r.action == null, [ r, calls ]);
+probe(false);
+r = tick(30);
+ok('60 s after the restart, the new process missing too: episode 1 failed, no ladder yet',
+	index(r.action, 'episode 1 failed') >= 0 && length(calls) == 2, [ r, calls ]);
+probe(false);
+r = tick(30);
+ok('the next episode starts with a SIGHUP to the process that runs now', calls[2] == 'kill HUP 4101', [ r, calls ]);
+probe(false);
+tick(30);
+probe(false);
+tick(30);
+ok('and its restart', calls[3] == 'kill TERM 4101', calls);
+engine(G1, 4102, '820', 2);
+probe(false);
+tick(30);
+probe(false);
+r = tick(30);
+ok('the second episode failed: the credential ladder, a forced fetch, new credentials: the backoff lifted, then ' +
+	'a reconcile', index(r.action, 'episode 2 failed') >= 0 && sprintf('%J', acts()) == sprintf('%J', [ 'kill HUP 4100',
+	'kill TERM 4100', 'kill HUP 4101', 'kill TERM 4101', 'register { "force": true }', 'lift', 'reconcile' ]), [ r, calls ]);
+ok('and the forced fetch asked the service', world.issued == 1 && length(world.cred_requests) == 1, world.issued);
+
+// A success ends the episode.
+fresh();
+probe(false);
+tick(30);
+probe(false);
+tick(30);
+probe(true);
+r = tick(30);
+ok('an answer through the tunnel after the SIGHUP ends the episode, no restart', r.action ==
+	'the engine answers through its tunnel again' && sprintf('%J', calls) == '[ "kill HUP 4100" ]', [ r, calls ]);
+probe(false);
+probe(false);
+r = tick(30);
+ok('the next run of misses is a new episode: a SIGHUP again', calls[1] == 'kill HUP 4100', calls);
+
+// An episode does not outlive its generation; an older generation running
+// is not recovered.
+fresh();
+probe(false);
+probe(false);
+tick(30);
+engine(G2, 4200, '900');
+probe(false);
+probe(false);
+r = tick(30);
+ok('a new generation: its misses open an episode of its own (a SIGHUP, not the old episode\'s restart)',
+	calls[1] == 'kill HUP 4200', calls);
+fresh();
+intent.gen = G2;
+probe(false);
+probe(false);
+r = tick(30);
+ok('an older generation runs while another is wanted: not recovered', r.reason == null && !length(calls), [ r, calls ]);
+fresh();
+intent = { run: false, reason: 'claim refused: guest x' };
+probe(false);
+probe(false);
+r = tick(30);
+ok('no intent to run: nothing recovered', r.reason == null && !length(calls), calls);
+fresh();
+procs = {};
+probe(false);
+probe(false);
+r = tick(30);
+ok('the published process gone: nothing signalled', r.reason == null && !length(calls), calls);
+fresh();
+procs[4100].start = '701';
+probe(false);
+probe(false);
+r = tick(30);
+ok('the pid now another process: nothing signalled', !length(calls), calls);
+
+// ── the ladder's second rung: only with auth evidence ────────────────────
+// Two failed episodes, the forced fetch answering the same credentials.
+let two_episodes = function() {
+	world.same_credentials = true;
+	backing.instance('main');
+	// The credentials the engine runs with, fetched before.
+	PROV.register_key(backing.instance('main'), null, null, { force: true });
+	world.cred_requests = [];
+	for (let k = 0; k < 2; k++) {
+		probe(false);
+		probe(false);
+		tick(30);
+		probe(false);
+		tick(60);
+		engine(G1, 4110 + k, sprintf('%d', 800 + k), k + 1);
+		probe(false);
+		r = tick(60);
+	}
+	return r;
+};
+fresh();
+r = two_episodes();
+ok('the same credentials, no authorization failure logged: no new app id; the endpoint is left to a server change',
+	length(world.cred_requests) == 1 && index(r.action, 'only a change of server helps') >= 0 &&
+	index(sprintf('%J', calls), 'new_app_id') < 0, [ r, world.cred_requests ]);
+ok('and a reconcile after the rung', calls[length(calls) - 1] == 'reconcile', calls);
+fresh();
+push(log, log_line(wall + 200, 'trusttunnel_client', 4999, 'Authorization Required'));
+r = two_episodes();
+ok('"Authorization Required" logged by a process not this instance\'s: no new app id', length(world.cred_requests) == 1,
+	world.cred_requests);
+fresh();
+push(log, log_line(wall - 400, 'trusttunnel_client', 4100, 'proxy: Authorization Required'));
+r = two_episodes();
+ok('logged by this instance\'s engine, but more than 10 min before: no new app id', length(world.cred_requests) == 1,
+	world.cred_requests);
+fresh();
+push(log, log_line(wall + 250, 'trusttunnel_client', 4111, 'proxy: Authorization Required (407)'));
+r = two_episodes();
+ok('logged by this instance\'s engine within 10 min: a new app id is asked for, its credentials fetched, the ' +
+	'backoff lifted, a reconcile', length(world.cred_requests) == 2 && world.cred_requests[1].new_app_id === true &&
+	sprintf('%J', slice(acts(), -5)) == sprintf('%J', [ 'register { "force": true }', 'reconcile',
+	'register { "force": true, "new_app_id": true }', 'lift', 'reconcile' ]) &&
+	index(r.action, 'new app id fetched') >= 0, [ r, calls ]);
+fresh();
+push(log, log_line(wall + 250, 'trusttunnel_client', 4111, 'connected'));
+r = two_episodes();
+ok('a line of the engine without the words: no new app id', length(world.cred_requests) == 1, world.cred_requests);
+
+// The parsing itself.
+ok('a logread line\'s time is read back as written', RC.line_time(log_line(wall, 'x', 1, 'y')) == wall);
+ok('a line that is not logread\'s has no time', RC.line_time('Authorization Required') == null &&
+	RC.line_time('Xyz Abc 12 00:00:00 2000 x[1]: y') == null);
+{
+	let e7 = { pid: 7, prog: 'e', first: wall - 100, last: wall };
+	let line = log_line(wall - 50, 'e', 7, 'Authorization Required');
+	ok('evidence: the pid must be one of the engine\'s', RC.auth_evidence(line, [ e7 ], wall) &&
+		!RC.auth_evidence(line, [ { ...e7, pid: 70 }, { ...e7, pid: 8 } ], wall));
+	ok('evidence: the program must be the engine\'s', !RC.auth_evidence(log_line(wall - 50, 'other', 7,
+		'Authorization Required'), [ e7 ], wall) && RC.auth_evidence(log_line(wall - 50, '/usr/bin/e', 7,
+		'Authorization Required'), [ e7 ], wall));
+	ok('evidence: within the span the pid was the engine\'s, not before, not after',
+		!RC.auth_evidence(log_line(wall - 101, 'e', 7, 'Authorization Required'), [ e7 ], wall) &&
+		!RC.auth_evidence(log_line(wall + 1, 'e', 7, 'Authorization Required'), [ { ...e7, last: wall + 5 } ], wall) &&
+		!RC.auth_evidence(log_line(wall - 20, 'e', 7, 'Authorization Required'), [ { ...e7, last: wall - 30 } ], wall));
+	ok('evidence: no log, no engines: none', !RC.auth_evidence(null, [ e7 ], wall) && !RC.auth_evidence(line, [], wall));
+}
+
+// ── process_down ─────────────────────────────────────────────────────────
+fresh();
+gives_up(G1);
+r = tick(30);
+ok('procd gave up: process_down, the ladder at once (a forced fetch), new credentials lift the backoff',
+	r.reason == 'process_down' && sprintf('%J', acts()) == '[ "register { \\"force\\": true }", "lift", "reconcile" ]',
+	[ r, calls ]);
+r = tick(30);
+ok('the same give-up is handled once', r.reason == null && length(acts()) == 3, [ r, calls ]);
+// Started again once the backoff was lifted, and given up on again.
+engine(G1, 4101, '760', 0);
+tick(30);
+gives_up(G1);
+r = tick(30);
+ok('another give-up within the hour: no ladder; the engine starts again after its backoff', r.reason == 'process_down' &&
+	length(acts()) == 3 && index(r.action, 'less than an hour ago') >= 0, [ r, calls ]);
+mono += 3600 * 1000;
+engine(G1, 4102, '770', 0);
+gives_up(G1);
+r = tick(30);
+ok('one more than an hour after the ladder: the ladder again', length(acts()) == 6 && acts()[3] ==
+	'register { "force": true }', [ r, calls ]);
+// Fast exits: three restarts of the generation within 10 min.
+fresh();
+engine(G1, 4100, '700', 0);
+tick(30);
+engine(G1, 4101, '710', 1);
+tick(60);
+engine(G1, 4102, '720', 2);
+r = tick(60);
+ok('two restarts: not yet', r.reason == null && !length(acts()), [ r, calls ]);
+engine(G1, 4103, '730', 3);
+r = tick(60);
+ok('the third restart within 10 min: process_down, the ladder', r.reason == 'process_down' &&
+	acts()[0] == 'register { "force": true }', [ r, calls ]);
+fresh();
+r = tick(30);
+for (let k = 1; k <= 3; k++) {
+	engine(G1, 4100 + k, sprintf('%d', 700 + k), k);
+	r = tick(400);
+}
+ok('three restarts seen, spread over 20 min (two within any 10): no process_down', r.reason == null &&
+	!length(acts()) && length(RC.state('main').exits) == 2, [ r, calls, RC.state('main') ]);
+// The control plane cannot be reached: the rung fails, nothing else changes.
+fresh();
+world.scenario = 'network_down';
+gives_up(G1);
+r = tick(30);
+ok('the forced fetch fails: said, nothing reconciled, nothing lifted (the backoff stays)', r.reason == 'process_down' &&
+	index(r.action, 'the forced credential fetch failed') == 0 && sprintf('%J', acts()) == '[ "register { \\"force\\": true }" ]',
+	[ r, calls ]);
+
+// ── registration_expired: the renewal first ──────────────────────────────
+fresh();
+reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall - 10 }, registered_at: wall - 7 * 86400 };
+probe(false);
+probe(false);
+gives_up(G1);
+r = tick(30);
+ok('expired, procd gave up and the probe missing: the renewal comes first, alone (no SIGHUP, no ladder)',
+	r.reason == 'registration_expired' && r.action == 'renewed' &&
+	sprintf('%J', acts()) == '[ "register { }", "reconcile" ]' && reg_rec.registration.expires_at > wall, [ r, calls ]);
+r = tick(30);
+ok('then the rest, the next tick: process_down', r.reason == 'process_down', r);
+// Due before it expires: renewed too.
+fresh();
+reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall + 3600,
+	refresh_at: wall - 10 }, registered_at: wall - 7 * 86400 };
+r = tick(30);
+ok('due ahead of its expiry: renewed', r.action == 'renewed' && acts()[0] == 'register { }', [ r, calls ]);
+// The control plane unreachable: the old credentials stay, a backoff, and
+// the rest of the recovery goes on meanwhile.
+fresh();
+world.scenario = 'network_down';
+reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall - 10 }, registered_at: wall - 7 * 86400 };
+r = tick(30);
+ok('the renewal fails: the credentials in use stay (nothing recorded, nothing reconciled), tried again in 5 min',
+	r.reason == 'registration_expired' && index(r.action, 'tried again in 300 s') >= 0 &&
+	sprintf('%J', calls) == '[ "register { }" ]', [ r, calls ]);
+probe(false);
+probe(false);
+r = tick(30);
+ok('while the renewal waits, the path is recovered in place (a SIGHUP)', r.reason == 'dead_path' &&
+	calls[1] == 'kill HUP 4100', [ r, calls ]);
+tick(270);
+ok('5 min on, the renewal is tried again', calls[length(calls) - 1] == 'register { }' && length(filter(calls,
+	(c) => c == 'register { }')) == 2, calls);
+ok('and failing again it waits twice as long', RC.state('main').renew_at - mono == 2 * RC.RENEW_RETRY_FIRST_MS,
+	RC.state('main'));
+
+// ── never a rotation; the same whatever the pin, the watchdog, the servers ─
+let sequence = function(extra) {
+	fresh();
+	config(extra);
+	for (let k = 0; k < 2; k++) {
+		probe(false);
+		probe(false);
+		tick(30);
+		probe(false);
+		tick(60);
+		engine(G1, 4120 + k, sprintf('%d', 830 + k), k + 1);
+		probe(false);
+		tick(60);
+	}
+	return sprintf('%J', acts());
+};
+let base = sequence();
+ok('the in-place sequence: SIGHUP, restart, SIGHUP, restart, then the ladder', base == sprintf('%J', [ 'kill HUP 4100',
+	'kill TERM 4100', 'kill HUP 4120', 'kill TERM 4120', 'register { "force": true }', 'lift', 'reconcile' ]), base);
+ok('a pinned server: the same, recovered in place', sequence({ exit_country: 'de', exit_server: 'de-fra' }) == base);
+ok('the watchdog off: the same', sequence({ watchdog: '0' }) == base);
+ok('one location to choose from: the same', sequence({ exit_country: 'de' }) == base);
+ok('the recovery has no way to rotate', index(readfile_src(), 'burrow.rotate') < 0 && index(readfile_src(), 'rotate(') < 0);
+
+// ── the rest ─────────────────────────────────────────────────────────────
+fresh();
+ok('a WireGuard instance is not recovered here', RC.tick('wgo', cursor()) == null);
+ok('nor an instance that does not exist, nor a bad name', RC.tick('nosuch', cursor()) == null &&
+	RC.tick('../x', cursor()) == null);
+{
+	let C2 = require('burrow.common');
+	let lock = C2.acquire_owned_lock(RUN + '/burrow/burrow_recover_main.lock');
+	probe(false);
+	probe(false);
+	ok('another recovery of the instance running: this one does nothing', RC.tick('main', cursor()) == null &&
+		!length(calls));
+	C2.release_owned_lock(lock);
+}
+calls = [];
+RC.io.mono_ms = () => null;
+r = RC.tick('main', cursor());
+ok('no clock: nothing done', r.action == null && !length(calls), r);
+RC.io.mono_ms = () => mono;
+fresh();
+probe(false);
+probe(false);
+tick(30);
+ok('the state is the private directory\'s, 0600', (require('fs').stat(RUN + '/burrow/burrow_recover_main.json').mode & 0o777) == 0o600);
+RC.reset('main');
+ok('reset forgets it', RC.state('main') == null);
+// Names at the run directory's top, where anyone may write: never read.
+writefile(RUN + '/burrow_recover_main.json', sprintf('%J', { ladder_at: mono, rung: 2, engines: [] }));
+writefile(RUN + '/burrow_recover_other.json', sprintf('%J', { engines: [ { pid: 4100, start: '700', boot: 'b1',
+	first: wall - 3600, last: wall } ] }));
+ok('a state written at the run directory\'s top (by anyone) is not the instance\'s', RC.state('main') == null &&
+	RC.state('other') == null, [ RC.state('main'), RC.state('other') ]);
+require('fs').unlink(RUN + '/burrow_recover_main.json');
+require('fs').unlink(RUN + '/burrow_recover_other.json');
+// The private directory another user's (here: a symlink to one): nothing
+// is recovered, nothing written through it.
+{
+	fresh();
+	sh(sprintf('mv %s/burrow %s/burrow.real && mkdir -m 0700 %s/elsewhere && ln -s %s/elsewhere %s/burrow', RUN, RUN, W, W,
+		RUN));
+	gives_up(G1);
+	r = RC.tick('main', cursor());
+	let made = trim(sh('ls ' + W + '/elsewhere'));
+	sh(sprintf('rm -f %s/burrow && mv %s/burrow.real %s/burrow && rm -rf %s/elsewhere', RUN, RUN, RUN, W));
+	ok('the private directory a symlink: nothing recovered, nothing written through it', r == null && !length(calls) &&
+		made == '', [ r, calls, made ]);
+}
+
+// ── an identity is taken only as it is when acted on ─────────────────────
+// A process that replaced the engine during an episode, not by the
+// episode's restart, has failed nothing yet.
+fresh();
+probe(false);
+probe(false);
+tick(30);
+engine(G1, 4200, '950', 1);
+require('fs').unlink(TD + '/pv_main/probe.json');
+r = tick(60);
+ok('a process that replaced the engine during the episode, not probed yet: not restarted', index(calls, 'kill TERM 4200') < 0 &&
+	length(calls) == 1, [ r, calls ]);
+probe(false);
+probe(false);
+r = tick(30);
+ok('its own misses open an episode of its own: a SIGHUP to it', calls[1] == 'kill HUP 4200', [ r, calls ]);
+// The record gone after the SIGHUP: no result, never a miss.
+fresh();
+probe(false);
+probe(false);
+tick(30);
+require('fs').unlink(TD + '/pv_main/probe.json');
+r = tick(60);
+ok('the probe record gone after the SIGHUP: no result, no restart', length(calls) == 1, [ r, calls ]);
+// A miss from before the SIGHUP is not one after it.
+fresh();
+probe(false);
+probe(false);
+tick(30);
+r = tick(60);
+ok('60 s after the SIGHUP with no probe since: no restart', length(calls) == 1, [ r, calls ]);
+// After the episode's restart, the process procd started for it is the
+// one observed; another replacement after that ends the episode uncounted.
+fresh();
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+engine(G1, 4101, '760', 1);
+probe(false);
+tick(30);
+engine(G1, 4102, '770', 2);
+probe(false);
+r = tick(60);
+ok('after the restart, a second replacement the episode did not cause: the episode ends, not counted as failed',
+	index(r.action || '', 'failed') < 0 && length(calls) == 2 && RC.state('main').episode == null &&
+	!RC.state('main').failed, [ r, calls, RC.state('main') ]);
+// The process the restart brought, never probed: no result.
+fresh();
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+engine(G1, 4101, '760', 1);
+require('fs').unlink(TD + '/pv_main/probe.json');
+tick(60);
+r = tick(90);
+ok('the process the restart brought never probed: the episode ends without a result, not counted as failed',
+	index(r.action || '', 'failed') < 0 && !RC.state('main').failed && length(calls) == 2, [ r, calls, RC.state('main') ]);
+
+// The pid reused between its identity and the signal: no signal.
+fresh();
+probe(false);
+probe(false);
+{
+	let read0 = P.read_record;
+	P.read_record = function(iface) { procs[4100].start = '999'; return read0(iface); };
+	r = tick(30);
+	P.read_record = read0;
+}
+ok('the process changes between its identity read and the SIGHUP: not signalled, nothing advanced', !length(calls) &&
+	RC.state('main').episode == null, [ r, calls, RC.state('main') ]);
+fresh();
+probe(false);
+probe(false);
+{
+	let read0 = P.read_record;
+	P.read_record = function(iface) {
+		engine(G1, 4300, '990', 1);
+		procs[4100] = { pid: 4100, start: '700', boot: 'b1' };
+		return read0(iface);
+	};
+	r = tick(30);
+	P.read_record = read0;
+}
+ok('the publication moves on between its read and the SIGHUP: not signalled', !length(calls), [ r, calls ]);
+fresh();
+probe(false);
+probe(false);
+{
+	let PUBM = require('burrow.publish');
+	let lock = require('burrow.common').acquire_owned_lock(PUBM.LOCK);
+	r = tick(30);
+	require('fs').unlink(TD + '/pv_main/probe.json');
+	require('burrow.common').release_owned_lock(lock);
+}
+ok('a publication holding its lock throughout: no signal, nothing advanced', !length(calls) &&
+	RC.state('main').episode == null, [ r, calls ]);
+
+// ── process_down concerns the generation intended to run ────────────────
+fresh();
+intent.gen = G2;
+ps.instances.main.gave_up_at = wall;
+ps.instances.main.gave_up_gen = G1;
+r = tick(30);
+ok('a give-up of an older generation does not fetch credentials for the new intent', !length(calls), [ r, calls ]);
+fresh();
+gives_up(null);
+r = tick(30);
+ok('a give-up that does not say its generation: discarded', !length(calls), [ r, calls ]);
+fresh();
+intent = { run: false, reason: 'disabled' };
+ps.instances.main.gave_up_at = wall;
+ps.instances.main.gave_up_gen = G1;
+r = tick(30);
+ok('a give-up while the intent is not to run: discarded', !length(calls), [ r, calls ]);
+intent = { run: true, gen: G1, argv: [ '/usr/bin/trusttunnel_client', '-c', '/x' ] };
+r = tick(30);
+ok('and it stays discarded once the intent is to run again', !length(calls), [ r, calls ]);
+fresh();
+intent.gen = G2;
+tick(30);
+for (let k = 1; k <= 3; k++) {
+	engine(G1, 4100 + k, sprintf('%d', 700 + k), k);
+	intent.gen = G2;
+	r = tick(60);
+}
+ok('fast exits of an older generation: no ladder for the new intent', !length(calls), [ r, calls ]);
+
+// ── a step is stored before it is taken ──────────────────────────────────
+let logs = [];
+RC.io.log = function(m) { push(logs, m); };
+fresh();
+logs = [];
+probe(false);
+probe(false);
+mkdir(RUN + '/burrow/burrow_recover_main.json');
+tick(30);
+probe(false);
+r = tick(30);
+ok('the state cannot be stored: no SIGHUP at all', !length(filter(calls, (c) => substr(c, 0, 5) == 'kill ')), [ r, calls ]);
+ok('the debt is said once, not every tick', length(filter(logs, (l) => index(l, 'cannot be stored') >= 0)) == 1, logs);
+ok('and the answer names it', index(r.debt || '', 'cannot be stored') >= 0, r);
+fresh();
+mkdir(RUN + '/burrow/burrow_recover_main.json');
+reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall - 10 }, registered_at: wall - 7 * 86400 };
+r = tick(30);
+ok('the state cannot be stored: no renewal is tried', !length(calls), [ r, calls ]);
+fresh();
+mkdir(RUN + '/burrow/burrow_recover_main.json');
+gives_up(G1);
+r = tick(30);
+ok('the state cannot be stored: no rung of the ladder', !length(calls), [ r, calls ]);
+require('fs').rmdir(RUN + '/burrow/burrow_recover_main.json');
+r = tick(30);
+ok('once it can be stored again, the step is taken', length(calls) > 0 && calls[0] == 'register { "force": true }',
+	[ r, calls ]);
+
+// ── evidence: this instance's engine, while it was that ─────────────────
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+engine(G1, 4100, '700', 0);
+tick(30);
+engine(G1, 4101, '710', 1);
+tick(30);
+engine(G1, 4102, '720', 2);
+tick(30);
+engine(G1, 4103, '730', 3);
+push(log, log_line(wall + 30, 'foreign_service', 4100, 'Authorization Required'));
+r = tick(30);
+ok('a line of another program with an old engine pid cannot authorize a new app id', length(world.cred_requests) == 1,
+	[ r, calls, world.cred_requests ]);
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+tick(30);
+procs = {};
+tick(30);
+tick(30);
+push(log, log_line(wall, 'trusttunnel_client', 4100, 'Authorization Required'));
+gives_up(G1);
+r = tick(30);
+ok('a dead engine kept in pubstate: its line after it was last seen alive does not count', length(world.cred_requests) == 1,
+	[ r, calls, RC.state('main') ]);
+ok('and its time is no longer refreshed', type(RC.state('main').engines) == 'array' &&
+	RC.state('main').engines[0].last < wall - 60, RC.state('main'));
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+tick(30);
+push(log, log_line(wall - 10, 'trusttunnel_client', 4100, 'Authorization Required'));
+tick(30);
+gives_up(G1);
+r = tick(30);
+ok('the engine\'s own line while it was the engine: a new app id', length(world.cred_requests) == 2 &&
+	world.cred_requests[1].new_app_id === true, [ r, calls, world.cred_requests ]);
+
+// ── only stored credentials count ────────────────────────────────────────
+fresh();
+{
+	let record0 = RC.io.record;
+	RC.io.record = function(uci, name, registration) { push(calls, 'record FAILED'); return false; };
+	gives_up(G1);
+	r = tick(30);
+	ok('new credentials that cannot be stored: no lift, no reconcile, not said to be fetched',
+		index(calls, 'lift') < 0 && index(calls, 'reconcile') < 0 && index(r.action || '', 'new credentials fetched') < 0,
+		[ r, calls ]);
+	fresh();
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall - 10 },
+		registered_at: wall - 7 * 86400 };
+	r = tick(30);
+	ok('a renewal that cannot be stored is not a renewal: tried again later, nothing reconciled',
+		r.action != 'renewed' && index(calls, 'reconcile') < 0 && type(RC.state('main').renew_at) == 'int', [ r, calls ]);
+	RC.io.record = record0;
+}
+fresh();
+{
+	let lift0 = RC.io.lift_backoff;
+	RC.io.lift_backoff = function(name) { push(calls, 'lift FAILED'); return false; };
+	gives_up(G1);
+	r = tick(30);
+	RC.io.lift_backoff = lift0;
+	ok('the backoff that cannot be lifted is said so', index(r.action || '', 'could not be lifted') >= 0, [ r, calls ]);
+}
+fresh();
+{
+	let rec0 = RC.io.reconcile;
+	RC.io.reconcile = function(name) { push(calls, 'reconcile FAILED'); return { ok: false, why: 'x' }; };
+	gives_up(G1);
+	r = tick(30);
+	RC.io.reconcile = rec0;
+	ok('a reconcile that fails is said so', index(r.action || '', 'the reconcile failed') >= 0, [ r, calls ]);
+}
+
+// ── a recovered episode clears the failed ones ───────────────────────────
+fresh();
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+engine(G1, 4200, '950', 1);
+probe(false);
+tick(60);
+probe(false);
+probe(false);
+tick(30);
+probe(true);
+r = tick(30);
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+engine(G1, 4201, '960', 2);
+probe(false);
+r = tick(60);
+ok('one failed episode, a recovered one, one more failed: no ladder yet',
+	!length(filter(calls, (c) => substr(c, 0, 9) == 'register ')) && index(r.action || '', 'episode 1 failed') >= 0,
+	[ r, calls ]);
+
+// ── fast exits, renewals and debts: each handled once ───────────────────
+fresh();
+engine(G1, 4100, '700', 0);
+tick(30);
+engine(G1, 4101, '710', 1);
+tick(60);
+engine(G1, 4102, '720', 2);
+tick(60);
+engine(G1, 4103, '730', 3);
+r = tick(60);
+{
+	let n = length(calls), first = r;
+	probe(false);
+	probe(false);
+	r = tick(30);
+	ok('fast exits are handled once: the next tick recovers the path of the engine that runs (a SIGHUP)',
+		first.reason == 'process_down' && r.reason == 'dead_path' && calls[n] == 'kill HUP 4103', [ first, r, calls ]);
+}
+fresh();
+reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall - 10 }, registered_at: wall - 7 * 86400 };
+{
+	let reg0 = RC.io.register;
+	let down = function(uci, name, opts) { push(calls, 'register DOWN'); return { ok: false, error: { code: 'network', message: 'down' } }; };
+	RC.io.register = down;
+	let failed = tick(30);
+	RC.io.register = reg0;
+	let renewed = tick(300);
+	reg_rec.registration.expires_at = wall - 1;
+	RC.io.register = down;
+	r = tick(30);
+	RC.io.register = reg0;
+	ok('a renewal that succeeded forgets the failures before it: the next failure waits 5 min again',
+		index(failed.action || '', 'tried again in 300 s') >= 0 && renewed.action == 'renewed' &&
+		index(r.action || '', 'tried again in 300 s') >= 0, [ failed, renewed, r ]);
+}
+fresh();
+logs = [];
+probe(false);
+probe(false);
+mkdir(RUN + '/burrow/burrow_recover_main.json');
+tick(30);
+require('fs').rmdir(RUN + '/burrow/burrow_recover_main.json');
+probe(false);
+tick(30);
+sh('rm -f ' + RUN + '/burrow/burrow_recover_main.json');
+mkdir(RUN + '/burrow/burrow_recover_main.json');
+probe(false);
+r = tick(30);
+require('fs').rmdir(RUN + '/burrow/burrow_recover_main.json');
+ok('the debt is said again when its cause comes back after the state could be stored',
+	length(filter(logs, (l) => index(l, 'cannot be stored') >= 0)) == 2, [ r, logs ]);
+// Nothing of the recovery's can be written (neither its state nor the
+// mark of the debt said): both names taken by directories.
+let unwritable = function(on) {
+	let names = sprintf('%s/burrow/burrow_recover_main.json %s/burrow/burrow_recover_main.debt', RUN, RUN);
+	sh(on ? ('rm -f ' + names + '; mkdir ' + names) : ('rmdir ' + names));
+};
+fresh();
+RC.reset('main');
+logs = [];
+probe(false);
+probe(false);
+unwritable(true);
+tick(30);
+probe(false);
+tick(30);
+probe(false);
+r = tick(30);
+unwritable(false);
+ok('nothing of the recovery\'s can be written (state nor mark): no signal, and the debt is said once, not at every tick',
+	!length(calls) && length(filter(logs, (l) => index(l, 'cannot be stored') >= 0)) == 1, [ r, calls, logs ]);
+// The daemon keeps what each job's recovery answered (its jobs are forked
+// from it, each with the daemon's memory as it was).
+fresh();
+RC.reset('main');
+logs = [];
+RC.note('main', { reason: 'dead_path', action: null, debt: 'the recovery state cannot be stored (' + RUN +
+	'/burrow/burrow_recover_main.json)' });
+probe(false);
+probe(false);
+unwritable(true);
+r = tick(30);
+unwritable(false);
+ok('a debt the daemon noted from an earlier job is not said again by the next', index(r.debt || '', 'cannot be stored') >= 0 &&
+	!length(filter(logs, (l) => index(l, 'cannot be stored') >= 0)), [ r, logs ]);
+RC.note('main', { reason: null, action: null });
+unwritable(true);
+probe(false);
+r = tick(30);
+unwritable(false);
+ok('a job that answered without a debt makes the daemon forget it: said again when it comes back',
+	length(filter(logs, (l) => index(l, 'cannot be stored') >= 0)) == 1, [ r, logs ]);
+RC.reset('main');
+
+// ── an engine that does not end on its TERM ─────────────────────────────
+fresh();
+for (let k = 0; k < 60; k++) {
+	probe(false);
+	r = tick(30);
+}
+{
+	let hup = length(filter(calls, (c) => c == 'kill HUP 4100')), term = length(filter(calls, (c) => c == 'kill TERM 4100'));
+	let other = filter(calls, (c) => c != 'kill HUP 4100' && c != 'kill TERM 4100');
+	ok(sprintf('an engine deaf to TERM for 30 min (%d SIGHUP, %d TERM): something more than HUP and TERM is tried ' +
+		'(a kill, the ladder) or an episode is counted as failed', hup, term), length(other) > 0 || RC.state('main').failed > 0,
+		[ calls, RC.state('main') ]);
+}
+fresh();
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+ok('setup: SIGHUP, then the restart', sprintf('%J', calls) == '[ "kill HUP 4100", "kill TERM 4100" ]', calls);
+probe(false);
+r = tick(5);
+ok('the same process 5 s after its TERM: nothing more yet', length(calls) == 2, [ r, calls ]);
+probe(false);
+r = tick(10);
+ok('the same process 15 s after its TERM: a KILL, and the episode has failed', calls[2] == 'kill KILL 4100' &&
+	index(r.action || '', 'did not end on its TERM') >= 0 && index(r.action || '', 'episode 1 failed') >= 0 &&
+	RC.state('main').failed == 1 && RC.state('main').episode == null, [ r, calls, RC.state('main') ]);
+engine(G1, 4101, '760', 1);
+probe(false);
+r = tick(30);
+ok('the process procd starts after the KILL is new: observed afresh, the KILL\'s restart is no exit',
+	length(calls) == 3 && r.reason == null && !length(RC.state('main').exits || []), [ r, calls, RC.state('main') ]);
+fresh();
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+probe(false);
+{
+	// The process changes while the KILL is decided on: it is not sent.
+	let id0 = RC.io.identity;
+	RC.io.identity = function(pid) { return { ...procs[pid], start: '999' }; };
+	r = tick(15);
+	RC.io.identity = id0;
+}
+ok('a process that is no longer the one the TERM went to: no KILL, nothing counted', length(calls) == 2 &&
+	!RC.state('main').failed, [ r, calls, RC.state('main') ]);
+
+// ── the recovery's own restarts are not exits ───────────────────────────
+fresh();
+world.same_credentials = true;
+{
+	let said = [], restarts = 0, terms = 0;
+	for (let k = 0; k < 40; k++) {
+		probe(false);
+		r = tick(30);
+		if (r != null && r.reason != null && r.action != null)
+			push(said, sprintf('%d s: %s: %s', (k + 1) * 30, r.reason, substr(r.action, 0, 60)));
+		let n = length(filter(calls, (c) => substr(c, 0, 10) == 'kill TERM '));
+		if (n > terms) {
+			terms = n;
+			restarts++;
+			engine(G1, 4100 + restarts, sprintf('%d', 700 + 10 * restarts), restarts);
+		}
+	}
+	ok(sprintf('20 min of a dead path, %d restarts, all of them the recovery\'s own: the engine is never said to keep exiting',
+		restarts), restarts >= 3 && !length(filter(said, (x) => index(x, 'process_down') >= 0)), said);
+}
+fresh();
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+engine(G1, 4101, '760', 1);
+tick(30);
+engine(G1, 4102, '770', 2);
+tick(30);
+engine(G1, 4103, '780', 3);
+tick(30);
+engine(G1, 4104, '790', 4);
+r = tick(30);
+ok('one restart the recovery caused, three more by themselves within 10 min: those three are fast exits (the ladder)',
+	r.reason == 'process_down' && index(calls, 'register { "force": true }') >= 0, [ r, calls, RC.state('main') ]);
+
+// ── auth evidence over the engine's whole life ──────────────────────────
+// The engine (as measured against the provider) logs the refusal and ends at once;
+// procd starts it again. Each process is seen alive at one tick (by the
+// publisher: `since`; by the recovery: `last`), logs 5 s later and is gone.
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+for (let k = 0; k <= 3; k++) {
+	mono += 30000;
+	wall += 30;
+	backing.set_now(wall);
+	engine(G1, 4100 + k, sprintf('%d', 700 + 10 * k), k);
+	r = RC.tick('main', cursor());
+	push(log, log_line(wall + 5, 'trusttunnel_client', 4100 + k, 'Error: 5 Authorization Required'));
+}
+ok('engines that log "Authorization Required" 5 s after the tick that saw them and end: the ladder asks for a new app id',
+	length(world.cred_requests) == 2 && world.cred_requests[1].new_app_id === true, [ r, world.cred_requests, RC.state('main').engines, log ]);
+// The same, each line written 5 s before the tick at which the publisher
+// first saw the (restarted) process.
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+for (let k = 0; k <= 3; k++) {
+	mono += 30000;
+	wall += 30;
+	backing.set_now(wall);
+	engine(G1, 4100 + k, sprintf('%d', 700 + 10 * k), k);
+	push(log, log_line(wall - 5, 'trusttunnel_client', 4100 + k, 'Error: 5 Authorization Required'));
+	r = RC.tick('main', cursor());
+}
+ok('engines procd restarted that logged it 5 s before the publisher first saw them: the ladder asks for a new app id',
+	length(world.cred_requests) == 2 && world.cred_requests[1].new_app_id === true, [ r, world.cred_requests, RC.state('main').engines ]);
+// The publisher saw each engine (its check after the start); the engine
+// logged the refusal in that very second and was gone when the recovery of
+// the same job looked (after the job's probe).
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+for (let k = 0; k <= 3; k++) {
+	mono += 30000;
+	wall += 30;
+	backing.set_now(wall);
+	engine(G1, 4100 + k, sprintf('%d', 700 + 10 * k), k);
+	push(log, log_line(wall, 'trusttunnel_client', 4100 + k, 'Error: 5 Authorization Required'));
+	procs = {};
+	r = RC.tick('main', cursor());
+}
+ok('engines the publisher saw, that logged "Authorization Required" in that second and were gone when the ' +
+	'recovery of the same job looked: the ladder (three fast exits) asks for a new app id', length(world.cred_requests) == 2 &&
+	world.cred_requests[1].new_app_id === true, [ r, world.cred_requests, RC.state('main').engines ]);
+// A pid another instance records as its engine at the line's time.
+let other_engine = function(how) {
+	fresh();
+	world.same_credentials = true;
+	PROV.register_key(backing.instance('main'), null, null, { force: true });
+	world.cred_requests = [];
+	tick(30);
+	push(log, log_line(wall - 10, 'trusttunnel_client', 4100, 'Authorization Required'));
+	tick(30);
+	gives_up(G1);
+	if (how == 'published')
+		ps.instances.other = { tun: 'pv_other', engine: { gen: G2, pid: 4100, start: '700', boot: 'b1', since: wall - 100,
+			restarts: 0 } };
+	else if (how == 'recorded')
+		writefile(RUN + '/burrow/burrow_recover_other.json', sprintf('%J', { engines: [ { pid: 4100, start: '700', boot: 'b1',
+			prog: 'trusttunnel_client', first: wall - 200, last: wall - 30, end: wall } ] }));
+	r = tick(30);
+	sh('rm -f ' + RUN + '/burrow/burrow_recover_other.json');
+	return length(world.cred_requests) == 2 && world.cred_requests[1].new_app_id === true;
+};
+ok('the line of a pid another instance publishes as its engine: no new app id', !other_engine('published') &&
+	other_engine(null), world.cred_requests);
+ok('the line of a pid another instance\'s recovery recorded as its engine at that time: no new app id',
+	!other_engine('recorded'), world.cred_requests);
+// An engine first seen while the intent names another generation gets its
+// program name once the intent names its own.
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+intent = { run: true, gen: G2, argv: [ '/usr/bin/trusttunnel_client', '-c', '/var/run/burrow/y.toml' ] };
+tick(30);
+ok('setup: an engine seen under another generation\'s intent has no program name yet',
+	RC.state('main').engines[0].prog == null, RC.state('main').engines);
+intent = { run: true, gen: G1, argv: [ '/usr/bin/trusttunnel_client', '-c', '/var/run/burrow/x.toml' ] };
+push(log, log_line(wall - 5, 'trusttunnel_client', 4100, 'Authorization Required'));
+tick(30);
+gives_up(G1);
+r = tick(30);
+ok('once the intent names its generation it gets it, and its own line is evidence: a new app id',
+	RC.state('main').engines[0].prog == 'trusttunnel_client' && length(world.cred_requests) == 2 &&
+	world.cred_requests[1].new_app_id === true, [ r, RC.state('main').engines, world.cred_requests ]);
+
+// ── a give-up comes with its backoff ────────────────────────────────────
+// An engine refused authorization ends at once whenever it is started;
+// procd gives up on it within the tick each time, and the job's reconcile
+// holds it out for the backoff (60 s, doubling) before the recovery looks.
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+{
+	let seen = [];
+	for (let k = 0; k < 3; k++) {
+		engine(G1, 4100 + k, sprintf('%d', 700 + 10 * k), 0);
+		r = tick(30);
+		push(seen, r.reason);
+		push(log, log_line(wall + 2, 'trusttunnel_client', 4100 + k, 'Error: 5 Authorization Required'));
+		gives_up(G1, 60 << k);
+		for (let w = 0; w < (60 << k); w += 30) {
+			r = tick(30);
+			push(seen, r.reason);
+		}
+	}
+	ok('an engine procd gives up on whenever it is started (backed off each time): the first give-up runs the credential ' +
+		'ladder, and with the engine\'s refusal in the log it asks for a new app id', seen[1] == 'process_down' &&
+		length(world.cred_requests) == 2 && world.cred_requests[1].new_app_id === true, [ seen, calls, world.cred_requests ]);
+}
+// Fast exits of the generation are not forgotten across its backoff.
+fresh();
+tick(30);
+gives_up(G1);
+r = tick(30);
+ok('setup: the first give-up ran the ladder', r.reason == 'process_down' && acts()[0] == 'register { "force": true }',
+	[ r, calls ]);
+engine(G1, 4101, '710', 0);
+tick(30);
+engine(G1, 4102, '720', 1);
+tick(30);
+engine(G1, 4103, '730', 2);
+tick(30);
+gives_up(G1);
+r = tick(30);
+ok('setup: another give-up within the hour: no ladder, backed off', r.reason == 'process_down' &&
+	index(r.action, 'less than an hour ago') >= 0, [ r, calls ]);
+tick(30);
+engine(G1, 4104, '740', 0);
+tick(30);
+engine(G1, 4105, '750', 1);
+r = tick(30);
+ok('two exits before the backoff and one after it, within 10 min: fast exits (process_down)', r.reason == 'process_down' &&
+	index(r.action, 'keeps exiting') >= 0, [ r, RC.state('main') ]);
+// Backed off is not "nothing to run" for any other reason.
+fresh();
+gives_up(G1);
+intent = { run: false, reason: 'disabled' };
+r = tick(30);
+ok('a give-up seen once the instance is disabled (no longer backed off): dropped', !length(acts()), [ r, calls ]);
+fresh();
+gives_up(G1);
+intent = { run: true, gen: G2, argv: [ '/usr/bin/trusttunnel_client', '-c', '/var/run/burrow/y.toml' ] };
+r = tick(30);
+ok('a give-up seen once another generation is intended: dropped', !length(acts()), [ r, calls ]);
+
+// ── no stored registration: no ladder ───────────────────────────────────
+fresh();
+gives_up(G1);
+reg_rec = null;
+r = tick(30);
+ok('the ladder for an instance with no stored registration (its credentials cleared): nothing fetched, said so',
+	r.reason == 'process_down' && !length(acts()) && index(r.action, 'no stored registration') >= 0, [ r, calls ]);
+
+// The record is gone (a teardown forgot it) between the rungs.
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+tick(30);
+push(log, log_line(wall - 10, 'trusttunnel_client', 4100, 'Authorization Required'));
+{
+	// The teardown forgets the record while the first rung's reconcile runs.
+	let rc0 = RC.io.reconcile;
+	RC.io.reconcile = function(name) {
+		let res = rc0(name);
+		reg_rec = null;
+		return res;
+	};
+	gives_up(G1);
+	r = tick(30);
+	RC.io.reconcile = rc0;
+}
+ok('the stored registration gone between the rungs: no new app id asked for, said so', length(world.cred_requests) == 1 &&
+	index(r.action || '', 'no longer has a stored registration') >= 0, [ r, world.cred_requests ]);
+
+// ── the system log ───────────────────────────────────────────────────────
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+tick(30);
+push(log, log_line(wall - 10, 'trusttunnel_client', 4100, 'Authorization Required'));
+{
+	let lr0 = RC.io.logread;
+	RC.io.logread = () => null;
+	gives_up(G1);
+	r = tick(30);
+	RC.io.logread = lr0;
+}
+ok('the system log could not be read (or was over its cap): said so, nothing decided on a new app id',
+	length(world.cred_requests) == 1 && index(r.action, 'could not be read') >= 0 && index(r.action, 'no authorization') < 0,
+	[ r, world.cred_requests ]);
+{
+	let at = wall - 10;
+	let e = [ { pid: 4100, prog: 'trusttunnel_client', first: wall - 100, last: wall } ];
+	let l = localtime(at);
+	let date = sprintf('%s %s %2d %02d:%02d:%02d %04d', DAYS[l.wday], MONTHS[l.mon - 1], l.mday, l.hour, l.min, l.sec, l.year);
+	ok('the tag in its place: the engine\'s own line is evidence', RC.auth_evidence(date +
+		' daemon.err trusttunnel_client[4100]: Error: 5 Authorization Required\n', e, wall, []) === true);
+	ok('the engine\'s tag in the message of a logger with a pid of its own is no evidence', RC.auth_evidence(date +
+		' daemon.info dnsmasq-dhcp[2211]: DHCPACK(br-lan) x trusttunnel_client[4100]: Authorization Required\n', e, wall, []) === false);
+	ok('nor in the message of a logger with no pid in its tag', RC.auth_evidence(date +
+		' user.notice hotplug: trusttunnel_client[4100]: Authorization Required\n', e, wall, []) === false);
+}
+
+// ── the restarts the recovery causes, counted ───────────────────────────
+// A KILL after a TERM: its restart is the recovery's own, once.
+fresh();
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+probe(false);
+r = tick(15);
+{
+	let killed = r;
+	engine(G1, 4101, '760', 1);
+	tick(30);
+	engine(G1, 4102, '770', 2);
+	tick(20);
+	engine(G1, 4103, '780', 3);
+	tick(20);
+	engine(G1, 4104, '790', 4);
+	r = tick(20);
+	ok('a KILL after a TERM, its restart, then three exits of the engine by itself within 90 s: those three are fast exits ' +
+		'(process_down)', index(killed.action || '', 'killed') >= 0 && r.reason == 'process_down', [ killed, r,
+		RC.state('main') ]);
+}
+// A TERM that could not be delivered expects no restart of its own.
+fresh();
+{
+	let kill0 = RC.io.kill;
+	RC.io.kill = function(pid, sig) { push(calls, 'kill ' + sig + ' ' + pid); return sig != 'TERM'; };
+	probe(false);
+	probe(false);
+	tick(30);
+	probe(false);
+	let undelivered = tick(60);
+	RC.io.kill = kill0;
+	engine(G1, 4101, '760', 1);
+	tick(30);
+	engine(G1, 4102, '770', 2);
+	tick(30);
+	engine(G1, 4103, '780', 3);
+	r = tick(30);
+	ok('a TERM that could not be delivered, then three exits of the engine by itself: those three are fast exits ' +
+		'(process_down)', index(undelivered.action || '', 'could not be delivered') >= 0 && r.reason == 'process_down',
+		[ undelivered, r, RC.state('main') ]);
+}
+// A KILL that could not be delivered says so, not "killed".
+fresh();
+{
+	let kill0 = RC.io.kill;
+	RC.io.kill = function(pid, sig) { push(calls, 'kill ' + sig + ' ' + pid); return sig != 'KILL'; };
+	probe(false);
+	probe(false);
+	tick(30);
+	probe(false);
+	tick(60);
+	probe(false);
+	r = tick(15);
+	RC.io.kill = kill0;
+	ok('a KILL that could not be delivered: said so, not "killed"; the episode counted as failed, no restart of its own ' +
+		'expected', index(r.action || '', 'could not be delivered') >= 0 && index(r.action || '', 'killed') < 0 &&
+		RC.state('main').failed == 1 && RC.state('main').episode == null && !length(RC.state('main').own || []),
+		[ r, RC.state('main') ]);
+}
+// A restart of its own that never showed is forgotten after 120 s.
+fresh();
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+engine(G1, 4101, '760', 0);
+tick(30);
+tick(120);
+engine(G1, 4102, '770', 1);
+tick(30);
+engine(G1, 4103, '780', 2);
+tick(30);
+engine(G1, 4104, '790', 3);
+r = tick(30);
+ok('a TERM whose restart never showed in the count, 150 s ago; then three exits of the engine by itself: those three are ' +
+	'fast exits (process_down)', r.reason == 'process_down', [ r, RC.state('main') ]);
+// The KILL due while the publication lock is held waits for a free one.
+fresh();
+probe(false);
+probe(false);
+tick(30);
+probe(false);
+tick(60);
+probe(false);
+{
+	let PUBM = require('burrow.publish');
+	let lock = require('burrow.common').acquire_owned_lock(PUBM.LOCK);
+	r = tick(15);
+	require('burrow.common').release_owned_lock(lock);
+	let held = { r: r, calls: [ ...calls ], st: RC.state('main') };
+	ok('the KILL due while the publication lock is held: no KILL, the episode kept, nothing counted',
+		sprintf('%J', held.calls) == '[ "kill HUP 4100", "kill TERM 4100" ]' && type(held.st.episode) == 'object' &&
+		!held.st.failed, held);
+	probe(false);
+	r = tick(30);
+	ok('at the next tick, the lock free: the KILL, and the episode has failed', calls[2] == 'kill KILL 4100' &&
+		RC.state('main').failed == 1, [ r, calls, RC.state('main') ]);
+}
+
+// ── another instance's engine of the same pid, at its boundary ──────────
+// Main's engine (pid 4100) is seen alive at T and gone at the next look;
+// by then pid 4100 is the published engine of instance `other`, started at
+// T + `other_start_at`; the line is written at T + `line_at`.
+let other_span = function(line_at, other_start_at) {
+	fresh();
+	world.same_credentials = true;
+	PROV.register_key(backing.instance('main'), null, null, { force: true });
+	world.cred_requests = [];
+	tick(30);
+	let T = wall;
+	push(log, log_line(T + line_at, 'trusttunnel_client', 4100, 'Authorization Required'));
+	let ticks = sprintf('%d', (T + other_start_at - boot_wall) * 100);
+	gives_up(G1);
+	procs = { '4100': { pid: 4100, start: ticks, boot: 'b1' } };
+	ps.instances.other = { tun: 'pv_other', engine: { gen: G2, pid: 4100, start: ticks, boot: 'b1', since: T + 30,
+		restarts: 0 } };
+	r = tick(30);
+	return length(world.cred_requests) == 2 && world.cred_requests[1].new_app_id === true;
+};
+ok('a line written while pid 4100 was still main\'s engine, 15 s before the other instance\'s engine of that pid started: ' +
+	'main\'s, a new app id', other_span(5, 20), [ r, world.cred_requests ]);
+ok('a line written 5 s after the other instance\'s engine of that pid started: not main\'s, no new app id',
+	!other_span(25, 20), [ r, world.cred_requests ]);
+
+printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL RECOVERY TESTS PASSED');
+exit(fails ? 1 : 0);

@@ -776,9 +776,48 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	PUB.publish('update');
 	inst = pubstate().instances.main;
 	ok('procd gave up on the engine: it is backed off', type(inst.backoff_until) == 'int' && inst.gave_up_at != null, inst);
+	ok('and the give-up records the generation it concerns', inst.gave_up_gen === json(readfile(getenv('BURROW_TUNNEL_DIR') +
+		'/pv_main/intent.json')).gen, inst);
 	PUB.publish('update');
 	ok('and, backed off, it is not admitted and procd no longer runs it', procd.pv_main == null &&
 		!has(kernel, '185.199.0.10'), [ procd, kernel ]);
+	// The wait: 60 s after the first give-up, doubling with each give-up
+	// within an hour of the one before, at most 30 min.
+	ok('the first give-up holds the engine back 60 s', inst.backoff_until - inst.gave_up_at == 60 && inst.gave_ups == 1,
+		inst);
+	ok('the waits double: 60, 120, 240 … and stop at 30 min', sprintf('%J', map([ 1, 2, 3, 4, 5, 6, 7, 8 ],
+		(k) => PUB.gave_up_wait(k))) == '[ 60, 120, 240, 480, 960, 1800, 1800, 1800 ]');
+	{
+		let real_now = PUB.io.now, t = time();
+		PUB.io.now = () => t;
+		let give_up = function() {
+			let ps = pubstate();
+			delete ps.instances.main.backoff_until;
+			put_pubstate(ps);
+			// The reconcile writes the generation's configuration again.
+			put_intent('pv_main', ready_intent('pv_main'));
+			PUB.publish('update');
+			procd.pv_main.running = false;
+			delete procd.pv_main.respawn;
+			PUB.publish('update');
+			return pubstate().instances.main;
+		};
+		t = inst.gave_up_at + 100;
+		let i2 = give_up();
+		ok('a second give-up within the hour: 120 s', i2.gave_ups == 2 && i2.backoff_until - i2.gave_up_at == 120, i2);
+		t += 3600;
+		let i3 = give_up();
+		ok('one more than an hour after the last: counted from 1 again (60 s)', i3.gave_ups == 1 &&
+			i3.backoff_until - i3.gave_up_at == 60, i3);
+		put_intent('pv_main', ready_intent('pv_main'));
+		ok('the recovery lifts the wait: the engine is admitted at the next publication', PUB.lift_backoff('main') === true &&
+			pubstate().instances.main.backoff_until == null && pubstate().instances.main.gave_ups == 1 &&
+			PUB.publish('update') != null && procd.pv_main != null && procd.pv_main.running === true, [ procd,
+			pubstate().instances.main ]);
+		ok('lifting a wait that is not there changes nothing', PUB.lift_backoff('main') === true &&
+			PUB.lift_backoff('nosuch') === true);
+		PUB.io.now = real_now;
+	}
 
 	// A disable carried out: the engine stopped with the teardown, every
 	// configuration deleted, the ownership record gone, and the claims
@@ -1554,6 +1593,11 @@ reset();
 	ok('a respawned engine of the engine user: its new identity is recorded',
 		((pubstate().instances.main || {}).engine || {}).pid == again && procd.pv_main.pid == again,
 		pubstate().instances.main);
+	ok('and counted as a restart of the same generation; another publication of it counts nothing more',
+		pubstate().instances.main.engine.restarts == 1 && PUB.publish('update') != null &&
+		pubstate().instances.main.engine.restarts == 1, pubstate().instances.main.engine);
+	let since = pubstate().instances.main.engine.since;
+	ok('when it was first seen is the wall clock', type(since) == 'int' && since <= time() && since > time() - 600, since);
 
 	// A refused engine whose stop cannot be finished: the answer says so.
 	reset();
@@ -1900,11 +1944,16 @@ reset();
 		procd.pv_main != null && guarded(kernel, 'br-guest') && r.engines != null, [ r, procd ]);
 	procd_down = false;
 	// The daemon's tick, as it runs it (burrow.reconcile tick_jobs): the
-	// instance is disabled, so the only job is the publication.
+	// instance is disabled, so the only job is the publication. Its probes
+	// are recorded, not sent.
 	let RC = require('burrow.reconcile');
+	let probed = [];
+	RC.io.probe = (n) => push(probed, n);
+	let recovered = [];
+	RC.io.recover = (n) => push(recovered, n);
 	let jobs = RC.tick_jobs(cursor());
 	ok('the tick has one job: the publication, since an engine is recorded', length(jobs) == 1, length(jobs));
-	r = (type(jobs[0]) == 'function') ? jobs[0]() : {};
+	r = (type(jobs[0]) == 'object' && type(jobs[0].run) == 'function') ? jobs[0].run() : {};
 	ok('the tick\'s publication stops it, and the claims go', procd.pv_main == null && stat(PROC + '/' + pid) == null &&
 		kernel == null && PUB.engines_recorded() === false && r.ok === true, [ r, procd, kernel ]);
 	ok('and with nothing recorded and no enabled process instance, the tick has no job',
@@ -1928,9 +1977,11 @@ reset();
 		reset();
 		config(cfg);
 		seen = [];
+		probed = [];
+		recovered = [];
 		let js = RC.tick_jobs(cursor());
 		for (let i = 0; i < length(js); i++)
-			js[i]();
+			js[i].run();
 		return [ ...seen ];
 	};
 	let s = reconciled({ main: MAIN, wgonly: WG });
@@ -1946,7 +1997,182 @@ reset();
 	s = reconciled({ aoff: { ...TWO, enabled: '0' }, main: MAIN, wgonly: WG, zsecond: TWO });
 	ok('a disabled instance, a WireGuard instance and two enabled process instances: the two, each once',
 		length(s) == 2 && s[0] == 'main' && s[1] == 'zsecond', s);
+	ok('and each reconcile is followed by the probe of the same instance', sprintf('%J', probed) == '[ "main", "zsecond" ]',
+		probed);
+	ok('and by the recovery of the same instance', sprintf('%J', recovered) == '[ "main", "zsecond" ]', recovered);
+	// Each job runs under a deadline of its own: what it runs that heeds
+	// one (bounded commands, provider calls) ends by then.
+	{
+		let C = require('burrow.common');
+		let left = [], outside = C.time_left();
+		RC.io.probe = (n) => push(left, C.time_left());
+		RC.io.recover = (n) => push(left, C.time_left());
+		reconciled({ main: MAIN });
+		ok('a job of the tick runs under its deadline (' + RC.TICK_JOB_MOST_S + ' s), the probe and the recovery in it',
+			outside == null && length(left) == 2 && type(RC.TICK_JOB_MOST_S) == 'int' && type(left[0]) == 'int' &&
+			type(left[1]) == 'int' && left[0] > RC.TICK_JOB_MOST_S - 5 &&
+			left[0] <= RC.TICK_JOB_MOST_S && left[1] <= left[0] && C.time_left() == null, [ left, outside ]);
+		ok('and that deadline is four ticks', RC.TICK_JOB_MOST_S * 1000 == 4 * C.TICK_MS);
+		RC.io.probe = (n) => push(probed, n);
+		RC.io.recover = (n) => push(recovered, n);
+	}
 	RC.io.with_instance = real_with;
+}
+
+// ── an unreadable ownership record: what keeps it ───────────────────────
+{
+	let commit = function() {
+		let ps = pubstate();
+		ps.instances.main.activated_epoch = ps.epoch;
+		put_pubstate(ps);
+	};
+	let BAD = STATE + '/tunnels.json.bad';
+	let fresh = function() {
+		reset();
+		unlink(BAD);
+		config({ main: MAIN });
+		let i = ready_intent('pv_main');
+		put_intent('pv_main', i);
+		return i;
+	};
+
+	// /proc cannot be listed to its end: no engine is ruled out.
+	fresh();
+	writefile(STATE + '/tunnels.json', '');
+	chmod(PROC, 0o000);
+	let r = PUB.publish('boot');
+	chmod(PROC, 0o755);
+	ok('a zero-length record while /proc cannot be listed: kept, and the answer says why',
+		readfile(STATE + '/tunnels.json') == '' && stat(BAD) == null && index(r.engines || '', 'cannot be listed') >= 0, r);
+
+	// pubstate still records an engine (no stop owed), procd lists none
+	// and no such process is found: kept while pubstate records it.
+	fresh();
+	PUB.publish('update');
+	commit();
+	PUB.publish('update');
+	let pid = (procd.pv_main || {}).pid;
+	let recorded = type((pubstate().instances.main || {}).engine) == 'object';
+	proc_gone(pid);
+	procd = {};
+	writefile(STATE + '/tunnels.json', '');
+	r = PUB.publish('update');
+	ok('an unreadable record while pubstate records an engine: kept in that publication, and named',
+		recorded && stat(BAD) == null && index(r.engines || '', 'pubstate records an engine of main') >= 0, r);
+
+	// The record cannot be renamed (its directory is not writable): not
+	// taken as set aside.
+	fresh();
+	writefile(STATE + '/tunnels.json', '');
+	chmod(STATE, 0o500);
+	r = PUB.publish('boot');
+	chmod(STATE, 0o700);
+	ok('a record that cannot be set aside is reported, and no engine is admitted',
+		readfile(STATE + '/tunnels.json') == '' && index(r.engines || '', 'cannot be set aside') >= 0 &&
+		procd.pv_main == null, r);
+	unlink(STATE + '/tunnels.json');
+
+	// Kept only because the engine user fails its check: it stays kept, and
+	// the tick publishes for it alone at most once per 5 min.
+	fresh();
+	PUB.publish('update');
+	writefile(STATE + '/tunnels.json', '');
+	writefile(ROOT + '/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\nburrowtun:x:427:0:burrowtun:/var:/bin/false\n');
+	config({});
+	let real_now = PUB.io.now, t = 1000000;
+	PUB.io.now = () => t;
+	r = PUB.publish('update');
+	let gaps = [];
+	for (let i = 0; i < 20; i++) {
+		t += 30;
+		if (PUB.engines_recorded()) {
+			push(gaps, t);
+			PUB.publish('update');
+		}
+	}
+	writefile(ROOT + '/etc/passwd', PASSWD);
+	ok('a record kept because the engine user fails its check: kept, the answer names that check',
+		readfile(STATE + '/tunnels.json') == '' && stat(BAD) == null &&
+		index(r.engines || '', 'the engine user fails its check') >= 0, r);
+	ok('and over ten minutes of ticks the tick publishes for it twice, 5 min apart',
+		length(gaps) == 2 && gaps[1] - gaps[0] == PUB.OWN_BAD_SLOW_S, gaps);
+	// Once the check passes again the next publication (at most 5 min on)
+	// sets the record aside.
+	t += PUB.OWN_BAD_SLOW_S;
+	ok('the check passing again: the tick publishes, and the record is set aside',
+		PUB.engines_recorded() === true && PUB.publish('update').ok === true && stat(BAD) != null &&
+		stat(STATE + '/tunnels.json') == null, readfile(TUNNEL_DIR + '/pubstate.json'));
+	// Kept for another reason (the record cannot be set aside): the tick
+	// asks again at the next tick, not 5 min later.
+	fresh();
+	PUB.publish('update');
+	writefile(STATE + '/tunnels.json', '');
+	config({});
+	chmod(STATE, 0o500);
+	r = PUB.publish('update');
+	let kept_at = pubstate().own_bad_at;
+	t += 30;
+	let again_soon = PUB.engines_recorded();
+	chmod(STATE, 0o700);
+	ok('a record kept because it cannot be set aside: the tick publishes again at the next tick',
+		index(r.engines || '', 'cannot be set aside') >= 0 && kept_at == t - 30 && again_soon === true, r);
+	unlink(STATE + '/tunnels.json');
+	// Kept because an engine may be alive: the tick asks at every tick.
+	fresh();
+	proc_write(6300, [ D.binary, '-c', E.tunnel_dir() + '/pv_main/engine-' + E.sha256('x') + '.toml' ], 427);
+	writefile(STATE + '/tunnels.json', '');
+	config({});
+	r = PUB.publish('update');
+	t += 30;
+	ok('a record kept because an engine process is alive: the tick publishes again at the next tick',
+		index(r.engines || '', 'is alive') >= 0 && PUB.engines_recorded() === true, r);
+	proc_gone(6300);
+	PUB.io.now = real_now;
+	unlink(STATE + '/tunnels.json');
+	unlink(BAD);
+}
+
+// Within a job the reconcile, then the probe, then the recovery.
+{
+	let RCN = require('burrow.reconcile');
+	let order = [];
+	let w0 = RCN.io.with_instance, p0 = RCN.io.probe, r0 = RCN.io.recover;
+	RCN.io.with_instance = function(name, fn, wait_ms, held) { push(order, 'reconcile ' + name); return { ok: false, error: 'not run here' }; };
+	RCN.io.probe = (n) => push(order, 'probe ' + n);
+	RCN.io.recover = (n) => push(order, 'recover ' + n);
+	reset();
+	config({ main: MAIN });
+	let js = RCN.tick_jobs(cursor());
+	for (let i = 0; i < length(js); i++)
+		js[i].run();
+	RCN.io.with_instance = w0;
+	RCN.io.probe = p0;
+	RCN.io.recover = r0;
+	ok('a job reconciles, then probes, then recovers (the recovery sees this tick\'s probe)',
+		sprintf('%J', order) == sprintf('%J', [ 'reconcile main', 'probe main', 'recover main' ]), order);
+}
+// Past the deadline in force no lock is waited for.
+{
+	let Cm = require('burrow.common');
+	let RG = require('burrow.registration');
+	let ms_of = function(fn) {
+		let t0 = clock(true);
+		let res = Cm.with_deadline(Cm.clock.now() - 1, fn);
+		let t1 = clock(true);
+		return [ res, (t1[0] - t0[0]) * 1000 + int((t1[1] - t0[1]) / 1000000) ];
+	};
+	let lock = Cm.acquire_owned_lock(PUB.LOCK);
+	let a = ms_of(() => PUB.under_lock(() => 1, 2000));
+	let b = ms_of(() => PUB.lift_backoff('main'));
+	Cm.release_owned_lock(lock);
+	ok(sprintf('past the deadline in force a busy publication lock is not waited for (%d ms)', a[1]),
+		lock != null && type(a[0]) == 'object' && a[0].held === false && a[1] < 500, a);
+	ok(sprintf('nor by the lift of a backoff (%d ms, not its 30 s)', b[1]), b[0] === false && b[1] < 500, b);
+	let il = Cm.acquire_owned_lock(RG.instance_lock_path('main'));
+	let c = ms_of(() => RG.with_instance('main', () => 'ran'));
+	Cm.release_owned_lock(il);
+	ok(sprintf('nor a busy instance lock (%d ms, not its 90 s)', c[1]), il != null && type(c[0]) == 'object' &&
+		c[0].ok === false && c[1] < 500, c);
 }
 
 reset();

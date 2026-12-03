@@ -7,6 +7,17 @@
 //   -D cmd=preflight -D user=U                 { uid, gid } or { why }
 //   -D cmd=post_start -D pid=P -D uid=U -D gid=G  null or why
 //   -D cmd=stop -D iface=I -D gen=G [-D teardown=T] [-D deadline=MS]   { done } or { debt }
+//   -D cmd=signal -D pid=P -D sig=S             the recovery's signal (burrow.recover io.kill): true or false
+//   -D cmd=recover_state                        the recovery state of instance main, read (burrow.recover
+//                                               state, what each step reads first): { ms, state }, after the
+//                                               engine user planted a pipe at its name at the top of the
+//                                               run directory
+//   -D cmd=bounded [-D plant=P] [-D what=drops]  a bounded command of root (burrow.common run_bounded, or the
+//                                               status's read of the drop counter), a name first planted by
+//                                               the engine user: P dir (the private directory, made by it, a
+//                                               pipe in it at the next output's path), in_dir (a pipe in
+//                                               root's private directory), old (a pipe in the run directory):
+//                                               { planted (its exit code), ms, res }
 
 'use strict';
 
@@ -53,6 +64,33 @@ if (cmd == 'write') {
 	printf('%J\n', E.preflight(user));
 } else if (cmd == 'post_start') {
 	printf('%J\n', E.post_start(int(pid), { uid: int(uid), gid: int(gid) }));
+} else if (cmd == 'signal') {
+	printf('%J\n', require('burrow.recover').io.kill(int(pid), sig));
+} else if (cmd == 'recover_state') {
+	let C = require('burrow.common');
+	let planted = system(sprintf('setpriv --reuid 427 --regid 427 --clear-groups mkfifo -m 0666 %s/burrow_recover_main.json ' +
+		'2>/dev/null', C.RUN_DIR));
+	let t0 = now_ms();
+	let st = require('burrow.recover').state('main');
+	printf('%J\n', { planted: planted, ms: now_ms() - t0, state: st });
+} else if (cmd == 'bounded') {
+	let C = require('burrow.common');
+	let me = match(require('fs').readfile('/proc/self/stat'), /^([0-9]+) /)[1];
+	let as = 'setpriv --reuid 427 --regid 427 --clear-groups ';
+	// Where the private directory is (burrow.common PRIVATE_DIR).
+	let priv = C.RUN_DIR + '/burrow';
+	let planted = null;
+	if (global.plant == 'dir')
+		planted = system(as + sprintf("sh -c 'mkdir -m 0700 %s && mkfifo -m 0666 %s/burrow_out_%s_1' 2>/dev/null",
+			priv, priv, me));
+	else if (global.plant == 'in_dir')
+		planted = system(as + sprintf('mkfifo -m 0666 %s/burrow_out_%s_1 2>/dev/null', priv, me));
+	else if (global.plant == 'old')
+		planted = system(as + sprintf('mkfifo -m 0666 %s/burrow_out_%s_1 2>/dev/null', C.RUN_DIR, me));
+	let t0 = now_ms();
+	let r = (global.what == 'drops') ? require('burrow.status').process_io.drops()
+		: C.run_bounded([ '/bin/echo', 'x' ], 1000, 100);
+	printf('%J\n', { planted: planted, ms: now_ms() - t0, res: r });
 } else if (cmd == 'stop') {
 	let sio = {
 		mark_stopping: () => true,

@@ -152,6 +152,9 @@ let tier_tried = {};
 // a tick starts neither while the previous one is alive, so a slow refresh
 // never has a second one stacked beside it (burrow.service due_lists).
 let maintain_task = null, refresh_task = null;
+// The process tunnels' jobs still running, by key (burrow.reconcile
+// start_jobs).
+let process_jobs = {};
 function running(task) {
 	return task != null && !task.finished();
 }
@@ -247,14 +250,20 @@ function tick() {
 	// a publication each tick: an owed stop is retried, an engine procd lost
 	// is started again (burrow.reconcile tick_jobs). Nothing is recorded on
 	// a router without process tunnels, and nothing runs there.
-	for (let job in _reconcile.tick_jobs(uci))
-		run_task(job);
+	// One job per instance at a time: a job of an earlier tick that is
+	// still running is left to end, and none is started beside it.
+	_reconcile.start_jobs(_reconcile.tick_jobs(uci), process_jobs, run_task, running);
 
 	// Per-instance rotation + watchdog. The rotation clock and the watchdog
 	// timers are persisted (burrow.rotate state), not in memory: procd
 	// restarts this daemon on every config change.
 	for (let name in list_instances(uci)) {
 		let inst = name; // fresh binding for the task closure
+		// A process instance is reconciled, probed and recovered by the jobs
+		// above (its registration's renewal included, burrow.recover); the
+		// renewal, the rotation and the watchdog below are WireGuard's.
+		if (require('burrow.tunnel').is_process(uci, inst))
+			continue;
 		let s = load_settings(uci, inst);
 		let last = last_attempt_ts(inst);
 
@@ -324,9 +333,9 @@ function tick() {
 	}
 }
 
-// Re-check every 30s; run once immediately at startup. A stop during that
+// Re-check every tick (burrow.common TICK_MS, 30 s); run once immediately at startup. A stop during that
 // first tick is not lost: uloop.run() would clear it.
-uloop.interval(30000, tick);
+uloop.interval(_common.TICK_MS, tick);
 tick();
 if (!_common.stop_requested())
 	uloop.run();

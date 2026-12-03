@@ -9,7 +9,7 @@
 
 'use strict';
 
-import { open, stat, unlink, rename, popen, readfile, mkdir } from 'fs';
+import { open, stat, lstat, unlink, rename, popen, readfile, mkdir, lsdir } from 'fs';
 
 // ── Constants ────────────────────────────────────────────────────────────
 
@@ -54,6 +54,10 @@ const MAX_VERIFY_TIMEOUT = 30;
 // a full cache read and up to four candidates at MAX_VERIFY_TIMEOUT each,
 // with slack. Past it a 'running' apply record is an abandoned one.
 const APPLY_MAX_RUNTIME = 300;
+
+// The daemon's tick (burrow-service): what is retried "at the next tick"
+// is held back for a share of it, so the two cannot drift apart.
+const TICK_MS = 30000;
 
 const WATCHDOG_GRACE = 60;
 const WATCHDOG_COOLDOWN_BASE = 120;
@@ -1247,6 +1251,207 @@ function bounded(argv, runner) {
 	return { code: code, killed: code == -9 };
 }
 
+function self_pid() {
+	let f = open('/proc/self/stat', 'r');
+	let line = f ? f.read('line') : null;
+	if (f)
+		f.close();
+	let m = line ? match(line, /^([0-9]+) /) : null;
+	return m ? m[1] : '0';
+}
+
+// The directory of this package's private files in the run directory:
+// the bounded commands' output and their guards' pipes, the probe's locks.
+// The run directory is /tmp on a router, where any user (the engine's is
+// one) can make a name: in this one only its owner can.
+const PRIVATE_DIR = RUN_DIR + '/burrow';
+
+// The effective uid of this process, or null.
+function self_uid() {
+	let m = match(readfile('/proc/self/status') || '', /(^|\n)Uid:[ \t]+[0-9]+[ \t]+([0-9]+)/);
+	return m ? int(m[2]) : null;
+}
+
+// PRIVATE_DIR, made when missing and checked before every use: a directory
+// (not a symlink) of this process's user (root on a router), mode 0700,
+// under a run directory that is not a symlink and that others cannot
+// rename it out of (theirs to write only when sticky). { dir } or { why }.
+// One made or replaced by anyone else is refused, never taken over.
+function private_dir() {
+	let me = self_uid();
+	if (me == null)
+		return { why: 'this process\'s user cannot be read' };
+	let p = lstat(RUN_DIR);
+	if (p == null || p.type != 'directory')
+		return { why: RUN_DIR + ' is not a directory' };
+	if (p.uid != 0 && p.uid != me)
+		return { why: RUN_DIR + ' is not owned by root' };
+	if ((p.mode & 0o022) && !(p.mode & 0o1000))
+		return { why: RUN_DIR + ' is writable by others' };
+	if (lstat(PRIVATE_DIR) == null)
+		mkdir(PRIVATE_DIR, 0o700);
+	let s = lstat(PRIVATE_DIR);
+	if (s == null)
+		return { why: PRIVATE_DIR + ' could not be created' };
+	if (s.type == 'link' || s.type == 'symlink')
+		return { why: PRIVATE_DIR + ' is a symlink' };
+	if (s.type != 'directory')
+		return { why: PRIVATE_DIR + ' is not a directory' };
+	if (s.uid != me)
+		return { why: PRIVATE_DIR + ' is not this process\'s user\'s' };
+	if ((s.mode & 0o7777) != 0o700)
+		return { why: sprintf('%s is %o, not 0700', PRIVATE_DIR, s.mode & 0o7777) };
+	return { dir: PRIVATE_DIR };
+}
+
+// The private directory's problem last said, in this process: said once.
+let private_said = null;
+function private_why(why) {
+	if (why != null && why !== private_said)
+		log('the private directory cannot be used (no bounded command runs, nothing is recovered, no probe is recorded): ' +
+			why);
+	private_said = why;
+	return why;
+}
+
+// File `name` of the private directory: { path }, or { why } (said once).
+function private_path(name) {
+	let d = private_dir();
+	return (d.why != null) ? { why: private_why(d.why) } : { path: d.dir + '/' + name };
+}
+
+// The bounded commands' names: burrow_out_<pid>_<n>, `n` counted per
+// process from 1. A process starts its count with its pid's files cleared:
+// any there are of a gone process that had the same pid.
+let out_seq = 0, out_pid = null;
+function out_name(dir) {
+	let me = self_pid();
+	if (me !== out_pid) {
+		out_pid = me;
+		out_seq = 0;
+		for (let f in (lsdir(dir) || []))
+			if (index(f, 'burrow_out_' + me + '_') == 0)
+				unlink(dir + '/' + f);
+	}
+	return sprintf('%s/burrow_out_%s_%d', dir, me, ++out_seq);
+}
+
+// The files of the bounded commands (the output and its guard's pipe) of
+// callers that are gone, removed: a caller killed while its command ran
+// leaves them. Those of callers that run are theirs.
+function sweep_out(dir) {
+	let me = self_pid();
+	for (let f in (lsdir(dir) || [])) {
+		let m = match(f, /^burrow_out_([0-9]+)_[0-9]+(\.fifo)?$/);
+		if (m && m[1] != me && !stat('/proc/' + m[1]))
+			unlink(dir + '/' + f);
+	}
+}
+
+// What runs before a bounded command: a guard of its own bound. ucode's
+// timed wait (system) ends when any child of the caller ends, and the
+// command is then waited for without a bound; the guard does not depend on
+// it. The shell makes the pipe (never one that is already there: without
+// it the command does not run, code 125), opens it for reading and
+// writing, which does not wait, and removes its name; the command keeps
+// that descriptor (3). The guard reopens the pipe for reading through its
+// own descriptor, which does not wait either, and lets the inherited one
+// go: once the command has ended nothing writes to the pipe, and the guard
+// sees it at once. Otherwise, after `%d` whole seconds, or as soon as the
+// caller is gone, it kills the command. Whole seconds: the system's sleep
+// and read take no fractions. Nothing it does waits on anyone else, so a
+// shell killed at any point leaves no guard behind.
+const GUARD = 'umask 077; ' +
+	'mkfifo %s 2>/dev/null || exit 125; exec 3<>%s; rm -f %s; ' +
+	'( exec 4</proc/self/fd/3 3>&-; n=0; ' +
+		'while [ $n -lt %d ]; do read -t 1 x <&4; read -t 0 x <&4 && exit 0; n=$((n+1)); ' +
+			'kill -0 $PPID 2>/dev/null || break; done; ' +
+		'kill -9 $$ ) >/dev/null 2>&1 </dev/null & ';
+
+// The exit code of a bounded command whose guard's pipe could not be made:
+// the command did not run.
+const NO_PIPE = 125;
+
+// Run shell command `cmd` for at most `ms` milliseconds and never past the
+// deadline in force: { code, killed, ran, why? }. Not started at all when
+// no time is left (ran false, code null), nor when its files cannot be had
+// in the private directory (ran false, code null, `why`, said once in the
+// log). The command is to `exec` what it runs, so the process killed at
+// the bound is the command itself, with no shell left behind it (a command
+// that forks children of its own must not be run here). The bound holds
+// whatever else the caller runs (GUARD): at `ms` as ucode times it, at the
+// latest the next whole second after. `out`: the output file prepared for
+// it (run_bounded), whose name it shares.
+function shell_bounded(cmd, ms, out) {
+	let left = time_left();
+	if (left != null && (ms == null || left * 1000 < ms))
+		ms = left * 1000;
+	if (ms == null || ms < 1)
+		return { code: null, killed: false, ran: false };
+	let base = out;
+	if (base == null) {
+		let d = private_dir();
+		if (d.why != null)
+			return { code: null, killed: false, ran: false, why: private_why(d.why) };
+		sweep_out(d.dir);
+		base = out_name(d.dir);
+	}
+	let pipe = base + '.fifo';
+	if (lstat(pipe) != null)
+		return { code: null, killed: false, ran: false, why: private_why(pipe + ' is already there') };
+	let q = sh_quote(pipe);
+	let secs = int((ms + 999) / 1000);
+	let code = exec.system(sprintf(GUARD, q, q, q, secs) + cmd, int(ms));
+	if (code === NO_PIPE)
+		return { code: null, killed: false, ran: false, why: private_why('the pipe ' + pipe + ' could not be made') };
+	private_said = null;
+	return { code: code, killed: code == -9, ran: true };
+}
+
+// Run `argv` for at most `ms` milliseconds and never past the deadline in
+// force, its standard output captured, at most `most` bytes of it (none
+// when `most` is 0 or null): { code, stdout, killed, ran, why? }. The
+// output goes to a file of the private directory, made here (0600, never
+// one that is already there) and removed after, so a command that does not
+// end cannot hold the caller on a pipe; the file cannot grow past `most`
+// (rounded up to 512 bytes: the shell's file size limit; a command that
+// writes more is stopped there, by SIGXFSZ or a failed write); standard
+// error and input are /dev/null. Not started when no time is left (ran
+// false, code null, stdout ''), nor when its files cannot be had (the
+// same, with `why`).
+function run_bounded(argv, ms, most) {
+	let q = join(' ', map(argv, sh_quote));
+	if (type(most) != 'int' || most <= 0) {
+		let r = shell_bounded('exec ' + q + ' >/dev/null 2>&1 </dev/null', ms);
+		return { ...r, stdout: '' };
+	}
+	let left = time_left();
+	if (ms == null || ms < 1 || (left != null && left <= 0))
+		return { code: null, killed: false, ran: false, stdout: '' };
+	let d = private_dir();
+	if (d.why != null)
+		return { code: null, killed: false, ran: false, why: private_why(d.why), stdout: '' };
+	sweep_out(d.dir);
+	let path = out_name(d.dir);
+	let f = open(path, 'wx', 0o600);
+	if (!f)
+		return { code: null, killed: false, ran: false, why: private_why(path + ' could not be made (or is already there)'),
+			stdout: '' };
+	f.close();
+	let r = shell_bounded(sprintf('ulimit -f %d; exec %s >%s 2>/dev/null </dev/null', int((most + 511) / 512), q,
+		sh_quote(path)), ms, path);
+	let out = '';
+	if (r.ran) {
+		let h = open(path, 'r');
+		if (h) {
+			out = h.read(most) || '';
+			h.close();
+		}
+	}
+	unlink(path);
+	return { ...r, stdout: out };
+}
+
 // Wait `secs` seconds — or until the deadline, whichever comes first.
 // `runner` as for bounded().
 //
@@ -1613,7 +1818,7 @@ return {
 	CACHE_MAX_AGE, CACHE_SCHEMA_VERSION,
 	MIN_ROTATION_INTERVAL, MAX_ROTATION_INTERVAL, MIN_CACHE_REFRESH, MAX_CACHE_REFRESH,
 	MIN_VERIFY_TIMEOUT, MAX_VERIFY_TIMEOUT,
-	WATCHDOG_GRACE, WATCHDOG_COOLDOWN_BASE, WATCHDOG_COOLDOWN_MAX,
+	WATCHDOG_GRACE, WATCHDOG_COOLDOWN_BASE, WATCHDOG_COOLDOWN_MAX, TICK_MS,
 	bounded_int, one_line, safe_header_value,
 	validate_interface, instance_interface, validate_wg_key, validate_hostname,
 	validate_port, validate_hop_mode, validate_dns_mode, validate_ipv6_mode, validate_provider_id,
@@ -1628,7 +1833,8 @@ return {
 	held_lock_paths, drop_inherited_locks, lock_busy, lock_file, holding, process_running,
 	process_identity,
 	sh_quote, open_cmd, run, run_merged, run_ip,
-	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, pause, ubus_timeout,
+	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, shell_bounded, run_bounded, private_dir,
+	private_path, PRIVATE_DIR, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
 	account_write_allowed, open_removal_pass, close_removal_pass,

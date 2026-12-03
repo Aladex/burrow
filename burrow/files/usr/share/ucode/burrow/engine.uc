@@ -873,6 +873,6 @@ return {
 	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, io,
 	driver, sha256, canonical, gen, binary_id, account, group_gid, preflight, post_start,
 	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
-	alive_why,
+	alive_why, instance_dir_state,
 	is_gen
 };

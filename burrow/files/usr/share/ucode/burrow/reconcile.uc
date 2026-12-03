@@ -36,8 +36,9 @@
 //      current identity is answered at once.
 //
 // The daemon's tick runs tick_jobs(): a publication whenever anything of an
-// engine is recorded, then this for every enabled process instance; it is
-// reachable only with a process provider installed.
+// engine is recorded, then this for every enabled process instance, the
+// probe of its engine and its recovery; it is reachable only with a
+// process provider installed.
 //
 // CommonJS return, like the other core modules.
 
@@ -55,6 +56,9 @@ const A = require('burrow.activation');
 const PUB = require('burrow.publish');
 
 const DEFAULT_MTU = 1280;
+// Rule 7's reason: the publisher's backoff after procd gave up holds the
+// engine out (burrow.recover still takes that give-up).
+const BACKED_OFF = 'backed off';
 
 // What a test may replace.
 const io = {
@@ -77,13 +81,18 @@ const io = {
 	netifd_dump: function() { return _routing.netifd_dump(); },
 	uplink_envelope: function(dev, proto) { return _routing.uplink_envelope(dev, proto); },
 	publish: function(caller) { return PUB.publish('update', { caller: caller }); },
-	activate: function(name) { return A.activate(name); },
+	activate: function(name, opts) { return A.activate(name, opts); },
 	reset_activation: function(name) { A.reset_backoff(name); },
+	probe: function(name) { return require('burrow.probe').tick(name); },
+	recover: function(name) { return require('burrow.recover').tick(name); },
+	// In the daemon: what a job's recovery answered (burrow.recover note).
+	recovered: function(name, res) { require('burrow.recover').note(name, res); },
 	uninstalling: function() { return _common.uninstall_held(); },
 	with_instance: function(name, fn, wait_ms, held) {
 		return require('burrow.registration').with_instance(name, fn, wait_ms, held);
 	},
 	now: time,
+	log: function(msg) { _common.log(msg); },
 	mono_ms: function() {
 		let c = global.clock(true);
 		return (type(c) == 'array') ? c[0] * 1000 + int(c[1] / 1000000) : null;
@@ -190,13 +199,13 @@ function decide(uci, name) {
 	if (!iface)
 		return { why: 'the instance has no interface' };
 	let prev = load_json(E.tunnel_dir() + '/' + iface + '/intent.json') || {};
-	let pub = null;
+	let pub = null, committed = false;
 	let differs = (intent) => sprintf('%J', intent) != sprintf('%J', prev);
 	let stop = function(reason, extra) {
 		let intent = { run: false, reason: reason, ...(extra || {}) };
 		let why = write_intent(iface, intent);
 		return (why != null) ? { why: why } : { run: false, reason: reason, intent: intent, iface: iface,
-			changed: differs(intent), pub: pub };
+			changed: differs(intent), pub: pub, committed: committed };
 	};
 	// 1.
 	if (io.uninstalling())
@@ -210,9 +219,17 @@ function decide(uci, name) {
 		return stop('claim refused: ' + inst.claim_refused[0].net + ' ' + inst.claim_refused[0].why);
 	if (type(inst.last_safe_claims) != 'array' || !length(inst.last_safe_claims))
 		return stop('no network is claimed');
-	let act = io.activate(name);
+	// The commit publishes, with whatever intent is on disk: the one the
+	// last reconcile wrote. Until rules 3 to 9 have run again it must not
+	// let an engine in, so an intent to run is withdrawn just before it.
+	let act = io.activate(name, { before_commit: function() {
+		if (prev.run !== true)
+			return null;
+		return write_intent(iface, { run: false, reason: 'protection_not_activated: the activation is being committed' });
+	} });
 	if (act.activated !== true)
 		return stop('protection_not_activated: ' + act.why);
+	committed = (act.publication != null);
 	// 3.
 	// Without the provider, what of the profile depends on it (its DNS
 	// variants) cannot be checked here: rule 8 decides on the provider.
@@ -239,7 +256,7 @@ function decide(uci, name) {
 		return stop('not ready to attach: ' + why);
 	// 7.
 	if (type(inst.backoff_until) == 'int' && inst.backoff_until > io.now())
-		return stop('backed off');
+		return stop(BACKED_OFF);
 	// 8.
 	let live = (type(inst.engine) == 'object' && inst.engine.gen == prev.gen && prev.run === true) ? prev : null;
 	let unavailable = function(reason) {
@@ -248,8 +265,10 @@ function decide(uci, name) {
 		let why = E.config_ready(iface, live.gen, live.config_sha);
 		if (why != null)
 			return stop(reason);
+		if (committed && write_intent(iface, live) != null)
+			return stop(reason);
 		return { run: true, reason: 'render_unavailable: ' + reason, intent: live, iface: iface, kept: true,
-			changed: false, pub: pub };
+			changed: false, pub: pub, committed: committed };
 	};
 	let drv = caps ? E.driver(C.tunnel_kind(caps) == 'process' ? caps.tunnel.engine : null) : null;
 	if (drv == null)
@@ -282,11 +301,12 @@ function decide(uci, name) {
 		intent.dns4 = dns;
 	why = write_intent(iface, intent);
 	return (why != null) ? { why: why } : { run: true, reason: 'ready', intent: intent, iface: iface,
-		changed: differs(intent), pub: pub };
+		changed: differs(intent), pub: pub, committed: committed };
 }
 
 // Reconciles process instance `name`: { ok, run, reason, gen?, identity?,
-// waiting? } or { ok: false, error }. opts: { wait_ms, held, user }; `user`
+// waiting?, engines? } or { ok: false, error }. `engines` is what the
+// publication said of the engines, when it said anything. opts: { wait_ms, held, user }; `user`
 // says an explicit action of the user (apply, Connect) asked for it: the
 // activation's failed attempts are forgotten, so it is tried at once.
 function reconcile(name, opts) {
@@ -300,11 +320,15 @@ function reconcile(name, opts) {
 		let d = decide(uci, name);
 		if (d.why != null)
 			return { ok: false, error: d.why };
-		// Rule 2's publication already carried an intent that did not change.
-		let p = (d.pub != null && !d.changed) ? d.pub : io.publish(name);
+		// Rule 2's publication already carried an intent that did not
+		// change, unless an activation was committed since (its publication
+		// saw the intent withdrawn).
+		let p = (d.pub != null && !d.changed && !d.committed) ? d.pub : io.publish(name);
 		let res = { ok: p.ok === true, run: d.run, reason: d.reason };
 		if (p.ok !== true)
 			res.error = p.error;
+		if (p.engines != null)
+			res.engines = p.engines;
 		if (!d.run)
 			return res;
 		res.gen = d.intent.gen;
@@ -346,22 +370,73 @@ function reconcile(name, opts) {
 }
 
 // The process tunnels' share of the daemon's tick: the jobs to run, each in
-// a task of its own. A publication whenever anything of an engine is
-// recorded (a stop owed, an engine, an ownership record, or one that
+// a task of its own, as { key, run, done? } (`done` takes what `run`
+// returned, in the daemon). A publication whenever anything of an engine
+// is recorded (a stop owed, an engine, an ownership record, or one that
 // cannot be read), whatever the instances' state, so that an owed stop is
 // retried and an engine procd lost is started again; then a reconcile of
-// each enabled process instance. None on a router without process tunnels.
+// each enabled process instance, followed by the probe of its engine
+// through its tunnel (burrow.probe tick) and its recovery (burrow.recover
+// tick), whose answer the daemon keeps (burrow.recover note). None on a
+// router without process tunnels.
+// The longest a job of the tick may run (four ticks): its reconcile, the
+// probe of the engine (at most 15 s) and the recovery, whose credential
+// ladder makes up to two provider calls and two reconciles.
+const TICK_JOB_MOST_S = int(_common.TICK_MS * 4 / 1000);
+
 function tick_jobs(uci) {
 	let jobs = [];
 	if (PUB.engines_recorded())
-		push(jobs, function() { return PUB.publish('update', { caller: 'tick' }); });
+		push(jobs, { key: 'publish', run: function() { return PUB.publish('update', { caller: 'tick' }); } });
 	// A loop variable is one binding for the whole loop in ucode, and a
 	// closure keeps the binding: each job gets its own through a call.
-	let job_of = (n) => function() { return reconcile(n, { wait_ms: 0 }); };
+	// Each job ends by TICK_JOB_MOST_S: what heeds the deadline in force
+	// (the probe's commands, the recovery's, provider calls) stops there.
+	let job_of = (n) => ({ key: 'instance ' + n, run: function() {
+		return _common.with_deadline(_common.clock.now() + TICK_JOB_MOST_S, function() {
+			let r = reconcile(n, { wait_ms: 0 });
+			io.probe(n);
+			return { reconcile: r, recovery: io.recover(n) };
+		});
+	}, done: function(res) { io.recovered(n, (type(res) == 'object') ? res.recovery : null); } });
 	for (let name in _common.list_instances(uci))
 		if (_tunnel.is_process(uci, name) && _common.load_settings(uci, name).enabled)
 			push(jobs, job_of(name));
 	return jobs;
 }
 
-return { io, reconcile, decide, attach_why, uplink_of, endpoint_of, tick_jobs };
+// A job still running this long after its start (three times its bound)
+// is said in the log, once.
+const JOB_STUCK_S = 3 * TICK_JOB_MOST_S;
+
+// Starts the tick's jobs `jobs` (tick_jobs) through `start(run, done)`
+// (the daemon's run_task), none of a key whose job of an earlier tick is
+// still running: `busy` holds each key's last job ({ task, since, said }),
+// `alive(task)` says whether it still runs. A job that has not ended by
+// the next tick is left to end; no second job of its instance runs beside
+// it, and one that has run for JOB_STUCK_S is said once (what does not
+// heed the deadline can hold it). `now`: the monotonic seconds, the
+// common clock's when not given. Returns `busy`.
+function start_jobs(jobs, busy, start, alive, now) {
+	now = (type(now) == 'int') ? now : _common.clock.now();
+	for (let k in keys(busy)) {
+		let b = busy[k];
+		if (type(b) != 'object' || !alive(b.task)) {
+			delete busy[k];
+		} else if (!b.said && type(b.since) == 'int' && now - b.since >= JOB_STUCK_S) {
+			b.said = true;
+			io.log(sprintf('the tick\'s job "%s" has run for %d s, past its %d s: no other job of it starts until it ends',
+				k, now - b.since, TICK_JOB_MOST_S));
+		}
+	}
+	for (let j in jobs)
+		if (busy[j.key] == null) {
+			let task = start(j.run, j.done);
+			if (task != null)
+				busy[j.key] = { task: task, since: now, said: false };
+		}
+	return busy;
+}
+
+return { io, reconcile, decide, attach_why, uplink_of, endpoint_of, tick_jobs, start_jobs, TICK_JOB_MOST_S, JOB_STUCK_S,
+	BACKED_OFF };

@@ -5,7 +5,8 @@
  * (failing as the client would when it cannot), refuses one the real client
  * must never get (no vpn_mode, the internal kill switch off, the client's
  * own routes or DNS, a TUN it would create, no uplink device), reports the
- * ids it runs with, and then waits for a signal like the client does.
+ * ids it runs with, and then waits for a signal like the client does. A
+ * SIGHUP, as for the client, is a reconnect: the process goes on.
  *
  *   STANDIN_ONESHOT=1      exit after the report
  *   STANDIN_IGNORE_TERM=1  ignore SIGTERM (only SIGKILL ends it)
@@ -15,6 +16,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+static volatile sig_atomic_t hups;
+
+static void on_hup(int sig)
+{
+	(void)sig;
+	hups++;
+}
 
 static const char *required[] = {
 	"vpn_mode = \"general\"\n",
@@ -68,6 +77,7 @@ int main(int argc, char **argv)
 	fflush(stdout);
 	if (getenv("STANDIN_ONESHOT") != NULL)
 		return 0;
+	signal(SIGHUP, on_hup);
 	for (;;)
 		pause();
 }

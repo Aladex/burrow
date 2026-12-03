@@ -448,9 +448,9 @@ ok('routes through other devices, and the broadcast, multicast and anycast route
 for (let c in [
 	[ 'the IPv4 routes cannot be read', 'IPv4 routes cannot be read', () => { routes_readable['-4'] = false; } ],
 	[ 'the IPv6 routes cannot be read', 'IPv6 routes cannot be read', () => { routes_readable['-6'] = false; } ],
-	[ 'a default IPv4 route through the guest (another table)', 'default IPv4 route leaves through br-guest (table 100)',
+	[ 'a default IPv4 route through the guest (another table)', 'default IPv4 route (default) leaves through br-guest (table 100)',
 		() => { push(routes4, { dst: 'default', gateway: '192.168.3.2', dev: 'br-guest', table: '100' }); } ],
-	[ 'a default IPv6 route through the guest, as ::/0', 'default IPv6 route leaves through br-guest',
+	[ 'a default IPv6 route through the guest, as ::/0', 'default IPv6 route (::/0) leaves through br-guest',
 		() => { push(routes6, { dst: '::/0', gateway: 'fe80::2', dev: 'br-guest' }); } ],
 	[ 'a route through the guest whose destination cannot be read', 'route through br-guest cannot be read',
 		() => { push(routes4, { dst: '10.9.0.0/33', dev: 'br-guest' }); } ]
@@ -543,51 +543,57 @@ A.io.mono_ms = () => clock;
 ok('a clock that stands still does not hold the barrier: not activated', r.activated === false && sleeps <= 20, [ r, sleeps ]);
 
 // ── the rate limit ───────────────────────────────────────────────────────
-// A cause that lasts: an offloaded flow no reload drains. Ten attempts
-// 10 s apart over 100 s: at 0 s (then 30 s to wait), at 30 s (then 60 s),
-// at 90 s; the other seven are backed off.
+// A cause that lasts: an offloaded flow no reload drains, tried at every
+// tick (30 s). Each attempt looks; fw4 is reloaded 30 s after the first
+// failed reload, then the wait doubles: at the ticks of 0, 60, 150 and
+// 300 s.
 healthy();
 conntrack = GUEST;
-let tries = [];
-for (let i = 0; i < 10; i++) {
+let at_reload = [], whys = [];
+for (let i = 0; i < 11; i++) {
+	let n = reloads;
 	r = A.activate('main');
-	push(tries, r.activated);
-	clock += 10000;
+	push(whys, r.why);
+	if (reloads > n)
+		push(at_reload, i * 30);
+	clock = (i + 1) * 30000;
 }
-ok('an offloaded flow that stays: ten attempts over 100 s reload fw4 three times (at 0, 30 and 90 s)', reloads == 3 &&
-	length(filter(tries, (x) => x === true)) == 0, [ reloads, tries ]);
+ok('an offloaded flow that stays, eleven ticks: fw4 reloaded at 0, 60, 150 and 300 s, never activated',
+	sprintf('%J', at_reload) == '[ 0, 60, 150, 300 ]', at_reload);
 let b = json(readfile(BACKOFF) || 'null');
-ok('the rate limit is kept per instance in the run directory, for the claim set', b != null && b.failures == 3 &&
-	b.claims == 'br-guest>pv_main', b);
+ok('the rate limit is kept per instance in the run directory, for the claim set', b != null && b.failures == 11 &&
+	b.reloads == 4 && b.claims == 'br-guest>pv_main', b);
+// Between two reloads the reason is the same at every tick, and it names
+// the wall-clock time of the next reload, not a countdown.
+ok('between two reloads the reason is the same at every tick', whys[6] == whys[7] && whys[7] == whys[8] &&
+	whys[8] == whys[9] && index(whys[6], 'not drained, nothing reloaded (offloaded flows of the claimed networks wait ' +
+	'for the next fw4 reload, not before ') == 0, whys);
+let held_b = json(readfile(BACKOFF));
+clock = held_b.retry_at - 1000;
+wall += 10;
 r = A.activate('main');
-ok('a refusal while backed off says until when and why', r.activated === false && index(r.why, 'backed off until ') == 0 &&
-	index(r.why, 'after 3 failed attempts, fw4 reloaded 3 times for these claims (the last: offload drain failed (') > 0, r);
-// The reason names the time of the next attempt, not a countdown: it reads
-// the same on every tick until then.
-let whys = [];
-for (let i = 0; i < 3; i++) {
-	clock += 10000;
-	wall += 10;
-	push(whys, A.activate('main').why);
-}
-ok('while backed off the reason is the same on every tick', whys[0] == r.why && whys[1] == r.why && whys[2] == r.why &&
-	reloads == 3, [ r.why, whys ]);
-ok('and it names the wall-clock time of the next attempt', index(r.why, 'backed off until ' +
-	A.wall_text(json(readfile(BACKOFF) || '{}').retry_wall) + ' ') == 0 && match(r.why, /until [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} UTC /),
-	[ r.why, readfile(BACKOFF) ]);
-// It doubles up to 10 min during the first hour of failures, then waits
-// 60 min.
+ok('within the tick that failed, an attempt is held back, and says why', r.activated === false &&
+	index(r.why, 'backed off until the next tick after 11 failed attempts, fw4 reloaded 4 times for these claims ' +
+	'(the last: offload drain failed (') == 0 && reloads == 4, r);
+ok('and the failing attempt names the wall-clock time of the next reload', index(whys[10], 'next attempt at the next tick, ' +
+	'fw4 reloaded 4 times') > 0 && match(whys[9], /not before [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} UTC\)/), whys);
+// The reload's wait doubles up to 10 min during the first hour of
+// reloads, then waits 60 min.
 let waits = [];
 for (let i = 0; i < 12; i++) {
-	clock = json(readfile(BACKOFF) || '{}').retry_at;
+	b = json(readfile(BACKOFF) || '{}');
+	clock = b.drain_at;
 	A.activate('main');
 	b = json(readfile(BACKOFF) || '{}');
-	push(waits, [ int((clock - b.first_at) / 1000), int((b.retry_at - clock) / 1000) ]);
+	let end = b.retry_at - A.NEXT_TICK_MS;
+	push(waits, [ int((end - b.first_at) / 1000), int((b.drain_at - end) / 1000) ]);
 }
-ok('the wait doubles from 30 s and stops at 10 min in the first hour of failures, then at 60 min',
-	length(filter(waits, (w) => w[0] < 3600 && w[1] > 600)) == 0 && waits[2][1] == 600 &&
-	length(filter(waits, (w) => w[0] >= 3600 && w[1] != 3600)) == 0 && waits[11][1] == 3600 && b.failures == 15,
+ok('the wait for the next reload doubles from 30 s and stops at 10 min in the first hour of reloads, then at 60 min',
+	length(filter(waits, (w) => w[0] < 3600 && w[1] > 600)) == 0 && waits[0][1] == 480 && waits[1][1] == 600 &&
+	length(filter(waits, (w) => w[0] >= 3600 && w[1] != 3600)) == 0 && waits[11][1] == 3600 && b.reloads == 16,
 	waits);
+ok('the hold within a tick is derived from the daemon\'s tick', A.NEXT_TICK_MS == 25000 &&
+	A.NEXT_TICK_MS < require('burrow.common').TICK_MS, A.NEXT_TICK_MS);
 // A cause that lasts three hours of ticks, every 30 s: about ten fw4
 // reloads in the first hour, then one an hour.
 healthy();
@@ -603,8 +609,8 @@ b = json(readfile(BACKOFF) || '{}');
 ok('a cause that lasts three hours of 30 s ticks: at most 12 fw4 reloads, about ten of them in the first hour',
 	reloads <= 12 && first_hour >= 9 && first_hour <= 11 && b.reloads == reloads, [ first_hour, reloads, b ]);
 r = A.activate('main');
-ok('and the reason carries the reloads spent and the time of the next attempt', index(r.why, 'backed off until ' +
-	A.wall_text(b.retry_wall) + ' after ') == 0 && index(r.why, 'fw4 reloaded ' + reloads + ' times for these claims') > 0,
+ok('and the reason carries the reloads spent and the time of the next reload', index(r.why, 'not before ' +
+	A.wall_text(b.drain_wall) + ')') > 0 && index(r.why, 'fw4 reloaded ' + reloads + ' times for these claims') > 0,
 	r);
 // An explicit action of the user forgets the failures: tried at once.
 A.reset_backoff('main');
@@ -618,7 +624,8 @@ ps.instances.main.last_safe_claims = [ { net: 'guest', dev: 'br-guest' }, { net:
 writefile(TD + '/pubstate.json', sprintf('%J', ps));
 let before = reloads;
 r = A.activate('main');
-ok('another claim set is not held by the old one\'s backoff', index(r.why || '', 'backed off') < 0, r);
+ok('another claim set is not held by the old one\'s backoff', index(r.why || '', 'backed off') < 0 &&
+	index(r.why || '', 'wait for the next fw4 reload') < 0, r);
 // A success resets it.
 healthy();
 conntrack = GUEST;
@@ -630,15 +637,15 @@ clock += 30000;
 r = A.activate('main');
 ok('once the cause is gone, the next attempt after the wait activates, and the backoff is dropped',
 	r.activated === true && stat(BACKOFF) == null, [ r, readfile(BACKOFF) ]);
-// Causes a reload cannot change: rate-limited, and never a reload.
+// Causes a reload cannot change: one look per tick, never a reload.
 healthy();
 conntrack_readable = false;
 for (let i = 0; i < 10; i++) {
 	A.activate('main');
 	clock += 10000;
 }
-ok('conntrack that cannot be read: ten attempts over 100 s, fw4 never reloaded, three looks (rate-limited)',
-	reloads == 0 && json(readfile(BACKOFF) || '{}').failures == 3, [ reloads, readfile(BACKOFF) ]);
+ok('conntrack that cannot be read: ten attempts over 100 s, fw4 never reloaded, one look per tick (four)',
+	reloads == 0 && json(readfile(BACKOFF) || '{}').failures == 4, [ reloads, readfile(BACKOFF) ]);
 healthy();
 conntrack = GUEST;
 handle = null;
@@ -646,8 +653,8 @@ for (let i = 0; i < 10; i++) {
 	A.activate('main');
 	clock += 10000;
 }
-ok('no fw4 flowtable to drain an offloaded flow with: ten attempts, fw4 never reloaded, rate-limited',
-	reloads == 0 && json(readfile(BACKOFF) || '{}').failures == 3, [ reloads, readfile(BACKOFF) ]);
+ok('no fw4 flowtable to drain an offloaded flow with: ten attempts, fw4 never reloaded, one look per tick',
+	reloads == 0 && json(readfile(BACKOFF) || '{}').failures == 4, [ reloads, readfile(BACKOFF) ]);
 
 // A monotonic clock that does not answer: no rate can be kept, so no
 // attempt is made at all.
@@ -752,6 +759,235 @@ ok('a publication after the commit that fails: the commit stands, the pairs wait
 load_ok = true;
 PUB.publish('update');
 ok('and the next publication loads them', has(table, '"br-guest" . "pv_main"'), table);
+
+// ── which hosts are the device's: the kernel's longest match ─────────────
+{
+	// `n` ticks of the daemon (30 s apart), the activation tried at each.
+	let ticks = function(n) {
+		let activated = 0, last = null;
+		for (let i = 0; i < n; i++) {
+			last = A.activate('main');
+			if (last.activated === true)
+				activated++;
+			clock += 30000;
+		}
+		return { activated: activated, last: last };
+	};
+	let MASTER = { w: { '.type': 'dhcp', '.name': 'w', interface: 'wan6', ra: 'relay', dhcpv6: 'relay', ndp: 'relay',
+		master: '1' } };
+	let r, t;
+
+	// A summary route through the guest (10.0.0.0/8 via a router on it), the
+	// LAN 10.1.0.0/24 inside it on br-lan: the kernel sends 10.1.0.5 out
+	// through br-lan, so its offloaded flow is not the guest's.
+	healthy();
+	push(routes4, { dst: '10.0.0.0/8', gateway: '192.168.3.2', dev: 'br-guest' });
+	push(routes4, { dst: '10.1.0.0/24', dev: 'br-lan', protocol: 'kernel', scope: 'link', prefsrc: '10.1.0.1' });
+	conntrack = 'ipv4     2 tcp      6 src=10.1.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+	t = ticks(120);
+	let t3 = ticks(240);
+	ok('a flow of another network, inside a wider route through the guest but routed through its own device, does not hold the guest\'s activation',
+		t.activated + t3.activated > 0 && reloads == 0, [ t3.last, reloads ]);
+	// The same summary route: a host of it that no longer prefix takes
+	// elsewhere is the guest's.
+	healthy();
+	push(routes4, { dst: '10.0.0.0/8', gateway: '192.168.3.2', dev: 'br-guest' });
+	push(routes4, { dst: '10.1.0.0/24', dev: 'br-lan', protocol: 'kernel', scope: 'link', prefsrc: '10.1.0.1' });
+	conntrack = 'ipv4     2 tcp      6 src=10.2.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+	on_reload = () => { conntrack = ''; };
+	r = A.activate('main');
+	ok('a host of the wider route that the kernel sends through the guest: drained, then committed',
+		r.activated === true && reloads == 1, [ r, reloads ]);
+	// A longer route inside it in another table does not take the host
+	// away: the longest match is within one table.
+	healthy();
+	push(routes4, { dst: '10.0.0.0/8', gateway: '192.168.3.2', dev: 'br-guest' });
+	push(routes4, { dst: '10.1.0.0/24', dev: 'br-lan', table: '100' });
+	conntrack = 'ipv4     2 tcp      6 src=10.1.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+	on_reload = () => { conntrack = ''; };
+	r = A.activate('main');
+	ok('a longer route through another device in another table: the host stays the guest\'s (drained)',
+		r.activated === true && reloads == 1, [ r, reloads ]);
+	// A longer route that still leaves through the guest by one of its
+	// nexthops, or that only throws the lookup on, takes nothing away.
+	for (let c in [
+		[ 'a multipath route with a nexthop through the guest', { dst: '10.1.0.0/24',
+			nexthops: [ { gateway: '10.0.0.9', dev: 'eth1' }, { gateway: '192.168.3.2', dev: 'br-guest' } ] } ],
+		[ 'a throw route', { type: 'throw', dst: '10.1.0.0/24' } ] ]) {
+		healthy();
+		push(routes4, { dst: '10.0.0.0/8', gateway: '192.168.3.2', dev: 'br-guest' }, c[1]);
+		conntrack = 'ipv4     2 tcp      6 src=10.1.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+		on_reload = () => { conntrack = ''; };
+		r = A.activate('main');
+		ok('inside the wider route, ' + c[0] + ': the host stays the guest\'s (drained)',
+			r.activated === true && reloads == 1, [ r, reloads ]);
+	}
+	// A multipath route inside it whose nexthops all leave through other
+	// devices (no `dev` of its own): the host is not the guest's.
+	healthy();
+	push(routes4, { dst: '10.0.0.0/8', gateway: '192.168.3.2', dev: 'br-guest' },
+		{ dst: '10.1.0.0/24', nexthops: [ { gateway: '10.0.0.9', dev: 'eth1' }, { gateway: '10.0.0.10', dev: 'eth2' } ] });
+	conntrack = 'ipv4     2 tcp      6 src=10.1.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+	r = A.activate('main');
+	ok('inside the wider route, a multipath route through other devices only: not the guest\'s, nothing reloaded',
+		r.activated === true && reloads == 0, [ r, reloads ]);
+	// A blackhole or unreachable route inside it: the kernel sends nothing
+	// of it through the guest.
+	healthy();
+	push(routes4, { dst: '10.0.0.0/8', gateway: '192.168.3.2', dev: 'br-guest' },
+		{ type: 'blackhole', dst: '10.1.0.0/24' });
+	conntrack = 'ipv4     2 tcp      6 src=10.1.0.5 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+	r = A.activate('main');
+	ok('inside the wider route, a blackhole route: not the guest\'s, activated with nothing reloaded',
+		r.activated === true && reloads == 0, [ r, reloads ]);
+	// IPv6 the same way.
+	healthy();
+	push(routes6, { dst: '2001:db8::/32', gateway: 'fe80::2', dev: 'br-guest' },
+		{ dst: '2001:db8:1::/64', dev: 'br-lan', metric: 256 });
+	conntrack = 'ipv6     10 tcp      6 src=2001:db8:1::20 dst=2a00:1450::10 sport=1 dport=443 [OFFLOAD] mark=0\n';
+	r = A.activate('main');
+	ok('IPv6: a flow of the LAN\'s /64 inside a wider route through the guest is not the guest\'s',
+		r.activated === true && reloads == 0, [ r, reloads ]);
+
+	// Half-default routes through the guest are a default route written
+	// another way: refused, nothing reloaded.
+	for (let c in [ [ routes4, [ '0.0.0.0/1', '128.0.0.0/1' ], 'IPv4',
+			'ipv4     2 tcp      6 src=192.168.1.20 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n' ],
+		[ routes6, [ '::/1', '8000::/1' ], 'IPv6',
+			'ipv6     10 tcp      6 src=2001:db8:1::20 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n' ] ]) {
+		healthy();
+		let list = (c[2] == 'IPv4') ? routes4 : routes6;
+		for (let d in c[1])
+			push(list, { dst: d, gateway: (c[2] == 'IPv4') ? '192.168.3.2' : 'fe80::2', dev: 'br-guest' });
+		conntrack = c[3];
+		r = A.activate('main');
+		ok('two half-default ' + c[2] + ' routes through the guest are refused like a default route, with nothing reloaded',
+			r.activated === false && reloads == 0 && index(r.why, 'not drained, nothing reloaded (') == 0 &&
+			index(r.why, 'default') >= 0, [ r, reloads ]);
+	}
+
+	// A refusal that reloads nothing is tried again at the next tick, however
+	// long it lasted: the network is activated soon after its cause goes.
+	for (let c in [ [ 'twenty minutes', 40 ], [ 'sixty-six minutes', 132 ] ]) {
+		healthy(null, { ...relay('relay', { ndproxy_routing: '0' }), ...MASTER });
+		delete dump.interface[0]['ipv6-prefix-assignment'];
+		routes6 = filter(routes6, (x) => x.dst != '2001:db8:3::/64');
+		t = ticks(c[1]);
+		global.MOCK_UCI.dhcp.g.ndproxy_routing = '1';
+		let n = 0;
+		for (; n < 400; n++) {
+			r = A.activate('main');
+			if (r.activated === true)
+				break;
+			clock += 30000;
+		}
+		ok('refused for ' + c[0] + ' with nothing reloaded, then the cause gone: activated at the next tick',
+			t.activated == 0 && reloads == 0 && r.activated === true && n <= 1, [ n, r, t.last ]);
+	}
+	// The held reason of such a refusal names it, and the log line is written
+	// once for a lasting cause, not at every tick.
+	healthy(null, relay('relay', { ndproxy_routing: '0' }));
+	let logged = 0;
+	let _common = require('burrow.common');
+	let real_log = _common.log;
+	_common.log = function(m) { if (index(m, 'its protection is not activated') >= 0) logged++; };
+	t = ticks(20);
+	_common.log = real_log;
+	ok('a refusal that lasts ten minutes of ticks is logged once', logged == 1 && t.activated == 0, [ logged, t.last ]);
+	// A refusal that reloads nothing between failed drains does not undo the
+	// doubling of the reloads: the next drain still waits its turn.
+	healthy();
+	conntrack = GUEST;
+	reload_renews = false;
+	r = A.activate('main');
+	clock += 31000;
+	r = A.activate('main');
+	let after_two = reloads;
+	routes_readable['-4'] = false;
+	clock = json(readfile(BACKOFF)).retry_at;
+	r = A.activate('main');
+	routes_readable['-4'] = true;
+	clock += 30000;
+	r = A.activate('main');
+	ok('a refusal with nothing reloaded between two failed drains: the next drain still waits the doubled time',
+		after_two == 2 && reloads == 2 && r.activated === false && index(r.why, 'wait for the next fw4 reload') > 0, [ r, reloads ]);
+
+	// netifd lists a prefix assignment of the guest for which the kernel has
+	// no route (yet): a flow of that prefix is the guest's by netifd's word.
+	healthy();
+	routes6 = filter(routes6, (x) => x.dst != '2001:db8:3::/64');
+	conntrack = 'ipv6     10 tcp      6 src=2001:db8:3::20 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n';
+	on_reload = () => { conntrack = ''; };
+	r = A.activate('main');
+	ok('a flow inside a prefix assignment netifd lists, with no route for it: drained, then committed',
+		r.activated === true && reloads == 1, [ r, reloads ]);
+
+	// The reason's prefix says what this attempt did, not an earlier one.
+	healthy();
+	conntrack = GUEST;
+	reload_renews = false;
+	let first = A.activate('main');
+	let after_first = reloads;
+	clock += 31000;
+	routes_readable['-4'] = false;
+	let second = A.activate('main');
+	ok('a refusal that reloads nothing, after an attempt that reloaded: named as not drained, nothing reloaded',
+		first.activated === false && index(first.why, 'offload drain failed (') == 0 && after_first == 1 &&
+		second.activated === false && reloads == 1 && index(second.why, 'not drained, nothing reloaded (') == 0,
+		[ first, second, reloads ]);
+}
+
+// netifd's connected prefix of the guest (its /24, as the dump lists the
+// router's address) does not undo the kernel's longer routes inside it.
+healthy();
+push(routes4, { dst: '192.168.3.128/25', dev: 'br-lan', protocol: 'static', scope: 'link' });
+conntrack = 'ipv4     2 tcp      6 src=192.168.3.200 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('a longer route through another device inside the guest\'s connected /24 (netifd listing the /24): its host is ' +
+	'not the guest\'s, activated, nothing reloaded', r.activated === true && reloads == 0, [ r, reloads ]);
+healthy();
+push(routes4, { type: 'blackhole', dst: '192.168.3.128/25', protocol: 'static' });
+conntrack = 'ipv4     2 tcp      6 src=192.168.3.200 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('a blackhole route inside the guest\'s connected /24 (netifd listing the /24): not the guest\'s, activated',
+	r.activated === true && reloads == 0, [ r, reloads ]);
+healthy();
+push(routes6, { dst: '2001:db8:3:0:8000::/65', dev: 'br-lan', metric: 1024 });
+conntrack = 'ipv6     10 tcp      6 src=2001:db8:3::8000:0:0:20 dst=2001:db8:9::10 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('IPv6: a longer route through another device inside the guest\'s prefix assignment: not the guest\'s, activated',
+	r.activated === true && reloads == 0, [ r, reloads ]);
+healthy();
+push(routes4, { dst: '192.168.3.128/25', dev: 'br-lan', protocol: 'static', scope: 'link' });
+conntrack = 'ipv4     2 tcp      6 src=192.168.3.20 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('while a host of the /24 outside the longer route stays the guest\'s', r.activated === false, r);
+healthy();
+push(routes4, { dst: '192.168.3.128/25', dev: 'br-lan', table: '100', protocol: 'static', scope: 'link' });
+conntrack = 'ipv4     2 tcp      6 src=192.168.3.200 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('a longer route elsewhere in another table only: the main table still sends that host to the guest, so it stays ' +
+	'the guest\'s (netifd\'s /24 does not take the other table\'s exception)', r.activated === false, r);
+healthy();
+dump.interface[0]['ipv4-address'] = [ { address: '192.168.0.1', mask: 20 } ];
+push(routes4, { dst: '192.168.4.0/24', dev: 'br-lan', protocol: 'static', scope: 'link' });
+conntrack = 'ipv4     2 tcp      6 src=192.168.4.20 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('a netifd prefix no route of the guest covers (a /20): a longer route through another device within it is not ' +
+	'the guest\'s, activated', r.activated === true && reloads == 0, [ r, reloads ]);
+
+// netifd's own prefix of the guest is the guest's, less only longer
+// prefixes within it that a route sends elsewhere: one as long as it, under
+// a wider route of the guest, does not take its hosts away.
+healthy();
+routes4 = filter(routes4, (x) => x.dst != '192.168.3.0/24');
+push(routes4, { dst: '192.168.0.0/16', dev: 'br-guest', protocol: 'static' },
+	{ dst: '192.168.3.0/24', dev: 'br-lan', protocol: 'static', scope: 'link' });
+conntrack = 'ipv4     2 tcp      6 src=192.168.3.200 dst=1.1.1.1 sport=1 dport=443 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('netifd\'s /24 of the guest under a /16 of the guest, a /24 as long as it through another device: its host is ' +
+	'still the guest\'s, its offloaded flow is drained first', r.activated === false && index(r.why || '', 'offload') >= 0,
+	[ r, reloads ]);
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL ACTIVATION TESTS PASSED');
 exit(fails ? 1 : 0);

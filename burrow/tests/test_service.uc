@@ -161,12 +161,24 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 	// for good. Every job therefore goes through run_task.
 	// What the process tunnels' jobs are is burrow.reconcile tick_jobs'
 	// (its rows run them, in test_publish and test_reconcile); the daemon
-	// releases dead address reservations and runs each job as a task.
+	// releases dead address reservations and runs each job as a task,
+	// through burrow.reconcile start_jobs (one per key at a time, its rows
+	// in test_reconcile), the tasks kept from tick to tick.
 	ok('the tick releases dead address reservations and runs each of the process tunnels\' jobs as a task',
 		index(daemon, '\t_alloc.reap();\n') >= 0 &&
-		index(daemon, '\tfor (let job in _reconcile.tick_jobs(uci))\n\t\trun_task(job);\n') >= 0);
+		index(daemon, '\t_reconcile.start_jobs(_reconcile.tick_jobs(uci), process_jobs, run_task, running);\n') >= 0 &&
+		index(daemon, '\nlet process_jobs = {};\n') >= 0);
+	// The renewal, the rotation and the watchdog below are WireGuard's: a
+	// process instance is reconciled, probed and recovered by its jobs,
+	// and never renewed, rotated or recovered as a WireGuard peer.
+	let skip_at = index(daemon, '\t\tif (require(\'burrow.tunnel\').is_process(uci, inst))\n\t\t\tcontinue;\n');
+	ok('the WireGuard renewal, rotation and watchdog skip a process instance, before all three',
+		skip_at > 0 && skip_at < index(daemon, 'should_renew_registration(rec, now)') &&
+		skip_at < index(daemon, 'should_rotate(s, last, now, hm)') && skip_at < index(daemon, 'should_recover(s, state,'));
+	ok('and the daemon ticks at the common tick interval', index(daemon, 'uloop.interval(_common.TICK_MS, tick);') >= 0 &&
+		require('burrow.common').TICK_MS == 30000);
 	ok('every job is started through run_task', length(split(daemon, 'uloop.task(')) == 2 &&
-		length(split(daemon, 'run_task(')) == 9);
+		length(split(daemon, 'run_task(')) == 8 && length(split(daemon, ', run_task, ')) == 2);
 	ok('which sends the child\'s log where the daemon\'s goes before the job runs, with an input callback',
 		index(daemon, 'let t = uloop.task(function() {\n\t\t// The child shares the daemon\'s open lock files: closed here, so a\n' +
 			'\t\t// lock the daemon lets go is not kept by a job, and one a job takes\n\t\t// is its own.\n' +

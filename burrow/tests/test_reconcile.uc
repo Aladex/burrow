@@ -108,7 +108,8 @@ function config(extra, net_extra) {
 const CAPS = { tunnel: { kind: 'process', engine: 'trusttunnel' }, dns: [ { id: 'adguard' } ] };
 let provider_ok = true, creds_ok = true, route_dev = 'eth1', uplink_proto = 'dhcp', envelope_why = null,
 	activated = true, activate_why = null, publishes = 0, clock = 0, start_after = 1, starts_seen = 0,
-	claims = [ { net: 'guest', dev: 'br-guest' } ], refused = [], backoff = null, uninstalling = false, bin_ok = true;
+	claims = [ { net: 'guest', dev: 'br-guest' } ], refused = [], backoff = null, uninstalling = false, bin_ok = true,
+	engines_said = null;
 // The publisher: pubstate as it would leave it. An engine whose intent runs
 // is "seen" (its identity recorded) after `start_after` more publications.
 function fake_publish() {
@@ -133,9 +134,13 @@ function fake_publish() {
 	ps.instances.main = inst;
 	sh('mkdir -p ' + TD);
 	writefile(TD + '/pubstate.json', sprintf('%J', ps));
-	return { ok: true, mode: 'update', loaded: 'noop', epoch: 1 };
+	return { ok: true, mode: 'update', loaded: 'noop', epoch: 1, ...((engines_said != null) ? { engines: engines_said } : {}) };
 }
 R.io.cursor = () => cursor();
+// The tick's probe of an engine: recorded, not sent.
+let probed = [];
+R.io.probe = (n) => push(probed, n);
+R.io.recover = (n) => null;
 R.io.provider = (id) => provider_ok ? { ok: true, provider: { capabilities: CAPS } } : { ok: false };
 R.io.credentials = (prov, name, uci) => creds_ok ? { ok: true, credentials: { username: 'USERNAME-PLACEHOLDER',
 	password: 'PASSWORD-PLACEHOLDER', revision: 'rev-1' } } : { ok: false, error: { code: 'network' } };
@@ -144,7 +149,22 @@ R.io.route_device = (addr) => route_dev;
 R.io.netifd_dump = () => ({ interface: [ { interface: 'wan', up: true, proto: uplink_proto, l3_device: 'eth1' } ] });
 R.io.uplink_envelope = (dev, proto) => (envelope_why != null) ? { why: envelope_why } : { elements: [] };
 R.io.publish = (caller) => fake_publish();
-R.io.activate = (name) => activated ? { activated: true, epoch: 1 } : { activated: false, why: activate_why || 'not yet' };
+// `commit_now`: the activation is committed by this call, as the real one
+// commits: just before, `before_commit` is called; then the commit's own
+// publication runs. `seen_at_commit` is the intent that publication saw.
+let commit_now = false, seen_at_commit = null;
+R.io.activate = function(name, opts) {
+	if (!activated)
+		return { activated: false, why: activate_why || 'not yet' };
+	if (!commit_now)
+		return { activated: true, epoch: 1 };
+	commit_now = false;
+	let cut = (opts && type(opts.before_commit) == 'function') ? opts.before_commit() : null;
+	if (cut != null)
+		return { activated: false, why: cut };
+	seen_at_commit = json(readfile(TD + '/pv_main/intent.json') || '{}');
+	return { activated: true, epoch: 1, publication: fake_publish() };
+};
 R.io.uninstalling = () => uninstalling;
 R.io.with_instance = (name, fn, wait, held) => fn();
 R.io.binary_id = (path) => bin_ok ? { dev: '8:1', inode: 7, size: 9, mtime: 1 } : null;
@@ -163,6 +183,7 @@ function healthy() {
 	provider_ok = true; creds_ok = true; route_dev = 'eth1'; uplink_proto = 'dhcp'; envelope_why = null;
 	activated = true; activate_why = null; publishes = 0; clock = 0; start_after = 1; starts_seen = 0;
 	claims = [ { net: 'guest', dev: 'br-guest' } ]; refused = []; backoff = null; uninstalling = false; bin_ok = true;
+	commit_now = false; seen_at_commit = null; engines_said = null;
 }
 function intent() {
 	return json(readfile(TD + '/pv_main/intent.json') || '{}');
@@ -296,7 +317,7 @@ healthy();
 let uorder = [];
 let real_reset = R.io.reset_activation, real_activate = R.io.activate;
 R.io.reset_activation = (n) => push(uorder, 'reset ' + n);
-R.io.activate = function(n) { push(uorder, 'activate ' + n); return real_activate(n); };
+R.io.activate = function(n, o) { push(uorder, 'activate ' + n); return real_activate(n, o); };
 R.reconcile('main', { user: true });
 let user_uorder = [ ...uorder ];
 uorder = [];
@@ -307,7 +328,7 @@ let P = require('burrow.publish');
 let real_pub = P.publish;
 P.publish = (mode, o) => { push(uorder, 'publish'); return { ok: true }; };
 for (let job in R.tick_jobs(R.io.cursor()))
-	job();
+	job.run();
 P.publish = real_pub;
 R.io.reset_activation = real_reset;
 R.io.activate = real_activate;
@@ -315,6 +336,44 @@ ok('a reconcile the user asked for forgets the failed attempts first', user_uord
 	index(user_uorder, 'activate main') > 0, user_uorder);
 ok('a reconcile of the tick, or one not marked as the user\'s, does not', index(uorder, 'reset main') < 0 &&
 	index(uorder, 'activate main') >= 0, uorder);
+
+// ── an activation committed within the reconcile ─────────────────────────
+// The engine ran with its intent; the claims changed, so the activation is
+// committed again in this reconcile. The commit's own publication must not
+// let the engine in on the intent the last reconcile wrote: rules 3 to 9
+// have not run yet.
+healthy();
+r = R.reconcile('main', { wait_ms: 5000 });
+let g0 = r.gen;
+commit_now = true;
+pubs = publishes;
+r = R.reconcile('main');
+ok('the commit\'s own publication sees no intent to run', seen_at_commit != null && seen_at_commit.run === false &&
+	index(seen_at_commit.reason, 'protection_not_activated') == 0, seen_at_commit);
+ok('then rules 3 to 9 write it again, and the reconcile publishes it, though it is the one before',
+	r.run === true && r.gen == g0 && intent().run === true && intent().gen == g0 && publishes - pubs == 3,
+	[ r, publishes - pubs ]);
+// With no intent to run before, nothing is withdrawn.
+healthy();
+activated = false;
+R.reconcile('main');
+activated = true;
+commit_now = true;
+pubs = publishes;
+r = R.reconcile('main');
+ok('an intent that did not run before is left as it is at the commit', seen_at_commit.run === false &&
+	index(seen_at_commit.reason, 'protection_not_activated: not yet') == 0 && r.run === true, [ seen_at_commit, r ]);
+// What the publication says of the engines is in the answer, and it is the
+// last publication's, after the commit.
+healthy();
+r = R.reconcile('main', { wait_ms: 5000 });
+engines_said = 'pv_main: not started, its configuration is not ready (x)';
+commit_now = true;
+r = R.reconcile('main');
+ok('the answer carries what the last publication said of the engines', r.engines == engines_said, r);
+engines_said = null;
+r = R.reconcile('main');
+ok('and nothing when it said nothing', r.engines == null, r);
 
 // ── the order of the rules ───────────────────────────────────────────────
 // Everything wrong at once; each fix reveals the next rule's reason.
@@ -397,6 +456,166 @@ config(null, { ep: { '.type': 'burrowtun_pv_main', interface: 'pv_main', endpoin
 r = R.reconcile('main', { wait_ms: 1000 });
 ok('the old generation still recorded: the wait ends without an identity', r.run === true && r.gen != g1 &&
 	r.waiting === true && r.identity == null, r);
+
+// ── one job per instance at a time ──────────────────────────────────────
+{
+	let mk = (k) => ({ key: k, run: () => k, done: null });
+	let started = [], tasks = {};
+	let start = function(run, done) {
+		let t = { name: run(), ended: false };
+		push(started, t.name);
+		return t;
+	};
+	let alive = (t) => t != null && !t.ended;
+	R.start_jobs([ mk('publish'), mk('instance main'), mk('instance two') ], tasks, start, alive);
+	ok('the first tick starts each job', sprintf('%J', started) == '[ "publish", "instance main", "instance two" ]', started);
+	tasks['publish'].task.ended = true;
+	tasks['instance two'].task.ended = true;
+	started = [];
+	R.start_jobs([ mk('publish'), mk('instance main'), mk('instance two') ], tasks, start, alive);
+	ok('a job still running at the next tick: no second job for that instance; the others start again',
+		sprintf('%J', started) == '[ "publish", "instance two" ]', started);
+	tasks['instance main'].task.ended = true;
+	started = [];
+	R.start_jobs([ mk('instance main') ], tasks, start, alive);
+	ok('once it has ended, the next tick starts its job again', sprintf('%J', started) == '[ "instance main" ]', started);
+	started = [];
+	R.start_jobs([ mk('instance main') ], { 'instance main': null }, start, alive);
+	ok('a job that could not be started (none recorded): started at the next tick', length(started) == 1, started);
+	// A job that never ends (what it waits for heeds no deadline): its
+	// instance gets no second job, and it is said once in the log when it
+	// has run three times its bound.
+	let said = [], log0 = R.io.log;
+	R.io.log = (m) => push(said, m);
+	tasks = {};
+	started = [];
+	let t0 = 5000;
+	for (let i = 0; i <= 40; i++) {
+		R.start_jobs([ mk('publish'), mk('instance main') ], tasks, start, alive, t0 + 30 * i);
+		tasks['publish'].task.ended = true;
+	}
+	R.io.log = log0;
+	let mine = length(filter(started, (x) => x == 'instance main'));
+	ok(sprintf('a job of an instance that never ends: no second job of it in 20 min (%d started; the publication\'s %d)', mine,
+		length(filter(started, (x) => x == 'publish'))), mine == 1, started);
+	ok(sprintf('and it is said once in the log, once it has run %d s (three times its %d s)', R.JOB_STUCK_S, R.TICK_JOB_MOST_S),
+		length(said) == 1 && index(said[0], '"instance main"') >= 0 && index(said[0], 'past its ' + R.TICK_JOB_MOST_S + ' s') >= 0 &&
+		R.JOB_STUCK_S == 3 * R.TICK_JOB_MOST_S, said);
+	said = [];
+	R.io.log = (m) => push(said, m);
+	tasks = {};
+	R.start_jobs([ mk('instance main') ], tasks, start, alive, t0);
+	R.start_jobs([ mk('instance main') ], tasks, start, alive, t0 + R.JOB_STUCK_S - 1);
+	R.io.log = log0;
+	ok('a job younger than that is not said', !length(said), said);
+}
+{
+	// The daemon keeps what each job's recovery answered.
+	let seen = [];
+	let rec0 = R.io.recovered;
+	R.io.recovered = (n, res) => push(seen, [ n, res ]);
+	let j = filter(R.tick_jobs(R.io.cursor()), (x) => x.key == 'instance main')[0];
+	j.done({ reconcile: { ok: true }, recovery: { reason: 'dead_path', action: null, debt: 'x' } });
+	j.done(null);
+	R.io.recovered = rec0;
+	ok('an instance\'s job hands its recovery\'s answer to the daemon (burrow.recover note)', j != null &&
+		sprintf('%J', seen) == sprintf('%J', [ [ 'main', { reason: 'dead_path', action: null, debt: 'x' } ], [ 'main', null ] ]),
+		seen);
+}
+
+// ── procd gives up: the job's reconcile, then its recovery ─────────────
+// The job of the daemon's tick as it is (tick_jobs): the real reconcile,
+// then the real recovery (burrow.recover tick). Of the recovery only the
+// provider call, the store and the read of the log are recorded instead of
+// made; its lift of the backoff and its reconcile are the real ones. The
+// publisher is the fake: at the give-up it records what burrow.publish
+// records (gave_up_at, gave_up_gen: the generation it had started,
+// gave_ups, backoff_until), in one publication.
+{
+	const RC = require('burrow.recover');
+	let rcalls = [];
+	let io0 = { ...RC.io };
+	RC.io.registration = (name) => ({ provider: 'fakeproc', registration: { id: 'r1' }, registered_at: 1 });
+	RC.io.register = function(uci, name, opts, prev) {
+		push(rcalls, 'register ' + sprintf('%J', opts));
+		return { ok: true, changed: true, registration: { id: 'r2' } };
+	};
+	RC.io.record = function(uci, name, registration, prev) { push(rcalls, 'record'); return true; };
+	RC.io.lift_backoff = function(name) {
+		push(rcalls, 'lift');
+		// The publisher's backoff is gone once lifted.
+		backoff = null;
+		return PUB.lift_backoff(name);
+	};
+	RC.io.reconcile = function(name) { push(rcalls, 'reconcile'); return R.reconcile(name, { wait_ms: 0 }); };
+	RC.io.logread = () => '';
+	let recover0 = R.io.recover, publish0 = R.io.publish;
+	R.io.recover = (n) => RC.tick(n, cursor());
+	let gives_up = false;
+	R.io.publish = function(caller) {
+		let gen = intent().gen;
+		let now_giving = gives_up;
+		gives_up = false;
+		if (now_giving)
+			backoff = 5000;
+		let res = fake_publish();
+		if (now_giving) {
+			let ps = json(readfile(TD + '/pubstate.json'));
+			ps.instances.main.gave_up_at = 1000;
+			ps.instances.main.gave_up_gen = gen;
+			ps.instances.main.gave_ups = 1;
+			writefile(TD + '/pubstate.json', sprintf('%J', ps));
+		}
+		return res;
+	};
+	let job = function() {
+		let js = filter(R.tick_jobs(cursor()), (j) => j.key == 'instance main');
+		return js[0].run();
+	};
+	let begin = function() {
+		healthy();
+		sh('rm -f ' + RUN + '/burrow/burrow_recover_main.json ' + RUN + '/burrow/burrow_recover_main.debt');
+		rcalls = [];
+		gives_up = false;
+		R.reconcile('main', { wait_ms: 5000 });
+		return intent();
+	};
+	let registers = () => length(filter(rcalls, (c) => index(c, 'register') == 0));
+	let published = (n) => (json(readfile(TD + '/pubstate.json') || '{}').instances || {})[n] || {};
+	let it0 = begin();
+	gives_up = true;
+	let res = job();
+	let it1 = intent();
+	ok('procd gives up on the engine that runs: the job of that tick (its reconcile, which backs the engine off, then ' +
+		'its recovery) runs the credential ladder', it0.run === true && type(res) == 'object' && type(res.recovery) == 'object' &&
+		res.recovery.reason == 'process_down' && registers() == 1 && rcalls[0] == 'register { "force": true }',
+		[ it0.run, res, rcalls, RC.state('main') ]);
+	ok('its new credentials lift the backoff, and the engine is started again at once: the intent runs the same generation',
+		index(rcalls, 'lift') >= 0 && it1.run === true && it1.gen == it0.gen && published('main').backoff_until == null,
+		[ it1, rcalls, published('main') ]);
+	// The ticks after: no second ladder for the same give-up.
+	for (let i = 0; i < 4; i++)
+		job();
+	ok('the ticks after it: no second ladder for that give-up', registers() == 1, rcalls);
+	// Without new credentials (the same ones answered) the backoff stays,
+	// and the engine is not started before it ends.
+	it0 = begin();
+	RC.io.register = function(uci, name, opts, prev) {
+		push(rcalls, 'register ' + sprintf('%J', opts));
+		return { ok: true, changed: false, registration: { id: 'r1' } };
+	};
+	gives_up = true;
+	res = job();
+	it1 = intent();
+	ok('the same credentials answered: the ladder ran, the backoff stays, the engine stays out',
+		registers() == 1 && index(rcalls, 'lift') < 0 && it1.run === false && it1.reason == R.BACKED_OFF &&
+		published('main').backoff_until == 5000, [ res, rcalls, it1 ]);
+	for (let k, v in io0)
+		RC.io[k] = v;
+	R.io.recover = recover0;
+	R.io.publish = publish0;
+	sh('rm -f ' + RUN + '/burrow/burrow_recover_main.json');
+}
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL RECONCILE TESTS PASSED');
 exit(fails ? 1 : 0);

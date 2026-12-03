@@ -34,6 +34,8 @@ const SRC = [
 	'/../files/usr/share/ucode/burrow/api.uc',
 	'/../files/usr/share/ucode/burrow/apply.uc',
 	'/../files/usr/share/ucode/burrow/cache.uc',
+	'/../files/usr/share/ucode/burrow/probe.uc',
+	'/../files/usr/share/ucode/burrow/recover.uc',
 	'/../files/usr/share/ucode/burrow/common.uc',
 	'/../files/usr/share/ucode/burrow/rotate.uc',
 	'/../files/usr/share/ucode/burrow/routing.uc',
@@ -59,6 +61,17 @@ const ALLOWED = {
 	// busybox provides the shell and these applets on every image.
 	sh: { by: 'busybox', why: 'busybox' },
 	sleep: { by: 'busybox', why: 'busybox' },
+	// The liveness probe of a process tunnel: busybox's ping applet (on in
+	// OpenWrt's default busybox configuration), whose -I binds to a device.
+	ping: { by: 'busybox', why: 'busybox ping applet (default configuration)' },
+	// The recovery of a process tunnel: signals to the engine's process
+	// (busybox kill) and the system log it reads auth evidence from
+	// (logread, ubox, base system).
+	kill: { by: 'busybox', why: 'busybox' },
+	logread: { by: 'base', why: 'base system (ubox logread)' },
+	// The status of a process tunnel reads the drop counter of its guard
+	// table; the publisher and the activation load and read that table.
+	nft: { by: 'base', why: 'base system (nftables, with firewall4)' },
 	echo: { by: 'builtin', why: 'shell builtin' },
 	// Packages this package must declare, or it can land on a router that
 	// cannot run it. `pkg` is checked against the Makefile below — that check
@@ -104,6 +117,9 @@ function commands_in(src) {
 	let found = {};
 	for (let m in match(src, /run\(\s*\[\s*'([^']+)'/g))
 		found[m[1]] = true;
+	// The same, bounded in time (burrow.common run_bounded).
+	for (let m in match(src, /run_bounded\(\s*\[\s*'([^']+)'/g))
+		found[m[1]] = true;
 	// Any absolute path literal; the ones that name a program are picked out
 	// afterwards, because ucode's regex dialect does not take a group of
 	// alternative directory prefixes here.
@@ -118,6 +134,10 @@ function commands_in(src) {
 	// every string in the file matches the first word of every log message.
 	// Payloads are built by concatenation and the leading piece is the one
 	// that carries the command, which is the shape this package uses.
+	// A command line given to the shell whole (burrow.common exec.system)
+	// starts with `exec <program>`.
+	for (let m in match(src, /'exec ([a-z][a-z0-9_-]*) /g))
+		found[m[1]] = true;
 	for (let m in match(src, /'sh',\s*'-c',\s*'([^']*)'/g)) {
 		let lit = m[1];
 		let head = match(lit, /^\s*([a-z][a-z0-9_-]*)\s/);

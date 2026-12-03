@@ -1202,12 +1202,32 @@ function spec(extra) {
 // ── who calls the engine runtime ─────────────────────────────────────────
 // The publisher (which starts and stops engines) and the reconcile (which
 // writes their configurations) only; each acts on process instances alone.
+// The liveness probe, the status and the recovery read it: identities,
+// names, paths and the state of the instance's directory, nothing that
+// makes, starts or stops anything (the recovery signals the engine's
+// process itself, and leaves starting and stopping to procd and the
+// publisher).
 {
 	let lib = sourcepath(0, true) + '/../files';
 	let hits = trim(sh('grep -rlE "burrow\\.engine|burrow/engine" ' + lib + ' | grep -v "/usr/share/ucode/burrow/engine\\.uc$" | ' +
 		'grep -v "/usr/share/ucode/burrow/engine/" | grep -v "/usr/share/ucode/burrow/publish\\.uc$" | ' +
-		'grep -v "/usr/share/ucode/burrow/reconcile\\.uc$"'));
-	ok('no shipped file but the publisher, the reconcile and the engine modules themselves requires them', hits == '', hits);
+		'grep -v "/usr/share/ucode/burrow/reconcile\\.uc$" | grep -v "/usr/share/ucode/burrow/probe\\.uc$" | ' +
+		'grep -v "/usr/share/ucode/burrow/status\\.uc$" | grep -v "/usr/share/ucode/burrow/recover\\.uc$"'));
+	ok('no shipped file but the publisher, the reconcile, the probe, the status, the recovery and the engine modules ' +
+		'themselves requires them', hits == '', hits);
+	const READS = [ 'identity', 'is_gen', 'tunnel_dir', 'instance_dir_state', 'PROBE_FILE' ];
+	let other = [];
+	for (let f in [ 'probe', 'status', 'recover' ]) {
+		let src = readfile(lib + '/usr/share/ucode/burrow/' + f + '.uc') || '';
+		let uses = [ ...(match(src, /[^A-Za-z_.]E\.([A-Za-z_]+)/g) || []),
+			...(match(src, /require\('burrow\.engine'\)\.([A-Za-z_]+)/g) || []) ];
+		for (let m in uses)
+			if (index(READS, m[1]) < 0)
+				push(other, f + ': ' + m[1]);
+	}
+	ok('and the probe, the status and the recovery only read it (identities, names, paths, the directory\'s state)',
+		!length(other),
+		other);
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL ENGINE TESTS PASSED');

@@ -7,6 +7,7 @@
 'use strict';
 
 import { connect } from 'ubus';
+import { readfile } from 'fs';
 const _common = require('burrow.common');
 const load_settings = _common.load_settings,
       run = _common.run;
@@ -196,6 +197,171 @@ function entry_pin_info(uci, s, iface, peer) {
 	return out;
 }
 
+// ── a process instance ───────────────────────────────────────────────────
+// How long the read of the drop counter may take.
+const DROPS_MOST_MS = 2000;
+
+// What the process branch reads besides files, for a test to replace.
+const process_io = {
+	// The packets the engine uid's filter dropped (the counter of the
+	// published table), or null; nft gets at most DROPS_MOST_MS.
+	drops: function() {
+		let r = _common.run_bounded([ 'nft', 'list', 'counter', 'inet', 'burrow', 'burrow_engine_drops' ],
+			DROPS_MOST_MS, 4096);
+		let m = (r.code == 0) ? match(r.stdout || '', /packets ([0-9]+)/) : null;
+		return m ? int(m[1]) : null;
+	},
+	guards_why: function(claims, tun, epoch) { return require('burrow.activation').guards_why(claims, tun, epoch); },
+	identity: function(pid) { return require('burrow.engine').identity(pid); },
+	mono_ms: function() { return require('burrow.probe').io.mono_ms(); },
+	now: time
+};
+
+// A tagged success at most this old (seconds) is connected; older, degraded.
+const CONNECTED_S = 90;
+
+function json_file(path) {
+	let raw = readfile(path);
+	if (raw == null)
+		return null;
+	try {
+		let v = json(raw);
+		return (type(v) == 'object') ? v : null;
+	} catch (e) {
+		return null;
+	}
+}
+
+// The state of process instance `s` on top of `result` (the fields every
+// instance has): tunnel_kind, protection { confirmed, missing, activation },
+// engine { running, pid, since, restarts, gave_up, backoff_until,
+// blocked_packets, reason }, liveness { age_seconds, misses }, and the
+// state: disconnected (guards not confirmed, the engine not to run, not
+// running, given up or backed off; engine.reason says why), connecting
+// (running the desired generation, no tagged success yet), connected (a
+// tagged success at most 90 s old), degraded (older). One sample of it:
+// { result, coherent }, coherent when the published engine and its process
+// are, after every read, what they were before them.
+function process_sample(uci, s, result) {
+	const PUB = require('burrow.publish');
+	const E = require('burrow.engine');
+	const P = require('burrow.probe');
+	const A = require('burrow.activation');
+	let now = process_io.now();
+	let iface = _common.validate_interface(s.interface);
+	let ps = json_file(PUB.PUBSTATE) || {};
+	let inst = (type(ps.instances) == 'object' && type(ps.instances[s.name]) == 'object') ? ps.instances[s.name] : {};
+	let intent = iface ? (json_file(E.tunnel_dir() + '/' + iface + '/intent.json') || {}) : {};
+	result.tunnel_kind = 'process';
+
+	// The protection of the claimed networks.
+	let claims = (type(inst.last_safe_claims) == 'array') ? inst.last_safe_claims : [];
+	let missing = [];
+	for (let c in ((type(inst.claim_refused) == 'array') ? inst.claim_refused : []))
+		if (type(c) == 'object')
+			push(missing, sprintf('%s is refused: %s', c.net, c.why));
+	if (!length(claims))
+		push(missing, 'no network is claimed');
+	else {
+		let gw = process_io.guards_why(claims, inst.tun, ps.epoch);
+		if (gw != null)
+			push(missing, gw);
+		if (type(inst.activated_epoch) != 'int')
+			push(missing, 'the activation is not committed');
+	}
+	let act = A.pending(s.name);
+	let activation = null;
+	if (act != null) {
+		let mono = process_io.mono_ms();
+		activation = { reason: act.why, failures: act.failures, reloads: act.reloads,
+			next_attempt: (type(mono) == 'int' && type(act.retry_at) == 'int')
+				? now + ((act.retry_at > mono) ? int((act.retry_at - mono + 999) / 1000) : 0) : null,
+			next_reload: act.drain_wall };
+	}
+	result.protection = { confirmed: !length(missing), missing: missing, activation: activation };
+
+	// The engine.
+	let tag = P.tag_of(inst.engine);
+	let id = (tag != null) ? process_io.identity(tag.pid) : null;
+	let running = tag != null && type(id) == 'object' && id.start === tag.start && id.boot === tag.boot;
+	let backoff = (type(inst.backoff_until) == 'int' && inst.backoff_until > now) ? inst.backoff_until : null;
+	let gave_up = type(inst.gave_up_at) == 'int' && backoff != null;
+	let reason = null;
+	if (ps.own_bad != null)
+		reason = ps.own_bad;
+	else if (inst.stop_debt != null)
+		reason = 'a stop is owed: ' + inst.stop_debt;
+	else if (intent.run !== true)
+		reason = (type(intent.reason) == 'string') ? intent.reason : 'no intent to run';
+	else if (gave_up)
+		reason = 'procd gave up on the engine; backed off';
+	else if (backoff != null)
+		reason = 'backed off';
+	else if (type(inst.refused) == 'object' && inst.refused.gen == intent.gen)
+		reason = 'refused after its start: ' + inst.refused.why;
+	else if (!running)
+		reason = 'not running yet';
+	else if (tag.gen != intent.gen)
+		reason = 'an older generation runs; the new one waits for it to stop';
+	result.engine = { running: running, pid: running ? tag.pid : null,
+		since: (running && type(inst.engine.since) == 'int') ? inst.engine.since : null,
+		restarts: (tag != null && type(inst.engine.restarts) == 'int') ? inst.engine.restarts : 0,
+		gave_up: gave_up, backoff_until: backoff, blocked_packets: process_io.drops(), reason: reason };
+
+	// Liveness: the probe record of the engine that runs, no other; a
+	// success timed after now is no result.
+	let rec = (running && iface) ? P.read_record(iface) : null;
+	if (rec != null && !P.same_tag(rec.tag, tag))
+		rec = null;
+	let mono = process_io.mono_ms();
+	let age = (rec != null && type(rec.ok_at) == 'int' && type(mono) == 'int' && rec.ok_at <= mono)
+		? int((mono - rec.ok_at) / 1000) : null;
+	result.liveness = { age_seconds: age, misses: (rec != null) ? rec.misses : 0 };
+
+	// The same engine published, and its process the same, after the reads.
+	let ps2 = json_file(PUB.PUBSTATE) || {};
+	let inst2 = (type(ps2.instances) == 'object' && type(ps2.instances[s.name]) == 'object') ? ps2.instances[s.name] : {};
+	let tag2 = P.tag_of(inst2.engine);
+	let coherent = ((tag == null) ? tag2 == null : P.same_tag(tag, tag2));
+	if (coherent && running) {
+		let id2 = process_io.identity(tag.pid);
+		coherent = type(id2) == 'object' && id2.start === tag.start && id2.boot === tag.boot;
+	}
+
+	if (result.configured) {
+		if (!result.protection.confirmed || intent.run !== true || !running || backoff != null)
+			result.state = 'disconnected';
+		else if (tag.gen != intent.gen || age == null)
+			result.state = 'connecting';
+		else if (age <= CONNECTED_S)
+			result.state = 'connected';
+		else
+			result.state = 'degraded';
+	}
+	return { result: result, coherent: coherent };
+}
+
+// The state of process instance `s` (process_sample): a sample that is not
+// coherent is taken once more; when that one is not either, it says no
+// liveness (never connected or degraded) and no running process (no pid,
+// no since).
+function process_state(uci, s, result) {
+	let r = process_sample(uci, s, { ...result });
+	if (r.coherent)
+		return r.result;
+	r = process_sample(uci, s, { ...result });
+	if (r.coherent)
+		return r.result;
+	r.result.liveness = { age_seconds: null, misses: 0 };
+	if (r.result.state == 'connected' || r.result.state == 'degraded')
+		r.result.state = 'connecting';
+	// Nor is any process said to run: which one it is could not be read.
+	if (type(r.result.engine) == 'object')
+		r.result.engine = { ...r.result.engine, running: null, pid: null, since: null,
+			reason: 'the engine changed while it was read; asked again, it reads differently' };
+	return r.result;
+}
+
 function status(uci, instance) {
 	let res = _instance.resolve(uci, instance);
 	let s = res.s;
@@ -267,6 +433,9 @@ function status(uci, instance) {
 		}
 	};
 
+	if (_tunnel.is_process(uci, s.name))
+		return process_state(uci, s, result);
+
 	if (!has_key)
 		return result;
 
@@ -308,4 +477,4 @@ function status(uci, instance) {
 	return result;
 }
 
-return { status, session_info, registration_info, required_action, plan_info };
+return { status, session_info, registration_info, required_action, plan_info, process_io, CONNECTED_S };

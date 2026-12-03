@@ -234,7 +234,8 @@ function cred_meta(c) {
 }
 
 // The account's proxy credentials, fetched when due or when the core forces
-// it. Every instance of the account shares them.
+// it (opts.force), under a new app id when it asks for one
+// (opts.new_app_id). Every instance of the account shares them.
 function register_key(ctx, key, prev, opts) {
 	let wrong = instance_call(ctx);
 	if (wrong)
@@ -248,8 +249,11 @@ function register_key(ctx, key, prev, opts) {
 	let c = ctx.secrets.get('cred');
 	if (!force && type(c) == 'object' && c.session_epoch == s.epoch && c.expires_at - ctx.now() > RENEW_MARGIN)
 		return { ok: true, registration: cred_meta(c), changed: false };
+	// A new app id, when the core asks for one, is the service's to give:
+	// the request says so.
+	let fresh_app = (type(opts) == 'object' && opts.new_app_id === true);
 	let res = ctx.http({ method: 'POST', url: BASE + '/v1/credentials',
-		headers: { Authorization: 'Bearer ' + s.token }, body: {} });
+		headers: { Authorization: 'Bearer ' + s.token }, body: fresh_app ? { new_app_id: true } : {} });
 	if (res.status != 200 || !res.json || type(res.json.credentials) != 'string')
 		return api_failure(ctx, res, 'credentials');
 	let changed = !(type(c) == 'object' && c.password == res.json.credentials && c.session_epoch == s.epoch);

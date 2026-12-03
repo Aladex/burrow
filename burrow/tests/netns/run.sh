@@ -386,6 +386,68 @@ check 'the engine is admitted once its claims are activated' table_has '185.199.
 check 'committed: the guest reaches its tunnel' pings guest 198.51.100.10
 refuse "the WireGuard instance's networks are not claimed" table_has br-lan
 
+echo "── [$(date +%s)] the liveness probe through the tunnel (real ping and curl)"
+# probe_through DEV MS [TARGETS]: burrow.probe once, measured.
+probe_through() {
+	pub_env -D cmd=probe -D dev="$1" -D ms="$2" ${3:+-D targets="$3"}
+}
+took_at_most() {
+	t=$(printf '%s' "$1" | sed -n 's/.*"took": \([0-9]*\).*/\1/p')
+	[ -n "$t" ] && [ "$t" -le "$2" ]
+}
+nsx tun ip addr add 1.1.1.1/32 dev inet0
+nsx tun ip addr add 9.9.9.9/32 dev inet0
+# The answer comes back to the TUN's own address from an address `main`
+# routes through the uplink. Without netifd's rule for the address of an
+# ip4table interface (interface-ip.c: from <addr> lookup <table>) a strict
+# reverse-path filter drops it: the probe depends on that rule.
+rpf_was=$(sysctl -n net.ipv4.conf.pv_main.rp_filter)
+sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.pv_main.rp_filter=1
+R=$(probe_through pv_main 15000 1.1.1.1)
+case "$R" in *'"ok": false'*) ok "strict rp_filter without netifd's source rule: the answer is dropped, a miss: $R" ;;
+	*) fail 'the probe needs the source rule under a strict rp_filter' "$R" ;; esac
+ip rule add from 10.99.0.1 lookup 100 priority 10000
+R=$(probe_through pv_main 15000)
+case "$R" in *'"ok": true'*'"via": "ping"'*) ok "with it, under the same strict filter, the far side answers the ping bound to the TUN: $R" ;;
+	*) fail 'the probe pings through the TUN' "$R" ;; esac
+# Only through the device: the far side of the uplink has 1.1.1.1 too, and
+# is not asked when the TUN's far side does not answer.
+nsx wan ip addr add 1.1.1.1/32 dev inet0
+nsx tun ip addr del 1.1.1.1/32 dev inet0
+nsx tun ip addr del 9.9.9.9/32 dev inet0
+R=$(probe_through pv_main 15000)
+case "$R" in *'"ok": false'*) ok "nothing answers through the TUN: a miss, though the uplink would answer: $R" ;;
+	*) fail 'a silent tunnel is a miss' "$R" ;; esac
+if took_at_most "$R" 15000; then ok 'the miss came within its 15 s'; else fail 'the miss within 15 s' "$R"; fi
+R=$(probe_through pv_main 2500)
+case "$R" in *'"ok": null'*) ok "with 2.5 s nothing is concluded: $R" ;; *) fail 'no result in 2.5 s' "$R" ;; esac
+if took_at_most "$R" 2700; then ok 'and nothing outlived the 2.5 s'; else fail 'nothing outlives 2.5 s' "$R"; fi
+# The curl fallback: ICMP dropped on the far side, the trace URL answered
+# over TLS by a certificate for 1.1.1.1 that curl is told to trust.
+if command -v openssl >/dev/null 2>&1; then
+	nsx tun ip addr add 1.1.1.1/32 dev inet0
+	nsx tun nft add table inet noicmp
+	nsx tun nft add chain inet noicmp in '{ type filter hook input priority 0; policy accept; }'
+	nsx tun nft add rule inet noicmp in meta l4proto icmp drop
+	openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=1.1.1.1' -addext 'subjectAltName=IP:1.1.1.1' \
+		-keyout "$W/trace.key" -out "$W/trace.crt" >/dev/null 2>&1
+	bg_in tun openssl s_server -accept 1.1.1.1:443 -cert "$W/trace.crt" -key "$W/trace.key" -www -quiet
+	sleep 0.5
+	R=$(CURL_CA_BUNDLE="$W/trace.crt" probe_through pv_main 15000 1.1.1.1)
+	case "$R" in *'"ok": true'*'"via": "curl"'*) ok "the ping dropped, the trace URL answers through the TUN: by curl: $R" ;;
+		*) fail 'the curl fallback through the TUN' "$R" ;; esac
+	R=$(probe_through pv_main 15000 1.1.1.1)
+	case "$R" in *'"ok": false'*) ok "a certificate curl does not trust is no answer: $R" ;;
+		*) fail 'an untrusted certificate is a miss' "$R" ;; esac
+	nsx tun nft delete table inet noicmp
+	nsx tun ip addr del 1.1.1.1/32 dev inet0
+else
+	echo "skip the curl fallback: no openssl"
+fi
+nsx wan ip addr del 1.1.1.1/32 dev inet0 2>/dev/null
+ip rule del from 10.99.0.1 lookup 100 priority 10000
+sysctl -qw net.ipv4.conf.pv_main.rp_filter="$rpf_was"
+
 echo "── [$(date +%s)] the house incident: nothing else is touched"
 need_table '"br-guest" . "pv_main"'
 check '(a) forwarded LAN IPv4 still flows, through the socket-less DS-Lite encapsulation' pings lan 198.51.100.10

@@ -12,7 +12,8 @@
 // confirms the code in the browser between two polls. A code a test marks
 // expired (world.expire(code)) answers expired_token. Every issue of
 // credentials hands out a new password, so the suite can see the revision
-// follow it.
+// follow it; with world.same_credentials set it hands out the same one,
+// unless the request asks for a new app id.
 //
 // Polling speed is enforced as RFC 8628 §3.5 describes: a poll that comes
 // sooner than the current interval after the previous one answers slow_down,
@@ -39,6 +40,8 @@ function make(env, opts) {
 		codes: {},            // device_code -> { user_code, polls, expired, confirmed }
 		tokens: {},           // access token -> true
 		issued: 0,            // credentials handed out
+		cred_requests: [],    // the body of every credentials request
+		same_credentials: false,   // set: the same password again, unless a new app id is asked for
 		calls: 0,
 		forms: []             // every form body the API received, for the tests
 	};
@@ -121,6 +124,10 @@ function make(env, opts) {
 			] });
 		if (req.method == 'POST' && req.url == BASE + '/v1/credentials') {
 			world.issued++;
+			push(world.cred_requests, req.body);
+			let fresh_app = (type(req.body) == 'object' && req.body.new_app_id === true);
+			if (world.same_credentials && !fresh_app)
+				return reply(200, { credentials: 'pw-same-Gb84Fn26Ej53Zk91', expires_in: 7 * 86400 });
 			return reply(200, { credentials: sprintf('pw-%d-Gb84Fn26Ej53Zk91', world.issued),
 				expires_in: 7 * 86400 });
 		}

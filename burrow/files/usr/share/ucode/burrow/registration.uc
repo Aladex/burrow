@@ -359,7 +359,8 @@ function with_instance(instance, fn, wait_ms, held) {
 		// Held for whole operations, so it knows its owner: stale only once
 		// that process is gone (burrow.common acquire_owned_lock).
 		l = _common.acquire_owned_lock(path);
-		if (l || waited >= limit || _common.stop_requested())
+		// Never past the deadline in force (a job of the daemon's tick).
+		if (l || waited >= limit || _common.stop_requested() || _common.expired())
 			break;
 		sleep(200);
 	}

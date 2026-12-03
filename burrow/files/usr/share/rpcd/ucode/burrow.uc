@@ -361,6 +361,10 @@ methods.external_ip = {
 			return req;
 		let name = req.name;
 		let iface = load_settings(uci, name).interface;
+		// A process tunnel: the trace of 1.1.1.1 through its TUN, its one
+		// `ip=` line (burrow.probe external_ip).
+		if (require('burrow.tunnel').is_process(uci, name))
+			return require('burrow.probe').external_ip(iface);
 		// Bound to the tunnel device on purpose: this is the one check that
 		// proves traffic really leaves through the VPN, which a handshake
 		// alone does not.

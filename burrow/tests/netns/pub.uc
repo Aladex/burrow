@@ -21,6 +21,10 @@
 //       whether the publication in pubstate claims `dev` for `tun`.
 //   -D cmd=envelope -D dev=<bound device> -D proto=<netifd proto>
 //       prints routing.uplink_envelope for it, from the real kernel.
+//   -D cmd=probe -D dev=<device> -D ms=<budget> [-D targets=<a,b>]
+//       one liveness probe (burrow.probe once) through `dev` with the real
+//       ping and curl, given `ms` milliseconds; prints its result and the
+//       milliseconds it took.
 //
 // The configuration is the uci mock's (BURROW_MOCK_UCI), netifd's answer
 // the file NETIFD_DUMP; nft and ip are the real ones.
@@ -86,6 +90,12 @@ if (global.cmd == 'publish') {
 	let ps = json(readfile(PUB.PUBSTATE) || '{}');
 	let m = (type(ps.snapshot) == 'string') ? json(ps.snapshot) : {};
 	printf('%J\n', length(filter(m.claims || [], (c) => c.dev == global.dev && c.tun == global.tun)) > 0);
+} else if (global.cmd == 'probe') {
+	const P = require('burrow.probe');
+	let t0 = P.io.mono_ms();
+	let r = P.once(global.dev, t0 + int(global.ms), global.targets ? split(global.targets, ',') : null);
+	r.took = P.io.mono_ms() - t0;
+	printf('%J\n', r);
 } else if (global.cmd == 'envelope') {
 	printf('%J\n', require('burrow.routing').uplink_envelope(global.dev, global.proto));
 }
