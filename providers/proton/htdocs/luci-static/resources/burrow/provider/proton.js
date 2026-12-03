@@ -409,7 +409,7 @@ return baseclass.extend({
 		var v = (this.appVerSel.value || '').trim();
 		if (v === '' || this.api.valid('app_version', v))
 			return null;
-		var msg = _('The Proton client version must look like linux-vpn-gtk@4.18.2, or be empty to use the version built into the package. The router would ignore "%s" and keep sending the built-in version, so it was not saved.')
+		var msg = _('The Proton client version must look like linux-vpn-gui@6.2.0, or be empty to use the version built into the package. The router would ignore "%s" and keep sending the built-in version, so it was not saved.')
 			.format(v);
 		dom.content(this.appVerNote, [ E('span', { class: 'bw-err' }, this.api.nodes(msg)) ]);
 		return msg;

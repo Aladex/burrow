@@ -582,7 +582,7 @@ ACCEPTED.forEach((good) => {
 test('the refusal names the value that was refused', async () => {
 	const { err } = await saveWith('linux-vpn@4.9.0');
 	assert.match(err, /linux-vpn@4\.9\.0/, 'the message does not say which value is wrong');
-	assert.match(err, /linux-vpn-gtk@/, 'the message does not show an acceptable shape');
+	assert.match(err, /linux-vpn-gui@/, 'the message does not show an acceptable shape');
 });
 
 test('the refusal also lands next to the control', async () => {

@@ -675,7 +675,7 @@ that a session survives `network` and `rate_limited`.
   fallback that is itself invalid would hand the provider exactly what the
   check was meant to keep out.
 - **Naming.** In `/etc/config/burrow` the option is `<id>_<name>`:
-  `option proton_app_version 'linux-vpn-gtk@4.18.2'`. Scope `account` options
+  `option proton_app_version 'linux-vpn-gui@6.2.0'`. Scope `account` options
   live in the account's `config account` section, so two accounts of one
   provider can differ. Scope `instance` options live in the `config instance`
   section. The name is declared **without** the prefix, and

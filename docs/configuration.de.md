@@ -150,7 +150,7 @@ bei Nichtpassung auf den erklärten Standard zurück, mit einer Logzeile.
 
 | Option | Geltungsbereich | Standard | Bedeutung |
 |---|---|---|---|
-| `proton_app_version` | account | leer | Die Client-Version, die burrow Proton als `x-pm-appversion` sendet. Leer heißt die im Paket eingebaute Version. Muss aussehen wie `linux-vpn-gtk@4.19.1` (die Zeichenkette des offiziellen Linux-Clients). Wirkt sofort. Ändere sie nur, wenn Proton Anmeldungen mit Code 5003 ablehnt, „diese Version der App wird nicht mehr unterstützt“, und noch kein Paket-Update verfügbar ist; **Fetch versions** in den Details der Proton-Zeile listet, was der offizielle Client veröffentlicht hat, und nichts ändert sich, bis du eine wählst und speicherst |
+| `proton_app_version` | account | leer | Die Client-Version, die burrow Proton als `x-pm-appversion` sendet. Leer heißt die im Paket eingebaute Version. Muss aussehen wie `linux-vpn-gui@6.2.0` (die Zeichenkette des offiziellen Linux-Clients: Typ `gui` und die Version seiner API-Bibliothek `python-proton-vpn-api-core`, nicht der GTK-App). Wirkt sofort. Ändere sie nur, wenn Proton Anmeldungen mit Code 5003 ablehnt, „diese Version der App wird nicht mehr unterstützt“, und noch kein Paket-Update verfügbar ist; **Fetch versions** in den Details der Proton-Zeile listet, was der offizielle Client veröffentlicht hat, und nichts ändert sich, bis du eine wählst und speicherst |
 | `mullvad_port` | instance | `51820` | Der Port einer Standardverbindung (einzelner Hop): 51820 oder einer aus 53, 123, 4000–33433, 33565–51820, 52001–60000 |
 
 ## Was anderswo liegt

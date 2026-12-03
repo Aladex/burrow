@@ -40,8 +40,8 @@ function check(label, cond, detail) {
 check('PM_APPVERSION uses the linux-vpn-<type>@<version> format',
 	match(API.PM_APPVERSION, /^linux-vpn-[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+$/) != null);
 // Pinned to the current official Linux client (versions.yml at the root of
-// ProtonVPN/proton-vpn-gtk-app); stamp-appversion.sh moves it with upstream.
-check('PM_APPVERSION is the current official client', API.PM_APPVERSION == 'linux-vpn-gtk@4.19.1');
+// ProtonVPN/python-proton-vpn-api-core); stamp-appversion.sh moves it with upstream.
+check('PM_APPVERSION is the current official client', API.PM_APPVERSION == 'linux-vpn-gui@6.2.0');
 
 // ── Proton's own message, verbatim ───────────────────────────────────────
 // Every error response from Proton carries a ready, human-readable `Error`.
@@ -82,7 +82,7 @@ check('the same code with another Error says what Proton actually said',
 let m5003 = API.message_of(res(422, 5003, OLDAPP));
 check('Code 5003 shows Proton\'s text verbatim', index(m5003, OLDAPP) == 0);
 check('Code 5003 carries the code and the HTTP status', index(m5003, 'Code 5003, HTTP 422') >= 0);
-check('Code 5003 appends the option override hint', index(m5003, "option proton_app_version 'linux-vpn-gtk@<version>'") > 0);
+check('Code 5003 appends the option override hint', index(m5003, "option proton_app_version 'linux-vpn-gui@<version>'") > 0);
 let m9001 = API.message_of(res(422, 9001, CAPTCHA));
 check('Code 9001 shows Proton\'s text verbatim', index(m9001, CAPTCHA) == 0);
 check('Code 9001 appends the wait-rather-than-retry hint', index(m9001, 'Wait a while before retrying') > 0);

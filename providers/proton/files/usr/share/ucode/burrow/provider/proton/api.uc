@@ -18,10 +18,12 @@ const API_BASE = 'https://api.protonvpn.ch';
 // with HTTP 422 / Code 5003. A missing header is Code 5002, a malformed value
 // Code 2064; neither 2028 (an account lockout) nor 8002 (bad credentials) is a
 // version problem. The format is the official Linux client's,
-// 'linux-vpn-<type>@<version>', and the value is the current release from
-// versions.yml in ProtonVPN/proton-vpn-gtk-app. The proton_app_version option
-// overrides it without a package update.
-const PM_APPVERSION = 'linux-vpn-gtk@4.19.1';
+// 'linux-vpn-<type>@<version>': the GTK client sends type 'gui' and the
+// version of its API library, python-proton-vpn-api-core (versions.yml in
+// ProtonVPN/python-proton-vpn-api-core), not the GTK app's own version, which
+// Proton stopped accepting once the two diverged. The proton_app_version
+// option overrides it without a package update.
+const PM_APPVERSION = 'linux-vpn-gui@6.2.0';
 const APP_VERSION_RE = /^linux-vpn-[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+$/;
 
 const SESSION_KEY = 'session';
@@ -166,7 +168,7 @@ function message_of(res) {
 		msg += ' — the client version this package stamps is what Proton rejects here. ' +
 			'Update the Proton provider package; if no update is available yet, set the ' +
 			'current official client string in the provider settings ' +
-			"(option proton_app_version 'linux-vpn-gtk@<version>' in the burrow globals " +
+			"(option proton_app_version 'linux-vpn-gui@<version>' in the burrow globals " +
 			'section). It takes effect immediately.';
 	// 9001 is the anti-abuse CAPTCHA, which cannot be solved from LuCI, and
 	// retrying immediately prolongs it.

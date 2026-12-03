@@ -257,13 +257,13 @@ test('a refused proof is shown with Proton\'s words, and paced', async () => {
 
 test('a version refusal keeps its <version> placeholder as text', async () => {
 	stubSRP();
-	const msg = "This version of the app is no longer supported (Code 5003, HTTP 422) — set option proton_app_version 'linux-vpn-gtk@<version>'";
+	const msg = "This version of the app is no longer supported (Code 5003, HTTP 422) — set option proton_app_version 'linux-vpn-gui@<version>'";
 	const { view, ctx, plugin } = makeLogin(router({ info: { ok: false, error: msg, code: 'client_rejected' } }), 400);
 	ctx.showLoginModal(PID, '');
 	fillCredentials(plugin);
 	press(goOf(lastModal(view)));
 	await sleep(10);
-	assert.match(text(ctx.loginErr), /linux-vpn-gtk@<version>/);
+	assert.match(text(ctx.loginErr), /linux-vpn-gui@<version>/);
 });
 
 test('an empty username or password never reaches the router and costs no pause', async () => {

@@ -90,7 +90,7 @@ run_case() { # <content-as-printf-%b>
 # --print-upstream refuses (exit 1, no value).
 expect_fallback() { # <label> <content>
 	run_case "$2"
-	[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gtk@4.19.1" ] && [ "$print_rc" = 1 ] && [ -z "$print_out" ]
+	[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gui@6.2.0" ] && [ "$print_rc" = 1 ] && [ -z "$print_out" ]
 	report $? "$1"
 }
 
@@ -98,7 +98,7 @@ expect_fallback() { # <label> <content>
 # --print-upstream prints the same candidate.
 expect_stamp() { # <label> <content> <expected-version>
 	run_case "$2"
-	[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gtk@$3" ] && [ "$print_rc" = 0 ] && [ "$print_out" = "linux-vpn-gtk@$3" ]
+	[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gui@$3" ] && [ "$print_rc" = 0 ] && [ "$print_out" = "linux-vpn-gui@$3" ]
 	report $? "$1"
 }
 
@@ -157,13 +157,13 @@ expect_stamp 'history documents behind a proper separator are ignored' \
 # The genuine upstream shape must stamp. The copy starts one version
 # behind, the situation the stamper exists for. Set regardless of what the
 # checkout commits, so a bump of the constant cannot turn this into a no-op.
-sed "s/^const PM_APPVERSION = '[^']*';/const PM_APPVERSION = 'linux-vpn-gtk@4.18.1';/" "$API_UC" > "$tmp/t.uc"
+sed "s/^const PM_APPVERSION = '[^']*';/const PM_APPVERSION = 'linux-vpn-gui@4.18.1';/" "$API_UC" > "$tmp/t.uc"
 stamp_out=$(BURROW_VERSIONS_YML="$tmp/genuine.yml" sh "$STAMP" "$tmp/t.uc" 2>&1)
 stamp_rc=$?
 left=$(sed -n "s/^const PM_APPVERSION = '\([^']*\)';.*/\1/p" "$tmp/t.uc" | head -1)
 print_out=$(BURROW_VERSIONS_YML="$tmp/genuine.yml" sh "$STAMP" --print-upstream 2>/dev/null)
 print_rc=$?
-[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gtk@4.18.2" ] && [ "$print_rc" = 0 ] && [ "$print_out" = "linux-vpn-gtk@4.18.2" ]
+[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gui@4.18.2" ] && [ "$print_rc" = 0 ] && [ "$print_out" = "linux-vpn-gui@4.18.2" ]
 report $? 'the genuine upstream file shape stamps'
 
 echo "stamp parser tests: $ok ok, $failed failed"

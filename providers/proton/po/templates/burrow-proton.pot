@@ -128,7 +128,7 @@ msgstr ""
 
 #: providers/proton/htdocs/luci-static/resources/burrow/provider/proton.js:412
 msgid ""
-"The Proton client version must look like linux-vpn-gtk@4.18.2, or be empty "
+"The Proton client version must look like linux-vpn-gui@6.2.0, or be empty "
 "to use the version built into the package. The router would ignore \"%s\" "
 "and keep sending the built-in version, so it was not saved."
 msgstr ""

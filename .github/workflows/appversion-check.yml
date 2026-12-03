@@ -3,7 +3,7 @@ name: App version watch
 # Weekly drift check on the stamped Proton client version. The API gates
 # sign-ins on x-pm-appversion and does not advertise a required version
 # anywhere reachable, so the only source of truth is the official client's
-# repository (versions.yml at the root of ProtonVPN/proton-vpn-gtk-app).
+# repository (versions.yml at the root of ProtonVPN/python-proton-vpn-api-core).
 # When the committed PM_APPVERSION diverges, open ONE issue and keep it at
 # that while it stays open — a weekly duplicate helps nobody.
 
@@ -66,7 +66,7 @@ jobs:
           gh issue create --title "$title" --body "$(cat <<'EOF'
           The `PM_APPVERSION` constant in `providers/proton/files/usr/share/ucode/burrow/provider/proton/api.uc`
           no longer matches the current official Linux client
-          (`versions.yml` at the root of ProtonVPN/proton-vpn-gtk-app).
+          (`versions.yml` at the root of ProtonVPN/python-proton-vpn-api-core).
 
           Proton gates sign-ins on the `x-pm-appversion` header; once it stops
           accepting the committed value, new logins fail with Code 5003
