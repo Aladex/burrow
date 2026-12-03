@@ -26,7 +26,7 @@
 
 'use strict';
 
-import { writefile, readfile, mkdir, popen, chmod, unlink, stat } from 'fs';
+import { writefile, readfile, mkdir, popen, chmod, unlink, stat, lstat } from 'fs';
 
 const RUN = getenv('BURROW_RUN_DIR');
 const BIN = RUN + '/publish-bin';
@@ -2173,6 +2173,39 @@ reset();
 	Cm.release_owned_lock(il);
 	ok(sprintf('nor a busy instance lock (%d ms, not its 90 s)', c[1]), il != null && type(c[0]) == 'object' &&
 		c[0].ok === false && c[1] < 500, c);
+}
+
+// ── the private directory, before any engine runs ───────────────────────
+// After a boot the run directory is empty, and the engine's user could be
+// first at the private directory's name: the publisher has made it, root's
+// and 0700, before procd is set to run any engine.
+{
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	let ps = pubstate();
+	ps.instances.main.activated_epoch = ps.epoch;
+	put_pubstate(ps);
+	popen('rm -rf ' + RUN + '/burrow').close();
+	let at_set = null, set0 = PUB.io.service_set;
+	PUB.io.service_set = function(payload) {
+		if (at_set == null) {
+			let s = lstat(RUN + '/burrow');
+			at_set = (s == null) ? 'none' : sprintf('%s %o', s.type, s.mode & 0o7777);
+		}
+		return set0(payload);
+	};
+	PUB.publish('update');
+	PUB.io.service_set = set0;
+	ok('a fresh run directory: the private directory is there, 0700, when procd is first set to run the engine',
+		at_set == 'directory 700' && procd.pv_main != null, [ at_set, svc_calls ]);
+	// Its name taken by something else: no publication, and the error says why.
+	popen('rm -rf ' + RUN + '/burrow; : > ' + RUN + '/burrow').close();
+	let r = PUB.publish('update');
+	popen('rm -f ' + RUN + '/burrow').close();
+	ok('the private directory\'s name taken: nothing is published, and the error names the private directory',
+		r.ok === false && index(r.error || '', RUN + '/burrow') >= 0, r);
 }
 
 reset();

@@ -42,6 +42,10 @@ const _underlay = require('burrow.underlay');
 const _alloc = require('burrow.alloc');
 const _reconcile = require('burrow.reconcile');
 
+// The private directory (burrow.common private_dir), made before anything
+// of the package runs here, root's: no engine can be first at its name.
+_common.private_dir();
+
 uloop.init();
 
 // procd stops the daemon with SIGTERM and kills it outright when it is still
@@ -152,6 +156,10 @@ let tier_tried = {};
 // a tick starts neither while the previous one is alive, so a slow refresh
 // never has a second one stacked beside it (burrow.service due_lists).
 let maintain_task = null, refresh_task = null;
+// The endpoint underlay's reconcile, one at a time (burrow.service
+// job_due): one held up (a lock, a command that does not end) is not
+// stacked on at every tick.
+let uplink_job = {};
 // The process tunnels' jobs still running, by key (burrow.reconcile
 // start_jobs).
 let process_jobs = {};
@@ -237,7 +245,8 @@ function tick() {
 	// parking is this package's doing and undoing it cannot be opt-in. The
 	// hotplug hook runs the same thing on interface events; both take one
 	// lock, so they never overlap.
-	run_task(function() { _rotate.uplink_reconcile(); });
+	if (_service.job_due(uplink_job, running, _common.clock.now(), log, 'the endpoint underlay\'s reconcile'))
+		uplink_job.task = run_task(function() { _rotate.uplink_reconcile(); });
 
 	// Process tunnels: a reservation of an address whose owner is gone is
 	// released (written only when there is one), and each enabled process

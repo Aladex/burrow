@@ -10,7 +10,18 @@
 START=19
 USE_PROCD=1
 
+# The package's private directory in the run directory (burrow.common
+# private_dir), made root's and 0700 before anything of the package runs,
+# so that no engine (its user is not root) can be first at its name. One
+# already there is left as it is: the package checks it at every use.
+private_dir() {
+	local d="${BURROW_RUN_DIR:-/tmp}/burrow"
+	[ -e "$d" ] || [ -L "$d" ] || mkdir -m 0700 "$d" 2>/dev/null
+	return 0
+}
+
 start_service() {
+	private_dir
 	# The engine user may open the TUN device; nothing else changes.
 	if [ -c /dev/net/tun ] && grep -q '^burrowtun:' /etc/group; then
 		chgrp burrowtun /dev/net/tun

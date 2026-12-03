@@ -19,12 +19,12 @@
 //      backoff; one that got new credentials starts again at once (the
 //      ladder lifts the backoff). The backoff is the publisher's answer to
 //      the give-up, not a reason to forget it: while the reconcile holds
-//      the engine out for it (its intent then says "backed off" and names
-//      no generation), the generation given up on is still the one
-//      intended, so its give-up is taken and its exits are kept across the
-//      backoff. A give-up or exits of another generation, or while nothing
-//      is to run for any other reason (disabled, deleted, no credentials),
-//      are dropped.
+//      the engine out for it, its intent says "backed off" and names the
+//      generation it holds out; when that is the one given up on, its
+//      give-up is taken and its exits are kept across the backoff. A
+//      give-up or exits of another generation (the configuration changed
+//      meanwhile), or with none named, or while nothing is to run for any
+//      other reason (disabled, deleted, no credentials), are dropped.
 //   3. dead_path: the engine of the generation intended runs but its probe
 //      misses (two misses in a row of that very process). One episode, on
 //      the process it began with:
@@ -71,7 +71,10 @@
 //      evidence an engine that does not get through has a server problem,
 //      which only a change of server (the watchdog's) can help: the ladder
 //      stops there. A system log that cannot be read (or is over its cap)
-//      is no answer either way: nothing is decided on it.
+//      is no answer either way: nothing is decided on it. Nor is a stored
+//      record that is no longer the one rung 1 left (another operation
+//      stored one meanwhile): the evidence is about the credentials of
+//      before.
 // What a rung or a renewal answers is checked against the contract
 // (validate_registration, the provider's capabilities) and stored under
 // the instance lock, the record read again under it: only while the
@@ -528,6 +531,9 @@ function step(uci, name) {
 			return { action: 'the forced credential fetch answered, but ' + s1 + '; the credentials in use stay' };
 		if (r.changed !== false)
 			return { action: 'new credentials fetched' + installed() };
+		// The record rung 1 left: rung 2 asks for a new app id only while it
+		// is still the one stored.
+		let left = io.registration(name);
 		let rc = io.reconcile(name);
 		let rc_more = (type(rc) == 'object' && rc.ok === true) ? '' : '; the reconcile failed (' + why_of(rc) + ')';
 		let wall = io.now();
@@ -542,6 +548,12 @@ function step(uci, name) {
 		if (prev == null)
 			return { action: 'the engine is refused authorization, but the instance no longer has a stored registration: ' +
 				'no new app id asked for' + rc_more };
+		// Another operation stored a registration meanwhile (the provider
+		// call is outside the instance lock): the evidence is about the
+		// credentials of before, and that operation's record stays.
+		if (!same_record(prev, left))
+			return { action: 'the engine is refused authorization, but another operation stored a registration since the ' +
+				'forced fetch: no new app id asked for' + rc_more };
 		st.rung = 2;
 		if (!save(name, st))
 			return { debt: UNSTORED };
@@ -597,11 +609,11 @@ function step(uci, name) {
 	let intent = iface ? (io.intent(iface) || {}) : {};
 	// The generation intended to run, if any: nothing else is acted on.
 	let run_gen = (intent.run === true && E.is_gen(intent.gen)) ? intent.gen : null;
-	// For a give-up and for exits, also the generation the publisher gave
-	// up on while the reconcile holds it out for the backoff (its intent
-	// then says only that): it is still the one intended.
+	// For a give-up and for exits, also the generation the reconcile holds
+	// out for the backoff (its intent names it): it is still the one
+	// intended.
 	let held_gen = (intent.run === false && intent.reason === require('burrow.reconcile').BACKED_OFF &&
-		E.is_gen(inst.gave_up_gen)) ? inst.gave_up_gen : null;
+		E.is_gen(intent.gen)) ? intent.gen : null;
 	let down_gen = (run_gen != null) ? run_gen : held_gen;
 	let tag = P.tag_of(inst.engine);
 	let id = (tag != null) ? io.identity(tag.pid) : null;
@@ -611,7 +623,10 @@ function step(uci, name) {
 	// 2. procd gave up, or fast exits, of the generation intended to run
 	// (backed off included). A give-up is taken once; one of another
 	// generation (or with none said), or while nothing is to run, is
-	// obsolete and dropped.
+	// obsolete and dropped. Taken also after a disable that no job saw: the
+	// daemon makes no job for a disabled instance, so one disabled and
+	// enabled again within the backoff still has its give-up (one forced
+	// fetch), which a look while disabled would have dropped.
 	let gave_up = false;
 	if (type(inst.gave_up_at) == 'int' && inst.gave_up_at !== st.down_seen) {
 		st.down_seen = inst.gave_up_at;
@@ -630,8 +645,14 @@ function step(uci, name) {
 		own = [];
 	} else if (restarts != null && restarts < st.exits_seen) {
 		// The same generation published afresh (stopped for a backoff, then
-		// started again): its count starts over, the exits counted stay.
+		// started again; or stopped and started between two looks without
+		// one: a stop owed, a refused start, disabled and enabled again,
+		// which is meant too): its count starts over, the exits counted
+		// stay. A restart of the recovery's own still expected belonged to
+		// the old count and cannot show in the new one: forgotten, so the
+		// fresh engine's next exit counts.
 		st.exits_seen = restarts;
+		own = [];
 	} else if (restarts != null && restarts > st.exits_seen) {
 		if (type(st.exits) != 'array')
 			st.exits = [];

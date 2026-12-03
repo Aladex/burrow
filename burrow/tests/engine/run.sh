@@ -602,6 +602,76 @@ case "$R" in *'"planted": 0'*'"state": null'*)
 	*) fail "a pipe the engine user planted at the recovery state's name in /tmp: not read, answered at once" "$R" ;; esac
 rm -rf /tmp/burrow /tmp/burrow_recover_*
 
+# ── the run directory the private directory is made in ──────────────────
+# Another user's run directory (theirs to rename the private directory out
+# of): root's bounded command refuses it, sticky or not.
+for m in 0755 1777; do
+	rm -rf /tmp/theirs_run
+	mkdir -m "$m" /tmp/theirs_run
+	chmod "$m" /tmp/theirs_run
+	chown 428 /tmp/theirs_run
+	R=$(BURROW_RUN_DIR=/tmp/theirs_run eng -D cmd=bounded)
+	case "$R" in *'"ran": false'*'/tmp/theirs_run is not owned by root'*)
+		[ ! -e /tmp/theirs_run/burrow ] && ok "a run directory of another user ($m): the private directory is not made in it, nothing runs" ||
+			fail "a run directory of another user ($m): the private directory is not made in it" "$(ls -la /tmp/theirs_run)" ;;
+		*) fail "a run directory of another user ($m): the private directory is not made in it, nothing runs" "$R" ;; esac
+done
+rm -rf /tmp/theirs_run
+
+# ── the locks: no name the engine user makes holds one ─────────────────
+# Every lock's file is in the private directory; at a lock's old places in
+# /tmp (its own name, which 0.1.x held, and <name>.flk, which 0.2.0 held)
+# the engine user plants a pipe, a file of its own naming a process of its
+# own, a file it holds under flock, a symlink to one: root's taker gets the
+# lock at once, as if nothing were there. Each under 5 s: a taker that waits
+# for good fails its row.
+lock_case() {
+	rm -rf /tmp/burrow /tmp/burrow_*.lock /tmp/burrow_*.lock.flk /tmp/burrow_*.json /tmp/theirs_held
+	if [ -n "${UCODE_EXTRA_L:-}" ]; then
+		timeout -k 1 5 "$UCODE" -L "$MOCKS/*.uc" -L "$LIB/*.uc" -L "$UCODE_EXTRA_L" -D cmd=lock -D taker="$1" -D plant="$2" \
+			-S "$REPO/burrow/tests/engine/eng.uc" 2>&1
+	else
+		timeout -k 1 5 "$UCODE" -L "$MOCKS/*.uc" -L "$LIB/*.uc" -D cmd=lock -D taker="$1" -D plant="$2" \
+			-S "$REPO/burrow/tests/engine/eng.uc" 2>&1
+	fi
+	echo "rc=$?"
+	pkill -KILL -f '^sleep 9[.]442[12]$' 2>/dev/null
+	rm -rf /tmp/burrow /tmp/burrow_*.lock /tmp/burrow_*.lock.flk /tmp/burrow_*.json /tmp/theirs_held
+}
+for taker in plain publication instance rotation_state apply rpc_write accounts uplink; do
+	for plant in name_fifo flk_fifo; do
+		R=$(lock_case "$taker" "$plant")
+		case "$R" in *'"planted": 0'*'"taken": true'*'rc=0'*)
+			[ "$(echo "$R" | ms_of)" -lt 1500 ] && ok "$taker: a pipe the engine user planted at the lock's old ${plant%_fifo} place holds nothing: taken at once" ||
+				fail "$taker: a pipe the engine user planted at the lock's old ${plant%_fifo} place: taken at once" "$R" ;;
+			*) fail "$taker: a pipe the engine user planted at the lock's old ${plant%_fifo} place holds nothing: taken at once" "$R" ;; esac
+	done
+done
+for plant in name_live flk_held flk_symlink; do
+	for taker in plain instance; do
+		R=$(lock_case "$taker" "$plant")
+		case "$R" in *'"planted": 0'*'"taken": true'*'rc=0'*)
+			ok "$taker: the engine user's $plant at the lock's old place holds nothing: taken" ;;
+			*) fail "$taker: the engine user's $plant at the lock's old place holds nothing: taken" "$R" ;; esac
+	done
+done
+
+# ── after a boot: who is first at the private directory's name ─────────
+# /tmp is empty; the service's init script runs (procd's functions stood in
+# for) before procd starts anything of the package, so before any engine:
+# the engine user, trying to be first at the name, finds root's directory.
+rm -rf /tmp/burrow
+sh -c 'procd_open_instance() { :; }; procd_set_param() { :; }; procd_close_instance() { :; }; . "$1"; start_service' \
+	boot "$REPO/burrow/files/etc/init.d/burrow" >/dev/null 2>&1
+refuse 'after a boot, the engine user cannot make the private directory once the init script has run' \
+	as 427 mkdir -m 0700 /tmp/burrow
+[ "$(stat -c '%u %a' /tmp/burrow 2>/dev/null)" = '0 700' ] && ok "and it is root's, 0700" ||
+	fail "and it is root's, 0700" "$(stat -c '%u %a %F' /tmp/burrow 2>&1)"
+R=$(eng -D cmd=bounded)
+case "$R" in *'"code": 0'*'"stdout": "x\n"'*) ok "root's bounded commands run in it" ;;
+	*) fail "root's bounded commands run in it" "$R" ;; esac
+rm -rf /tmp/burrow /etc/burrow
+
 echo
 echo "$passes passed, $fails failed"
 [ "$fails" = 0 ] && echo 'ALL ENGINE UID TESTS PASSED' || echo 'FAILURES: '"$fails"

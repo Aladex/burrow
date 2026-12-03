@@ -30,10 +30,21 @@ boot() {
 	start "$@"
 }
 
+# The package's private directory in the run directory (burrow.common
+# private_dir), made root's and 0700 before anything of the package runs,
+# so that no engine (its user is not root) can be first at its name. One
+# already there is left as it is: the package checks it at every use.
+private_dir() {
+	local d="${BURROW_RUN_DIR:-/tmp}/burrow"
+	[ -e "$d" ] || [ -L "$d" ] || mkdir -m 0700 "$d" 2>/dev/null
+	return 0
+}
+
 start_service() {
 	# Started by hand, or by a reinstall's postinst: the decision to keep
 	# the package, so the hold a failed removal left goes.
 	rm -f "$HOLD"
+	private_dir
 	procd_open_instance burrow
 	procd_set_param command /usr/bin/burrow-service
 	procd_set_param respawn

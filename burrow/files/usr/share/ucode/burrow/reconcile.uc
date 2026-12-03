@@ -20,7 +20,8 @@
 //        5. the engine user's preflight failed;
 //        6. not ready to attach: no TUN owned by the engine user, up, with
 //           its MTU;
-//        7. backed off;
+//        7. backed off: the intent names the generation it holds out (the
+//           one rules 8 and 9 would run), none when they could run none;
 //        8. the provider or its credentials unavailable: the generation that
 //           runs is kept while it runs (render_unavailable), else stop;
 //        9. otherwise run = true, with the rendered generation.
@@ -254,12 +255,19 @@ function decide(uci, name) {
 	let why = attach_why(iface, user.uid, ep.mtu);
 	if (why != null)
 		return stop('not ready to attach: ' + why);
-	// 7.
-	if (type(inst.backoff_until) == 'int' && inst.backoff_until > io.now())
-		return stop(BACKED_OFF);
+	// 7. Backed off: nothing runs before the backoff ends. Rules 8 and 9
+	// still say which generation is held out, so the intent can name it
+	// (the recovery takes a give-up only of that one); whatever of them
+	// fails, the reason stays "backed off", and nothing is written but the
+	// intent.
+	let backed = type(inst.backoff_until) == 'int' && inst.backoff_until > io.now();
+	let held_out = (why, g) => (why != null && backed) ? stop(BACKED_OFF) : (g != null) ? stop(BACKED_OFF, { gen: g }) :
+		stop(why);
 	// 8.
 	let live = (type(inst.engine) == 'object' && inst.engine.gen == prev.gen && prev.run === true) ? prev : null;
 	let unavailable = function(reason) {
+		if (backed)
+			return stop(BACKED_OFF);
 		if (live == null)
 			return stop(reason);
 		let why = E.config_ready(iface, live.gen, live.config_sha);
@@ -280,16 +288,18 @@ function decide(uci, name) {
 	let host = { device: iface, mtu: ep.mtu, bound_if: up.bound_if, endpoint_v4: ep.tunnel.endpoint_host };
 	let r = drv.render(ep.tunnel, cr.credentials, host);
 	if (r.problems != null)
-		return stop('the engine cannot be configured: ' + r.problems[0]);
+		return held_out('the engine cannot be configured: ' + r.problems[0]);
 	let text = r.files[drv.CONFIG];
 	let bid = io.binary_id(drv.binary);
 	if (bid == null)
-		return stop('the engine\'s binary ' + drv.binary + ' is not installed');
+		return held_out('the engine\'s binary ' + drv.binary + ' is not installed');
 	let endpoint = { addr: ep.tunnel.endpoint_host, port: ep.tunnel.endpoint_port };
 	let g = E.gen({ toml_text: text, argv: r.argv, env: r.env, user: E.ENGINE_USER, bound_if: up.bound_if,
 		endpoint: endpoint, envelope: up.envelope, binary_id: bid });
 	if (g == null)
-		return stop('no generation');
+		return held_out('no generation');
+	if (backed)
+		return held_out(null, g);
 	let w = E.write_config(iface, g, text);
 	if (w.why != null)
 		return stop('the configuration cannot be written: ' + w.why);
@@ -392,13 +402,23 @@ function tick_jobs(uci) {
 	// closure keeps the binding: each job gets its own through a call.
 	// Each job ends by TICK_JOB_MOST_S: what heeds the deadline in force
 	// (the probe's commands, the recovery's, provider calls) stops there.
+	// The job runs in a child of the daemon, one per tick: the private
+	// directory's problem it finds is not said there but carried in its
+	// answer, and the daemon says it once per cause (burrow.common
+	// private_quiet, private_heard).
 	let job_of = (n) => ({ key: 'instance ' + n, run: function() {
+		_common.private_quiet();
 		return _common.with_deadline(_common.clock.now() + TICK_JOB_MOST_S, function() {
 			let r = reconcile(n, { wait_ms: 0 });
 			io.probe(n);
-			return { reconcile: r, recovery: io.recover(n) };
+			let rec = io.recover(n);
+			return { reconcile: r, recovery: rec, private: _common.private_found() };
 		});
-	}, done: function(res) { io.recovered(n, (type(res) == 'object') ? res.recovery : null); } });
+	}, done: function(res) {
+		if (type(res) == 'object')
+			_common.private_heard(res.private);
+		io.recovered(n, (type(res) == 'object') ? res.recovery : null);
+	} });
 	for (let name in _common.list_instances(uci))
 		if (_tunnel.is_process(uci, name) && _common.load_settings(uci, name).enabled)
 			push(jobs, job_of(name));

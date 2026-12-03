@@ -41,6 +41,21 @@ const VERIFY_STEP_MS = 1000;
 const TRACE_MOST = 4096;
 const EXTERNAL_IP_MOST_S = 8;
 
+// The JSON object at `path`, or null. Declared before `io`, whose read of
+// the publisher's state calls it: a name declared after a function is not
+// that function's to call.
+function load_json(path) {
+	let raw = readfile(path);
+	if (raw == null)
+		return null;
+	try {
+		let v = json(raw);
+		return (type(v) == 'object') ? v : null;
+	} catch (e) {
+		return null;
+	}
+}
+
 // What a test may replace.
 const io = {
 	// Runs shell command `cmd`, killed after `ms` or at the deadline in
@@ -63,17 +78,6 @@ const io = {
 	identity: function(pid) { return E.identity(pid); }
 };
 
-function load_json(path) {
-	let raw = readfile(path);
-	if (raw == null)
-		return null;
-	try {
-		let v = json(raw);
-		return (type(v) == 'object') ? v : null;
-	} catch (e) {
-		return null;
-	}
-}
 
 function ipv4(a) {
 	let w = _common.ip_words(a);

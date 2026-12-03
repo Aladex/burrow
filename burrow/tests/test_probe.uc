@@ -84,6 +84,8 @@ P.io.system = function(cmd, ms) {
 			return a[1];
 	return 1;
 };
+// The real read of the publisher's state, kept for its own row below.
+const REAL_PUBSTATE = P.io.pubstate;
 P.io.pubstate = () => ps;
 P.io.identity = (pid) => procs[pid];
 
@@ -418,6 +420,22 @@ ok('external_ip: no valid device, no command', P.external_ip('pv main').error !=
 	ok('the private directory a symlink: nothing recorded, no lock made through it', rec == null &&
 		P.read_record('pv_main').misses == 1 && !length(trim(sh('ls ' + Cm.PRIVATE_DIR + '.elsewhere'))), rec);
 	sh(sprintf('rm -rf %s %s.elsewhere', Cm.PRIVATE_DIR, Cm.PRIVATE_DIR));
+}
+
+// ── the real read of the publisher's state ──────────────────────────────
+// What the daemon's job calls first in the probe (tick): the state the
+// publisher wrote, or null when there is none; never an error.
+{
+	let td = getenv('BURROW_TUNNEL_DIR');
+	sh('mkdir -p ' + td);
+	writefile(td + '/pubstate.json', sprintf('%J', { epoch: 7, instances: {} }));
+	let got = null, err = null;
+	try { got = REAL_PUBSTATE(); } catch (e) { err = (type(e) == 'object') ? e.message : e; }
+	unlink(td + '/pubstate.json');
+	let none = null;
+	try { none = REAL_PUBSTATE(); } catch (e) { err = err || ((type(e) == 'object') ? e.message : e); }
+	ok('the probe reads the publisher\'s state as it is written, and none as none', err == null && type(got) == 'object' &&
+		got.epoch == 7 && none == null, [ got, none, err ]);
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL PROBE TESTS PASSED');

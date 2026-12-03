@@ -47,6 +47,10 @@ const _instance = require('burrow.instance');
 const _loader = require('burrow.provider');
 const _account = require('burrow.account');
 
+// The private directory (burrow.common private_dir), made as rpcd loads the
+// plugin, root's: no engine can be first at its name.
+_common.private_dir();
+
 // The instance a request names: { name } or the error to answer with. There
 // is no default instance, so a request that names none is refused.
 function req_instance(uci, request) {

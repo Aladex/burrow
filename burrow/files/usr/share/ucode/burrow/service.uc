@@ -287,8 +287,32 @@ function stop_jobs(io) {
 	}
 }
 
+// A job of the daemon that runs one at a time (the endpoint underlay's
+// reconcile, started at every tick): still running this long after its
+// start, it is said once.
+const JOB_STUCK_S = 12 * _common.TICK_MS / 1000;
+
+// Whether the job kept in `slot` ({ task, since, said }, filled here; the
+// caller stores the task it starts in slot.task) is due at monotonic second
+// `now`: not while the last one still runs (`alive(task)`), so they never
+// pile up behind something that holds one; one that has run JOB_STUCK_S is
+// said once through `log`, as `what`.
+function job_due(slot, alive, now, log, what) {
+	if (slot.task != null && alive(slot.task)) {
+		if (!slot.said && type(slot.since) == 'int' && type(now) == 'int' && now - slot.since >= JOB_STUCK_S) {
+			slot.said = true;
+			log(sprintf('%s has run for %d s: none other is started until it ends', what, now - slot.since));
+		}
+		return false;
+	}
+	slot.task = null;
+	slot.since = now;
+	slot.said = false;
+	return true;
+}
+
 return {
-	STOP_TERM_S, STOP_KILL_S, stop_jobs,
+	STOP_TERM_S, STOP_KILL_S, stop_jobs, JOB_STUCK_S, job_due,
 	should_refresh, cache_refreshed_at, cache_refresh_due, due_lists, COVERAGE_RETRY, tier_read_due, should_rotate, next_rotation,
 	should_recover,
 	watchdog_update, watchdog_result_update,

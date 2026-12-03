@@ -950,46 +950,180 @@ function lock_owner() {
 	return process_identity('self');
 }
 
+// ── The private directory ────────────────────────────────────────────────
+// The directory of this package's private files in the run directory: the
+// lock files, the bounded commands' output and their guards' pipes, the
+// recovery's state. The run directory is /tmp on a router, where any user
+// (the engine's is one) can make a name: in this one only its owner can.
+// Root makes it before anything of the package runs (the init scripts,
+// the daemon as it starts, rpcd's plugin as it loads, the publisher before
+// it sets procd), so no engine can be first at its name.
+const PRIVATE_DIR = RUN_DIR + '/burrow';
+
+// The effective uid of this process, or null.
+function self_uid() {
+	let m = match(readfile('/proc/self/status') || '', /(^|\n)Uid:[ \t]+[0-9]+[ \t]+([0-9]+)/);
+	return m ? int(m[2]) : null;
+}
+
+// PRIVATE_DIR, made when missing and checked before every use: a directory
+// (not a symlink) of this process's user (root on a router), mode 0700,
+// under a run directory that is not a symlink and that others cannot
+// rename it out of (theirs to write only when sticky). { dir } or { why }.
+// One made or replaced by anyone else is refused, never taken over.
+function private_dir() {
+	let me = self_uid();
+	if (me == null)
+		return { why: 'this process\'s user cannot be read' };
+	let p = lstat(RUN_DIR);
+	if (p == null || p.type != 'directory')
+		return { why: RUN_DIR + ' is not a directory' };
+	if (p.uid != 0 && p.uid != me)
+		return { why: RUN_DIR + ' is not owned by root' };
+	if ((p.mode & 0o022) && !(p.mode & 0o1000))
+		return { why: RUN_DIR + ' is writable by others' };
+	if (lstat(PRIVATE_DIR) == null)
+		mkdir(PRIVATE_DIR, 0o700);
+	let s = lstat(PRIVATE_DIR);
+	if (s == null)
+		return { why: PRIVATE_DIR + ' could not be created' };
+	if (s.type == 'link' || s.type == 'symlink')
+		return { why: PRIVATE_DIR + ' is a symlink' };
+	if (s.type != 'directory')
+		return { why: PRIVATE_DIR + ' is not a directory' };
+	if (s.uid != me)
+		return { why: PRIVATE_DIR + ' is not this process\'s user\'s' };
+	if ((s.mode & 0o7777) != 0o700)
+		return { why: sprintf('%s is %o, not 0700', PRIVATE_DIR, s.mode & 0o7777) };
+	return { dir: PRIVATE_DIR };
+}
+
+// The private directory's problem last said, in this process: said once
+// per cause, and again once it has been used meanwhile (private_used).
+//
+// In a job child of the daemon (private_quiet) nothing is said: every job
+// is a process of its own, which would say it at every tick. The child
+// keeps what it found instead (private_found: the problem, '' when the
+// directory was used, null when neither), its job's answer carries it, and
+// the daemon says it, once per cause (private_heard).
+let private_said = null, private_hush = false, private_seen = null;
+function private_why(why) {
+	if (why != null) {
+		private_seen = why;
+		if (!private_hush && why !== private_said)
+			log('the private directory cannot be used (no lock is taken, no bounded command runs, nothing is recovered, ' +
+				'no probe is recorded): ' + why);
+	}
+	private_said = why;
+	return why;
+}
+function private_used() {
+	private_said = null;
+	private_seen = '';
+}
+function private_quiet() {
+	private_hush = true;
+	private_seen = null;
+}
+function private_found() {
+	return private_seen;
+}
+// In the daemon: what a job found (private_found), said once per cause,
+// whether or not this process was quiet itself.
+function private_heard(found) {
+	if (type(found) != 'string')
+		return;
+	if (found == '') {
+		private_said = null;
+		return;
+	}
+	let hush = private_hush;
+	private_hush = false;
+	private_why(found);
+	private_hush = hush;
+}
+
+// File `name` of the private directory: { path }, or { why } (said once).
+function private_path(name) {
+	let d = private_dir();
+	if (d.why != null)
+		return { why: private_why(d.why) };
+	private_used();
+	return { path: d.dir + '/' + name };
+}
+
 // ── Locks ────────────────────────────────────────────────────────────────
 // Every lock is a flock(2) on a file of its own, opened for as long as the
 // lock is held: the kernel lets it go when its holder ends, however it ends
 // (SIGKILL included), so there is nothing to tell a dead holder from a live
 // one, nothing to take over and nothing to age out. The file stays where it
 // is: removing one somebody holds a lock on would let the next taker lock a
-// new file, and two would hold "the" lock. What a file holds is ignored, so
-// one an earlier version left behind (a pid, a time) is just a lock file.
+// new file, and two would hold "the" lock. What a file holds is ignored.
 //
 // The file is opened close-on-exec, so a command run while a lock is held
 // does not hold it too. A forked child (a uloop task) shares the open file,
 // and with it the lock, until it closes its copy: drop_inherited_locks(),
 // first thing in a child.
 //
-// Tokens are the lock's name, as before; the flock is taken on the file of
-// that name plus FLOCK_SUFFIX (lock_file), never on the name itself: an
-// earlier version's release removes the file of the name, and must not take
-// a lock of this one with it. A process holds a lock once: a second take of
-// one this process holds fails, as one held by another does.
+// Tokens are the lock's name, as before (<run dir>/burrow_<what>.lock); the
+// flock is taken on the file of the name's last part plus FLOCK_SUFFIX in
+// the private directory (lock_file), where no other user can make a name: a
+// pipe there would hold every taker in its open, a file another user holds
+// under flock would hold the lock for good. No lock is taken while the
+// private directory cannot be used. A process holds a lock once: a second
+// take of one this process holds fails, as one held by another does.
+//
+// The lock's old places in the run directory are what the earlier versions
+// held: its own name (0.1.x, legacy_held) and <name>.flk (0.2.0,
+// legacy_flk). Each is looked at only when lstat finds the regular file of
+// this process's user (root on a router) with one link that the version
+// made; another user cannot make one, and anything else there (a pipe, a
+// symlink, another user's file, a second link) holds nothing and is never
+// opened. Both can go once no version that wrote them can still be running
+// when this one starts: until then an upgrade's operation of the old
+// version, already running when the files were replaced, holds its lock
+// there until the postinst's drain has ended it.
 const FLOCK_SUFFIX = '.flk';
 // The age after which 0.1.x took a plain lock of its own for abandoned when
 // its caller named none (legacy_held).
 const LEGACY_PLAIN_MAX_AGE = 600;
+// Each lock held, by token: { fh, old } (old: 0.2.0's file, held too).
 let held_locks = {};
 
+// The file of lock `path` in the private directory, or null (said once)
+// when the private directory cannot be used.
 function lock_file(path) {
-	return path + FLOCK_SUFFIX;
+	let d = private_dir();
+	if (d.why != null) {
+		private_why(d.why);
+		return null;
+	}
+	private_used();
+	return d.dir + '/' + replace(path, /^.*\//, '') + FLOCK_SUFFIX;
+}
+
+// Whether `path` is the regular file of this process's user with one
+// link: what an earlier version of this package made, and nobody else.
+function own_plain(path) {
+	let s = lstat(path);
+	let me = self_uid();
+	return s != null && me != null && s.type == 'file' && s.uid === me && s.nlink === 1;
 }
 
 // For upgrades from 0.1.x, whose operations may still be running when this
-// version starts; it can go once no such version is in the field. 0.1.x held
-// a lock by the file of its name, and no flock. An owned lock wrote
-// "<pid> <start time>" in it: while that names a process that still runs
-// (not a zombie, not another process on a reused pid), the lock is busy. A
-// plain lock wrote the time: given the lock's `max_age` (plain locks only),
-// it is busy until the file is older than that, by its modification time,
-// as 0.1.x itself judged it. The file is only read: never written, removed
-// or taken over. One that names a process that is gone, an aged one, one
-// with anything else in it, one that cannot be read, or none holds nothing.
+// version starts. 0.1.x held a lock by the file of its name, and no flock.
+// An owned lock wrote "<pid> <start time>" in it: while that names a
+// process that still runs (not a zombie, not another process on a reused
+// pid), the lock is busy. A plain lock wrote the time: given the lock's
+// `max_age` (plain locks only), it is busy until the file is older than
+// that, by its modification time, as 0.1.x itself judged it. The file is
+// only read: never written, removed or taken over. One that names a process
+// that is gone, an aged one, one with anything else in it, one that cannot
+// be read, anything but 0.1.x's own file (own_plain), or none holds
+// nothing.
 function legacy_held(path, max_age) {
+	if (!own_plain(path))
+		return false;
 	// Exactly one record, as 0.1.x wrote it: the line and its line break,
 	// nothing before or after (one_line; some ucode versions match ^ and $ at
 	// every line of a string). Anything else holds nothing.
@@ -1008,27 +1142,57 @@ function legacy_held(path, max_age) {
 	return st != null && (!st.mtime || time() - st.mtime <= max_age);
 }
 
-function lock_take(path, wait, max_age) {
-	if (!path || held_locks[path] || legacy_held(path, max_age))
+// For upgrades from 0.2.0, which held a lock by flock on <name>.flk in the
+// run directory: that file, when it is 0.2.0's own (own_plain), taken as
+// well: its open file, held; false when another process holds it (busy);
+// null when there is none to take. Never the private directory's own file.
+function legacy_flk(path, mine) {
+	let old = path + FLOCK_SUFFIX;
+	if (old == mine || !own_plain(old))
 		return null;
-	let fh = open(lock_file(path), 'ae', 0o600);
+	let fh = open(old, 're');
+	if (!fh)
+		return null;
+	if (!fh.lock('xn')) {
+		fh.close();
+		return false;
+	}
+	return fh;
+}
+
+function lock_take(path, wait, max_age) {
+	if (!path || held_locks[path])
+		return null;
+	let f = lock_file(path);
+	if (f == null || legacy_held(path, max_age))
+		return null;
+	let fh = open(f, 'ae', 0o600);
 	if (!fh)
 		return null;
 	if (!fh.lock(wait ? 'x' : 'xn')) {
 		fh.close();
 		return null;
 	}
-	held_locks[path] = fh;
+	let old = legacy_flk(path, f);
+	if (old === false) {
+		fh.lock('u');
+		fh.close();
+		return null;
+	}
+	held_locks[path] = { fh: fh, old: old };
 	return path;
 }
 
 function lock_give(token) {
-	let fh = token ? held_locks[token] : null;
-	if (!fh)
+	let h = token ? held_locks[token] : null;
+	if (!h)
 		return;
 	delete held_locks[token];
-	fh.lock('u');
-	fh.close();
+	for (let fh in [ h.old, h.fh ])
+		if (fh) {
+			fh.lock('u');
+			fh.close();
+		}
 }
 
 // The locks this process holds, as paths.
@@ -1040,23 +1204,37 @@ function held_lock_paths() {
 // unlocking them, which would let the parent's locks go. The child holds
 // none of them after this, and the parent still holds each.
 function drop_inherited_locks() {
-	for (let p, fh in held_locks)
-		fh.close();
+	for (let p, h in held_locks)
+		for (let fh in [ h.old, h.fh ])
+			if (fh)
+				fh.close();
 	held_locks = {};
 }
 
 // Whether `path` is locked by anyone, this process included: a check that
 // takes the lock and lets it go at once, never waiting. `max_age` is that of
-// a plain lock (legacy_held), none for an owned one.
+// a plain lock (legacy_held), none for an owned one. Busy too while the
+// private directory cannot be used: the lock cannot be taken then.
 function lock_busy(path, max_age) {
-	if (held_locks[path] || legacy_held(path, max_age))
+	if (held_locks[path])
 		return true;
-	let fh = open(lock_file(path), 'ae', 0o600);
+	let f = lock_file(path);
+	if (f == null || legacy_held(path, max_age))
+		return true;
+	let fh = open(f, 'ae', 0o600);
 	if (!fh)
 		return false;
 	let free = fh.lock('xn');
-	if (free)
+	if (free) {
+		let old = legacy_flk(path, f);
+		if (old === false)
+			free = false;
+		else if (old) {
+			old.lock('u');
+			old.close();
+		}
 		fh.lock('u');
+	}
 	fh.close();
 	return !free;
 }
@@ -1069,7 +1247,7 @@ function lock_busy(path, max_age) {
 // an upgrade's postinst stops and drains every process of the old version
 // first. Until then, from the moment the files were replaced, a 0.1.x
 // operation already running and one of this version can overlap, since
-// 0.1.x does not see these locks.
+// 0.1.x does not see these locks; one of 0.2.0 cannot (legacy_flk).
 function acquire_lock(path, max_age) {
 	return lock_take(path, false, max_age || LEGACY_PLAIN_MAX_AGE);
 }
@@ -1260,66 +1438,6 @@ function self_pid() {
 	return m ? m[1] : '0';
 }
 
-// The directory of this package's private files in the run directory:
-// the bounded commands' output and their guards' pipes, the probe's locks.
-// The run directory is /tmp on a router, where any user (the engine's is
-// one) can make a name: in this one only its owner can.
-const PRIVATE_DIR = RUN_DIR + '/burrow';
-
-// The effective uid of this process, or null.
-function self_uid() {
-	let m = match(readfile('/proc/self/status') || '', /(^|\n)Uid:[ \t]+[0-9]+[ \t]+([0-9]+)/);
-	return m ? int(m[2]) : null;
-}
-
-// PRIVATE_DIR, made when missing and checked before every use: a directory
-// (not a symlink) of this process's user (root on a router), mode 0700,
-// under a run directory that is not a symlink and that others cannot
-// rename it out of (theirs to write only when sticky). { dir } or { why }.
-// One made or replaced by anyone else is refused, never taken over.
-function private_dir() {
-	let me = self_uid();
-	if (me == null)
-		return { why: 'this process\'s user cannot be read' };
-	let p = lstat(RUN_DIR);
-	if (p == null || p.type != 'directory')
-		return { why: RUN_DIR + ' is not a directory' };
-	if (p.uid != 0 && p.uid != me)
-		return { why: RUN_DIR + ' is not owned by root' };
-	if ((p.mode & 0o022) && !(p.mode & 0o1000))
-		return { why: RUN_DIR + ' is writable by others' };
-	if (lstat(PRIVATE_DIR) == null)
-		mkdir(PRIVATE_DIR, 0o700);
-	let s = lstat(PRIVATE_DIR);
-	if (s == null)
-		return { why: PRIVATE_DIR + ' could not be created' };
-	if (s.type == 'link' || s.type == 'symlink')
-		return { why: PRIVATE_DIR + ' is a symlink' };
-	if (s.type != 'directory')
-		return { why: PRIVATE_DIR + ' is not a directory' };
-	if (s.uid != me)
-		return { why: PRIVATE_DIR + ' is not this process\'s user\'s' };
-	if ((s.mode & 0o7777) != 0o700)
-		return { why: sprintf('%s is %o, not 0700', PRIVATE_DIR, s.mode & 0o7777) };
-	return { dir: PRIVATE_DIR };
-}
-
-// The private directory's problem last said, in this process: said once.
-let private_said = null;
-function private_why(why) {
-	if (why != null && why !== private_said)
-		log('the private directory cannot be used (no bounded command runs, nothing is recovered, no probe is recorded): ' +
-			why);
-	private_said = why;
-	return why;
-}
-
-// File `name` of the private directory: { path }, or { why } (said once).
-function private_path(name) {
-	let d = private_dir();
-	return (d.why != null) ? { why: private_why(d.why) } : { path: d.dir + '/' + name };
-}
-
 // The bounded commands' names: burrow_out_<pid>_<n>, `n` counted per
 // process from 1. A process starts its count with its pid's files cleared:
 // any there are of a gone process that had the same pid.
@@ -1338,12 +1456,16 @@ function out_name(dir) {
 
 // The files of the bounded commands (the output and its guard's pipe) of
 // callers that are gone, removed: a caller killed while its command ran
-// leaves them. Those of callers that run are theirs.
+// leaves them. Those of callers that run are theirs, but for the pipe
+// names this process has already used: none of its commands runs while it
+// is here, so one there is late (a shell killed while its mkfifo ran,
+// which made the name after shell_bounded had removed it).
 function sweep_out(dir) {
 	let me = self_pid();
 	for (let f in (lsdir(dir) || [])) {
-		let m = match(f, /^burrow_out_([0-9]+)_[0-9]+(\.fifo)?$/);
-		if (m && m[1] != me && !stat('/proc/' + m[1]))
+		let m = match(f, /^burrow_out_([0-9]+)_([0-9]+)(\.fifo)?$/);
+		if (m && ((m[1] == me && m[3] != null && out_pid === me && int(m[2]) <= out_seq) ||
+				(m[1] != me && !stat('/proc/' + m[1]))))
 			unlink(dir + '/' + f);
 	}
 }
@@ -1369,14 +1491,16 @@ const GUARD = 'umask 077; ' +
 		'kill -9 $$ ) >/dev/null 2>&1 </dev/null & ';
 
 // The exit code of a bounded command whose guard's pipe could not be made:
-// the command did not run.
+// the command did not run. So no command run bounded may answer 125 itself
+// (none does: ping, curl, kill, logread, nft): it would read as not run.
 const NO_PIPE = 125;
 
 // Run shell command `cmd` for at most `ms` milliseconds and never past the
 // deadline in force: { code, killed, ran, why? }. Not started at all when
 // no time is left (ran false, code null), nor when its files cannot be had
 // in the private directory (ran false, code null, `why`, said once in the
-// log). The command is to `exec` what it runs, so the process killed at
+// log); exit code 125 is that (NO_PIPE), and no command run here may
+// answer it. The command is to `exec` what it runs, so the process killed at
 // the bound is the command itself, with no shell left behind it (a command
 // that forks children of its own must not be run here). The bound holds
 // whatever else the caller runs (GUARD): at `ms` as ucode times it, at the
@@ -1402,9 +1526,13 @@ function shell_bounded(cmd, ms, out) {
 	let q = sh_quote(pipe);
 	let secs = int((ms + 999) / 1000);
 	let code = exec.system(sprintf(GUARD, q, q, q, secs) + cmd, int(ms));
+	// A shell killed between its mkfifo and its rm leaves the name: it is
+	// removed here, nothing else uses it (one made later still, by a mkfifo
+	// that outlived its shell: sweep_out, at the next command).
+	unlink(pipe);
 	if (code === NO_PIPE)
 		return { code: null, killed: false, ran: false, why: private_why('the pipe ' + pipe + ' could not be made') };
-	private_said = null;
+	private_used();
 	return { code: code, killed: code == -9, ran: true };
 }
 
@@ -1834,7 +1962,7 @@ return {
 	process_identity,
 	sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, shell_bounded, run_bounded, private_dir,
-	private_path, PRIVATE_DIR, pause, ubus_timeout,
+	private_path, PRIVATE_DIR, private_quiet, private_found, private_heard, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
 	account_write_allowed, open_removal_pass, close_removal_pass,

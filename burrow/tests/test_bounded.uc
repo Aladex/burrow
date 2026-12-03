@@ -12,7 +12,7 @@
 
 'use strict';
 
-import { writefile, readfile, mkdir, popen, unlink, stat } from 'fs';
+import { writefile, readfile, mkdir, popen, unlink, stat, lsdir } from 'fs';
 
 const RUN = getenv('BURROW_RUN_DIR');
 const W = RUN + '/bounded-test';
@@ -128,6 +128,56 @@ if (getenv('PVT_BOUNDED_CASE') != null) {
 				kill: C.run_bounded([ 'kill', '-0', '1' ], 1000, 0), probe: P.once('pv_main', P.io.mono_ms() + 15000,
 				[ '192.0.2.1' ]) };
 		}
+		// The guard's pipe cannot be made (an mkfifo that fails first on
+		// PATH): the command must not run.
+		if (name == 'nofifo') {
+			let res = C.run_bounded([ '/bin/sh', '-c', 'echo ran > ' + W + '/ran/nofifo; echo out' ], 2000, 100);
+			return { ...res, left: filter(lsdir(PRIV) || [], (f) => index(f, 'burrow_out_') == 0) };
+		}
+		// A command that answers 125 itself.
+		if (name == 'own125') {
+			let res = C.shell_bounded('exec /bin/sh -c \'echo ran > ' + W + '/ran/own125; exit 125\'', 2000);
+			return { ...res, did_run: readfile(W + '/ran/own125') != null };
+		}
+		// Shells killed before or while they set up the guard: the names
+		// of their pipes.
+		// A shell can be killed while its mkfifo runs, which then makes the
+		// name after the caller has looked: one more command of the same
+		// caller finds none left.
+		let names = () => filter(lsdir(PRIV) || [], (f) => match(f, /^burrow_out_[0-9]+_[0-9]+[.]fifo$/));
+		if (name == 'early_names') {
+			for (let i = 0; i < 160; i++)
+				C.shell_bounded('exec /bin/sleep 2.4302', 1 + i % 8);
+			sleep(300);
+			let after = C.run_bounded([ '/bin/echo', 'x' ], 1000, 100);
+			return { names: names(), after: after.stdout };
+		}
+		// The shell killed between making its pipe and removing the name
+		// (an rm that kills its shell): no name left once it has returned.
+		if (name == 'killed_after_fifo') {
+			let r = C.shell_bounded('exec /bin/echo x >/dev/null', 2000);
+			return { killed: r.killed, names: names() };
+		}
+		// Under the run directory this case is given.
+		if (name == 'rundir')
+			return C.run_bounded([ '/bin/echo', 'x' ], 1000, 100);
+		// The private directory's problem: said once per cause in a
+		// process; used again, then refused again: said again.
+		if (name == 'said') {
+			C.log_to(getenv('PVT_SAID_LOG'));
+			let said = () => length(filter(split(readfile(getenv('PVT_SAID_LOG')) || '', '\n'),
+				(l) => index(l, 'the private directory cannot be used') >= 0));
+			system('rm -rf ' + PRIV + '; : > ' + PRIV);
+			for (let k = 0; k < 5; k++)
+				C.run_bounded([ '/bin/echo', 'x' ], 1000, 100);
+			let once = said();
+			unlink(PRIV);
+			let used = C.run_bounded([ '/bin/echo', 'x' ], 1000, 100);
+			system('rm -rf ' + PRIV + '; : > ' + PRIV);
+			C.run_bounded([ '/bin/echo', 'x' ], 1000, 100);
+			unlink(PRIV);
+			return { once: once, used: used.stdout, again: said() };
+		}
 		if (name == 'logread_big')
 			return require('burrow.recover').io.logread();
 		if (name == 'logread_args') {
@@ -162,11 +212,12 @@ stub('ping', '30.2715', '[ -n "$PVT_PING_FAILS" ] && exit 1\n');
 stub('chatty', '30.2716', "yes a | head -c 100000\n");
 
 let left_over = () => trim(sh("pgrep -f 'sleep 30[.]271' || true"));
-let child = function(name, outer) {
-	for (let f in [ 'logread', 'kill', 'nft', 'curl', 'ping', 'chatty' ])
+let child = function(name, outer, env) {
+	for (let f in [ 'logread', 'kill', 'nft', 'curl', 'ping', 'chatty', 'nofifo', 'own125' ])
 		unlink(W + '/ran/' + f);
-	let cmd = sprintf('env PATH=%s/%s:"$PATH" PVT_BOUNDED_CASE=%s %s %s %s %s -S %s', W, (name == 'logread_big') ? 'big' : 'bin', name,
-		(name == 'probe_curl') ? 'PVT_PING_FAILS=1' : '',
+	let cmd = sprintf('env PATH=%s/%s:"$PATH" PVT_BOUNDED_CASE=%s %s %s %s %s -S %s', W, (name == 'logread_big') ? 'big' :
+		(name == 'nofifo') ? 'nofifo:' + W + '/bin' : (name == 'killed_after_fifo') ? 'norm:' + W + '/bin' : 'bin', name,
+		((name == 'probe_curl') ? 'PVT_PING_FAILS=1' : '') + ((env != null) ? ' ' + env : ''),
 		(outer != null) ? 'PVT_BOUNDED_DEADLINE=' + outer : '', getenv('UCODE'), getenv('PVT_UCODE_L'), sourcepath());
 	// Through a file, not a pipe: a process a case leaves behind cannot
 	// hold the suite on the pipe's other end.
@@ -329,13 +380,70 @@ ok(sprintf('the private directory open to others: nothing runs, said so, at once
 	r.res.bounded.ran === false && r.res.bounded.why == PRIV + ' is 777, not 0700' && r.ms < 1000, r);
 sh('rm -rf ' + PRIV);
 
+// ── the guard's pipe ────────────────────────────────────────────────────
+mkdir(W + '/nofifo');
+writefile(W + '/nofifo/mkfifo', '#!/bin/sh\nexit 1\n');
+sh('chmod 0755 ' + W + '/nofifo/mkfifo');
+r = child('nofifo');
+ok(sprintf('the guard\'s pipe cannot be made: the command does not run, said so, at once (%d ms), nothing left', r.ms),
+	type(r.res) == 'object' && r.res.ran === false && r.res.code == null && index(r.res.why || '', 'could not be made') >= 0 &&
+	r.res.stdout == '' && !ran('nofifo') && !length(r.res.left) && r.ms < 1000, r);
+r = child('own125');
+ok('a command that answers 125 itself reads as one that did not run (no command run bounded answers 125)',
+	type(r.res) == 'object' && r.res.did_run === true && r.res.ran === false && r.res.code == null, r);
+mkdir(W + '/norm');
+writefile(W + '/norm/rm', '#!/bin/sh\nkill -9 $PPID\n');
+sh('chmod 0755 ' + W + '/norm/rm');
+r = child('killed_after_fifo');
+ok('a shell killed between making its guard\'s pipe and removing the name: no name is left once it has returned',
+	type(r.res) == 'object' && r.res.killed === true && type(r.res.names) == 'array' && !length(r.res.names), r);
+sh('rm -rf ' + PRIV);
+r = child('early_names');
+ok('160 commands under bounds of 1 to 8 ms (their shells killed before or while they set up the guard), then one more: ' +
+	'no name of a guard\'s pipe is left', type(r.res) == 'object' && r.res.after == 'x\n' && type(r.res.names) == 'array' &&
+	!length(r.res.names), r);
+sh("pkill -KILL -f '^/bin/sleep 2[.]4302$' 2>/dev/null; true");
+sh('rm -rf ' + PRIV);
+
+// ── the run directory the private directory is made in ──────────────────
+// The private directory is checked under a run directory others cannot
+// move it out of: not a symlink, root's or this process's user's (another
+// user's: the engine suite), and not writable by others unless sticky.
+{
+	let i = 0;
+	for (let d in [
+		[ '0755', 'mkdir -m 0755 %s', true ],
+		[ '1777', 'mkdir %s; chmod 1777 %s', true ],
+		[ '1775 (sticky, group-writable)', 'mkdir %s; chmod 1775 %s', true ],
+		[ '0777 (writable by others, no sticky bit)', 'mkdir %s; chmod 0777 %s', false ],
+		[ '0775 (writable by its group, no sticky bit)', 'mkdir %s; chmod 0775 %s', false ],
+		[ 'a symlink to a 0755 directory', 'mkdir -m 0755 %s.real; ln -s %s.real %s', false ]
+	]) {
+		let dir = sprintf('%s/rd%d', W, ++i);
+		sh(replace(d[1], /%s/g, dir));
+		r = child('rundir', null, 'BURROW_RUN_DIR=' + dir);
+		ok(sprintf('the run directory %s: the private directory %s', d[0], d[2] ? 'is made in it, the command runs' :
+			'is not made in it, nothing runs, said so'), type(r.res) == 'object' && (d[2] ? (r.res.ran === true &&
+			r.res.stdout == 'x\n') : (r.res.ran === false && index(r.res.why || '', dir) == 0 && !stat(dir + '/burrow'))),
+			r);
+	}
+}
+
+// ── said once per cause ─────────────────────────────────────────────────
+r = child('said', null, 'PVT_SAID_LOG=' + W + '/said.log');
+ok('the private directory\'s problem: five refusals for one cause in one process, said once; used again, then refused ' +
+	'again: said again', type(r.res) == 'object' && r.res.once == 1 && r.res.used == 'x\n' && r.res.again == 2, r);
+sh('rm -rf ' + PRIV);
+
 // ── the recovery's read of the log ──────────────────────────────────────
 r = child('logread_args');
 ok('the recovery reads only the lines with the words (logread -e)', r.res == '-e Authorization Required\n', r);
 mkdir(W + '/big');
 for (let n in [ 300, 1000 ]) {
-	writefile(W + '/big/logread', sprintf('#!/bin/sh\ni=0\nwhile [ $i -lt %d ]; do\n\tprintf \'Thu Dec  3 01:00:00 2026 ' +
-		'daemon.err trusttunnel_client[4100]: Error: 5 Authorization Required %%0300d\\n\' $i\n\ti=$((i+1))\ndone\n', n));
+	// The time of each line is the present one, in logread's fixed-width form.
+	writefile(W + '/big/logread', sprintf('#!/bin/sh\nd=$(date \'+%%a %%b %%e %%H:%%M:%%S %%Y\')\ni=0\nwhile [ $i -lt %d ]; do\n' +
+		'\tprintf \'%%s daemon.err trusttunnel_client[4100]: Error: 5 Authorization Required %%0300d\\n\' "$d" $i\n' +
+		'\ti=$((i+1))\ndone\n', n));
 	sh('chmod 0755 ' + W + '/big/logread');
 	r = child('logread_big');
 	ok(sprintf('logread answering %d lines of 395 bytes (the cap is 262144): %s', n, (n == 300) ? 'read whole' : 'no log'),

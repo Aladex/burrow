@@ -189,6 +189,21 @@ function intent() {
 	return json(readfile(TD + '/pv_main/intent.json') || '{}');
 }
 
+// A job of the daemon's tick in a process of its own, as the daemon forks
+// one (burrow-service run_task), its log sent to PVT_REC_JOB_LOG: its
+// answer, as JSON. Its probe and recovery are the real ones; the reconcile
+// is not let in (the instance's operation answers busy).
+if (getenv('PVT_REC_JOB') == '1') {
+	require('burrow.common').log_to(getenv('PVT_REC_JOB_LOG'));
+	config();
+	R.io.with_instance = (name, fn, wait, held) => ({ ok: false, error: { code: 'busy', message: 'not reconciled here' } });
+	R.io.probe = (n) => require('burrow.probe').tick(n);
+	R.io.recover = (n) => require('burrow.recover').tick(n);
+	let j = filter(R.tick_jobs(cursor()), (x) => x.key == 'instance main')[0];
+	printf('%J\n', j ? j.run() : 'no job');
+	exit(0);
+}
+
 // ── everything in place ──────────────────────────────────────────────────
 healthy();
 let r = R.reconcile('main', { wait_ms: 5000 });
@@ -264,7 +279,10 @@ for (let c in [
 	let it = intent();
 	ok(sprintf('rule %d, %s: run = false, the reason says so', c[0], c[1]), r.run === false && it.run === false &&
 		index(it.reason, c[1]) >= 0 && it.reason == r.reason, [ r, it ]);
-	ok(sprintf('rule %d, %s: nothing to run is written', c[0], c[1]), it.gen == null && it.argv == null);
+	// Backed off, the intent names the generation it holds out (rule 7):
+	// still nothing to run.
+	ok(sprintf('rule %d, %s: nothing to run is written', c[0], c[1]), (it.gen == null || c[0] == 7) && it.argv == null &&
+		it.config_sha == null);
 }
 
 // Not a process instance (a WireGuard one): not reconciled at all.
@@ -610,11 +628,114 @@ ok('the old generation still recorded: the wait ends without an identity', r.run
 	ok('the same credentials answered: the ladder ran, the backoff stays, the engine stays out',
 		registers() == 1 && index(rcalls, 'lift') < 0 && it1.run === false && it1.reason == R.BACKED_OFF &&
 		published('main').backoff_until == 5000, [ res, rcalls, it1 ]);
+	// The endpoint changed (another server: another generation is the one
+	// to run) before the give-up of the old generation is seen, backed off:
+	// the give-up is obsolete.
+	RC.io.register = function(uci, name, opts, prev) {
+		push(rcalls, 'register ' + sprintf('%J', opts));
+		return { ok: true, changed: true, registration: { id: 'r2' } };
+	};
+	it0 = begin();
+	job();
+	gives_up = true;
+	R.io.publish('tick');
+	global.MOCK_UCI.network.ep.endpoint_host = '192.0.2.99';
+	res = job();
+	let it_b = intent();
+	let asked = registers();
+	// Held out: nothing of the new generation is written but the intent.
+	let cfg_b = (it_b.gen != null) ? stat(E.config_path('pv_main', it_b.gen)) : 'no gen';
+	// What rules 8 and 9 could not run while backed off still says
+	// "backed off" (the engine's binary gone, then its configuration
+	// refused), with no generation named.
+	bin_ok = false;
+	R.reconcile('main', { wait_ms: 0 });
+	let it_nobin = intent();
+	bin_ok = true;
+	backoff = null;
+	job();
+	let it_after = intent();
+	ok('the endpoint changed before the give-up of the old generation is seen, backed off: the intent names the new ' +
+		'generation, and the give-up is dropped (no provider call); after the backoff the new generation runs',
+		it_b.run === false && it_b.reason == R.BACKED_OFF && it_b.gen != null && it_b.gen != it0.gen && asked == 0 &&
+		it_after.run === true && it_after.gen == it_b.gen, [ res.recovery, it_b, rcalls ]);
+	ok('while backed off, the generation held out has no configuration written yet', cfg_b == null, cfg_b);
+	ok('backed off, and the engine\'s binary gone: the reason stays "backed off", no generation named',
+		it_nobin.run === false && it_nobin.reason == R.BACKED_OFF && it_nobin.gen == null, it_nobin);
+	// The same, the endpoint unchanged: the intent names the generation
+	// given up on, and the give-up is taken.
+	it0 = begin();
+	job();
+	gives_up = true;
+	R.io.publish('tick');
+	res = job();
+	it_b = intent();
+	ok('the endpoint unchanged: the backed-off intent names the generation given up on, and the give-up is taken',
+		it_b.gen == it0.gen && registers() == 1, [ res.recovery, it_b, rcalls ]);
+
+	// Who is first at the private directory's name. A fresh run directory
+	// (as /tmp after a boot), then the daemon's job with the instance's own
+	// lock: the reconcile publishes the engine (procd starts it as the
+	// engine's user), the probe and the recovery follow.
+	{
+		it0 = begin();
+		sh('rm -rf ' + RUN + '/burrow');
+		let seen = {}, publish1 = R.io.publish, wi = R.io.with_instance;
+		R.io.with_instance = (name, fn, wait, held) => require('burrow.registration').with_instance(name, fn, wait, held);
+		R.io.publish = function(caller) {
+			let r = publish1(caller);
+			if (seen.published == null) {
+				let s = stat(RUN + '/burrow');
+				seen.published = s != null && s.type == 'directory' && (s.mode & 0o7777) == 0o700;
+			}
+			return r;
+		};
+		global.MOCK_UCI.network.ep.endpoint_host = '192.0.2.77';
+		job();
+		R.io.publish = publish1;
+		R.io.with_instance = wi;
+		ok('the private directory is there, 0700, before the job\'s reconcile publishes the engine (so that the engine\'s ' +
+			'user cannot be first at its name)', seen.published === true, seen);
+	}
+
 	for (let k, v in io0)
 		RC.io[k] = v;
 	R.io.recover = recover0;
 	R.io.publish = publish0;
 	sh('rm -f ' + RUN + '/burrow/burrow_recover_main.json');
+}
+
+// ── the private directory's problem, said once by the daemon ────────────
+// Every job of a tick is a process of its own (the daemon forks it); the
+// job's answer carries the problem, and the daemon says it once per cause.
+// Three ticks' jobs, the private directory's name taken by a file.
+{
+	const Cm = require('burrow.common');
+	healthy();
+	sh('rm -rf ' + RUN + '/burrow; : > ' + RUN + '/burrow');
+	let logf = W + '/daemon.log';
+	unlink(logf);
+	Cm.log_to(logf);
+	let j = filter(R.tick_jobs(cursor()), (x) => x.key == 'instance main')[0];
+	let rec0 = R.io.recovered;
+	R.io.recovered = (n, res) => null;
+	let answers = [];
+	for (let i = 0; i < 3; i++) {
+		let out = sh(sprintf('PVT_REC_JOB=1 PVT_REC_JOB_LOG=%s %s %s -S %s', logf, getenv('UCODE'), getenv('PVT_UCODE_L'),
+			sourcepath()));
+		let a = null;
+		try { a = json(trim(out)); } catch (e) { a = { raw: out }; }
+		push(answers, a);
+		j.done(a);
+	}
+	R.io.recovered = rec0;
+	Cm.log_to('/dev/stderr');
+	sh('rm -f ' + RUN + '/burrow');
+	let lines = filter(split(readfile(logf) || '', '\n'), (l) => index(l, 'the private directory cannot be used') >= 0);
+	ok(sprintf('three ticks, a job each, the private directory\'s name taken: its problem is said once in the daemon\'s log ' +
+		'(%d lines), and each job\'s answer carries it', length(lines)), length(lines) == 1 &&
+		length(filter(answers, (a) => type(a) == 'object' && type(a.private) == 'string' && index(a.private, RUN + '/burrow') >= 0)) == 3,
+		[ lines, answers ]);
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL RECONCILE TESTS PASSED');

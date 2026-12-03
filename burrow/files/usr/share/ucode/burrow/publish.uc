@@ -920,6 +920,12 @@ finish = function(res, eng, opts) {
 function publish(mode, opts) {
 	if (index([ 'boot', 'update', 'uninstall' ], mode) < 0)
 		return { ok: false, mode: mode, error: 'unknown mode' };
+	// The private directory (burrow.common private_dir), beside the tunnel
+	// directory: made, root's, before procd is set to run any engine, so no
+	// engine can be first at its name. Its lock is there.
+	let pd = _common.private_dir();
+	if (pd.why != null)
+		return { ok: false, mode: mode, error: 'the private directory cannot be used: ' + pd.why };
 	let lock = null;
 	for (let waited = 0; waited < LOCK_WAIT_MS && !lock; waited += 20) {
 		lock = _common.acquire_owned_lock(LOCK);

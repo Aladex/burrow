@@ -824,7 +824,7 @@ no_response();
 		(stat(dir + '/accounts').mode & 0o777) == 0o700 && (stat(dir + '/accounts/wireguard1.json').mode & 0o777) == 0o600);
 	let held = [];
 	as_provider.lock('session', 30, function() {
-		held = filter(lsdir(RUN), (n) => match(n, /^burrow_.*wireguard1\.session\.lock\.flk$/));
+		held = filter(lsdir(RUN + '/burrow') || [], (n) => match(n, /^burrow_.*wireguard1\.session\.lock\.flk$/));
 		// The account's lock of the same name is another lock: free here.
 		let r = as_account.lock('session', 30, function() { return 'inner'; });
 		check('the account takes its own lock of the same name while the provider holds its', r == 'inner');

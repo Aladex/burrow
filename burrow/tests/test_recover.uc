@@ -124,8 +124,9 @@ function engine(gen, pid, start, restarts) {
 // procd gives up on the engine of generation `gen`, as the daemon brings
 // it to the recovery: the publisher records the give-up, its generation and
 // the backoff (burrow.publish); the reconcile of the same job holds the
-// engine out for the backoff (its intent says only "backed off") and its
-// publication stops the engine (none recorded, no process).
+// engine out for the backoff (its intent says "backed off" and names the
+// generation it holds out) and its publication stops the engine (none
+// recorded, no process).
 function gives_up(gen, wait_s) {
 	let inst = ps.instances.main;
 	inst.gave_up_at = wall;
@@ -134,7 +135,7 @@ function gives_up(gen, wait_s) {
 	inst.backoff_until = wall + (wait_s || 60);
 	delete inst.engine;
 	procs = {};
-	intent = { run: false, reason: 'backed off' };
+	intent = { run: false, reason: 'backed off', gen: gen };
 }
 function fresh(world_opts) {
 	config();
@@ -1294,6 +1295,129 @@ ok('a line written while pid 4100 was still main\'s engine, 15 s before the othe
 	'main\'s, a new app id', other_span(5, 20), [ r, world.cred_requests ]);
 ok('a line written 5 s after the other instance\'s engine of that pid started: not main\'s, no new app id',
 	!other_span(25, 20), [ r, world.cred_requests ]);
+
+// ── the generation a backoff holds out ──────────────────────────────────
+// The reconcile's backed-off intent names the generation it holds out; a
+// give-up of another one is obsolete, whoever recorded it.
+fresh();
+gives_up(G1);
+intent = { run: false, reason: 'backed off', gen: G2 };
+r = tick(30);
+ok('a give-up seen while backed off, the intent naming another generation (the endpoint changed meanwhile): dropped, ' +
+	'no provider call', !length(acts()), [ r, calls ]);
+fresh();
+gives_up(G1);
+intent = { run: false, reason: 'backed off' };
+r = tick(30);
+ok('a give-up seen while backed off, the intent naming no generation (nothing could run once the backoff ends): dropped',
+	!length(acts()), [ r, calls ]);
+fresh();
+gives_up(G1);
+r = tick(30);
+ok('and one of the generation the intent names: the ladder', r.reason == 'process_down' &&
+	acts()[0] == 'register { "force": true }', [ r, calls ]);
+
+// ── a fresh publication of the same generation ──────────────────────────
+// Stopped and started again between two looks without a backoff (a stop
+// owed, a refused start, disabled and enabled again; no job looks at a
+// disabled instance): its count starts over, the exits counted stay.
+fresh();
+tick(30);
+engine(G1, 4101, '710', 1);
+tick(30);
+engine(G1, 4102, '720', 2);
+tick(30);
+engine(G1, 4110, '900', 0);
+tick(30);
+{
+	let kept = length(RC.state('main').exits || []);
+	engine(G1, 4111, '910', 1);
+	r = tick(30);
+	ok(sprintf('two exits, the same generation published afresh without a backoff (its count from 0): the two kept (%d); ' +
+		'one more exit within 10 min: fast exits, the ladder', kept), kept == 2 && r.reason == 'process_down' &&
+		index(calls, 'register { "force": true }') >= 0, [ r, RC.state('main') ]);
+}
+// A restart of the recovery's own still expected when its generation is
+// published afresh: it belonged to the old count, which the fresh one
+// replaces, so the fresh engine's next exit is an exit.
+fresh();
+tick(30);
+engine(G1, 4101, '710', 1);
+tick(20);
+{
+	let before = length(RC.state('main').exits || []);
+	probe(false);
+	probe(false);
+	tick(30);
+	probe(false);
+	let term = tick(60);
+	let own = RC.state('main').own;
+	engine(G1, 4102, '770', 0);
+	tick(30);
+	engine(G1, 4103, '780', 1);
+	r = tick(20);
+	let st5 = RC.state('main');
+	ok(sprintf('one exit counted (%d), a TERM of the recovery (its restart expected: %d), the generation published afresh ' +
+		'30 s later, then one exit of the fresh engine by itself: that exit is counted (exits now %d)', before,
+		length(own || []), length(st5.exits || [])), before == 1 && index(term.action || '', 'is restarted') >= 0 &&
+		length(own || []) == 1 && length(st5.exits || []) == 2, [ term, r, st5 ]);
+}
+
+// ── the record rung 2 finds ─────────────────────────────────────────────
+// Another operation stores a registration between the rungs (a new
+// registration of the instance: the provider call is outside the instance
+// lock): the evidence was gathered for the credentials of before, so no new
+// app id is asked for, and the record of the other operation stays.
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+tick(30);
+push(log, log_line(wall - 10, 'trusttunnel_client', 4100, 'Authorization Required'));
+{
+	let rc0 = RC.io.reconcile, other = null, n_before = null, theirs = null;
+	RC.io.reconcile = function(name) {
+		let res = rc0(name);
+		if (other == null) {
+			world.same_credentials = false;
+			other = PROV.register_key(backing.instance('main'), null, null, { force: true });
+			world.same_credentials = true;
+			n_before = length(world.cred_requests);
+			reg_rec = { provider: 'fakeproc', registration: other.registration, registered_at: wall + 1 };
+			theirs = reg_rec;
+		}
+		return res;
+	};
+	gives_up(G1);
+	r = tick(30);
+	RC.io.reconcile = rc0;
+	let after = slice(world.cred_requests, n_before || 0);
+	ok('the stored registration replaced by another operation between the rungs: no new app id asked for, said so, the ' +
+		'other operation\'s record kept', type(other) == 'object' && other.ok === true && !length(after) &&
+		index(r.action || '', 'no new app id') >= 0 && reg_rec === theirs, [ r, after ]);
+}
+
+// ── a ladder that found no registration ─────────────────────────────────
+// It fetched nothing, so it has not spent its hour: registered again and
+// given up on again ten minutes later, the ladder runs.
+fresh();
+{
+	let rec0 = reg_rec;
+	gives_up(G1);
+	reg_rec = null;
+	let first = tick(30);
+	reg_rec = rec0;
+	engine(G1, 4101, '760', 0);
+	tick(30);
+	calls = [];
+	wall += 540;
+	mono += 540000;
+	gives_up(G1);
+	r = tick(30);
+	ok('a ladder that found no stored registration has not spent its hour: registered again, a give-up ten minutes later ' +
+		'runs the ladder', index(first.action || '', 'no stored registration') >= 0 &&
+		length(filter(calls, (c) => index(c, 'register') == 0)) == 1, [ first, r, calls ]);
+}
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL RECOVERY TESTS PASSED');
 exit(fails ? 1 : 0);

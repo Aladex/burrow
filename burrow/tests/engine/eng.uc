@@ -18,6 +18,13 @@
 //                                               pipe in it at the next output's path), in_dir (a pipe in
 //                                               root's private directory), old (a pipe in the run directory):
 //                                               { planted (its exit code), ms, res }
+//   -D cmd=lock -D taker=T -D plant=P            a lock of root's taken by its taker T (plain, publication,
+//                                               instance, rotation_state, apply, rpc_write, accounts, uplink)
+//                                               after the engine user planted P at the lock's old places in
+//                                               the run directory: name_fifo, flk_fifo (a pipe at its own
+//                                               name, at <name>.flk), name_live (a file naming a process of
+//                                               its own that runs), flk_held (a file it holds under flock),
+//                                               flk_symlink (a symlink to one): { planted, ms, taken }
 
 'use strict';
 
@@ -91,6 +98,42 @@ if (cmd == 'write') {
 	let r = (global.what == 'drops') ? require('burrow.status').process_io.drops()
 		: C.run_bounded([ '/bin/echo', 'x' ], 1000, 100);
 	printf('%J\n', { planted: planted, ms: now_ms() - t0, res: r });
+} else if (cmd == 'lock') {
+	let C = require('burrow.common');
+	global.MOCK_UCI = { burrow: {}, network: {}, firewall: {}, dhcp: {} };
+	let PUB = require('burrow.publish'), RG = require('burrow.registration');
+	let run = C.RUN_DIR;
+	let t = {
+		plain: [ run + '/burrow_x.lock', () => C.acquire_owned_lock(run + '/burrow_x.lock') != null ],
+		publication: [ PUB.LOCK, () => PUB.under_lock(() => 'ran', 1000).held === true ],
+		instance: [ RG.instance_lock_path('main'), () => RG.with_instance('main', () => 'ran', 1000) == 'ran' ],
+		rotation_state: [ run + '/burrow_rotate_state_main.lock',
+			() => require('burrow.rotate').record({ last_recover: 1 }, 'main') != null ],
+		apply: [ C.APPLY_LOCK_FILE, () => C.acquire_lock(C.APPLY_LOCK_FILE, C.APPLY_MAX_RUNTIME) != null ],
+		rpc_write: [ C.RPC_WRITE_LOCK, () => C.acquire_owned_lock(C.RPC_WRITE_LOCK) != null ],
+		accounts: [ C.ACCOUNTS_LOCK, () => C.with_accounts_lock(() => 'ran', 1000) == 'ran' ],
+		uplink: [ run + '/burrow_uplink.lock', () => C.acquire_lock(run + '/burrow_uplink.lock', 60) != null ]
+	}[taker];
+	let as = 'setpriv --reuid 427 --regid 427 --clear-groups ';
+	let path = t[0], planted = null;
+	if (plant == 'name_fifo')
+		planted = system(as + sprintf('mkfifo -m 0666 %s 2>/dev/null', path));
+	else if (plant == 'flk_fifo')
+		planted = system(as + sprintf('mkfifo -m 0666 %s.flk 2>/dev/null', path));
+	else if (plant == 'name_live')
+		planted = system(as + sprintf("sh -c 'sleep 9.4421 >/dev/null 2>&1 & p=$!; " +
+			"printf \"%%s %%s\\n\" $p $(cut -d\" \" -f22 /proc/$p/stat) > %s' 2>/dev/null", path));
+	else if (plant == 'flk_held' || plant == 'flk_symlink') {
+		let f = (plant == 'flk_held') ? path + '.flk' : run + '/theirs_held';
+		planted = system(as + sprintf("sh -c 'umask 0; : > %s; (flock -x 9; exec sleep 9.4422) 9<%s >/dev/null 2>&1 &' 2>/dev/null",
+			f, f));
+		if (plant == 'flk_symlink' && planted == 0)
+			planted = system(as + sprintf('ln -s %s %s.flk 2>/dev/null', f, path));
+		sleep(300);
+	}
+	let t0 = now_ms();
+	let taken = t[1]();
+	printf('%J\n', { planted: planted, ms: now_ms() - t0, taken: taken });
 } else if (cmd == 'stop') {
 	let sio = {
 		mark_stopping: () => true,
