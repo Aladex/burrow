@@ -34,7 +34,7 @@ const MSG_5003 = 'This version of the app is no longer supported. (Code 5003, HT
 	'the client version this package stamps is what Proton rejects here. ' +
 	"Update the Proton provider package; if no update is available yet, set the " +
 	"current official client string in the provider settings (option proton_app_version " +
-	"'linux-vpn-gui@<version>' in the burrow globals section). It takes effect immediately.";
+	"'linux-vpn-gui@<version>' in the Proton account's section of /etc/config/burrow). It takes effect immediately.";
 
 const CAPS = {
 	login: 'browser_srp',

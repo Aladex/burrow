@@ -58,6 +58,15 @@ function ask(yml, tags, options) {
 }
 let both = { status: 200, body: YML }, tagged = { status: 200, body: TAGS };
 
+// The official client sends the version of its API library, so both sources
+// must be that library's repository, not the GTK app's.
+const V = require('burrow.provider.proton.versions');
+check('the current release is read from the API library\'s versions.yml',
+	V.VERSIONS_YML_URL == 'https://raw.githubusercontent.com/ProtonVPN/python-proton-vpn-api-core/master/versions.yml');
+check('the released versions are read from the API library\'s tags',
+	V.TAGS_URL == 'https://api.github.com/repos/ProtonVPN/python-proton-vpn-api-core/tags?per_page=50');
+check('the offered values carry the official client\'s prefix', V.CLIENT_PREFIX == 'linux-vpn-gui@');
+
 // ── both sources answer ──────────────────────────────────────────────────
 {
 	let x = ask(both, tagged);

@@ -83,6 +83,10 @@ let m5003 = API.message_of(res(422, 5003, OLDAPP));
 check('Code 5003 shows Proton\'s text verbatim', index(m5003, OLDAPP) == 0);
 check('Code 5003 carries the code and the HTTP status', index(m5003, 'Code 5003, HTTP 422') >= 0);
 check('Code 5003 appends the option override hint', index(m5003, "option proton_app_version 'linux-vpn-gui@<version>'") > 0);
+// The option has account scope: ctx reads it from the account's section only,
+// so a hint that sends the user to the globals section changes nothing.
+check('the hint names the account section, where the option is read',
+	index(m5003, "Proton account's section") > 0 && index(m5003, 'globals') < 0);
 let m9001 = API.message_of(res(422, 9001, CAPTCHA));
 check('Code 9001 shows Proton\'s text verbatim', index(m9001, CAPTCHA) == 0);
 check('Code 9001 appends the wait-rather-than-retry hint', index(m9001, 'Wait a while before retrying') > 0);

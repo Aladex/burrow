@@ -168,8 +168,8 @@ function message_of(res) {
 		msg += ' — the client version this package stamps is what Proton rejects here. ' +
 			'Update the Proton provider package; if no update is available yet, set the ' +
 			'current official client string in the provider settings ' +
-			"(option proton_app_version 'linux-vpn-gui@<version>' in the burrow globals " +
-			'section). It takes effect immediately.';
+			"(option proton_app_version 'linux-vpn-gui@<version>' in the Proton account's " +
+			'section of /etc/config/burrow). It takes effect immediately.';
 	// 9001 is the anti-abuse CAPTCHA, which cannot be solved from LuCI, and
 	// retrying immediately prolongs it.
 	if (d.Code == 9001)

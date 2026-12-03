@@ -82,7 +82,8 @@ jobs:
 
           Until a release ships, users can override the version without an
           update: set `option proton_app_version '<upstream value>'` in the
-          `burrow` `globals` section (`config globals 'globals'`, or in `main`
-          when there is no `globals` section).
+          Proton account's section of `/etc/config/burrow`
+          (`config account '<id>'` with `option provider 'proton'`), or pick
+          it under **Fetch versions** in the Proton row's details in LuCI.
           EOF
           )"

@@ -166,5 +166,21 @@ print_rc=$?
 [ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gui@4.18.2" ] && [ "$print_rc" = 0 ] && [ "$print_out" = "linux-vpn-gui@4.18.2" ]
 report $? 'the genuine upstream file shape stamps'
 
+# The default source, with no override: a curl stub on PATH records the URL
+# it was asked for and answers with the genuine shape. The official client
+# sends the version of its API library, not of the GTK app.
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/curl" <<STUB
+#!/bin/sh
+for a in "\$@"; do last="\$a"; done
+printf '%s\n' "\$last" > "$tmp/curl-url"
+cat "$tmp/genuine.yml"
+STUB
+chmod +x "$tmp/bin/curl"
+default_out=$(env -u BURROW_VERSIONS_YML PATH="$tmp/bin:$PATH" sh "$STAMP" --print-upstream 2>/dev/null)
+[ "$default_out" = "linux-vpn-gui@4.18.2" ] && \
+	[ "$(cat "$tmp/curl-url" 2>/dev/null)" = "https://raw.githubusercontent.com/ProtonVPN/python-proton-vpn-api-core/master/versions.yml" ]
+report $? "the default source is the API library's versions.yml"
+
 echo "stamp parser tests: $ok ok, $failed failed"
 [ "$failed" = 0 ]
