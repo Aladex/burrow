@@ -245,15 +245,20 @@ function refresh_locked(ctx, s) {
 		UID: s.uid, RefreshToken: s.refresh_token, ResponseType: 'token',
 		GrantType: 'refresh_token', RedirectURI: 'http://protonmail.ch' } }, s);
 	// Only a definitive refusal ends the session. Network trouble or a 5xx
-	// must not: a dead WAN is not a dead credential.
+	// must not: a dead WAN is not a dead credential. Nor does a refusal of
+	// this client rather than of this session: the version gate (5003 comes
+	// as HTTP 422) or the CAPTCHA. Dropping the session there would sign
+	// every router out the day Proton raises its minimum version, where
+	// keeping it lets the next refresh succeed once the version is fixed.
+	let e = error_of(res, 'refresh');
+	if (e.code == 'client_rejected')
+		return { ok: false, error: e };
 	if (res.status == 400 || res.status == 401 || res.status == 422) {
 		session_store(ctx, null);
 		return fail('session_expired', message_of(res));
 	}
-	if (res.status != 200) {
-		let e = error_of(res, 'refresh');
+	if (res.status != 200)
 		return { ok: false, error: e };
-	}
 	let d = res.data;
 	if (type(d) != 'object' || !d.AccessToken || !d.RefreshToken)
 		return fail('provider', 'incomplete refresh response');
