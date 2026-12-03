@@ -45,6 +45,11 @@ const _reconcile = require('burrow.reconcile');
 // The private directory (burrow.common private_dir), made before anything
 // of the package runs here, root's: no engine can be first at its name.
 _common.private_dir();
+// What 0.2.0 kept at the run directory's top and is kept in the private
+// directory now: removed, each only when it is that version's own file
+// (burrow.common drop_old_run_files); its server lists while cache_dir is
+// the default.
+_common.drop_old_run_files(!_common.validate_dir(_common.load_shared(cursor()).cache_dir));
 
 uloop.init();
 
@@ -168,6 +173,10 @@ function running(task) {
 }
 
 function tick() {
+	// The private directory's problem, said here once per cause and again
+	// after it was usable in between: the children below are quiet about it
+	// (run_task).
+	_common.private_check();
 	// Fresh cursor each tick so committed config changes are picked up.
 	let uci = cursor();
 	let now = time();
@@ -283,7 +292,9 @@ function tick() {
 		if (rec && should_renew_registration(rec, now)) {
 			run_task(function() {
 				let r = _apply.renew_registration(cursor(), inst, null, true);
-				if (!r.ok)
+				// The private directory's problem is the daemon's to say, once
+				// (private_check above), not every due renewal's.
+				if (!r.ok && r.error.code != 'unavailable')
 					log('key renewal failed for ' + inst + ': ' + r.error.message);
 			});
 		}

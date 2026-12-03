@@ -28,6 +28,10 @@
 #            waits until it is continued, so it is still there at the
 #            deadline and is killed then.
 #
+# Before them, two more of the daemon on a real uloop: a job child and its
+# parent's locks, and the private directory refused while a key renewal is
+# due (said once, by the daemon).
+#
 # The first four must end within STOP_LIMIT_MS of the signal, tool, deaf
 # and stopped (which wait out the deadline) within KILL_LIMIT_MS. After
 # every one nothing is left running and no lock is held: a fresh process
@@ -128,6 +132,25 @@ UC
 
 KEY='MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE='
 
+# The locks of the case in $1 that a fresh process cannot take at once, in
+# $held ("name(answer) " each), but the one named $2; $nlocks lock files
+# looked at. A lock's file is in the private directory, the name it is taken
+# by at the run directory's top (burrow.common lock_file).
+held_locks() {
+	held=''
+	nlocks=0
+	for flk in "$1"/run/burrow/*.lock.flk; do
+		[ -e "$flk" ] || continue
+		f=${flk##*/}
+		f="$1/run/${f%.flk}"
+		[ -n "$2" ] && [ "${f##*/}" = "$2" ] && continue
+		nlocks=$((nlocks + 1))
+		r=$(env BURROW_RUN_DIR="$1/run" BURROW_STATE_DIR="$1/state" "$B/ucode" -L "$here/mocks/*.uc" \
+			-L "$repo/burrow/files/usr/share/ucode/*.uc" -L "$B/*.so" "$work/take.uc" "$f" 2>&1)
+		[ "$r" = free ] || held="$held${f##*/}($r) "
+	done
+}
+
 # Whether the case's daemon is ready to be stopped (see run_case).
 ready() {
 	case "$name" in
@@ -151,7 +174,7 @@ ready() {
 		case "$w" in ''|*[!0-9]*) return 1 ;; esac
 		kill -0 "$w" 2>/dev/null ;;
 	*)
-		[ -e "$dir/run/burrow_local_fetch_status.json" ] ;;
+		[ -e "$dir/run/burrow/burrow_local_fetch_status.json" ] ;;
 	esac
 }
 
@@ -174,15 +197,16 @@ EOF
 	# Held by another process: a waiter would wait for it.
 	holder=''
 	if [ "$name" = lock ]; then
+		mkdir -m 0700 "$dir/run/burrow"
 		python3 -c 'import fcntl, sys, time
 f = open(sys.argv[1], "a")
 fcntl.flock(f, fcntl.LOCK_EX)
 open(sys.argv[1] + ".held", "w").close()
-time.sleep(60)' "$dir/run/burrow_rotate_state_main.lock.flk" &
+time.sleep(60)' "$dir/run/burrow/burrow_rotate_state_main.lock.flk" &
 		holder=$!
 		daemons="$daemons $holder"
 		w=0
-		while [ ! -e "$dir/run/burrow_rotate_state_main.lock.flk.held" ] && [ $w -lt 50 ]; do
+		while [ ! -e "$dir/run/burrow/burrow_rotate_state_main.lock.flk.held" ] && [ $w -lt 50 ]; do
 			"$real_sleep" 0.1
 			w=$((w + 1))
 		done
@@ -248,17 +272,17 @@ time.sleep(60)' "$dir/run/burrow_rotate_state_main.lock.flk" &
 	check "$name ($sig): and nothing it started is left running" "$( [ -z "$left" ] && echo 0 || echo 1)" "$left"
 	# No lock is held: a fresh process takes every lock whose file is there at
 	# once. (The lock case's own lock stands for another process and is not
-	# the daemon's.)
-	held=''
-	for flk in "$dir"/run/*.lock.flk; do
-		[ -e "$flk" ] || continue
-		f=${flk%.flk}
-		[ "$name" = lock ] && [ "${f##*/}" = burrow_rotate_state_main.lock ] && continue
-		r=$(env BURROW_RUN_DIR="$dir/run" BURROW_STATE_DIR="$dir/state" "$B/ucode" -L "$here/mocks/*.uc" \
-			-L "$repo/burrow/files/usr/share/ucode/*.uc" -L "$B/*.so" "$work/take.uc" "$f" 2>&1)
-		[ "$r" = free ] || held="$held${f##*/}($r) "
-	done
-	check "$name ($sig): and no lock is held" "$( [ -z "$held" ] && echo 0 || echo 1)" "$held"
+	# the daemon's; that the check sees a held one is shown with it, below.)
+	skip=''
+	[ "$name" = lock ] && skip=burrow_rotate_state_main.lock
+	held_locks "$dir" "$skip"
+	check "$name ($sig): and no lock is held" "$( [ -z "$held" ] && [ "$nlocks" -gt 0 ] && echo 0 || echo 1)" \
+		"$held, $nlocks lock file(s) looked at"
+	if [ "$name" = lock ]; then
+		held_locks "$dir" ''
+		check "lock ($sig): a lock another process holds is seen as held" \
+			"$( [ "$held" = "burrow_rotate_state_main.lock(held) " ] && echo 0 || echo 1)" "$held"
+	fi
 	if [ "$name" = backoff ]; then
 		sleep_pid=$(tail -n 1 "$dir/run/backoff-sleep.pids")
 		check "backoff ($sig): the sleep of the pause was ended" \
@@ -321,6 +345,67 @@ busy=$(env BURROW_RUN_DIR="$fk" "$B/ucode" -L "$repo/burrow/files/usr/share/ucod
 check "a job child holds none of its parent's locks, and one it takes is its own" \
 	"$( [ "$(cat "$fk/out" 2>/dev/null)" = 'none-held parents-busy own' ] && [ "$busy" = busy ] && echo 0 || echo 1)" \
 	"$(cat "$fk/out" 2>/dev/null) / $busy"
+
+# The private directory cannot be used (its name taken by a file) and a key
+# renewal is due: the daemon says the directory's problem once, and the
+# renewal child of each tick, refused for the same reason, adds nothing. The
+# tick is shortened to 100 ms (burrow.common TICK_MS); every tick is counted
+# as it starts (the daemon calls private_check first thing).
+cat > "$work/ticks.uc" <<'UC'
+import { writefile } from 'fs';
+const C = require('burrow.common');
+C.TICK_MS = 100;
+let check = C.private_check, n = 0;
+C.private_check = function() {
+	writefile(getenv('PVT_TICKS'), ++n + '\n');
+	return check();
+};
+loadfile(ARGV[0])();
+UC
+rn="$work/renew"
+mkdir -p "$rn/run" "$rn/state"
+printf 'taken\n' > "$rn/run/burrow"
+now=$(date +%s)
+cat > "$rn/state/registrations.json" <<EOF
+{ "main": { "provider": "local", "account": "local1", "registered_at": $((now - 60)), "renew_owed": true,
+    "registration": { "public_key": "$KEY", "addresses": [ "10.64.1.2/32" ], "dns": { "v4": [ "10.64.1.1" ] },
+      "id": "dev-main-1", "name": "router main", "expires_at": $((now + 86400)) } } }
+EOF
+cat > "$rn/uci.json" <<EOF
+{ "burrow": {
+    "globals": { ".type": "globals" },
+    "local1": { ".type": "account", "provider": "local" },
+    "main": { ".type": "instance", "provider": "local", "account": "local1", "interface": "burrow",
+              "enabled": "1", "rotation_enabled": "0", "watchdog": "0" } },
+  "network": { "burrow": { ".type": "interface", "proto": "wireguard", "private_key": "$KEY" } },
+  "firewall": {}, "dhcp": {} }
+EOF
+env BURROW_RUN_DIR="$rn/run" BURROW_STATE_DIR="$rn/state" BURROW_MOCK_UCI="$rn/uci.json" PVT_TICKS="$rn/ticks" \
+	PATH="$here/stubs:$PATH" LC_ALL=C \
+	setsid "$B/ucode" -L "$here/mocks/*.uc" -L "$repo/burrow/files/usr/share/ucode/*.uc" \
+	-L "$here/fixtures/loader/*.uc" -L "$B/*.so" "$work/ticks.uc" "$repo/burrow/files/usr/bin/burrow-service" \
+	>"$rn/stdout" 2>"$rn/stderr" &
+rpid=$!
+daemons="$daemons $rpid"
+waited=0
+while [ "$(cat "$rn/ticks" 2>/dev/null || echo 0)" -lt 4 ] && [ $waited -lt 50 ]; do
+	"$real_sleep" 0.1
+	waited=$((waited + 1))
+done
+# The fourth tick has started: the renewal children of the first three
+# have had 100 ms or more each.
+kill -TERM "$rpid" 2>/dev/null
+waited=0
+while kill -0 "$rpid" 2>/dev/null && [ $waited -lt 50 ]; do
+	"$real_sleep" 0.1
+	waited=$((waited + 1))
+done
+ticks=$(cat "$rn/ticks" 2>/dev/null || echo 0)
+said=$(grep -c 'the private directory cannot be used' "$rn/stderr")
+renewal=$(grep -c 'key renewal failed' "$rn/stderr")
+check "the private directory refused, a key renewal due: over $ticks ticks the problem is said once, and no renewal says it again" \
+	"$( [ "$ticks" -ge 4 ] && [ "$said" = 1 ] && [ "$renewal" = 0 ] && echo 0 || echo 1)" \
+	"$ticks ticks: $(tr '\n' '|' < "$rn/stderr")"
 
 for c in idle slow lock backoff tool deaf stopped; do
 	run_case "$c"

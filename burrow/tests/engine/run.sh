@@ -656,6 +656,136 @@ for plant in name_live flk_held flk_symlink; do
 	done
 done
 
+# ── the package's files: no name the engine user makes is read ─────────
+# The rotation states, the uplink records, the fetch and apply statuses, the
+# records of a reload owed and the server lists are in root's private
+# directory; at their old places at the top of /tmp, and in a cache_dir of
+# the owner's that others may write (sticky), the engine user plants a
+# pipe, a file of its own holding a record, a symlink to a record of
+# root's: root's reader (the daemon's tick reads the rotation state, the
+# uplink record and the list's head) reads none of them and answers at
+# once. Each under 5 s: a reader that waits on a pipe fails its row.
+files_case() {
+	rm -rf /tmp/burrow /tmp/lists /tmp/burrow_*.json /tmp/burrow_*_pending /tmp/root_record
+	if [ -n "${UCODE_EXTRA_L:-}" ]; then
+		timeout -k 1 5 "$UCODE" -L "$MOCKS/*.uc" -L "$LIB/*.uc" -L "$UCODE_EXTRA_L" -D cmd=files -D reader="$1" -D plant="$2" \
+			-D where="${3:-old}" -S "$REPO/burrow/tests/engine/eng.uc" 2>&1
+	else
+		timeout -k 1 5 "$UCODE" -L "$MOCKS/*.uc" -L "$LIB/*.uc" -D cmd=files -D reader="$1" -D plant="$2" \
+			-D where="${3:-old}" -S "$REPO/burrow/tests/engine/eng.uc" 2>&1
+	fi
+	echo "rc=$?"
+	rm -rf /tmp/burrow /tmp/lists /tmp/burrow_*.json /tmp/burrow_*_pending /tmp/root_record
+}
+for reader in rotation_state uplink waiting fetch_status apply_status list_head list_whole network_owed; do
+	for plant in pipe own symlink; do
+		R=$(files_case "$reader" "$plant")
+		case "$R" in *'"planted": 0'*'"res": null'*'rc=0'*)
+			[ "$(echo "$R" | ms_of)" -lt 2000 ] && ok "$reader: the engine user's $plant at the old place in /tmp is not read, answered at once" ||
+				fail "$reader: the engine user's $plant at the old place in /tmp: answered at once" "$R" ;;
+			*) fail "$reader: the engine user's $plant at the old place in /tmp is not read, answered at once" "$R" ;; esac
+	done
+done
+case "$(files_case network_owed own)" in *'"left": "file"'*) ok "and the engine user's record of a reload owed is left where it is" ;;
+	*) fail "and the engine user's record of a reload owed is left where it is" ;; esac
+for reader in list_head list_whole; do
+	for plant in pipe own symlink; do
+		R=$(files_case "$reader" "$plant" lists)
+		case "$R" in *'"planted": 0'*'"res": null'*'rc=0'*)
+			[ "$(echo "$R" | ms_of)" -lt 2000 ] && ok "$reader: the engine user's $plant in a cache_dir others may write is not read, answered at once" ||
+				fail "$reader: the engine user's $plant in a cache_dir others may write: answered at once" "$R" ;;
+			*) fail "$reader: the engine user's $plant in a cache_dir others may write is not read, answered at once" "$R" ;; esac
+	done
+done
+
+# ── 0.2.0's records of a reload owed, and no room to take them over ─────
+# A run directory on a tmpfs filled to its last block (64 KiB): the copies
+# of the three records cannot be written in the private directory. Each is
+# still owed, from where it is; the activations answer unsettled while the
+# reloads are refused, and once they are accepted no record is left.
+mkdir -p /fullrun /fullstate
+mount -t tmpfs -o size=64k,mode=1777 tmpfs /fullrun
+R=$(export BURROW_RUN_DIR=/fullrun BURROW_STATE_DIR=/fullstate PATH="$REPO/burrow/tests/stubs:$PATH" \
+	BURROW_FIREWALL_INIT="$REPO/burrow/tests/stubs/firewall-init"; eng -D cmd=full_adopt 2>/dev/null)
+umount /fullrun
+rm -rf /fullrun /fullstate
+case "$R" in *'"owed": [ true, true, true ]'*'"refused": [ false, false ]'*'"paid": [ true, true ]'*'"after": [ false, false, false ]'*'"left": [ ]'*)
+	case "$R" in *'"full": true,'*) ;; *) R="not full: $R" ;; esac
+	case "$R" in 'not full'*) fail "a run directory too full to take 0.2.0's records over: filled" "$R" ;;
+		*) ok "a run directory too full to take 0.2.0's records of a reload owed over: each is owed from where it is, the activations answer unsettled while the reloads are refused, and paid, none is left" ;; esac ;;
+	*) fail "a run directory too full to take 0.2.0's records of a reload owed over: each is owed from where it is, the activations answer unsettled while the reloads are refused, and paid, none is left" "$R" ;; esac
+
+# ── the record read again after the reload ─────────────────────────────
+# During the reload the private directory stops being usable and the engine
+# user puts a pipe where root's record was: the activation does not open it
+# (it answers at once), clears nothing, and the debt is owed again once the
+# directory is usable.
+mkdir -p /racerun /racestate
+chmod 0755 /racerun
+: > /racestate/ubus-reload-ok
+R=$(export BURROW_RUN_DIR=/racerun BURROW_STATE_DIR=/racestate PATH="$REPO/burrow/tests/stubs:$PATH"; \
+	eng -D cmd=reload_race 2>/dev/null)
+rm -rf /racerun /racestate
+case "$R" in *'"reload": 0'*'"planted": 0'*'"activation": true'*'"kind": "fifo"'*'"owed": true'*)
+	[ "$(echo "$R" | ms_of)" -lt 2000 ] && ok "the private directory refused during the reload, a pipe of the engine user's in place of the record: not opened, answered at once, the debt still owed" ||
+		fail "the private directory refused during the reload, a pipe in place of the record: answered at once" "$R" ;;
+	*) fail "the private directory refused during the reload, a pipe of the engine user's in place of the record: not opened, answered at once, the debt still owed" "$R" ;; esac
+
+# ── 0.2.0's records that cannot be removed once paid ───────────────────
+# Each bind-mounted onto itself: its unlink is refused (EBUSY). Paid while
+# the private directory is full, a record that can be neither removed nor
+# marked paid stays owed and is paid again, said once; paid with room, it is
+# retired (said once) and owes nothing more, no reload repeated. A new
+# record of root's in its place is owed again, and paid, nothing is left.
+mkdir -p /retrun /retstate
+mount -t tmpfs -o size=64k,mode=0755 tmpfs /retrun
+retire() {
+	(export BURROW_RUN_DIR=/retrun BURROW_STATE_DIR=/retstate PATH="$REPO/burrow/tests/stubs:$PATH" \
+		BURROW_FIREWALL_INIT="$REPO/burrow/tests/stubs/firewall-init"; eng -D cmd=retire -D step="$1" 2>/dev/null)
+}
+retire plant >/dev/null
+for k in network firewall odhcpd; do mount --bind "/retrun/burrow_${k}_pending" "/retrun/burrow_${k}_pending"; done
+R=$(retire pay)
+for k in network firewall odhcpd; do umount "/retrun/burrow_${k}_pending"; done
+case "$R" in *'"full": true'*'"unretired": [ { "owed": [ true, true, true ], "paid": [ true, true, true ] }, { "owed": [ true, true, true ], "paid": [ true, true, true ] } ]'*'"said_unretired": [ 1, 1, 1 ]'*)
+	ok "a paid record of 0.2.0's that can be neither removed nor marked paid stays owed and is paid again, said once" ;;
+	*) fail "a paid record of 0.2.0's that can be neither removed nor marked paid stays owed and is paid again, said once" "$R" ;; esac
+case "$R" in *'"retired": [ { "owed": [ true, true, true ], "paid": [ true, true, true ], "after": [ false, false, false ] }, { "owed": [ false, false, false ], "paid": [ true, true, null ], "after": [ false, false, false ] } ]'*'"fw_reloads": 1,'*'"said": [ 1, 1, 1 ]'*'"records": [ true, true, true ]'*'"old_left": [ true, true, true ]'*)
+	ok "one that cannot be removed is retired once paid: owed no more, not reloaded again, said once" ;;
+	*) fail "one that cannot be removed is retired once paid: owed no more, not reloaded again, said once" "$R" ;; esac
+R=$(retire again)
+umount /retrun
+rm -rf /retrun /retstate
+case "$R" in *'"owed": [ true, true, true ]'*'"paid": [ true, true, true ]'*'"after": [ false, false, false ]'*'"left": [ ]'*)
+	ok "a new record of root's in place of a retired one is owed again; paid, nothing is left, no retirement either" ;;
+	*) fail "a new record of root's in place of a retired one is owed again; paid, nothing is left, no retirement either" "$R" ;; esac
+
+# ── a retired record written again ─────────────────────────────────────
+# A retired record of 0.2.0's (paid, its unlink refused) written again in
+# place, within the same second and at the same size, so that its metadata
+# is unchanged: it holds another debt and is owed again. So is a new one
+# that, like a reused inode, shows the retired one's metadata. The retired
+# record itself, untouched, owes nothing and is not reloaded again. One that
+# holds no token cannot be retired: paid, it stays owed.
+mkdir -p /rwrun /rwstate
+mount -t tmpfs -o size=64k,mode=0755 tmpfs /rwrun
+R=$(export BURROW_RUN_DIR=/rwrun BURROW_STATE_DIR=/rwstate PATH="$REPO/burrow/tests/stubs:$PATH"; \
+	eng -D cmd=rewrite 2>/dev/null)
+umount /rwrun
+rm -rf /rwrun /rwstate
+case "$R" in *'"paid": true, "retired_then": true, "same_identity": true, "owed": true'*)
+	ok "a retired record written again in place with another debt, its metadata unchanged: owed again" ;;
+	*) fail "a retired record written again in place with another debt, its metadata unchanged: owed again" "$R" ;; esac
+case "$R" in *'"reused_owed": true'*)
+	ok "a record with another debt that shows the retired one's metadata (a reused inode): owed" ;;
+	*) fail "a record with another debt that shows the retired one's metadata (a reused inode): owed" "$R" ;; esac
+case "$R" in *'"untouched_owed": false, "untouched_paid": true, "reloads_after": 0'*)
+	ok "the retired record, untouched: owed no more, not reloaded again" ;;
+	*) fail "the retired record, untouched: owed no more, not reloaded again" "$R" ;; esac
+case "$R" in *'"invalid_paid": true, "invalid_owed": true, "invalid_retired": false'*)
+	ok "a record of 0.2.0's that holds no token, paid but not removable: not retired, still owed" ;;
+	*) fail "a record of 0.2.0's that holds no token, paid but not removable: not retired, still owed" "$R" ;; esac
+
 # ── after a boot: who is first at the private directory's name ─────────
 # /tmp is empty; the service's init script runs (procd's functions stood in
 # for) before procd starts anything of the package, so before any engine:

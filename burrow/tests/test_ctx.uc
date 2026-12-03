@@ -626,7 +626,7 @@ function make(extra) {
 	check(sprintf('after at most %d attempts', CTX.NAME_TRIES), length(tried) == CTX.NAME_TRIES, length(tried));
 
 	// Bounded: with every name taken the call fails instead of spinning.
-	take(RUN, 'burrow_http_headers', 64);
+	take(RUN + '/burrow', 'burrow_http_headers', 64);
 	r = ctx.http({ url: 'https://api.example.invalid/full' });
 	check('when every candidate name is taken the request fails cleanly', r.status == 0 &&
 		index('' + r.error, 'could not stage') >= 0, sprintf('%J', r));
@@ -783,10 +783,10 @@ function make(extra) {
 	check('and drops the rest', recs[0].junk == null && recs[0].bad == null);
 	let plain = make();
 	plain.progress({ stage: 'normalize' });
-	let fs_rec = json(readfile(RUN + '/burrow_testprov_fetch_status.json') || 'null');
+	let fs_rec = json(readfile(RUN + '/burrow/burrow_testprov_fetch_status.json') || 'null');
 	check('without a writer, progress goes to the provider\'s fetch-status file',
 		type(fs_rec) == 'object' && fs_rec.stage == 'normalize' && fs_rec.updated_at != null);
-	unlink(RUN + '/burrow_testprov_fetch_status.json');
+	unlink(RUN + '/burrow/burrow_testprov_fetch_status.json');
 	let bad = false;
 	try {
 		CTX.make({ provider: { id: 'Bad Id' } });
@@ -832,11 +832,11 @@ no_response();
 	check('the provider\'s lock keeps its old name', length(held) == 1 && held[0] == 'burrow_wireguard1.session.lock.flk');
 	as_provider.progress({ stage: 'p' });
 	as_account.progress({ stage: 'a' });
-	let pp = json(readfile(RUN + '/burrow_wireguard1_fetch_status.json') || 'null');
-	let ap = json(readfile(RUN + '/burrow_acct_wireguard1_fetch_status.json') || 'null');
+	let pp = json(readfile(RUN + '/burrow/burrow_wireguard1_fetch_status.json') || 'null');
+	let ap = json(readfile(RUN + '/burrow/burrow_acct_wireguard1_fetch_status.json') || 'null');
 	check('and their progress files are two', pp && ap && pp.stage == 'p' && ap.stage == 'a');
 	check('the progress file of an account is the one its list reports', _common.fetch_status_path(
-		{ kind: 'account', id: 'wireguard1' }) == RUN + '/burrow_acct_wireguard1_fetch_status.json');
+		{ kind: 'account', id: 'wireguard1' }) == RUN + '/burrow/burrow_acct_wireguard1_fetch_status.json');
 	as_account.log('hello');
 	check('an account\'s log lines name the account', length(progress) == 1 &&
 		index(progress[0], 'burrow: wireguard1: hello') == 0, progress[0]);
@@ -851,8 +851,8 @@ no_response();
 		bad = true;
 	}
 	check('a scope that is no account id is refused', bad);
-	unlink(RUN + '/burrow_wireguard1_fetch_status.json');
-	unlink(RUN + '/burrow_acct_wireguard1_fetch_status.json');
+	unlink(RUN + '/burrow/burrow_wireguard1_fetch_status.json');
+	unlink(RUN + '/burrow/burrow_acct_wireguard1_fetch_status.json');
 	system([ 'rm', '-rf', dir ]);
 }
 

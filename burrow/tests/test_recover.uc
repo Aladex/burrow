@@ -1397,6 +1397,36 @@ push(log, log_line(wall - 10, 'trusttunnel_client', 4100, 'Authorization Require
 		index(r.action || '', 'no new app id') >= 0 && reg_rec === theirs, [ r, after ]);
 }
 
+// The other operation's record reads the same as the one rung 1 left and
+// was stored within the same second: the store's generation still tells
+// the two apart, and no new app id is asked for.
+fresh();
+world.same_credentials = true;
+PROV.register_key(backing.instance('main'), null, null, { force: true });
+world.cred_requests = [];
+tick(30);
+push(log, log_line(wall - 10, 'trusttunnel_client', 4100, 'Authorization Required'));
+{
+	let rc0 = RC.io.reconcile, theirs = null, n_before = null;
+	RC.io.reconcile = function(name) {
+		let res = rc0(name);
+		if (theirs == null && reg_rec != null) {
+			theirs = { provider: reg_rec.provider, registration: reg_rec.registration, registered_at: reg_rec.registered_at,
+				gen: ((type(reg_rec.gen) == 'int') ? reg_rec.gen : 0) + 1 };
+			reg_rec = theirs;
+			n_before = length(world.cred_requests);
+		}
+		return res;
+	};
+	gives_up(G1);
+	r = tick(30);
+	RC.io.reconcile = rc0;
+	let after = slice(world.cred_requests, n_before || 0);
+	ok('a record of the same content stored by another operation within the same second: still another record (the ' +
+		'store\'s generation), no new app id asked for, the other operation\'s record kept', theirs != null && !length(after) &&
+		index(r.action || '', 'no new app id') >= 0 && reg_rec === theirs, [ r, after ]);
+}
+
 // ── a ladder that found no registration ─────────────────────────────────
 // It fetched nothing, so it has not spent its hour: registered again and
 // given up on again ten minutes later, the ladder runs.

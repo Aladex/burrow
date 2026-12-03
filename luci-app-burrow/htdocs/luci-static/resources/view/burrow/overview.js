@@ -6943,8 +6943,8 @@ return view.extend({
 			this.wdRow = this.row(_('Auto-reconnect (watchdog)'), [
 				E('label', { class: 'bw-check' }, nodes([ this.wdBox, _('Reconnect automatically when the tunnel goes stale') ]))
 			], _('Based on the handshake only, with no external probe. Off while a specific server is pinned.')),
-			this.row(_('Cache directory'), [ this.input('cache_dir', 'text', gs('cache_dir', ''), { placeholder: '/tmp' }) ],
-				shared(_('Where downloaded server lists are stored. Empty means /tmp.'))),
+			this.row(_('Cache directory'), [ this.input('cache_dir', 'text', gs('cache_dir', ''), { placeholder: '/tmp/burrow' }) ],
+				shared(_('Where downloaded server lists are stored. Empty means /tmp/burrow.'))),
 			this.row(_('Server cache'), [
 				E('div', { class: 'bw-inline' }, nodes([
 					this.cacheRow,

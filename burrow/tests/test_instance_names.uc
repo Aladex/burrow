@@ -121,13 +121,13 @@ function config(burrow) {
 	unlink(RUN + '/burrow_rotate_state.json');
 	_rotate.mark_attempt(time(), 'main');
 	ok('main\'s rotation state is named after it like any other',
-		stat(RUN + '/burrow_rotate_state_main.json') != null);
+		stat(RUN + '/burrow/burrow_rotate_state_main.json') != null);
 	ok('and nothing is written under the old unnamed path', stat(RUN + '/burrow_rotate_state.json') == null);
 	_rotate.mark_attempt(time(), 'media');
-	ok('another instance follows the same rule', stat(RUN + '/burrow_rotate_state_media.json') != null);
+	ok('another instance follows the same rule', stat(RUN + '/burrow/burrow_rotate_state_media.json') != null);
 	ok('state without a name is not recorded', _rotate.record({ x: 1 }, null) == null);
 	eq('the uplink record of main is named after it', _underlay.park_path('main'),
-		RUN + '/burrow_uplink_main.json');
+		RUN + '/burrow/burrow_uplink_main.json');
 	eq('and there is none without a name', _underlay.park_path(null), null);
 }
 

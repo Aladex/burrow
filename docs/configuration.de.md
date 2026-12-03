@@ -115,7 +115,7 @@ Gemeinsam für jede Instanz jedes Anbieters.
 
 | Option | Standard | Bedeutung |
 |---|---|---|
-| `cache_dir` | `/tmp` | Verzeichnis der Serverlisten: eine Datei je Anbieter (`burrow_servers_<id>.json`), die sich seine Konten teilen, oder je Konto bei einem Anbieter, dessen Liste dem Konto selbst gehört (`burrow_servers_acct_<account>.json`, WireGuard) |
+| `cache_dir` | `/tmp/burrow` | Verzeichnis der Serverlisten: eine Datei je Anbieter (`burrow_servers_<id>.json`), die sich seine Konten teilen, oder je Konto bei einem Anbieter, dessen Liste dem Konto selbst gehört (`burrow_servers_acct_<account>.json`, WireGuard). Gelesen wird dort nur eine reguläre Datei von root mit einem Link, und root muss in das Verzeichnis schreiben können: auf einem schreibgeschützten Mount gilt eine Liste als nicht vorhanden. Ein Pfad mit einer `..`-Komponente wird abgelehnt. Ein Verzeichnis, das sich zum eigenen privaten Verzeichnis des Pakets auflöst (`/tmp/burrow`, über einen Symlink darauf oder auf ein übergeordnetes Verzeichnis), wird als dieses Verzeichnis behandelt. Ein hier gesetztes Verzeichnis behält seine Listen beim Aufräumen zum Start des Dienstes, das die von einer früheren Version in `/tmp` hinterlassenen Listen nur entfernt, solange diese Option leer ist |
 | `cache_refresh_interval` | `21600` | Sekunden zwischen Hintergrundaktualisierungen, 60 bis 604800, gezählt seit dem letzten Laden der Liste. Der Daemon startet bei jeder Konfigurationsänderung neu; beim Start aktualisiert er nur eine Liste, die fehlt, nicht lesbar oder älter als dieser Wert ist, und lässt eine jüngere in Ruhe, bis das Intervall abgelaufen ist |
 | `config_version` | gestempelt | Intern: Die Schemaversion, an der burrows eigene Migrationen hängen. Nicht bearbeiten |
 

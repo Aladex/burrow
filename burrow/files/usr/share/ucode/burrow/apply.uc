@@ -1531,9 +1531,10 @@ function write_apply_status(status) {
 	return _common.atomic_write(APPLY_STATUS_FILE, sprintf('%J', status));
 }
 
-// Parsed apply-status object or null.
+// Parsed apply-status object or null (only this process's user's own file
+// in the private directory: burrow.common read_own).
 function read_apply_status() {
-	let raw = readfile(APPLY_STATUS_FILE);
+	let raw = _common.read_own(APPLY_STATUS_FILE);
 	if (!raw)
 		return null;
 	try {
@@ -1601,6 +1602,10 @@ function run_apply(instance) {
 	if (!name)
 		return { state: 'failure', error: NO_INSTANCE };
 	let lock = _common.acquire_lock(APPLY_LOCK_FILE, APPLY_MAX_RUNTIME);
+	// No lock can be had at all (burrow.common lock_refused): said as such.
+	let refused = lock ? null : _common.lock_refused();
+	if (refused != null)
+		return { skipped: true, reason: 'the private directory cannot be used: ' + refused };
 	// Held means a worker is alive and applying: leave its status alone.
 	if (!lock)
 		return { skipped: true, reason: 'apply already running' };
@@ -2007,7 +2012,7 @@ function uninstall(uci) {
 			unowe: function() { unlink(_routing.PENDING_FILE); } },
 		{ conf: 'dhcp', changed: res.changed_dhcp, owe: _routing.owe_odhcpd, unowe: _routing.odhcpd_paid } ];
 	// What was owed before this run began is another change's debt, and stays.
-	let owed = { firewall: stat(_routing.FIREWALL_PENDING) != null, network: _routing.network_pending(),
+	let owed = { firewall: _routing.firewall_owed(), network: _routing.network_pending(),
 		dhcp: _routing.odhcpd_owed() };
 	// The records from `from` on: the configs this run did not commit, so
 	// nothing of theirs is on the disk and nothing is owed — unless it was
@@ -2019,7 +2024,7 @@ function uninstall(uci) {
 	};
 	for (let c in commits)
 		if (c.changed && !c.owe()) {
-			_common.log('could not record the ' + c.conf + ' reload this removal owes in ' + _common.RUN_DIR +
+			_common.log('could not record the ' + c.conf + ' reload this removal owes in ' + _common.PRIVATE_DIR +
 				'; nothing was committed, the removal is retried');
 			push(failed, c.conf + ' (reload record)');
 		}

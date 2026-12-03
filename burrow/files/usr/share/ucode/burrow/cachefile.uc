@@ -25,6 +25,11 @@
 // whatever asks: rpcd, an apply, every instance's rotation and the watchdog.
 // A walk that cannot get a slot in time fails as busy, never unbounded.
 //
+// A list is read only as this process's user's own file (burrow.common
+// open_own: a regular file with one link, as the opened file says), in the
+// private directory by default and in a cache_dir of the owner's too: a
+// pipe or another user's file at a list's name is no list.
+//
 // A leaf module: burrow.cache (the writer) and burrow.select (the readers)
 // both build on it.
 
@@ -69,7 +74,7 @@ function take_reader_slot(wait_ms) {
 function head(path) {
 	if (!path)
 		return null;
-	let fh = open(path, 'r');
+	let fh = _common.open_own(path);
 	if (!fh)
 		return null;
 	let line = fh.read('line');
@@ -100,7 +105,7 @@ function head(path) {
 function scan(path, fn, codes, wait_ms, out) {
 	out = out || {};
 	let held = out.fh != null;
-	let fh = held ? out.fh : (path ? open(path, 'r') : null);
+	let fh = held ? out.fh : (path ? _common.open_own(path) : null);
 	if (!fh || (held && fh.seek(0) !== true)) {
 		out.error = 'missing';
 		return null;
@@ -196,7 +201,7 @@ function each_country(src, fn, codes) {
 // then fail as they would have.
 function hold(src) {
 	if (type(src) == 'object' && type(src.path) == 'string' && src.fh == null) {
-		let fh = open(src.path, 'r');
+		let fh = _common.open_own(src.path);
 		if (fh)
 			src.fh = fh;
 	}

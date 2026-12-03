@@ -9,7 +9,7 @@
 
 'use strict';
 
-import { open, stat, lstat, unlink, rename, popen, readfile, mkdir, lsdir } from 'fs';
+import { open, stat, lstat, unlink, rename, popen, readfile, mkdir, lsdir, realpath } from 'fs';
 
 // ── Constants ────────────────────────────────────────────────────────────
 
@@ -29,14 +29,19 @@ const DEFAULT_KEEPALIVE = 25;
 // two runs cannot overwrite each other's status files and invent failures.
 // Production never sets it.
 const RUN_DIR = getenv('BURROW_RUN_DIR') || '/tmp';
+// The package's own directory in it, root's and 0700 (private_dir): every
+// file the package keeps in the run directory and reads back is here, where
+// no other user can make a name. The run directory itself holds only the
+// names of the package's locks (tokens: lock_file), never a file it reads.
+const PRIVATE_DIR = RUN_DIR + '/burrow';
 
 // Server-list caches live here unless cache_dir says otherwise, one per
 // provider (cache_file_path); the fetch status and the refresh lock are per
 // provider too (fetch_status_path, cache_lock_path).
-const DEFAULT_CACHE_DIR = RUN_DIR;
+const DEFAULT_CACHE_DIR = PRIVATE_DIR;
 // Progress/outcome of the detached apply worker, polled by the UI — same
 // runtime-file convention as the cache fetch status.
-const APPLY_STATUS_FILE = RUN_DIR + '/burrow_apply_status.json';
+const APPLY_STATUS_FILE = PRIVATE_DIR + '/burrow_apply_status.json';
 const APPLY_LOCK_FILE = RUN_DIR + '/burrow_apply.lock';
 const CACHE_MAX_AGE = 86400;          // 24h staleness threshold
 // 4: one JSON object per line, at most burrow.cachefile LINE_SERVERS servers
@@ -331,7 +336,26 @@ function validate_routing_table(t) {
 	return match(t, /^[A-Za-z0-9_]+$/) ? t : null;
 }
 
-// Absolute directory path from a safe alphabet; empty stays empty.
+// `path` in one spelling: repeated slashes, a trailing slash and `.`
+// components gone. Null for a path with a `..` component (its meaning
+// depends on what the components are, which a spelling cannot tell) or no
+// string.
+function norm_path(path) {
+	if (type(path) != 'string')
+		return null;
+	let parts = [];
+	for (let c in split(path, '/')) {
+		if (c == '..')
+			return null;
+		if (c != '' && c != '.')
+			push(parts, c);
+	}
+	let abs = substr(path, 0, 1) == '/';
+	return (abs ? '/' : '') + join('/', parts);
+}
+
+// Absolute directory path from a safe alphabet, in one spelling (norm_path);
+// empty stays empty. Null for anything else, a `..` component included.
 function validate_dir(d) {
 	if (d == null || d == '')
 		return '';
@@ -340,7 +364,7 @@ function validate_dir(d) {
 	for (let i = 0; i < length(d); i++)
 		if (index(DIR_ALPHABET, substr(d, i, 1)) < 0)
 			return null;
-	return d;
+	return norm_path(d);
 }
 
 // ── IP literals ──────────────────────────────────────────────────────────
@@ -753,7 +777,7 @@ function cache_file_path(settings, provider) {
 	let dir = validate_dir(settings ? settings.cache_dir : '');
 	if (!dir)
 		dir = DEFAULT_CACHE_DIR;
-	return dir + '/burrow_servers_' + stem + '.json';
+	return (dir == '/' ? '' : dir) + '/burrow_servers_' + stem + '.json';
 }
 
 // The refresh progress the UI polls, per list (a list key). burrow.ctx
@@ -761,7 +785,7 @@ function cache_file_path(settings, provider) {
 // that names no list.
 function fetch_status_path(key) {
 	let stem = list_stem(key);
-	return stem ? RUN_DIR + '/burrow_' + stem + '_fetch_status.json' : null;
+	return stem ? PRIVATE_DIR + '/burrow_' + stem + '_fetch_status.json' : null;
 }
 
 // The single-writer lock of one list's refresh (a list key), held by the
@@ -865,100 +889,17 @@ function clear_stop() {
 	stopping = false;
 }
 
-// ── Filesystem helpers ───────────────────────────────────────────────────
-
-// Close `fh`, a file just created at `path` and written with fh.write(), and
-// say whether all `size` bytes landed in it. The writes are buffered, so a
-// byte count proves nothing on its own: a full tmpfs or a file-size limit
-// only shows when the buffer goes out. Neither flush() nor close() can be
-// asked about that on every ucode OpenWrt ships: before upstream afe4be6
-// (the 24.10 release) flush() answers null when it succeeded and true when
-// it failed, and close() answers true either way. The size of the file once
-// it is closed says the same on all of them.
-function write_landed(fh, path, size) {
-	fh.close();
-	let st = stat(path);
-	return st != null && st.size === size;
-}
-
-// Write via a unique temp file + rename so readers never see a partial file.
-//
-// The previous file is replaced only by a complete new one: the bytes the
-// write took and what landed on disk (write_landed) are both checked before
-// the rename; on any failure the temp file goes and the previous file stays
-// exactly as it was. `perm` (optional) is the mode the file is created with,
-// so a root-only file is never readable by anyone else, not even for the
-// moment before a chmod.
-function atomic_write(path, data, perm) {
-	let fh = null;
-	let tmp = null;
-	let n = 0;
-	while (n < 1000) {
-		tmp = path + '.tmp.' + time() + '.' + n;
-		fh = (perm != null) ? open(tmp, 'wx', perm) : open(tmp, 'wx'); // exclusive create; retry on collision
-		if (fh)
-			break;
-		n++;
-	}
-	if (!fh)
-		return false;
-
-	let written = fh.write(data);
-	if (!write_landed(fh, tmp, length(data)) || written !== length(data)) {
-		unlink(tmp);
-		return false;
-	}
-	if (!rename(tmp, path)) {
-		unlink(tmp);
-		return false;
-	}
-	return true;
-}
-
-// "<pid> <start time>" of a process, or null when it does not exist: a pid
-// alone is reused, the pair names one process (burrow-service's stop walks
-// its jobs' processes by it).
-function process_identity(pid) {
-	let raw = readfile('/proc/' + pid + '/stat');
-	if (!raw)
-		return null;
-	// The command name is in parentheses and may contain anything, spaces
-	// and parentheses included: the fields are counted after the last ')'.
-	let i = rindex(raw, ')');
-	if (i < 0)
-		return null;
-	let f = split(trim(substr(raw, i + 1)), ' ');
-	let own = (pid == 'self') ? split(trim(raw), ' ')[0] : '' + pid;
-	return (length(f) > 19 && match(own, /^[0-9]+$/)) ? own + ' ' + f[19] : null;
-}
-
-// Whether process `pid`, known by its identity `id` (process_identity), is
-// still running: not gone, not a zombie, and not another process that took
-// its pid over (a pid alone is reused; its start time differs).
-function process_running(pid, id) {
-	let st = readfile('/proc/' + pid + '/stat');
-	if (!st)
-		return false;
-	let i = rindex(st, ')');
-	if (i < 0 || substr(trim(substr(st, i + 1)), 0, 1) == 'Z')
-		return false;
-	return process_identity(pid) === id;
-}
-
-// This process, by its identity.
-function lock_owner() {
-	return process_identity('self');
-}
-
 // ── The private directory ────────────────────────────────────────────────
-// The directory of this package's private files in the run directory: the
-// lock files, the bounded commands' output and their guards' pipes, the
+// The directory of this package's private files in the run directory
+// (PRIVATE_DIR): the lock files, the bounded commands' output and their guards' pipes, the
 // recovery's state. The run directory is /tmp on a router, where any user
 // (the engine's is one) can make a name: in this one only its owner can.
 // Root makes it before anything of the package runs (the init scripts,
 // the daemon as it starts, rpcd's plugin as it loads, the publisher before
-// it sets procd), so no engine can be first at its name.
-const PRIVATE_DIR = RUN_DIR + '/burrow';
+// it sets procd), so no engine can be first at its name. Its other files:
+// the rotation state, the park records, the fetch and apply statuses, the
+// marks of reloads owed, and the server lists unless cache_dir names
+// another directory.
 
 // The effective uid of this process, or null.
 function self_uid() {
@@ -975,6 +916,10 @@ function private_dir() {
 	let me = self_uid();
 	if (me == null)
 		return { why: 'this process\'s user cannot be read' };
+	// A missing run directory is made (a relocated one: /tmp is always
+	// there on a router), as the records of a reload owed always did.
+	if (lstat(RUN_DIR) == null)
+		mkdir(RUN_DIR, 0o755);
 	let p = lstat(RUN_DIR);
 	if (p == null || p.type != 'directory')
 		return { why: RUN_DIR + ' is not a directory' };
@@ -1043,6 +988,18 @@ function private_heard(found) {
 	private_hush = hush;
 }
 
+// In the daemon, at every tick: the private directory's problem, said
+// once per cause, and again after it was usable in between. Its children
+// (private_quiet) say nothing of it: one line however many there are. The
+// problem, or null.
+function private_check() {
+	let d = private_dir();
+	if (d.why != null)
+		return private_why(d.why);
+	private_used();
+	return null;
+}
+
 // File `name` of the private directory: { path }, or { why } (said once).
 function private_path(name) {
 	let d = private_dir();
@@ -1050,6 +1007,209 @@ function private_path(name) {
 		return { why: private_why(d.why) };
 	private_used();
 	return { path: d.dir + '/' + name };
+}
+
+// ── Filesystem helpers ───────────────────────────────────────────────────
+
+// Whether `path` names something in the private directory, at any depth and
+// however it is spelled (norm_path): a cache_dir of `<run dir>/burrow/` or
+// `<run dir>/burrow/.` is the private directory too. A path with a `..`
+// component counts as in it: it cannot be told apart.
+function in_private(path) {
+	if (type(path) != 'string')
+		return false;
+	let n = norm_path(path), p = norm_path(PRIVATE_DIR);
+	if (n == null || index(n, p + '/') == 0)
+		return true;
+	// Spelled otherwise, but reaching it: a symlink to the private directory,
+	// or a path through a symlinked parent. Decided by where the file's
+	// directory resolves to, when it does (realpath); lexically otherwise.
+	// Only while the private directory's name is a directory itself: anything
+	// else there (a symlink to somewhere else included) is refused as the
+	// private directory, and does not make where it points private.
+	let pl = lstat(p);
+	if (pl == null || pl.type != 'directory')
+		return false;
+	let d = realpath(replace(n, /\/[^\/]*$/, '') || '/');
+	let r = realpath(p);
+	return d != null && r != null && (d == r || index(d, r + '/') == 0);
+}
+
+// Why the directory of `path` may not be used now: for a path in the private
+// directory, its problem while private_dir() refuses it (said once); null
+// for any other (a cache_dir of the owner's: theirs to keep) and while the
+// private directory is usable.
+function dir_refusal(path) {
+	if (!in_private(path))
+		return null;
+	let d = private_dir();
+	if (d.why != null)
+		return private_why(d.why);
+	private_used();
+	return null;
+}
+
+// Whether the directory of `path` may be used (dir_refusal). A reader then
+// answers as if the file were not there, a writer writes nothing.
+function dir_usable(path) {
+	return dir_refusal(path) == null;
+}
+
+
+// Close `fh`, a file just created at `path` and written with fh.write(), and
+// say whether all `size` bytes landed in it. The writes are buffered, so a
+// byte count proves nothing on its own: a full tmpfs or a file-size limit
+// only shows when the buffer goes out. Neither flush() nor close() can be
+// asked about that on every ucode OpenWrt ships: before upstream afe4be6
+// (the 24.10 release) flush() answers null when it succeeded and true when
+// it failed, and close() answers true either way. The size of the file once
+// it is closed says the same on all of them.
+function write_landed(fh, path, size) {
+	fh.close();
+	let st = stat(path);
+	return st != null && st.size === size;
+}
+
+// Write via a unique temp file + rename so readers never see a partial file.
+//
+// The previous file is replaced only by a complete new one: the bytes the
+// write took and what landed on disk (write_landed) are both checked before
+// the rename; on any failure the temp file goes and the previous file stays
+// exactly as it was. `perm` (optional) is the mode the file is created with,
+// so a root-only file is never readable by anyone else, not even for the
+// moment before a chmod.
+function atomic_write(path, data, perm) {
+	if (type(path) != 'string' || !dir_usable(path))
+		return false;
+	let fh = null;
+	let tmp = null;
+	let n = 0;
+	while (n < 1000) {
+		tmp = path + '.tmp.' + time() + '.' + n;
+		fh = (perm != null) ? open(tmp, 'wx', perm) : open(tmp, 'wx'); // exclusive create; retry on collision
+		if (fh)
+			break;
+		n++;
+	}
+	if (!fh)
+		return false;
+
+	let written = fh.write(data);
+	if (!write_landed(fh, tmp, length(data)) || written !== length(data)) {
+		unlink(tmp);
+		return false;
+	}
+	if (!rename(tmp, path)) {
+		unlink(tmp);
+		return false;
+	}
+	return true;
+}
+
+// Whether `path` is the regular file of this process's user with one
+// link: what an earlier version of this package made, and nobody else.
+function own_plain(path) {
+	let s = lstat(path);
+	let me = self_uid();
+	return s != null && me != null && s.type == 'file' && s.uid === me && s.nlink === 1;
+}
+
+// The open open_own makes, in an object of its own so a test can put an
+// opener in front of it and replay a file replaced in between.
+const opener = { open: open };
+
+// The file at `path`, opened for reading, only when it is a regular file of
+// this process's user with one link, as the open file itself says: open
+// first, then the opened file is looked at (/proc/self/fd), so what is read
+// is what was checked. The open is read-write, which never waits on a pipe
+// and never makes a file; lstat before it keeps a symlink from being
+// followed, and the opened file must be the one lstat saw. Null for
+// anything else (a pipe, a symlink, another user's file, a second link,
+// none), or when the private directory cannot be used (dir_usable).
+function open_own(path) {
+	if (type(path) != 'string' || !dir_usable(path))
+		return null;
+	let me = self_uid();
+	let l = lstat(path);
+	if (me == null || l == null || l.type != 'file' || l.uid !== me || l.nlink !== 1)
+		return null;
+	let fh = opener.open(path, 'r+e');
+	if (!fh)
+		return null;
+	let s = stat('/proc/self/fd/' + fh.fileno());
+	if (s == null || s.type != 'file' || s.uid !== me || s.nlink !== 1 || s.inode !== l.inode ||
+	    s.dev.major !== l.dev.major || s.dev.minor !== l.dev.minor) {
+		fh.close();
+		return null;
+	}
+	return fh;
+}
+
+// The content of `path` when open_own takes it, or null.
+function read_own(path) {
+	let fh = open_own(path);
+	if (!fh)
+		return null;
+	let raw = fh.read('all');
+	fh.close();
+	return raw;
+}
+
+// The files 0.2.0 kept at the run directory's top that this version keeps
+// in the private directory (the rotation states, the park records, the
+// fetch and apply statuses, and the server lists when `lists`: cache_dir is
+// the default), removed: they are not read (all of it is rebuilt: at worst
+// one rotation interval or one fetch starts again) and would only take
+// tmpfs. Each only when it is that version's own file (own_plain): anything
+// else at those names is left and never opened. The records of a reload
+// owed are taken over by their readers instead (burrow.routing). The
+// daemon calls this as it starts, after an upgrade's drain has ended every
+// process of the old version. The number removed.
+function drop_old_run_files(lists) {
+	let n = 0;
+	for (let f in (lsdir(RUN_DIR) || [])) {
+		let old = match(f, /^burrow_(rotate_state_.+|uplink_.+|.+_fetch_status|apply_status)\.json$/) ||
+			(lists && match(f, /^burrow_servers_.+\.json$/));
+		if (old && own_plain(RUN_DIR + '/' + f) && unlink(RUN_DIR + '/' + f))
+			n++;
+	}
+	return n;
+}
+
+
+// "<pid> <start time>" of a process, or null when it does not exist: a pid
+// alone is reused, the pair names one process (burrow-service's stop walks
+// its jobs' processes by it).
+function process_identity(pid) {
+	let raw = readfile('/proc/' + pid + '/stat');
+	if (!raw)
+		return null;
+	// The command name is in parentheses and may contain anything, spaces
+	// and parentheses included: the fields are counted after the last ')'.
+	let i = rindex(raw, ')');
+	if (i < 0)
+		return null;
+	let f = split(trim(substr(raw, i + 1)), ' ');
+	let own = (pid == 'self') ? split(trim(raw), ' ')[0] : '' + pid;
+	return (length(f) > 19 && match(own, /^[0-9]+$/)) ? own + ' ' + f[19] : null;
+}
+
+// Whether process `pid`, known by its identity `id` (process_identity), is
+// still running: not gone, not a zombie, and not another process that took
+// its pid over (a pid alone is reused; its start time differs).
+function process_running(pid, id) {
+	let st = readfile('/proc/' + pid + '/stat');
+	if (!st)
+		return false;
+	let i = rindex(st, ')');
+	if (i < 0 || substr(trim(substr(st, i + 1)), 0, 1) == 'Z')
+		return false;
+	return process_identity(pid) === id;
+}
+
+// This process, by its identity.
+function lock_owner() {
+	return process_identity('self');
 }
 
 // ── Locks ────────────────────────────────────────────────────────────────
@@ -1100,14 +1260,6 @@ function lock_file(path) {
 	}
 	private_used();
 	return d.dir + '/' + replace(path, /^.*\//, '') + FLOCK_SUFFIX;
-}
-
-// Whether `path` is the regular file of this process's user with one
-// link: what an earlier version of this package made, and nobody else.
-function own_plain(path) {
-	let s = lstat(path);
-	let me = self_uid();
-	return s != null && me != null && s.type == 'file' && s.uid === me && s.nlink === 1;
 }
 
 // For upgrades from 0.1.x, whose operations may still be running when this
@@ -1202,13 +1354,24 @@ function held_lock_paths() {
 
 // In a forked child: close the copies of the parent's lock files without
 // unlocking them, which would let the parent's locks go. The child holds
-// none of them after this, and the parent still holds each.
+// none of them after this, and the parent still holds each. The child is
+// the daemon's (burrow-service run_task, its only caller), which says the
+// private directory's problem itself at its tick (private_check): the
+// child is quiet about it (private_quiet), whatever it takes.
 function drop_inherited_locks() {
 	for (let p, h in held_locks)
 		for (let fh in [ h.old, h.fh ])
 			if (fh)
 				fh.close();
 	held_locks = {};
+	private_quiet();
+}
+
+// Why no lock can be taken at all now: the private directory's problem, or
+// null. A taker that could not have its lock asks this before it waits for
+// a holder: there is none to wait for, and its answer names the reason.
+function lock_refused() {
+	return private_dir().why;
 }
 
 // Whether `path` is locked by anyone, this process included: a check that
@@ -1962,7 +2125,8 @@ return {
 	process_identity,
 	sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, shell_bounded, run_bounded, private_dir,
-	private_path, PRIVATE_DIR, private_quiet, private_found, private_heard, pause, ubus_timeout,
+	private_path, PRIVATE_DIR, private_quiet, private_found, private_heard, private_check, lock_refused, own_plain,
+	norm_path, in_private, dir_refusal, dir_usable, opener, open_own, read_own, drop_old_run_files, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
 	account_write_allowed, open_removal_pass, close_removal_pass,

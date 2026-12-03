@@ -440,8 +440,9 @@ r = child('logread_args');
 ok('the recovery reads only the lines with the words (logread -e)', r.res == '-e Authorization Required\n', r);
 mkdir(W + '/big');
 for (let n in [ 300, 1000 ]) {
-	// The time of each line is the present one, in logread's fixed-width form.
-	writefile(W + '/big/logread', sprintf('#!/bin/sh\nd=$(date \'+%%a %%b %%e %%H:%%M:%%S %%Y\')\ni=0\nwhile [ $i -lt %d ]; do\n' +
+	// The time of each line is the present one, in logread's fixed-width form
+	// (its English names: the C locale, whatever the caller's).
+	writefile(W + '/big/logread', sprintf('#!/bin/sh\nd=$(LC_ALL=C date \'+%%a %%b %%e %%H:%%M:%%S %%Y\')\ni=0\nwhile [ $i -lt %d ]; do\n' +
 		'\tprintf \'%%s daemon.err trusttunnel_client[4100]: Error: 5 Authorization Required %%0300d\\n\' "$d" $i\n' +
 		'\ti=$((i+1))\ndone\n', n));
 	sh('chmod 0755 ' + W + '/big/logread');

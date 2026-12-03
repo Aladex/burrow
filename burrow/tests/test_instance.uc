@@ -1939,7 +1939,7 @@ function config(sections) {
 	RT.stack_refusal = real_refusal;
 	RT.route_device = real_route;
 	UL.forget_leaks('main');
-	unlink(RUN + '/burrow_uplink_main.json');
+	unlink(RUN + '/burrow/burrow_uplink_main.json');
 
 	// Signing out while an instance of the provider cannot be stopped.
 	uci = setup();

@@ -227,5 +227,5 @@ Rotationsuhr und den Watchdog und macht einen Durchlauf über den Weg der
 Tunnel selbst. Eine Konfigurationsänderung startet ihn neu
 (`procd_add_reload_trigger`); der Neustart lässt eine Liste, die jünger als das
 Intervall ist, in Ruhe. Die Rotationsuhr und die Watchdog-Timer liegen in
-`/tmp/burrow_rotate_state*.json`, sodass ein Neustart sie nicht zurücksetzt
+`/tmp/burrow/burrow_rotate_state*.json`, sodass ein Neustart sie nicht zurücksetzt
 und keine unbegründete Rotation auslöst.

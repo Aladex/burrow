@@ -810,6 +810,9 @@ for (let name in WRITE_METHODS) {
 		if (_common.uninstall_held())
 			return removing;
 		let l = _common.acquire_owned_lock(_common.RPC_WRITE_LOCK);
+		let refused = l ? null : _common.lock_refused();
+		if (refused != null)
+			return { error: 'the private directory cannot be used: ' + refused, code: 'unavailable' };
 		if (!l)
 			return { error: 'another change is still being made; try again', code: 'busy' };
 		if (_common.uninstall_held()) {

@@ -362,8 +362,14 @@ function with_instance(instance, fn, wait_ms, held) {
 		// Never past the deadline in force (a job of the daemon's tick).
 		if (l || waited >= limit || _common.stop_requested() || _common.expired())
 			break;
+		// No lock can be had at all: nobody to wait for.
+		if (_common.lock_refused() != null)
+			break;
 		sleep(200);
 	}
+	let refused = l ? null : _common.lock_refused();
+	if (refused != null)
+		return fail('unavailable', 'the private directory cannot be used: ' + refused);
 	if (!l)
 		return fail('busy', 'another operation of ' + instance + ' is still running; try again shortly');
 	// The package is being removed. Checked with the lock held, so it is a

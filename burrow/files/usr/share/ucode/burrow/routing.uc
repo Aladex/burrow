@@ -15,7 +15,7 @@
 
 'use strict';
 
-import { readfile, unlink, mkdir, rmdir, rename, stat, realpath, lsdir } from 'fs';
+import { readfile, unlink, mkdir, rmdir, rename, stat, lstat, realpath, lsdir, error as fs_error } from 'fs';
 const _common = require('burrow.common');
 const _tunnel = require('burrow.tunnel');
 
@@ -1211,14 +1211,123 @@ const GUARD_PRIORITY = '89999';
 // before it started. A reload that was already running when someone else
 // committed may have read the configuration before that commit, so it must
 // not take the newer record down with it.
-const PENDING_FILE = _common.RUN_DIR + '/burrow_network_pending';
+//
+// The records (this one, the firewall's and odhcpd's below) are in the
+// private directory (burrow.common PRIVATE_DIR), where no other user can
+// make one: a record there is a reload somebody may order. While that
+// directory cannot be used none can be written, and a debt is paid on the
+// spot or the removal fails (as for any record that cannot be written), and
+// none there is read as owed (0.2.0's own record still is: legacy_owed).
+const PENDING_FILE = _common.PRIVATE_DIR + '/burrow_network_pending';
+
+// A record an earlier version (0.2.0) left at the run directory's top, for a
+// debt it could not pay before the upgrade. Only that version's own file
+// counts (burrow.common own_plain); anything else there is left alone, never
+// opened, and owes nothing.
+function old_record(path) {
+	return _common.RUN_DIR + '/' + replace(path, /^.*\//, '');
+}
+
+// The file at a name, as far as its metadata tells: device, inode, size and
+// the times in whole seconds. Not enough on its own: a file written again
+// within the same second at the same size, or a new file that gets a freed
+// inode back, can show the same; the debt it holds (its token) tells those
+// apart.
+function file_identity(path) {
+	let s = lstat(path);
+	return s ? [ s.dev.major, s.dev.minor, s.inode, s.size, s.mtime, s.ctime ] : null;
+}
+
+// The debt a record holds, read through the checked reader (burrow.common
+// read_own): the token its writer put there (seconds and nanoseconds), or
+// null when it cannot be read or is not one.
+function record_token(path) {
+	let t = _common.read_own(path);
+	return (type(t) == 'string' && match(t, /^[0-9]+\.[0-9]+\n?$/)) ? t : null;
+}
+
+// The record, in the private directory, that 0.2.0's own record of `path`
+// was paid by a reload but could not be removed (its unlink refused): the
+// identity of that very file and the debt it held then. While the file there
+// shows both still, it owes nothing more; anything else is owed again,
+// a token that cannot be read included.
+function retired_path(path) {
+	return path + '.retired';
+}
+
+function retired(path, old) {
+	let raw = _common.read_own(retired_path(path));
+	let rec = null;
+	try {
+		rec = (raw != null) ? json(raw) : null;
+	} catch (e) {
+		rec = null;
+	}
+	if (type(rec) != 'object' || type(rec.token) != 'string')
+		return false;
+	let id = file_identity(old), token = record_token(old);
+	return id != null && token != null && sprintf('%J', rec.id) === sprintf('%J', id) && rec.token === token;
+}
+
+// What has been said, in this process, of a paid record that could not be
+// retired at all (so it is paid again): once per file.
+let retire_said = {};
+
+// Whether 0.2.0's own record of `path` still owes a reload. It is taken over
+// into the private directory when it can be, and then removed; while it
+// cannot be (the private directory refused, a write that failed: a full
+// tmpfs) it stays where it is and is owed from there. A debt is never
+// forgotten because it could not be moved. Once paid but not removable it
+// owes nothing more (retired); a record of that kind with no file left is
+// dropped.
+function legacy_owed(path) {
+	let old = old_record(path);
+	if (!_common.own_plain(old)) {
+		if (lstat(retired_path(path)) != null && _common.dir_usable(path))
+			unlink(retired_path(path));
+		return false;
+	}
+	if (retired(path, old))
+		return false;
+	if (_common.dir_usable(path)) {
+		let rec = _common.read_own(old);
+		if (rec != null && (lstat(path) != null || _common.atomic_write(path, rec, 0o600)) && unlink(old))
+			return false;
+	}
+	return true;
+}
+
+// A reload accepted pays 0.2.0's own record of `path` too, if one is still
+// there: it is removed, or, when its unlink is refused, retired (its
+// identity recorded, said once with the reason). A record that can be
+// neither stays owed: never forgotten wins over never repeated, and that is
+// said once too.
+function legacy_paid(path) {
+	let old = old_record(path);
+	if (!_common.own_plain(old) || retired(path, old))
+		return;
+	// The debt paid, read before it is removed: what the retirement holds.
+	let token = record_token(old);
+	if (unlink(old))
+		return;
+	let why = fs_error() || 'unknown error';
+	let id = file_identity(old);
+	if (id != null && token != null &&
+	    _common.atomic_write(retired_path(path), sprintf('%J\n', { id: id, token: token }), 0o600)) {
+		_common.log(sprintf('%s is paid, but could not be removed (%s); that file is not owed again', old, why));
+		return;
+	}
+	let key = sprintf('%s %J', old, id);
+	if (!retire_said[key]) {
+		retire_said[key] = true;
+		_common.log(sprintf('%s is paid, but could neither be removed (%s) nor marked paid; it stays owed', old, why));
+	}
+}
 
 // Record the debt. False when it could not be written — which must never be
 // read as "nothing owed": see owe_network().
 function mark_network_pending() {
-	if (!stat(_common.RUN_DIR))
-		mkdir(_common.RUN_DIR, 0o755);
-	return _common.atomic_write(PENDING_FILE, sprintf('%d.%d\n', time(), clock()[1]));
+	return _common.atomic_write(PENDING_FILE, sprintf('%d.%d\n', time(), clock()[1]), 0o600);
 }
 
 // Record that netifd owes a reload; when the record cannot be written, pay
@@ -1227,7 +1336,7 @@ function mark_network_pending() {
 function owe_network() {
 	if (mark_network_pending())
 		return true;
-	_common.log('could not record a pending network reload in ' + _common.RUN_DIR +
+	_common.log('could not record a pending network reload in ' + _common.PRIVATE_DIR +
 		'; reloading now instead');
 	let r = _common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ],
 		_common.run);
@@ -1244,10 +1353,14 @@ function owe_network() {
 // path that is not a readable record of ours counts as owed: "cannot tell"
 // must not read as "nothing to do".
 function pending_token() {
-	let st = stat(PENDING_FILE);
-	if (!st)
-		return null;
-	let t = (st.type == 'file') ? readfile(PENDING_FILE) : null;
+	let legacy = legacy_owed(PENDING_FILE) ? 'legacy' : null;
+	if (!_common.dir_usable(PENDING_FILE))
+		return legacy;
+	if (lstat(PENDING_FILE) == null)
+		return legacy;
+	// Read as every state file is (burrow.common read_own): only a regular
+	// file of ours with one link, opened without blocking.
+	let t = _common.read_own(PENDING_FILE);
 	return (t != null) ? t : 'unreadable';
 }
 
@@ -1264,8 +1377,8 @@ function network_pending() {
 // writer's debt and stays. When it cannot be cleared, say so and report the
 // activation as unsettled rather than reload forever while claiming success.
 function repair_pending() {
-	let st = stat(PENDING_FILE);
-	if (!st || st.type == 'file')
+	let st = lstat(PENDING_FILE);
+	if (!st || _common.own_plain(PENDING_FILE))
 		return true;
 	let done = (st.type == 'directory')
 		? (rmdir(PENDING_FILE) || rename(PENDING_FILE, PENDING_FILE + '.malformed.' + time()))
@@ -1292,9 +1405,13 @@ function activate_network() {
 			'guards and pins committed so far are not loaded yet — retrying on the next tick');
 		return false;
 	}
+	legacy_paid(PENDING_FILE);
 	if (token == 'unreadable')
 		return repair_pending();
-	if (readfile(PENDING_FILE) == token)
+	// The record is read again the way pending_token read it: a directory
+	// refused meanwhile, or anything but our own record there now, matches
+	// nothing, and the debt stays owed.
+	if (_common.read_own(PENDING_FILE) === token)
 		unlink(PENDING_FILE);
 	return true;
 }
@@ -1323,12 +1440,15 @@ function settle_network() {
 // tell" must not read as "nothing to do". Cleared only by a reload the
 // firewall accepted; one it refused leaves it, and the removal fails so that
 // it is tried again while the modules still are installed.
-const FIREWALL_PENDING = _common.RUN_DIR + '/burrow_firewall_pending';
+const FIREWALL_PENDING = _common.PRIVATE_DIR + '/burrow_firewall_pending';
 
 function owe_firewall() {
-	if (!stat(_common.RUN_DIR))
-		mkdir(_common.RUN_DIR, 0o755);
-	return _common.atomic_write(FIREWALL_PENDING, sprintf('%d.%d\n', time(), clock()[1]));
+	return _common.atomic_write(FIREWALL_PENDING, sprintf('%d.%d\n', time(), clock()[1]), 0o600);
+}
+
+function firewall_owed() {
+	let legacy = legacy_owed(FIREWALL_PENDING);
+	return legacy || (_common.dir_usable(FIREWALL_PENDING) && stat(FIREWALL_PENDING) != null);
 }
 
 // Reload the firewall: { code, stdout }. fw4 prints a warning for every option
@@ -1351,7 +1471,7 @@ function reload_firewall() {
 // disk, and a retry that finds nothing left to change still pays it. True
 // when the firewall has everything committed so far (or nothing was owed).
 function activate_firewall() {
-	if (!stat(FIREWALL_PENDING))
+	if (!firewall_owed())
 		return true;
 	let r = reload_firewall();
 	if (r.code != 0) {
@@ -1359,26 +1479,27 @@ function activate_firewall() {
 		return false;
 	}
 	unlink(FIREWALL_PENDING);
+	legacy_paid(FIREWALL_PENDING);
 	return true;
 }
 
 // odhcpd's reload after a removal gave claimed networks back, recorded like
 // the firewall's: written before the dhcp change is committed, cleared only by
 // a reload odhcpd accepted, so a refused one is retried by the next run.
-const ODHCPD_PENDING = _common.RUN_DIR + '/burrow_odhcpd_pending';
+const ODHCPD_PENDING = _common.PRIVATE_DIR + '/burrow_odhcpd_pending';
 
 function owe_odhcpd() {
-	if (!stat(_common.RUN_DIR))
-		mkdir(_common.RUN_DIR, 0o755);
-	return _common.atomic_write(ODHCPD_PENDING, sprintf('%d.%d\n', time(), clock()[1]));
+	return _common.atomic_write(ODHCPD_PENDING, sprintf('%d.%d\n', time(), clock()[1]), 0o600);
 }
 
 function odhcpd_owed() {
-	return stat(ODHCPD_PENDING) != null;
+	let legacy = legacy_owed(ODHCPD_PENDING);
+	return legacy || (_common.dir_usable(ODHCPD_PENDING) && stat(ODHCPD_PENDING) != null);
 }
 
 function odhcpd_paid() {
 	unlink(ODHCPD_PENDING);
+	legacy_paid(ODHCPD_PENDING);
 }
 
 // The current peer endpoint of `iface` as { addr, v6 }, or null when there is
@@ -4022,5 +4143,5 @@ return { MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force,
 	kernel_way_out, config_layers, classify_net, reconcile_endpoint_guard, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
-	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
+	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, firewall_owed, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
 	odhcpd_owed, odhcpd_paid, uninstall };

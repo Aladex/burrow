@@ -545,7 +545,7 @@ function find(d, id) {
 	};
 	let uci = cursor();
 	let path = _common.cache_file_path(_common.load_shared(uci), 'local');
-	eq('the cache file is per provider', path, RUN + '/burrow_servers_local.json');
+	eq('the cache file is per provider', path, RUN + '/burrow/burrow_servers_local.json');
 	unlink(path);
 
 	let served = [ ...fleet(), broken() ];

@@ -1947,7 +1947,7 @@ msgid "Waiting for another list: the server list of %s downloads after it."
 msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:6881
-msgid "Where downloaded server lists are stored. Empty means /tmp."
+msgid "Where downloaded server lists are stored. Empty means /tmp/burrow."
 msgstr ""
 
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:5243

@@ -76,8 +76,8 @@ without releasing one cannot block the next one for good.
 | `/etc/burrow/registrations.json` | the core's record of each instance's key registration: addresses, DNS, serial or device id, expiry, renewal time | yes |
 | `/etc/config/network` | the WireGuard interface (`private_key`, addresses) and its peer; the routing rules, the endpoint guard, `tunlink` | with the rest of the config |
 | `/etc/config/firewall`, `/etc/config/dhcp`, `/etc/iproute2/rt_tables` | the objects of managed routing and IPv6 `auto`, stamped | with the rest of the config |
-| `/tmp/burrow_servers_<id>.json`, `/tmp/burrow_servers_acct_<account>.json` | one server list per provider, shared by its accounts, or per account for a provider whose list is the account's own (`burrow-wireguard`); `cache_dir` when set | no, rebuilt |
-| `/tmp/burrow_*.json`, `/tmp/burrow_*.lock` | fetch progress, apply progress, rotation and watchdog timers, park records, locks | no |
+| `/tmp/burrow/burrow_servers_<id>.json`, `/tmp/burrow/burrow_servers_acct_<account>.json` | one server list per provider, shared by its accounts, or per account for a provider whose list is the account's own (`burrow-wireguard`); `cache_dir` when set | no, rebuilt |
+| `/tmp/burrow/` | the package's private directory (root's, `0700`): fetch progress, apply progress, rotation and watchdog timers, park records, reloads still owed, locks | no |
 
 `/etc/burrow` is removed with the package. Secrets never go into UCI, so they
 stay out of config diffs and of backups other than sysupgrade's own.

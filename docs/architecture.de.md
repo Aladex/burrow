@@ -85,8 +85,8 @@ Freigabe abgebrochen wurde, den nächsten nicht für immer blockiert.
 | `/etc/burrow/registrations.json` | die Notiz des Kerns über die Schlüsselregistrierung jeder Instanz: Adressen, DNS, Seriennummer oder Geräte-ID, Ablauf, Erneuerungszeit | ja |
 | `/etc/config/network` | das WireGuard-Interface (`private_key`, Adressen) und sein Peer; die Routing-Regeln, der Endpoint-Wächter, `tunlink` | mit dem Rest der Konfiguration |
 | `/etc/config/firewall`, `/etc/config/dhcp`, `/etc/iproute2/rt_tables` | die Objekte des verwalteten Routings und von IPv6 `auto`, gestempelt | mit dem Rest der Konfiguration |
-| `/tmp/burrow_servers_<id>.json`, `/tmp/burrow_servers_acct_<account>.json` | eine Serverliste je Anbieter, geteilt von seinen Konten, oder je Konto bei einem Anbieter, dessen Liste dem Konto selbst gehört (`burrow-wireguard`); `cache_dir`, falls gesetzt | nein, wird neu gebaut |
-| `/tmp/burrow_*.json`, `/tmp/burrow_*.lock` | Fortschritt des Ladens und des Verbindens, Rotations- und Watchdog-Timer, Parknotizen, Sperren | nein |
+| `/tmp/burrow/burrow_servers_<id>.json`, `/tmp/burrow/burrow_servers_acct_<account>.json` | eine Serverliste je Anbieter, geteilt von seinen Konten, oder je Konto bei einem Anbieter, dessen Liste dem Konto selbst gehört (`burrow-wireguard`); `cache_dir`, falls gesetzt | nein, wird neu gebaut |
+| `/tmp/burrow/` | das eigene Verzeichnis des Pakets (gehört root, `0700`): Fortschritt des Ladens und des Verbindens, Rotations- und Watchdog-Timer, Parknotizen, noch ausstehende Neuladungen, Sperren | nein |
 
 `/etc/burrow` geht mit dem Paket. Geheimnisse gehören nie in UCI, also bleiben
 sie aus Konfigurations-Diffs und aus allen Backups außer dem von Sysupgrade

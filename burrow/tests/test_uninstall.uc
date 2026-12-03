@@ -51,7 +51,7 @@ const FW_LOG = STATE + '/firewall.log';
 const RA_LOG = STATE + '/odhcpd.log';
 const FW_FAILS = STATE + '/firewall-reload-fails';
 const UBUS_OK = STATE + '/ubus-reload-ok';
-const PENDING = RUN + '/burrow_network_pending';
+const PENDING = RUN + '/burrow/burrow_network_pending';
 
 let fails = 0;
 function ok(l, c, extra) {

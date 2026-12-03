@@ -111,7 +111,7 @@ every instance of every provider.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `cache_dir` | `/tmp` | Directory of the server lists: one file per provider (`burrow_servers_<id>.json`), shared by its accounts, or per account for a provider whose list is the account's own (`burrow_servers_acct_<account>.json`, WireGuard) |
+| `cache_dir` | `/tmp/burrow` | Directory of the server lists: one file per provider (`burrow_servers_<id>.json`), shared by its accounts, or per account for a provider whose list is the account's own (`burrow_servers_acct_<account>.json`, WireGuard). Only a regular file of root's with one link is read there, and the directory must be writable by root: on a read-only mount a list reads as no list. A path with a `..` component is refused. A directory that resolves to the package's own private directory (`/tmp/burrow`, through a symlink to it or to a parent) is treated as that directory. A directory set here keeps its lists across the daemon's start-up cleanup, which removes the lists an earlier version left in `/tmp` only while this option is empty |
 | `cache_refresh_interval` | `21600` | Seconds between background refreshes, 60 to 604800, counted from when the list was last fetched. The daemon restarts on every config change; on a start it refreshes only a list that is missing, unreadable or older than this, and leaves a younger one alone until the interval has passed |
 | `config_version` | stamped | Internal: the schema version burrow's own migrations key on. Do not edit |
 

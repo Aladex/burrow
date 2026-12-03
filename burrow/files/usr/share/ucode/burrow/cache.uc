@@ -47,7 +47,8 @@ function read_fetch_status(id) {
 	let path = _common.fetch_status_path(id);
 	if (!path)
 		return null;
-	let raw = readfile(path);
+	// Only this process's user's own file (burrow.common read_own).
+	let raw = _common.read_own(path);
 	if (!raw)
 		return null;
 	try {
@@ -625,8 +626,13 @@ function cache_generation(path, doc) {
 // peak, for 18k servers) — enough to push a refresh past what small routers
 // have.
 // Atomic like atomic_write(): a temp file, renamed over the old one once it
-// is complete, so readers never see a partial cache.
+// is complete, so readers never see a partial cache. Like every writer, it
+// writes nothing in the private directory while that cannot be used
+// (burrow.common dir_usable): looked at before the temp file is made and
+// again before the rename, since a list takes a while to write.
 function write_streamed(path, doc) {
+	if (!_common.dir_usable(path))
+		return false;
 	let fh = null, tmp = null;
 	for (let n = 0; n < 1000 && !fh; n++) {
 		tmp = sprintf('%s.tmp.%d.%d', path, time(), n);
@@ -644,7 +650,7 @@ function write_streamed(path, doc) {
 	// Every byte must be on disk before the rename (burrow.common write_landed).
 	if (!_common.write_landed(fh, tmp, size))
 		ok = false;
-	if (!ok || !rename(tmp, path)) {
+	if (!ok || !_common.dir_usable(path) || !rename(tmp, path)) {
 		unlink(tmp);
 		return false;
 	}
@@ -731,6 +737,10 @@ function fetch_and_build(prov, path, opts) {
 			if (prov.capabilities.tiered === true)
 				doc.fetched_tier = (opts && type(opts.fetched_tier) == 'int') ? opts.fetched_tier : null;
 			if (!write_cache(doc, path)) {
+				// The private directory became unusable meanwhile: said as such.
+				let refused = _common.dir_refusal(path);
+				if (refused != null)
+					return { error: 'the private directory cannot be used: ' + refused };
 				// The old list stays usable (write_streamed never touches it on a
 				// failure); the status says why the new one is not there, and the
 				// next refresh is at its usual time.

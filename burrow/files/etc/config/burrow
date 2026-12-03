@@ -13,7 +13,7 @@
 # root-only state file under /etc/burrow/accounts, and the WireGuard private
 # key lives on the managed interface in /etc/config/network.
 config globals 'globals'
-	# Server-list cache directory (empty = /tmp) and background refresh
+	# Server-list cache directory (empty = /tmp/burrow) and background refresh
 	# period in seconds, shared by every instance.
 	option cache_dir ''
 	option cache_refresh_interval '21600'

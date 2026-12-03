@@ -211,5 +211,5 @@ than the interval — renews key registrations ahead of their expiry, runs the
 rotation clock and the watchdog, and makes one pass over the tunnels' own
 path. A config change restarts it (`procd_add_reload_trigger`); the restart
 leaves a list younger than the interval alone. The rotation clock and the
-watchdog timers are kept in `/tmp/burrow_rotate_state*.json` so a restart does
+watchdog timers are kept in `/tmp/burrow/burrow_rotate_state*.json` so a restart does
 not reset them or fire a spurious rotation.

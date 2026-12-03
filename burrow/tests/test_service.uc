@@ -489,7 +489,7 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 //    clock — losing last_attempt would make the daemon rotate again on the very
 //    next tick.
 {
-	let state_path = RUN + '/burrow_rotate_state_main.json';
+	let state_path = RUN + '/burrow/burrow_rotate_state_main.json';
 	unlink(state_path);
 	_rotate.mark_attempt(1000, 'main');
 	_rotate.record({ degraded_since: 2000 }, 'main');
@@ -507,7 +507,7 @@ const cache_refreshed_at = _service.cache_refreshed_at,
 //    silently drops the other one's field. Proven with a REAL second ucode
 //    process, because an in-process test cannot exercise flock() at all.
 {
-	let state_path = RUN + '/burrow_rotate_state_main.json';
+	let state_path = RUN + '/burrow/burrow_rotate_state_main.json';
 	let state_lock_path = RUN + '/burrow_rotate_state_main.lock';
 	let child_script = RUN + '/burrow_record_child.uc';
 	unlink(state_path);

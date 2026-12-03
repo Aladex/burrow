@@ -58,9 +58,12 @@ const bring_up = _apply.bring_up,
 
 // Per-instance state/lock paths, named after the instance; null without a
 // valid name. All under RUN_DIR (tmpfs): nothing here outlives a reboot.
+// The state is in the private directory (burrow.common PRIVATE_DIR), read
+// only as this process's user's own file (read_own); while that directory
+// cannot be used there is no state, and none is written.
 function state_path(instance) {
 	let n = validate_instance(instance);
-	return n ? _common.RUN_DIR + '/burrow_rotate_state_' + n + '.json' : null;
+	return n ? _common.PRIVATE_DIR + '/burrow_rotate_state_' + n + '.json' : null;
 }
 
 // How long one rotation may take, rollback and WAN recovery included: it
@@ -124,7 +127,7 @@ function plan_candidates(cache, settings, current_gateway, limit) {
 // Persisted { last_attempt, last_success, server, updated_at } or null.
 function read_state(instance) {
 	let path = state_path(instance);
-	let f = path ? readfile(path) : null;
+	let f = path ? _common.read_own(path) : null;
 	if (!f)
 		return null;
 	try {
@@ -146,15 +149,19 @@ function record(fields, instance) {
 	// A state update normally holds the lock for only a few milliseconds.
 	// Wait through a stale lock's 30-second reclamation window instead of
 	// silently dropping rotation or watchdog metadata.
+	// No lock can be had at all (burrow.common lock_refused): nothing to
+	// wait for, and the reason is said once by the private directory's
+	// own line.
 	for (let i = 0; i < 1550 && !lock; i++) {
 		lock = acquire_lock(state_lock_path(instance), 30);
-		if (!lock && _common.stop_requested())
+		if (!lock && (_common.stop_requested() || _common.lock_refused() != null))
 			break;
 		if (!lock)
 			sleep(20);
 	}
 	if (!lock) {
-		log('could not lock rotation state for ' + name);
+		if (_common.lock_refused() == null)
+			log('could not lock rotation state for ' + name);
 		return null;
 	}
 
@@ -676,6 +683,9 @@ function uplink_reconcile(uci) {
 	if (_common.uninstall_held())
 		return { skipped: 'the package is being removed' };
 	let lock = acquire_lock(UPLINK_LOCK, 60);
+	let refused = lock ? null : _common.lock_refused();
+	if (refused != null)
+		return { skipped: 'the private directory cannot be used: ' + refused };
 	if (!lock)
 		return { skipped: 'already running' };
 	let out = {};

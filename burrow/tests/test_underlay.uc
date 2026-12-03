@@ -258,12 +258,12 @@ function reset(cfg, dump, k, routes) {
 	unlink(IFUP_LOG);
 	unlink(IFDOWN_LOG);
 	for (let n in [ 'main', 'media' ]) {
-		unlink(RUN + '/burrow_uplink_' + n + '.json');
+		unlink(RUN + '/burrow/burrow_uplink_' + n + '.json');
 		unlink(RUN + '/burrow_rotate_' + n + '.lock');
 	}
 	unlink(RUN + '/burrow_rotate_main.lock');
 	unlink(RUN + '/burrow_uplink.lock');
-	unlink(RUN + '/burrow_network_pending');
+	unlink(RUN + '/burrow/burrow_network_pending');
 	// What netifd runs with at the start: exactly what the config holds.
 	LOADED = loaded_now();
 	RELOADS = 0;
@@ -568,7 +568,7 @@ function env_of(uci, name) {
 	// ...and then it is handed to P3.
 	let st = _underlay.park_state('media');
 	st.last_leak = time() - _cmn.WATCHDOG_COOLDOWN_BASE - 1;
-	writefile(RUN + '/burrow_uplink_media.json', sprintf('%J', st));
+	writefile(RUN + '/burrow/burrow_uplink_media.json', sprintf('%J', st));
 	out = _rotate.uplink_reconcile(cursor());
 	eq('P4: after the backoff it comes back through P3', out.media, 'brought up');
 	eq('P4: pinned this time', media().tunlink, 'dslite');
@@ -765,7 +765,7 @@ function env_of(uci, name) {
 	DUMP = router({ burrow: ifc('burrow', 'wireguard', null, [], { up: false }) });
 	let st = _underlay.park_state('main');
 	st.last_leak = time() - _cmn.WATCHDOG_COOLDOWN_BASE - 1;
-	writefile(RUN + '/burrow_uplink_main.json', sprintf('%J', st));
+	writefile(RUN + '/burrow/burrow_uplink_main.json', sprintf('%J', st));
 	eq('B2b: while the route still goes into a tunnel it stays down', _rotate.uplink_reconcile(cursor()).main, 'leak backoff');
 	eq('B2b: no ifup', ifups(), []);
 	// The route is sane again (main via the SIM): it comes back, still unpinned.
@@ -804,7 +804,7 @@ function env_of(uci, name) {
 	// Pause over but the route still bad: still held.
 	let lst = _underlay.park_state('main');
 	lst.last_leak = time() - _cmn.WATCHDOG_COOLDOWN_BASE - 1;
-	writefile(RUN + '/burrow_uplink_main.json', sprintf('%J', lst));
+	writefile(RUN + '/burrow/burrow_uplink_main.json', sprintf('%J', lst));
 	ok('H1: after the pause, a still-unsafe route keeps it held', _rotate.rotate(cursor(), 'main').held == true &&
 		length(ifups()) == 0);
 	// Route sane and pause over: the same scheduled rotation recovers it.
@@ -883,7 +883,7 @@ function env_of(uci, name) {
 
 	// The debt cannot even be recorded: paid on the spot, or nothing starts.
 	uci = reset(config({ g_main: main_guard }), router());
-	mkdir(RUN + '/burrow_network_pending');       // a directory: the record cannot be written
+	mkdir(RUN + '/burrow/burrow_network_pending');       // a directory: the record cannot be written
 	RELOAD_FAIL = 1;
 	ok('B1: an unrecordable debt whose reload fails starts nothing', !_apply.bring_up('pv_media', uci) &&
 		length(ifups()) == 0);
@@ -903,27 +903,27 @@ function env_of(uci, name) {
 	_rotate.uplink_reconcile(cursor());
 	eq('B1: and the next unchanged reconciles reload nothing', RELOADS, n0);
 	// A directory that is not empty is renamed aside, not emptied.
-	mkdir(RUN + '/burrow_network_pending');
-	writefile(RUN + '/burrow_network_pending/keep', 'x');
+	mkdir(RUN + '/burrow/burrow_network_pending');
+	writefile(RUN + '/burrow/burrow_network_pending/keep', 'x');
 	ok('B1: a non-empty one is owed as well', _routing.network_pending());
 	ok('B1: and settled by a successful reload', _routing.activate_network() && !_routing.network_pending());
-	let aside = filter(lsdir(RUN) || [], (f) => index(f, 'burrow_network_pending.malformed.') == 0);
+	let aside = filter(lsdir(RUN + '/burrow') || [], (f) => index(f, 'burrow_network_pending.malformed.') == 0);
 	eq('B1: by moving it aside, contents intact', length(aside) == 1 &&
-		readfile(RUN + '/' + aside[0] + '/keep'), 'x');
+		readfile(RUN + '/burrow/' + aside[0] + '/keep'), 'x');
 	for (let f in aside) {
-		unlink(RUN + '/' + f + '/keep');
-		rmdir(RUN + '/' + f);
+		unlink(RUN + '/burrow/' + f + '/keep');
+		rmdir(RUN + '/burrow/' + f);
 	}
 	// A writer replaces the malformed thing with a real record while the
 	// reload runs: that record is newer debt and survives the repair.
-	mkdir(RUN + '/burrow_network_pending');
+	mkdir(RUN + '/burrow/burrow_network_pending');
 	DURING_RELOAD = function() {
-		rmdir(RUN + '/burrow_network_pending');
+		rmdir(RUN + '/burrow/burrow_network_pending');
 		_routing.mark_network_pending();
 	};
 	_routing.activate_network();
 	ok('B1: a record written during the repairing reload stays owed', _routing.network_pending());
-	unlink(RUN + '/burrow_network_pending');
+	unlink(RUN + '/burrow/burrow_network_pending');
 
 	// A missing run directory is created rather than read as "nothing owed".
 	let rd = RUN + '/missing-run-' + time();
@@ -1131,7 +1131,7 @@ function env_of(uci, name) {
 }
 
 for (let n in [ 'main', 'media' ])
-	unlink(RUN + '/burrow_uplink_' + n + '.json');
+	unlink(RUN + '/burrow/burrow_uplink_' + n + '.json');
 unlink(IFUP_LOG);
 unlink(IFDOWN_LOG);
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL UNDERLAY TESTS PASSED');

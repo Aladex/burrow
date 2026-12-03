@@ -738,5 +738,38 @@ ok('the old generation still recorded: the wait ends without an identity', r.run
 		[ lines, answers ]);
 }
 
+// Said once while it lasts, and once more when it comes back after a tick
+// whose job could use the directory: taken for three ticks, free for one,
+// taken for two.
+{
+	const Cm = require('burrow.common');
+	healthy();
+	let logf = W + '/daemon-again.log';
+	unlink(logf);
+	Cm.log_to(logf);
+	// The daemon used the directory before.
+	sh('rm -rf ' + RUN + '/burrow');
+	Cm.private_path('used');
+	let j = filter(R.tick_jobs(cursor()), (x) => x.key == 'instance main')[0];
+	let rec0 = R.io.recovered;
+	R.io.recovered = (n, res) => null;
+	let found = [];
+	for (let taken in [ true, true, true, false, true, true ]) {
+		sh('rm -rf ' + RUN + '/burrow' + (taken ? '; : > ' + RUN + '/burrow' : ''));
+		let out = sh(sprintf('PVT_REC_JOB=1 PVT_REC_JOB_LOG=%s %s %s -S %s', logf, getenv('UCODE'), getenv('PVT_UCODE_L'),
+			sourcepath()));
+		let a = null;
+		try { a = json(trim(out)); } catch (e) { a = { raw: out }; }
+		push(found, (type(a) == 'object') ? a.private : a);
+		j.done(a);
+	}
+	R.io.recovered = rec0;
+	Cm.log_to('/dev/stderr');
+	sh('rm -rf ' + RUN + '/burrow');
+	let lines = filter(split(readfile(logf) || '', '\n'), (l) => index(l, 'the private directory cannot be used') >= 0);
+	ok(sprintf('taken for three ticks, free for one, taken for two: said twice in the daemon\'s log (%d lines), the free ' +
+		'tick\'s job having used the directory', length(lines)), length(lines) == 2 && found[3] === '', [ lines, found ]);
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL RECONCILE TESTS PASSED');
 exit(fails ? 1 : 0);

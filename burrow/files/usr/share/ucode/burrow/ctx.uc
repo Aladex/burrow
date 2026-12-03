@@ -89,6 +89,16 @@ function run_dir(opts) {
 	return (opts && opts.run_dir) || _common.RUN_DIR;
 }
 
+// The directory of the files a context writes in the run directory and reads
+// back (a command's input, an HTTP request's headers, body and errors, the
+// provider's progress): the private directory of the run directory in force
+// (burrow.common PRIVATE_DIR, where no other user can make a name), or null
+// while it cannot be used; then nothing is staged and the call fails.
+function files_dir(opts) {
+	let d = run_dir(opts) + '/burrow';
+	return (d != _common.PRIVATE_DIR || _common.dir_usable(d + '/x')) ? d : null;
+}
+
 // JSON round trip: what crosses the boundary is JSON-shaped, and a copy keeps
 // a provider from holding a live reference into the core's data.
 function clone(v) {
@@ -399,9 +409,10 @@ function clean_line(id, opts, msg) {
 // would have to be filled before the tool starts, and a pipe holds as little
 // as one page: input beyond that blocks the writer forever, with nothing
 // running to drain it and no timeout that applies yet. A file has no such
-// capacity. It is created 0600 on the run directory (tmpfs on a router, so
-// never flash), holds what the provider's own 0600 secret file holds anyway,
-// and is deleted as soon as the tool has exited.
+// capacity. It is created 0600 in the private directory of the run
+// directory (files_dir: tmpfs on a router, so never flash), holds what the
+// provider's own 0600 secret file holds anyway, and is deleted as soon as
+// the tool has exited.
 //
 // popen() goes through /bin/sh, but the shell only ever sees the fixed,
 // quoted argument list validate_exec() allowed plus the quoted path of that
@@ -410,7 +421,8 @@ function run_tool(argv, stdin, dir) {
 	let input = (stdin == null) ? '' : '' + stdin;
 	if (length(input) > MAX_EXEC_STDIN)
 		return { code: 126, stdout: '', error: 'exec: stdin is larger than ' + MAX_EXEC_STDIN + ' bytes' };
-	let inpath = private_file(dir || _common.RUN_DIR, 'burrow_exec_stdin', input);
+	let d = dir || files_dir(null);
+	let inpath = d ? private_file(d, 'burrow_exec_stdin', input) : null;
 	if (!inpath)
 		return { code: 126, stdout: '', error: 'exec: could not stage stdin' };
 	let cmd = join(' ', map(argv, _common.sh_quote)) +
@@ -430,7 +442,7 @@ function exec_checked(opts, argv, stdin) {
 	let problems = C.validate_exec(argv);
 	if (length(problems))
 		return { code: 126, stdout: '', error: problems[0] };
-	return run_tool(argv, stdin, run_dir(opts));
+	return run_tool(argv, stdin, files_dir(opts));
 }
 
 // ── http ─────────────────────────────────────────────────────────────────
@@ -536,14 +548,14 @@ function http_attempt(opts, req, method, timeout) {
 	let body = payload ? payload.text : null;
 	let done = function(res) { return { res: res, code: null, answered: false }; };
 
-	let rd = run_dir(opts);
+	let rd = files_dir(opts);
 	let temps = [];
 	let cleanup = function() {
 		for (let t in temps)
 			unlink(t);
 	};
 	let staged = function(stem, data) {
-		let p = private_file(rd, stem, data);
+		let p = rd ? private_file(rd, stem, data) : null;
 		if (p)
 			push(temps, p);
 		return p;
@@ -983,7 +995,9 @@ function make(opts) {
 			if (substr(key, 0, 5) == 'acct_' && _common.account_dead(substr(key, 5)))
 				return;
 			rec.updated_at = _common.iso_ts();
-			write_private(run_dir(opts) + '/burrow_' + key + '_fetch_status.json', sprintf('%J', rec));
+			let fd = files_dir(opts);
+			if (fd)
+				write_private(fd + '/burrow_' + key + '_fetch_status.json', sprintf('%J', rec));
 		},
 		now: function() {
 			return opts.now ? opts.now() : time();

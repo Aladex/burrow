@@ -163,13 +163,29 @@ function load_json(path) {
 	}
 }
 
+// The JSON object in a file of the private directory, read as every state
+// file there is (burrow.common read_own): only a regular file of ours with
+// one link, opened without blocking; null otherwise.
+function load_own(path) {
+	let raw = (path != null) ? _common.read_own(path) : null;
+	if (raw == null)
+		return null;
+	try {
+		let v = json(raw);
+		return (type(v) == 'object') ? v : null;
+	} catch (e) {
+		return null;
+	}
+}
+
 // Whether stored record `a` is still `b` (both none, or the same
 // registration of the same provider and account, registered at the same
-// time).
+// time, of the same generation of the store: two records stored within one
+// second, the same registration in both, are still two).
 function same_record(a, b) {
 	if (a == null || b == null)
 		return a == null && b == null;
-	let key = (r) => sprintf('%J', [ r.provider, r.account || null, r.registration, r.registered_at ]);
+	let key = (r) => sprintf('%J', [ r.provider, r.account || null, r.registration, r.registered_at, r.gen ]);
 	return key(a) == key(b);
 }
 
@@ -287,7 +303,7 @@ function debt_path(name) {
 
 // The recovery state of instance `name`, as read (for the status).
 function state(name) {
-	return _common.validate_instance(name) ? load_json(state_path(name)) : null;
+	return _common.validate_instance(name) ? load_own(state_path(name)) : null;
 }
 
 const MONTHS = [ 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec' ];
@@ -428,7 +444,7 @@ function others_of(ps, name, now) {
 			names[m[1]] = true;
 	}
 	for (let o in keys(names)) {
-		let os = load_json(state_path(o)) || {};
+		let os = load_own(state_path(o)) || {};
 		for (let e in ((type(os.engines) == 'array') ? os.engines : []))
 			if (type(e) == 'object' && type(e.pid) == 'int')
 				push(out, { pid: e.pid, first: (type(e.first) == 'int') ? e.first : null,
@@ -474,7 +490,7 @@ function step(uci, name) {
 	// process's memory (the daemon's, carried from job to job) has it.
 	let debt = function(reason, cause) {
 		let mark = debt_path(name);
-		if (said[name] !== cause && (mark == null || readfile(mark) !== cause)) {
+		if (said[name] !== cause && (mark == null || _common.read_own(mark) !== cause)) {
 			io.log(sprintf('%s: recovery (%s): %s; nothing done', name, reason || 'state', cause));
 			if (mark != null)
 				_common.atomic_write(mark, cause, 0o600);
@@ -611,7 +627,10 @@ function step(uci, name) {
 	let run_gen = (intent.run === true && E.is_gen(intent.gen)) ? intent.gen : null;
 	// For a give-up and for exits, also the generation the reconcile holds
 	// out for the backoff (its intent names it): it is still the one
-	// intended.
+	// intended. A backed-off intent that names none (the credentials were
+	// cleared, or the provider went, during the backoff: no generation can
+	// run when it ends) holds nothing out: its give-up is dropped without a
+	// word and no ladder runs; the instance's status says why it is down.
 	let held_gen = (intent.run === false && intent.reason === require('burrow.reconcile').BACKED_OFF &&
 		E.is_gen(intent.gen)) ? intent.gen : null;
 	let down_gen = (run_gen != null) ? run_gen : held_gen;

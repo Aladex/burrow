@@ -949,6 +949,8 @@ function commit_activation(name, claims, tun, epoch) {
 	let lock = null;
 	for (let waited = 0; waited < LOCK_WAIT_MS && !lock; waited += 20) {
 		lock = _common.acquire_owned_lock(LOCK);
+		if (!lock && _common.lock_refused() != null)
+			return { ok: false, why: 'the private directory cannot be used: ' + _common.lock_refused() };
 		if (!lock)
 			sleep(20);
 	}
@@ -979,10 +981,13 @@ function under_lock(fn, wait_ms) {
 	let lock = null;
 	for (let waited = 0; !lock; waited += 20) {
 		lock = _common.acquire_owned_lock(LOCK);
-		if (lock || waited >= wait_ms || _common.expired())
+		if (lock || waited >= wait_ms || _common.expired() || _common.lock_refused() != null)
 			break;
 		sleep(20);
 	}
+	let refused = lock ? null : _common.lock_refused();
+	if (refused != null)
+		return { held: false, why: 'the private directory cannot be used: ' + refused };
 	if (!lock)
 		return { held: false };
 	return { held: true, value: _common.holding(lock, fn) };
@@ -996,8 +1001,8 @@ function lift_backoff(name) {
 	for (let waited = 0; waited < LOCK_WAIT_MS && !lock; waited += 20) {
 		lock = _common.acquire_owned_lock(LOCK);
 		// Never past the deadline in force (the recovery runs in a job of
-		// the daemon's tick).
-		if (!lock && _common.expired())
+		// the daemon's tick), and not while no lock can be had at all.
+		if (!lock && (_common.expired() || _common.lock_refused() != null))
 			break;
 		if (!lock)
 			sleep(20);

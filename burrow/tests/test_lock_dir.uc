@@ -18,11 +18,14 @@
 'use strict';
 
 import { writefile, readfile, mkdir, popen, unlink, stat, lstat, lsdir, chmod } from 'fs';
+import { cursor } from 'uci';
 
 const RUN = getenv('BURROW_RUN_DIR');
 const PRIV = RUN + '/burrow';
 const W = RUN + '/lock-dir-test';
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+// The pids of the helper processes a planted case started.
+const HELPERS = W + '/helpers';
 
 let fails = 0;
 function ok(label, cond, detail) {
@@ -68,17 +71,33 @@ function takers() {
 	};
 }
 
+// ── a child of the daemon's tick: the endpoint underlay's reconcile ────
+if (getenv('PVT_TICK_CHILD') != null) {
+	const C = require('burrow.common');
+	global.MOCK_UCI = { burrow: {}, network: {}, firewall: {}, dhcp: {} };
+	C.drop_inherited_locks();
+	C.log_to(getenv('PVT_TICK_CHILD'));
+	printf('%J\n', require('burrow.rotate').uplink_reconcile(cursor()));
+	exit(0);
+}
+
 // ── the child: plant, then take ─────────────────────────────────────────
 if (getenv('PVT_LOCK_CASE') != null) {
 	const C = require('burrow.common');
 	global.MOCK_UCI = { burrow: {}, network: {}, firewall: {}, dhcp: {} };
 	let t = takers()[getenv('PVT_LOCK_CASE')];
 	let path = t[0], plant = getenv('PVT_LOCK_PLANT');
+	// Each helper process started here is noted by its pid (HELPERS): the
+	// parent ends those, and only those.
+	let note = function(pid) {
+		writefile(HELPERS, (readfile(HELPERS) || '') + pid + '\n');
+		return pid;
+	};
 	// A process that runs, named as 0.1.x named a lock's owner.
-	let live = () => C.process_identity(trim(sh('/bin/sleep 9.4411 >/dev/null 2>&1 & echo $!')));
+	let live = () => C.process_identity(note(trim(sh('/bin/sleep 9.4411 >/dev/null 2>&1 & echo $!'))));
 	// A file held under flock by a process that runs.
 	let held = function(f) {
-		sh(sprintf(': >> %s; (flock -x 9; exec /bin/sleep 9.4412) 9<%s >/dev/null 2>&1 &', f, f));
+		note(trim(sh(sprintf(': >> %s; (flock -x 9; exec /bin/sleep 9.4412) 9<%s >/dev/null 2>&1 & echo $!', f, f))));
 		sleep(300);
 	};
 	sh(sprintf('rm -f %s %s.flk', path, path));
@@ -119,7 +138,10 @@ let child = function(taker, plant) {
 	let t0 = ms();
 	sh('timeout -k 1 5 ' + cmd + ' >' + W + '/child.out 2>&1 </dev/null');
 	let took = ms() - t0;
-	sh("pkill -KILL -f '^/bin/sleep 9[.]441[12]$'; true");
+	for (let pid in split(trim(readfile(HELPERS) || ''), '\n'))
+		if (match(pid, /^[0-9]+$/))
+			sh('kill -KILL ' + pid + ' 2>/dev/null; true');
+	unlink(HELPERS);
 	let path = takers()[taker][0];
 	sh(sprintf('rm -f %s %s.flk %s/named %s/heldfile; rm -rf %s', path, path, W, W, PRIV));
 	let out = readfile(W + '/child.out') || '';
@@ -230,6 +252,86 @@ for (let n in keys(takers())) {
 		index(readfile(logf) || '', 'the private directory cannot be used') >= 0, [ t, busy, readfile(logf) ]);
 	if (t != null)
 		C.release_owned_lock(t);
+}
+
+// Said once per cause, and again once the directory was used in between,
+// where the only use of it is a lock: refused twice, a lock taken, refused
+// twice again.
+{
+	let logf = W + '/said-lock.log';
+	unlink(logf);
+	C.log_to(logf);
+	C.private_path('used');
+	let take = function() {
+		let t = C.acquire_owned_lock(RUN + '/burrow_x.lock');
+		if (t)
+			C.release_owned_lock(t);
+		return t != null;
+	};
+	sh('rm -rf ' + PRIV + '; : > ' + PRIV);
+	let a = [ take(), take() ];
+	sh('rm -f ' + PRIV);
+	push(a, take());
+	sh('rm -rf ' + PRIV + '; : > ' + PRIV);
+	push(a, take(), take());
+	C.log_to('/dev/stderr');
+	sh('rm -f ' + PRIV);
+	let lines = filter(split(readfile(logf) || '', '\n'), (l) => index(l, 'the private directory cannot be used') >= 0);
+	ok(sprintf('refused twice, a lock taken, refused twice again: said once each time (%d lines)', length(lines)),
+		length(lines) == 2 && sprintf('%J', a) == '[ false, false, true, false, false ]', [ a, lines ]);
+}
+
+// Every taker refused because the private directory cannot be used says
+// that, at once: not "already running" or "try again", and without waiting
+// out its bound (5 s where it has one).
+{
+	const PUB = require('burrow.publish');
+	const RG = require('burrow.registration');
+	const ROT = require('burrow.rotate');
+	global.MOCK_UCI = { burrow: {}, network: {}, firewall: {}, dhcp: {} };
+	let rpc = loadfile(global.RPCD)();
+	let logf = W + '/takers.log';
+	unlink(logf);
+	C.log_to(logf);
+	sh('rm -rf ' + PRIV);
+	C.private_path('used');
+	sh('rm -rf ' + PRIV + '; : > ' + PRIV);
+	let timed = function(fn) {
+		let t0 = ms();
+		let r = fn();
+		return { ms: ms() - t0, r: r };
+	};
+	let said = (t) => index(sprintf('%J', t), 'the private directory cannot be used: ' + PRIV + ' is not a directory') >= 0;
+	let ap = timed(() => require('burrow.apply').run_apply('main'));
+	let wr = timed(() => rpc.burrow.apply.call({ args: { instance: 'main' } }));
+	let up = timed(() => ROT.uplink_reconcile(cursor()));
+	let rs = timed(() => ROT.record({ last_recover: 1 }, 'main'));
+	let inst = timed(() => RG.with_instance('main', () => 'ran', 5000));
+	let pub = timed(() => PUB.under_lock(() => 'ran', 5000));
+	let act = timed(() => PUB.commit_activation('main', {}, 'pv_main', 1));
+	let lift = timed(() => PUB.lift_backoff('main'));
+	C.log_to('/dev/stderr');
+	sh('rm -f ' + PRIV);
+	let log = readfile(logf) || '';
+	ok(sprintf('the apply: skipped, saying why, at once (%d ms)', ap.ms), ap.r != null && ap.r.skipped === true &&
+		said(ap.r.reason) && index(ap.r.reason, 'already running') < 0 && ap.ms < 1000, ap);
+	ok(sprintf('a write through rpcd: refused, saying why, at once (%d ms)', wr.ms), wr.r != null &&
+		wr.r.code == 'unavailable' && said(wr.r.error) && index(wr.r.error, 'try again') < 0 && wr.ms < 1000, wr);
+	ok(sprintf('the endpoint underlay\'s reconcile: skipped, saying why, at once (%d ms)', up.ms), up.r != null &&
+		said(up.r.skipped) && up.ms < 1000, up);
+	ok(sprintf('the rotation state\'s record: nothing recorded, at once (%d ms), the log saying why and not that the state ' +
+		'was locked', rs.ms), rs.r == null && rs.ms < 1000 && index(log, 'the private directory cannot be used') >= 0 &&
+		index(log, PRIV + ' is not a directory') >= 0 && index(log, 'could not lock rotation state') < 0,
+		[ rs, log ]);
+	ok(sprintf('the instance\'s operation: refused as unavailable, saying why, at once (%d ms of its 5 s)', inst.ms),
+		type(inst.r) == 'object' && inst.r.ok === false && inst.r.error.code == 'unavailable' && said(inst.r.error.message) &&
+		inst.ms < 1000, inst);
+	ok(sprintf('the publication: not held, saying why, at once (%d ms of its 5 s)', pub.ms), type(pub.r) == 'object' &&
+		pub.r.held === false && said(pub.r.why) && pub.ms < 1000, pub);
+	ok(sprintf('an activation\'s commit under the publication lock: refused, saying why, at once (%d ms)', act.ms),
+		type(act.r) == 'object' && act.r.ok === false && said(act.r.why) && act.ms < 1000, act);
+	ok(sprintf('the lift of a backoff under the publication lock: not lifted, at once (%d ms)', lift.ms), lift.r === false &&
+		lift.ms < 1000, lift);
 }
 
 // ── the previous version's lock, and the drain of an upgrade ────────────
@@ -370,11 +472,70 @@ const MOD = 'pkgtest' + split(readfile('/proc/self/stat') || '0', ' ')[0] + 'bur
 	ok('a tick starts it when none runs, not while the last one runs, and again once it has ended', d1 === true &&
 		d2 === false && d3 === false && d4 === false && d5 === false && d6 === true, [ d1, d2, d3, d4, d5, d6 ]);
 	ok('one that has run 360 s is said once', length(said) == 1 && index(said[0] || '', 'the uplink job') >= 0, said);
+	slot.task = 'u2';
+	alive.u2 = true;
+	let d7 = due(100 + 420 + 360), d8 = due(100 + 420 + 390);
+	ok('the next job of the slot that runs as long is a new one: said too, once', d7 === false && d8 === false &&
+		length(said) == 2 && index(said[1] || '', 'the uplink job') >= 0, said);
 	let daemon = readfile(HERE + '/../files/usr/bin/burrow-service') || '';
 	ok('the daemon starts the endpoint underlay\'s reconcile only when it is due',
 		index(daemon, '\tif (_service.job_due(uplink_job, running, _common.clock.now(), log, ') >= 0 &&
 		index(daemon, '\t\tuplink_job.task = run_task(function() { _rotate.uplink_reconcile(); });\n') >= 0 &&
 		length(split(daemon, '_rotate.uplink_reconcile()')) == 2, null);
+}
+
+// ── the private directory's problem, said by the daemon ─────────────────
+// The daemon says it at its tick, once per cause and again after the
+// directory was usable in between; the children it starts (the endpoint
+// underlay's reconcile here) say nothing of it, however many. Each child is
+// a process of its own that begins as the daemon's begins (burrow-service
+// run_task: the daemon's locks let go first), so it knows nothing of what
+// the daemon already said.
+{
+	const S = require('burrow.service');
+	// Ticks of the daemon; before each, `plan[i]` says what is at the
+	// private directory's name: 'taken' (a file), or 'taken-after' (the
+	// directory there at the tick's own check, the name taken by a file
+	// before the child runs).
+	let daemon_ticks = function(plan, logf) {
+		unlink(logf);
+		C.log_to(logf);
+		// The daemon's check at its tick (burrow.common private_check).
+		let check = () => (type(C.private_check) == 'function') ? C.private_check() : null;
+		sh('rm -rf ' + PRIV);
+		check();
+		let slot = {}, answers = [];
+		for (let p in plan) {
+			sh('rm -rf ' + PRIV + ((p == 'taken') ? '; : > ' + PRIV : ''));
+			check();
+			if (p == 'taken-after')
+				sh('rm -rf ' + PRIV + '; : > ' + PRIV);
+			if (!S.job_due(slot, (t) => false, C.clock.now(), C.log, 'the endpoint underlay\'s reconcile'))
+				continue;
+			let out = sh(sprintf('timeout -k 1 10 env PVT_TICK_CHILD=%s %s %s -S %s </dev/null', logf, getenv('UCODE'),
+				getenv('PVT_UCODE_L'), sourcepath()));
+			let a = null;
+			try { a = json(trim(out)); } catch (e) { a = { raw: out }; }
+			push(answers, a);
+		}
+		C.log_to('/dev/stderr');
+		sh('rm -rf ' + PRIV);
+		let lines = filter(split(readfile(logf) || '', '\n'), (l) => index(l, 'the private directory cannot be used') >= 0);
+		return { lines: lines, answers: answers };
+	};
+	let skipped = (r) => length(filter(r.answers, (a) => type(a) == 'object' && type(a.skipped) == 'string' &&
+		index(a.skipped, 'the private directory cannot be used') == 0)) == 3;
+	let r = daemon_ticks([ 'taken', 'taken', 'taken' ], W + '/ticks.log');
+	ok(sprintf('three ticks, the name taken, a reconcile child each: the problem said once in the daemon\'s log (%d lines)',
+		length(r.lines)), length(r.lines) == 1 && skipped(r), r);
+	r = daemon_ticks([ 'taken-after', 'taken', 'taken' ], W + '/ticks-after.log');
+	ok(sprintf('the name taken after the tick\'s check, before its child takes the lock: the child says nothing, the next ' +
+		'tick says it (%d lines for three ticks)', length(r.lines)), length(r.lines) == 1 && skipped(r), r);
+	let daemon = readfile(HERE + '/../files/usr/bin/burrow-service') || '';
+	let at = index(daemon, '\nfunction tick() {\n');
+	let check = index(daemon, '\t_common.private_check();\n');
+	ok('the daemon checks the private directory first thing at every tick', at > 0 && check > at &&
+		check < index(daemon, '\tlet uci = cursor();\n', at) && length(split(daemon, 'private_check(')) == 2);
 }
 
 sh('rm -rf ' + W + ' ' + PRIV);

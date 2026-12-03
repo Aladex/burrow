@@ -89,18 +89,21 @@ const ESCAPE = 'set nohostroute=1 on the interface if you route the endpoint you
 // On tmpfs: they say why an instance is waiting and keep that from being
 // logged on every tick. Nothing depends on them surviving a reboot — the
 // NO_UPLINK pin in UCI is what keeps a parked instance down across one, and
-// the next reconcile writes the record again.
+// the next reconcile writes the record again. In the private directory
+// (burrow.common PRIVATE_DIR), read only as this process's user's own file
+// (read_own): while that directory cannot be used, no instance reads as
+// parked and none is recorded.
 
 function park_path(name) {
 	let n = _common.validate_instance(name);
-	return n ? _common.RUN_DIR + '/burrow_uplink_' + n + '.json' : null;
+	return n ? _common.PRIVATE_DIR + '/burrow_uplink_' + n + '.json' : null;
 }
 
 // { reason, since, leaks, last_leak } or null. `reason` is null once the
 // instance is no longer waiting but its leak history is still being kept.
 function park_state(name) {
 	let path = park_path(name);
-	let raw = path ? readfile(path) : null;
+	let raw = path ? _common.read_own(path) : null;
 	if (!raw)
 		return null;
 	try {
