@@ -264,7 +264,7 @@ function proton_reply(status, code, error, headers) {
 		return last(x).headers['x-pm-appversion'];
 	};
 	check('the built-in client version is sent by default', av({ app_version: '' }) == API.PM_APPVERSION);
-	check('which is the version the package stamps', API.PM_APPVERSION == 'linux-vpn-gtk@4.19.1');
+	check('which is the version the package stamps', API.PM_APPVERSION == 'linux-vpn-gui@6.2.0');
 	check('a well-formed override is sent instead', av({ app_version: 'linux-vpn-cli@4.20.1' }) == 'linux-vpn-cli@4.20.1');
 	check('a multi-line override falls back to the built-in',
 		av({ app_version: 'linux-vpn-gtk@4.18.9\nurl = "http://evil"' }) == API.PM_APPVERSION);
@@ -367,6 +367,28 @@ function proton_reply(status, code, error, headers) {
 	r = P.maintain(y.A());
 	check('a refresh token the API refuses (422) ends the session', r.error && r.error.code == 'session_expired' &&
 		y.j.secrets.session == null);
+
+	// A refresh refused for the client, not for the session: the version gate
+	// (5003 arrives as HTTP 422, like a dead refresh token), a missing or
+	// malformed version, the CAPTCHA. The session stays, so a fixed version
+	// signs nobody out.
+	for (let gate in [ [ 422, 5003 ], [ 400, 5002 ], [ 400, 2064 ], [ 422, 9001 ] ]) {
+		let g = env({ world: { access_ttl: 100 } });
+		signin(g);
+		let kept = sprintf('%J', g.j.secrets.session);
+		g.hook = function(req) {
+			if (req.url == W.BASE + '/auth/refresh')
+				return proton_reply(gate[0], gate[1], 'refused for this client');
+		};
+		r = P.maintain(g.A());
+		check(sprintf('a refresh refused with Code %d (HTTP %d) is client_rejected', gate[1], gate[0]),
+			r.error && r.error.code == 'client_rejected', sprintf('%J', r));
+		check(sprintf('and keeps the session (Code %d)', gate[1]), sprintf('%J', g.j.secrets.session) == kept);
+		g.hook = null;
+		r = P.maintain(g.A());
+		check(sprintf('and the next refresh, once accepted, goes on with it (Code %d)', gate[1]),
+			r.ok === true && g.j.secrets.session != null, sprintf('%J', r));
+	}
 
 	// A 401 on a normal call: refresh once, then retry.
 	let z = env();
@@ -630,8 +652,8 @@ function proton_reply(status, code, error, headers) {
 	check('client_versions answers', r.ok === true, sprintf('%J', r));
 	check('newest first, by number, de-duplicated, release candidates dropped',
 		sprintf('%J', r.versions) == sprintf('%J', [
-			'linux-vpn-gtk@4.19.0', 'linux-vpn-gtk@4.18.2', 'linux-vpn-gtk@4.9.0' ]), sprintf('%J', r.versions));
-	check('the current release is the first versions.yml document', r.current == 'linux-vpn-gtk@4.19.0');
+			'linux-vpn-gui@4.19.0', 'linux-vpn-gui@4.18.2', 'linux-vpn-gui@4.9.0' ]), sprintf('%J', r.versions));
+	check('the current release is the first versions.yml document', r.current == 'linux-vpn-gui@4.19.0');
 	check('the reply says what is sent today and what is built in', r.configured == API.PM_APPVERSION &&
 		r.builtin == API.PM_APPVERSION && r.message == null);
 	check('the sources are fetched without Proton\'s headers',
@@ -646,7 +668,7 @@ function proton_reply(status, code, error, headers) {
 	e.hook = function(req) { return (index(req.url, 'api.github.com') >= 0) ? { status: 503, body: '' } : null; };
 	r = P.rpc.client_versions.call(e.A(), {});
 	check('a failed tag listing is reported, not hidden', r.ok === true && index(r.message, 'tags') >= 0);
-	check('and the current release survives it', sprintf('%J', r.versions) == sprintf('%J', [ 'linux-vpn-gtk@4.19.0' ]));
+	check('and the current release survives it', sprintf('%J', r.versions) == sprintf('%J', [ 'linux-vpn-gui@4.19.0' ]));
 	e.hook = function(req) { return { status: 0, body: '' }; };
 	r = P.rpc.client_versions.call(e.A(), {});
 	check('both sources down is a network failure offering nothing', r.ok === false && r.error.code == 'network');

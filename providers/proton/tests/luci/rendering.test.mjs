@@ -6,7 +6,7 @@
 //
 // LuCI's DOM.append() assigns a scalar child to innerHTML, so a bare string
 // handed to E() or dom.content() is parsed as HTML. Proton's 5003 hint
-// contains a literal `linux-vpn-gtk@<version>`, and an `Error` from the API
+// contains a literal `linux-vpn-gui@<version>`, and an `Error` from the API
 // is remote text: both must arrive verbatim.
 //
 // Run: node --test providers/proton/tests/luci/*.test.mjs
@@ -34,7 +34,7 @@ const MSG_5003 = 'This version of the app is no longer supported. (Code 5003, HT
 	'the client version this package stamps is what Proton rejects here. ' +
 	"Update the Proton provider package; if no update is available yet, set the " +
 	"current official client string in the provider settings (option proton_app_version " +
-	"'linux-vpn-gtk@<version>' in the burrow globals section). It takes effect immediately.";
+	"'linux-vpn-gui@<version>' in the Proton account's section of /etc/config/burrow). It takes effect immediately.";
 
 const CAPS = {
 	login: 'browser_srp',
@@ -123,7 +123,7 @@ test('the 5003 advice keeps the literal <version> it asks the user to type', asy
 	plugin.passEl.value = 'secret';
 	button(view).attrs.click(EV);
 	await tick();
-	assert.match(text(ctx.loginErr), /linux-vpn-gtk@<version>/,
+	assert.match(text(ctx.loginErr), /linux-vpn-gui@<version>/,
 		'<version> was eaten as a tag');
 	delete globalThis.window.ProtonSRP;
 });

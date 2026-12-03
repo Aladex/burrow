@@ -144,7 +144,7 @@ default, with a log line, when it does not fit.
 
 | Option | Scope | Default | Meaning |
 |---|---|---|---|
-| `proton_app_version` | account | empty | The client version burrow sends Proton as `x-pm-appversion`. Empty means the version built into the package. Must look like `linux-vpn-gtk@4.19.1` (the official Linux client's string). Takes effect at once. Change it only when Proton refuses sign-ins with Code 5003, "this version of the app is no longer supported", and no package update is available yet; **Fetch versions** in the Proton row's detail lists what the official client has released, and nothing changes until you pick one and save |
+| `proton_app_version` | account | empty | The client version burrow sends Proton as `x-pm-appversion`. Empty means the version built into the package. Must look like `linux-vpn-gui@6.2.0` (the official Linux client's string: type `gui` and the version of its API library, `python-proton-vpn-api-core`, not of the GTK app). Takes effect at once. Change it only when Proton refuses sign-ins with Code 5003, "this version of the app is no longer supported", and no package update is available yet; **Fetch versions** in the Proton row's detail lists what the official client has released, and nothing changes until you pick one and save |
 | `mullvad_port` | instance | `51820` | The port of a standard (single-hop) connection: 51820 or one of 53, 123, 4000–33433, 33565–51820, 52001–60000 |
 
 ## What lives elsewhere

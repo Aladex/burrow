@@ -15,12 +15,13 @@
 const API = require('burrow.provider.proton.api');
 
 const VERSIONS_YML_URL =
-	'https://raw.githubusercontent.com/ProtonVPN/proton-vpn-gtk-app/master/versions.yml';
+	'https://raw.githubusercontent.com/ProtonVPN/python-proton-vpn-api-core/master/versions.yml';
 const TAGS_URL =
-	'https://api.github.com/repos/ProtonVPN/proton-vpn-gtk-app/tags?per_page=50';
-// The gtk app is the client whose header value is sent, so the offered values
-// carry its prefix.
-const CLIENT_PREFIX = 'linux-vpn-gtk@';
+	'https://api.github.com/repos/ProtonVPN/python-proton-vpn-api-core/tags?per_page=50';
+// The official GTK client sends type 'gui' with the version of its API
+// library, so both sources are that library's and the offered values carry
+// the client's prefix.
+const CLIENT_PREFIX = 'linux-vpn-gui@';
 
 // The current release out of versions.yml: a stream of YAML documents,
 // newest first. Deliberately not a YAML parser: it accepts exactly one line

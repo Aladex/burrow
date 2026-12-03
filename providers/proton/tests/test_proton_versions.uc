@@ -58,32 +58,41 @@ function ask(yml, tags, options) {
 }
 let both = { status: 200, body: YML }, tagged = { status: 200, body: TAGS };
 
+// The official client sends the version of its API library, so both sources
+// must be that library's repository, not the GTK app's.
+const V = require('burrow.provider.proton.versions');
+check('the current release is read from the API library\'s versions.yml',
+	V.VERSIONS_YML_URL == 'https://raw.githubusercontent.com/ProtonVPN/python-proton-vpn-api-core/master/versions.yml');
+check('the released versions are read from the API library\'s tags',
+	V.TAGS_URL == 'https://api.github.com/repos/ProtonVPN/python-proton-vpn-api-core/tags?per_page=50');
+check('the offered values carry the official client\'s prefix', V.CLIENT_PREFIX == 'linux-vpn-gui@');
+
 // ── both sources answer ──────────────────────────────────────────────────
 {
 	let x = ask(both, tagged);
 	let r = x.r;
 	check('both sources answering is not an error', r.ok === true && r.message == null, sprintf('%J', r));
-	check('the current release comes from the first versions.yml document', r.current == 'linux-vpn-gtk@4.18.2');
-	check('the released versions come from the repository tags', index(r.versions, 'linux-vpn-gtk@4.17.0') >= 0 &&
-		index(r.versions, 'linux-vpn-gtk@4.18.1') >= 0);
-	check('the newest version is offered first', r.versions[0] == 'linux-vpn-gtk@4.18.2');
+	check('the current release comes from the first versions.yml document', r.current == 'linux-vpn-gui@4.18.2');
+	check('the released versions come from the repository tags', index(r.versions, 'linux-vpn-gui@4.17.0') >= 0 &&
+		index(r.versions, 'linux-vpn-gui@4.18.1') >= 0);
+	check('the newest version is offered first', r.versions[0] == 'linux-vpn-gui@4.18.2');
 	// 4.9.0 is listed first upstream and sorts LAST by number, and a string
 	// comparison would put it above 4.17.0.
 	check('versions are ordered by number, not by the order upstream listed them',
-		index(r.versions, 'linux-vpn-gtk@4.17.0') < index(r.versions, 'linux-vpn-gtk@4.9.0'));
-	check('the oldest version is offered last', r.versions[length(r.versions) - 1] == 'linux-vpn-gtk@4.9.0');
+		index(r.versions, 'linux-vpn-gui@4.17.0') < index(r.versions, 'linux-vpn-gui@4.9.0'));
+	check('the oldest version is offered last', r.versions[length(r.versions) - 1] == 'linux-vpn-gui@4.9.0');
 	check('a duplicate tag is offered once',
-		length(filter(r.versions, function(v) { return v == 'linux-vpn-gtk@4.18.2'; })) == 1);
-	check('a tag that is not a plain version is dropped', index(r.versions, 'linux-vpn-gtk@4.18.0-rc1') < 0 &&
+		length(filter(r.versions, function(v) { return v == 'linux-vpn-gui@4.18.2'; })) == 1);
+	check('a tag that is not a plain version is dropped', index(r.versions, 'linux-vpn-gui@4.18.0-rc1') < 0 &&
 		length(filter(r.versions, function(v) { return index(v, 'nightly') >= 0; })) == 0);
 	// Everything offered must be a value app_version() would accept.
 	check('every offered value is one app_version() accepts', length(filter(r.versions, function(v) {
 		return API.app_version({ options: { app_version: v } }) != v; })) == 0);
 
 	// ── it offers, it never decides ──────────────────────────────────────
-	let mine = ask(both, tagged, { app_version: 'linux-vpn-gtk@4.17.0' });
-	check('fetching the list does not change the stamped version', mine.r.configured == 'linux-vpn-gtk@4.17.0' &&
-		API.PM_APPVERSION == 'linux-vpn-gtk@4.19.1');
+	let mine = ask(both, tagged, { app_version: 'linux-vpn-gui@4.17.0' });
+	check('fetching the list does not change the stamped version', mine.r.configured == 'linux-vpn-gui@4.17.0' &&
+		API.PM_APPVERSION == 'linux-vpn-gui@6.2.0');
 	check('fetching the list writes nothing into uci, nor into the secret store',
 		global.MOCK_UCI == null && length(keys(mine.b.journal.secrets)) == 0);
 	check('the reply says which version is stamped today', r.builtin == API.PM_APPVERSION &&
@@ -94,8 +103,8 @@ let both = { status: 200, body: YML }, tagged = { status: 200, body: TAGS };
 {
 	let r = ask(both, null).r;
 	check('an unreachable tags endpoint is reported, not hidden', r.ok === true && index(r.message, 'tags') >= 0);
-	check('the current release still survives a failed tags fetch', r.current == 'linux-vpn-gtk@4.18.2' &&
-		sprintf('%J', r.versions) == '[ "linux-vpn-gtk@4.18.2" ]');
+	check('the current release still survives a failed tags fetch', r.current == 'linux-vpn-gui@4.18.2' &&
+		sprintf('%J', r.versions) == '[ "linux-vpn-gui@4.18.2" ]');
 	r = ask(null, tagged).r;
 	check('an unreachable versions.yml is reported', r.ok === true && index(r.message, 'versions.yml') >= 0);
 	check('the list still survives a failed versions.yml fetch', length(r.versions) == 4);
@@ -123,7 +132,7 @@ let both = { status: 200, body: YML }, tagged = { status: 200, body: TAGS };
 	check('a version that is not X.Y.Z is not accepted', r.current === '');
 	// Upstream ships a release before it tags it.
 	r = ask({ status: 200, body: 'version: 4.19.0\n' }, tagged).r;
-	check('the current release is offered even when no tag carries it yet', r.versions[0] == 'linux-vpn-gtk@4.19.0');
+	check('the current release is offered even when no tag carries it yet', r.versions[0] == 'linux-vpn-gui@4.19.0');
 }
 
 // ── how the page reaches it ──────────────────────────────────────────────

@@ -478,7 +478,7 @@ var flagCodes = null;
 //
 // dom.content() delegates to append(), and E()/DOM.create() calls append()
 // with its third argument, so `E('p', {}, s)` and `dom.content(el, s)` both
-// parse `s` as HTML. A message containing `linux-vpn-gtk@<version>` loses
+// parse `s` as HTML. A message containing `linux-vpn-gui@<version>` loses
 // `<version>` to a phantom tag, and every message that came from a provider,
 // from uci or from the user is markup in the router's admin page.
 //

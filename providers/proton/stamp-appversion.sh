@@ -1,7 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Stamp the Proton client version (x-pm-appversion) into api.uc from the
-# official Linux client's versions.yml, with the committed constant as the
+# versions.yml of the official Linux client's API library
+# (python-proton-vpn-api-core: the GTK client sends 'linux-vpn-gui@' with that
+# library's version, not its own), with the committed constant as the
 # fallback. Proton gates sign-ins on this string and the only source of truth
 # for the current value is upstream's repository.
 #
@@ -27,7 +29,7 @@ fi
 
 here=$(cd "$(dirname "$0")" && pwd)
 API_UC="${1:-$here/files/usr/share/ucode/burrow/provider/proton/api.uc}"
-SRC="${BURROW_VERSIONS_YML:-https://raw.githubusercontent.com/ProtonVPN/proton-vpn-gtk-app/master/versions.yml}"
+SRC="${BURROW_VERSIONS_YML:-https://raw.githubusercontent.com/ProtonVPN/python-proton-vpn-api-core/master/versions.yml}"
 
 fallback() {
 	if [ "$print_only" = 1 ]; then
@@ -102,7 +104,7 @@ fi
 ver=$(printf '%s\n' "$first_doc" | sed -nE 's/^version: ([0-9]+\.[0-9]+\.[0-9]+)( +#.*)?$/\1/p')
 [ -n "$ver" ] || fallback "no version value readable in $SRC"
 
-candidate="linux-vpn-gtk@$ver"
+candidate="linux-vpn-gui@$ver"
 # Last-resort check of the assembled value against the official client's
 # format; the parser above should already guarantee this.
 printf '%s' "$candidate" | grep -Eq '^linux-vpn-[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+$' \

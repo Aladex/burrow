@@ -18,10 +18,12 @@ const API_BASE = 'https://api.protonvpn.ch';
 // with HTTP 422 / Code 5003. A missing header is Code 5002, a malformed value
 // Code 2064; neither 2028 (an account lockout) nor 8002 (bad credentials) is a
 // version problem. The format is the official Linux client's,
-// 'linux-vpn-<type>@<version>', and the value is the current release from
-// versions.yml in ProtonVPN/proton-vpn-gtk-app. The proton_app_version option
-// overrides it without a package update.
-const PM_APPVERSION = 'linux-vpn-gtk@4.19.1';
+// 'linux-vpn-<type>@<version>': the GTK client sends type 'gui' and the
+// version of its API library, python-proton-vpn-api-core (versions.yml in
+// ProtonVPN/python-proton-vpn-api-core), not the GTK app's own version, which
+// Proton stopped accepting once the two diverged. The proton_app_version
+// option overrides it without a package update.
+const PM_APPVERSION = 'linux-vpn-gui@6.2.0';
 const APP_VERSION_RE = /^linux-vpn-[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+$/;
 
 const SESSION_KEY = 'session';
@@ -166,8 +168,8 @@ function message_of(res) {
 		msg += ' — the client version this package stamps is what Proton rejects here. ' +
 			'Update the Proton provider package; if no update is available yet, set the ' +
 			'current official client string in the provider settings ' +
-			"(option proton_app_version 'linux-vpn-gtk@<version>' in the burrow globals " +
-			'section). It takes effect immediately.';
+			"(option proton_app_version 'linux-vpn-gui@<version>' in the Proton account's " +
+			'section of /etc/config/burrow). It takes effect immediately.';
 	// 9001 is the anti-abuse CAPTCHA, which cannot be solved from LuCI, and
 	// retrying immediately prolongs it.
 	if (d.Code == 9001)
@@ -243,15 +245,20 @@ function refresh_locked(ctx, s) {
 		UID: s.uid, RefreshToken: s.refresh_token, ResponseType: 'token',
 		GrantType: 'refresh_token', RedirectURI: 'http://protonmail.ch' } }, s);
 	// Only a definitive refusal ends the session. Network trouble or a 5xx
-	// must not: a dead WAN is not a dead credential.
+	// must not: a dead WAN is not a dead credential. Nor does a refusal of
+	// this client rather than of this session: the version gate (5003 comes
+	// as HTTP 422) or the CAPTCHA. Dropping the session there would sign
+	// every router out the day Proton raises its minimum version, where
+	// keeping it lets the next refresh succeed once the version is fixed.
+	let e = error_of(res, 'refresh');
+	if (e.code == 'client_rejected')
+		return { ok: false, error: e };
 	if (res.status == 400 || res.status == 401 || res.status == 422) {
 		session_store(ctx, null);
 		return fail('session_expired', message_of(res));
 	}
-	if (res.status != 200) {
-		let e = error_of(res, 'refresh');
+	if (res.status != 200)
 		return { ok: false, error: e };
-	}
 	let d = res.data;
 	if (type(d) != 'object' || !d.AccessToken || !d.RefreshToken)
 		return fail('provider', 'incomplete refresh response');
