@@ -579,31 +579,59 @@ function scan(uid, wants) {
 	return { found: found, unknown: unknown };
 }
 
+// Whether argument `a` names an instance's engine configuration:
+// <tunnel dir>/<interface>/engine-<hex>.toml.
+function names_engine_config(a) {
+	let top = tunnel_dir() + '/';
+	if (!_common.one_line(a) || substr(a, 0, length(top)) != top)
+		return false;
+	let rest = split(substr(a, length(top)), '/');
+	return length(rest) == 2 && _common.validate_interface(rest[0]) != null &&
+		match(rest[1], /^engine-[0-9a-f]{64}\.toml$/) != null;
+}
+
 // Why an engine process may be alive anywhere, or null when none can be:
 // /proc listed to its end, and no process whose command line names an
-// instance's engine configuration (<tunnel dir>/<interface>/engine-<hex>.toml)
-// is the engine user's (`match`) or cannot be told apart (`unknown`, root
-// among its uids included). An engine user that fails its check rules
-// nothing out.
+// instance's engine configuration is the engine user's (`match`) or cannot
+// be told apart (`unknown`, root among its uids included). An engine user
+// that fails its check rules nothing out.
 function alive_why() {
 	let engine = preflight(ENGINE_USER);
 	if (engine.why != null)
 		return 'the engine user fails its check: ' + engine.why;
-	let top = tunnel_dir() + '/';
-	let wants = function(a) {
-		if (!_common.one_line(a) || substr(a, 0, length(top)) != top)
-			return false;
-		let rest = split(substr(a, length(top)), '/');
-		return length(rest) == 2 && _common.validate_interface(rest[0]) != null &&
-			match(rest[1], /^engine-[0-9a-f]{64}\.toml$/) != null;
-	};
-	let look = scan(engine.uid, wants);
+	let look = scan(engine.uid, names_engine_config);
 	if (look.error != null)
 		return look.error;
 	if (length(look.found))
 		return 'engine process ' + look.found[0].pid + ' is alive';
 	if (length(look.unknown))
 		return 'process ' + look.unknown[0] + ' may be an engine';
+	return null;
+}
+
+// Why a process may be an engine whoever runs it, or null when none can
+// be: /proc listed to its end, and no process whose command line names an
+// instance's engine configuration or cannot be read. For when the engine
+// user cannot be established (it fails its check): its uid then tells no
+// process apart, so any uid counts.
+function named_why() {
+	let names = list_dir(proc_root());
+	if (names == null)
+		return proc_root() + ' cannot be listed';
+	for (let name in names) {
+		if (!_common.one_line(name) || !match(name, /^[0-9]+$/))
+			continue;
+		let d = proc_root() + '/' + name;
+		let cmd = readfile(d + '/cmdline');
+		if (cmd == null) {
+			if (absent(d))
+				continue;
+			return 'the command line of process ' + name + ' cannot be read';
+		}
+		for (let a in split(cmd, '\u0000'))
+			if (a != '' && names_engine_config(a))
+				return 'process ' + name + ' runs an engine configuration';
+	}
 	return null;
 }
 
@@ -892,6 +920,6 @@ return {
 	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, io,
 	driver, sha256, canonical, gen, binary_id, account, group_gid, preflight, post_start,
 	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
-	alive_why, instance_dir_state, has_configs, tun_state,
+	alive_why, named_why, instance_dir_state, has_configs, tun_state,
 	is_gen
 };

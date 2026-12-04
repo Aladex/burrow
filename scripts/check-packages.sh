@@ -1,12 +1,21 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Checks what an SDK build produced, from each package's own metadata:
-# exactly one package per expected name, and a Depends field equal to the
-# expected set.
+# exactly one package per expected name, a Depends field equal to the
+# expected set, and the users it has the package manager add and the
+# packages it conflicts with equal to theirs (none unless given).
 #
 # Usage: check-packages.sh <bin/packages> <opkg|apk>
-#   with one "<name>=<dep> <dep> ..." line per package on stdin.
+#   with one "<name>=<dep> <dep> ..." line per package on stdin, and for a
+#   package that has them a "<name>:users=<user spec> ..." line (USERID, as
+#   the Makefile writes it) and a "<name>:conflicts=<package> ..." line.
 #   APK=path/to/apk names the apk-tools binary for the apk flavour.
+#
+# Where the two formats keep them: opkg in the control file (Require-User,
+# read as OpenWrt's add_group_and_user reads it: any blanks after the
+# colon, the words after them; Conflicts); apk in the package's
+# /lib/apk/packages/<name>.rusers file and as the `!<package>` entries of
+# its depends, which are not Depends.
 #
 # The name is read from the package, never from its file name: the apk file
 # name pattern burrow-*.apk also matches burrow-proton-*.apk, so a glob
@@ -48,22 +57,73 @@ pkg_depends() {
 	case "$FMT" in
 	opkg) tar -xzOf "$1" ./control.tar.gz | tar -xzOf - ./control |
 		sed -n 's/^Depends: //p' | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep . ;;
-	apk)  "$APK" adbdump "$1" |
-		awk '/^paths:/ { exit } /^  depends: #/ { f = 1; next } f && /^    - / { print $2; next } f { exit }' ;;
+	apk)  apk_depends "$1" | grep -v '^!' ;;
 	esac
 }
 
+# Every depends entry of an apk, conflicts (!name) included.
+apk_depends() {
+	"$APK" adbdump "$1" |
+		awk '/^paths:/ { exit } /^  depends: #/ { f = 1; next } f && /^    - / { print $2; next } f { exit }'
+}
+
+# Its conflicts, one per line.
+pkg_conflicts() {
+	case "$FMT" in
+	opkg) tar -xzOf "$1" ./control.tar.gz | tar -xzOf - ./control |
+		sed -n 's/^Conflicts: //p' | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep . ;;
+	apk)  apk_depends "$1" | sed -n 's/^!//p' ;;
+	esac
+	return 0
+}
+
+# The users it has the package manager add, one spec per line. Package
+# `$2`'s files are extracted to read its .rusers: one that cannot be
+# extracted fails here, it is not taken for a package without users.
+pkg_users() {
+	case "$FMT" in
+	opkg) tar -xzOf "$1" ./control.tar.gz | tar -xzOf - ./control |
+		sed -n 's/^Require-User://p' | tr ' \t' '\n\n' | grep . ;;
+	apk)  d="$tmp/x.$2"
+		rm -rf "$d" && mkdir -p "$d" &&
+			"$APK" extract --allow-untrusted --destination "$d" "$1" >/dev/null 2>&1 &&
+			[ -f "$d/lib/apk/packages/$2.list" ] || return 1
+		[ -f "$d/lib/apk/packages/$2.rusers" ] && tr ' ' '\n' < "$d/lib/apk/packages/$2.rusers" | grep . ;;
+	esac
+	return 0
+}
+
 names=''
+extra=''
 while read -r line; do
 	[ -n "$line" ] || continue
-	name=${line%%=*}
-	deps=${line#*=}
-	names="$names $name"
-	printf '%s\n' $deps | sort > "$tmp/expect.$name"
-	: > "$tmp/got.$name"
+	key=${line%%=*}
+	vals=${line#*=}
+	case "$key" in
+	*:users|*:conflicts)
+		extra="$extra $key"
+		printf '%s\n' $vals | sort > "$tmp/expect.${key%%:*}.${key#*:}" ;;
+	*:*) echo "unknown expectation: $key" >&2; exit 2 ;;
+	*)
+		names="$names $key"
+		printf '%s\n' $vals | sort > "$tmp/expect.$key" ;;
+	esac
 done
 
 [ -n "$names" ] || { echo "no expected packages given on stdin" >&2; exit 2; }
+for key in $extra; do
+	case " $names " in
+	*" ${key%%:*} "*) ;;
+	*) echo "$key given for a package with no Depends line" >&2; exit 2 ;;
+	esac
+done
+for name in $names; do
+	: > "$tmp/got.$name"
+	for k in users conflicts; do
+		[ -f "$tmp/expect.$name.$k" ] || : > "$tmp/expect.$name.$k"
+		: > "$tmp/got.$name.$k"
+	done
+done
 
 fail=0
 for f in $(find "$BIN" -type f -name "*.$ext" | sort); do
@@ -80,6 +140,12 @@ for f in $(find "$BIN" -type f -name "*.$ext" | sort); do
 	fi
 	echo "$f" > "$tmp/file.$name"
 	pkg_depends "$f" | sort > "$tmp/got.$name" || { echo "unreadable Depends in $f" >&2; fail=1; }
+	pkg_conflicts "$f" | sort > "$tmp/got.$name.conflicts" || { echo "unreadable conflicts in $f" >&2; fail=1; }
+	if ! pkg_users "$f" "$name" > "$tmp/users"; then
+		echo "unreadable $ext files, so its users are unknown: $f" >&2
+		fail=1
+	fi
+	sort "$tmp/users" > "$tmp/got.$name.users"
 done
 
 for name in $names; do
@@ -95,7 +161,16 @@ for name in $names; do
 	else
 		echo "$name: $(tr '\n' ' ' < "$tmp/got.$name")"
 	fi
+	for k in users conflicts; do
+		if ! diff -u "$tmp/expect.$name.$k" "$tmp/got.$name.$k" > "$tmp/diff.$name.$k"; then
+			echo "$k: $name declares (- expected, + built):" >&2
+			sed 's/^/    /' "$tmp/diff.$name.$k" >&2
+			fail=1
+		elif [ -s "$tmp/got.$name.$k" ]; then
+			echo "$name: $k $(tr '\n' ' ' < "$tmp/got.$name.$k")"
+		fi
+	done
 done
 
-[ "$fail" -eq 0 ] && echo "package set and Depends as expected"
+[ "$fail" -eq 0 ] && echo "package set, Depends, users and conflicts as expected"
 exit "$fail"

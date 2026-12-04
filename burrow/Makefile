@@ -43,6 +43,14 @@ define Package/burrow
 	+ucode-mod-uci \
 	+ucode-mod-uloop \
 	+wireguard-tools
+# The engine user of process tunnels: the package manager adds the user and
+# its group, dynamic ids (a name without `=<id>`; the SDK refuses `name=`),
+# before the postinst runs (opkg: default_postinst;
+# apk: the post-install), and keeps one that is already there as it is. It
+# exists on every router with this package, process tunnels or not, so that
+# the runtime is in one package; the postrm takes it back. The guards' init
+# script adds it again at boot when it has gone missing.
+  USERID:=burrowtun:burrowtun
 endef
 
 define Package/burrow/description
@@ -94,9 +102,12 @@ endef
 # /etc/burrow holds runtime state that is not a conffile and cannot be
 # regenerated locally: each provider's secret store (<id>.json: sessions,
 # tokens, per-instance key material such as an Ed25519 seed) and the core's
-# registrations.json. Losing them forces a new sign-in and new registrations,
-# so they must survive a firmware upgrade — but they must not linger on disk
-# once the package is gone.
+# registrations.json and process tunnels' records. Losing them forces a new
+# sign-in and new registrations, so they must survive a firmware upgrade —
+# but they must not linger on disk once the package is gone. Neither may the
+# run directories and the engine user. All of it goes only once the prerm's
+# removal went through: a prerm that fails stops the package manager before
+# this script.
 define Package/burrow/postrm
 #!/bin/sh
 # Only clean the live system, never a staging root, and never on upgrade
@@ -108,11 +119,91 @@ case "$$1" in
 	upgrade) exit 0 ;;
 esac
 rm -rf /etc/burrow
+# The guards' run directory and the package's private directory in the run
+# directory: what the process tunnels left there (their state, the engines'
+# configuration) once the prerm's removal stopped every engine.
+rm -rf /tmp/burrow-tunnel /tmp/burrow
+# The engine user and its group (USERID): OpenWrt adds them for the package
+# and never takes them back. They are taken out of passwd, shadow and group
+# holding both locks OpenWrt's user helpers take (/var/lock/passwd for a user
+# or a group's member, /var/lock/group for a group), in that order, and only
+# once both are held; a lock is released only if this script took it, on a
+# signal too. The group stays while another account still uses it, as its
+# primary group or as a member. What cannot be done (a lock, a file that
+# cannot be read or edited) is said, and the script fails, so the package
+# manager reports it; everything else is still done.
+rc=0
+held=''
+release() {
+	for l in $$held; do /bin/lock -u "$$l"; done
+	held=''
+}
+trap 'release; exit 1' HUP INT TERM
+take() {
+	if /bin/lock "$$1" 2>/dev/null; then
+		held="$$1 $$held"
+		return 0
+	fi
+	echo "burrow: the engine user is left in the user database: the lock $$1 could not be taken" >&2
+	return 1
+}
+# The engine user's line out of file $$1. A file that is not there has none;
+# one that cannot be read is not taken for one without it.
+drop() {
+	[ -e "$$1" ] || return 0
+	grep -q '^burrowtun:' "$$1"
+	case $$? in
+	0) sed -i '/^burrowtun:/d' "$$1" && return 0
+	   echo "burrow: the engine user could not be taken out of $$1" >&2 ;;
+	1) return 0 ;;
+	*) echo "burrow: $$1 cannot be read, so the engine user may be left in it" >&2 ;;
+	esac
+	return 1
+}
+# The group, unless an account other than the engine user has it as its
+# primary group or is one of its members.
+drop_group() {
+	[ -e /etc/group ] || return 0
+	grep -q '^burrowtun:' /etc/group
+	case $$? in
+	0) ;;
+	1) return 0 ;;
+	*) echo "burrow: /etc/group cannot be read, so the engine user's group may be left in it" >&2
+	   return 1 ;;
+	esac
+	if ! pw=$$(cat /etc/passwd) || ! gl=$$(grep '^burrowtun:' /etc/group); then
+		echo "burrow: the user database cannot be read, so the engine user's group is left in /etc/group" >&2
+		return 1
+	fi
+	gl=$$(echo "$$gl" | sed -n 1p)
+	gid=$$(echo "$$gl" | cut -d: -f3)
+	users=$$(echo "$$pw" | cut -d: -f1,4 | grep -x "[^:]*:$$gid" | cut -d: -f1 | grep -v -x burrowtun)
+	members=$$(echo "$$gl" | cut -d: -f4 | tr ',' '\n' | grep -v -x -e burrowtun -e '')
+	if [ -n "$$users$$members" ]; then
+		echo "burrow: the group burrowtun is kept: "$$(echo $$users $$members)" still use it" >&2
+		return 0
+	fi
+	drop /etc/group
+}
+# A user left in passwd keeps its shadow line and its group, so that its
+# group's id is not handed out while the user still names it.
+if take /var/lock/passwd && take /var/lock/group; then
+	if drop /etc/passwd; then
+		drop /etc/shadow || rc=1
+		drop_group || rc=1
+	else
+		rc=1
+	fi
+else
+	rc=1
+fi
+release
+trap - HUP INT TERM
 # rpcd keeps the burrow object it loaded: reloaded now that its files are gone,
 # so the page is no longer answered by the removed package. A reload rpcd
 # refuses does not fail the removal.
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
-exit 0
+exit "$$rc"
 endef
 
 # On an upgrade, first: no process of the old version may go on running next
@@ -140,6 +231,15 @@ endef
 # and upgrade) and on apk (post-install and post-upgrade run this same
 # script); never into a staging root, where no rpcd runs. A reload rpcd
 # refuses does not fail the install.
+#
+# The guards' init script (burrow-tunnel) is not optional: it is what
+# protects a process tunnel's networks from boot on. A fresh install has it
+# enabled by default_postinst, but no package manager enables an init script
+# on an upgrade, and apk on snapshot does not even start one that is not
+# enabled: an upgrade from a version without it (0.2.x) would leave it off
+# for good. So an upgrade enables it here when it is not, and starts it,
+# before the service: as at boot (START=19 before START=99). On a router
+# without process tunnels its start publishes nothing.
 #
 # After an upgrade the service is started again here, when it is enabled.
 # OpenWrt's default_postinst starts it too, but on apk it runs before this
@@ -232,6 +332,10 @@ if [ "$$upgrade" = 1 ]; then
 	fi
 fi
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+if [ "$$upgrade" = 1 ] && [ -x /etc/init.d/burrow-tunnel ] && ! /etc/init.d/burrow-tunnel enabled; then
+	/etc/init.d/burrow-tunnel enable
+	/etc/init.d/burrow-tunnel start >/dev/null 2>&1
+fi
 if [ "$$upgrade" = 1 ] && [ -x /etc/init.d/burrow ] && /etc/init.d/burrow enabled; then
 	/etc/init.d/burrow start >/dev/null 2>&1
 fi

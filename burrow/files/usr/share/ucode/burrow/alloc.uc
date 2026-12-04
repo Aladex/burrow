@@ -50,8 +50,8 @@ const io = {
 	// { addrs: `ip -j addr`, routes: `ip -4 -j route show table all` }, or
 	// null when either cannot be read.
 	read_kernel: function() {
-		let a = _common.run([ 'ip', '-j', 'addr', 'show' ]);
-		let r = _common.run([ 'ip', '-4', '-j', 'route', 'show', 'table', 'all' ]);
+		let a = _common.run_ip([ '-j', 'addr', 'show' ]);
+		let r = _common.run_ip([ '-4', '-j', 'route', 'show', 'table', 'all' ]);
 		if (a.code != 0 || r.code != 0)
 			return null;
 		let addrs = null, routes = null;

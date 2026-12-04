@@ -1,0 +1,20 @@
+{
+	"ok": true,
+	"failed": [],
+	"removed": {
+		"interfaces": [
+			"burrow",
+			"pv_media",
+			"pv_table",
+			"pv_old"
+		],
+		"peers": 5,
+		"network": 17,
+		"firewall": 7,
+		"dhcp": 1
+	},
+	"rt_tables": "removed",
+	"changed_network": true,
+	"changed_firewall": true,
+	"changed_dhcp": true
+}

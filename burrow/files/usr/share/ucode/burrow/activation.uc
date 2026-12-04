@@ -96,7 +96,7 @@ function ip_bytes(a) {
 const io = {
 	nft: function(args) { return _common.run([ 'nft', ...args ]); },
 	ip_json: function(args) {
-		let r = _common.run([ 'ip', '-j', ...args ]);
+		let r = _common.run_ip([ '-j', ...args ]);
 		if (r.code != 0)
 			return null;
 		try { return json(r.stdout || ''); } catch (e) { return null; }

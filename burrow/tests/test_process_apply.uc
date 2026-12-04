@@ -29,7 +29,7 @@
 
 'use strict';
 
-import { writefile, readfile, mkdir, popen, unlink, stat, lsdir } from 'fs';
+import { writefile, readfile, mkdir, popen, unlink, stat, lsdir, symlink } from 'fs';
 import { cursor } from 'uci';
 
 const RUN = getenv('BURROW_RUN_DIR');
@@ -38,8 +38,11 @@ const W = RUN + '/process-apply-test';
 if (getenv('PVT_PAPPLY_CHILD') != '1') {
 	popen('rm -rf ' + W).close();
 	mkdir(W);
+	// The engine's /proc: the real one, through a link a row below points
+	// at a process table of its own for a while.
+	symlink('/proc', W + '/proc');
 	let p = popen('PVT_PAPPLY_CHILD=1 BURROW_TUNNEL_DIR=' + W + '/base/burrow-tunnel BURROW_TEST_ROOT=' + W +
-		'/root BURROW_SYS_ROOT=' + W + '/sys ' + getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') + ' -D RPCD=' +
+		'/root BURROW_SYS_ROOT=' + W + '/sys BURROW_PROC_ROOT=' + W + '/proc ' + getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') + ' -D RPCD=' +
 		global.RPCD + ' -S ' + sourcepath() + ' 2>&1; echo "rc=$?"', 'r');
 	let out = p.read('all');
 	p.close();
@@ -1865,6 +1868,138 @@ function resume(commit) {
 		ps_known() && readfile(PUB.PUBSTATE + '.bad') == '{', [ runs, readfile(PUB.PUBSTATE) ]);
 	ok('then the tick owes nothing more, and the removal\'s part goes through', !length(publish_jobs()) &&
 		!P.claims_owed(u()) && P.uninstall(u()).ok === true, map(RC.tick_jobs(u()), (j) => j.key));
+
+	// An engine still running that no record names (its command line names
+	// a configuration in an interface's directory under the tunnel
+	// directory), and a state that cannot be read: the removal does not
+	// repair the state away, nor delete the table that guards the engine's
+	// networks, while that process may be an engine. Whether the engine
+	// user checks out or has gone since (its uid then cannot tell the
+	// process apart) changes nothing; only a /proc read to its end with no
+	// such process lets the state be repaired.
+	{
+		let fake = W + '/proc-orphan';
+		let pid = '58001';
+		let passwd = readfile(W + '/root/etc/passwd');
+		let table = true;
+		let pk = { nft: 0, kills: 0, set: 0 };
+		let saved = { nft: PUB.io.nft, kill: PUB.io.kill, service_set: PUB.io.service_set };
+		PUB.io.nft = function(argv) {
+			pk.nft++;
+			if (argv[0] == 'delete') {
+				table = false;
+				return { code: 0, stdout: '', stderr: '' };
+			}
+			return { code: 0, stdout: table ? 'table inet burrow {\n\tcounter burrow_epoch_1 {\n\t}\n}' : '', stderr: '' };
+		};
+		PUB.io.kill = function(p, sig) { pk.kills++; return false; };
+		PUB.io.service_set = function(payload) { pk.set++; return true; };
+		// One process; `cmdline` false leaves its command line unreadable.
+		let procs_with = function(cmdline) {
+			sh('rm -rf ' + fake + ' && mkdir -p ' + fake + '/' + pid);
+			if (cmdline)
+				writefile(fake + '/' + pid + '/cmdline', '/usr/bin/trusttunnel_client\u0000' + TD +
+					'/pv_orphan/engine-' + sprintf('%064x', 1) + '.toml\u0000');
+			writefile(fake + '/' + pid + '/status', 'Name:\ttrusttunnel\nUid:\t427\t427\t427\t427\n');
+			writefile(fake + '/' + pid + '/stat', pid + ' (trusttunnel) S ' + join(' ', map([ 1, 2, 3, 4, 5, 6, 7, 8,
+				9, 10, 11, 12, 13, 14, 15, 16, 17, 18 ], () => '0')) + ' 19 0\n');
+		};
+		let wg_router = function() {
+			fresh();
+			global.MOCK_UCI.burrow = {
+				wga: { '.type': 'account', provider: 'local', label: 'WireGuard', n: '1' },
+				main: { '.type': 'instance', account: 'wga', interface: 'wg0', enabled: '1', tunnel: 'wireguard' }
+			};
+			global.MOCK_UCI.network.wg0 = { '.type': 'interface', proto: 'wireguard',
+				private_key: b64enc('01234567890123456789012345678901'), addresses: [ '10.99.0.2/32' ] };
+			sh('mkdir -p ' + TD);
+			E.ensure_dirs('pv_orphan');
+			writefile(PUB.PUBSTATE, '{');
+			table = true;
+			pk.nft = 0;
+			pk.kills = 0;
+			pk.set = 0;
+		};
+		let point = function(to) {
+			unlink(W + '/proc');
+			symlink(to, W + '/proc');
+		};
+		let kept = function(r) {
+			return r.ok !== true && table && readfile(PUB.PUBSTATE) == '{' && stat(PUB.PUBSTATE + '.bad') == null &&
+				pk.kills == 0 && pk.set == 0;
+		};
+		point(fake);
+		for (let gone in [ false, true ]) {
+			wg_router();
+			procs_with(true);
+			if (gone)
+				writefile(W + '/root/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\n');
+			let r = P.uninstall(u());
+			ok('an engine no record names, a state that cannot be read' + (gone ? ', the engine user gone' : '') +
+				': the removal refuses, the state and the guard table are kept', kept(r),
+				[ r, table, readfile(PUB.PUBSTATE), pk ]);
+			writefile(W + '/root/etc/passwd', passwd);
+		}
+		// The engine user gone, and a process whose command line cannot be
+		// read: it may be an engine.
+		wg_router();
+		procs_with(false);
+		writefile(W + '/root/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\n');
+		let r = P.uninstall(u());
+		ok('the engine user gone, a process whose command line cannot be read: kept as well', kept(r),
+			[ r, table, readfile(PUB.PUBSTATE), pk ]);
+		// The engine user gone, and the process table cannot be listed.
+		wg_router();
+		point(W + '/no-such-proc');
+		r = P.uninstall(u());
+		ok('the engine user gone, a process table that cannot be listed: kept as well', kept(r),
+			[ r, table, readfile(PUB.PUBSTATE), pk ]);
+		// The engine user gone, the process table read to its end, nothing
+		// in it names an engine: the state is repaired, once.
+		wg_router();
+		sh('rm -rf ' + fake + ' && mkdir -p ' + fake + '/' + pid);
+		writefile(fake + '/' + pid + '/cmdline', '/sbin/procd\u0000');
+		point(fake);
+		r = P.uninstall(u());
+		ok('the engine user gone, no process names an engine: the state is repaired and the removal goes through',
+			r.ok === true && ps_known() && readfile(PUB.PUBSTATE + '.bad') == '{', [ r, readfile(PUB.PUBSTATE) ]);
+		writefile(W + '/root/etc/passwd', passwd);
+		// The engine user there, under another uid since (removed and added
+		// again), while a process of its old uid runs an engine's
+		// configuration: that process is no longer the user's, and still may
+		// be an engine.
+		let renumbered = replace(passwd, 'burrowtun:x:427:', 'burrowtun:x:428:');
+		wg_router();
+		procs_with(true);
+		writefile(W + '/root/etc/passwd', renumbered);
+		r = P.uninstall(u());
+		ok('the engine user under another uid since, an engine of its old uid: the removal refuses, the state and ' +
+			'the guard table are kept', kept(r), [ r, table, readfile(PUB.PUBSTATE), pk ]);
+		// The same with no process naming an engine: repaired, once.
+		wg_router();
+		sh('rm -rf ' + fake + ' && mkdir -p ' + fake + '/' + pid);
+		writefile(fake + '/' + pid + '/cmdline', '/sbin/procd\u0000');
+		writefile(W + '/root/etc/passwd', renumbered);
+		r = P.uninstall(u());
+		ok('the engine user under another uid since, no process names an engine: the state is repaired and the ' +
+			'removal goes through', r.ok === true && ps_known() && readfile(PUB.PUBSTATE + '.bad') == '{',
+			[ r, readfile(PUB.PUBSTATE) ]);
+		// The engine user gone where an ownership record names a tunnel: the
+		// record says an engine was started, so nothing on /proc rules it out.
+		wg_router();
+		writefile(W + '/root/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\n');
+		writefile(STATE + '/tunnels.json', sprintf('%J', { pv_orphan: { iface: 'pv_orphan', kind: 'process',
+			engine: 'trusttunnel', device: 'pv_orphan', uid: 427, state: 'active' } }));
+		r = PUB.publish('boot', { caller: 'boot' });
+		ok('the engine user gone, an ownership record naming a tunnel, no process names an engine: the state and the ' +
+			'guard table are kept', r.ok !== true && table && readfile(PUB.PUBSTATE) == '{' &&
+			stat(PUB.PUBSTATE + '.bad') == null && pk.kills == 0, [ r, table, readfile(PUB.PUBSTATE), pk ]);
+		unlink(STATE + '/tunnels.json');
+		writefile(W + '/root/etc/passwd', passwd);
+		point('/proc');
+		for (let k, v in saved)
+			PUB.io[k] = v;
+	}
 
 	// A disabled draft, nothing of an engine, a state that cannot be read:
 	// the same repair, and the admission works again.

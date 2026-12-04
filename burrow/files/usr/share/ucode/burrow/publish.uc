@@ -90,6 +90,9 @@ const NFT_DIR = STATE_DIR + '/nft';
 const NFT_COPY = NFT_DIR + '/burrow.nft';
 const LOCK = _common.RUN_DIR + '/burrow_tunnel_publish.lock';
 const ENGINE_USER = 'burrowtun';
+// procd's answer to the engines service calls: bounded by ubus's own -t,
+// cut down to what a caller's deadline leaves (common.ubus_timeout).
+const UBUS_TIMEOUT_S = '5';
 const LOCK_WAIT_MS = 30000;
 
 const io = {
@@ -117,7 +120,7 @@ const io = {
 	// command, respawn } }, an empty object when the service has none, or
 	// null when procd could not be asked.
 	service_list: function() {
-		let r = _common.run([ 'ubus', 'call', 'service', 'list', sprintf('%J', { name: E.SERVICE }) ]);
+		let r = _common.run([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'service', 'list', sprintf('%J', { name: E.SERVICE }) ]);
 		if (r.code != 0)
 			return null;
 		let v;
@@ -132,10 +135,10 @@ const io = {
 	// Sets the engines service to `payload` (engine.service_payload): true
 	// when ubus answered success.
 	service_set: function(payload) {
-		return _common.run([ 'ubus', 'call', 'service', 'set', sprintf('%J', payload) ]).code == 0;
+		return _common.run([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'service', 'set', sprintf('%J', payload) ]).code == 0;
 	},
 	service_delete: function() {
-		return _common.run([ 'ubus', 'call', 'service', 'delete', sprintf('%J', { name: E.SERVICE }) ]).code == 0;
+		return _common.run([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'service', 'delete', sprintf('%J', { name: E.SERVICE }) ]).code == 0;
 	},
 	// The monotonic clock in ms, and a sleep, for the stop's waits.
 	mono_ms: function() {
@@ -147,7 +150,7 @@ const io = {
 		return _common.run([ 'kill', '-s', sig, '' + pid ]).code == 0;
 	},
 	delete_tun: function(dev) {
-		return _common.run([ 'ip', 'link', 'del', 'dev', dev ]).code == 0;
+		return _common.run_ip([ 'link', 'del', 'dev', dev ]).code == 0;
 	},
 	// What device `dev` is to the engine user `uid` (burrow.engine tun_state).
 	tun_state: function(dev, uid) { return E.tun_state(dev, uid); },
@@ -768,12 +771,18 @@ function repair_pubstate(uci, rd, procs, own, own_trouble, mode, now, pre) {
 		return { error: rd.why + ', and ' + own_trouble };
 	let keep_why = function() {
 		let why = own_bad_keep_why({ instances: {} }, pre);
-		// The engine user failing its check where no process instance is
-		// configured and no ownership record names a tunnel: nothing of an
-		// engine is ours.
-		if (why != null && index(why, 'the engine user fails its check') == 0 && !length(keys(procs)) &&
-		    !length(keys(own)))
-			why = null;
+		// No process of the engine user may be an engine: one of another uid
+		// still may be (the user removed and added again under a new uid
+		// while an engine of its old one runs), so /proc is read without the
+		// uid as well. The engine user failing its check where no process
+		// instance is configured and no ownership record names a tunnel: its
+		// uid tells no process apart, so the same look decides. Nothing of an
+		// engine is ours only once no process at all runs an engine's
+		// configuration (or cannot be read). Only the decision is widened:
+		// nothing is signalled on its account.
+		if (why == null || (index(why, 'the engine user fails its check') == 0 && !length(keys(procs)) &&
+		    !length(keys(own))))
+			why = E.named_why();
 		return why;
 	};
 	let why = keep_why();

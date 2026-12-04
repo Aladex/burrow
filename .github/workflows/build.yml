@@ -42,8 +42,11 @@ jobs:
       - name: Stamper parser regression tests
         run: sh providers/proton/tests/test_stamp.sh
       # Outside the payload trees list-sources.sh reads, so checked by name.
-      - name: sh -n on the package check
-        run: sh -n scripts/check-packages.sh
+      - name: Package check tests
+        run: |
+          sh -n scripts/check-packages.sh
+          sh -n scripts/test-check-packages.sh
+          timeout -k 10 120 sh scripts/test-check-packages.sh
       - name: Feed fetch tests
         run: |
           sh -n scripts/feeds-update.sh
@@ -255,6 +258,7 @@ jobs:
       # their dependencies were still built.
       EXPECTED_DEPENDS: |
         burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
+        burrow:users=burrowtun:burrowtun
         burrow-proton=libc burrow
         burrow-nord=libc burrow
         burrow-mullvad=libc burrow
@@ -386,7 +390,10 @@ jobs:
       # `if-no-files-found: error` on the upload below is satisfied by a
       # single file, so a build that emitted one package would upload and
       # release an incomplete set.
-      - name: Check the package set and its Depends
+      # The users a package has the package manager add (USERID) and the
+      # packages it conflicts with are read back the same way: a package
+      # given no users or conflicts line above must declare none.
+      - name: Check the package set, its Depends, users and conflicts
         run: |
           export APK="$SDKDIR/staging_dir/host/bin/apk"
           printf '%s\n' "$EXPECTED_DEPENDS" | sh "$GITHUB_WORKSPACE/scripts/check-packages.sh" \

@@ -1,0 +1,682 @@
+{
+	"burrow": {
+		"globals": {
+			".type": "globals"
+		},
+		"main": {
+			".type": "instance",
+			"enabled": "1",
+			"interface": "burrow",
+			"auto_routing": "1",
+			"killswitch": "1",
+			"ipv6_mode": "block",
+			"account": "local1"
+		},
+		"media": {
+			".type": "instance",
+			"enabled": "1",
+			"interface": "pv_media",
+			"routing_table": "tb",
+			"source_network": [
+				"guest"
+			],
+			"ipv6_mode": "auto",
+			"killswitch": "1",
+			"account": "local1"
+		},
+		"table": {
+			".type": "instance",
+			"enabled": "1",
+			"interface": "pv_table",
+			"routing_table": "tcustom",
+			"source_network": [
+				"iot"
+			],
+			"ipv6_mode": "block",
+			"killswitch": "1",
+			"account": "local1"
+		},
+		"local1": {
+			".type": "account",
+			".name": "local1",
+			"provider": "local",
+			"label": "local",
+			"n": "1"
+		}
+	},
+	"network": {
+		"globals": {
+			".type": "globals",
+			"ula_prefix": "fd7a:1b2c:3d4e::/48"
+		},
+		"lan": {
+			".type": "interface",
+			"proto": "static",
+			"ipaddr": "192.168.1.1/24",
+			"device": "br-lan"
+		},
+		"wan": {
+			".type": "interface",
+			"proto": "dhcp",
+			"device": "eth1"
+		},
+		"guest": {
+			".type": "interface",
+			"proto": "static",
+			"ipaddr": "10.9.2.1/24",
+			"device": "br-guest",
+			"ip6assign": "64",
+			"ip6class": "local",
+			"delegate": "0",
+			"ip6hint": "b048",
+			"burrow_managed_v6": "pv_media"
+		},
+		"iot": {
+			".type": "interface",
+			"proto": "static",
+			"ipaddr": "10.9.3.1/24",
+			"device": "br-iot"
+		},
+		"dev_guest": {
+			".type": "device",
+			"name": "br-guest",
+			"type": "bridge",
+			"ipv6": "1",
+			"burrow_saved_ipv6": "0",
+			"burrow_managed_v6": "pv_media"
+		},
+		"wg0": {
+			".type": "interface",
+			"proto": "wireguard",
+			"private_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"addresses": [
+				"10.28.0.2/32"
+			],
+			"tunlink": "wan",
+			"dns": [
+				"192.168.1.1"
+			],
+			"burrow_managed_routing": "1",
+			"burrow_managed_dns": "10.64.0.1"
+		},
+		"wg1": {
+			".type": "interface",
+			"proto": "wireguard",
+			"private_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"addresses": [
+				"10.29.0.2/32"
+			],
+			"tunlink": "burrow-no-uplink",
+			"burrow_tunlink": "burrow-no-uplink"
+		},
+		"peer_wg0": {
+			".type": "wireguard_wg0",
+			"interface": "wg0",
+			"public_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"endpoint_host": "192.0.2.9",
+			"endpoint_port": "51820",
+			"allowed_ips": [
+				"10.28.0.0/24"
+			],
+			"route_allowed_ips": "1"
+		},
+		"usr_route": {
+			".type": "route",
+			"interface": "wg0",
+			"target": "10.50.0.0/16"
+		},
+		"usr_tb": {
+			".type": "route",
+			"interface": "wg0",
+			"target": "10.60.0.0/16",
+			"table": "tb"
+		},
+		"burrow": {
+			".type": "interface",
+			"proto": "wireguard",
+			"vpn_type": "burrow",
+			"private_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"addresses": [
+				"10.64.0.2/32"
+			],
+			"auto": "1",
+			"burrow_registration": "tag-burrow",
+			"burrow_ipv6": "0",
+			"burrow_country_code": "nl",
+			"burrow_last_applied": "then",
+			"burrow_managed_routing": "1",
+			"dns": [
+				"10.64.0.1",
+				"fd64::1"
+			],
+			"burrow_managed_dns": "10.64.0.1 fd64::1",
+			"tunlink": "wan",
+			"burrow_tunlink": "wan"
+		},
+		"peer_burrow": {
+			".type": "wireguard_burrow",
+			"interface": "burrow",
+			"public_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"endpoint_host": "192.0.2.1",
+			"endpoint_port": "51820",
+			"allowed_ips": [
+				"0.0.0.0/0",
+				"::/0"
+			],
+			"burrow_gateway": "NL#1",
+			"route_allowed_ips": "1"
+		},
+		"pv_media": {
+			".type": "interface",
+			"proto": "wireguard",
+			"vpn_type": "burrow",
+			"private_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"addresses": [
+				"10.64.0.2/32"
+			],
+			"auto": "1",
+			"burrow_registration": "tag-pv_media",
+			"burrow_ipv6": "1",
+			"burrow_country_code": "nl",
+			"burrow_last_applied": "then",
+			"ip4table": "tb",
+			"ip6table": "tb",
+			"burrow_managed_routing": "1",
+			"tunlink": "wan",
+			"burrow_tunlink": "wan"
+		},
+		"peer_pv_media": {
+			".type": "wireguard_pv_media",
+			"interface": "pv_media",
+			"public_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"endpoint_host": "192.0.2.2",
+			"endpoint_port": "51820",
+			"allowed_ips": [
+				"0.0.0.0/0",
+				"::/0"
+			],
+			"burrow_gateway": "NL#1",
+			"route_allowed_ips": "1"
+		},
+		"pv_table": {
+			".type": "interface",
+			"proto": "wireguard",
+			"vpn_type": "burrow",
+			"private_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"addresses": [
+				"10.64.0.2/32"
+			],
+			"auto": "1",
+			"burrow_registration": "tag-pv_table",
+			"burrow_ipv6": "0",
+			"burrow_country_code": "nl",
+			"burrow_last_applied": "then",
+			"ip4table": "tcustom",
+			"ip6table": "tcustom",
+			"burrow_managed_routing": "1",
+			"tunlink": "wan",
+			"burrow_tunlink": "wan"
+		},
+		"peer_pv_table": {
+			".type": "wireguard_pv_table",
+			"interface": "pv_table",
+			"public_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"endpoint_host": "192.0.2.3",
+			"endpoint_port": "51820",
+			"allowed_ips": [
+				"0.0.0.0/0",
+				"::/0"
+			],
+			"burrow_gateway": "NL#1",
+			"route_allowed_ips": "1"
+		},
+		"pv_old": {
+			".type": "interface",
+			"proto": "wireguard",
+			"vpn_type": "burrow",
+			"private_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"addresses": [
+				"10.64.0.3/32"
+			],
+			"auto": "0"
+		},
+		"peer_pv_old": {
+			".type": "wireguard_pv_old",
+			"interface": "pv_old",
+			"public_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"endpoint_host": "192.0.2.4",
+			"endpoint_port": "51820",
+			"burrow_gateway": "DE#1"
+		},
+		"peer_ghost": {
+			".type": "wireguard_ghost",
+			"interface": "ghost",
+			"public_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"endpoint_host": "192.0.2.5",
+			"endpoint_port": "51820",
+			"burrow_gateway": "SE#1"
+		},
+		"cfg000592bd": {
+			".type": "rule",
+			".name": "cfg000592bd",
+			".anonymous": true,
+			"in": "guest",
+			"lookup": "tb",
+			"priority": "20000",
+			"burrow_managed": "1",
+			"burrow_role": "steer_lookup",
+			"burrow_iface": "pv_media"
+		},
+		"cfg000692bd": {
+			".type": "rule",
+			".name": "cfg000692bd",
+			".anonymous": true,
+			"in": "guest",
+			"action": "prohibit",
+			"priority": "21000",
+			"burrow_managed": "1",
+			"burrow_role": "steer_ks",
+			"burrow_iface": "pv_media"
+		},
+		"cfg000792bd": {
+			".type": "rule6",
+			".name": "cfg000792bd",
+			".anonymous": true,
+			"in": "guest",
+			"lookup": "tb",
+			"priority": "20000",
+			"burrow_managed": "1",
+			"burrow_role": "steer_v6_lookup",
+			"burrow_iface": "pv_media"
+		},
+		"cfg000892bd": {
+			".type": "rule6",
+			".name": "cfg000892bd",
+			".anonymous": true,
+			"in": "guest",
+			"action": "prohibit",
+			"priority": "21000",
+			"burrow_managed": "1",
+			"burrow_role": "steer_v6",
+			"burrow_iface": "pv_media"
+		},
+		"cfg000992bd": {
+			".type": "route",
+			".name": "cfg000992bd",
+			".anonymous": true,
+			"interface": "lan",
+			"target": "192.168.1.0/24",
+			"table": "tb",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_media"
+		},
+		"cfg000a92bd": {
+			".type": "route",
+			".name": "cfg000a92bd",
+			".anonymous": true,
+			"interface": "guest",
+			"target": "10.9.2.0/24",
+			"table": "tb",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_media"
+		},
+		"cfg000b92bd": {
+			".type": "route",
+			".name": "cfg000b92bd",
+			".anonymous": true,
+			"interface": "iot",
+			"target": "10.9.3.0/24",
+			"table": "tb",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_media"
+		},
+		"cfg000c92bd": {
+			".type": "route",
+			".name": "cfg000c92bd",
+			".anonymous": true,
+			"interface": "wg0",
+			"target": "10.50.0.0/16",
+			"table": "tb",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_media"
+		},
+		"cfg000d92bd": {
+			".type": "route",
+			".name": "cfg000d92bd",
+			".anonymous": true,
+			"interface": "wg0",
+			"target": "10.28.0.0/24",
+			"table": "tb",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_media"
+		},
+		"cfg001192bd": {
+			".type": "rule",
+			".name": "cfg001192bd",
+			".anonymous": true,
+			"in": "iot",
+			"lookup": "tcustom",
+			"priority": "20000",
+			"burrow_managed": "1",
+			"burrow_role": "steer_lookup",
+			"burrow_iface": "pv_table"
+		},
+		"cfg001292bd": {
+			".type": "rule",
+			".name": "cfg001292bd",
+			".anonymous": true,
+			"in": "iot",
+			"action": "prohibit",
+			"priority": "21000",
+			"burrow_managed": "1",
+			"burrow_role": "steer_ks",
+			"burrow_iface": "pv_table"
+		},
+		"cfg001392bd": {
+			".type": "rule6",
+			".name": "cfg001392bd",
+			".anonymous": true,
+			"in": "iot",
+			"action": "prohibit",
+			"priority": "21000",
+			"burrow_managed": "1",
+			"burrow_role": "steer_v6",
+			"burrow_iface": "pv_table"
+		},
+		"cfg001492bd": {
+			".type": "route",
+			".name": "cfg001492bd",
+			".anonymous": true,
+			"interface": "lan",
+			"target": "192.168.1.0/24",
+			"table": "tcustom",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_table"
+		},
+		"cfg001592bd": {
+			".type": "route",
+			".name": "cfg001592bd",
+			".anonymous": true,
+			"interface": "guest",
+			"target": "10.9.2.0/24",
+			"table": "tcustom",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_table"
+		},
+		"cfg001692bd": {
+			".type": "route",
+			".name": "cfg001692bd",
+			".anonymous": true,
+			"interface": "iot",
+			"target": "10.9.3.0/24",
+			"table": "tcustom",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_table"
+		},
+		"cfg001792bd": {
+			".type": "route",
+			".name": "cfg001792bd",
+			".anonymous": true,
+			"interface": "wg0",
+			"target": "10.50.0.0/16",
+			"table": "tcustom",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_table"
+		},
+		"cfg001892bd": {
+			".type": "route",
+			".name": "cfg001892bd",
+			".anonymous": true,
+			"interface": "wg0",
+			"target": "10.28.0.0/24",
+			"table": "tcustom",
+			"burrow_managed": "1",
+			"burrow_role": "steer_local",
+			"burrow_iface": "pv_table"
+		},
+		"cfg001992bd": {
+			".type": "rule",
+			".name": "cfg001992bd",
+			".anonymous": true,
+			"dest": "192.0.2.1/32",
+			"action": "unreachable",
+			"priority": "89999",
+			"burrow_managed": "1",
+			"burrow_role": "endpoint_guard",
+			"burrow_iface": "burrow"
+		},
+		"cfg001a92bd": {
+			".type": "rule",
+			".name": "cfg001a92bd",
+			".anonymous": true,
+			"dest": "192.0.2.2/32",
+			"action": "unreachable",
+			"priority": "89999",
+			"burrow_managed": "1",
+			"burrow_role": "endpoint_guard",
+			"burrow_iface": "pv_media"
+		},
+		"cfg001b92bd": {
+			".type": "rule",
+			".name": "cfg001b92bd",
+			".anonymous": true,
+			"dest": "192.0.2.3/32",
+			"action": "unreachable",
+			"priority": "89999",
+			"burrow_managed": "1",
+			"burrow_role": "endpoint_guard",
+			"burrow_iface": "pv_table"
+		}
+	},
+	"firewall": {
+		"zlan": {
+			".type": "zone",
+			"name": "lan",
+			"network": [
+				"lan"
+			],
+			"input": "ACCEPT",
+			"output": "ACCEPT",
+			"forward": "ACCEPT"
+		},
+		"zwan": {
+			".type": "zone",
+			"name": "wan",
+			"network": [
+				"wan"
+			],
+			"masq": "1",
+			"input": "REJECT",
+			"output": "ACCEPT",
+			"forward": "REJECT"
+		},
+		"zguest": {
+			".type": "zone",
+			"name": "guest",
+			"network": [
+				"guest"
+			],
+			"input": "REJECT",
+			"output": "ACCEPT",
+			"forward": "REJECT"
+		},
+		"ziot": {
+			".type": "zone",
+			"name": "iot",
+			"network": [
+				"iot"
+			],
+			"input": "REJECT",
+			"output": "ACCEPT",
+			"forward": "REJECT"
+		},
+		"zlook": {
+			".type": "zone",
+			"name": "pv_table",
+			"network": [
+				"wg0"
+			],
+			"input": "ACCEPT",
+			"output": "ACCEPT",
+			"forward": "REJECT"
+		},
+		"ssh": {
+			".type": "rule",
+			"name": "Allow-SSH",
+			"src": "lan",
+			"dest_port": "22",
+			"proto": "tcp",
+			"target": "ACCEPT"
+		},
+		"lookalike": {
+			".type": "rule",
+			"name": "burrow kill switch",
+			"src": "lan",
+			"dest": "wan",
+			"proto": "all",
+			"target": "REJECT"
+		},
+		"l2w": {
+			".type": "forwarding",
+			"src": "lan",
+			"dest": "wan"
+		},
+		"cfg000192bd": {
+			".type": "zone",
+			".name": "cfg000192bd",
+			".anonymous": true,
+			"name": "burrow",
+			"input": "REJECT",
+			"output": "ACCEPT",
+			"forward": "REJECT",
+			"masq": "1",
+			"mtu_fix": "1",
+			"network": [
+				"burrow"
+			],
+			"burrow_managed": "1",
+			"burrow_role": "zone",
+			"burrow_iface": "burrow",
+			"masq6": "1"
+		},
+		"cfg000292bd": {
+			".type": "forwarding",
+			".name": "cfg000292bd",
+			".anonymous": true,
+			"src": "lan",
+			"dest": "burrow",
+			"burrow_managed": "1",
+			"burrow_role": "forwarding",
+			"burrow_iface": "burrow"
+		},
+		"cfg000392bd": {
+			".type": "rule",
+			".name": "cfg000392bd",
+			".anonymous": true,
+			"name": "burrow kill switch",
+			"src": "lan",
+			"dest": "wan",
+			"proto": "all",
+			"target": "REJECT",
+			"burrow_managed": "1",
+			"burrow_role": "killswitch",
+			"burrow_iface": "burrow"
+		},
+		"cfg000492bd": {
+			".type": "rule",
+			".name": "cfg000492bd",
+			".anonymous": true,
+			"name": "burrow IPv6 leak block",
+			"family": "ipv6",
+			"src": "lan",
+			"dest": "wan",
+			"proto": "all",
+			"target": "REJECT",
+			"burrow_managed": "1",
+			"burrow_role": "ipv6block"
+		},
+		"cfg000e92bd": {
+			".type": "zone",
+			".name": "cfg000e92bd",
+			".anonymous": true,
+			"name": "pv_media",
+			"input": "REJECT",
+			"output": "ACCEPT",
+			"forward": "REJECT",
+			"masq": "1",
+			"mtu_fix": "1",
+			"network": [
+				"pv_media"
+			],
+			"burrow_managed": "1",
+			"burrow_role": "zone",
+			"burrow_iface": "pv_media",
+			"masq6": "1"
+		},
+		"cfg000f92bd": {
+			".type": "forwarding",
+			".name": "cfg000f92bd",
+			".anonymous": true,
+			"src": "guest",
+			"dest": "pv_media",
+			"burrow_managed": "1",
+			"burrow_role": "forwarding",
+			"burrow_iface": "pv_media"
+		},
+		"cfg001092bd": {
+			".type": "rule",
+			".name": "cfg001092bd",
+			".anonymous": true,
+			"name": "burrow IPv6 neighbour discovery",
+			"src": "guest",
+			"device": "br-guest",
+			"proto": "icmp",
+			"family": "ipv6",
+			"icmp_type": [
+				"router-solicitation",
+				"neighbour-solicitation",
+				"neighbour-advertisement"
+			],
+			"target": "ACCEPT",
+			"burrow_managed": "1",
+			"burrow_role": "icmpv6_nd",
+			"burrow_iface": "pv_media"
+		}
+	},
+	"dhcp": {
+		"lan": {
+			".type": "dhcp",
+			"interface": "lan",
+			"start": "100",
+			"limit": "150",
+			"leasetime": "12h"
+		},
+		"guest": {
+			".type": "dhcp",
+			"interface": "guest",
+			"ra": "server",
+			"dhcpv6": "disabled",
+			"burrow_saved_ra": "disabled",
+			"ra_slaac": "1",
+			"ra_default": "1",
+			"ra_flags": "none",
+			"ndp": "disabled",
+			"burrow_managed_v6": "pv_media"
+		},
+		"iot": {
+			".type": "dhcp",
+			"interface": "iot",
+			"ra": "disabled",
+			"dhcpv6": "disabled"
+		}
+	}
+}

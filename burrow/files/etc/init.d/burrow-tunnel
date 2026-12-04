@@ -20,8 +20,36 @@ private_dir() {
 	return 0
 }
 
+# The engine user and its group (the package's USERID), added again when
+# either has gone missing, as the package manager added them: from the
+# package's own metadata, by OpenWrt's add_group_and_user (/lib/functions.sh,
+# which rc.common sources). A configuration backup from before the install,
+# restored over /etc/passwd, does that. When both are there nothing is
+# written. The metadata is read as that helper reads it (opkg's control
+# file, or apk's .rusers when there is one), and used only when it declares
+# exactly the engine user and its group, dynamic ids: anything else there
+# makes nothing.
+engine_user() {
+	grep -q '^burrowtun:' /etc/passwd && grep -q '^burrowtun:' /etc/group && return 0
+	local rusers
+	rusers="$(sed -ne 's/^Require-User: *//p' /usr/lib/opkg/info/burrow.control 2>/dev/null)"
+	[ -f /lib/apk/packages/burrow.rusers ] && rusers="$(cat /lib/apk/packages/burrow.rusers)"
+	# The words, as the helper splits them, and no pattern expanded: exactly
+	# one, the engine user's.
+	set -f
+	set -- $rusers
+	set +f
+	[ $# = 1 ] && [ "$1" = burrowtun:burrowtun ] && ( pkgname=burrow; root=''; add_group_and_user )
+	if grep -q '^burrowtun:' /etc/passwd && grep -q '^burrowtun:' /etc/group; then
+		logger -t burrow "the engine user burrowtun was missing and has been added again"
+	else
+		logger -t burrow "the engine user burrowtun is missing and could not be added: process tunnels cannot start"
+	fi
+}
+
 start_service() {
 	private_dir
+	engine_user
 	# The engine user may open the TUN device; nothing else changes.
 	if [ -c /dev/net/tun ] && grep -q '^burrowtun:' /etc/group; then
 		chgrp burrowtun /dev/net/tun

@@ -4,8 +4,11 @@
 // device (it is 0600 root:root on devtmpfs after every boot, and the engine
 // runs unprivileged), and the publisher runs. Only when the device is there
 // and the group exists; nothing else changes. The script runs in a shell
-// with its paths moved into a scratch directory and chgrp, chmod, logger
-// and the publisher recorded.
+// with its paths moved into a scratch directory and chgrp, chmod, logger,
+// the publisher and OpenWrt's add_group_and_user recorded (what the script
+// does when the user is missing: test_lifecycle.uc, with the real helper).
+// The passwd file has the engine user whenever the group file has its
+// group.
 
 'use strict';
 
@@ -43,14 +46,19 @@ chmod(T + '/publish', 0o755);
 let script = readfile(INIT);
 script = replace(script, '/dev/net/tun', T + '/tun');
 script = replace(script, '/etc/group', T + '/group');
+script = replace(script, '/etc/passwd', T + '/passwd');
+script = replace(script, '/usr/lib/opkg/info/', T + '/opkg/');
+script = replace(script, '/lib/apk/packages/', T + '/apk/');
 script = replace(script, '/usr/libexec/burrow-publish', T + '/publish');
 writefile(T + '/burrow-tunnel', script);
 ok('the init script names the device, the group file and the publisher', index(script, T + '/tun') >= 0 &&
 	index(script, T + '/group') >= 0 && index(script, T + '/publish') >= 0);
+ok('and no other system file', !length(filter(split(script, '\n'), (l) => !match(l, /^[ \t]*#/) && index(l, '/etc/') >= 0)));
 
 function run() {
 	unlink(T + '/log');
-	sh('PATH=' + T + '/bin:$PATH sh -c ". ' + T + '/burrow-tunnel; start_service"');
+	sh('PATH=' + T + '/bin:$PATH sh -c \'add_group_and_user() { echo "add_group_and_user" >> "' + T + '/log"; }; . ' +
+		T + '/burrow-tunnel; start_service\'');
 	return readfile(T + '/log') || '';
 }
 
@@ -67,7 +75,12 @@ for (let c in [
 	else if (c[1] == 'file')
 		writefile(T + '/tun', '');
 	writefile(T + '/group', c[2]);
+	writefile(T + '/passwd', 'root:x:0:0:root:/root:/bin/ash\n' +
+		(match(c[2], /\nburrowtun:/) ? 'burrowtun:x:427:427:burrowtun:/var/run/burrowtun:/bin/false\n' : ''));
 	let log = run();
+	if (c[3])
+		ok(c[0] + ': the user and the group are there: nothing is added, nothing logged',
+			index(log, 'add_group_and_user') < 0 && index(log, 'logger') < 0, log);
 	if (c[3])
 		ok(c[0] + ': the group gets the device, 0660', index(log, 'chgrp burrowtun ' + T + '/tun\n') >= 0 &&
 			index(log, 'chmod 0660 ' + T + '/tun\n') >= 0, log);

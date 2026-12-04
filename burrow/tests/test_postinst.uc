@@ -98,11 +98,31 @@ function script_of(makefile, pkg, kind) {
 }
 
 // The script with every system path relocated; null when one is left.
+// The user database and the run directories the postrm cleans, moved
+// under the run directory too: nothing of the system's is touched, the real
+// /tmp included.
+const USERDB = RUN + '/pkg-userdb';
+const TMPDIR = RUN + '/pkg-tmp';
+// OpenWrt's lock, standing in: it takes and releases at once.
+const LOCK = RUN + '/pkg-lock';
+writefile(LOCK, '#!/bin/sh\nexit 0\n');
+chmod(LOCK, 0o755);
 function relocated(body, rpcd, service) {
-	let s = replace(body, /\/etc\/init\.d\/rpcd/g, rpcd || RPCD);
+	// First: the run directory itself may be under /tmp/burrow-*.
+	// Twice: two such paths may share the blank between them.
+	let s = body;
+	for (let i = 0; i < 2; i++)
+		s = replace(s, /([ \t])\/tmp\/burrow(-tunnel)?([ \t\n;]|$)/g,
+			(m, a, t, b) => a + TMPDIR + '/burrow' + (t || '') + b);
+	s = replace(s, /\/etc\/init\.d\/rpcd/g, rpcd || RPCD);
 	s = replace(s, /\/etc\/init\.d\/burrow/g, service || SERVICE);
 	s = replace(s, /\/etc\/burrow/g, STATE);
-	return (index(s, '/etc/') >= 0) ? null : s;
+	// A name may end a line: some ucode releases do not let [^...] match a
+	// newline, so the end of a line is a boundary of its own.
+	s = replace(s, /\/etc\/(passwd|shadow|group)([^A-Za-z]|$)/g, (m, f, b) => USERDB + '/' + f + (b || ''));
+	s = replace(s, /\/bin\/lock([^A-Za-z]|$)/g, (m, b) => LOCK + (b || ''));
+	let rest = join('', split(s, RUN + '/'));
+	return (index(s, '/etc/') >= 0 || index(rest, '/tmp/') >= 0) ? null : s;
 }
 
 // Run the script as the package manager does, with `args` after it, the

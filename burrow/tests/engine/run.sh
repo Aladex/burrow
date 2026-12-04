@@ -411,8 +411,10 @@ rm -rf "$TOP" "$EMU"
 mkdir -p "$EMU/bin" "$EMU/state" "$EMU/run"
 LARG=''
 [ -n "${UCODE_EXTRA_L:-}" ] && LARG="-L '$UCODE_EXTRA_L'"
+# ubus -t <secs> is ubus's own bound; ucode would take -t for its own flag.
 cat > "$EMU/bin/ubus" <<EOF
 #!/bin/sh
+[ "\$1" = -t ] && shift 2
 exec "$UCODE" $LARG -S "$REPO/burrow/tests/engine/procd.uc" "\$@"
 EOF
 cat > "$EMU/bin/nft" <<'EOF'

@@ -1,0 +1,218 @@
+{
+	"burrow": {
+		"globals": {
+			".type": "globals"
+		},
+		"main": {
+			".type": "instance",
+			"enabled": "1",
+			"interface": "burrow",
+			"auto_routing": "1",
+			"killswitch": "1",
+			"ipv6_mode": "block",
+			"account": "local1"
+		},
+		"media": {
+			".type": "instance",
+			"enabled": "1",
+			"interface": "pv_media",
+			"routing_table": "tb",
+			"source_network": [
+				"guest"
+			],
+			"ipv6_mode": "auto",
+			"killswitch": "1",
+			"account": "local1"
+		},
+		"table": {
+			".type": "instance",
+			"enabled": "1",
+			"interface": "pv_table",
+			"routing_table": "tcustom",
+			"source_network": [
+				"iot"
+			],
+			"ipv6_mode": "block",
+			"killswitch": "1",
+			"account": "local1"
+		},
+		"local1": {
+			".type": "account",
+			".name": "local1",
+			"provider": "local",
+			"label": "local",
+			"n": "1"
+		}
+	},
+	"network": {
+		"globals": {
+			".type": "globals",
+			"ula_prefix": "fd7a:1b2c:3d4e::/48"
+		},
+		"lan": {
+			".type": "interface",
+			"proto": "static",
+			"ipaddr": "192.168.1.1/24",
+			"device": "br-lan"
+		},
+		"wan": {
+			".type": "interface",
+			"proto": "dhcp",
+			"device": "eth1"
+		},
+		"guest": {
+			".type": "interface",
+			"proto": "static",
+			"ipaddr": "10.9.2.1/24",
+			"device": "br-guest"
+		},
+		"iot": {
+			".type": "interface",
+			"proto": "static",
+			"ipaddr": "10.9.3.1/24",
+			"device": "br-iot"
+		},
+		"dev_guest": {
+			".type": "device",
+			"name": "br-guest",
+			"type": "bridge",
+			"ipv6": "0"
+		},
+		"wg0": {
+			".type": "interface",
+			"proto": "wireguard",
+			"private_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"addresses": [
+				"10.28.0.2/32"
+			],
+			"tunlink": "wan",
+			"dns": [
+				"192.168.1.1"
+			]
+		},
+		"wg1": {
+			".type": "interface",
+			"proto": "wireguard",
+			"private_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"addresses": [
+				"10.29.0.2/32"
+			]
+		},
+		"peer_wg0": {
+			".type": "wireguard_wg0",
+			"interface": "wg0",
+			"public_key": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE=",
+			"endpoint_host": "192.0.2.9",
+			"endpoint_port": "51820",
+			"allowed_ips": [
+				"10.28.0.0/24"
+			]
+		},
+		"usr_route": {
+			".type": "route",
+			"interface": "wg0",
+			"target": "10.50.0.0/16"
+		},
+		"usr_tb": {
+			".type": "route",
+			"interface": "wg0",
+			"target": "10.60.0.0/16",
+			"table": "tb"
+		}
+	},
+	"firewall": {
+		"zlan": {
+			".type": "zone",
+			"name": "lan",
+			"network": [
+				"lan"
+			],
+			"input": "ACCEPT",
+			"output": "ACCEPT",
+			"forward": "ACCEPT"
+		},
+		"zwan": {
+			".type": "zone",
+			"name": "wan",
+			"network": [
+				"wan"
+			],
+			"masq": "1",
+			"input": "REJECT",
+			"output": "ACCEPT",
+			"forward": "REJECT"
+		},
+		"zguest": {
+			".type": "zone",
+			"name": "guest",
+			"network": [
+				"guest"
+			],
+			"input": "REJECT",
+			"output": "ACCEPT",
+			"forward": "REJECT"
+		},
+		"ziot": {
+			".type": "zone",
+			"name": "iot",
+			"network": [
+				"iot"
+			],
+			"input": "REJECT",
+			"output": "ACCEPT",
+			"forward": "REJECT"
+		},
+		"zlook": {
+			".type": "zone",
+			"name": "pv_table",
+			"network": [
+				"wg0"
+			],
+			"input": "ACCEPT",
+			"output": "ACCEPT",
+			"forward": "REJECT"
+		},
+		"ssh": {
+			".type": "rule",
+			"name": "Allow-SSH",
+			"src": "lan",
+			"dest_port": "22",
+			"proto": "tcp",
+			"target": "ACCEPT"
+		},
+		"lookalike": {
+			".type": "rule",
+			"name": "burrow kill switch",
+			"src": "lan",
+			"dest": "wan",
+			"proto": "all",
+			"target": "REJECT"
+		},
+		"l2w": {
+			".type": "forwarding",
+			"src": "lan",
+			"dest": "wan"
+		}
+	},
+	"dhcp": {
+		"lan": {
+			".type": "dhcp",
+			"interface": "lan",
+			"start": "100",
+			"limit": "150",
+			"leasetime": "12h"
+		},
+		"guest": {
+			".type": "dhcp",
+			"interface": "guest",
+			"ra": "disabled",
+			"dhcpv6": "disabled"
+		},
+		"iot": {
+			".type": "dhcp",
+			"interface": "iot",
+			"ra": "disabled",
+			"dhcpv6": "disabled"
+		}
+	}
+}
