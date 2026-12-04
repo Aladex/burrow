@@ -31,6 +31,17 @@
 //     and is recorded, and every argv is recorded, so the suite can fail on
 //     a refusal and on a secret in a command line.
 //
+//   * random: the core's reader of the kernel's randomness (burrow.common
+//     random_bytes); journal.no_random makes it answer null, as on a router
+//     where none can be had.
+//
+//   * owner: the calling process is journal.owner, and owner_alive() keeps
+//     the core's rule (burrow.common owner_alive) over the journal's view
+//     of the kernel: journal.boot_id and journal.live (pid -> start time).
+//     A test makes another process the caller by changing journal.owner,
+//     ends one by deleting its pid from journal.live, and reboots by
+//     changing journal.boot_id.
+//
 // What it does not model: locking is a plain call (the suite is single
 // process), and an allowed exec answers whatever the fixture scripts
 // (code 127 when it scripts nothing).
@@ -38,6 +49,7 @@
 'use strict';
 
 const C = require('burrow.contract');
+const _common = require('burrow.common');
 
 const MAX_RESPONSE = 1024 * 1024;
 const MAX_LARGE = 32 * 1024 * 1024;
@@ -113,7 +125,15 @@ function make(opts) {
 		execs: [],              // every argv, allowed or not
 		exec_refused: [],       // { argv, problems } for each refused one
 		contexts: 0,
-		now: (opts.now != null) ? opts.now : time()
+		now: (opts.now != null) ? opts.now : time(),
+		boot_id: 'b0a1f9c2-0000-4000-8000-000000000001',
+		owner: null,
+		live: { '4100': 1 }
+	};
+	journal.owner = { boot_id: journal.boot_id, pid: 4100, starttime: 1 };
+	let kernel = {
+		boot_id: function() { return journal.boot_id; },
+		starttime: function(pid) { return journal.live['' + pid]; }
 	};
 
 	let http = function(req) {
@@ -194,6 +214,15 @@ function make(opts) {
 			},
 			now: function() {
 				return journal.now;
+			},
+			owner: function() {
+				return clone(journal.owner);
+			},
+			owner_alive: function(owner) {
+				return _common.owner_alive(owner, kernel);
+			},
+			random: function(nbytes) {
+				return journal.no_random ? null : _common.random_bytes(nbytes);
 			},
 			exec: function(argv, stdin) {
 				push(journal.execs, clone(argv));

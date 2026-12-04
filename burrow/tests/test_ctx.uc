@@ -1139,5 +1139,96 @@ no_response();
 	no_response();
 }
 
+// ── the calling process, and whether a recorded one still runs ──────────
+// A provider that records who sent a request (its own reservation of a
+// request slot) asks the context who it is and whether a recorded owner is
+// still alive: the same rule the core's address allocator keeps for its
+// reservations (burrow.alloc owner_alive), not a second one.
+{
+	const AL = require('burrow.alloc');
+	let ctx = make();
+	let me = ctx.owner();
+	let stat_self = readfile('/proc/self/stat') || '';
+	let pid = int(split(stat_self, ' ')[0]);
+	let rest = substr(stat_self, rindex(stat_self, ')') + 2);
+	let start = int(split(rest, ' ')[19]);
+	let boot = trim(readfile('/proc/sys/kernel/random/boot_id') || '');
+	check('owner() names this process: boot id, pid and start time', type(me) == 'object' &&
+		me.boot_id === boot && me.pid === pid && me.starttime === start, sprintf('%J', me));
+	check('owner() hands out a copy: changing it changes nothing', (function() {
+		me.pid = 1;
+		return ctx.owner().pid === pid;
+	})());
+	me = ctx.owner();
+	check('a fresh context names the same process', make().owner().pid === pid);
+	check('this process is alive', ctx.owner_alive(me) === true);
+
+	// A process that has exited: its pid is gone.
+	let p = popen('echo $$', 'r');
+	let gone = int(trim(p.read('all') || '0'));
+	p.close();
+	let owners = {
+		'another boot': { boot_id: 'b0a1f9c2-0000-4000-8000-0000000000ff', pid: pid, starttime: start },
+		'the same pid started at another time': { boot_id: boot, pid: pid, starttime: start + 1 },
+		'a process that has exited': { boot_id: boot, pid: gone, starttime: start },
+		'no pid': { boot_id: boot, starttime: start },
+		'a pid that is not a number': { boot_id: boot, pid: '' + pid, starttime: start }
+	};
+	for (let what, o in owners)
+		check('an owner is dead: ' + what, gone > 0 && ctx.owner_alive(o) === false, sprintf('%J', o));
+	check('an owner that is not an object is dead', ctx.owner_alive(null) === false &&
+		ctx.owner_alive('x') === false);
+
+	// The allocator's verdicts, owner by owner.
+	let differ = [];
+	owners['this process'] = me;
+	for (let what, o in owners)
+		if (AL.owner_alive(o) !== ctx.owner_alive(o))
+			push(differ, what);
+	check('the allocator and the context agree on every owner', length(differ) == 0, join(', ', differ));
+
+	// Without a boot id nothing can be told apart: an owner counts as alive,
+	// as for the allocator, and whoever asks falls back on its own deadline.
+	let saved = _common.proc_io.boot_id;
+	_common.proc_io.boot_id = function() { return null; };
+	check('without a boot id an owner of another boot counts as alive',
+		ctx.owner_alive(owners['another boot']) === true);
+	_common.proc_io.boot_id = saved;
+	check('and with it back, it is dead again', ctx.owner_alive(owners['another boot']) === false);
+}
+
+// ── randomness from the kernel ───────────────────────────────────────────
+// For identities that must not repeat across callers (a provider's session
+// identity, a request's id): math's generator is seeded from the clock
+// alone, so two processes started in the same millisecond draw alike. The
+// context hands out the kernel's bytes, through the same reader the core's
+// own fenced session generation uses.
+{
+	let ctx = make();
+	let a = ctx.random(6), b = ctx.random(16), c = ctx.random(16);
+	check('random(n) gives n bytes', type(a) == 'string' && length(a) == 6 && type(b) == 'string' &&
+		length(b) == 16, sprintf('%J', [ length(a), length(b) ]));
+	check('two draws differ', b != c);
+	check('a fresh context draws too', type(make().random(8)) == 'string');
+	let bad = [];
+	for (let n in [ 0, -1, 257, '6', null, 1.5 ])
+		if (ctx.random(n) !== null)
+			push(bad, n);
+	check('a count outside 1..256, or not a whole number, gives null', length(bad) == 0, sprintf('%J', bad));
+	check('256 bytes can be had', length(ctx.random(256) || '') == 256);
+
+	// No randomness to be had (the device unreadable, a short read): null,
+	// never a weaker stand-in.
+	let saved = _common.entropy.read;
+	_common.entropy.read = function(n) { return null; };
+	let none = ctx.random(6);
+	_common.entropy.read = function(n) { return substr('xxxxxxxx', 0, n - 1); };
+	let short = ctx.random(6);
+	_common.entropy.read = saved;
+	check('without the kernel\'s generator random() gives null', none === null);
+	check('a short read gives null', short === null);
+	check('with the generator back it draws again', length(ctx.random(6) || '') == 6);
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL CTX TESTS PASSED');
 exit(fails ? 1 : 0);

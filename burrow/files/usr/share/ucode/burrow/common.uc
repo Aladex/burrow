@@ -1212,6 +1212,61 @@ function lock_owner() {
 	return process_identity('self');
 }
 
+// The owner of a reservation that outlives the call that made it (an
+// address the allocator set aside, a provider's request in flight): the boot
+// it was made in, its process and that process's start time. The boot id
+// makes sure a reboot never lets a stale owner look alive because its pid
+// and start time happen to recur. `proc_io` reads the kernel's view, in one
+// object so a test can replace each part; burrow.alloc passes its own.
+const proc_io = {
+	boot_id: function() {
+		let b = readfile('/proc/sys/kernel/random/boot_id');
+		return b ? trim(b) : null;
+	},
+	// The start time of process `pid` (field 22 of /proc/<pid>/stat), or
+	// null when there is no such process.
+	starttime: function(pid) {
+		let raw = readfile('/proc/' + pid + '/stat');
+		if (!raw)
+			return null;
+		// The command name is in parentheses and may hold spaces: the fields
+		// are counted after its closing one, where field 3 is the first.
+		let rest = substr(raw, rindex(raw, ')') + 2);
+		let f = split(rest, ' ');
+		return (length(f) > 19 && match(f[19], /^[0-9]+$/)) ? int(f[19]) : null;
+	},
+	self: function() {
+		let raw = readfile('/proc/self/stat');
+		let pid = raw ? int(split(raw, ' ')[0]) : null;
+		return { pid: pid, starttime: pid ? this.starttime(pid) : null };
+	}
+};
+
+// This process as an owner: { boot_id, pid, starttime }.
+function owner_self(io) {
+	io = io || proc_io;
+	let me = io.self();
+	return { boot_id: io.boot_id(), pid: me.pid, starttime: me.starttime };
+}
+
+// Whether `owner` (owner_self) still runs: the same boot, and its pid held by
+// the process that started at the recorded time.
+function owner_alive(owner, io) {
+	io = io || proc_io;
+	if (type(owner) != 'object' || type(owner.pid) != 'int')
+		return false;
+	let boot = io.boot_id();
+	// Without a boot id nothing can be told apart: the owner counts as
+	// alive, and whoever asks keeps the reservation rather than hand out
+	// what it holds twice.
+	if (boot == null)
+		return true;
+	if (owner.boot_id != boot)
+		return false;
+	let st = io.starttime(owner.pid);
+	return st != null && st === owner.starttime;
+}
+
 // ── Locks ────────────────────────────────────────────────────────────────
 // Every lock is a flock(2) on a file of its own, opened for as long as the
 // lock is held: the kernel lets it go when its holder ends, however it ends
@@ -2080,6 +2135,25 @@ function account_session_epoch(id) {
 	return read_session(id).provider_epoch;
 }
 
+// The kernel's random generator, as an object of its own so that a test
+// can stand in for it.
+const entropy = {
+	read: function(n) {
+		return readfile('/dev/urandom', n);
+	}
+};
+
+// `n` bytes (1..256) of the kernel's randomness, as a string; null when the
+// count is not one or no randomness can be had. Never a weaker stand-in:
+// math's generator is seeded from the clock alone, so two processes started
+// in the same millisecond would draw alike.
+function random_bytes(n) {
+	if (type(n) != 'int' || n < 1 || n > 256)
+		return null;
+	let raw = entropy.read(n);
+	return (type(raw) == 'string' && length(raw) == n) ? raw : null;
+}
+
 // A generation begun over a record that is unknown: one no caller can
 // hold already. Whatever generation the record held before (the counter's
 // last value, or an earlier fence) is not known, so it is not counted on:
@@ -2087,8 +2161,8 @@ function account_session_epoch(id) {
 // apart from every counter and, but for a chance of one in 2^48, from
 // every earlier fence. Null when no randomness can be had.
 function session_fence() {
-	let raw = readfile('/dev/urandom', 6);
-	if (type(raw) != 'string' || length(raw) != 6)
+	let raw = random_bytes(6);
+	if (raw == null)
 		return null;
 	let r = 0;
 	for (let i = 0; i < 6; i++)
@@ -2237,7 +2311,7 @@ return {
 	info_write, request_stop, stop_requested, clear_stop,
 	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, lock_owner,
 	held_lock_paths, drop_inherited_locks, lock_busy, lock_file, holding, process_running,
-	process_identity,
+	process_identity, proc_io, owner_self, owner_alive, entropy, random_bytes,
 	sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, shell_bounded, run_bounded, private_dir,
 	private_path, PRIVATE_DIR, private_quiet, private_found, private_heard, private_check, lock_refused, own_plain,

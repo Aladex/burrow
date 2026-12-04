@@ -1002,6 +1002,21 @@ function make(opts) {
 		now: function() {
 			return opts.now ? opts.now() : time();
 		},
+		// The process making this call, { boot_id, pid, starttime }, and
+		// whether one recorded so is still running: for a provider that
+		// records who holds a request of its own in flight. The rule is the
+		// core's (burrow.common owner_alive).
+		owner: function() {
+			return _common.owner_self();
+		},
+		owner_alive: function(owner) {
+			return _common.owner_alive(owner);
+		},
+		// `nbytes` (1..256) bytes of the kernel's randomness, or null: for
+		// identities that must not repeat across callers.
+		random: function(nbytes) {
+			return _common.random_bytes(nbytes);
+		},
 		exec: function(argv, stdin) {
 			return exec_checked(opts, argv, stdin);
 		}

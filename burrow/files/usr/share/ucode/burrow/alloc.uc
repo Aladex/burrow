@@ -63,26 +63,16 @@ const io = {
 		}
 		return (type(addrs) == 'array' && type(routes) == 'array') ? { addrs: addrs, routes: routes } : null;
 	},
+	// This process and the others, as burrow.common reads them: kept here so
+	// a test can replace each part for the allocator alone.
 	boot_id: function() {
-		let b = readfile('/proc/sys/kernel/random/boot_id');
-		return b ? trim(b) : null;
+		return _common.proc_io.boot_id();
 	},
-	// The start time of process `pid` (field 22 of /proc/<pid>/stat), or
-	// null when there is no such process.
 	starttime: function(pid) {
-		let raw = readfile('/proc/' + pid + '/stat');
-		if (!raw)
-			return null;
-		// The command name is in parentheses and may hold spaces: the fields
-		// are counted after its closing one, where field 3 is the first.
-		let rest = substr(raw, rindex(raw, ')') + 2);
-		let f = split(rest, ' ');
-		return (length(f) > 19 && match(f[19], /^[0-9]+$/)) ? int(f[19]) : null;
+		return _common.proc_io.starttime(pid);
 	},
 	self: function() {
-		let raw = readfile('/proc/self/stat');
-		let pid = raw ? int(split(raw, ' ')[0]) : null;
-		return { pid: pid, starttime: pid ? this.starttime(pid) : null };
+		return _common.proc_io.self();
 	}
 };
 
@@ -270,18 +260,9 @@ function pick(uci, all, kernel, instance) {
 
 // ── owners ───────────────────────────────────────────────────────────────
 
+// The owner rule is burrow.common's, over this module's view of the kernel.
 function owner_alive(owner) {
-	if (type(owner) != 'object' || type(owner.pid) != 'int')
-		return false;
-	let boot = io.boot_id();
-	// Without a boot id nothing can be told apart: keep the reservation
-	// rather than hand its address out twice.
-	if (boot == null)
-		return true;
-	if (owner.boot_id != boot)
-		return false;
-	let st = io.starttime(owner.pid);
-	return st != null && st === owner.starttime;
+	return _common.owner_alive(owner, io);
 }
 
 function stale(rec) {
@@ -326,8 +307,7 @@ function reserve(uci, instance) {
 	let kernel = io.read_kernel();
 	if (kernel == null)
 		return { error: 'the router\'s addresses and routes could not be read' };
-	let me = io.self();
-	let owner = { boot_id: io.boot_id(), pid: me.pid, starttime: me.starttime };
+	let owner = _common.owner_self(io);
 	let out = null;
 	let wrote = R.update(function(all) {
 		for (let k, rec in all)
