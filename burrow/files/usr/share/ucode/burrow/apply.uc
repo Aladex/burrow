@@ -1469,6 +1469,14 @@ function renew_registration(uci, instance, wait_ms, due_only) {
 		let r = _registration.renew(uci, res, true);
 		if (!r.ok)
 			return r;
+		// A process tunnel's engine follows its credentials' revision: the
+		// reconcile renders it again when that changed (burrow.reconcile).
+		if (_registration.is_process_res(res)) {
+			let rc = require('burrow.reconcile').reconcile(name, { wait_ms: 0, held: true });
+			if (type(rc) == 'object' && rc.ok === false && rc.error != null)
+				r.error = rc.error;
+			return r;
+		}
 		let a = catch_up(uci, name, res, true);
 		for (let k in [ 'dns_applied', 'restarted', 'waiting_for_uplink', 'activation_pending', 'error' ])
 			if (a[k] != null)
@@ -1489,6 +1497,9 @@ function apply(uci, instance, wait_ms) {
 	// it, and it starts from the settings as they are once it has the lock.
 	let out = _registration.with_instance(name, function() {
 		reread(uci);
+		// A process tunnel: its own order (burrow.process connect).
+		if (_tunnel.is_process(uci, name))
+			return require('burrow.process').connect(uci, name);
 		// Before anything here reloads netifd: what the heal puts back.
 		let snap = wan_default_snapshot();
 		applied = null;
@@ -1692,6 +1703,10 @@ function disconnect(uci, instance, wait_ms) {
 		let iface = validate_interface(s.interface);
 		if (!iface)
 			return { error: 'invalid interface name' };
+		// A process tunnel: its guards stay until its stop is confirmed
+		// (burrow.process disable).
+		if (_tunnel.is_process(uci, name))
+			return require('burrow.process').disable(uci, name);
 		// Before anything here reloads netifd: what the heal puts back.
 		let snap = wan_default_snapshot();
 		uci.set('burrow', s.name, 'enabled', '0');
@@ -1747,6 +1762,10 @@ function clear_credentials(uci, instance, wait_ms) {
 		let iface = validate_interface(s.interface);
 		if (!iface)
 			return { error: 'invalid interface name' };
+		// A process tunnel: its engine stopped, its guards kept
+		// (burrow.process clear).
+		if (_tunnel.is_process(uci, name))
+			return require('burrow.process').clear(uci, name, cur.res);
 
 		run([ 'ifdown', iface ]);
 
@@ -1784,17 +1803,26 @@ function clear_credentials(uci, instance, wait_ms) {
 }
 
 // The instance's section, written and committed (under the accounts lock).
+// On a process provider's account it is a disabled draft with no claims:
+// nothing of it is published until Connect admits the networks it is
+// given (burrow.process connect).
 function create_locked(uci, name, iface, acct, prov) {
+	let process = prov != null && C.tunnel_kind(prov.capabilities) == 'process';
 	uci.set('burrow', name, 'instance');
 	uci.set('burrow', name, 'interface', iface);
 	if (acct)
 		uci.set('burrow', name, 'account', acct);
-	uci.set('burrow', name, 'enabled', acct ? '1' : '0');
+	uci.set('burrow', name, 'enabled', (acct && !process) ? '1' : '0');
+	if (process)
+		uci.set('burrow', name, 'tunnel', 'process');
 	if (!uci.commit('burrow')) {
 		uci.revert('burrow');
 		return { error: 'the configuration could not be written' };
 	}
-	return { ok: true, instance: name, interface: iface, account: acct, provider: prov ? prov.id : null };
+	let out = { ok: true, instance: name, interface: iface, account: acct, provider: prov ? prov.id : null };
+	if (process)
+		out.draft = true;
+	return out;
 }
 
 // Create an additional VPN instance (interface pv_<name>) on `account`.
@@ -1891,6 +1919,10 @@ function delete_instance(uci, name, wait_ms) {
 		let iface = validate_interface(s.interface);
 		if (!iface)
 			return { error: 'invalid interface name' };
+		// A process tunnel: nothing is deleted before its stop is confirmed
+		// (burrow.process remove).
+		if (_tunnel.is_process(uci, name))
+			return require('burrow.process').remove(uci, name, cur.res);
 
 		// Before anything here reloads netifd: what the heal puts back.
 		let snap = wan_default_snapshot();
@@ -2005,12 +2037,12 @@ function uninstall(uci) {
 	// Owed before committed: each config's reload record, written before
 	// anything is committed. Nothing is committed when a record cannot be
 	// written: the objects stay on disk, and the retry takes them then.
+	// Each record's token (burrow.routing owe) is what this run withdraws
+	// again: never a debt another writer recorded since.
 	let commits = [
-		{ conf: 'firewall', changed: res.changed_firewall, owe: _routing.owe_firewall,
-			unowe: function() { unlink(_routing.FIREWALL_PENDING); } },
-		{ conf: 'network', changed: res.changed_network, owe: _routing.mark_network_pending,
-			unowe: function() { unlink(_routing.PENDING_FILE); } },
-		{ conf: 'dhcp', changed: res.changed_dhcp, owe: _routing.owe_odhcpd, unowe: _routing.odhcpd_paid } ];
+		{ conf: 'firewall', kind: 'firewall', changed: res.changed_firewall, token: null },
+		{ conf: 'network', kind: 'network', changed: res.changed_network, token: null },
+		{ conf: 'dhcp', kind: 'odhcpd', changed: res.changed_dhcp, token: null } ];
 	// What was owed before this run began is another change's debt, and stays.
 	let owed = { firewall: _routing.firewall_owed(), network: _routing.network_pending(),
 		dhcp: _routing.odhcpd_owed() };
@@ -2020,31 +2052,36 @@ function uninstall(uci) {
 	let unowe = function(from) {
 		for (let i = from; i < length(commits); i++)
 			if (!owed[commits[i].conf])
-				commits[i].unowe();
+				_routing.paid(commits[i].kind, commits[i].token);
 	};
-	for (let c in commits)
-		if (c.changed && !c.owe()) {
-			_common.log('could not record the ' + c.conf + ' reload this removal owes in ' + _common.PRIVATE_DIR +
-				'; nothing was committed, the removal is retried');
-			push(failed, c.conf + ' (reload record)');
-		}
-	if (length(filter(failed, (f) => index(f, 'reload record') >= 0))) {
-		unowe(0);
+	// The records and the commits are one step under the debts' lock
+	// (burrow.routing owe_committing): no other writer's reload is begun and
+	// paid with one of these debts before its change is committed. The
+	// firewall first (the comment above); the first commit that fails stops
+	// the rest.
+	let kinds = map(filter(commits, (c) => c.changed), (c) => c.kind);
+	let oc = !length(kinds) ? { tokens: {}, done: -1 } : _routing.owe_committing(kinds, function() {
+		for (let i = 0; i < length(commits); i++)
+			if (commits[i].changed && !uci.commit(commits[i].conf))
+				return i;
+		return -1;
+	});
+	if (oc.tokens == null) {
+		let c = filter(commits, (x) => x.changed && (oc.failed == null || x.kind == oc.failed))[0];
+		_common.log('could not record the ' + c.conf + ' reload this removal owes in ' + _common.PRIVATE_DIR +
+			'; nothing was committed, the removal is retried');
+		push(failed, c.conf + ' (reload record)');
 		return summary(false);
 	}
-
-	// The firewall first (the comment above). The first commit that fails
-	// stops the rest.
-	for (let i = 0; i < length(commits); i++)
-		if (commits[i].changed && !uci.commit(commits[i].conf)) {
-			_common.log('could not commit ' + commits[i].conf + ' for the uninstall; nothing after it is committed ' +
-				'and nothing is reloaded — the removal is retried');
-			push(failed, commits[i].conf);
-			stopped = i;
-			break;
-		}
-	if (stopped >= 0)
+	for (let c in commits)
+		c.token = oc.tokens[c.kind];
+	stopped = oc.done;
+	if (stopped >= 0) {
+		_common.log('could not commit ' + commits[stopped].conf + ' for the uninstall; nothing after it is committed ' +
+			'and nothing is reloaded — the removal is retried');
+		push(failed, commits[stopped].conf);
 		unowe(stopped);
+	}
 
 	let ok = !length(failed);
 	// Each daemon is reloaded when its record says so: what this run
@@ -2055,7 +2092,8 @@ function uninstall(uci) {
 			ok = false;
 		if (!_routing.activate_network())
 			ok = false;
-		if (_routing.odhcpd_owed()) {
+		let odhcpd_token = _routing.owed_token('odhcpd');
+		if (odhcpd_token != null) {
 			// The fresh advertisement after netifd has had time to put the old
 			// addressing back; with no network to announce through (or on a retry),
 			// a plain reload. The wait is best-effort, the reload's answer is not.
@@ -2065,7 +2103,7 @@ function uninstall(uci) {
 			else
 				out.reloaded = (run([ _routing.ODHCPD_INIT, 'reload' ]).code == 0);
 			if (out.reloaded) {
-				_routing.odhcpd_paid();
+				_routing.paid('odhcpd', odhcpd_token);
 			} else {
 				_common.log('odhcpd did not accept the reload; the announcements given back are not loaded yet — ' +
 					'the removal is retried');

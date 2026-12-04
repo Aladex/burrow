@@ -88,6 +88,9 @@ const io = {
 	recover: function(name) { return require('burrow.recover').tick(name); },
 	// In the daemon: what a job's recovery answered (burrow.recover note).
 	recovered: function(name, res) { require('burrow.recover').note(name, res); },
+	// The watchdog's change of server of process instance `name` (burrow.rotate,
+	// whose process branch is burrow.process rotate).
+	rotate: function(name) { return require('burrow.rotate').rotate(null, name); },
 	uninstalling: function() { return _common.uninstall_held(); },
 	with_instance: function(name, fn, wait_ms, held) {
 		return require('burrow.registration').with_instance(name, fn, wait_ms, held);
@@ -105,21 +108,22 @@ function sys_root() {
 	return getenv('BURROW_SYS_ROOT') || '/sys';
 }
 
-function load_json(path) {
-	let raw = readfile(path);
-	if (raw == null)
+// What the publication holds of instance `name`: its entry, {} when it
+// holds none, or null when its state is unknown (burrow.publish
+// read_pubstate).
+function published(name) {
+	let pb = PUB.pub_instance(name);
+	if (pb.why != null)
 		return null;
-	try {
-		let v = json(raw);
-		return (type(v) == 'object') ? v : null;
-	} catch (e) {
-		return null;
-	}
+	return pb.inst || {};
 }
 
-function published(name) {
-	let ps = load_json(PUB.PUBSTATE);
-	return (ps && type(ps.instances) == 'object' && type(ps.instances[name]) == 'object') ? ps.instances[name] : {};
+// The engine published for instance `name`, or null: none, or a state that
+// is unknown, where no engine is seen (its identity is never confirmed
+// from it).
+function published_engine(name) {
+	let inst = published(name);
+	return (inst != null && type(inst.engine) == 'object') ? inst.engine : null;
 }
 
 // Why the TUN `iface` is not ready to attach an engine (owned by the
@@ -199,11 +203,24 @@ function decide(uci, name) {
 	let iface = _common.validate_interface(s.interface);
 	if (!iface)
 		return { why: 'the instance has no interface' };
-	let prev = load_json(E.tunnel_dir() + '/' + iface + '/intent.json') || {};
+	// An intent that is unknown may carry a teardown that must not be lost:
+	// nothing is decided until a Connect, a Disable, a Delete or a Clear
+	// writes it again.
+	let ri = PUB.read_intent(iface);
+	if (ri.state == 'unknown')
+		return { why: ri.why };
+	let prev = (ri.state == 'valid') ? ri.intent : {};
 	let pub = null, committed = false;
 	let differs = (intent) => sprintf('%J', intent) != sprintf('%J', prev);
+	// A teardown asked for (burrow.process: clear, disable, delete) stays
+	// on every stop written after it, until an intent to run replaces it:
+	// the publisher's stop carries it out whenever it gets to it.
+	let teardown = (prev.run === false && index([ 'clear', 'disable', 'delete' ], prev.teardown) >= 0)
+		? prev.teardown : null;
 	let stop = function(reason, extra) {
 		let intent = { run: false, reason: reason, ...(extra || {}) };
+		if (teardown != null && intent.teardown == null)
+			intent.teardown = teardown;
 		let why = write_intent(iface, intent);
 		return (why != null) ? { why: why } : { run: false, reason: reason, intent: intent, iface: iface,
 			changed: differs(intent), pub: pub, committed: committed };
@@ -213,9 +230,21 @@ function decide(uci, name) {
 		return stop('uninstalling');
 	if (!s.enabled)
 		return stop('disabled');
+	// Enabled: the teardown of a disable or a delete is no longer asked for
+	// (Connect withdraws it before it publishes; this is any other way back
+	// to enabled). Withdrawn on disk before rule 2 publishes, so the
+	// publisher does not carry it out on the instance coming up.
+	if (teardown == 'disable' || teardown == 'delete') {
+		teardown = null;
+		let why = write_intent(iface, { run: false, reason: 'enabled' });
+		if (why != null)
+			return { why: why };
+	}
 	// 2.
 	pub = io.publish(name);
 	let inst = published(name);
+	if (inst == null)
+		return stop(PUB.PUB_UNKNOWN);
 	if (type(inst.claim_refused) == 'array' && length(inst.claim_refused))
 		return stop('claim refused: ' + inst.claim_refused[0].net + ' ' + inst.claim_refused[0].why);
 	if (type(inst.last_safe_claims) != 'array' || !length(inst.last_safe_claims))
@@ -326,7 +355,7 @@ function reconcile(name, opts) {
 		let uci = io.cursor();
 		if (opts.user === true)
 			io.reset_activation(name);
-		let before = published(name).engine;
+		let before = published_engine(name);
 		let d = decide(uci, name);
 		if (d.why != null)
 			return { ok: false, error: d.why };
@@ -343,7 +372,7 @@ function reconcile(name, opts) {
 			return res;
 		res.gen = d.intent.gen;
 		let caused = !(type(before) == 'object' && before.gen == d.intent.gen);
-		let e = published(name).engine;
+		let e = published_engine(name);
 		if (type(e) == 'object' && e.gen == d.intent.gen) {
 			res.identity = e;
 			return res;
@@ -358,7 +387,7 @@ function reconcile(name, opts) {
 		while (true) {
 			io.sleep(200);
 			io.publish(name);
-			e = published(name).engine;
+			e = published_engine(name);
 			if (type(e) == 'object' && e.gen == d.intent.gen) {
 				res.identity = e;
 				return res;
@@ -394,10 +423,37 @@ function reconcile(name, opts) {
 // ladder makes up to two provider calls and two reconciles.
 const TICK_JOB_MOST_S = int(_common.TICK_MS * 4 / 1000);
 
+// What the recovery of process instance `name` answered (`rec`): when the
+// in-place recovery failed as a whole (burrow.recover server_change), the
+// watchdog's change of server, through its gate: the watchdog on and the
+// server not pinned (a single location has no other candidate: burrow.process
+// rotate answers so). Otherwise nothing, and the recovery starts its next
+// cycle in place. What the rotation answered, { skipped, reason }, or null.
+function server_change(name, rec) {
+	if (type(rec) != 'object' || rec.server_change !== true)
+		return null;
+	let s = _common.load_settings(io.cursor(), name);
+	if (s.watchdog && !_common.exit_pinned(s))
+		return io.rotate(name);
+	let out = { skipped: true, reason: s.watchdog ? 'the server is pinned' : 'the watchdog is off' };
+	io.log(sprintf('%s: no change of server (%s): recovered in place', name, out.reason));
+	return out;
+}
+
 function tick_jobs(uci) {
 	let jobs = [];
-	if (PUB.engines_recorded())
+	// Or one the claims alone are owed (burrow.process claims_owed: an
+	// instance that is not an enabled one still held, or a state that
+	// cannot be read).
+	if (PUB.engines_recorded() || require('burrow.process').claims_owed(uci))
 		push(jobs, { key: 'publish', run: function() { return PUB.publish('update', { caller: 'tick' }); } });
+	// A process instance disabled (or deleted) while its engine's stop was
+	// owed kept netifd's guards: given back once the publication no longer
+	// holds it (burrow.process teardowns_owed, read only; none on a router
+	// without process instances).
+	let owed = require('burrow.process').teardowns_owed(uci);
+	if (length(owed))
+		push(jobs, { key: 'guards', run: function() { return require('burrow.process').finish_teardowns(owed); } });
 	// A loop variable is one binding for the whole loop in ucode, and a
 	// closure keeps the binding: each job gets its own through a call.
 	// Each job ends by TICK_JOB_MOST_S: what heeds the deadline in force
@@ -412,7 +468,8 @@ function tick_jobs(uci) {
 			let r = reconcile(n, { wait_ms: 0 });
 			io.probe(n);
 			let rec = io.recover(n);
-			return { reconcile: r, recovery: rec, private: _common.private_found() };
+			let change = server_change(n, rec);
+			return { reconcile: r, recovery: rec, server_change: change, private: _common.private_found() };
 		});
 	}, done: function(res) {
 		if (type(res) == 'object')
@@ -458,5 +515,6 @@ function start_jobs(jobs, busy, start, alive, now) {
 	return busy;
 }
 
-return { io, reconcile, decide, attach_why, uplink_of, endpoint_of, tick_jobs, start_jobs, TICK_JOB_MOST_S, JOB_STUCK_S,
+return { io, reconcile, decide, attach_why, uplink_of, endpoint_of, tick_jobs, start_jobs, server_change, TICK_JOB_MOST_S,
+	JOB_STUCK_S,
 	BACKED_OFF };

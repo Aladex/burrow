@@ -1219,6 +1219,9 @@ const GUARD_PRIORITY = '89999';
 // spot or the removal fails (as for any record that cannot be written), and
 // none there is read as owed (0.2.0's own record still is: legacy_owed).
 const PENDING_FILE = _common.PRIVATE_DIR + '/burrow_network_pending';
+// The firewall's and odhcpd's records (their sections below).
+const FIREWALL_PENDING = _common.PRIVATE_DIR + '/burrow_firewall_pending';
+const ODHCPD_PENDING = _common.PRIVATE_DIR + '/burrow_odhcpd_pending';
 
 // A record an earlier version (0.2.0) left at the run directory's top, for a
 // debt it could not pay before the upgrade. Only that version's own file
@@ -1324,10 +1327,151 @@ function legacy_paid(path) {
 	}
 }
 
+// ── One protocol for the reload debts ───────────────────────────────────
+//
+// netifd's, the firewall's and odhcpd's records are written and cleared the
+// same way, under one lock (DEBT_LOCK) for all three:
+//   owe(kind): a new token, written in the record before the change it
+//     covers is committed, and returned; null when it could not be written
+//     (or the lock could not be had), and then nothing it would cover may be
+//     committed unless the reload succeeds on the spot.
+//   owed_token(kind): what the record holds now: null (nothing owed),
+//     'legacy' (0.2.0's own record, legacy_owed), 'unreadable' (something
+//     there that is not a readable record of ours: owed), or the token.
+//   paid(kind, token): after a reload that was accepted and was begun after
+//     debt `token` (owe's, or owed_token's read before the reload) was
+//     recorded: the record is cleared only while it still holds that token.
+//     A newer writer's debt, recorded since, stays for its own reload.
+//   owe_committing(kinds, commit): the debts of `kinds` recorded and
+//     commit() run with the lock held throughout, so that no read of a
+//     record (owed_token) and no payment falls between a debt and the commit
+//     of the change it covers: a reload begun after a token was read, or
+//     paid with it, then always loads that change.
+const DEBT_LOCK = _common.RUN_DIR + '/burrow_reload_debts.lock';
+const DEBT_LOCK_WAIT_MS = 3000;
+
+function debt_path(kind) {
+	return (kind == 'firewall') ? FIREWALL_PENDING : ((kind == 'odhcpd') ? ODHCPD_PENDING : PENDING_FILE);
+}
+
+// fn() under the debts' lock; `none` when the lock cannot be had. Not
+// reentrant: within one holding of it (owe_committing's commit) it is not
+// had again, at once.
+function under_debt_lock(fn, none) {
+	if (index(_common.held_lock_paths(), DEBT_LOCK) >= 0)
+		return none;
+	let l = null;
+	for (let waited = 0; !l; waited += 20) {
+		l = _common.acquire_owned_lock(DEBT_LOCK);
+		if (l || waited >= DEBT_LOCK_WAIT_MS || _common.lock_refused() != null)
+			break;
+		sleep(20);
+	}
+	return l ? _common.holding(l, fn) : none;
+}
+
+// A new token written in `path`, the lock held; null when it cannot be.
+function owe_held(path) {
+	let t = clock();
+	let token = sprintf('%d.%d\n', t[0], t[1]);
+	// Never the token the record holds already: a payment of that one must
+	// not clear this.
+	if (_common.read_own(path) === token)
+		token = sprintf('%d.%d\n', t[0], t[1] + 1);
+	return _common.atomic_write(path, token, 0o600) ? token : null;
+}
+
+function owed_token_held(path) {
+	let legacy = legacy_owed(path) ? 'legacy' : null;
+	if (!_common.dir_usable(path))
+		return legacy;
+	if (lstat(path) == null)
+		return legacy;
+	// Read as every state file is (burrow.common read_own): only a regular
+	// file of ours with one link, opened without blocking.
+	let t = _common.read_own(path);
+	return (t != null) ? t : 'unreadable';
+}
+
+function owe(kind) {
+	let path = debt_path(kind);
+	return under_debt_lock(() => owe_held(path), null);
+}
+
+// { tokens: { kind: token }, done: what commit() answered }. When a debt
+// cannot be recorded (or the lock cannot be had), commit() is not run, and
+// of the records this call wrote, those of kinds owed nothing before it are
+// cleared again (a reload owed from before stays owed, under this call's
+// token): { tokens: null, done: null, failed: the kind whose debt could not
+// be recorded, null for the lock }.
+function owe_committing(kinds, commit) {
+	return under_debt_lock(function() {
+		let tokens = {}, owed_before = {};
+		for (let k in kinds) {
+			let path = debt_path(k);
+			owed_before[k] = (owed_token_held(path) != null);
+			let t = owe_held(path);
+			if (t == null) {
+				for (let o, ot in tokens)
+					if (!owed_before[o] && _common.read_own(debt_path(o)) === ot)
+						unlink(debt_path(o));
+				return { tokens: null, done: null, failed: k };
+			}
+			tokens[k] = t;
+		}
+		return { tokens: tokens, done: commit() };
+	}, { tokens: null, done: null, failed: null });
+}
+
+// Read under the debts' lock: never a token whose change a writer has not
+// committed yet (owe_committing). Without it when there is no record (a
+// writer inside owe_committing has written its own by then), or when the
+// lock cannot be had.
+function owed_token(kind) {
+	let path = debt_path(kind);
+	if (lstat(path) == null)
+		return owed_token_held(path);
+	let none = {};
+	let t = under_debt_lock(() => owed_token_held(path), none);
+	return (t === none) ? owed_token_held(path) : t;
+}
+
+// Declared here, defined below with the record it clears.
+let repair_record;
+
+// False only when a record that was 'unreadable' could not be cleared
+// (repair_record): every later reload would be owed again. With no token,
+// only 0.2.0's own record is paid: a record of this version is never
+// cleared without the token it holds.
+function paid(kind, token) {
+	let path = debt_path(kind);
+	legacy_paid(path);
+	if (token == null)
+		return true;
+	return under_debt_lock(function() {
+		if (token == 'unreadable')
+			return repair_record(path);
+		if (token != 'legacy' && _common.read_own(path) === token)
+			unlink(path);
+		return true;
+	}, token != 'unreadable');
+}
+
+// Kind's record cleared whatever token it holds, and 0.2.0's paid, under the
+// debts' lock: for a caller that holds no token.
+function whole_paid(kind) {
+	let path = debt_path(kind);
+	return under_debt_lock(function() {
+		unlink(path);
+		legacy_paid(path);
+		return true;
+	}, false);
+}
+
 // Record the debt. False when it could not be written — which must never be
 // read as "nothing owed": see owe_network().
 function mark_network_pending() {
-	return _common.atomic_write(PENDING_FILE, sprintf('%d.%d\n', time(), clock()[1]), 0o600);
+	return owe('network') != null;
 }
 
 // Record that netifd owes a reload; when the record cannot be written, pay
@@ -1353,15 +1497,7 @@ function owe_network() {
 // path that is not a readable record of ours counts as owed: "cannot tell"
 // must not read as "nothing to do".
 function pending_token() {
-	let legacy = legacy_owed(PENDING_FILE) ? 'legacy' : null;
-	if (!_common.dir_usable(PENDING_FILE))
-		return legacy;
-	if (lstat(PENDING_FILE) == null)
-		return legacy;
-	// Read as every state file is (burrow.common read_own): only a regular
-	// file of ours with one link, opened without blocking.
-	let t = _common.read_own(PENDING_FILE);
-	return (t != null) ? t : 'unreadable';
+	return owed_token('network');
 }
 
 function network_pending() {
@@ -1376,21 +1512,21 @@ function network_pending() {
 // is still not a regular file: a regular record at the path now is a newer
 // writer's debt and stays. When it cannot be cleared, say so and report the
 // activation as unsettled rather than reload forever while claiming success.
-function repair_pending() {
-	let st = lstat(PENDING_FILE);
-	if (!st || _common.own_plain(PENDING_FILE))
+repair_record = function(path) {
+	let st = lstat(path);
+	if (!st || _common.own_plain(path))
 		return true;
 	let done = (st.type == 'directory')
-		? (rmdir(PENDING_FILE) || rename(PENDING_FILE, PENDING_FILE + '.malformed.' + time()))
-		: unlink(PENDING_FILE);
+		? (rmdir(path) || rename(path, path + '.malformed.' + time()))
+		: unlink(path);
 	if (done) {
-		_common.log('removed a malformed pending-reload record at ' + PENDING_FILE);
+		_common.log('removed a malformed pending-reload record at ' + path);
 		return true;
 	}
-	_common.log('cannot clear the malformed pending-reload record at ' + PENDING_FILE +
-		'; every activation will reload netifd until it is removed by hand');
+	_common.log('cannot clear the malformed pending-reload record at ' + path +
+		'; every activation will reload until it is removed by hand');
 	return false;
-}
+};
 
 // True when netifd has everything committed so far (or nothing was owed).
 // Called through the module so the suite can stand in for netifd's reload.
@@ -1405,15 +1541,10 @@ function activate_network() {
 			'guards and pins committed so far are not loaded yet — retrying on the next tick');
 		return false;
 	}
-	legacy_paid(PENDING_FILE);
-	if (token == 'unreadable')
-		return repair_pending();
 	// The record is read again the way pending_token read it: a directory
 	// refused meanwhile, or anything but our own record there now, matches
 	// nothing, and the debt stays owed.
-	if (_common.read_own(PENDING_FILE) === token)
-		unlink(PENDING_FILE);
-	return true;
+	return paid('network', token);
 }
 
 
@@ -1440,15 +1571,13 @@ function settle_network() {
 // tell" must not read as "nothing to do". Cleared only by a reload the
 // firewall accepted; one it refused leaves it, and the removal fails so that
 // it is tried again while the modules still are installed.
-const FIREWALL_PENDING = _common.PRIVATE_DIR + '/burrow_firewall_pending';
-
+// Bool, for the callers that keep no token (the removal keeps owe's).
 function owe_firewall() {
-	return _common.atomic_write(FIREWALL_PENDING, sprintf('%d.%d\n', time(), clock()[1]), 0o600);
+	return owe('firewall') != null;
 }
 
 function firewall_owed() {
-	let legacy = legacy_owed(FIREWALL_PENDING);
-	return legacy || (_common.dir_usable(FIREWALL_PENDING) && stat(FIREWALL_PENDING) != null);
+	return owed_token('firewall') != null;
 }
 
 // Reload the firewall: { code, stdout }. fw4 prints a warning for every option
@@ -1464,6 +1593,14 @@ function reload_firewall() {
 	return r;
 }
 
+// The firewall's debt `token` paid (paid): a reload it accepted, begun
+// after that debt was recorded. No token: the whole record cleared, as a
+// caller that holds none has always done (a reload begun after every debt
+// recorded so far); the process and removal paths always pass theirs.
+function firewall_paid(token) {
+	return (token != null) ? paid('firewall', token) : whole_paid('firewall');
+}
+
 // Reload the firewall when the record says one is owed, and keep the record
 // while it is refused. The removal writes the record before it commits
 // anything (burrow.apply uninstall), and a record it cannot write fails the
@@ -1471,35 +1608,32 @@ function reload_firewall() {
 // disk, and a retry that finds nothing left to change still pays it. True
 // when the firewall has everything committed so far (or nothing was owed).
 function activate_firewall() {
-	if (!firewall_owed())
+	let token = owed_token('firewall');
+	if (token == null)
 		return true;
 	let r = reload_firewall();
 	if (r.code != 0) {
 		_common.log('the rules removed for the uninstall are not unloaded yet; the removal is retried');
 		return false;
 	}
-	unlink(FIREWALL_PENDING);
-	legacy_paid(FIREWALL_PENDING);
-	return true;
+	return paid('firewall', token);
 }
 
 // odhcpd's reload after a removal gave claimed networks back, recorded like
 // the firewall's: written before the dhcp change is committed, cleared only by
 // a reload odhcpd accepted, so a refused one is retried by the next run.
-const ODHCPD_PENDING = _common.PRIVATE_DIR + '/burrow_odhcpd_pending';
-
 function owe_odhcpd() {
-	return _common.atomic_write(ODHCPD_PENDING, sprintf('%d.%d\n', time(), clock()[1]), 0o600);
+	return owe('odhcpd') != null;
 }
 
 function odhcpd_owed() {
-	let legacy = legacy_owed(ODHCPD_PENDING);
-	return legacy || (_common.dir_usable(ODHCPD_PENDING) && stat(ODHCPD_PENDING) != null);
+	return owed_token('odhcpd') != null;
 }
 
-function odhcpd_paid() {
-	unlink(ODHCPD_PENDING);
-	legacy_paid(ODHCPD_PENDING);
+// odhcpd's debt `token` paid (paid). No token: the whole record cleared
+// (whole_paid), as for the firewall.
+function odhcpd_paid(token) {
+	return (token != null) ? paid('odhcpd', token) : whole_paid('odhcpd');
 }
 
 // The current peer endpoint of `iface` as { addr, v6 }, or null when there is
@@ -2963,6 +3097,50 @@ function ipv6_state(uci, s, mode, connected) {
 // automatic mode; removes ONLY stamped objects when their toggle (or automatic
 // mode itself) is off. Never commits — the caller owns the transaction.
 // Returns { changed_network, changed_firewall, changed_dhcp, notes }.
+// ── The floor of a process instance's table (G4) ─────────────────────────
+
+// A blackhole default route, IPv4 and IPv6, at metric 4096 in the routing
+// table of process instance `iface`, as netifd route/route6 sections on the
+// loopback interface, stamped as the package's with role `floor`. The
+// tunnel's own default route sits above it; when that one is gone, what is
+// steered into the table is dropped here instead of reaching main. `on`
+// false (or no table) takes it back. Returns true when anything changed.
+function reconcile_floor(uci, iface, table, on) {
+	let want = (on && type(table) == 'string' && table != '') ? table : null;
+	let changed = false;
+	let have = {};
+	for (let t in [ 'route', 'route6' ])
+		uci.foreach('network', t, function(sec) {
+			if (sec[MARK] != '1' || sec[ROLE] != 'floor' || sec.burrow_iface != iface)
+				return;
+			let target = (t == 'route') ? '0.0.0.0/0' : '::/0';
+			if (want != null && have[t] == null && sec.table == want && sec.target == target &&
+			    sec.type == 'blackhole' && sec.interface == 'loopback' && sec.metric == '4096') {
+				have[t] = sec['.name'];
+				return;
+			}
+			uci.delete('network', sec['.name']);
+			changed = true;
+		});
+	if (want == null)
+		return changed;
+	for (let t in [ 'route', 'route6' ]) {
+		if (have[t] != null)
+			continue;
+		let sec = uci.add('network', t);
+		uci.set('network', sec, 'interface', 'loopback');
+		uci.set('network', sec, 'type', 'blackhole');
+		uci.set('network', sec, 'target', (t == 'route') ? '0.0.0.0/0' : '::/0');
+		uci.set('network', sec, 'table', want);
+		uci.set('network', sec, 'metric', '4096');
+		uci.set('network', sec, MARK, '1');
+		uci.set('network', sec, ROLE, 'floor');
+		uci.set('network', sec, 'burrow_iface', iface);
+		changed = true;
+	}
+	return changed;
+}
+
 // The DNS override for `s` when its routing is managed: its resolvers in
 // order, or [].
 function dns_list(s, managed) {
@@ -2977,7 +3155,8 @@ function dns_in_force(uci, s) {
 	let det = detect(uci, s, false);
 	let active = is_active(s);
 	let managed = ((det.mode == 'auto') && active) || (steering_configured(s, det.mode) && active);
-	let want = join(' ', dns_list(s, managed));
+	// None on a process tunnel's interface (enforce, step 5).
+	let want = _tunnel.is_process(uci, s.name) ? '' : join(' ', dns_list(s, managed));
 	let stamped = uci.get('network', s.interface, MARK + '_dns');
 	return (want == '') ? (stamped == null || stamped == '') : stamped == want;
 }
@@ -3234,7 +3413,17 @@ function enforce(uci, s) {
 	// stamp records the addresses, not just the variant id, so a change of
 	// resolvers under the same id — or another provider's variant of the same
 	// name — re-applies instead of being skipped as "already set".
-	let dns = dns_list(s, managed);
+	//
+	// Never on a process tunnel's interface: its networks' DNS goes to the
+	// resolver through the tunnel by the guard table (burrow.guards), and
+	// netifd's resolvers would become the router's own. One left from before
+	// (an instance that was WireGuard's) is taken off. Its table gets its
+	// floor instead, while it steers; any other instance's floor (one
+	// that was a process tunnel's) is taken back.
+	let process = _tunnel.is_process(uci, s.name);
+	if (reconcile_floor(uci, iface, s.routing_table, process && steer))
+		cn = true;
+	let dns = process ? [] : dns_list(s, managed);
 	let stamped = uci.get('network', iface, MARK + '_dns');
 	if (length(dns)) {
 		let want = join(' ', dns);
@@ -3410,50 +3599,6 @@ function uninstall(uci) {
 	out.removed = { interfaces: ifaces, peers: length(peers), network: length(stamped),
 		firewall: length(fw), dhcp: length(held_dhcp) };
 	return out;
-}
-
-// ── The floor of a process instance's table (G4) ─────────────────────────
-
-// A blackhole default route, IPv4 and IPv6, at metric 4096 in the routing
-// table of process instance `iface`, as netifd route/route6 sections on the
-// loopback interface, stamped as the package's with role `floor`. The
-// tunnel's own default route sits above it; when that one is gone, what is
-// steered into the table is dropped here instead of reaching main. `on`
-// false (or no table) takes it back. Returns true when anything changed.
-function reconcile_floor(uci, iface, table, on) {
-	let want = (on && type(table) == 'string' && table != '') ? table : null;
-	let changed = false;
-	let have = {};
-	for (let t in [ 'route', 'route6' ])
-		uci.foreach('network', t, function(sec) {
-			if (sec[MARK] != '1' || sec[ROLE] != 'floor' || sec.burrow_iface != iface)
-				return;
-			let target = (t == 'route') ? '0.0.0.0/0' : '::/0';
-			if (want != null && have[t] == null && sec.table == want && sec.target == target &&
-			    sec.type == 'blackhole' && sec.interface == 'loopback' && sec.metric == '4096') {
-				have[t] = sec['.name'];
-				return;
-			}
-			uci.delete('network', sec['.name']);
-			changed = true;
-		});
-	if (want == null)
-		return changed;
-	for (let t in [ 'route', 'route6' ]) {
-		if (have[t] != null)
-			continue;
-		let sec = uci.add('network', t);
-		uci.set('network', sec, 'interface', 'loopback');
-		uci.set('network', sec, 'type', 'blackhole');
-		uci.set('network', sec, 'target', (t == 'route') ? '0.0.0.0/0' : '::/0');
-		uci.set('network', sec, 'table', want);
-		uci.set('network', sec, 'metric', '4096');
-		uci.set('network', sec, MARK, '1');
-		uci.set('network', sec, ROLE, 'floor');
-		uci.set('network', sec, 'burrow_iface', iface);
-		changed = true;
-	}
-	return changed;
 }
 
 // ── Claim admission (process tunnels) ────────────────────────────────────
@@ -4143,5 +4288,5 @@ return { MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force,
 	kernel_way_out, config_layers, classify_net, reconcile_endpoint_guard, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
-	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, firewall_owed, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
-	odhcpd_owed, odhcpd_paid, uninstall };
+	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, firewall_owed, firewall_paid, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
+	odhcpd_owed, odhcpd_paid, owe, owed_token, paid, owe_committing, uninstall };

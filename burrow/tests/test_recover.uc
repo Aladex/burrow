@@ -454,6 +454,48 @@ ok('the watchdog off: the same', sequence({ watchdog: '0' }) == base);
 ok('one location to choose from: the same', sequence({ exit_country: 'de' }) == base);
 ok('the recovery has no way to rotate', index(readfile_src(), 'burrow.rotate') < 0 && index(readfile_src(), 'rotate(') < 0);
 
+// ── after the ladder: a change of server asked of the tick ──────────────
+// One more failed episode after the ladder of its cycle: the in-place
+// recovery has failed as a whole, and the tick is asked for a change of
+// server (which only the watchdog's gate lets through: burrow.reconcile
+// tick_jobs). Never before the ladder; an answer through the tunnel since
+// the ladder starts the next cycle in place.
+let episode = function(k) {
+	let out = [];
+	probe(false);
+	probe(false);
+	push(out, tick(30));
+	probe(false);
+	push(out, tick(60));
+	engine(G1, 4120 + k, sprintf('%d', 830 + k), k + 1);
+	probe(false);
+	push(out, tick(60));
+	return out;
+};
+let asked = (rs) => filter(rs, (r) => type(r) == 'object' && r.server_change === true);
+for (let extra in [ null, { watchdog: '0' }, { exit_country: 'de', exit_server: 'de-fra' } ]) {
+	fresh();
+	config(extra);
+	let rs = [ ...episode(0), ...episode(1) ];
+	let before = asked(rs);
+	let ladder_seen = index(acts(), 'register { "force": true }') >= 0;
+	let third = episode(2);
+	ok(sprintf('two failed episodes and the ladder ask for no change of server; the next failed episode does (%J)',
+		extra), ladder_seen && !length(before) && length(asked(third)) == 1 && asked(third)[0] === third[2] &&
+		index(third[2].action, 'a change of server is asked') >= 0, [ acts(), third ]);
+	ok(sprintf('and the recovery itself rotates nothing: its acts are the in-place ones (%J)', extra),
+		!length(filter(acts(), (c) => index(c, 'rotate') >= 0)), acts());
+}
+fresh();
+config();
+episode(0);
+episode(1);
+probe(true);
+tick(30);
+let next = [ ...episode(2), ...episode(3) ];
+ok('an answer through the tunnel after the ladder: the next cycle starts in place (no change of server asked)',
+	!length(asked(next)), next);
+
 // ── the rest ─────────────────────────────────────────────────────────────
 fresh();
 ok('a WireGuard instance is not recovered here', RC.tick('wgo', cursor()) == null);

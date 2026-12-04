@@ -130,6 +130,12 @@ function fail(code, message) {
 	return { ok: false, error: { code: code, message: message } };
 }
 
+// Whether the resolved instance `res` (burrow.instance resolve) is a process
+// tunnel's: its provider's tunnel is of kind process.
+function is_process_res(res) {
+	return type(res) == 'object' && C.tunnel_kind(res.caps) == 'process';
+}
+
 // ── The store ────────────────────────────────────────────────────────────
 
 // { all } or { error }. A missing file is an empty store.
@@ -200,6 +206,26 @@ function read(instance) {
 	return (type(r) == 'object' && type(r.registration) == 'object') ? r : null;
 }
 
+// Instance `instance`'s registration, read and checked: { state: 'absent'
+// } (no store, no entry, or an entry with no registration: an address
+// reserved only), { state: 'valid', rec }, or { state: 'unknown', why } (the
+// store cannot be read, or its entry is of another shape: never read as
+// none).
+function read_record(instance) {
+	let n = _common.validate_instance(instance);
+	if (!n)
+		return { state: 'absent' };
+	let ld = load_all();
+	if (ld.error != null)
+		return { state: 'unknown', why: ld.error };
+	let r = ld.all[n];
+	if (r == null)
+		return { state: 'absent' };
+	if (type(r) != 'object' || (r.registration != null && type(r.registration) != 'object'))
+		return { state: 'unknown', why: STORE + ' holds an entry of ' + n + ' of another shape' };
+	return (r.registration != null) ? { state: 'valid', rec: r } : { state: 'absent' };
+}
+
 function strip(registration) {
 	let reg = {};
 	for (let k, v in registration)
@@ -212,8 +238,10 @@ function strip(registration) {
 // keeps it on the interface only. `pending` marks a record whose interface
 // write has not been confirmed yet (see the order above); `gen` is its
 // generation. The generation the interface last caught up with is kept.
-// Bool.
-function record(instance, provider_id, registration, public_key, pending, gen, account) {
+// `alloc_token`, for a process tunnel: its reservation (burrow.alloc
+// reserve) becomes active in the same write, when the record still holds
+// it. Bool.
+function record(instance, provider_id, registration, public_key, pending, gen, account, alloc_token) {
 	let n = _common.validate_instance(instance);
 	if (!n || type(registration) != 'object')
 		return false;
@@ -234,6 +262,10 @@ function record(instance, provider_id, registration, public_key, pending, gen, a
 		// registration's: it stays with the instance across registrations.
 		if (type(old) == 'object' && type(old.alloc) == 'object')
 			rec.alloc = old.alloc;
+		if (type(alloc_token) == 'string' && type(rec.alloc) == 'object' && rec.alloc.token === alloc_token) {
+			rec.alloc = { ...rec.alloc, state: 'active' };
+			delete rec.alloc.owner;
+		}
 		// Owed resolvers of a generation that this record keeps stay owed.
 		if (type(old) == 'object' && type(old.routing_owed) == 'int' && old.routing_owed === rec.gen)
 			rec.routing_owed = old.routing_owed;
@@ -321,6 +353,29 @@ function restore(instance, rec) {
 
 function forget(instance) {
 	return restore(instance, null);
+}
+
+// The registration of one instance forgotten, or `rec` put back in its
+// place, its process tunnel's address (burrow.alloc) kept: it is the
+// core's and stays with the instance (a record of the address alone, then,
+// when nothing is put back). Bool.
+function restore_keeping_alloc(instance, rec) {
+	let n = _common.validate_instance(instance);
+	if (!n)
+		return false;
+	return update(function(all) {
+		let a = (type(all[n]) == 'object' && type(all[n].alloc) == 'object') ? all[n].alloc : null;
+		if (rec == null && a == null)
+			delete all[n];
+		else if (rec == null)
+			all[n] = { registration: null, alloc: a };
+		else
+			all[n] = (a != null) ? { ...rec, alloc: a } : rec;
+	});
+}
+
+function forget_registration(instance) {
+	return restore_keeping_alloc(instance, null);
 }
 
 // Every instance's record (for the routing skips and the daemon); empty
@@ -467,6 +522,76 @@ function needs_repair(message) {
 	return r;
 }
 
+// ── A process tunnel's interface ─────────────────────────────────────────
+
+// The interface options a process tunnel's registration writes.
+const PROCESS_IFACE_OPTS = [ 'proto', 'vpn_type', 'private_key', 'addresses', 'auto', IFACE_TAG ];
+
+function snapshot_process_iface(uci, iface) {
+	let snap = { exists: uci.get('network', iface) != null, values: {} };
+	for (let o in PROCESS_IFACE_OPTS)
+		snap.values[o] = uci.get('network', iface, o);
+	return snap;
+}
+
+function restore_process_iface(uci, iface, snap) {
+	if (!snap.exists) {
+		uci.delete('network', iface);
+	} else {
+		for (let o in PROCESS_IFACE_OPTS)
+			if (snap.values[o] == null) {
+				if (uci.get('network', iface, o) != null)
+					uci.delete('network', iface, o);
+			} else {
+				uci.set('network', iface, o, snap.values[o]);
+			}
+	}
+	uci.revert('network');
+}
+
+// The address of the allocation `a` as the interface carries it.
+function process_addresses(a) {
+	return [ a.v4 + '/32' ];
+}
+
+// Whether interface `iface` is written for the active allocation `a`.
+function process_iface_written(uci, iface, a) {
+	return uci.get('network', iface, 'proto') == 'burrowtun' &&
+		sprintf('%J', uci.get('network', iface, 'addresses')) == sprintf('%J', process_addresses(a)) &&
+		uci.get('network', iface, 'private_key') == null;
+}
+
+// Writes interface `iface` for allocation `a`, tagged `tag`, and commits
+// it. An interface that was not a process tunnel's (new, or a WireGuard
+// one) is written with auto 0: it comes up only when the apply brings it
+// up, after its guards are confirmed (burrow.process). Bool; on failure
+// the interface is put back as it was.
+function write_process_iface(uci, iface, a, tag) {
+	let snap = snapshot_process_iface(uci, iface);
+	if (!snap.exists)
+		uci.set('network', iface, 'interface');
+	if (uci.get('network', iface, 'proto') != 'burrowtun')
+		uci.set('network', iface, 'auto', '0');
+	uci.set('network', iface, 'proto', 'burrowtun');
+	uci.set('network', iface, 'vpn_type', 'burrow');
+	uci.set('network', iface, 'addresses', process_addresses(a));
+	if (uci.get('network', iface, 'private_key') != null)
+		uci.delete('network', iface, 'private_key');
+	if (tag != null)
+		uci.set('network', iface, IFACE_TAG, tag);
+	if (!io.commit_network(uci)) {
+		restore_process_iface(uci, iface, snap);
+		return false;
+	}
+	return true;
+}
+
+// The allocation of instance `name` in the store, or null.
+function alloc_of_store(name) {
+	let rec = all()[name];
+	return (type(rec) == 'object' && type(rec.alloc) == 'object') ? rec.alloc : null;
+}
+
 // Resolve a record that still carries its mark (see the order at the top).
 // Runs under the instance lock. Returns { ok, outcome: 'kept'|'reverted' }
 // or a failure that leaves the mark for the next tick.
@@ -482,12 +607,27 @@ function repair(uci, res, iface, rec) {
 		_common.log(sprintf('%s: the interface holds the registration an earlier call stored; repaired', name));
 		return { ok: true, outcome: 'kept' };
 	}
+	// A process tunnel's registration recorded with its address active is
+	// complete on the provider's side: only the interface write is left.
+	if (is_process_res(res) && p.stage == 'register' && same_owner(rec, res)) {
+		let a = alloc_of_store(name);
+		if (type(a) == 'object' && a.state == 'active' && type(a.v4) == 'string') {
+			if (!write_process_iface(uci, iface, a, p.tag))
+				return fail('provider', 'the registration of ' + name + ' is recorded, but its tunnel address ' +
+					'could not be written to the interface; tried again on the next tick');
+			if (!settle(name, p.tag))
+				return fail('provider', 'the registration of ' + name + ' is on the interface, but the store ' +
+					'cannot be written to say so; tried again on the next tick');
+			_common.log(sprintf('%s: the interface write of a recorded registration was finished; repaired', name));
+			return { ok: true, outcome: 'kept' };
+		}
+	}
 	let previous = (type(p.previous) == 'object') ? { ...p.previous } : null;
 	// The renewal it replaced has not happened: due again at once, and until
 	// one goes through.
 	if (previous && p.stage == 'renew')
 		previous.renew_owed = true;
-	if (!restore(name, previous))
+	if (!(is_process_res(res) ? restore_keeping_alloc(name, previous) : restore(name, previous)))
 		return fail('provider', 'the registration of ' + name + ' never reached the interface, and the store ' +
 			'cannot be put back yet; tried again on the next tick');
 	if (p.stage == 'register' && same_owner(rec, res))
@@ -534,9 +674,78 @@ function store_readable() {
 		'; repair or remove it') : null;
 }
 
+// ── Process tunnels ──────────────────────────────────────────────────────
+//
+// A process tunnel registers no key: register_key makes sure the instance
+// can connect (the account's credentials). Its address is the core's
+// (burrow.alloc), in the order with a durable point at each step:
+//   1. reserve the address (under the store's lock, nothing else held);
+//   2. register with the provider (inside the instance lock only);
+//   3. record the registration with the reservation active, in one write;
+//   4. write the interface: proto burrowtun, the address as a /32, the
+//      record's tag, no private key; and commit it.
+// A failure at 2 or 3 releases the reservation (by its token); one that
+// cannot be released stays reserved, taken up again by the same instance's
+// next attempt (burrow.alloc reserve). A failure at 4 puts the record back
+// as it was, its address kept. A crash between 3 and 4 leaves the record,
+// complete on the provider's side, with its mark: the repair finishes the
+// interface write from it (the mark's tag, the same address and
+// generation), nothing registered again and nothing given up; a write
+// that cannot be done keeps the mark, tried again next time.
+
+
+function register_process(uci, res, iface) {
+	const A = require('burrow.alloc');
+	let name = res.s.name;
+	let before = read(name);
+	let rv = A.reserve(uci, name);
+	if (rv.error != null)
+		return fail('provider', 'no tunnel address: ' + rv.error);
+	let release = function() {
+		if (rv.state == 'reserved' && !A.release(name, rv.token))
+			_common.log(sprintf('%s: the tunnel address %s could not be released; it stays reserved for it', name,
+				rv.v4));
+	};
+	let r = _instance.call(res.provider, 'register_key', ctx_opts(uci, res),
+		[ null, before ? before.registration : null ]);
+	let problems = r.ok ? C.validate_registration(r.registration, res.caps) : [];
+	if (r.ok && length(problems))
+		r = fail('provider', 'the registration is not usable: ' + problems[0]);
+	if (!r.ok) {
+		release();
+		return r;
+	}
+	let mark = pending_mark('register', before);
+	let gen = next_gen(before);
+	if (!record(name, res.provider.id, r.registration, null, mark, gen, res.s.account, rv.token)) {
+		release();
+		return fail('provider', 'the registration could not be stored; nothing was changed');
+	}
+	let a = alloc_of_store(name);
+	if (type(a) != 'object' || a.state != 'active' || a.v4 != rv.v4) {
+		if (!restore_keeping_alloc(name, before))
+			return needs_repair('the tunnel address was not recorded as active, and the registration store could ' +
+				'not be put back');
+		return fail('provider', 'the tunnel address was not recorded as active; nothing was changed');
+	}
+	if (!write_process_iface(uci, iface, a, mark.tag)) {
+		if (!restore_keeping_alloc(name, before))
+			return needs_repair('the tunnel could not be written to the interface, and the registration store ' +
+				'could not be put back');
+		return fail('provider', 'the tunnel could not be written to the interface; nothing was changed');
+	}
+	_common.log(sprintf('registered %s with %s (tunnel address %s)', name, res.provider.name, a.v4));
+	let out = { ok: true, registration: strip(r.registration), gen: gen };
+	if (!settle(name, mark.tag))
+		out.repair_pending = true;
+	return out;
+}
+
 // Register a new key for the instance and only then write it to the
 // interface. Returns { ok, registration } or { ok: false, error }.
 function register_new(uci, res, iface) {
+	if (is_process_res(res))
+		return register_process(uci, res, iface);
 	let caps = res.caps;
 	let key = null, made = null;
 	if (caps.key_source == 'core') {
@@ -639,9 +848,13 @@ function renew(uci, res, held) {
 		}
 
 		let pk = r.registration.private_key;
+		// A process tunnel's interface carries the core's address, never the
+		// registration's: nothing of it changes with a renewal.
+		let process = is_process_res(res);
 		let new_key = (res.caps.key_source == 'provider' && _common.validate_wg_key(pk) &&
 			uci.get('network', iface, 'private_key') != pk);
-		let new_addrs = sprintf('%J', uci.get('network', iface, 'addresses')) != sprintf('%J', r.registration.addresses);
+		let new_addrs = !process &&
+			sprintf('%J', uci.get('network', iface, 'addresses')) != sprintf('%J', r.registration.addresses);
 		let new_dns = sprintf('%J', rec.registration.dns) != sprintf('%J', r.registration.dns);
 
 		let mark = (new_key || new_addrs) ? pending_mark('renew', rec) : null;
@@ -742,6 +955,26 @@ function expired(rec, now) {
 		reg.expires_at <= now;
 }
 
+// A process tunnel's ensure, under the instance lock, its record `rec`
+// repaired: a registration of the instance's own provider and account with
+// its address active is kept, its interface written when it is missing (a
+// crash after the record, before the interface) and renewed first when it
+// has expired; anything else registers anew.
+function ensure_process(uci, res, iface, rec) {
+	let a = alloc_of_store(res.s.name);
+	if (!(rec && same_owner(rec, res) && type(a) == 'object' && a.state == 'active' && type(a.v4) == 'string'))
+		return register_new(uci, res, iface);
+	if (!process_iface_written(uci, iface, a) && !write_process_iface(uci, iface, a, null))
+		return fail('provider', 'the tunnel address could not be written to the interface');
+	if (expired(rec, time())) {
+		let rn = renew(uci, res, true);
+		if (!rn.ok)
+			return rn;
+		return { ok: true, registration: rn.registration, gen: rn.gen, renewed: true };
+	}
+	return { ok: true, registration: rec.registration, gen: rec.gen };
+}
+
 // The instance's registration: the stored one when the interface still has
 // its key and the registration belongs to the instance's provider, else a
 // new one. Returns { ok, registration } or { ok: false, error }.
@@ -758,6 +991,8 @@ function ensure(uci, res, held) {
 		if (!rd.ok)
 			return rd;
 		let rec = rd.rec;
+		if (is_process_res(res))
+			return ensure_process(uci, res, iface, rec);
 		if (rec && same_owner(rec, res) &&
 		    _common.validate_wg_key(uci.get('network', iface, 'private_key'))) {
 			// The addresses are the registration's; one edited by hand is put
@@ -789,8 +1024,8 @@ function ensure(uci, res, held) {
 }
 
 return {
-	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, update, read, record, settle, mark_active, owe_routing, routing_done,
-	owed, restore, forget, all,
+	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, update, read, read_record, record, settle, mark_active, owe_routing, routing_done,
+	owed, restore, forget, restore_keeping_alloc, forget_registration, all, is_process_res, process_iface_written,
 	core_keypair,
 	with_instance, instance_lock_path, ensure, renew, unregister, renew_at, due, expired, same_owner
 };

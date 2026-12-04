@@ -426,6 +426,9 @@ function rotate(uci, instance, wait_ms) {
 			// Before anything here reloads netifd: what the heal puts back.
 			let snap = wan_default_snapshot();
 			return _common.with_deadline(start + ROTATE_MAX_RUNTIME, function() {
+				// A process tunnel: its own order (burrow.process rotate).
+				if (_tunnel.is_process(uci, name))
+					return require('burrow.process').rotate(uci, name);
 				let r = rotate_inner(uci, instance);
 				restore_wan_default(snap);
 				return r;
@@ -705,16 +708,20 @@ function uplink_reconcile(uci) {
 			// reading its settings and writing its guard, which would leave
 			// a guard behind for an instance that no longer exists. A busy
 			// instance keeps its guard as it is until the next tick.
+			// A process tunnel is not this pass's: its uplink is the reconcile's
+			// (burrow.reconcile), and nothing of it comes up but through the
+			// gate of burrow.process.
 			for (let n in _common.list_instances(uci))
 				_registration.with_instance(n, function() {
 					_apply.reread(uci);
-					if (uci.get('burrow', n) != null &&
+					if (uci.get('burrow', n) != null && !_tunnel.is_process(uci, n) &&
 					    _routing.reconcile_endpoint_guard(uci, load_settings(uci, n)))
 						commit_pending(uci);
 					return null;
 				}, _registration.io.tick_wait_ms);
 			for (let n in _common.list_instances(uci))
-				out[n] = reconcile_one(uci, n, by, data);
+				if (!_tunnel.is_process(uci, n))
+					out[n] = reconcile_one(uci, n, by, data);
 			// One reload for whatever this run committed — and for anything an
 			// earlier run committed whose reload failed. With nothing owed,
 			// nothing runs. A bring_up above has already loaded its own.

@@ -220,18 +220,6 @@ const process_io = {
 // A tagged success at most this old (seconds) is connected; older, degraded.
 const CONNECTED_S = 90;
 
-function json_file(path) {
-	let raw = readfile(path);
-	if (raw == null)
-		return null;
-	try {
-		let v = json(raw);
-		return (type(v) == 'object') ? v : null;
-	} catch (e) {
-		return null;
-	}
-}
-
 // The state of process instance `s` on top of `result` (the fields every
 // instance has): tunnel_kind, protection { confirmed, missing, activation },
 // engine { running, pid, since, restarts, gave_up, backoff_until,
@@ -249,19 +237,29 @@ function process_sample(uci, s, result) {
 	const A = require('burrow.activation');
 	let now = process_io.now();
 	let iface = _common.validate_interface(s.interface);
-	let ps = json_file(PUB.PUBSTATE) || {};
-	let inst = (type(ps.instances) == 'object' && type(ps.instances[s.name]) == 'object') ? ps.instances[s.name] : {};
-	let intent = iface ? (json_file(E.tunnel_dir() + '/' + iface + '/intent.json') || {}) : {};
+	// States that are unknown (burrow.publish read_pubstate, read_intent)
+	// are said as such: nothing of them is shown as confirmed.
+	let rd = PUB.read_pubstate();
+	let ps_why = (rd.state == 'unknown') ? rd.why : null;
+	let ps = (rd.state == 'valid') ? rd.ps : { instances: {} };
+	let inst = (type(ps.instances[s.name]) == 'object') ? ps.instances[s.name] : {};
+	let ri = iface ? PUB.read_intent(iface) : { state: 'absent' };
+	let intent_why = (ri.state == 'unknown') ? ri.why : null;
+	let intent = (ri.state == 'valid') ? ri.intent : {};
 	result.tunnel_kind = 'process';
 
 	// The protection of the claimed networks.
 	let claims = (type(inst.last_safe_claims) == 'array') ? inst.last_safe_claims : [];
 	let missing = [];
+	if (ps_why != null)
+		push(missing, ps_why);
 	for (let c in ((type(inst.claim_refused) == 'array') ? inst.claim_refused : []))
 		if (type(c) == 'object')
 			push(missing, sprintf('%s is refused: %s', c.net, c.why));
-	if (!length(claims))
-		push(missing, 'no network is claimed');
+	if (!length(claims)) {
+		if (ps_why == null)
+			push(missing, 'no network is claimed');
+	}
 	else {
 		let gw = process_io.guards_why(claims, inst.tun, ps.epoch);
 		if (gw != null)
@@ -287,7 +285,9 @@ function process_sample(uci, s, result) {
 	let backoff = (type(inst.backoff_until) == 'int' && inst.backoff_until > now) ? inst.backoff_until : null;
 	let gave_up = type(inst.gave_up_at) == 'int' && backoff != null;
 	let reason = null;
-	if (ps.own_bad != null)
+	if (ps_why != null || intent_why != null)
+		reason = (ps_why != null) ? ps_why : intent_why;
+	else if (ps.own_bad != null)
 		reason = ps.own_bad;
 	else if (inst.stop_debt != null)
 		reason = 'a stop is owed: ' + inst.stop_debt;
@@ -319,9 +319,9 @@ function process_sample(uci, s, result) {
 	result.liveness = { age_seconds: age, misses: (rec != null) ? rec.misses : 0 };
 
 	// The same engine published, and its process the same, after the reads.
-	let ps2 = json_file(PUB.PUBSTATE) || {};
-	let inst2 = (type(ps2.instances) == 'object' && type(ps2.instances[s.name]) == 'object') ? ps2.instances[s.name] : {};
-	let tag2 = P.tag_of(inst2.engine);
+	// Unknown now: no engine is published that is known.
+	let pb2 = PUB.pub_instance(s.name);
+	let tag2 = (pb2.why == null && pb2.inst != null) ? P.tag_of(pb2.inst.engine) : null;
 	let coherent = ((tag == null) ? tag2 == null : P.same_tag(tag, tag2));
 	if (coherent && running) {
 		let id2 = process_io.identity(tag.pid);

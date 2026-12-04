@@ -2028,10 +2028,72 @@ function account_session_path(id) {
 	return ACCOUNTS_DIR + '/' + id + '.session';
 }
 
+// The record is the bare counter ("N\n"), or, once a sign-in of a provider
+// whose sessions carry an epoch of their own (`session_status`
+// session_epoch: a device-code sign-in) began it, { gen, provider_epoch }:
+// the provider's session the generation stands for, so that beginning it
+// again for the same session changes nothing (new_account_session).
+//
+// Read and checked: { state: 'absent', gen: 0 } (no record: no session
+// began yet), { state: 'valid', gen, provider_epoch }, or { state:
+// 'unknown' } (there, but unreadable, unparsable or of another shape: the
+// generation is not known, and never read as the first one).
+function read_session(id) {
+	const ABSENT = { state: 'absent', gen: 0, provider_epoch: null };
+	const UNKNOWN = { state: 'unknown', gen: null, provider_epoch: null };
+	if (!validate_account_id(id))
+		return ABSENT;
+	let path = account_session_path(id);
+	if (lstat(path) == null)
+		return ABSENT;
+	let raw = read_own(path);
+	if (raw == null)
+		return UNKNOWN;
+	let t = trim(raw);
+	if (substr(t, 0, 1) == '{') {
+		let v = null;
+		try { v = json(t); } catch (e) { v = null; }
+		if (type(v) != 'object' || type(v.gen) != 'int' || v.gen <= 0 ||
+		    (v.provider_epoch != null && type(v.provider_epoch) != 'int'))
+			return UNKNOWN;
+		return { state: 'valid', gen: v.gen, provider_epoch: v.provider_epoch };
+	}
+	if (!one_line(t) || !match(t, /^[1-9][0-9]*$/))
+		return UNKNOWN;
+	return { state: 'valid', gen: int(t), provider_epoch: null };
+}
+
+// The generation an unknown record stands for to its callers: equal to no
+// generation a record can hold (those are > 0, the absent one 0).
+const SESSION_UNKNOWN = -1;
+
+// Account `id`'s session generation: the record's, 0 when there is none,
+// SESSION_UNKNOWN when it is unknown.
 function account_session(id) {
-	let raw = validate_account_id(id) ? readfile(account_session_path(id)) : null;
-	let n = raw ? int(trim(raw)) : 0;
-	return (type(n) == 'int' && n > 0) ? n : 0;
+	let r = read_session(id);
+	return (r.state == 'unknown') ? SESSION_UNKNOWN : r.gen;
+}
+
+// The provider session (session_epoch) account `id`'s current generation
+// stands for, or null when it stands for none (or is unknown).
+function account_session_epoch(id) {
+	return read_session(id).provider_epoch;
+}
+
+// A generation begun over a record that is unknown: one no caller can
+// hold already. Whatever generation the record held before (the counter's
+// last value, or an earlier fence) is not known, so it is not counted on:
+// a random value at least 2^52 (fresh from /dev/urandom, 48 bits) stands
+// apart from every counter and, but for a chance of one in 2^48, from
+// every earlier fence. Null when no randomness can be had.
+function session_fence() {
+	let raw = readfile('/dev/urandom', 6);
+	if (type(raw) != 'string' || length(raw) != 6)
+		return null;
+	let r = 0;
+	for (let i = 0; i < 6; i++)
+		r = r * 256 + ord(raw, i);
+	return (1 << 52) + r;
 }
 
 function with_tier_lock(id, fn) {
@@ -2061,11 +2123,25 @@ function with_tier_lock(id, fn) {
 // Record the tier read for account `id` under session generation `session`
 // (account_session, taken before the read); nothing for an account that is
 // being removed, nor once another session has begun.
+//
+// A record that is unknown matches no generation a reader holds. A reader
+// that found it unknown too (SESSION_UNKNOWN) and still finds it so begins a
+// fenced generation here (session_fence: equal to none an in-flight caller
+// holds) and records the tier under it: the record is repaired, and the plan
+// keeps being recorded without waiting for a sign-in or a sign-out.
 function write_account_tier(id, tier, session) {
 	if (type(tier) != 'int' || tier < 0 || tier > 99 || type(session) != 'int' || !account_write_allowed(id, null))
 		return false;
 	return with_tier_lock(id, function() {
-		if (account_session(id) != session)
+		let cur = read_session(id);
+		if (cur.state == 'unknown') {
+			if (session != SESSION_UNKNOWN)
+				return false;
+			let gen = session_fence();
+			if (gen == null || !atomic_write(account_session_path(id), sprintf('%d\n', gen), 0o600))
+				return false;
+			log(sprintf('the session record of account %s could not be read; a new generation is begun over it', id));
+		} else if (cur.gen != session)
 			return false;
 		if (!stat(ACCOUNTS_DIR))
 			mkdir(ACCOUNTS_DIR, 0o700);
@@ -2076,17 +2152,56 @@ function write_account_tier(id, tier, session) {
 // Begin a new session generation of account `id` (a sign-in or a sign-out):
 // the tier of the one before is forgotten, and a read still under way for it
 // is no longer recorded. True when both are done.
-function new_account_session(id) {
+//
+// `provider_epoch` (an int), for a sign-in whose provider session has an
+// epoch: the generation begins only when the current one does not already
+// stand for that session (compare and set, under the tier lock), so a
+// completion run again after a crash does not begin it twice.
+//
+// `expect_gen` (an int): and only while the current generation is still
+// that one (a completion begins its session only on the generation it
+// observed before it asked the provider; a sign-in or a sign-out since
+// leaves it unchanged: false).
+function new_account_session(id, provider_epoch, expect_gen) {
 	if (!validate_account_id(id) || !account_write_allowed(id, null))
 		return false;
+	let epoch = (type(provider_epoch) == 'int') ? provider_epoch : null;
 	return with_tier_lock(id, function() {
 		if (!stat(ACCOUNTS_DIR))
 			mkdir(ACCOUNTS_DIR, 0o700);
-		if (!atomic_write(account_session_path(id), sprintf('%d\n', account_session(id) + 1), 0o600))
+		let cur = read_session(id);
+		let cur_gen = (cur.state == 'unknown') ? SESSION_UNKNOWN : cur.gen;
+		if (epoch != null && cur.state == 'valid' && cur.provider_epoch === epoch)
+			return true;
+		if (type(expect_gen) == 'int' && cur_gen != expect_gen)
+			return false;
+		// Over an unknown record, a fence (session_fence), never the
+		// counter's start again.
+		let gen = (cur.state == 'unknown') ? session_fence() : cur.gen + 1;
+		if (gen == null)
+			return false;
+		let next = (epoch != null) ? sprintf('%J\n', { gen: gen, provider_epoch: epoch }) : sprintf('%d\n', gen);
+		if (!atomic_write(account_session_path(id), next, 0o600))
 			return false;
 		unlink(account_tier_path(id));
 		return stat(account_tier_path(id)) == null;
 	}) === true;
+}
+
+// Run `fn` under the tier lock while account `id`'s session is still the
+// one a caller observed: generation `gen`, or one standing for provider
+// session `epoch`. Its answer, 'superseded' otherwise (a sign-in or a
+// sign-out since), or false when the lock cannot be had.
+function with_account_session(id, gen, epoch, fn) {
+	if (!validate_account_id(id))
+		return false;
+	return with_tier_lock(id, function() {
+		let cur = read_session(id);
+		let cur_gen = (cur.state == 'unknown') ? SESSION_UNKNOWN : cur.gen;
+		if (cur_gen != gen && !(type(epoch) == 'int' && cur.state == 'valid' && cur.provider_epoch === epoch))
+			return 'superseded';
+		return fn();
+	});
 }
 
 // Forget account `id`'s tier and session generation (the account is being
@@ -2131,6 +2246,6 @@ return {
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
 	account_write_allowed, open_removal_pass, close_removal_pass,
 	account_provider, provider_accounts, account_tier_path, account_tier, write_account_tier, forget_account_tier,
-	account_session, new_account_session, account_slots_used,
-	ACCOUNTS_LOCK, with_accounts_lock, accounts_lock_held
+	account_session, new_account_session, with_account_session, account_slots_used, SESSION_UNKNOWN,
+	ACCOUNTS_LOCK, with_accounts_lock, accounts_lock_held, account_session_epoch
 };

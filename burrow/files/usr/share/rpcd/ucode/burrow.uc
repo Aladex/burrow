@@ -462,7 +462,13 @@ methods.login = {
 		if (type(payload) != 'object')
 			return { error: 'the login payload must be an object', code: 'invalid_input' };
 		let res = _instance.call(p.provider, 'login', { uci: uci, scope: p.scope, payload: payload }, [ payload ]);
-		if (res.ok) {
+		if (res.ok && p.provider.capabilities.login == 'device_code') {
+			// A device-code sign-in is completed in recorded stages
+			// (burrow.account finish_login), from here when this call is
+			// the one that signed in, and by the daemon otherwise; the
+			// server list is the daemon's, at its next tick.
+			_account.finish_login(uci, p.account, { defer_list: true });
+		} else if (res.ok) {
 			// A new session: the tier of any earlier one is not this one's,
 			// and an answer still under way for it is dropped. Then the
 			// plan's tier, read for the servers it is offered (contract
@@ -512,7 +518,12 @@ methods.logout = {
 		for (let name in list_instances(uci)) {
 			if (load_settings(uci, name).account != p.account)
 				continue;
-			let d = _apply.disconnect(uci, name, RPC_WAIT_MS);
+			// A process tunnel's engine is stopped and its configuration
+			// deleted, its guards kept: it stays enabled, its networks
+			// blocked until it signs in again (burrow.process).
+			let d = require('burrow.tunnel').is_process(uci, name)
+				? require('burrow.process').logout_stop(name, RPC_WAIT_MS)
+				: _apply.disconnect(uci, name, RPC_WAIT_MS);
 			if (d.error)
 				return { error: sprintf('could not stop %s (%s); not signed out%s', name, d.error,
 					length(stopped) ? '; already stopped: ' + join(', ', stopped) : ''),

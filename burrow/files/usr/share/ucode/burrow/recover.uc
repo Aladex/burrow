@@ -43,7 +43,12 @@
 //      of another process is no result, never a miss. After a second
 //      failed episode, the credential ladder. The restarts the recovery
 //      causes (its TERM or KILL, then procd's new process) are not exits
-//      of the engine: they never count as fast exits.
+//      of the engine: they never count as fast exits. One more failed
+//      episode after that ladder, and the in-place recovery has failed
+//      as a whole: a change of server is asked of the tick (its answer
+//      carries `server_change`), which only the watchdog's gate lets
+//      through (burrow.reconcile tick_jobs); this module never rotates,
+//      and recovery goes on in place from the start of a new cycle.
 //
 // Every identity is taken as it is when acted on: a signal is sent under
 // the publication lock (the publisher and the stop protocol act on the
@@ -124,6 +129,8 @@ const RESTART_MOST_MS = 120000;
 const KILL_AFTER_MS = 10000;
 // Failed episodes before the credential ladder.
 const LADDER_EPISODES = 2;
+// What is said when an episode fails after the ladder of its cycle.
+const CYCLE_FAILED = 'the in-place recovery failed after the credential ladder: a change of server is asked';
 // process_down runs the ladder at most once in this.
 const LADDER_SPACING_MS = 3600000;
 // Restarts of one generation within this window that count as fast exits.
@@ -148,20 +155,6 @@ const LOGREAD_MOST = 262144;
 // Clock ticks per second of a process's start time (/proc/<pid>/stat):
 // USER_HZ, 100 on every architecture OpenWrt runs on.
 const CLK_TCK = 100;
-
-function load_json(path) {
-	if (path == null)
-		return null;
-	let raw = readfile(path);
-	if (raw == null)
-		return null;
-	try {
-		let v = json(raw);
-		return (type(v) == 'object') ? v : null;
-	} catch (e) {
-		return null;
-	}
-}
 
 // The JSON object in a file of the private directory, read as every state
 // file there is (burrow.common read_own): only a regular file of ours with
@@ -195,8 +188,18 @@ let said = {};
 
 // What a test may replace.
 const io = {
-	pubstate: function() { return load_json(require('burrow.publish').PUBSTATE); },
-	intent: function(iface) { return load_json(E.tunnel_dir() + '/' + iface + '/intent.json'); },
+	// The publication's state (burrow.publish read_pubstate): { instances:
+	// {} } when there is none, null when it is unknown.
+	pubstate: function() {
+		let rd = require('burrow.publish').read_pubstate();
+		return (rd.state == 'unknown') ? null : ((rd.state == 'valid') ? rd.ps : { instances: {} });
+	},
+	// The intent of `iface` (burrow.publish read_intent): {} when there is
+	// none, null when it is unknown.
+	intent: function(iface) {
+		let ri = require('burrow.publish').read_intent(iface);
+		return (ri.state == 'unknown') ? null : ((ri.state == 'valid') ? ri.intent : {});
+	},
 	identity: function(pid) { return E.identity(pid); },
 	kill: function(pid, sig) {
 		return _common.run_bounded([ 'kill', '-s', sig, '' + pid ], SIGNAL_MOST_MS, 0).code === 0;
@@ -251,7 +254,10 @@ const io = {
 			    now.provider.id != provider || ((now.s && now.s.account) ? now.s.account : null) != account ||
 			    !R.same_owner(prev, now))
 				return 'the instance is no longer the one the request was made for';
-			let cur = R.read(name);
+			let rc = R.read_record(name);
+			if (rc.state == 'unknown')
+				return 'the registration store cannot be read (' + rc.why + ')';
+			let cur = rc.rec;
 			if (!same_record(cur, prev))
 				return 'the stored registration changed meanwhile';
 			return R.record(name, provider, registration, null, null, (cur != null) ? cur.gen : null, account) === true
@@ -557,7 +563,13 @@ function step(uci, name) {
 		if (lg == null)
 			return { action: 'the credentials did not change, and the system log could not be read: nothing is decided ' +
 				'on a new app id' + rc_more };
-		if (!auth_evidence(lg, st.engines || [], wall, others_of(io.pubstate(), name, wall)))
+		// Whose engines the log's lines may be is not known from a state
+		// that is unknown: nothing is decided on it.
+		let ps_now = io.pubstate();
+		if (ps_now == null)
+			return { action: 'the credentials did not change, and the publication\'s state cannot be read: nothing is ' +
+				'decided on a new app id' + rc_more };
+		if (!auth_evidence(lg, st.engines || [], wall, others_of(ps_now, name, wall)))
 			return { action: 'the credentials did not change and the engine shows no authorization failure: the endpoint ' +
 				'does not get through, which only a change of server helps' + rc_more };
 		prev = io.registration(name);
@@ -586,6 +598,14 @@ function step(uci, name) {
 		if (l.action == null)
 			return debt(reason, l.debt);
 		return out(reason, prefix + l.action);
+	};
+	// The in-place cycle failed (an episode after its ladder): said, and a
+	// change of server asked of the tick, once the state is stored.
+	let server_change = function(text) {
+		let r = out('dead_path', text);
+		if (r.debt == null)
+			r.server_change = true;
+		return r;
 	};
 
 	// 1. The registration.
@@ -619,10 +639,16 @@ function step(uci, name) {
 			wait / 1000));
 	}
 
-	let ps = io.pubstate() || {};
+	// What runs, and what is intended, from states that can be read: on
+	// one that is unknown nothing is acted on.
+	let ps = io.pubstate();
+	if (ps == null)
+		return { action: 'the publication\'s state cannot be read: nothing is acted on' };
 	let inst = (type(ps.instances) == 'object' && type(ps.instances[name]) == 'object') ? ps.instances[name] : {};
 	let iface = _common.validate_interface(inst.tun);
-	let intent = iface ? (io.intent(iface) || {}) : {};
+	let intent = iface ? io.intent(iface) : {};
+	if (intent == null)
+		return { action: 'the intent of ' + iface + ' cannot be read: nothing is acted on' };
 	// The generation intended to run, if any: nothing else is acted on.
 	let run_gen = (intent.run === true && E.is_gen(intent.gen)) ? intent.gen : null;
 	// For a give-up and for exits, also the generation the reconcile holds
@@ -724,7 +750,10 @@ function step(uci, name) {
 	// 'unstored'.
 	let signal = function(sig, next) {
 		let l = io.locked(function() {
-			let ps2 = io.pubstate() || {};
+			// Unknown: the engine published is not known to be `tag`'s.
+			let ps2 = io.pubstate();
+			if (ps2 == null)
+				return 'changed';
 			let i2 = (type(ps2.instances) == 'object' && type(ps2.instances[name]) == 'object') ? ps2.instances[name] : {};
 			if (!P.same_tag(P.tag_of(i2.engine), tag))
 				return 'changed';
@@ -773,6 +802,11 @@ function step(uci, name) {
 	}
 	if (ep == null) {
 		delete st.episode;
+		// An answer through the tunnel since the ladder ran: its cycle is
+		// over, the next one starts in place.
+		if (st.cycle_done === true && pr != null && type(pr.ok_at) == 'int' && type(st.ladder_at) == 'int' &&
+		    pr.ok_at > st.ladder_at && pr.ok_at <= t)
+			delete st.cycle_done;
 		if (pr == null || pr.misses < DEAD_MISSES)
 			return out(null, null);
 		return signalled('HUP', { ...st, episode: { gen: tag.gen, id: cur, began: t, hup_at: t } },
@@ -781,6 +815,7 @@ function step(uci, name) {
 	if (answered_after(ep.began)) {
 		delete st.episode;
 		st.failed = 0;
+		delete st.cycle_done;
 		return out('dead_path', 'the engine answers through its tunnel again');
 	}
 	if (type(ep.restart_at) != 'int') {
@@ -802,12 +837,18 @@ function step(uci, name) {
 		let next = restarting({ ...st, own: filter((type(st.own) == 'array') ? st.own : [], (x) => x !== ep.restart_at) });
 		delete next.episode;
 		next.failed = ((type(next.failed) == 'int') ? next.failed : 0) + 1;
-		let ladder_due = next.failed >= LADDER_EPISODES;
-		if (ladder_due)
+		let change_due = next.cycle_done === true;
+		let ladder_due = !change_due && next.failed >= LADDER_EPISODES;
+		let n = next.failed;
+		if (change_due || ladder_due)
 			next.failed = 0;
-		let n = ladder_due ? LADDER_EPISODES : next.failed;
+		delete next.cycle_done;
+		if (ladder_due)
+			next.cycle_done = true;
 		return signalled('KILL', next, sprintf('the engine (pid %d) did not end on its TERM: killed; episode %d failed',
 			tag.pid, n), function(text) {
+			if (change_due)
+				return server_change(text + '; ' + CYCLE_FAILED);
 			if (!ladder_due)
 				return out('dead_path', text);
 			return rung_out('dead_path', text + '; ', ladder());
@@ -822,9 +863,15 @@ function step(uci, name) {
 	}
 	delete st.episode;
 	st.failed = ((type(st.failed) == 'int') ? st.failed : 0) + 1;
+	if (st.cycle_done === true) {
+		st.failed = 0;
+		delete st.cycle_done;
+		return server_change('still no answer after the restart; ' + CYCLE_FAILED);
+	}
 	if (st.failed < LADDER_EPISODES)
 		return out('dead_path', sprintf('still no answer after the restart: episode %d failed', st.failed));
 	st.failed = 0;
+	st.cycle_done = true;
 	return rung_out('dead_path', sprintf('still no answer after the restart: episode %d failed; ', LADDER_EPISODES),
 		ladder());
 }

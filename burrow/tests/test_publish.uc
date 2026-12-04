@@ -1932,6 +1932,152 @@ reset();
 	ok('an instance deleted, its engine only in pubstate: procd is asked and the engine stopped',
 		procd.pv_main == null && stat(PROC + '/' + pid) == null, [ r, svc_calls, procd ]);
 
+	// The publication's state cannot be read while an engine runs: the
+	// engine is stopped before the table that guards its claims is touched,
+	// and with nothing of an engine left the state is set aside and rebuilt
+	// in the same publication.
+	i = running_start();
+	pid = procd.pv_main.pid;
+	writefile(TUNNEL_DIR + '/pubstate.json', '{');
+	let order = [];
+	let real_set2 = PUB.io.service_set, real_nft2 = PUB.io.nft;
+	PUB.io.service_set = function(p) {
+		push(order, 'set ' + join(',', sort(keys(p.instances))));
+		return real_set2(p);
+	};
+	PUB.io.nft = function(args) {
+		if (args[0] == '-f' || args[0] == 'delete')
+			push(order, 'nft ' + args[0]);
+		return real_nft2(args);
+	};
+	r = PUB.publish('update');
+	PUB.io.service_set = real_set2;
+	PUB.io.nft = real_nft2;
+	let rebuilt = null;
+	try { rebuilt = pubstate(); } catch (e) { rebuilt = null; }
+	ok('the publication\'s state cannot be read while an engine runs: the engine is stopped before the table is ' +
+		'touched, then the state is set aside and rebuilt', r.ok === true && procd.pv_main == null &&
+		stat(PROC + '/' + pid) == null && order[0] == 'set ' && readfile(TUNNEL_DIR + '/pubstate.json.bad') == '{' &&
+		type(rebuilt) == 'object' && type(rebuilt.instances) == 'object', [ r, order, svc_calls ]);
+	unlink(TUNNEL_DIR + '/pubstate.json.bad');
+
+	// procd refuses the stop: the state that cannot be read is kept as it
+	// is, and the table is not touched, until the engines are stopped.
+	i = running_start();
+	pid = procd.pv_main.pid;
+	writefile(TUNNEL_DIR + '/pubstate.json', '{');
+	let loads_n = nft_loads(), kernel_was = kernel;
+	set_fails = true;
+	r = PUB.publish('update');
+	set_fails = false;
+	ok('the publication\'s state cannot be read and procd refuses the engine\'s stop: the state is kept as it is, ' +
+		'the table untouched, and the publication says why', r.ok !== true && index(r.error || '', 'cannot be read') >= 0 &&
+		readfile(TUNNEL_DIR + '/pubstate.json') == '{' && nft_loads() == loads_n && kernel == kernel_was &&
+		procd.pv_main != null, [ r, svc_calls ]);
+	r = PUB.publish('update');
+	rebuilt = null;
+	try { rebuilt = pubstate(); } catch (e) { rebuilt = null; }
+	ok('once procd takes the stop, the next publication stops the engine and repairs the state', r.ok === true &&
+		procd.pv_main == null && type(rebuilt) == 'object' && type(rebuilt.instances) == 'object', [ r, svc_calls ]);
+	unlink(TUNNEL_DIR + '/pubstate.json.bad');
+
+	// A process instance configured and the engine user failing its check
+	// (no such user any more): whether a process of an engine is alive
+	// cannot be told, so the state that cannot be read is kept and nothing
+	// is published over it.
+	reset();
+	config({ main: MAIN });
+	PUB.publish('update');
+	kernel_was = kernel;
+	writefile(TUNNEL_DIR + '/pubstate.json', '{');
+	writefile(ROOT + '/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\n');
+	loads_n = nft_loads();
+	r = PUB.publish('update');
+	writefile(ROOT + '/etc/passwd', PASSWD);
+	ok('a process instance configured, the engine user failing its check, the publication\'s state unreadable: the ' +
+		'state is kept, the table untouched, and the publication says why', r.ok !== true &&
+		readfile(TUNNEL_DIR + '/pubstate.json') == '{' && kernel == kernel_was && nft_loads() == loads_n, r);
+	// The instance gone from the configuration: the repair has nothing to
+	// publish, and the table loaded before is deleted, not left guarding.
+	reset();
+	config({ main: MAIN });
+	PUB.publish('update');
+	let guarded_first = guarded(kernel, 'br-guest');
+	config({});
+	writefile(TUNNEL_DIR + '/pubstate.json', '{');
+	r = PUB.publish('update');
+	ok('the publication\'s state repaired with nothing left to publish: the table loaded before is deleted',
+		guarded_first && r.ok === true && kernel == null, [ r, kernel != null ]);
+	unlink(TUNNEL_DIR + '/pubstate.json.bad');
+
+	// What the repair keeps of the bindings: a claim published, then not
+	// admitted by the publication that repairs, stays guarded as it does
+	// over a state that can be read: when netifd does not answer for that
+	// one publication, and when the configuration refuses the claim (the
+	// guest turned into a DHCP way out on its own bridge, while the router's
+	// own way out is still the real WAN: the configuration not in effect).
+	let saved_dump = dump;
+	for (let each_mode in [ 'readable', 'unreadable' ]) {
+		let m = each_mode;
+		kclear();
+		reset();
+		config({ main: MAIN });
+		PUB.publish('update');
+		let before = guarded(kernel, 'br-guest');
+		dump = null;
+		if (m == 'unreadable')
+			writefile(TUNNEL_DIR + '/pubstate.json', '{');
+		r = PUB.publish('update');
+		let after = guarded(kernel, 'br-guest');
+		dump = saved_dump;
+		let r2 = PUB.publish('update');
+		ok(sprintf('a publication state that is %s, netifd silent for one publication: the guest stays guarded%s', m,
+			(m == 'unreadable') ? ' through the repair, and after it' : ''), before && after &&
+			guarded(kernel, 'br-guest') && (m == 'readable' || stat(TUNNEL_DIR + '/pubstate.json.bad') != null),
+			[ r, r2 ]);
+		unlink(TUNNEL_DIR + '/pubstate.json.bad');
+
+		kclear();
+		reset();
+		config({ main: MAIN });
+		PUB.publish('update');
+		before = guarded(kernel, 'br-guest');
+		config({ main: MAIN }, network({ guest: { '.type': 'interface', proto: 'dhcp', device: 'br-guest' } }));
+		global.MOCK_UCI.firewall.zw.network = [ 'wan', 'guest' ];
+		kroute('4', 'self', { dst: '1.1.1.1', gateway: '203.0.113.1', dev: 'eth1' });
+		kroute('6', 'self', { dst: '2606:4700:4700::1111', gateway: 'fe80::1', dev: 'eth1' });
+		dump = { interface: [ ...saved_dump.interface, LAN_UP ] };
+		if (m == 'unreadable')
+			writefile(TUNNEL_DIR + '/pubstate.json', '{');
+		r = PUB.publish('update');
+		dump = saved_dump;
+		ok(sprintf('a publication state that is %s, the claim refused by a configuration not in effect: the guest ' +
+			'stays guarded', m), before && guarded(kernel, 'br-guest'), r);
+		unlink(TUNNEL_DIR + '/pubstate.json.bad');
+	}
+	kclear();
+
+	// Only what the table in the kernel guards is seeded: guest published,
+	// then iot added to the instance in the configuration and never
+	// published; the state unreadable and netifd silent. The repair keeps
+	// guest guarded and does not begin guarding iot, which no admission gave.
+	reset();
+	config({ main: MAIN });
+	PUB.publish('update');
+	let seeded_before = { guest: guarded(kernel, 'br-guest'), iot: guarded(kernel, 'br-iot') };
+	config({ main: { ...MAIN, source_network: [ 'guest', 'iot' ] } });
+	writefile(TUNNEL_DIR + '/pubstate.json', '{');
+	dump = null;
+	r = PUB.publish('update');
+	dump = saved_dump;
+	let seeded = (pubstate() || {}).instances || {};
+	ok('the state unreadable, netifd silent: the device the table guards stays guarded, and a network added since, ' +
+		'which no admission gave, is not guarded by the repair', seeded_before.guest && !seeded_before.iot &&
+		r.ok === true && guarded(kernel, 'br-guest') && !guarded(kernel, 'br-iot') &&
+		sprintf('%J', (seeded.main || {}).last_safe_claims) == sprintf('%J', [ { net: 'guest', dev: 'br-guest' } ]),
+		[ r, seeded ]);
+	unlink(TUNNEL_DIR + '/pubstate.json.bad');
+
 	// A disabled instance whose stop is owed because procd did not answer;
 	// procd answers later: the tick's publication stops it.
 	i = running_start();

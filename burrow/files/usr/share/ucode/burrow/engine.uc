@@ -661,6 +661,25 @@ function instance_dir_state(iface) {
 	return (why != null) ? { why: why } : { dir: dir };
 }
 
+// Whether instance `iface`'s directory holds a configuration (or one being
+// written): true, false, or null when that cannot be told.
+function has_configs(iface) {
+	if (!_common.validate_interface(iface) || iface == '.' || iface == '..')
+		return null;
+	let st = instance_dir_state(iface);
+	if (st.gone)
+		return false;
+	if (st.why != null)
+		return null;
+	let names = list_dir(st.dir);
+	if (names == null)
+		return null;
+	for (let n in names)
+		if (_common.one_line(n) && (match(n, /^engine-[0-9a-f]{64}\.toml$/) || match(n, /^\.engine-[0-9a-f]{64}\.tmp$/)))
+			return true;
+	return false;
+}
+
 // Why generation `g`'s configuration of instance `iface` is not ready to
 // start an engine on, or null when it is: the file is there as
 // write_config leaves it (a regular file, root's and the engine group's,
@@ -873,6 +892,6 @@ return {
 	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, io,
 	driver, sha256, canonical, gen, binary_id, account, group_gid, preflight, post_start,
 	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
-	alive_why, instance_dir_state,
+	alive_why, instance_dir_state, has_configs, tun_state,
 	is_gen
 };

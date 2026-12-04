@@ -35,6 +35,7 @@ const SRC = [
 	'/../files/usr/share/ucode/burrow/apply.uc',
 	'/../files/usr/share/ucode/burrow/cache.uc',
 	'/../files/usr/share/ucode/burrow/probe.uc',
+	'/../files/usr/share/ucode/burrow/process.uc',
 	'/../files/usr/share/ucode/burrow/recover.uc',
 	'/../files/usr/share/ucode/burrow/common.uc',
 	'/../files/usr/share/ucode/burrow/rotate.uc',

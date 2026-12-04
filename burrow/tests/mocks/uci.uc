@@ -86,6 +86,16 @@ function refused_commits() {
 	return global.MOCK_UCI_REFUSE;
 }
 
+// Opt-in staging, for a test that looks at what is committed and what is
+// not: with global.MOCK_UCI_STAGED set, each commit keeps a copy of the
+// config it committed (global.MOCK_UCI_DURABLE, seeded by the test), and
+// revert(conf) puts that copy back, as libuci drops a cursor's changes that
+// were never committed. Off by default: every other suite sees changes as
+// they are made.
+function staged_copy(v) {
+	return json(sprintf('%J', v));
+}
+
 // Names for sections created by add(). libuci derives them from a hash of the
 // file, so they are opaque and stable; a counter is opaque and stable too, and
 // keeps a failing test reproducible.
@@ -189,7 +199,12 @@ function cursor() {
 		add: function(c, t) {
 			if (!s[c])
 				s[c] = {};
+			// Unique in the config, as libuci's are: the counter is per
+			// loaded copy of this module, and a script that loads another
+			// one (rpcd's file through loadfile) starts its own from zero.
 			let name = sprintf('cfg%04x92bd', ++anon_seq);
+			while (s[c][name] != null)
+				name = sprintf('cfg%04x92bd', ++anon_seq);
 			s[c][name] = { '.type': t, '.name': name, '.anonymous': true };
 			return done(name);
 		},
@@ -240,10 +255,17 @@ function cursor() {
 				err = 'I/O error';
 				return null;
 			}
+			if (global.MOCK_UCI_STAGED && type(global.MOCK_UCI_DURABLE) == 'object')
+				global.MOCK_UCI_DURABLE[conf] = staged_copy(s[conf] || {});
 			return done(true);
 		},
 		changes: function() { return done([]); },
-		revert: function() { return done(true); },
+		revert: function(conf) {
+			if (global.MOCK_UCI_STAGED && type(global.MOCK_UCI_DURABLE) == 'object' && conf != null &&
+			    global.MOCK_UCI_DURABLE[conf] != null)
+				s[conf] = staged_copy(global.MOCK_UCI_DURABLE[conf]);
+			return done(true);
+		},
 		error: function() { return err; }
 	};
 }

@@ -73,7 +73,7 @@
 
 'use strict';
 
-import { readfile, writefile, mkdir, chmod, stat, unlink, rename } from 'fs';
+import { readfile, writefile, mkdir, chmod, stat, lstat, unlink, rename } from 'fs';
 import { cursor } from 'uci';
 
 const _common = require('burrow.common');
@@ -149,6 +149,8 @@ const io = {
 	delete_tun: function(dev) {
 		return _common.run([ 'ip', 'link', 'del', 'dev', dev ]).code == 0;
 	},
+	// What device `dev` is to the engine user `uid` (burrow.engine tun_state).
+	tun_state: function(dev, uid) { return E.tun_state(dev, uid); },
 	// How long an engine gets to exit before TERM, in ms.
 	stop_deadline_ms: 3000,
 	// Called right after a batch was applied, before anything is persisted:
@@ -156,16 +158,115 @@ const io = {
 	after_apply: null
 };
 
-function load_json(path) {
-	let raw = readfile(path);
-	if (raw == null)
-		return null;
-	try {
-		let v = json(raw);
-		return (type(v) == 'object') ? v : null;
-	} catch (e) {
-		return null;
+// Why publication state `ps` is not of the shape its readers rely on, or
+// null: a map of instances, each a record whose fields are of the types
+// they are read as (absent and null allowed).
+function pubstate_shape_why(ps) {
+	if (type(ps) != 'object')
+		return 'it is not a record';
+	if (type(ps.instances) != 'object')
+		return 'its instances are not a map';
+	for (let k in [ 'epoch', 'drops_total', 'own_bad_at' ])
+		if (ps[k] != null && type(ps[k]) != 'int')
+			return k + ' is not a number';
+	for (let k in [ 'published', 'degraded', 'own_bad_slow' ])
+		if (ps[k] != null && type(ps[k]) != 'bool')
+			return k + ' is not a flag';
+	for (let n, inst in ps.instances) {
+		if (type(inst) != 'object')
+			return 'the entry of ' + n + ' is not a record';
+		if (inst.tun != null && type(inst.tun) != 'string')
+			return 'the tunnel of ' + n + ' is not a name';
+		if (inst.engine != null && type(inst.engine) != 'object')
+			return 'the engine of ' + n + ' is not a record';
+		for (let k in [ 'activated_epoch', 'backoff_until', 'gave_up_at', 'gave_ups' ])
+			if (inst[k] != null && type(inst[k]) != 'int')
+				return k + ' of ' + n + ' is not a number';
+		for (let k in [ 'last_safe_claims', 'claim_refused' ]) {
+			if (inst[k] == null)
+				continue;
+			if (type(inst[k]) != 'array')
+				return k + ' of ' + n + ' is not a list';
+			for (let c in inst[k])
+				if (type(c) != 'object' || (k == 'last_safe_claims' && type(c.dev) != 'string') ||
+				    (c.net != null && type(c.net) != 'string'))
+					return k + ' of ' + n + ' holds an entry that is not a claim';
+		}
 	}
+	return null;
+}
+
+const PUB_UNKNOWN = 'the publication\'s state cannot be read';
+
+// The publication's state, read and checked: { state: 'absent' } (no file:
+// nothing was ever published), { state: 'valid', ps }, or { state:
+// 'unknown', why } (there, but unreadable, unparsable or of another shape:
+// what it holds is not known, and it is never read as absent).
+function read_pubstate() {
+	if (lstat(PUBSTATE) == null)
+		return { state: 'absent' };
+	let raw = _common.read_own(PUBSTATE);
+	if (raw == null)
+		return { state: 'unknown', why: PUB_UNKNOWN + ' (it cannot be opened)' };
+	let ps = null;
+	try {
+		ps = json(raw);
+	} catch (e) {
+		return { state: 'unknown', why: PUB_UNKNOWN + ' (it does not parse)' };
+	}
+	let bad = pubstate_shape_why(ps);
+	if (bad != null)
+		return { state: 'unknown', why: PUB_UNKNOWN + ' (' + bad + ')' };
+	return { state: 'valid', ps: ps };
+}
+
+// What the publication holds of instance `name`: { inst } (null when it
+// holds nothing of it: absent state, or no entry), or { why } when its
+// state is unknown.
+function pub_instance(name) {
+	let rd = read_pubstate();
+	if (rd.state == 'unknown')
+		return { why: rd.why };
+	return { inst: (rd.state == 'valid') ? rd.ps.instances[name] : null };
+}
+
+// The intent of tunnel `iface` (what the reconcile decided: run or stop,
+// and a teardown asked for), read and checked: { state: 'absent' }, {
+// state: 'valid', intent }, or { state: 'unknown', why } (there, but
+// unreadable, unparsable or of another shape: whether it asks to run or for
+// a teardown is not known, and it is never read as absent).
+function read_intent(iface) {
+	let path = TUNNEL_DIR + '/' + iface + '/intent.json';
+	if (lstat(path) == null)
+		return { state: 'absent' };
+	let why = 'the intent of ' + iface + ' cannot be read';
+	let raw = _common.read_own(path);
+	if (raw == null)
+		return { state: 'unknown', why: why + ' (it cannot be opened)' };
+	let it = null;
+	try {
+		it = json(raw);
+	} catch (e) {
+		return { state: 'unknown', why: why + ' (it does not parse)' };
+	}
+	let bad = null;
+	if (type(it) != 'object')
+		bad = 'it is not a record';
+	else if (it.run != null && type(it.run) != 'bool')
+		bad = 'run is not a flag';
+	else if (it.argv != null && type(it.argv) != 'array')
+		bad = 'argv is not a list';
+	else if ((it.env != null && type(it.env) != 'object') || (it.endpoint != null && type(it.endpoint) != 'object'))
+		bad = 'env or endpoint is not a record';
+	else
+		for (let k in [ 'teardown', 'reason', 'gen', 'config_sha', 'bound_if', 'dns4' ])
+			if (it[k] != null && type(it[k]) != 'string') {
+				bad = k + ' is not a string';
+				break;
+			}
+	if (bad != null)
+		return { state: 'unknown', why: why + ' (' + bad + ')' };
+	return { state: 'valid', intent: it };
 }
 
 function save_json(path, v) {
@@ -375,6 +476,8 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 		if (_common.validate_interface(inst.tun))
 			by_iface[inst.tun] = n;
 	let own_dirty = false, released = false;
+	// The TUNs deleted as owned though no record names them (below).
+	let adopt = {};
 	// A record file that cannot be read is never replaced.
 	let save_own = function() {
 		if (pre.own_bad)
@@ -423,7 +526,7 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 		if (gen != null && teardown == null && keep === true)
 			spec.keep_file = true;
 		if (spec.teardown == 'disable' || spec.teardown == 'delete')
-			spec.tun = { dev: iface, owned: owned(own, iface) };
+			spec.tun = { dev: iface, owned: owned(own, iface) || adopt[iface] === true };
 		let r = E.stop(spec, sio);
 		if (r.debt != null) {
 			_common.log(sprintf('%s: the engine could not be stopped: %s', iface, r.debt));
@@ -460,6 +563,32 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 	for (let iface, o in (own || {}))
 		if (type(o) == 'object' && o.state == 'stopping' && _common.validate_interface(iface))
 			candidates[iface] = true;
+	// A process instance that is not admitted and whose intent asks for a
+	// teardown (disabled, deleted, cleared, signed out, or changing its
+	// account), with something of it left that no engine record names: a
+	// configuration, or (disable, delete) the TUN of its interface, the
+	// engine user's. Its engine may never have run: a Connect that failed
+	// after the interface came up. That TUN is its own (the tunnel's
+	// handler made it, for this interface): deleted as an owned one.
+	for (let n, s in procs) {
+		let iface = (type(s) == 'object') ? _common.validate_interface(s.interface) : null;
+		if (!iface || iface == '.' || iface == '..' || starts[iface] != null)
+			continue;
+		// An intent that is unknown asks for no teardown that is known: none
+		// is carried out on it (an engine procd lists is still stopped).
+		let ri = read_intent(iface);
+		if (ri.state != 'valid')
+			continue;
+		let intent = ri.intent;
+		if (intent.run !== false || index([ 'clear', 'disable', 'delete' ], intent.teardown) < 0)
+			continue;
+		let gone_tun = intent.teardown == 'disable' || intent.teardown == 'delete';
+		let tun = (gone_tun && user.why == null) ? io.tun_state(iface, user.uid) : 'absent';
+		if (gone_tun)
+			adopt[iface] = true;
+		if (!candidates[iface] && (E.has_configs(iface) !== false || tun == null || tun == 'ours'))
+			candidates[iface] = true;
+	}
 	let stops = [];
 	for (let iface in sort(keys(candidates))) {
 		let want = starts[iface];
@@ -471,8 +600,10 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 			kept[iface] = want;
 			continue;
 		}
-		let intent = load_json(TUNNEL_DIR + '/' + iface + '/intent.json') || {};
-		let teardown = (want == null && intent.run === false && index([ 'clear', 'disable', 'delete' ],
+		// Unknown: stopped without a teardown (none that is known is asked).
+		let ri = read_intent(iface);
+		let intent = (ri.state == 'valid') ? ri.intent : null;
+		let teardown = (want == null && intent != null && intent.run === false && index([ 'clear', 'disable', 'delete' ],
 			intent.teardown) >= 0) ? intent.teardown : null;
 		push(stops, { iface: iface, gen: gen, teardown: teardown,
 			keep: want != null && gen == want.gen && teardown == null });
@@ -573,6 +704,102 @@ function with_trouble(eng, trouble) {
 	return { ...eng, ok: false, why: (eng.ok === true) ? trouble : trouble + '; ' + eng.why };
 }
 
+// The devices the table in the kernel guards (its protected_devs), as the
+// last safe claims of the enabled process instances whose configured
+// networks sit on them: { instance: [ { net, dev } ] }. A state rebuilt
+// (repair_pubstate) starts from these, so the publication's invariant keeps
+// every binding guarded before guarded still, unless the kernel routes the
+// router's own way out through its device, or netifd shows its network
+// moved or deleted; a claim admission cannot give in that publication is
+// then not left unguarded. Nothing at the removal of the package.
+function kernel_bindings(uci, procs, mode) {
+	let out = {};
+	if (mode == 'uninstall')
+		return out;
+	let r = io.nft([ 'list', 'table', 'inet', 'burrow' ]);
+	let text = (r.code == 0) ? (r.stdout || '') : '';
+	let at = index(text, 'set protected_devs {');
+	if (at < 0)
+		return out;
+	// The set's block, then its elements: cut out line by line rather than
+	// by one expression over line breaks (kernel_state).
+	let block = substr(text, at);
+	let end = index(block, '\n\t}');
+	if (end >= 0)
+		block = substr(block, 0, end);
+	let els = index(block, 'elements = {');
+	if (els < 0)
+		return out;
+	let seg = substr(block, els + 12);
+	let close = index(seg, '}');
+	if (close >= 0)
+		seg = substr(seg, 0, close);
+	let devs = {};
+	for (let m in (match(seg, /"([^"]+)"/g) || []))
+		devs[m[1]] = true;
+	for (let n in sort(keys(procs))) {
+		let s = procs[n];
+		if (!s.enabled)
+			continue;
+		for (let net in (s.source_networks || [])) {
+			let d = _routing.net_device(uci, net);
+			if (d != null && devs[d]) {
+				out[n] = out[n] || [];
+				push(out[n], { net: net, dev: d });
+			}
+		}
+	}
+	return out;
+}
+
+// Publication state that is unknown (`rd`, read_pubstate) repaired: once
+// nothing of an engine can be alive (procd asked and listing none, the
+// ownership record readable, no process of the engine user that may be an
+// engine), the file is set aside as .bad and the state starts again from
+// what is observed: published (the table it may have loaded is looked for,
+// then replaced or deleted), no engine recorded, and as claims the bindings
+// that table guards (kernel_bindings). The
+// configuration's instances are then admitted again and activated anew.
+// While something of an engine may be alive, the engines procd runs are
+// stopped first, without touching the table that guards their claims, and
+// the state is kept until none is. { ps } or { error }.
+function repair_pubstate(uci, rd, procs, own, own_trouble, mode, now, pre) {
+	if (own_trouble != null)
+		return { error: rd.why + ', and ' + own_trouble };
+	let keep_why = function() {
+		let why = own_bad_keep_why({ instances: {} }, pre);
+		// The engine user failing its check where no process instance is
+		// configured and no ownership record names a tunnel: nothing of an
+		// engine is ours.
+		if (why != null && index(why, 'the engine user fails its check') == 0 && !length(keys(procs)) &&
+		    !length(keys(own)))
+			why = null;
+		return why;
+	};
+	let why = keep_why();
+	if (why != null && pre.asked && type(pre.list) == 'object') {
+		let eng = engines_phase({ instances: {} }, procs, {}, own, mode, now, pre);
+		pre.list = io.service_list();
+		why = (eng.ok === true) ? keep_why() : 'its engines could not be stopped: ' + eng.why;
+	}
+	if (why != null)
+		return { error: rd.why + ', and ' + why + ': it is kept, and nothing is published until it can be repaired' };
+	let aside = PUBSTATE + '.bad';
+	if (!rename(PUBSTATE, aside))
+		return { error: rd.why + ', and it cannot be set aside' };
+	let ps = { instances: {}, epoch: 0, published: true };
+	let seed = kernel_bindings(uci, procs, mode);
+	for (let n, claims in seed)
+		ps.instances[n] = { tun: procs[n].interface, last_safe_claims: claims };
+	if (!ensure_dir(TUNNEL_DIR, 0o710) || !save_json(PUBSTATE, ps)) {
+		rename(aside, PUBSTATE);
+		return { error: rd.why + ', and a new state cannot be written in its place' };
+	}
+	_common.log(rd.why + ': nothing of an engine is alive, so it is set aside as ' + aside + ' and rebuilt' +
+		(length(seed) ? ', the devices the table in the kernel guards kept guarded' : ''));
+	return { ps: ps };
+}
+
 // Declared here, defined after publish_locked, which it calls again.
 let finish;
 
@@ -581,9 +808,9 @@ let finish;
 // loaded: 'full'|'fallback'|'noop'|'deleted'|'none', epoch, error? }.
 function publish_locked(mode, opts) {
 	let uci = cursor();
-	let ps = load_json(PUBSTATE) || {};
-	if (type(ps.instances) != 'object')
-		ps.instances = {};
+	// Unknown state is repaired below (repair_pubstate), never read as none.
+	let rd = read_pubstate();
+	let ps = (rd.state == 'valid') ? rd.ps : { instances: {} };
 	if (type(ps.epoch) != 'int')
 		ps.epoch = 0;
 	let ol = load_own();
@@ -596,7 +823,7 @@ function publish_locked(mode, opts) {
 	// is not asked at all on a router with no process instance and nothing
 	// of an engine recorded.
 	let pre = { asked: false, list: null, own_bad: ol.bad };
-	if (length(keys(procs)) || engine_traces(ps, own, ol.bad)) {
+	if (length(keys(procs)) || engine_traces(ps, own, ol.bad) || rd.state == 'unknown') {
 		pre.asked = true;
 		pre.list = io.service_list();
 	}
@@ -632,6 +859,14 @@ function publish_locked(mode, opts) {
 		delete ps.own_bad;
 		delete ps.own_bad_at;
 		delete ps.own_bad_slow;
+	}
+	if (rd.state == 'unknown') {
+		let rp = repair_pubstate(uci, rd, procs, own, own_trouble, mode, now, pre);
+		if (rp.error != null) {
+			_common.log(rp.error);
+			return { ok: false, mode: mode, loaded: 'none', epoch: 0, error: rp.error };
+		}
+		ps = rp.ps;
 	}
 
 	// 2. Claims.
@@ -793,7 +1028,10 @@ function publish_locked(mode, opts) {
 		let iface = _common.validate_interface(inst.tun);
 		if (!iface)
 			continue;
-		let intent = load_json(TUNNEL_DIR + '/' + iface + '/intent.json') || {};
+		// An intent that is absent or unknown runs nothing: the engine is not
+		// admitted (its claims are still published, and guarded).
+		let ri = read_intent(iface);
+		let intent = (ri.state == 'valid') ? ri.intent : { run: null };
 		let s = procs[n];
 		// Committed: the network may forward into its tunnel.
 		let committed = mode != 'uninstall' && s != null && s.enabled === true &&
@@ -839,8 +1077,10 @@ function publish_locked(mode, opts) {
 		delete ps.snapshot;
 		delete ps.degraded;
 		let eng = with_trouble(engines_phase(ps, procs, {}, own, mode, now, pre), own_trouble);
-		// A router that never had a process tunnel gets nothing written.
-		if ((length(keys(ps.instances)) || ps.epoch || loaded != 'none') && ensure_dir(TUNNEL_DIR, 0o710))
+		// A router that never had a process tunnel gets nothing written; a
+		// state that is there is kept up to date.
+		if ((rd.state != 'absent' || length(keys(ps.instances)) || ps.epoch || loaded != 'none') &&
+		    ensure_dir(TUNNEL_DIR, 0o710))
 			save_json(PUBSTATE, ps);
 		return finish({ ok: true, mode: mode, loaded: loaded, epoch: ps.epoch }, eng, opts);
 	}
@@ -957,9 +1197,12 @@ function commit_activation(name, claims, tun, epoch) {
 	if (!lock)
 		return { ok: false, why: 'another publication holds the lock' };
 	return _common.holding(lock, function() {
-		let ps = load_json(PUBSTATE);
-		let inst = (ps && type(ps.instances) == 'object') ? ps.instances[name] : null;
-		if (type(inst) != 'object')
+		let rd = read_pubstate();
+		if (rd.state == 'unknown')
+			return { ok: false, why: rd.why };
+		let ps = rd.ps;
+		let inst = (ps != null) ? ps.instances[name] : null;
+		if (inst == null)
 			return { ok: false, why: 'the instance has no published state' };
 		if (inst.tun != tun || devs(inst.last_safe_claims) != devs(claims) || !length(claims))
 			return { ok: false, why: 'the claims changed while they were checked' };
@@ -1010,10 +1253,14 @@ function lift_backoff(name) {
 	if (!lock)
 		return false;
 	return _common.holding(lock, function() {
-		let ps = load_json(PUBSTATE);
-		let inst = (ps && type(ps.instances) == 'object') ? ps.instances[name] : null;
-		if (type(inst) != 'object' || inst.backoff_until == null)
+		// Unknown state holds nothing back that is known: not lifted.
+		let rd = read_pubstate();
+		if (rd.state == 'unknown')
+			return false;
+		let inst = (rd.state == 'valid') ? rd.ps.instances[name] : null;
+		if (inst == null || inst.backoff_until == null)
 			return true;
+		let ps = rd.ps;
 		delete inst.backoff_until;
 		return save_json(PUBSTATE, ps);
 	});
@@ -1031,7 +1278,11 @@ const OWN_BAD_SLOW_S = 300;
 // the daemon's tick asks it.
 function engines_recorded() {
 	let ol = load_own();
-	let ps = load_json(PUBSTATE) || {};
+	// Unknown state owes the publication that repairs it.
+	let rd = read_pubstate();
+	if (rd.state == 'unknown')
+		return true;
+	let ps = (rd.state == 'valid') ? rd.ps : { instances: {} };
 	if (ol.bad && ps.own_bad_slow === true && type(ps.own_bad_at) == 'int' && !engine_traces(ps, ol.own, false)) {
 		let t = io.now();
 		if (type(t) == 'int' && t >= ps.own_bad_at && t - ps.own_bad_at < OWN_BAD_SLOW_S)
@@ -1041,4 +1292,5 @@ function engines_recorded() {
 }
 
 return { io, publish, commit_activation, lift_backoff, under_lock, LOCK, engines_recorded, gave_up_wait, PUBSTATE, TUNNELS, NFT_COPY,
+	read_pubstate, pub_instance, PUB_UNKNOWN, read_intent,
 	TUNNEL_DIR, OWN_BAD_SLOW_S, GAVE_UP_FIRST_S, GAVE_UP_MOST_S, GAVE_UP_SPAN_S };

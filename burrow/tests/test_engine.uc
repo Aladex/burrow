@@ -1212,9 +1212,10 @@ function spec(extra) {
 	let hits = trim(sh('grep -rlE "burrow\\.engine|burrow/engine" ' + lib + ' | grep -v "/usr/share/ucode/burrow/engine\\.uc$" | ' +
 		'grep -v "/usr/share/ucode/burrow/engine/" | grep -v "/usr/share/ucode/burrow/publish\\.uc$" | ' +
 		'grep -v "/usr/share/ucode/burrow/reconcile\\.uc$" | grep -v "/usr/share/ucode/burrow/probe\\.uc$" | ' +
-		'grep -v "/usr/share/ucode/burrow/status\\.uc$" | grep -v "/usr/share/ucode/burrow/recover\\.uc$"'));
-	ok('no shipped file but the publisher, the reconcile, the probe, the status, the recovery and the engine modules ' +
-		'themselves requires them', hits == '', hits);
+		'grep -v "/usr/share/ucode/burrow/status\\.uc$" | grep -v "/usr/share/ucode/burrow/recover\\.uc$" | ' +
+		'grep -v "/usr/share/ucode/burrow/process\\.uc$"'));
+	ok('no shipped file but the publisher, the reconcile, the probe, the status, the recovery, the apply side of ' +
+		'process tunnels and the engine modules themselves requires them', hits == '', hits);
 	const READS = [ 'identity', 'is_gen', 'tunnel_dir', 'instance_dir_state', 'PROBE_FILE' ];
 	let other = [];
 	for (let f in [ 'probe', 'status', 'recover' ]) {

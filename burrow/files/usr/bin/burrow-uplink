@@ -53,6 +53,16 @@ if (length(ARGV) > 0 && ARGV[0] == '--uninstall') {
 	let q = _rotate.quiesce_for_uninstall(cursor(), (wait > 0) ? wait : _common.APPLY_MAX_RUNTIME + 60);
 	if (!q.ok)
 		fail(q.error);
+	// The process tunnels first (burrow.process uninstall): every engine
+	// stopped and its TUN deleted, every claim released, the guard table
+	// and the engines' service gone. An engine that cannot be stopped fails
+	// the removal before anything else is taken back: its networks stay
+	// guarded, and the removal is retried.
+	let pr = require('burrow.process').uninstall(cursor());
+	if (!pr.ok) {
+		q.release();
+		fail(pr.error);
+	}
 	let res = _apply.uninstall(cursor());
 	q.release();
 	printf('%J\n', { uninstalled: true, reloaded: res.ok, failed: res.failed, removed: res.removed });

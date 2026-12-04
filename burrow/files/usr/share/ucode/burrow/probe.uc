@@ -74,7 +74,12 @@ const io = {
 		return (type(c) == 'array') ? c[0] * 1000 + int(c[1] / 1000000) : null;
 	},
 	sleep: function(ms) { sleep(ms); },
-	pubstate: function() { return load_json(require('burrow.publish').PUBSTATE); },
+	// The publication's state (burrow.publish read_pubstate): null when
+	// there is none, { unknown: why } when it is unknown.
+	pubstate: function() {
+		let rd = require('burrow.publish').read_pubstate();
+		return (rd.state == 'unknown') ? { unknown: rd.why } : ((rd.state == 'valid') ? rd.ps : null);
+	},
 	identity: function(pid) { return E.identity(pid); }
 };
 
@@ -231,8 +236,12 @@ function note(iface, tag, res, now) {
 
 // The published engine of instance `name`: { tun, tag } (tag null when
 // none is recorded).
+// A state that is unknown publishes no engine that is known: none (no
+// probe is attributed, no verify confirmed).
 function published(name) {
 	let ps = io.pubstate();
+	if (ps != null && ps.unknown != null)
+		return { tun: null, tag: null };
 	let inst = (ps && type(ps.instances) == 'object' && type(ps.instances[name]) == 'object') ? ps.instances[name] : {};
 	return { tun: _common.validate_interface(inst.tun), tag: tag_of(inst.engine) };
 }

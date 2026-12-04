@@ -28,9 +28,10 @@
 #            waits until it is continued, so it is still there at the
 #            deadline and is killed then.
 #
-# Before them, two more of the daemon on a real uloop: a job child and its
-# parent's locks, and the private directory refused while a key renewal is
-# due (said once, by the daemon).
+# Before them, three more of the daemon on a real uloop: a job child and its
+# parent's locks, the private directory refused while a key renewal is due
+# (said once, by the daemon), and the upkeep completing a device-code
+# sign-in.
 #
 # The first four must end within STOP_LIMIT_MS of the signal, tool, deaf
 # and stopped (which wait out the deadline) within KILL_LIMIT_MS. After
@@ -406,6 +407,41 @@ renewal=$(grep -c 'key renewal failed' "$rn/stderr")
 check "the private directory refused, a key renewal due: over $ticks ticks the problem is said once, and no renewal says it again" \
 	"$( [ "$ticks" -ge 4 ] && [ "$said" = 1 ] && [ "$renewal" = 0 ] && echo 0 || echo 1)" \
 	"$ticks ticks: $(tr '\n' '|' < "$rn/stderr")"
+
+# The daemon's upkeep of a device-code sign-in: an account no instance
+# uses, its sign-in recorded up to the server list. The first tick completes
+# it in its upkeep task (a job child): the list refreshed once, the journal
+# done. tests/test_process_apply.uc sets it up and reads it back (its daemon
+# mode), with the fake process provider.
+dc="$work/signin"
+mkdir -p "$dc/run/process-apply-test" "$dc/state"
+env BURROW_RUN_DIR="$dc/run" BURROW_STATE_DIR="$dc/state" PVT_PAPPLY_CHILD=1 PVT_TESTS="$here" \
+	BURROW_TUNNEL_DIR="$dc/run/process-apply-test/base/burrow-tunnel" \
+	BURROW_TEST_ROOT="$dc/run/process-apply-test/root" BURROW_SYS_ROOT="$dc/run/process-apply-test/sys" \
+	BURROW_FIREWALL_INIT="$here/stubs/firewall-init" BURROW_ODHCPD_INIT="$here/stubs/odhcpd-init" \
+	PATH="$here/stubs:$PATH" LC_ALL=C \
+	setsid "$B/ucode" -L "$here/mocks/*.uc" -L "$repo/burrow/files/usr/share/ucode/*.uc" -L "$B/*.so" \
+	-D RPCD="$repo/burrow/files/usr/share/rpcd/ucode/burrow.uc" \
+	-D DAEMON="$repo/burrow/files/usr/bin/burrow-service" -S "$here/test_process_apply.uc" \
+	>"$dc/stdout" 2>"$dc/stderr" &
+dpid=$!
+daemons="$daemons $dpid"
+waited=0
+while [ ! -s "$dc/state/list-calls" ] && kill -0 "$dpid" 2>/dev/null && [ $waited -lt 100 ]; do
+	"$real_sleep" 0.1
+	waited=$((waited + 1))
+done
+# Past its upkeep (or ten seconds without it): stopped as procd stops it.
+"$real_sleep" 0.5
+kill -TERM "$dpid" 2>/dev/null
+waited=0
+while kill -0 "$dpid" 2>/dev/null && [ $waited -lt 50 ]; do
+	"$real_sleep" 0.1
+	waited=$((waited + 1))
+done
+check "the daemon's upkeep completes a device-code sign-in no instance uses, in its job child" \
+	"$(grep -q '^ok   the daemon' "$dc/stdout" && ! grep -q '^FAIL' "$dc/stdout" && echo 0 || echo 1)" \
+	"$(grep -A1 '^FAIL' "$dc/stdout" | tr '\n' '|') $(tail -n 3 "$dc/stderr" | tr '\n' '|')"
 
 for c in idle slow lock backoff tool deaf stopped; do
 	run_case "$c"

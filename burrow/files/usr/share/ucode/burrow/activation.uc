@@ -541,9 +541,10 @@ function held_why(b) {
 function pending(name) {
 	if (!_common.validate_instance(name))
 		return null;
-	let ps = load_json(PUB.PUBSTATE);
-	let inst = (ps && type(ps.instances) == 'object') ? ps.instances[name] : null;
-	if (type(inst) != 'object' || type(inst.last_safe_claims) != 'array' || !_common.validate_interface(inst.tun))
+	// None is told from a state that is unknown.
+	let pb = PUB.pub_instance(name);
+	let inst = pb.inst;
+	if (pb.why != null || inst == null || type(inst.last_safe_claims) != 'array' || !_common.validate_interface(inst.tun))
 		return null;
 	return backoff_of(name, devs(inst.last_safe_claims) + '>' + inst.tun);
 }
@@ -564,9 +565,12 @@ function activate(name, opts) {
 	opts = opts || {};
 	if (!_common.validate_instance(name))
 		return { activated: false, why: 'not an instance' };
-	let ps = load_json(PUB.PUBSTATE);
-	let inst = (ps && type(ps.instances) == 'object') ? ps.instances[name] : null;
-	if (type(inst) != 'object')
+	let rd = PUB.read_pubstate();
+	if (rd.state == 'unknown')
+		return { activated: false, why: rd.why };
+	let ps = rd.ps;
+	let inst = (rd.state == 'valid') ? ps.instances[name] : null;
+	if (inst == null)
 		return { activated: false, why: 'the instance has no published state' };
 	let claims = (type(inst.last_safe_claims) == 'array') ? inst.last_safe_claims : [];
 	if (!length(claims))

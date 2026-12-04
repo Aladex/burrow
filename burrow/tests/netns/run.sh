@@ -39,9 +39,13 @@
 # and its engine. PPPoE and WWAN are veth devices named like theirs: their
 # kernel framing adds nothing to the envelope, which is what is tested.
 #
+# Then a process tunnel end to end, from its draft to the package's removal
+# (tests/netns/e2e.sh, which says what it measures), its rows counted here.
+#
 # Needs nft, ip, ping, socat, setpriv, nsenter, unshare (util-linux 2.38 or
 # later for --map-users=auto when not root), and wg for the WireGuard case
-# (WG= names it; without it that case is reported as skipped).
+# (WG= names it; without it that case is reported as skipped); for the end
+# to end, cc, chroot and mount as well.
 #
 #   UCODE=/path/to/ucode UCODE_EXTRA_L='/path/*.so' sh burrow/tests/netns/run.sh
 
@@ -1533,6 +1537,21 @@ nsx wan ip route replace 192.0.0.6/32 dev ipipw
 sleep 0.2
 matrix 'IPIP' ipip ipip-wan
 teardown ipip-wan eth1
+
+# ── a process tunnel end to end ─────────────────────────────────────────
+# From its draft to the package's removal, through rpcd and the daemon's
+# tick, in a namespace of its own inside a fresh root (tests/netns/e2e.sh);
+# its rows are counted with these.
+e2e_out=$(UCODE="$UCODE" UCODE_EXTRA_L="${UCODE_EXTRA_L:-}" sh "$here/e2e.sh" 2>&1)
+e2e_rc=$?
+printf '%s\n' "$e2e_out" | grep -E '^(ok   |FAIL |       )'
+e2e_p=$(printf '%s\n' "$e2e_out" | grep -c '^ok   ')
+e2e_f=$(printf '%s\n' "$e2e_out" | grep -c '^FAIL ')
+passes=$((passes + e2e_p))
+fails=$((fails + e2e_f))
+if [ $e2e_rc -ne 0 ] && [ $e2e_f -eq 0 ]; then
+	fail 'the end-to-end run of a process tunnel ended' "rc $e2e_rc: $(printf '%s\n' "$e2e_out" | tail -5)"
+fi
 
 echo
 echo "$passes passed, $fails failed"

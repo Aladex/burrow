@@ -1182,6 +1182,27 @@ $action "$@"
 	unlink(ROT.UNINSTALL_MARK);
 }
 
+// ── a reload owed before the removal, and a debt it cannot record ────────
+// A reload is owed from before this removal (the firewall's, or netifd's).
+// The removal changes the firewall, the network and dhcp, and cannot record
+// odhcpd's debt: nothing is committed, and what was owed before stays owed.
+for (let each in [ 'firewall', 'network' ]) {
+	let which = each;
+	populate();
+	unlink(FW_LOG);
+	let recorded = (which == 'firewall') ? RT.owe_firewall() : RT.mark_network_pending();
+	let is_owed = () => (which == 'firewall') ? RT.firewall_owed() : RT.network_pending();
+	let before = is_owed();
+	let res = refusing_writes(RT.ODHCPD_PENDING, function() { return A.uninstall(durable_cursor()); });
+	ok(sprintf('a %s reload owed before the removal is still owed once the removal fails to record odhcpd\'s debt',
+		which), recorded && before && res.ok === false &&
+		index(join(' ', res.failed), 'dhcp (reload record)') >= 0 && is_owed(), sprintf('%J', res));
+	reboot();
+	unlink(RT.FIREWALL_PENDING);
+	unlink(RT.PENDING_FILE);
+	unlink(RT.ODHCPD_PENDING);
+}
+
 unlink(FW_LOG);
 unlink(RA_LOG);
 unlink(FW_FAILS);

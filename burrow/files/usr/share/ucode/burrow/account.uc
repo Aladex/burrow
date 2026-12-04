@@ -30,7 +30,7 @@
 
 'use strict';
 
-import { stat, unlink, readfile } from 'fs';
+import { stat, lstat, unlink, readfile, mkdir } from 'fs';
 const _common = require('burrow.common');
 const _instance = require('burrow.instance');
 const _registration = require('burrow.registration');
@@ -38,6 +38,8 @@ const _routing = require('burrow.routing');
 const _apply = require('burrow.apply');
 const _file = require('burrow.cachefile');
 const CTX = require('burrow.ctx');
+const _tunnel = require('burrow.tunnel');
+const C = require('burrow.contract');
 
 const MAX_ACCOUNTS = 8;
 const SEQ_MAX = 99999;
@@ -243,6 +245,222 @@ function read_tier(uci, id) {
 	let a = account(uci, id);
 	let pr = (a && a.provider) ? _instance.provider(a.provider) : { ok: false };
 	return pr.ok ? _instance.read_account_tier(uci, pr.provider, id) : null;
+}
+
+// ── Completion of a device-code sign-in ──────────────────────────────────
+//
+// A sign-in whose provider session has an epoch of its own (a device-code
+// sign-in: `session_status` session_epoch) is completed by the core in
+// stages, each recorded in the account's login journal,
+// ACCOUNTS_DIR/<id>.login.json { provider_epoch, stage }, a file of its own
+// that nothing else writes (the tier file is replaced whole by its writer):
+//   1. reserve (under the accounts lock, nothing asked of the provider): a
+//      session the journal does not name yet starts it at `session`;
+//   2. session (under the accounts lock): a new session generation, by
+//      compare and set on the provider's epoch (burrow.common
+//      new_account_session), so a rerun never begins a second one; then
+//      `tier`;
+//   3. the plan's tier, then the server list (outside the lock, asking the
+//      provider): each one's answer is recorded only under the generation
+//      it was asked in, and each moves the journal on (`cache`, `done`) only
+//      while that generation still stands for the same session. A tiered
+//      provider's tier that cannot be read keeps the journal at `tier`.
+// A restart resumes at the stage recorded: the page's call and the daemon
+// both run it, and whichever comes second finds the work done. A sign-out
+// or another sign-in changes the provider's epoch, so a run of the old one
+// stops at its next step and the new one starts at `session`.
+//
+// A run is bound to the session generation and the journal it observed
+// before it asked the provider: reserve and session change nothing once
+// another generation began since (a newer sign-in completed, or a
+// sign-out), unless that one stands for the same provider session (another
+// run of the same sign-in); nor does reserve once the journal changed since
+// (a newer sign-in reserved it, at whatever stage it stopped), unless it
+// names this run's session. Such a run answers { ok: true, superseded:
+// true } and does nothing more.
+
+const LOGIN_STAGES = [ 'session', 'tier', 'cache', 'done' ];
+
+// What the completion asks of the outside: replaceable by a test.
+const login_io = {
+	session_status: function(uci, prov, id) {
+		return _instance.call(prov, 'session_status', { uci: uci, scope: { kind: 'account', id: id } }, []);
+	},
+	read_tier: function(uci, id) { return read_tier(uci, id); },
+	refresh_list: function(uci, key) { return require('burrow.cache').refresh(uci, key); }
+};
+
+function login_journal_path(id) {
+	return _common.ACCOUNTS_DIR + '/' + id + '.login.json';
+}
+
+// Account `id`'s login journal, read and checked: { state: 'absent' }, {
+// state: 'valid', j: { provider_epoch, stage } }, or { state: 'unknown' }
+// (there, but unreadable, unparsable or of another shape: which stage it
+// recorded is not known, and it is never read as none).
+function read_login_journal(id) {
+	if (!_common.validate_account_id(id) || lstat(login_journal_path(id)) == null)
+		return { state: 'absent' };
+	let raw = _common.read_own(login_journal_path(id));
+	let j = null;
+	try {
+		j = (raw != null) ? json(raw) : null;
+	} catch (e) {
+		j = null;
+	}
+	if (type(j) != 'object' || type(j.provider_epoch) != 'int' || index(LOGIN_STAGES, j.stage) < 0)
+		return { state: 'unknown' };
+	return { state: 'valid', j: { provider_epoch: j.provider_epoch, stage: j.stage } };
+}
+
+// The journal, for a look at it: null when there is none or it is unknown.
+function login_journal(id) {
+	let r = read_login_journal(id);
+	return (r.state == 'valid') ? r.j : null;
+}
+
+function write_login_journal(id, epoch, stage) {
+	if (!_common.account_write_allowed(id, null))
+		return false;
+	if (!stat(_common.ACCOUNTS_DIR))
+		mkdir(_common.ACCOUNTS_DIR, 0o700);
+	return _common.atomic_write(login_journal_path(id), sprintf('%J', { provider_epoch: epoch, stage: stage }), 0o600);
+}
+
+// Whether journal reads `a` and `b` (read_login_journal) are the same
+// record: as far as can be told, for two that are unknown.
+function same_journal(a, b) {
+	if (a.state != b.state)
+		return false;
+	return a.state != 'valid' || (a.j.provider_epoch === b.j.provider_epoch && a.j.stage == b.j.stage);
+}
+
+// The journal of `id` moved from stage `from` to `to` for session `epoch`,
+// only while it is still there and session generation `gen` still stands
+// for that session. Bool.
+function advance_login(id, epoch, from, to, gen) {
+	let r = with_config(function() {
+		// One that is unknown is not at stage `from`.
+		let rj = read_login_journal(id);
+		let j = rj.j;
+		if (rj.state != 'valid' || j.provider_epoch !== epoch || j.stage != from)
+			return false;
+		if (_common.account_session(id) != gen || _common.account_session_epoch(id) !== epoch)
+			return false;
+		return write_login_journal(id, epoch, to);
+	});
+	return r === true;
+}
+
+// Whether account `id`'s sign-in (session_status `st`) is not completed:
+// signed in under a session the journal does not name as done.
+function login_unfinished(id, st) {
+	if (type(st) != 'object' || st.logged_in !== true || type(st.session_epoch) != 'int')
+		return false;
+	// One that is unknown does not name it as done.
+	let rj = read_login_journal(id);
+	return !(rj.state == 'valid' && rj.j.provider_epoch === st.session_epoch && rj.j.stage == 'done');
+}
+
+// Complete the device-code sign-in of account `id`, from the stage its
+// journal records. opts: { defer_list } (the page's call: the server list,
+// the slow part, is left to the daemon, which completes it at its next
+// tick). { ok, stage } or { ok: false, reason, stage? }.
+function finish_login(uci, id, opts) {
+	opts = opts || {};
+	let a = account(uci, id);
+	if (!a || _common.account_dead(id))
+		return { ok: false, reason: 'no such account' };
+	let pr = a.provider ? _instance.provider(a.provider) : { ok: false };
+	if (!pr.ok)
+		return { ok: false, reason: 'the account\'s provider is not installed' };
+	let caps = pr.provider.capabilities;
+	// The generation and the journal this run observed, before the provider
+	// is asked.
+	let seen = _common.account_session(id);
+	let seen_journal = read_login_journal(id);
+	let st = login_io.session_status(uci, pr.provider, id);
+	if (type(st) != 'object' || st.logged_in !== true || type(st.session_epoch) != 'int')
+		return { ok: false, reason: 'not signed in' };
+	let epoch = st.session_epoch;
+	const SUPERSEDED = { ok: true, superseded: true };
+	// 1. Reserve.
+	let j = with_config(function() {
+		return _common.with_account_session(id, seen, epoch, function() {
+			let rk = read_login_journal(id);
+			if (rk.state == 'valid' && rk.j.provider_epoch === epoch)
+				return rk.j;
+			// Another completion reserved the journal (at any stage) or a
+			// sign-out changed it since this run read it: this run's
+			// session is not the provider's any more.
+			if (!same_journal(rk, seen_journal))
+				return 'superseded';
+			// Absent, of another session, or unknown (as it was when this
+			// run read it): replaced by this session's reservation. Every
+			// stage an unknown one may have recorded is done again, and each
+			// is idempotent (the session's on its epoch).
+			return write_login_journal(id, epoch, 'session') ? { provider_epoch: epoch, stage: 'session' } : null;
+		});
+	});
+	if (j === 'superseded')
+		return SUPERSEDED;
+	if (type(j) != 'object' || j.stage == null)
+		return { ok: false, reason: 'the sign-in could not be recorded' };
+	// 2. Session.
+	if (j.stage == 'session') {
+		let k = with_config(function() {
+			// Unknown since the reservation: nothing is decided on it.
+			let rc = read_login_journal(id);
+			if (rc.state != 'valid')
+				return null;
+			let cur = rc.j;
+			// Another sign-in reserved the journal since.
+			if (cur.provider_epoch !== epoch)
+				return 'superseded';
+			if (cur.stage != 'session')
+				return cur;
+			if (!_common.new_account_session(id, epoch, seen))
+				return (_common.account_session(id) != seen && _common.account_session_epoch(id) !== epoch)
+					? 'superseded' : null;
+			return write_login_journal(id, epoch, 'tier') ? { provider_epoch: epoch, stage: 'tier' } : null;
+		});
+		if (k === 'superseded')
+			return SUPERSEDED;
+		if (type(k) != 'object' || k.stage == null)
+			return { ok: false, reason: 'the new session could not be recorded', stage: 'session' };
+		j = k;
+	}
+	let gen = _common.account_session(id);
+	if (_common.account_session_epoch(id) !== epoch)
+		return { ok: false, reason: 'another session began', stage: j.stage };
+	// 3. The tier, then the list.
+	if (j.stage == 'tier') {
+		// A tiered provider's plan is needed (the servers it offers): a read
+		// that fails leaves the journal here, for the daemon's retry. An
+		// untiered provider has no plan to read.
+		let t = login_io.read_tier(uci, id);
+		if (caps.tiered === true && t == null)
+			return { ok: false, reason: 'the plan of the account could not be read', stage: 'tier' };
+		if (!advance_login(id, epoch, 'tier', 'cache', gen))
+			return { ok: false, reason: 'another session began', stage: 'tier' };
+		j = { provider_epoch: epoch, stage: 'cache' };
+	}
+	if (j.stage == 'cache') {
+		if (opts.defer_list)
+			return { ok: true, stage: 'cache' };
+		if (caps.servers_need_login) {
+			let key = _instance.list_key_of(uci, id);
+			if (key != null) {
+				let r = login_io.refresh_list(uci, key);
+				if (type(r) == 'object' && r.error != null)
+					return { ok: false, reason: 'the server list could not be refreshed: ' + r.error, stage: 'cache' };
+			}
+		}
+		if (!advance_login(id, epoch, 'cache', 'done', gen))
+			return { ok: false, reason: 'another session began', stage: 'cache' };
+		j = { provider_epoch: epoch, stage: 'done' };
+	}
+	return { ok: true, stage: j.stage };
 }
 
 // The accounts as the page shows them: [ { id, label, provider,
@@ -765,6 +983,14 @@ function switch_plan(raw, from_caps, to_caps, to_codes, old_provider, new_provid
 //      instance scope, each checked.
 //   4. Under the config lock: `account` becomes the target, `account_pending`
 //      goes, the plan's settings are written, one commit.
+// A process tunnel's instance (burrow.process account_stop): at stage 1 its
+// engine is stopped by the publisher, its guards kept; moving to another
+// process account keeps its tunnel address, moving to a WireGuard one
+// releases it at stage 3 with the registration (and the TUN at stage 1,
+// whose name the WireGuard device takes). Moving
+// to a process account is refused at stage 0 when the instance's profile
+// cannot run one (burrow.tunnel validate_profile), and the instance is
+// marked a process tunnel's in the commit of stage 4.
 // `enabled` is never touched. A failure answers its stage; the instance stays
 // pending (not runnable, its protection in force), and the same call — or one
 // with another target — continues from stage 1.
@@ -813,6 +1039,14 @@ function set_instance_account(uci, instance, target, opts) {
 		plan.devices = room.devices;
 		if (length(plan.needs))
 			return fail('confirm', 'the change needs a confirmation', { stage: 0, needs: plan.needs, plan: plan });
+		let from_process = _tunnel.is_process(uci, name);
+		let to_process = C.tunnel_kind(tp.provider.capabilities) == 'process';
+		if (to_process) {
+			let problems = _tunnel.validate_profile(uci, _tunnel.force({ ...settings }), tp.provider.capabilities);
+			if (length(problems))
+				return fail('invalid_input', 'this account\'s tunnel cannot run on the instance as it is set up: ' +
+					problems[0] + '; nothing was changed', { stage: 0, problems: problems });
+		}
 		if (opts.preview)
 			return { ok: true, preview: true, plan: plan };
 
@@ -849,12 +1083,19 @@ function set_instance_account(uci, instance, target, opts) {
 		if (!marked.ok)
 			return marked;
 
-		let stop = _apply.stop_tunnel_keep_guards(uci, settings.interface);
+		let stop = from_process ? require('burrow.process').account_stop(uci, name, to_process)
+			: _apply.stop_tunnel_keep_guards(uci, settings.interface);
 		if (!stop.ok)
 			return fail('state', stop.error, { stage: 1 });
 
 		let notes = plan.notes;
-		let rec = _registration.read(name);
+		// What the store holds must be known: one that cannot be read is
+		// not one without a registration (the change is retried).
+		let rr = _registration.read_record(name);
+		if (rr.state == 'unknown')
+			return fail('state', 'the registration store cannot be read (' + rr.why + '); the change is retried',
+				{ stage: 3 });
+		let rec = rr.rec;
 		let from_scope = cur ? { kind: 'account', id: cur } : old_provider;
 		if (rec) {
 			if (fp.ok && !(cur && _common.account_dead(cur))) {
@@ -866,7 +1107,10 @@ function set_instance_account(uci, instance, target, opts) {
 				push(notes, 'the device stays on the old account: its provider is not installed or the account is gone');
 			}
 		}
-		if (!_registration.forget(name))
+		// A process tunnel's address stays with it from one process account to
+		// the next; to a WireGuard one it goes with the record (its engine was
+		// stopped at stage 1).
+		if (!((from_process && to_process) ? _registration.forget_registration(name) : _registration.forget(name)))
 			return fail('state', 'the old registration could not be forgotten; the change is retried', { stage: 3 });
 		let dropped = true;
 		if (from_scope && !(cur && _common.account_dead(cur)) && stat(CTX.store_path(from_scope)))
@@ -884,6 +1128,10 @@ function set_instance_account(uci, instance, target, opts) {
 			for (let k in plan.unset)
 				if (uci.get('burrow', name, k) != null)
 					uci.delete('burrow', name, k);
+			if (to_process)
+				uci.set('burrow', name, 'tunnel', 'process');
+			else if (uci.get('burrow', name, 'tunnel') != null)
+				uci.delete('burrow', name, 'tunnel');
 			if (!uci.commit('burrow')) {
 				uci.revert('burrow');
 				return fail('state', 'the configuration could not be written; the change is retried', { stage: 4 });
@@ -902,7 +1150,8 @@ function set_instance_account(uci, instance, target, opts) {
 return {
 	MAX_ACCOUNTS, SEQ_MAX, CONFIG_LOCK, DRAIN_WAIT_S,
 	validate_label, with_config, accounts, account, next_number, create, rename, references, remove, set_options,
-	describe, read_tier,
+	describe, read_tier, login_io, LOGIN_STAGES, login_journal_path, login_journal, read_login_journal, login_unfinished,
+	finish_login,
 	record_deleted, location_codes, switch_plan, set_instance_account, COUNT_ATTEMPTS, devices_now, device_room,
 	room_now
 };

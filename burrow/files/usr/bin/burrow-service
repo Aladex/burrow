@@ -156,6 +156,11 @@ let last_cache = {};
 // reads (tier_read_due) the daemon has started, by list and by account.
 let last_cover = {};
 let tier_tried = {};
+// When each device-code sign-in's completion was last tried here and did
+// not finish (burrow.account finish_login): tried again after
+// LOGIN_RETRY_S, so a list that keeps failing is not fetched every tick.
+let login_tried = {};
+const LOGIN_RETRY_S = 300;
 
 // The session upkeep and the list refresh each run in one worker at a time:
 // a tick starts neither while the previous one is alive, so a slow refresh
@@ -210,12 +215,41 @@ function tick() {
 			if (pr.provider.maintain || tier)
 				push(upkeep, { id: id, prov: pr.provider, tier: tier });
 		}
+		// Every device-code account whose sign-in waits for the user (in use
+		// or not, none that is being removed) has its code polled; one
+		// signed in whose completion is not recorded as done has it
+		// completed (burrow.account finish_login). Nothing for any other
+		// kind of sign-in.
+		for (let a in _account.accounts(uci)) {
+			if (!a.provider || _common.account_dead(a.id))
+				continue;
+			let pr = _instance.provider(a.provider);
+			if (!pr.ok || pr.provider.capabilities.login != 'device_code')
+				continue;
+			let st = _account.login_io.session_status(uci, pr.provider, a.id);
+			let poll = type(st) == 'object' && st.pending_action != null && pr.provider.maintain != null;
+			let finish = _account.login_unfinished(a.id, st) &&
+				(login_tried[a.id] == null || now - login_tried[a.id] >= LOGIN_RETRY_S);
+			if (!poll && !finish)
+				continue;
+			let u = null;
+			for (let x in upkeep)
+				if (x.id == a.id)
+					u = x;
+			if (u == null) {
+				u = { id: a.id, prov: pr.provider, tier: false, maintain: poll };
+				push(upkeep, u);
+			}
+			u.finish = true;
+			if (finish)
+				login_tried[a.id] = now;
+		}
 		if (length(upkeep))
 			maintain_task = run_task(function() {
 				let c = cursor();
 				for (let u in upkeep) {
 					let scope = { kind: 'account', id: u.id };
-					if (u.prov.maintain) {
+					if (u.prov.maintain && u.maintain !== false) {
 						let r = _instance.call(u.prov, 'maintain', { uci: c, scope: scope }, []);
 						if (!r.ok && r.error.code == 'session_expired')
 							log(u.id + ': the session ended; a new sign-in is required');
@@ -224,6 +258,11 @@ function tick() {
 					}
 					if (u.tier)
 						_account.read_tier(c, u.id);
+					if (u.finish) {
+						let f = _account.finish_login(c, u.id);
+						if (!f.ok && f.stage != null)
+							log(u.id + ': the sign-in is not completed yet (' + f.reason + '); it is retried');
+					}
 				}
 			});
 	}
