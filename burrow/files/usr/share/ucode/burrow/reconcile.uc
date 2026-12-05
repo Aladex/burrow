@@ -171,7 +171,7 @@ function endpoint_of(uci, iface) {
 // The uplink to `addr`: { bound_if, envelope } or { why }.
 function uplink_of(addr) {
 	let dev = io.route_device(addr);
-	if (dev == null || !_common.validate_interface(dev))
+	if (dev == null || !_common.validate_device(dev))
 		return { why: 'no route to the endpoint ' + addr };
 	let proto = null;
 	let data = io.netifd_dump();

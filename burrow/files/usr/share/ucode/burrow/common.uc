@@ -177,6 +177,16 @@ function validate_interface(name) {
 	return match(name, /^[A-Za-z0-9_]+$/) ? name : null;
 }
 
+// A kernel network device name as the kernel or netifd gives it (an uplink:
+// eth1, ds-wan, pppoe-wan, eth0.2), or null. Narrower than the kernel allows:
+// no '/', ':', '@', whitespace or control characters, not '.' or '..', at
+// most 15 bytes, and not starting with '-' (it is passed to commands).
+function validate_device(name) {
+	if (!one_line(name) || length(name) < 1 || length(name) > 15 || name == '.' || name == '..')
+		return null;
+	return match(name, /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/) ? name : null;
+}
+
 // WireGuard key: 44 chars, base64 with '=' padding (char-by-char, no regex).
 function validate_wg_key(k) {
 	// substr(), not k[i]: ucode strings are not indexable as arrays, and the
@@ -2300,7 +2310,7 @@ return {
 	MIN_VERIFY_TIMEOUT, MAX_VERIFY_TIMEOUT,
 	WATCHDOG_GRACE, WATCHDOG_COOLDOWN_BASE, WATCHDOG_COOLDOWN_MAX, TICK_MS,
 	bounded_int, one_line, safe_header_value,
-	validate_interface, instance_interface, validate_wg_key, validate_hostname,
+	validate_interface, validate_device, instance_interface, validate_wg_key, validate_hostname,
 	validate_port, validate_hop_mode, validate_dns_mode, validate_ipv6_mode, validate_provider_id,
 	iface_ipv6_capable, require_ipv6_active,
 	iface_ipv6_unmet, IPV6_UNMET_CAUSES,
