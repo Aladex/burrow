@@ -38,7 +38,8 @@ config globals 'globals'
 #	option interface 'pv_home'
 #	# Optional custom routing table (ip4table/ip6table). Empty = main table.
 #	option routing_table ''
-#	# Optional interface MTU. Empty = netifd default (1420); the UI
+#	# Optional interface MTU. Empty = netifd default (1420) for a
+#	# WireGuard instance, 1280 for an AdGuard VPN one; for WireGuard the UI
 #	# recommends WAN_MTU-80 (e.g. 1412 on 1492 PPPoE). Lower for LTE/5G.
 #	option mtu ''
 #	# Connection kind: one of the hop modes the provider offers (its

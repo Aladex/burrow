@@ -36,7 +36,7 @@ ubus call burrow login '{"account":"proton1","payload":{"step":"info","username"
 ubus call burrow login '{"account":"proton1","payload":{"step":"proof",...}}'   # ретрансляция SRP
 ubus call burrow login '{"account":"proton1","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"account":"proton1"}'  # обновить сессию сейчас
-ubus call burrow logout '{"account":"proton1"}'          # все инстансы аккаунта выключены, сессия забыта
+ubus call burrow logout '{"account":"proton1"}'          # все инстансы аккаунта остановлены, сессия забыта (ниже)
 ubus call burrow account '{"account":"proton1"}'         # тариф, устройства — где у провайдера есть аккаунт
 ubus call burrow devices '{"account":"mullvad1"}'        # где провайдер ограничивает устройства
 ubus call burrow remove_device '{"account":"mullvad1","id":"<device id>"}'
@@ -51,7 +51,7 @@ ubus call burrow apply_start '{"instance":"home"}'       # то же отдел�
 ubus call burrow apply_status                          # ход и результат этого подключения
 ubus call burrow rotate_now '{"instance":"home"}'       # разовая ротация
 ubus call burrow disconnect '{"instance":"home"}'       # инстанс выключен, туннель вниз, маршрутизация отпущена
-ubus call burrow clear_credentials '{"instance":"home"}' # ключ и регистрация удалены, настройки остались
+ubus call burrow clear_credentials '{"instance":"home"}' # ключ и регистрация удалены, настройки остались (ниже)
 ubus call burrow create_instance '{"instance":"media","account":"nord1"}'
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","preview":true}'  # что изменит перенос
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","confirm":{"vpn_dns":"off"}}'
@@ -78,6 +78,15 @@ ubus call burrow set_provider_options '{"account":"proton1","values":{"app_versi
 запись с `code: 'invalid_input'` и `option`, о котором речь. Аккаунт он
 принимает только по имени и никогда не берёт из инстанса.
 
+`logout` выключает инстанс WireGuard этого аккаунта: его сети возвращаются на
+обычную маршрутизацию, пока его снова не включат. `clear_credentials` опускает
+туннель инстанса WireGuard и забывает его ключ; следующий `apply`
+регистрирует новый. Инстанс AdGuard VPN после обоих остаётся включённым, со
+всей защитой на месте, поэтому его сети заблокированы и в WAN не уходят:
+после `logout` он подключается сам, как только аккаунт снова вошёл, после
+`clear_credentials` — при следующем `apply`. `disconnect` возвращает его сети
+на обычную маршрутизацию.
+
 `set_instance_account` переносит инстанс на другой аккаунт. С
 `"preview": true` он возвращает план и ничего не меняет: что из настроек
 инстанса изменится на другом аккаунте. Закреплённый сервер и локации, которых
@@ -95,8 +104,9 @@ ubus call burrow set_provider_options '{"account":"proton1","values":{"app_versi
 
 Перенос на аккаунт, чей туннель — процесс (AdGuard VPN), сохраняет и то, с
 чем этот туннель работает, каждый раз с пояснением: kill switch включён, IPv6
-заблокирован, вариант DNS нового провайдера (его первый, если VPN DNS был
-`off`) и имя интерфейса как таблица маршрутизации, если таблица не задана.
+заблокирован и имя интерфейса как таблица маршрутизации, если таблица не
+задана. VPN DNS `off` остаётся `off`, будь туннель нового аккаунта WireGuard
+или процессом: в обоих случаях burrow тогда не трогает DNS сетей инстанса. <!-- pending: dns-precedence -->
 Перенос с такого аккаунта обратно на WireGuard записывает kill switch
 включённым и IPv6 заблокированным, каждый раз с пояснением, если в секции
 инстанса записано иное: туннель работал с обоими, что бы ни было записано, а

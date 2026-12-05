@@ -281,14 +281,32 @@ installiert stattdessen das eigene Schlüsselpaar des Feeds, aus Secrets.
 Upstream und öffnet ein Issue, solange die beiden auseinanderliegen.
 
 `$UC` ist ein Build von ucode mit den Modulen, die die Offline-Testreihe
-braucht, auf dem Commit, den CI anpinnt (`.github/workflows/build.yml`, Job
-`ucode`):
+braucht. CI führt die Kompilierprüfung und die ganze Testreihe einmal pro
+ucode aus, das ein unterstütztes OpenWrt-Release mitbringt
+(`.github/workflows/build.yml`, Job `ucode`), jeweils als eigener Job mit dem
+Namen des Release:
+
+| Job | ucode-Paket | Upstream-Commit |
+|---|---|---|
+| OpenWrt 24.10 | `2025.07.18~3f64c808` | `3f64c8089bf3ea4847c96b91df09fbfcaec19e1d` |
+| OpenWrt 25.12 | `2026.07.09~b885dd0f` | `b885dd0fe1e974551fb1233ca5f3aa74d80b74d9` |
+| OpenWrt snapshots | `2026.10.28~dfc64d41` | `dfc64d41fd720163ac21d9feb9cb224d1a80fd75` |
+
+Die drei verhalten sich unterschiedlich, und der Code muss das zulassen; eine
+Änderung am Backend wird deshalb auf allen dreien geprüft, auch lokal. Worin
+sie sich unterscheiden, steht in der englischen Fassung dieses Dokuments.
+
+Einen davon bauen (`UCODE_COMMIT` aus der Tabelle):
 
 ```sh
 sudo apt-get install -y cmake gcc build-essential libjson-c-dev git
-UCODE_COMMIT=5b4cfe154b07b77eed84435ce5e62c6f5606b589
-git clone https://github.com/jow-/ucode.git && cd ucode
+UCODE_COMMIT=3f64c8089bf3ea4847c96b91df09fbfcaec19e1d
+git init ucode && cd ucode
+git remote add origin https://github.com/jow-/ucode.git
 git fetch --depth 1 origin "$UCODE_COMMIT" && git checkout FETCH_HEAD
+# 24.10's tree builds with -Werror, which a current gcc trips over
+# (discarded qualifiers); drop only that flag. Later trees lack the line.
+sed -i 's/-Wall -Werror/-Wall/' CMakeLists.txt
 cmake -B build -DCMAKE_BUILD_TYPE=Release \
   -DFS_SUPPORT=ON -DMATH_SUPPORT=ON -DSTRUCT_SUPPORT=OFF \
   -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF \
@@ -297,3 +315,6 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build -j"$(nproc)"
 # UC=$PWD/build
 ```
+
+Jeden Commit in einem eigenen Verzeichnis bauen und die Prüfungen oben einmal
+pro `$UC` ausführen.

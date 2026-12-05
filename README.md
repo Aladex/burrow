@@ -63,7 +63,8 @@ apk add luci-app-burrow burrow-proton
 
 `burrow-adguard` needs one more feed first, the one that carries the
 TrustTunnel client: see [AdGuard VPN](docs/installation.md#adguard-vpn-the-trusttunnel-client-feed)
-in Installation.
+in Installation. AdGuard VPN has run on a router with OpenWrt 24.10 (opkg)
+so far; on 25.12 and snapshots (apk) it is built but not yet tested live.
 
 Log out of LuCI and back in after installing, then open **VPN → burrow**.
 Under **Providers** press **+ Add account**, choose the provider and a name
@@ -132,8 +133,9 @@ routing afresh. You can delete those two files.
   rotate it.
 - AdGuard VPN: IPv6 through the tunnel, automatic routing of the whole LAN
   (an AdGuard VPN instance steers the networks you tick), the router's own
-  local names (`*.lan`) for the steered networks, and a specific server
-  inside a city. [How it works](docs/architecture.md#limits) lists the rest.
+  local names (`*.lan`) for the steered networks while their DNS goes to
+  AdGuard with no DNS redirect of yours, and a specific server inside a
+  city. <!-- pending: dns-precedence --> [How it works](docs/architecture.md#limits) lists the rest.
 
 ## Documentation
 

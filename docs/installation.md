@@ -66,6 +66,8 @@ it comes from the TrustTunnel project's own signed feed at
 `aarch64`, `arm` (v7/v8), `mips` and `mipsel`. Add that feed before
 installing `burrow-adguard`. The commands below are what the project's
 `install.sh` does to the package manager, without installing anything else.
+AdGuard VPN has run on a router with OpenWrt 24.10 (opkg) so far; on 25.12
+and snapshots (apk) it is built but not yet tested live.
 
 **OpenWrt 24.10 (opkg).** The opkg packages are built against 22.03.7 and
 run on 24.10; the directory is your package architecture (`DISTRIB_ARCH` in
@@ -123,8 +125,10 @@ routing and a firewall of its own, which conflict with burrow's: remove it
   `burrowtun` the engines run as (added by the package manager, on every
   router with burrow, whether it runs such a tunnel or not);
   `/usr/libexec/burrow-publish`, which loads their guards and tells procd
-  which engines to run; and `/etc/init.d/burrow-tunnel`, which loads the
-  guards at boot before the network comes up. On a router without process
+  which engines to run; `/etc/init.d/burrow-tunnel`, which loads the
+  guards at boot before the network comes up; and
+  `/lib/netifd/proto/burrowtun.sh`, netifd's handler for the interfaces of
+  those tunnels (`proto burrowtun`), which brings up the tunnel's device. On a router without process
   tunnels they do nothing: no firewall table, no process.
 - `luci-app-burrow` — the page under **VPN → burrow**, its menu entry and its
   access control.
@@ -254,8 +258,12 @@ chown 0:0 / (/ is an overlay: that changes the owner of its upper directory
 /overlay/upper)`. Run what it names:
 
 ```sh
-chown 0:0 /overlay/upper
+chown 0:0 /
 ```
+
+Give `/` itself to root, not the overlay's upper directory: changed under
+the mounted overlay, the upper directory reads as root's at once while the
+old owner can still change `/` once more.
 
 ## Coming from protonvpn-wireguard or nordvpn-wireguard
 

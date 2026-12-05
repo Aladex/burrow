@@ -68,7 +68,8 @@ TrustTunnel-Projekts unter <https://trusttunnel.github.io/TrustTunnelOpenWrt/>,
 gebaut für `x86_64`, `aarch64`, `arm` (v7/v8), `mips` und `mipsel`. Füge
 diesen Feed hinzu, bevor du `burrow-adguard` installierst. Die Befehle unten
 tun mit dem Paketmanager dasselbe wie das `install.sh` des Projekts, ohne
-sonst etwas zu installieren.
+sonst etwas zu installieren. AdGuard VPN lief bisher auf einem Router mit OpenWrt 24.10 (opkg); auf 25.12
+und Snapshots (apk) ist es gebaut, aber noch nicht live getestet.
 
 **OpenWrt 24.10 (opkg).** Die opkg-Pakete sind gegen 22.03.7 gebaut und
 laufen auf 24.10; das Verzeichnis ist deine Paketarchitektur (`DISTRIB_ARCH`
@@ -129,8 +130,11 @@ Durchlauf.
   unter denen die Engines laufen (vom Paketmanager angelegt, auf jedem Router
   mit burrow, ob er einen solchen Tunnel betreibt oder nicht);
   `/usr/libexec/burrow-publish`, das ihre Schutzregeln lädt und procd sagt,
-  welche Engines laufen sollen; und `/etc/init.d/burrow-tunnel`, das die
-  Schutzregeln beim Booten lädt, bevor das Netzwerk hochkommt. Auf einem
+  welche Engines laufen sollen; `/etc/init.d/burrow-tunnel`, das die
+  Schutzregeln beim Booten lädt, bevor das Netzwerk hochkommt; und
+  `/lib/netifd/proto/burrowtun.sh`, der Handler von netifd für die
+  Interfaces dieser Tunnel (`proto burrowtun`), der das Gerät des Tunnels
+  hochbringt. Auf einem
   Router ohne Prozesstunnel tun sie nichts: keine Firewall-Tabelle, kein
   Prozess.
 - `luci-app-burrow` — die Seite unter **VPN → burrow**, ihr Menüeintrag und
@@ -269,8 +273,12 @@ chown 0:0 / (/ is an overlay: that changes the owner of its upper directory
 /overlay/upper)`. Führe aus, was dort steht:
 
 ```sh
-chown 0:0 /overlay/upper
+chown 0:0 /
 ```
+
+Gib `/` selbst root, nicht das obere Verzeichnis des Overlays: Unter dem
+eingehängten Overlay geändert, gehört das obere Verzeichnis sofort root,
+während der alte Eigentümer `/` noch ein Mal ändern kann.
 
 ## Umstieg von protonvpn-wireguard oder nordvpn-wireguard
 

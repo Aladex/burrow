@@ -273,14 +273,32 @@ rpcd, luci-base и всего, что они тянут, из исходнико
 закоммиченный `PM_APPVERSION` с апстримом через собственный парсер
 стемпера (`--print-upstream`) и открывает один issue, пока они расходятся.
 
-`$UC` — сборка ucode с модулями, нужными офлайн-набору, на коммите, который
-закреплён в CI (`.github/workflows/build.yml`, job `ucode`):
+`$UC` — сборка ucode с модулями, нужными офлайн-набору. CI запускает
+проверку компиляции и весь набор по разу на каждый ucode, который поставляет
+поддерживаемый релиз OpenWrt (`.github/workflows/build.yml`, job `ucode`),
+каждый отдельным job с именем релиза:
+
+| Job | Пакет ucode | Коммит апстрима |
+|---|---|---|
+| OpenWrt 24.10 | `2025.07.18~3f64c808` | `3f64c8089bf3ea4847c96b91df09fbfcaec19e1d` |
+| OpenWrt 25.12 | `2026.07.09~b885dd0f` | `b885dd0fe1e974551fb1233ca5f3aa74d80b74d9` |
+| OpenWrt snapshots | `2026.10.28~dfc64d41` | `dfc64d41fd720163ac21d9feb9cb224d1a80fd75` |
+
+Они ведут себя по-разному, и код это учитывает, поэтому изменение, которое
+трогает бэкенд, проверяют на всех трёх, локально тоже. Чем они отличаются,
+перечислено в английской версии этого документа.
+
+Сборка одного из них (`UCODE_COMMIT` из таблицы):
 
 ```sh
 sudo apt-get install -y cmake gcc build-essential libjson-c-dev git
-UCODE_COMMIT=5b4cfe154b07b77eed84435ce5e62c6f5606b589
-git clone https://github.com/jow-/ucode.git && cd ucode
+UCODE_COMMIT=3f64c8089bf3ea4847c96b91df09fbfcaec19e1d
+git init ucode && cd ucode
+git remote add origin https://github.com/jow-/ucode.git
 git fetch --depth 1 origin "$UCODE_COMMIT" && git checkout FETCH_HEAD
+# 24.10's tree builds with -Werror, which a current gcc trips over
+# (discarded qualifiers); drop only that flag. Later trees lack the line.
+sed -i 's/-Wall -Werror/-Wall/' CMakeLists.txt
 cmake -B build -DCMAKE_BUILD_TYPE=Release \
   -DFS_SUPPORT=ON -DMATH_SUPPORT=ON -DSTRUCT_SUPPORT=OFF \
   -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF \
@@ -289,3 +307,6 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build -j"$(nproc)"
 # UC=$PWD/build
 ```
+
+Каждый коммит собирают в своём каталоге и прогоняют проверки выше по разу на
+каждый `$UC`.

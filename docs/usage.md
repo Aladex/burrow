@@ -141,7 +141,7 @@ the list of locations is fetched.
 
 AdGuard gives the router an access token without a refresh token, so the
 session lasts as long as AdGuard grants it, usually 30 days; the row shows
-until when, and the page warns five days ahead. **Sign in again** before then
+until when, and the page warns three days ahead. **Sign in again** before then
 replaces the session while the tunnels keep running. When it has run out,
 running tunnels are not stopped: they keep the credentials they have, and
 burrow keeps renewing those with the account's VPN token for as long as
@@ -149,8 +149,10 @@ AdGuard accepts it. Once AdGuard refuses it, the account shows *not signed
 in*, the status card says to sign in, and the instances' networks stay
 blocked (they never fall back to the WAN) until you sign in again.
 
-**Sign out** stops the account's tunnels and forgets its tokens; their
-networks stay blocked until you sign in again or disable the instance.
+**Sign out** stops the account's tunnels and forgets its tokens. The
+instances stay enabled and their networks blocked; once you sign in again
+they connect by themselves. To put the networks back on normal routing in
+the meantime, disable the instance.
 
 ### WireGuard configurations
 
@@ -250,9 +252,10 @@ move between a WireGuard account and an AdGuard VPN account also changes what
 that shape needs, and the preview names each change:
 
 - the VPN DNS becomes one of AdGuard's resolvers (*AdGuard DNS, blocking ads
-  and trackers*, with its addresses) when the instance had none or one
-  AdGuard does not offer; a move back to WireGuard names the resolver it
-  becomes there;
+  and trackers*, with its addresses) when the instance had one AdGuard does
+  not offer; *Off* stays off, and burrow then leaves the networks' DNS alone,
+  as on WireGuard; a move back to WireGuard names the resolver it becomes
+  there; <!-- pending: dns-precedence -->
 - the kill switch is switched on and IPv6 blocked, and both are stored, so a
   later move back to WireGuard keeps the protection the tunnel ran with;
 - the instance gets a routing table of its own, named after its interface,
@@ -426,11 +429,15 @@ A tunnel that is waiting for an uplink says so on the card (no uplink covers
 its server's address), and comes back by itself when one does.
 
 An AdGuard VPN instance also says on the card what protects its networks and,
-when its engine does not run, why: its networks not yet admitted or guarded,
-an uplink burrow cannot confine the engine to, the conflicting `trusttunnel`
-package, the engine backed off after repeated failures, or the tunnel's
-network device not there yet. Whatever the reason, its networks stay
-blocked, never sent out through the WAN, and the line says so. burrow tries
+when its engine does not run, why: a network refused at admission, its
+networks not yet guarded, an uplink burrow cannot confine the engine to, the
+conflicting `trusttunnel` package, the engine backed off after repeated
+failures, or the tunnel's network device not there yet. A network the
+instance has taken stays blocked while the engine is down, never sent out
+through the WAN, and the card says so. A network burrow refused is not
+taken at all: it stays on its normal route, through your ISP, until the
+reason is removed, and the card names it and the reason. When the instance
+already carried another network, that one is blocked meanwhile. burrow tries
 again on its own; when the reason names something to change, change it.
 
 ## Rotation and the watchdog
@@ -476,7 +483,11 @@ that fails keeps the previous list, which is marked *stale* after a day.
 then switches every instance of that account off and forgets the session or
 token. The account itself stays, with its name and settings, so signing in
 again is one step. The instances' keys stay registered: after signing in
-again, press **Enable** on each; it reuses its registration. Instances of
+again, press **Enable** on each; it reuses its registration. An AdGuard VPN
+account is the exception: its instances are stopped but stay enabled, so
+their networks stay blocked rather than going back to normal routing, and
+they connect by themselves once you sign in again; disable one to give its
+networks the WAN meanwhile. Instances of
 other accounts, of the same service too, are not touched. The Nord token and
 the Mullvad account number are removed from the router only; see the notes in
 their rows' details for what stays at the provider.

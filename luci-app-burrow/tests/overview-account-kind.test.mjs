@@ -470,3 +470,43 @@ test('not ready to attach: Save and reconnect, and the connection after a move, 
 		await tick();
 	assert.ok(r.ctx._notes.some((n) => n.text === 'Apply failed: ' + plain), JSON.stringify(r.ctx._notes));
 });
+
+test('the connection after a change to a pooled provider is named by its place, not its id', async () => {
+	const ID = 'TkwtQU1TLTAx';
+	const pooledCaps = Object.assign({}, PROC_CAPS, { pooled: true });
+	const placed = (inst, aid) => ({ instance: inst, provider: aid === 'acc1' ? 'pool' : 'acme', account: aid,
+		configured: true, enabled: true, state: 'connected', gateway: ID, location: { country: 'nl' },
+		registration: { present: true, days_left: 30 } });
+	let uciRef = null;
+	const { L, ctx, inst, uci } = await page('wg-to-process', { rpc: {
+		providers: { providers: [
+			{ id: 'acme', name: 'Acme VPN', contract_version: 2, capabilities: WG_CAPS, rpc: [] },
+			{ id: 'pool', name: 'Pool VPN', contract_version: 2, capabilities: pooledCaps, rpc: [] } ] },
+		status: () => placed('wgk', uciRef.burrow.wgk.account)
+	} });
+	uciRef = uci;
+	ctx.applyAsync = (i) => { ctx.applied.push(i); return Promise.resolve({ state: 'success', gateway: ID }); };
+	await ctx.changeAccount(inst, 'acc1');
+	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+	await tick();
+	await tick();
+	assert.ok(ctx._notes.some((n) => n.text === 'Connected via Netherlands.'), JSON.stringify(ctx._notes));
+	assert.ok(!ctx._notes.some((n) => n.text.includes(ID)), JSON.stringify(ctx._notes));
+});
+
+test('the instances list keeps counting the saved set of the account the page opened on', async () => {
+	const pooledWg = Object.assign({}, WG_CAPS, { pooled: true });
+	const { ctx, uci } = await page('wg-to-process', { rpc: {
+		providers: { providers: [
+			{ id: 'acme', name: 'Acme VPN', contract_version: 2, capabilities: pooledWg, rpc: [] },
+			{ id: 'pool', name: 'Pool VPN', contract_version: 2, capabilities: PROC_CAPS, rpc: [] } ] },
+		locations: F.tree([ F.row('nl', 'NL', { standard: { count: 1 } }, 0) ])
+	} });
+	uci.burrow.other = { '.type': 'instance', account: 'wgacct2', locations: [ 'nl' ], rotation_enabled: '1' };
+	assert.equal(ctx.locationsFor, 'wgacct2');
+	assert.equal(ctx.savedSingleOf('other'), true);
+	// The form on another account's tree now: the first one is still known.
+	ctx.locations = { countries: [] };
+	ctx.locationsFor = 'acc1';
+	assert.equal(ctx.savedSingleOf('other'), true);
+});

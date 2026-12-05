@@ -35,7 +35,7 @@ ubus call burrow login '{"account":"proton1","payload":{"step":"info","username"
 ubus call burrow login '{"account":"proton1","payload":{"step":"proof",...}}'   # SRP relay
 ubus call burrow login '{"account":"proton1","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"account":"proton1"}'  # refresh the session now
-ubus call burrow logout '{"account":"proton1"}'          # every instance of that account switched off, session forgotten
+ubus call burrow logout '{"account":"proton1"}'          # every instance of that account stopped, session forgotten (below)
 ubus call burrow account '{"account":"proton1"}'         # plan, devices, where the provider has an account
 ubus call burrow devices '{"account":"mullvad1"}'        # where the provider limits devices
 ubus call burrow remove_device '{"account":"mullvad1","id":"<device id>"}'
@@ -50,7 +50,7 @@ ubus call burrow apply_start '{"instance":"home"}'       # the same, detached; r
 ubus call burrow apply_status                          # progress/outcome of that apply
 ubus call burrow rotate_now '{"instance":"home"}'       # one-shot rotation
 ubus call burrow disconnect '{"instance":"home"}'       # instance off, tunnel down, routing released
-ubus call burrow clear_credentials '{"instance":"home"}' # key and registration gone, settings kept
+ubus call burrow clear_credentials '{"instance":"home"}' # key and registration gone, settings kept (below)
 ubus call burrow create_instance '{"instance":"media","account":"nord1"}'
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","preview":true}'  # what the move changes
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","confirm":{"vpn_dns":"off"}}'
@@ -77,6 +77,15 @@ that does not pass the declaration or the provider's own check refuses the
 whole write, with `code: 'invalid_input'` and the `option` it is about. It
 takes the account by name only, never from an instance.
 
+`logout` switches a WireGuard instance of the account off: its networks go
+back to normal routing until it is enabled again. `clear_credentials` takes a
+WireGuard instance's tunnel down and forgets its key; the next `apply`
+registers a new one. An AdGuard VPN instance stays enabled through both,
+with every guard in place, so its networks are blocked, never sent out
+through the WAN: after `logout` it connects again by itself once the
+account is signed in, after `clear_credentials` at the next `apply`.
+`disconnect` puts its networks back on normal routing.
+
 `set_instance_account` moves an instance to another account. With
 `"preview": true` it answers the plan and changes nothing: what of the
 instance's settings changes on the other account. A pinned server and
@@ -94,10 +103,12 @@ becomes `off`). The move is refused with `code: 'confirm'` and `needs`
 
 A move to an account whose tunnel is a process (AdGuard VPN) also stores
 what that tunnel runs with, each with a note: the kill switch on, IPv6
-blocked, a DNS variant of the new provider (its first when the VPN DNS was
-`off`), and the interface's name as the routing table when none is set. A
-move from such an account back to WireGuard stores the kill switch on and
-IPv6 blocked, each with a note, wherever the instance's section says
+blocked, and the interface's name as the routing table when none is set.
+A VPN DNS of `off` stays `off`, whether the new account's tunnel is
+WireGuard or a process tunnel: on both, burrow then leaves the DNS of the
+instance's networks alone. <!-- pending: dns-precedence -->
+A move from such an account back to WireGuard stores the kill switch on
+and IPv6 blocked, each with a note, wherever the instance's section says
 otherwise: the tunnel ran with both whatever was stored, and an instance
 made with `create_instance` stores neither. When the move also needs a
 confirmation, the `plan` of that answer already holds all of this, and a

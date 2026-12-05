@@ -60,8 +60,9 @@ OpenWrt fragen ihre Clients den Router, und dnsmasq leitet alles, was nicht im
 Cache liegt, als eigenen Verkehr des Routers weiter, über die Haupttabelle,
 also über das WAN. Der Resolver, den `vpn_dns` hinzufügt, kommt in die Liste
 der Upstream-Server von dnsmasq, statt diesen Weg zu übernehmen; solche
-Anfragen können also über deinen ISP hinausgehen. AdGuard-VPN-Netze sind nicht
-betroffen: Ihr DNS wird in den Tunnel umgeleitet (unten).
+Anfragen können also über deinen ISP hinausgehen. AdGuard-VPN-Netze mit einer
+DNS-Variante sind nicht betroffen: Ihr DNS wird in den Tunnel umgeleitet,
+außer eine Umleitung von dir nimmt es vorher (unten). <!-- pending: dns-precedence -->
 
 Ein Forwarding aus der LAN-Zone, das bereits besteht und nicht gestempelt ist,
 bleibt, wie es ist, und wird nicht dupliziert.
@@ -255,16 +256,29 @@ bevor die Engine startet, und bleiben, solange sie unten ist:
   unten in der Tabelle verhindert, dass es nach `main` durchfällt. Das ist der
   Kill Switch, und er lässt sich nicht ausschalten.
 - **Weiterleitung.** burrows Firewall-Tabelle `inet burrow` lässt ein
-  geschütztes Netz nur in seinen Tunnel und zurück weiterleiten. Traffic ins
-  WAN, in andere LANs und in andere Tunnel wird verworfen.
-- **DNS.** Neue DNS-Anfragen aus dem Netz, an den Router oder an jede andere
-  Adresse auf Port 53, werden durch den Tunnel zum AdGuard-Resolver aus
-  `vpn_dns` umgeleitet. Anfragen, die den Router trotzdem erreichen, werden
-  abgewiesen, sodass ein Client es erneut versucht und seine nächste Anfrage
-  umgeleitet wird. Solange der Resolver nicht bekannt ist, wird DNS aus dem
-  Netz abgelehnt, statt an den Router zu gehen. Die lokalen Namen des Routers
-  (`*.lan`) lösen für diese Netze nicht auf. Verschlüsseltes DNS (DoH, DoT)
-  ist gewöhnlicher Traffic und geht durch den Tunnel.
+  geschütztes Netz in seinen Tunnel und zurück weiterleiten, außerdem zu den
+  anderen lokalen Netzen des Routers und von ihnen, denen, die die Tabelle
+  einer WireGuard-Instanz lokal routet: Dort entscheidet deine Firewall, wie
+  bei jedem LAN. Was über einen Uplink oder in einen anderen Tunnel von
+  burrow hinausginge, wird auf dem Hinweg abgewiesen und auf dem Rückweg
+  verworfen, egal mit welcher Adresse: Es zählt das Gerät, über das das Paket
+  hinausgeht. <!-- pending: guard-local -->
+- **DNS.** Mit einer DNS-Variante (`vpn_dns`) werden neue DNS-Anfragen aus
+  dem Netz, an den Router oder an jede andere Adresse auf Port 53, durch den
+  Tunnel zu diesem AdGuard-Resolver umgeleitet. Eine eigene DNS-Umleitung von
+  dir (eine fw4-Regel DNAT oder redirect von Port 53 zu deinem Resolver:
+  dnsmasq, AdGuard Home, Pi-hole) kommt zuerst und gewinnt: burrows
+  Umleitung ist der Rückfall für das, was deine nicht nimmt. Anfragen, die den
+  Router ohne eine Umleitung von dir erreichen, werden abgewiesen, sodass ein
+  Client es erneut versucht und seine nächste Anfrage umgeleitet wird.
+  Solange der Resolver nicht bekannt ist, wird DNS aus dem Netz abgelehnt,
+  statt an den Router zu gehen. Ohne eine Umleitung von dir lösen die lokalen
+  Namen des Routers (`*.lan`) für diese Netze nicht auf. Mit `vpn_dns` `off`
+  fasst burrow das DNS des Netzes nicht an, wie bei WireGuard. Der Status
+  nennt den Weg des DNS jedes Netzes: der Resolver des Anbieters durch den
+  Tunnel, deine Regel und wohin sie es schickt, oder unberührt.
+  Verschlüsseltes DNS (DoH, DoT) ist gewöhnlicher Traffic und geht durch den
+  Tunnel. <!-- pending: dns-precedence -->
 - **IPv6** ist für das Netz verboten; die Engine trägt nur IPv4.
 - **Die Engine selbst** läuft als Benutzer `burrowtun`; `inet burrow` lässt
   die Pakete dieses Benutzers nur zu seinem Server hinaus, über den Uplink,
@@ -282,8 +296,14 @@ wieder über das normale Routing.
 
 Läuft die Engine also nicht, aus welchem Grund auch immer (sie wird gerade
 eingerichtet, ist gestoppt oder abgestürzt, das Konto ist abgemeldet, der
-Uplink wird nicht unterstützt), haben die gelenkten Netze gar kein Internet,
-und die Statuskarte sagt warum. Ungeschützt über das WAN gehen sie nie.
+Uplink wird nicht unterstützt), haben die Netze, die die Instanz hält, gar
+kein Internet, und die Statuskarte sagt warum. Ungeschützt über das WAN gehen
+sie nie. Eine abgemeldete Instanz, oder eine, deren Zugangsdaten gelöscht
+wurden (`clear_credentials`), bleibt eingeschaltet und hält sie ebenso: Sie
+verbindet sich wieder, sobald das Konto angemeldet ist, oder beim nächsten
+`apply`. Ein gelenktes Netz, das die Zulassung abgelehnt hat, wird nicht
+gehalten: Es bleibt auf seinem normalen Weg, über deinen Provider, bis der
+Grund beseitigt ist.
 
 Der eigene Traffic des Routers, einschließlich des Steuerverkehrs zwischen
 burrow und AdGuard (Anmeldung, Standorte, Zugangsdaten), und seine

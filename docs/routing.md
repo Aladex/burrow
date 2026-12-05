@@ -56,7 +56,8 @@ clients ask the router, and dnsmasq forwards what it does not have cached as
 the router's own traffic, through the main table, which is the WAN. The
 resolver `vpn_dns` adds joins dnsmasq's list of upstream servers rather than
 taking that path over, so such lookups may leave through your ISP. AdGuard VPN
-networks are not affected: their DNS is redirected into the tunnel (below).
+networks with a DNS variant are not affected: their DNS is redirected into the
+tunnel, unless a redirect of yours takes it first (below). <!-- pending: dns-precedence -->
 
 A forwarding that already exists from the LAN zone, unstamped, is left as it
 is and not duplicated.
@@ -236,15 +237,25 @@ are in place before the engine starts and stay while it is down:
   bottom of the table keeps it from falling through to `main`. This is the
   kill switch, and it cannot be turned off.
 - **Forwarding.** burrow's firewall table `inet burrow` lets a guarded network
-  forward only into its tunnel and back. Traffic to the WAN, to other LANs and
-  to other tunnels is dropped.
-- **DNS.** New DNS queries from the network, to the router or to any other
-  address on port 53, are redirected to the AdGuard resolver of `vpn_dns`
-  through the tunnel. Queries that reach the router anyway are rejected, so a
-  client retries and its next query is redirected. While the resolver is
-  unknown, DNS from the network is refused rather than sent to the router.
-  The router's local names (`*.lan`) do not resolve for these networks.
-  Encrypted DNS (DoH, DoT) is ordinary traffic and goes through the tunnel.
+  forward into its tunnel and back, and to and from the router's other local
+  networks, the ones a WireGuard instance's table routes locally: there your
+  firewall decides, as for any LAN. What would leave through an uplink, or
+  into another of burrow's tunnels, is rejected on the way out and dropped on
+  the way back, whatever its address: it is the output device that counts. <!-- pending: guard-local -->
+- **DNS.** With a DNS variant (`vpn_dns`), new DNS queries from the network,
+  to the router or to any other address on port 53, are redirected to that
+  AdGuard resolver through the tunnel. A DNS redirect of your own (an fw4
+  DNAT or redirect rule of port 53 to your resolver: dnsmasq, AdGuard Home,
+  Pi-hole) comes first and wins: burrow's redirect is the fallback for what
+  yours does not take. Queries that reach the router without a redirect of
+  yours are rejected, so a client retries and its next query is redirected.
+  While the resolver is unknown, DNS from the network is refused rather than
+  sent to the router. Without a redirect of yours the router's local names
+  (`*.lan`) do not resolve for these networks. With `vpn_dns` `off` burrow
+  does not touch the network's DNS, as on WireGuard. The status names the
+  path each network's DNS takes: the provider's resolver through the tunnel,
+  your rule and where it sends it, or untouched. Encrypted DNS (DoH, DoT) is
+  ordinary traffic and goes through the tunnel. <!-- pending: dns-precedence -->
 - **IPv6** is prohibited for the network; the engine carries IPv4 only.
 - **The engine itself** runs as the user `burrowtun`; `inet burrow` lets that
   user's packets out only to its server, through the uplink it was started on
@@ -258,9 +269,13 @@ waits for flows offloaded earlier to be gone (see
 instance is disabled or deleted: then the network is back on normal routing.
 
 So if the engine does not run, for whatever reason (being set up, stopped,
-crashed, signed out, the uplink not supported), the steered networks have no
-internet at all, and the status card says why. They never go out through the
-WAN unprotected.
+crashed, signed out, the uplink not supported), the networks the instance
+holds have no internet at all, and the status card says why. They never go
+out through the WAN unprotected. A signed-out instance, or one whose
+credentials were cleared (`clear_credentials`), stays enabled and keeps them
+so: it connects again once the account is signed in, or at the next
+`apply`. A steered network that admission refused is not held: it stays on
+its normal route, through your ISP, until the reason is removed.
 
 The router's own traffic, the control traffic burrow exchanges with AdGuard
 (sign-in, locations, credentials) included, and its DNS lookups go through the

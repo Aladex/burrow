@@ -72,10 +72,12 @@ oder abstürzt:
   den gespeicherten Optionen steht;
 - die Schutzregeln (die Lenkungsregel, dahinter eine `prohibit`-Regel für IPv4
   und IPv6, ein Blackhole als Boden der Tabelle, eine Forward-Kette, die ein
-  geschütztes Netz nur in seinen Tunnel und zurück weiterleiten lässt, und sein
-  DNS, in den Tunnel umgeleitet, siehe
-  [Traffic-Routing](routing.de.md#adguard-vpn-der-prozesstunnel)) werden
-  geladen und bestätigt, bevor sich irgendetwas verbindet, und bleiben, bis die
+  geschütztes Netz in seinen Tunnel und zu den anderen lokalen Netzen des
+  Routers weiterleiten lässt, aber nie über einen Uplink hinaus, und, mit
+  einer DNS-Variante, sein DNS, in den Tunnel umgeleitet, außer eine
+  Umleitung von dir nimmt es vorher, siehe
+  [Traffic-Routing](routing.de.md#adguard-vpn-der-prozesstunnel)) <!-- pending: guard-local --> <!-- pending: dns-precedence -->
+  werden geladen und bestätigt, bevor sich irgendetwas verbindet, und bleiben, bis die
   Instanz deaktiviert oder gelöscht wird.
 
 **Ein einziger Schreiber.** `burrow-publish` (`/usr/libexec/burrow-publish`)
@@ -89,13 +91,19 @@ Router ohne Prozesstunnel lädt es nichts.
 
 **Flow Offloading.** Ist Software- oder Hardware-Flow-Offloading an, behalten
 Flows, die schon vor dem Schutz eines Netzes ausgelagert wurden, ihren
-zwischengespeicherten Weg, bis die Flowtable neu aufgebaut wird. Deshalb lädt
-die erste Aktivierung eines Netzes (und jeder Boot) die Firewall einmal neu
-und wartet, bis kein ausgelagerter Flow dieses Netzes mehr übrig ist; erst
-dann darf es in seinen Tunnel weiterleiten. Während dieses einen Neuladens
-der Firewall, normalerweise unter zwei Sekunden, behalten Pakete von Flows,
-die vorher ausgelagert wurden, ihren alten Weg: Das ist das verbleibende
-Fenster, und es endet mit dem Neuladen. Beschleuniger der Hersteller außerhalb
+zwischengespeicherten Weg, bis die Flowtable neu aufgebaut wird. Deshalb
+liest burrow bei der Aktivierung eines Netzes die Verbindungstabelle: Ist ein
+Flow dieses Netzes ausgelagert, lädt es die Firewall einmal neu, was die
+Flowtable neu aufbaut, und wartet, bis kein ausgelagerter Flow dieses Netzes
+mehr übrig ist; erst dann darf es in seinen Tunnel weiterleiten. Beim Booten
+ist noch nichts ausgelagert, und nichts wird neu geladen. Während dieses
+Neuladens, normalerweise unter zwei Sekunden, behalten Pakete von Flows, die
+vorher ausgelagert wurden, ihren alten Weg: Das ist das verbleibende Fenster.
+Wird das Neuladen abgelehnt oder bleibt ein ausgelagerter Flow, bleibt das
+Fenster für diese Flows offen: Das Netz leitet nichts Neues weiter, der Status
+sagt, dass sein Schutz nicht aktiviert ist, und das Neuladen wird wiederholt,
+zuerst nach 30 Sekunden, dann seltener, höchstens einmal pro Stunde, wenn die
+Ursache länger als eine Stunde anhält. Beschleuniger der Hersteller außerhalb
 der nftables-Flowtables (NSS- oder SFE-Stacks außerhalb des Kernelbaums)
 werden nicht erkannt und nicht abgedeckt.
 
@@ -295,14 +303,19 @@ eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
   - nur gelenktes Routing, nie das ganze LAN (`auto_routing`), und nie ein
     Netz, das den Uplink trägt oder dessen Gerät oder Bridge mitbenutzt;
   - kein IPv6 im Tunnel: Es ist für die Netze, die er trägt, blockiert;
-  - die gelenkten Netze erreichen die anderen LANs des Routers nicht, und die
-    lokalen Namen des Routers (`*.lan`) lösen für sie nicht auf: Ihr DNS geht
-    in den Tunnel;
+  - mit einer DNS-Variante und ohne eine DNS-Umleitung von dir lösen die
+    lokalen Namen des Routers (`*.lan`) für die gelenkten Netze nicht auf:
+    Ihr DNS geht in den Tunnel; <!-- pending: dns-precedence -->
   - Uplinks: Ethernet (auch unter VLANs, Bridges und Bonds), PPPoE,
     LTE-Modems, DS-Lite, MAP-E und IPIP funktionieren; 6in4/6rd, 464XLAT, L2TP,
-    PPTP, ein anderer Tunnel als Uplink (keine Verkettung über eine
-    WireGuard-Instanz), ein reiner IPv6-Uplink und mwan3 nicht, und der Status
-    nennt den Uplink;
+    PPTP und ein anderer Tunnel als Uplink (keine Verkettung über eine
+    WireGuard-Instanz) nicht, und der Status nennt den Uplink; bei einem
+    reinen IPv6-Uplink sagt der Status, dass kein Uplink die Adresse des
+    Servers abdeckt;
+  - mwan3 wird nicht erkannt und ist nicht getestet: Schickt seine Richtlinie
+    die Verbindung der Engine über ein anderes WAN als das, auf dem sie
+    gestartet wurde, verwirft der Egress-Filter sie, und der Tunnel verbindet
+    sich nicht, ohne einen Grund, der mwan3 nennt;
   - ein Standort ist eine Stadt des Dienstes, hinter der AdGuard seine Server
     verteilt; ein bestimmter Server lässt sich nicht wählen;
   - Flow Offloading: das Fenster des einen Neuladens oben; Beschleuniger der

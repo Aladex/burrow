@@ -616,3 +616,301 @@ test('opening the form of one location leaves it unedited', async () => {
 	assert.equal(late.rotEnable.disabled, true);
 	assert.equal(!!late._dirty, false);
 });
+
+// ── what the page keeps, and where it names a place ──────────────────────
+
+// Servers with and without IPv6, and one whose id is opaque.
+const V6_RELAYS = [
+	{ id: 'de-fra-1', name: 'Frankfurt', country: 'de', city: 'Frankfurt', city_code: 'de-fra', hop_modes: [ 'standard' ], ipv6: false },
+	{ id: 'de-ber-1', name: 'Berlin', country: 'de', city: 'Berlin', city_code: 'de-ber', hop_modes: [ 'standard' ], ipv6: true },
+	{ id: 'nl-ams-1', name: 'Amsterdam', country: 'nl', city: 'Amsterdam', city_code: 'nl-ams', hop_modes: [ 'standard' ], ipv6: true },
+	{ id: ID, name: 'Frankfurt', country: 'de', city: 'Frankfurt', city_code: 'de-fra', hop_modes: [ 'standard' ], ipv6: false }
+];
+const v6Servers = (aid, codes) => ({ available: true,
+	relays: V6_RELAYS.filter((r) => codes.some((c) => c === r.country || c === r.city_code)) });
+
+// The form of `main`, pooled or not, its provider's servers with IPv6 or
+// not; the actions' side effects stubbed, their notices kept.
+function rig(uciOpts, isPooled, v6, rpc) {
+	const L = loadView({ uci: F.uciWith(uciOpts), rpc: Object.assign({ servers: v6Servers }, rpc || {}) });
+	const over = { hop_modes: [ { id: 'standard', entry: 'none', ipv6: !!v6 } ], ipv6: v6 ? 'per_server' : 'none' };
+	if (isPooled)
+		over.pooled = true;
+	const rec = F.record({ caps: F.caps(over), plugin: F.plugin({ hopModes: { standard: { label: 'Standard' } } }) });
+	const ctx = F.ctxWith(L.spec, { status: null, locations: tree(), locationsFor: F.AID }, rec);
+	ctx.formNode = L_El('div', {});
+	ctx.stateEl = ctx.stateEl || L_El('div');
+	ctx.buildFormSections();
+	ctx._notices = [];
+	ctx.notice = function (t, kind) { this._notices.push({ kind: kind || 'info', text: String(t) }); return {}; };
+	ctx.dismiss = () => {};
+	ctx.forgetExternalIp = () => {};
+	ctx.registrationChanged = () => Promise.resolve();
+	return { L, ctx };
+}
+function at(ctx, id, loc) {
+	ctx.status = { instance: 'main', provider: 'acme', account: 'acme1', configured: true, enabled: true, state: 'connected',
+		gateway: id, location: loc === undefined ? { country: 'de', city: 'de-fra' } : loc, endpoint: '198.51.100.7:443' };
+	ctx.instances = [ ctx.status ];
+}
+function walkNodes(n, fn) {
+	if (!n || typeof n !== 'object')
+		return;
+	if (Array.isArray(n))
+		return n.forEach((c) => walkNodes(c, fn));
+	if (n.nodeType === 1) {
+		fn(n);
+		walkNodes(n.children, fn);
+	}
+}
+// The texts of the elements under `node` whose tooltip is `id`.
+function titled(node, id) {
+	const out = [];
+	walkNodes(node, (n) => { if (n.attrs && n.attrs.title === id) out.push(text(n).trim()); });
+	return out;
+}
+const savedRotation = (L, ctx) => { ctx.collectIntoUci(); return L.uciData.burrow.main.rotation_enabled; };
+
+test('rotation: a pin the page drops itself for IPv6 gives the kept choice back at once', async () => {
+	const { L, ctx } = rig({ locations: [ 'de' ], exit_mode: 'server', fixed_server: 'de-fra-1', rotation_enabled: '1',
+		ipv6_mode: 'auto', require_ipv6: '0' }, false, true);
+	await tick();
+	ctx.refreshServerList();
+	await tick();
+	await tick();
+	assert.equal(ctx.rotEnable.checked, false);
+	ctx.requireV6Active = () => true;
+	ctx.updateV6Only('auto', true, false);
+	await tick();
+	assert.equal(ctx.exitMode.value, 'chosen');
+	assert.equal(ctx.rotEnable.checked, true);
+	assert.equal(ctx.rotEnable.disabled, false);
+	assert.equal(shown(ctx.rotFixedNote), false);
+	assert.equal(savedRotation(L, ctx), '1');
+	assert.ok(ctx._notices.some((n) => n.text === 'de-fra-1 does not forward IPv6 and is no longer pinned.'),
+		JSON.stringify(ctx._notices));
+});
+
+test('rotation: a tick made before a pin is kept under it and given back after it', async () => {
+	const { L, ctx } = rig({ locations: [ 'nl' ] }, false);
+	await tick();
+	ctx.rotEnable.checked = true;
+	ctx.rotEnable.attrs.change();
+	ctx._serverChosen = 'nl-ams-1';
+	setExit(ctx, 'server');
+	assert.equal(ctx.rotEnable.checked, false);
+	assert.equal(savedRotation(L, ctx), '1');
+	setExit(ctx, 'chosen');
+	assert.equal(ctx.rotEnable.checked, true);
+	assert.equal(ctx.rotEnable.disabled, false);
+});
+
+test('the list: each instance of a pooled provider is counted by its own saved set', async () => {
+	const { L, ctx } = rig({ locations: [ 'de' ], rotation_enabled: '1' }, true);
+	await tick();
+	Object.assign(L.uciData.burrow, {
+		media: { '.type': 'instance', account: 'acme1', locations: [ 'nl' ], rotation_enabled: '1' },
+		side: { '.type': 'instance', account: 'acme1', locations: [ 'de-fra', 'nl' ], rotation_enabled: '1' },
+		mixed: { '.type': 'instance', account: 'acme1', locations: [ 'nl', 'nl-ams' ], rotation_enabled: '1' },
+		single: { '.type': 'instance', account: 'acme1', locations: 'nl', rotation_enabled: '1' },
+		berlin: { '.type': 'instance', account: 'acme1', locations: [ 'de-ber' ], rotation_enabled: '1' },
+		far: { '.type': 'instance', account: 'acme2', locations: [ 'nl' ], rotation_enabled: '1' } });
+	ctx.accts.acme2 = F.account({ id: 'acme2', label: 'Family' });
+	ctx.accountIds = [ 'acme1', 'acme2' ];
+	at(ctx, 'de-fra-1');
+	ctx.status.rotation = { enabled: true, next_run: null };
+	const other = (name, aid) => ({ instance: name, provider: 'acme', account: aid || 'acme1', configured: true,
+		enabled: true, state: 'connected', gateway: 'nl-ams-1', location: { country: 'nl', city: 'nl-ams' },
+		rotation: { enabled: true, next_run: null } });
+	ctx.instances = [ ctx.status, other('media'), other('side'), other('mixed'), other('single'), other('berlin'),
+		other('far', 'acme2') ];
+	ctx.instancesNode = L_El('div');
+	ctx.updateInstancesTable();
+	const rowOf = (name) => findAllClass(ctx.instancesNode, 'bw-inst-row').map(text).find((t) => t.startsWith(name)) || '';
+	const rows = findAllClass(ctx.instancesNode, 'bw-inst-row').map(text);
+	assert.equal(rows.length, 7, JSON.stringify(rows));
+	assert.match(rowOf('main'), /rotation on schedule/);
+	assert.match(rowOf('side'), /rotation on schedule/);
+	// One city saved: nothing to rotate between, so nothing announced.
+	assert.doesNotMatch(rowOf('media'), /rotation/);
+	assert.doesNotMatch(rowOf('single'), /rotation/, 'a set stored as one option');
+	assert.doesNotMatch(rowOf('mixed'), /rotation/, 'a country and its only city are one location');
+	assert.doesNotMatch(rowOf('berlin'), /rotation/, 'one city of a country of two');
+	// Another account whose tree the page has not had: it cannot be told.
+	assert.match(rowOf('far'), /rotation on schedule/);
+	// The tree of another account is kept once the form has had it.
+	const own = ctx.accountId;
+	ctx.accountId = () => 'acme2';
+	assert.equal(ctx.locAccept(ctx.locRequest('acme2'), tree()), true);
+	ctx.accountId = own;
+	ctx.locations = tree();
+	ctx.locationsFor = F.AID;
+	ctx.updateInstancesTable();
+	assert.doesNotMatch(findAllClass(ctx.instancesNode, 'bw-inst-row').map(text).find((t) => t.startsWith('far')), /rotation/);
+});
+
+test('the card: a saved set stored as one option, or a country with its only city, is one location', async () => {
+	for (const locations of [ 'nl', [ 'nl', 'nl-ams' ], [ 'nl-ams', 'nl-ams' ] ]) {
+		const { ctx } = rig({ locations, rotation_enabled: '1' }, true);
+		await tick();
+		assert.equal(rotateBtn(ctx).attrs.disabled, true, JSON.stringify(locations));
+		assert.equal(ctx.rotEnable.disabled, true, JSON.stringify(locations));
+	}
+	const { ctx } = rig({ locations: [ 'de', 'de-fra' ], rotation_enabled: '1' }, true);
+	await tick();
+	assert.notEqual(rotateBtn(ctx).attrs.disabled, true, 'a country of two cities with one of them');
+});
+
+test('the id of a pooled location stays a tooltip on the list, the live line and the pinned trigger', async () => {
+	const { ctx } = rig({ locations: [ 'de' ], exit_mode: 'server', fixed_server: ID }, true);
+	await tick();
+	ctx.refreshServerList();
+	await tick();
+	await tick();
+	ctx.srvRenderTrigger();
+	at(ctx, ID);
+	ctx.updateStatusBand();
+	ctx.updateLiveLines();
+	ctx.instancesNode = L_El('div');
+	ctx.updateInstancesTable();
+	assert.deepEqual(titled(ctx.instancesNode, ID), [ 'Frankfurt' ]);
+	assert.deepEqual(titled(ctx.exitGroup.live, ID), [ 'Germany, Frankfurt' ]);
+	assert.deepEqual(titled(ctx.srvTrigger, ID), [ 'Germany, Frankfurt' ]);
+});
+
+test('the picker of a pinned location names cities, in the place face, and so does its footer', async () => {
+	const { ctx } = rig({ locations: [ 'de' ], exit_mode: 'server', fixed_server: ID }, true);
+	await tick();
+	ctx.refreshServerList();
+	await tick();
+	await tick();
+	ctx.srvOpenPanel();
+	await tick();
+	await tick();
+	const panel = text(ctx.srvPanel);
+	assert.match(panel, /Frankfurt/);
+	assert.doesNotMatch(panel, /de-fra-1|REUtRlJBLTAx|nl-ams-1/);
+	const names = [];
+	walkNodes(ctx.srvPanel, (n) => { if (n.attrs && n.attrs.title === 'de-fra-1') names.push(n); });
+	assert.equal(names.length, 1);
+	assert.equal(has(names[0], 'bw-srv-place'), true);
+	assert.equal(has(names[0], 'bw-sid'), false);
+	assert.match(text(ctx.srvPanel), /Selected: Germany, Frankfurt/);
+	assert.ok(titled(ctx.srvPanel, ID).includes('Germany, Frankfurt'));
+	// A provider that is not pooled keeps its ids, there and in the footer.
+	const p = rig({ locations: [ 'de' ], exit_mode: 'server', fixed_server: 'de-fra-1' }, false);
+	await tick();
+	p.ctx.refreshServerList();
+	await tick();
+	await tick();
+	p.ctx.srvOpenPanel();
+	await tick();
+	await tick();
+	assert.match(text(p.ctx.srvPanel), /de-fra-1REUtRlJBLTAx/);
+	assert.match(text(p.ctx.srvPanel), /Selected: de-fra-1/);
+});
+
+test('Save and reconnect names the place a pooled provider connected to', async () => {
+	const { ctx } = rig({ locations: [ 'de' ] }, true, false, { apply: {} });
+	await tick();
+	ctx.saveProblem = () => null;
+	ctx.collectIntoUci = () => {};
+	ctx.buildFormSections = () => [];
+	ctx.applyAsync = () => Promise.resolve({ state: 'success', gateway: ID });
+	ctx.refreshStatus = () => { at(ctx, ID); return Promise.resolve(); };
+	await ctx.save();
+	assert.ok(ctx._notices.some((n) => n.text === 'Connected via Germany, Frankfurt.'), JSON.stringify(ctx._notices));
+	assert.ok(!ctx._notices.some((n) => n.text.includes(ID)), JSON.stringify(ctx._notices));
+});
+
+test('a tunnel up without traffic is named by its place, or by no name at all', async () => {
+	const { ctx } = rig({ locations: [ 'de' ] }, true);
+	await tick();
+	ctx.applyAsync = () => Promise.resolve({ state: 'partial_failure', gateway: ID });
+	ctx.refreshStatus = () => { at(ctx, ID); return Promise.resolve(); };
+	await ctx.handleConnect();
+	assert.ok(ctx._notices.some((n) => n.text.startsWith('The interface came up on Germany, Frankfurt, but')),
+		JSON.stringify(ctx._notices));
+	// A gateway neither the server list nor the status places.
+	const ID2 = 'TkwtQU1TLTAx';
+	ctx._notices = [];
+	ctx.applyAsync = () => Promise.resolve({ state: 'partial_failure', gateway: ID2 });
+	ctx.refreshStatus = () => { ctx.status = {}; return Promise.resolve(); };
+	await ctx.handleConnect();
+	assert.ok(ctx._notices.some((n) => n.text.startsWith('The interface came up, but the server never answered')),
+		JSON.stringify(ctx._notices));
+	assert.ok(!ctx._notices.some((n) => n.text.includes(ID2)), JSON.stringify(ctx._notices));
+});
+
+test('Rotate now reads the place from the server list when the status names none', async () => {
+	const { ctx } = rig({ locations: [ 'de' ] }, true, false, { rotate_now: { ok: true, server: 'de-ber-1' } });
+	await tick();
+	ctx.refreshServerList();
+	await tick();
+	await tick();
+	ctx.refreshStatus = () => { ctx.status = {}; return Promise.resolve(); };
+	await ctx.handleRotateNow();
+	assert.ok(ctx._notices.some((n) => n.text === 'Rotated to Germany, Berlin.'), JSON.stringify(ctx._notices));
+});
+
+test('with no place known, the card and the live line keep the id', async () => {
+	const { ctx } = rig({ locations: [ 'de' ] }, true);
+	await tick();
+	at(ctx, ID, {});
+	ctx.updateStatusBand();
+	ctx.updateLiveLines();
+	assert.match(text(ctx.stateEl), new RegExp(ID));
+	assert.match(text(ctx.exitGroup.live), new RegExp('Connected now: .*' + ID));
+});
+
+test('Next rotation speaks of the saved configuration: a box ticked and not saved waits for the save', async () => {
+	// Leaving a pin that kept rotation stored on.
+	const a = rig({ locations: [ 'de' ], exit_mode: 'server', fixed_server: 'de-fra-1', rotation_enabled: '1' }, false);
+	await tick();
+	at(a.ctx, 'de-fra-1');
+	Object.assign(a.ctx.status, { fixed: true, rotation: { enabled: true, next_run: null } });
+	setExit(a.ctx, 'chosen');
+	assert.equal(a.ctx.rotEnable.checked, true);
+	assert.equal(shown(a.ctx.rotNextRow), true);
+	assert.equal(a.ctx.nextRotationText(), 'Once the change is saved');
+	// A box ticked where rotation is saved off.
+	const b = rig({ locations: [ 'de' ] }, false);
+	await tick();
+	at(b.ctx, 'de-fra-1');
+	b.ctx.status.rotation = { enabled: false, next_run: null };
+	b.ctx.rotEnable.checked = true;
+	b.ctx.rotEnable.attrs.change();
+	assert.equal(b.ctx.nextRotationText(), 'Once the change is saved');
+	// Saved and in force.
+	b.ctx.status.rotation = { enabled: true, next_run: null };
+	assert.equal(b.ctx.nextRotationText(), 'On schedule');
+	b.ctx.rotEnable.checked = false;
+	b.ctx.status.rotation = { enabled: false, next_run: null };
+	assert.equal(b.ctx.nextRotationText(), 'Disabled');
+});
+
+test('an account change that drops a pin says that the rotation kept under it runs again', async () => {
+	const { ctx } = rig({ locations: [ 'de' ], exit_mode: 'server', fixed_server: 'de-fra-1', rotation_enabled: '1' }, false);
+	await tick();
+	const said = ctx.planSentences('main', 'acme1', { set: { exit_mode: 'locations' }, unset: [ 'fixed_server' ] }, []);
+	assert.ok(said.changes.includes('The pinned server de-fra-1 is dropped: a server belongs to one account\'s list. ' +
+		'Automatic rotation, kept while the server was pinned, runs again on its schedule.'), JSON.stringify(said));
+	const off = rig({ locations: [ 'de' ], exit_mode: 'server', fixed_server: 'de-fra-1' }, false);
+	await tick();
+	const quiet = off.ctx.planSentences('main', 'acme1', { set: { exit_mode: 'locations' }, unset: [ 'fixed_server' ] }, []);
+	assert.ok(quiet.changes.includes('The pinned server de-fra-1 is dropped: a server belongs to one account\'s list. ' +
+		'Rotation can be switched on again afterwards.'), JSON.stringify(quiet));
+});
+
+test('the list: an instance of a provider that is not pooled keeps rotation with one location', async () => {
+	const { L, ctx } = rig({ locations: [ 'de' ], rotation_enabled: '1' }, false);
+	await tick();
+	L.uciData.burrow.media = { '.type': 'instance', account: 'acme1', locations: [ 'nl' ], rotation_enabled: '1' };
+	at(ctx, 'de-fra-1');
+	ctx.instances = [ ctx.status, { instance: 'media', provider: 'acme', account: 'acme1', configured: true,
+		enabled: true, state: 'connected', gateway: 'nl-ams-1', rotation: { enabled: true, next_run: null } } ];
+	ctx.instancesNode = L_El('div');
+	ctx.updateInstancesTable();
+	const media = findAllClass(ctx.instancesNode, 'bw-inst-row').map(text).find((t) => t.startsWith('media')) || '';
+	assert.match(media, /rotation on schedule/);
+});

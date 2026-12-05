@@ -1527,6 +1527,7 @@ return view.extend({
 		this._locAccepted = ticket.seq;
 		this.locations = loc || {};
 		this.locationsFor = ticket.aid;
+		this.keepTree(ticket.aid, this.locations);
 		return true;
 	},
 
@@ -4062,8 +4063,12 @@ return view.extend({
 	skRenderFoot: function (v) {
 		if (!v._srvSelEl)
 			return;
+		// A pooled provider's id is no name its users know: its place, with
+		// the id as the tooltip, as on the trigger.
+		var r = (v._srvDraft && this.pooled()) ? this.skRelayByHost(v, v._srvDraft) : null;
 		dom.content(v._srvSelEl, nodes(v._srvDraft
-			? [ _('Selected:') + ' ', E('span', { class: 'bw-sid' }, nodes(v._srvDraft)) ]
+			? [ _('Selected:') + ' ', r ? E('span', { class: 'bw-srv-place', title: r.id }, nodes(this.skPlace(r)))
+				: E('span', { class: 'bw-sid' }, nodes(v._srvDraft)) ]
 			: _('Nothing selected yet')));
 		if (v._srvUse)
 			v._srvUse.disabled = !v._srvDraft;
@@ -4291,7 +4296,7 @@ return view.extend({
 		if (current && this.relayMatches(r, current))
 			tags.push(E('span', { class: 'bw-srv-cur' }, nodes('● ' + _('Connected now'))));
 		var pool = this.pooled();
-		var name = pool ? [ E('span', { class: 'bw-sid', title: r.id }, nodes(r.city || this.skPlace(r))) ]
+		var name = pool ? [ E('span', { class: 'bw-srv-place', title: r.id }, nodes(r.city || this.skPlace(r))) ]
 			: [ E('span', { class: 'bw-sid' }, nodes(r.id)) ];
 		if (flat)
 			name.push(E('span', { class: 'bw-srv-sub' }, nodes([ this.flagNode(r.country), ' ', this.skPlace(r) ])));
@@ -6225,9 +6230,13 @@ return view.extend({
 				self.notice(_('Connected via %s.').format(res.gateway || '?'), 'info', 4000);
 			else if (res.state === 'partial_failure' && pool)
 				later = function () {
-					self.notice((proc ? _('The tunnel came up on %s, but no traffic passed through it. Try reconnecting or pick another location.')
-						: _('The interface came up on %s, but the server never answered the handshake. Traffic may not pass. Try reconnecting or pick another location.'))
-						.format(self.poolPlace(res.gateway) || res.gateway || '?'), 'warning');
+					// A pooled gateway's id is no name its users know: with no
+					// place for it, the sentence goes without one.
+					var place = self.poolPlace(res.gateway);
+					self.notice(place ? (proc ? _('The tunnel came up on %s, but no traffic passed through it. Try reconnecting or pick another location.')
+						: _('The interface came up on %s, but the server never answered the handshake. Traffic may not pass. Try reconnecting or pick another location.')).format(place)
+						: (proc ? _('The tunnel came up, but no traffic passed through it. Try reconnecting or pick another location.')
+							: _('The interface came up, but the server never answered the handshake. Traffic may not pass. Try reconnecting or pick another location.')), 'warning');
 				};
 			else if (res.state === 'partial_failure')
 				// The interface is up but no handshake came back (a process
@@ -6446,8 +6455,12 @@ return view.extend({
 		}, this);
 
 		var pin = uci.get('burrow', inst, 'fixed_server');
+		// Rotation stored on was kept, not run, while the server was pinned:
+		// with the pin gone it runs again, on the schedule stored with it.
 		if (unset.indexOf('fixed_server') >= 0)
-			out.changes.push(_('The pinned server %s is dropped: a server belongs to one account\'s list. Rotation can be switched on again afterwards.').format(pin || ''));
+			out.changes.push((uci.get('burrow', inst, 'rotation_enabled') === '1'
+				? _('The pinned server %s is dropped: a server belongs to one account\'s list. Automatic rotation, kept while the server was pinned, runs again on its schedule.')
+				: _('The pinned server %s is dropped: a server belongs to one account\'s list. Rotation can be switched on again afterwards.')).format(pin || ''));
 		if (unset.indexOf('entry_fixed_server') >= 0)
 			out.changes.push(_('The pinned entry server %s is dropped: a server belongs to one account\'s list.')
 				.format(uci.get('burrow', inst, 'entry_fixed_server') || ''));
@@ -7745,8 +7758,11 @@ return view.extend({
 
 	nextRotationText: function () {
 		var r = ((this.status || {}).rotation) || {};
-		if (!r.enabled)
-			return _('Disabled');
+		// The row is the saved configuration's, shown while the box is
+		// ticked: a rotation the saved configuration does not run (off, or
+		// held by a pin or one location) starts with the save.
+		if (!this.rotationInForce(this.status))
+			return (this.rotEnable && this.rotEnable.checked) ? _('Once the change is saved') : _('Disabled');
 		if (!r.next_run)
 			return _('On schedule');
 		var d = new Date(r.next_run * 1000);
@@ -7800,23 +7816,83 @@ return view.extend({
 	rotationInForce: function (st) {
 		if (!st || !st.rotation || !st.rotation.enabled || st.fixed)
 			return false;
-		return !(st.instance === this.instance && this.savedPoolSingle());
+		return !((st.instance === this.instance) ? this.savedPoolSingle() : this.savedSingleOf(st.instance));
+	},
+
+	// The saved locations of instance `inst`, as a list.
+	savedLocations: function (inst) {
+		var saved = uci.get('burrow', inst, 'locations') || [];
+		if (typeof saved === 'string')
+			saved = saved.length ? [ saved ] : [];
+		return saved;
 	},
 
 	// The same for the saved set, which is what the core rotates within.
 	savedPoolSingle: function () {
 		if (!this.pooled())
 			return false;
-		var saved = uci.get('burrow', this.instance, 'locations') || [];
-		if (typeof saved === 'string')
-			saved = saved.length ? [ saved ] : [];
-		var n = 0;
-		saved.forEach(L.bind(function (code) {
-			var e = this.poolResolve(code);
-			if (e && e.count != null)
-				n += e.count;
-		}, this));
-		return n === 1;
+		return this.locationCount(this.savedLocations(this.instance).map(L.bind(this.poolResolve, this))) === 1;
+	},
+
+	// The server tree of account `aid` as the page last had it, for the
+	// instances list: the form's own, or one it had before switching away.
+	keepTree: function (aid, loc) {
+		if (aid)
+			(this._trees = this._trees || {})[aid] = loc || {};
+	},
+
+	// savedPoolSingle() for an instance that is not the form's: its saved set
+	// counted in its account's tree, in its saved hop mode. False whenever
+	// that cannot be told: a provider that is not pooled, or no tree of its
+	// account on the page yet.
+	savedSingleOf: function (inst) {
+		var aid = uci.get('burrow', inst, 'account') || '';
+		var pid = this.accountProvider(aid);
+		if (!pid || !this.pooled(pid))
+			return false;
+		var tree = (aid === this.locationsFor) ? this.locations : (this._trees || {})[aid];
+		if (!tree || !Array.isArray(tree.countries))
+			return false;
+		var modes = this.caps(pid).hop_modes || [];
+		var hop = uci.get('burrow', inst, 'hop_mode') || '';
+		if (!modes.some(function (m) { return m && m.id === hop; }))
+			hop = (modes[0] && modes[0].id) || '';
+		var self = this;
+		return this.locationCount(this.savedLocations(inst).map(function (code) {
+			var cc = String(code || '').split('-')[0];
+			for (var i = 0; i < tree.countries.length; i++) {
+				var c = tree.countries[i];
+				if (c.code !== cc)
+					continue;
+				if (c.code === code)
+					return { code: code, count: self.countOf(c, hop) };
+				var cities = c.cities || [];
+				for (var j = 0; j < cities.length; j++)
+					if (cities[j].code === code)
+						return { code: code, count: self.countOf(cities[j], hop) };
+			}
+			return { code: code, count: null };
+		})) === 1;
+	},
+
+	// The locations entries `list` ({ code, count }) come to: each counted
+	// once, and a city whose whole country is in the set already counted
+	// with it. An entry the list does not know (no count) adds nothing.
+	locationCount: function (list) {
+		var countries = {}, seen = {}, n = 0;
+		list.forEach(function (e) {
+			if (e && /^[a-z]{2}$/.test(e.code))
+				countries[e.code] = true;
+		});
+		list.forEach(function (e) {
+			if (!e || seen[e.code])
+				return;
+			seen[e.code] = true;
+			if (!/^[a-z]{2}$/.test(e.code) && countries[String(e.code).split('-')[0]])
+				return;
+			n += e.count || 0;
+		});
+		return n;
 	},
 
 	// Whether the chosen locations of a pooled provider come to one server,
@@ -7825,12 +7901,7 @@ return view.extend({
 	poolSingle: function () {
 		if (!this.pooled())
 			return false;
-		var n = 0;
-		(this.poolEntries || []).forEach(function (e) {
-			if (e && e.count != null)
-				n += e.count;
-		});
-		return n === 1;
+		return this.locationCount(this.poolEntries || []) === 1;
 	},
 
 	// The DNS variants the provider declares, with their addresses: the
@@ -8399,6 +8470,8 @@ return view.extend({
 		this.formAccount = data.formAccount || '';
 		this.locations = data.locations || {};
 		this.locationsFor = data.locationsFor || null;
+		this._trees = {};
+		this.keepTree(this.locationsFor, this.locations);
 		this.forgetExternalIp();
 		this._serversReq = 0;
 		this._locSeq = 0;

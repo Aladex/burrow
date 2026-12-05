@@ -36,7 +36,7 @@ ubus call burrow login '{"account":"proton1","payload":{"step":"info","username"
 ubus call burrow login '{"account":"proton1","payload":{"step":"proof",...}}'   # SRP-Weiterleitung
 ubus call burrow login '{"account":"proton1","payload":{"step":"totp","code":"123456"}}'
 ubus call burrow refresh_session '{"account":"proton1"}'  # Sitzung jetzt aktualisieren
-ubus call burrow logout '{"account":"proton1"}'          # jede Instanz dieses Kontos ausgeschaltet, Sitzung vergessen
+ubus call burrow logout '{"account":"proton1"}'          # jede Instanz dieses Kontos angehalten, Sitzung vergessen (unten)
 ubus call burrow account '{"account":"proton1"}'         # Tarif, Geräte, wo der Anbieter ein Konto hat
 ubus call burrow devices '{"account":"mullvad1"}'        # wo der Anbieter Geräte begrenzt
 ubus call burrow remove_device '{"account":"mullvad1","id":"<device id>"}'
@@ -51,7 +51,7 @@ ubus call burrow apply_start '{"instance":"home"}'       # dasselbe, abgekoppelt
 ubus call burrow apply_status                          # Fortschritt/Ergebnis dieses Verbindens
 ubus call burrow rotate_now '{"instance":"home"}'       # einmalige Rotation
 ubus call burrow disconnect '{"instance":"home"}'       # Instanz aus, Tunnel unten, Routing freigegeben
-ubus call burrow clear_credentials '{"instance":"home"}' # Schlüssel und Registrierung weg, Einstellungen bleiben
+ubus call burrow clear_credentials '{"instance":"home"}' # Schlüssel und Registrierung weg, Einstellungen bleiben (unten)
 ubus call burrow create_instance '{"instance":"media","account":"nord1"}'
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","preview":true}'  # was der Wechsel ändert
 ubus call burrow set_instance_account '{"instance":"media","account":"nord2","confirm":{"vpn_dns":"off"}}'
@@ -80,6 +80,16 @@ Prüfung des Anbieters nicht besteht, lehnt das ganze Schreiben ab, mit
 `code: 'invalid_input'` und der betroffenen `option`. Es nimmt das Konto nur
 beim Namen, nie über eine Instanz.
 
+`logout` schaltet eine WireGuard-Instanz des Kontos aus: Ihre Netze werden
+wieder normal geroutet, bis sie wieder eingeschaltet wird.
+`clear_credentials` nimmt den Tunnel einer WireGuard-Instanz herunter und
+vergisst ihren Schlüssel; das nächste `apply` registriert einen neuen. Eine
+AdGuard-VPN-Instanz bleibt bei beidem eingeschaltet, mit allen Schutzregeln,
+ihre Netze sind also gesperrt und gehen nie über das WAN hinaus: Nach
+`logout` verbindet sie sich von selbst, sobald das Konto wieder angemeldet
+ist, nach `clear_credentials` beim nächsten `apply`. `disconnect` gibt ihre
+Netze wieder dem normalen Routing.
+
 `set_instance_account` verschiebt eine Instanz auf ein anderes Konto. Mit
 `"preview": true` antwortet es mit dem Plan und ändert nichts: was sich an den
 Einstellungen der Instanz auf dem anderen Konto ändert. Ein angepinnter Server
@@ -100,9 +110,11 @@ abgelehnt, bis die Antwort als `confirm` zurückkommt, z. B.
 
 Ein Wechsel auf ein Konto, dessen Tunnel ein Prozess ist (AdGuard VPN),
 speichert auch, womit dieser Tunnel läuft, jeweils mit einem Hinweis: den
-Kill-Switch an, IPv6 blockiert, eine DNS-Variante des neuen Anbieters (seine
-erste, wenn das VPN-DNS `off` war) und den Namen des Interfaces als
-Routing-Tabelle, wenn keine gesetzt ist. Ein Wechsel von einem solchen Konto
+Kill-Switch an, IPv6 blockiert und den Namen des Interfaces als
+Routing-Tabelle, wenn keine gesetzt ist. Ein VPN-DNS `off` bleibt `off`, ob
+der Tunnel des neuen Kontos WireGuard ist oder ein Prozess: In beiden Fällen
+lässt burrow das DNS der Netze der Instanz dann in Ruhe. <!-- pending: dns-precedence -->
+Ein Wechsel von einem solchen Konto
 zurück zu WireGuard speichert den Kill-Switch an und IPv6 blockiert, jeweils
 mit einem Hinweis, wo der Abschnitt der Instanz etwas anderes speichert: Der
 Tunnel lief mit beidem, was auch immer gespeichert war, und eine mit

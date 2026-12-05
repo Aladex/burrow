@@ -68,8 +68,10 @@ way, not even while the engine starts, stops, reconnects or crashes:
   the stored options say;
 - the guards (the steering rule, a `prohibit` rule behind it for IPv4 and
   IPv6, a blackhole floor in the table, a forward chain that lets a guarded
-  network forward only into its tunnel and back, and its DNS redirected into
-  the tunnel, see [Traffic routing](routing.md#adguard-vpn-the-process-tunnel))
+  network forward into its tunnel and to the router's other local networks
+  but never out through an uplink, and, with a DNS variant, its DNS
+  redirected into the tunnel unless a redirect of yours takes it first, see
+  [Traffic routing](routing.md#adguard-vpn-the-process-tunnel)) <!-- pending: guard-local --> <!-- pending: dns-precedence -->
   are loaded and confirmed before anything connects, and stay until the
   instance is disabled or deleted.
 
@@ -84,11 +86,17 @@ loads nothing.
 
 **Flow offloading.** With software or hardware flow offloading on, flows
 offloaded before a network was guarded keep their cached path until the
-flowtable is rebuilt. So the first activation of a network (and every boot)
-reloads the firewall once and waits until no offloaded flow of that network is
-left; only then may it forward into its tunnel. During that one firewall
-reload, normally under two seconds, packets of flows offloaded before it keep
-their old path: that is the remaining window, and it ends with the reload.
+flowtable is rebuilt. So when a network is activated, burrow reads the
+connection table: if a flow of that network is offloaded, it reloads the
+firewall once, which rebuilds the flowtable, and waits until no offloaded flow
+of that network is left; only then may it forward into its tunnel. At boot no
+flow is offloaded yet, and nothing is reloaded. During that reload, normally
+under two seconds, packets of flows offloaded before it keep their old path:
+that is the remaining window. When the reload is refused or an offloaded flow
+stays, the window stays open for those flows: the network forwards nothing
+new, the status says its protection is not activated, and the reload is
+tried again, after 30 seconds at first, then further apart, at most once an
+hour once the cause has lasted an hour.
 Vendor accelerators outside nftables flowtables (out-of-tree NSS or SFE
 stacks) are not detected and not covered.
 
@@ -267,13 +275,18 @@ the status.
   - steered routing only, never the whole LAN (`auto_routing`), and never a
     network that carries the uplink or shares its device or bridge;
   - no IPv6 inside the tunnel: it is blocked for the networks it carries;
-  - the steered networks cannot reach the router's other LANs, and the
-    router's local names (`*.lan`) do not resolve for them: their DNS goes
-    into the tunnel;
+  - with a DNS variant and no DNS redirect of yours, the router's local
+    names (`*.lan`) do not resolve for the steered networks: their DNS goes
+    into the tunnel; <!-- pending: dns-precedence -->
   - uplinks: Ethernet (also under VLANs, bridges and bonds), PPPoE, LTE
-    modems, DS-Lite, MAP-E and IPIP work; 6in4/6rd, 464XLAT, L2TP, PPTP,
-    another tunnel as the uplink (no chaining through a WireGuard instance),
-    an IPv6-only uplink and mwan3 do not, and the status names the uplink;
+    modems, DS-Lite, MAP-E and IPIP work; 6in4/6rd, 464XLAT, L2TP, PPTP and
+    another tunnel as the uplink (no chaining through a WireGuard instance)
+    do not, and the status names the uplink; with an IPv6-only uplink the
+    status says that no uplink covers the server's address;
+  - mwan3 is not detected and not tested: when its policy sends the engine's
+    connection out through another WAN than the one it was started on, the
+    egress filter drops it and the tunnel does not connect, with no reason
+    naming mwan3;
   - one location is a city of the service, behind which AdGuard balances its
     servers; a specific server cannot be chosen;
   - flow offloading: the one-reload window above; vendor accelerators outside

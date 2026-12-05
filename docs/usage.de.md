@@ -150,7 +150,7 @@ geladen.
 
 AdGuard gibt dem Router ein Access-Token ohne Refresh-Token, die Sitzung hält
 also so lange, wie AdGuard sie gewährt, meist 30 Tage; die Zeile zeigt, bis
-wann, und die Seite warnt fünf Tage vorher. **Sign in again** ersetzt die
+wann, und die Seite warnt drei Tage vorher. **Sign in again** ersetzt die
 Sitzung vorher, während die Tunnel weiterlaufen. Ist sie abgelaufen, werden
 laufende Tunnel nicht gestoppt: Sie behalten ihre Zugangsdaten, und burrow
 erneuert diese mit dem VPN-Token des Kontos, solange AdGuard es akzeptiert.
@@ -158,8 +158,10 @@ Lehnt AdGuard es ab, zeigt das Konto *not signed in*, die Statuskarte fordert
 zur Anmeldung auf, und die Netze der Instanzen bleiben gesperrt (sie fallen
 nie auf das WAN zurück), bis du dich wieder anmeldest.
 
-**Sign out** stoppt die Tunnel des Kontos und vergisst seine Token; ihre Netze
-bleiben gesperrt, bis du dich wieder anmeldest oder die Instanz ausschaltest.
+**Sign out** stoppt die Tunnel des Kontos und vergisst seine Token. Die
+Instanzen bleiben eingeschaltet und ihre Netze gesperrt; meldest du dich
+wieder an, verbinden sie sich von selbst. Um die Netze bis dahin wieder normal
+zu routen, schalte die Instanz aus.
 
 ### WireGuard-Konfigurationen
 
@@ -267,9 +269,10 @@ AdGuard-VPN-Konto auch, was diese Form braucht, und die Vorschau nennt jede
 Änderung:
 
 - das VPN-DNS wird zu einem der Resolver von AdGuard (*AdGuard DNS, blocking
-  ads and trackers*, mit seinen Adressen), wenn die Instanz keines hatte oder
-  eines, das AdGuard nicht anbietet; ein Umzug zurück zu WireGuard nennt den
-  Resolver, der es dort wird;
+  ads and trackers*, mit seinen Adressen), wenn die Instanz eines hatte, das
+  AdGuard nicht anbietet; *Off* bleibt aus, und burrow lässt das DNS der
+  Netze dann in Ruhe, wie bei WireGuard; ein Umzug zurück zu WireGuard nennt
+  den Resolver, der es dort wird; <!-- pending: dns-precedence -->
 - der Kill Switch wird eingeschaltet und IPv6 blockiert, und beides wird
   gespeichert, sodass ein späterer Umzug zurück zu WireGuard den Schutz
   behält, mit dem der Tunnel lief;
@@ -462,13 +465,18 @@ deckt die Adresse seines Servers ab), und kommt von selbst zurück, wenn einer
 da ist.
 
 Eine AdGuard-VPN-Instanz sagt auf der Karte außerdem, was ihre Netze schützt,
-und, wenn ihre Engine nicht läuft, warum: Netze, die noch nicht zugelassen
-oder geschützt sind, ein Uplink, auf den burrow die Engine nicht beschränken
-kann, das widersprechende Paket `trusttunnel`, eine Pause der Engine nach
-wiederholten Fehlschlägen oder ein Netzwerkgerät des Tunnels, das noch nicht
-da ist. Was auch immer der Grund ist, ihre Netze bleiben gesperrt und gehen
-nie über das WAN hinaus, und die Zeile sagt das. burrow versucht es von selbst
-erneut; nennt der Grund etwas, das zu ändern ist, ändere es.
+und, wenn ihre Engine nicht läuft, warum: ein Netz, das die Zulassung
+abgelehnt hat, Netze, die noch nicht geschützt sind, ein Uplink, auf den
+burrow die Engine nicht beschränken kann, das widersprechende Paket
+`trusttunnel`, eine Pause der Engine nach wiederholten Fehlschlägen oder ein
+Netzwerkgerät des Tunnels, das noch nicht da ist. Ein Netz, das die Instanz
+übernommen hat, bleibt gesperrt, solange die Engine steht, und geht nie über
+das WAN hinaus; die Karte sagt das. Ein Netz, das burrow abgelehnt hat, wird
+gar nicht übernommen: Es bleibt auf seinem normalen Weg, über deinen
+Provider, bis der Grund beseitigt ist, und die Karte nennt es und den Grund.
+Trug die Instanz schon ein anderes Netz, ist dieses so lange gesperrt. burrow
+versucht es von selbst erneut; nennt der Grund etwas, das zu ändern ist,
+ändere es.
 
 ## Rotation und der Watchdog
 
@@ -520,7 +528,11 @@ Instanzen, die es anhält; dann schaltet es jede Instanz dieses Kontos aus und
 vergisst Sitzung oder Token. Das Konto selbst bleibt, mit Namen und
 Einstellungen, sodass eine erneute Anmeldung ein Schritt ist. Die Schlüssel
 der Instanzen bleiben registriert: Nach einer erneuten Anmeldung drücke auf
-jeder Instanz **Enable**; ihre Registrierung bleibt erhalten. Instanzen
+jeder Instanz **Enable**; ihre Registrierung bleibt erhalten. Ein
+AdGuard-VPN-Konto ist die Ausnahme: Seine Instanzen werden angehalten, bleiben
+aber eingeschaltet, ihre Netze also gesperrt, statt wieder normal geroutet zu
+werden, und nach einer erneuten Anmeldung verbinden sie sich von selbst;
+schalte eine aus, um ihren Netzen bis dahin das WAN zu geben. Instanzen
 anderer Konten, auch desselben Dienstes, werden nicht berührt. Das Nord-Token und die Mullvad-Kontonummer
 verschwinden nur vom Router; was beim Anbieter bleibt, sagen die Hinweise in
 den Details ihrer Zeilen.
