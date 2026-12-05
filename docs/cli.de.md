@@ -103,8 +103,13 @@ speichert auch, womit dieser Tunnel läuft, jeweils mit einem Hinweis: den
 Kill-Switch an, IPv6 blockiert, eine DNS-Variante des neuen Anbieters (seine
 erste, wenn das VPN-DNS `off` war) und den Namen des Interfaces als
 Routing-Tabelle, wenn keine gesetzt ist. Ein Wechsel von einem solchen Konto
-zurück zu WireGuard behält den Kill-Switch und die IPv6-Sperre, mit denen der
-Tunnel lief. Was nur du wählen kannst, wird in Stage 0 mit
+zurück zu WireGuard speichert den Kill-Switch an und IPv6 blockiert, jeweils
+mit einem Hinweis, wo der Abschnitt der Instanz etwas anderes speichert: Der
+Tunnel lief mit beidem, was auch immer gespeichert war, und eine mit
+`create_instance` angelegte Instanz speichert keins von beiden. Braucht der
+Wechsel zusätzlich eine Bestätigung, enthält der `plan` dieser Antwort schon
+all das, und ein Profil, mit dem der Tunnel nicht laufen kann, wird abgelehnt,
+bevor eine Bestätigung erfragt wird. Was nur du wählen kannst, wird in Stage 0 mit
 `code: 'invalid_input'` und `problems` abgelehnt, ein Satz je Punkt, und
 nichts wird geändert: der ganze LAN-Verkehr durch das VPN (`auto_routing`;
 ein Prozess-Tunnel trägt nur gesteuerte Netze), kein gesteuertes Netz, eine
@@ -128,7 +133,10 @@ startet burrow für die Instanz nichts und lässt Kill Switch und IPv6-Sperre
 bestehen. Konnte der alte Tunnel nicht gestoppt werden, kann er noch aktiv
 sein und Verkehr tragen, bis der Wechsel abgeschlossen ist; ist er gestoppt,
 bleiben Netze hinter einem Kill Switch offline, bis das neue Konto verbindet,
-ohne Kill Switch gehen sie über das WAN. Eine deaktivierte Instanz bleibt unten, bis du sie verbindest.
+ohne Kill Switch gehen sie über das WAN. Ein Kill Switch, den der Wechsel
+einschaltet, gilt ab dem `apply` danach: Bis dahin geht eine
+WireGuard-Instanz, deren Kill Switch aus war, weiter über das WAN, während
+der Schutz eines Prozess-Tunnels die ganze Zeit bestehen bleibt. Eine deaktivierte Instanz bleibt unten, bis du sie verbindest.
 
 `delete_account` meldet das Konto beim Dienst ab und vergisst seine Sitzung,
 Liste und Einstellungen; es wird mit `code: 'in_use'` und den `instances`

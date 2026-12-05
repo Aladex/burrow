@@ -1044,24 +1044,23 @@ function set_instance_account(uci, instance, target, opts) {
 			old_provider, to.provider, opts.confirm);
 		// What the page shows beside the account: "3 of 5 devices in use".
 		plan.devices = room.devices;
-		if (length(plan.needs))
-			return fail('confirm', 'the change needs a confirmation', { stage: 0, needs: plan.needs, plan: plan });
 		let from_process = _tunnel.is_process(uci, name);
 		let to_process = C.tunnel_kind(tp.provider.capabilities) == 'process';
 		// What a process tunnel runs with whatever is stored is stored, and
 		// said: the kill switch on, IPv6 blocked. Moved to one, the settings
 		// then read as they run; moved from one, the protection it ran with
-		// stays rather than whatever was stored under it.
+		// stays. Decided from what the section stores (load_settings's
+		// defaults): `settings` of a tunnel that ran already read as forced.
 		if (to_process || from_process) {
-			if (settings.killswitch !== true) {
+			if ((raw.killswitch || '0') != '1') {
 				plan.set.killswitch = '1';
-				push(plan.notes, to_process ? 'the kill switch is now on: this provider\'s tunnel runs only with it'
-					: 'the kill switch stays on, as the tunnel ran with it');
+				push(plan.notes, from_process ? 'the kill switch stays on, as the tunnel ran with it'
+					: 'the kill switch is now on: this provider\'s tunnel runs only with it');
 			}
-			if (settings.ipv6_mode != 'block') {
+			if ((_common.validate_ipv6_mode(raw.ipv6_mode || 'block') || 'block') != 'block') {
 				plan.set.ipv6_mode = 'block';
-				push(plan.notes, to_process ? 'IPv6 is now blocked: this provider\'s tunnel does not carry it'
-					: 'IPv6 stays blocked, as the tunnel ran with it');
+				push(plan.notes, from_process ? 'IPv6 stays blocked, as the tunnel ran with it'
+					: 'IPv6 is now blocked: this provider\'s tunnel does not carry it');
 			}
 		}
 		if (to_process) {
@@ -1082,6 +1081,10 @@ function set_instance_account(uci, instance, target, opts) {
 				return fail('invalid_input', 'this account\'s tunnel cannot run on the instance as it is set up: ' +
 					problems[0] + '; nothing was changed', { stage: 0, problems: problems });
 		}
+		// Asked only now: a refusal comes before any confirmation, and the
+		// plan the confirmation is asked on says all the change sets.
+		if (length(plan.needs))
+			return fail('confirm', 'the change needs a confirmation', { stage: 0, needs: plan.needs, plan: plan });
 		if (opts.preview)
 			return { ok: true, preview: true, plan: plan };
 

@@ -6488,11 +6488,11 @@ return view.extend({
 			out.changes.push(_('The VPN DNS becomes the resolver %s offers.').format(title));
 		// What a process tunnel runs with, stored by the change.
 		if (set.killswitch === '1')
-			out.changes.push(toProc ? _('The kill switch is switched on: the tunnel of %s runs only with it.').format(title)
-				: _('The kill switch stays on, as the tunnel ran with it.'));
+			out.changes.push(wasProc ? _('The kill switch stays on, as the tunnel ran with it.')
+				: _('The kill switch is switched on: the tunnel of %s runs only with it.').format(title));
 		if (set.ipv6_mode === 'block')
-			out.changes.push(toProc ? _('IPv6 is blocked: the tunnel of %s does not carry it.').format(title)
-				: _('IPv6 stays blocked, as the tunnel ran with it.'));
+			out.changes.push(wasProc ? _('IPv6 stays blocked, as the tunnel ran with it.')
+				: _('IPv6 is blocked: the tunnel of %s does not carry it.').format(title));
 		if (set.routing_table)
 			out.changes.push(_('Routing table %s, the interface\'s name, is used: the tunnel of %s needs a table of its own.')
 				.format(set.routing_table, title));
@@ -6529,21 +6529,46 @@ return view.extend({
 	// `inst`: the instance moved.
 	refusalRemedy: function (inst, why) {
 		var iface = uci.get('burrow', inst, 'interface') || ('pv_' + inst);
+		var stored = uci.get('burrow', inst, 'routing_table') || '';
+		var nets = ((this.statusOf(inst) || {}).routing || {}).networks;
+		// Labels of burrow's own controls and LuCI's menus, each its own
+		// msgid: a translation follows the label it names.
+		var adv = _('Advanced settings'), routing = _('Traffic routing'), steered = _('Steered networks');
+		var ifaces = _('Network') + ' → ' + _('Interfaces');
+		// An empty field means the interface's name: worth saying only where
+		// that name is neither the table refused nor one of the router's own.
+		var clearable = function (t) {
+			return iface !== t && [ 'main', 'local', 'default', 'unspec' ].indexOf(iface) < 0;
+		};
 		var table = [
 			[ /^automatic routing\b/, function () {
-				return _('Untick "Route all LAN traffic through the VPN" under Traffic routing: this tunnel carries only the networks ticked under Steered networks.'); } ],
+				return _('Untick "%s" under %s: this tunnel carries only the networks ticked under %s.')
+					.format(_('Route all LAN traffic through the VPN'), routing, steered); } ],
 			[ /\bsource network\b/, function () {
-				return _('Tick at least one network under Steered networks, in Traffic routing.'); } ],
+				// No row to tick where the router has no network to steer.
+				if (Array.isArray(nets) && !nets.length)
+					return _('This router has no network to steer through it yet: add one under %s, then tick it under %s, in %s.')
+						.format(ifaces, steered, routing);
+				return _('Tick at least one network under %s, in %s.').format(steered, routing); } ],
 			[ /^routing table (\S+) is one of the router's own tables/, function (m) {
-				return _('Routing table %s is one of the router\'s own: enter a table of its own under Advanced settings, or clear the field to use the interface\'s name.').format(m[1]); } ],
+				return (clearable(m[1])
+					? _('Routing table %s is one of the router\'s own: enter a table of its own under %s, or leave the field empty to use the interface\'s name, %s.')
+					: _('Routing table %s is one of the router\'s own: enter a table of its own under %s.')).format(m[1], adv, iface); } ],
 			[ /^routing table (\S+) is also used by instance (\S+)/, function (m) {
-				return _('Routing table %s is also used by instance %s: enter a table of its own under Advanced settings, or clear the field to use the interface\'s name.').format(m[1], m[2]); } ],
+				if (stored === '')
+					return _('Routing table %s, the interface\'s name, is also used by instance %s: enter a table of its own under %s.')
+						.format(m[1], m[2], adv);
+				return (clearable(m[1])
+					? _('Routing table %s is also used by instance %s: enter a table of its own under %s, or leave the field empty to use the interface\'s name, %s.')
+					: _('Routing table %s is also used by instance %s: enter a table of its own under %s.')).format(m[1], m[2], adv, iface); } ],
 			[ /^a routing table of its own is needed/, function () {
-				return _('Enter a routing table of its own under Advanced settings.'); } ],
+				return _('Enter a routing table of its own under %s.').format(adv); } ],
 			[ /^nohostroute\b/, function () {
-				return _('Its interface %s has "No Host Routes" set: clear it under Network → Interfaces, in the interface\'s advanced settings.').format(iface); } ],
+				return _('Its interface %s has "%s" set: clear it in that interface\'s settings under %s.')
+					.format(iface, _('No Host Routes'), ifaces); } ],
 			[ /^routes or rules of your own on interface (\S+)/, function (m) {
-				return _('Interface %s has routes or rules of your own: remove them under Network → Routing.').format(m[1]); } ]
+				return _('Interface %s has routes or rules of your own: remove them under %s.')
+					.format(m[1], _('Network') + ' → ' + _('Routing')); } ]
 		];
 		for (var i = 0; i < table.length; i++) {
 			var m = table[i][0].exec(why);
@@ -6575,7 +6600,8 @@ return view.extend({
 	// a refusal naming its problems (burrow.account set_instance_account
 	// answers them only so, at stage 0, nothing changed).
 	profileRefusal: function (res) {
-		return !!(res && typeof res === 'object' && res.ok !== true && Array.isArray(res.problems) && res.problems.length);
+		return !!(res && typeof res === 'object' && res.ok !== true && Array.isArray(res.problems) &&
+			res.problems.some(function (p) { return typeof p === 'string' && p; }));
 	},
 
 	showAccountChangeModal: function (inst, aid, plan, needs) {
@@ -6612,13 +6638,19 @@ return view.extend({
 				E('ul', {}, nodes(say.confirms.map(function (t) { return E('li', {}, nodes(t)); })))
 			])));
 		// What happens between the switch and the next connection. Enabled is
-		// what the core reads: '1', and nothing else.
-		// The kill switch as the change leaves it.
-		var ks = (plan && plan.set && plan.set.killswitch) || uci.get('burrow', inst, 'killswitch');
+		// what the core reads: '1', and nothing else. Until the apply the page
+		// starts after the change, the protection in force is the one before
+		// it: a process tunnel's guards stay, a WireGuard instance has its
+		// stored kill switch. The kill switch the change stores is in force
+		// from that apply on.
+		var storedKs = uci.get('burrow', inst, 'killswitch');
+		var ks = (plan && plan.set && plan.set.killswitch) || storedKs;
 		if (uci.get('burrow', inst, 'enabled') === '1')
-			lines.push(E('p', {}, nodes(ks === '1'
+			lines.push(E('p', {}, nodes((wasProc || storedKs === '1')
 				? _('Until %s connects, the kill switch keeps this instance\'s networks offline.').format(title)
-				: _('Until %s connects, this instance\'s networks use your internet connection without the VPN.').format(title))));
+				: (ks === '1'
+					? _('Until the change is applied, this instance\'s networks use your internet connection without the VPN; from then until %s connects, the kill switch keeps them offline.')
+					: _('Until %s connects, this instance\'s networks use your internet connection without the VPN.')).format(title))));
 		if (this.accountStatus(aid).attention)
 			lines.push(E('p', {}, nodes(_('%s: %s. Settle that on the Providers tab, or the instance cannot connect.')
 				.format(title, this.accountStatus(aid).short))));
@@ -6650,6 +6682,9 @@ return view.extend({
 		var self = this;
 		var title = this.accountTitle(aid);
 		var from = uci.get('burrow', inst, 'account') || '';
+		// The change never touches `enabled`: read now, it holds whatever
+		// the reload of the configuration below does.
+		var on = uci.get('burrow', inst, 'enabled') === '1';
 		var asked = false;
 		var n = this.notice(_('Moving %s to %s…').format(inst, title), 'info');
 		this.pauseStatusPoll();
@@ -6692,13 +6727,18 @@ return view.extend({
 							dom.content(self.formNode, nodes(self.buildFormSections()));
 					});
 				}
+			}).catch(function (e) {
+				// A change made is applied whatever the form does: that apply
+				// puts the protection the change stored in force.
+				if (!ok)
+					throw e;
+				self.notice(_('The form could not be shown again: %s').format((e && e.message) || e), 'warning');
 			}).then(function () {
 				self.resumeStatusPoll();
 				return self.refreshStatus();
 			}).then(function () {
 				if (!ok)
 					return;
-				var on = uci.get('burrow', inst, 'enabled') === '1';
 				self.notice(on ? _('%s now uses %s. Connecting…').format(inst, title)
 					: _('%s now uses %s.').format(inst, title), 'info', 5000);
 				var shown = Array.isArray(previewed) ? previewed : [];

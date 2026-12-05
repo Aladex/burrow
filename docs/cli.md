@@ -96,8 +96,13 @@ A move to an account whose tunnel is a process (AdGuard VPN) also stores
 what that tunnel runs with, each with a note: the kill switch on, IPv6
 blocked, a DNS variant of the new provider (its first when the VPN DNS was
 `off`), and the interface's name as the routing table when none is set. A
-move from such an account back to WireGuard keeps the kill switch and the
-IPv6 block the tunnel ran with. What only you can choose is refused at stage
+move from such an account back to WireGuard stores the kill switch on and
+IPv6 blocked, each with a note, wherever the instance's section says
+otherwise: the tunnel ran with both whatever was stored, and an instance
+made with `create_instance` stores neither. When the move also needs a
+confirmation, the `plan` of that answer already holds all of this, and a
+profile the tunnel cannot run is refused before any confirmation is asked
+for. What only you can choose is refused at stage
 0 with `code: 'invalid_input'` and `problems`, one sentence each, and
 nothing is changed: all LAN traffic through the VPN (`auto_routing`; a
 process tunnel carries only steered networks), no steered network, a routing
@@ -119,8 +124,11 @@ move is pending, burrow starts nothing for the instance and keeps its
 kill switch and IPv6 block in place. If stopping the old tunnel failed,
 that tunnel may still be up and carry traffic until the move is finished;
 once it is stopped, networks behind a kill switch stay offline until the
-new account connects, and without one they use the WAN. A disabled
-instance stays down until you connect it.
+new account connects, and without one they use the WAN. A kill switch the
+move switches on is in force from the `apply` after it: until then a
+WireGuard instance whose kill switch was off still uses the WAN, while a
+process tunnel's guards stay in place throughout. A disabled instance stays
+down until you connect it.
 
 `delete_account` signs the account out at the service and forgets its
 session, list and settings; it is refused with `code: 'in_use'` and the

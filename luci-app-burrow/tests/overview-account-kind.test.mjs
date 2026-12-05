@@ -115,7 +115,8 @@ async function page(key, opts) {
 function sceneInstance(key) {
 	return ({ 'wg-to-process': 'wgk', 'wg-to-process-as-it-runs': 'wgs', 'refused-all-lan': 'wga',
 		'refused-no-network': 'wgn', 'refused-system-table': 'wgt', 'refused-shared-table': 'wgu',
-		'refused-nohostroute': 'wgh', 'refused-manual-routes': 'wgr', 'process-to-wg': 'main' })[key];
+		'refused-nohostroute': 'wgh', 'refused-manual-routes': 'wgr', 'process-to-wg': 'main',
+		'wg-to-process-confirm': 'wgc', 'refused-system-table-local': 'wgl', 'refused-shared-table-proposed': 'wgp' })[key];
 }
 const target = (key) => key === 'process-to-wg' ? 'wgacct2' : 'acc1';
 
@@ -131,8 +132,10 @@ test('to a process account: the preview says what the plan sets, the resolver by
 	assert.match(t, /The kill switch is switched on: the tunnel of Home \(Pool VPN\) runs only with it\./);
 	assert.match(t, /IPv6 is blocked: the tunnel of Home \(Pool VPN\) does not carry it\./);
 	assert.match(t, /Routing table wg9, the interface's name, is used: the tunnel of Home \(Pool VPN\) needs a table of its own\./);
-	assert.match(t, /Until Home \(Pool VPN\) connects, the kill switch keeps this instance's networks offline\./,
-		'the kill switch the change switches on is the one said for the wait');
+	// Stored off, the kill switch the change switches on is in force only
+	// from the apply that follows the change.
+	assert.match(t, /Until the change is applied, this instance's networks use your internet connection without the VPN; from then until Home \(Pool VPN\) connects, the kill switch keeps them offline\./);
+	assert.doesNotMatch(t, /Until Home \(Pool VPN\) connects, the kill switch keeps/);
 	assert.doesNotMatch(t, /resolver Home \(Pool VPN\) offers/);
 	assert.ok(byKey(m.children, 'change-go'), 'no way to make the change');
 	assert.deepEqual(htmlAssignments(m.children), []);
@@ -171,15 +174,18 @@ const REFUSALS = {
 		/Untick "Route all LAN traffic through the VPN" under Traffic routing: this tunnel carries only the networks ticked under Steered networks\./,
 		/Tick at least one network under Steered networks, in Traffic routing\./ ],
 	'refused-no-network': [ /Tick at least one network under Steered networks, in Traffic routing\./ ],
-	'refused-system-table': [ /Routing table main is one of the router's own: enter a table of its own under Advanced settings, or clear the field to use the interface's name\./ ],
-	'refused-shared-table': [ /Routing table 200 is also used by instance other: enter a table of its own under Advanced settings, or clear the field to use the interface's name\./ ],
-	'refused-nohostroute': [ /Its interface wgh0 has "No Host Routes" set: clear it under Network → Interfaces, in the interface's advanced settings\./ ],
+	'refused-system-table': [ /^Routing table main is one of the router's own: enter a table of its own under Advanced settings, or leave the field empty to use the interface's name, wg3\./ ],
+	'refused-system-table-local': [ /^Routing table local is one of the router's own: enter a table of its own under Advanced settings, or leave the field empty to use the interface's name, wg7\./ ],
+	'refused-shared-table': [ /^Routing table 200 is also used by instance other: enter a table of its own under Advanced settings, or leave the field empty to use the interface's name, wg2\./ ],
+	'refused-shared-table-proposed': [ /^Routing table wg8, the interface's name, is also used by instance other: enter a table of its own under Advanced settings\.routing table/ ],
+	'refused-nohostroute': [ /^Its interface wgh0 has "No Host Routes" set: clear it in that interface's settings under Network → Interfaces\./ ],
 	'refused-manual-routes': [ /Interface wgr0 has routes or rules of your own: remove them under Network → Routing\./ ]
 };
 for (const [ key, says ] of Object.entries(REFUSALS)) {
 	test('refused (' + key + '): each thing to change is named with where, the core\'s words below, no change offered', async () => {
-		const { L, ctx, uci, inst, sc } = await page(key, key === 'refused-shared-table'
-			? { uci: { other: { '.type': 'instance', interface: 'wg1', account: 'wgacct2', routing_table: '200' } } } : {});
+		const other = { 'refused-shared-table': '200', 'refused-shared-table-proposed': 'wg8' }[key];
+		const { L, ctx, uci, inst, sc } = await page(key, other
+			? { uci: { other: { '.type': 'instance', interface: 'wg1', account: 'wgacct2', routing_table: other } } } : {});
 		await ctx.changeAccount(inst, 'acc1');
 		const m = lastModal(L);
 		assert.equal(m.title, inst + ' cannot move to Home (Pool VPN) yet');
@@ -237,6 +243,117 @@ test('a problem with no remedy of the page\'s own is said in the core\'s words; 
 		'something the page does not know yet' ]);
 });
 
+test('the router has no network to steer: the advice says to add one first', async () => {
+	const { L, ctx, inst } = await page('refused-no-network');
+	ctx.instances = [ Object.assign({}, ctx.statusOf(inst), { routing: { networks: [] } }) ];
+	await ctx.changeAccount(inst, 'acc1');
+	const items = findAllClass(lastModal(L).children, 'bw-plan')[0].children.filter((n) => n && n.tag === 'li');
+	assert.match(text(items[0]), /^This router has no network to steer through it yet: add one under Network → Interfaces, then tick it under Steered networks, in Traffic routing\./);
+});
+
+test('an answer that is ok is never a refusal, whatever else it carries', async () => {
+	const plan = { set: {}, unset: [], notes: [], needs: [] };
+	const { L, ctx, inst } = await page('wg-to-process', { rpc: { set_instance_account: { ok: true, preview: true, plan,
+		problems: [ 'automatic routing is not supported' ] } } });
+	await ctx.changeAccount(inst, 'acc1');
+	assert.equal(lastModal(L).title, 'Move wgk to Home (Pool VPN)?');
+});
+
+test('only sentences are listed, and a list with none keeps the notice', async () => {
+	let r = await page('wg-to-process', { rpc: { set_instance_account: { ok: false, code: 'invalid_input', error: 'odd',
+		stage: 0, problems: [ 42, null, { a: 1 }, 'a routing table of its own is needed' ] } } });
+	await r.ctx.changeAccount(r.inst, 'acc1');
+	const items = findAllClass(lastModal(r.L).children, 'bw-plan')[0].children.filter((n) => n && n.tag === 'li');
+	assert.deepEqual(items.map(text), [ 'Enter a routing table of its own under Advanced settings.a routing table of its own is needed' ]);
+	r = await page('wg-to-process', { rpc: { set_instance_account: { ok: false, code: 'invalid_input', error: 'odd',
+		stage: 0, problems: [ 42, null, '' ] } } });
+	const before = r.L.modals.length;
+	await r.ctx.changeAccount(r.inst, 'acc1');
+	assert.equal(r.L.modals.length, before);
+	assert.deepEqual(r.ctx._notes.map((n) => n.text), [ 'The change of account was not started: odd' ]);
+});
+
+test('a move that also needs a confirmation says, in its one dialog, all the change sets', async () => {
+	const { L, ctx, uci, inst } = await page('wg-to-process-confirm');
+	await ctx.changeAccount(inst, 'acc1');
+	const t = text(lastModal(L).children);
+	assert.match(t, /The kill switch is switched on: the tunnel of Home \(Pool VPN\) runs only with it\./);
+	assert.match(t, /IPv6 is blocked: the tunnel of Home \(Pool VPN\) does not carry it\./);
+	assert.match(t, /Routing table wg9, the interface's name, is used: the tunnel of Home \(Pool VPN\) needs a table of its own\./);
+	assert.match(t, /Changing the account also means:/);
+	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+	await tick();
+	await tick();
+	assert.equal(uci.burrow[inst].account, 'acc1');
+	assert.ok(!ctx._notes.some((n) => /kill switch|IPv6|routing table/.test(n.text)), 'said again afterwards: ' +
+		JSON.stringify(ctx._notes));
+});
+
+test('a process tunnel\'s guards hold its networks through the move, whatever is stored under it', async () => {
+	const { L, ctx, inst } = await page('process-to-wg', { rpc: { set_instance_account: { ok: true, preview: true,
+		plan: { set: { vpn_dns: 'standard' }, unset: [], notes: [], needs: [] } } },
+		uci: { main: Object.assign({ '.type': 'instance' }, CORE['process-to-wg'].before, { killswitch: '0' }) } });
+	await ctx.changeAccount(inst, 'wgacct2');
+	const t = text(lastModal(L).children);
+	assert.match(t, /Until Work \(Acme VPN\) connects, the kill switch keeps this instance's networks offline\./);
+	assert.doesNotMatch(t, /without the VPN/);
+});
+
+test('the change made, its apply starts even when the form cannot be shown again', async () => {
+	const { L, ctx, inst } = await page('wg-to-process');
+	await ctx.changeAccount(inst, 'acc1');
+	L.globals.uci.load = () => Promise.reject(new Error('gone'));
+	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+	for (let i = 0; i < 4; i++)
+		await tick();
+	assert.deepEqual(ctx.applied, [ inst ]);
+	assert.ok(!ctx._notes.some((n) => /did not finish/.test(n.text)), JSON.stringify(ctx._notes));
+	assert.ok(ctx._notes.some((n) => n.text === 'The form could not be shown again: gone'), JSON.stringify(ctx._notes));
+});
+
+test('between two process accounts the kill switch and IPv6 stay, as the tunnel ran with them', async () => {
+	const { L, ctx, inst } = await page('process-to-wg', { rpc: { set_instance_account: { ok: true, preview: true,
+		plan: { set: { killswitch: '1', ipv6_mode: 'block' }, unset: [], notes: [], needs: [] } } },
+		uci: { acc9: { '.type': 'account', provider: 'pool', label: 'Office' } } });
+	await ctx.changeAccount(inst, 'acc9');
+	const t = text(lastModal(L).children);
+	assert.match(t, /The kill switch stays on, as the tunnel ran with it\./);
+	assert.match(t, /IPv6 stays blocked, as the tunnel ran with it\./);
+	assert.doesNotMatch(t, /switched on|IPv6 is blocked/);
+});
+
+test('an empty table field is not offered where the interface\'s name is a table of the router\'s own', async () => {
+	const problems = [ 'routing table 200 is also used by instance other', 'routing table main is one of the router\'s own tables (main, local, default, unspec): a table of its own is needed' ];
+	const { L, ctx, inst } = await page('refused-shared-table', { rpc: { set_instance_account: { ok: false, code: 'invalid_input',
+		error: 'x', stage: 0, problems } }, uci: { wgu: { '.type': 'instance', interface: 'main', account: 'wgacct2',
+		source_network: [ 'guest' ], routing_table: '200' } } });
+	await ctx.changeAccount(inst, 'acc1');
+	const items = findAllClass(lastModal(L).children, 'bw-plan')[0].children.filter((n) => n && n.tag === 'li');
+	assert.match(text(items[0]), /^Routing table 200 is also used by instance other: enter a table of its own under Advanced settings\.routing/);
+	assert.match(text(items[1]), /^Routing table main is one of the router's own: enter a table of its own under Advanced settings\.routing/);
+});
+
+test('a table of the interface\'s own name that another instance uses: no empty field offered', async () => {
+	const { L, ctx, inst } = await page('refused-shared-table', { rpc: { set_instance_account: { ok: false, code: 'invalid_input',
+		error: 'x', stage: 0, problems: [ 'routing table wg2 is also used by instance other' ] } },
+		uci: { wgu: { '.type': 'instance', interface: 'wg2', account: 'wgacct2', source_network: [ 'guest' ], routing_table: 'wg2' } } });
+	await ctx.changeAccount(inst, 'acc1');
+	const items = findAllClass(lastModal(L).children, 'bw-plan')[0].children.filter((n) => n && n.tag === 'li');
+	assert.match(text(items[0]), /^Routing table wg2 is also used by instance other: enter a table of its own under Advanced settings\.routing/);
+});
+
+test('a change that went through is never taken for a refusal, whatever else it carries', async () => {
+	const { L, ctx, uci, inst } = await page('wg-to-process', { change: () => Object.assign({}, CORE['wg-to-process'].change,
+		{ problems: [ 'automatic routing is not supported' ] }) });
+	await ctx.changeAccount(inst, 'acc1');
+	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+	for (let i = 0; i < 4; i++)
+		await tick();
+	assert.notEqual(lastModal(L).title, 'wgk cannot move to Home (Pool VPN) yet');
+	assert.equal(uci.burrow[inst].account, 'acc1');
+	assert.deepEqual(ctx.applied, [ inst ]);
+});
+
 // ── 3. process → WireGuard ───────────────────────────────────────────────
 
 test('to a WireGuard account: the resolver by its name, the protection the tunnel ran with kept', async () => {
@@ -246,6 +363,7 @@ test('to a WireGuard account: the resolver by its name, the protection the tunne
 	assert.match(t, /The VPN DNS becomes Acme standard resolver \(10\.64\.0\.1, fd64::1\), a resolver Work \(Acme VPN\) offers\./);
 	assert.match(t, /The kill switch stays on, as the tunnel ran with it\./);
 	assert.doesNotMatch(t, /IPv6 stays blocked/, 'IPv6 was blocked already');
+	assert.match(t, /Until Work \(Acme VPN\) connects, the kill switch keeps this instance's networks offline\./);
 	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
 	await tick();
 	await tick();

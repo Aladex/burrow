@@ -1400,6 +1400,123 @@ if (global.DAEMON != null) {
 		r.plan.set.killswitch === '1' && said(r, 'kill switch'), r);
 	ok('and IPv6 stays blocked, said', r.ok === true && r.plan.set.ipv6_mode === 'block' && said(r, 'IPv6'), r);
 	ok('its routing table is its own already: not set', r.ok === true && r.plan.set.routing_table == null, r);
+
+	// The same once its tunnel ran, when a process tunnel's settings read
+	// as forced: what the section stores decides. Made without the page
+	// (nothing of either stored: the kill switch reads off, IPv6 blocked),
+	// or stored off and auto by hand.
+	for (let store in [ {}, { killswitch: '0', ipv6_mode: 'auto' } ]) {
+		fresh();
+		draft();
+		c = u();
+		for (let k, v in store)
+			c.set('burrow', 'main', k, v);
+		c.set('burrow', 'main', 'enabled', '1');
+		c.commit('burrow');
+		let st = rpc('apply', { instance: 'main' });
+		r = ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true }, preview: true });
+		ok(sprintf('an instance whose tunnel ran (stored %J), moved to WireGuard: the kill switch stays on, said', store),
+			st.state == 'success' && r.ok === true && r.plan.set.killswitch === '1' && said(r, 'kill switch'), [ st, r ]);
+		ok(sprintf('and IPv6 by what is stored (%J)', store), r.ok === true && (store.ipv6_mode
+			? (r.plan.set.ipv6_mode === 'block' && said(r, 'IPv6'))
+			: (r.plan.set.ipv6_mode == null && !said(r, 'IPv6'))), r);
+		r = ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true } });
+		let after = COM.load_settings(u(), 'main');
+		ok(sprintf('and it comes out as WireGuard with the kill switch on and IPv6 blocked (%J)', store), r.ok === true &&
+			u().get('network', iface_of('main'), 'proto') != 'burrowtun' &&
+			after.killswitch === true && after.ipv6_mode == 'block', [ r, after ]);
+	}
+	// Stored as the page saves it: nothing to set, nothing said.
+	fresh();
+	draft();
+	c = u();
+	c.set('burrow', 'main', 'killswitch', '1');
+	c.set('burrow', 'main', 'ipv6_mode', 'block');
+	c.set('burrow', 'main', 'enabled', '1');
+	c.commit('burrow');
+	rpc('apply', { instance: 'main' });
+	r = ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true }, preview: true });
+	ok('stored on and blocked, the way back sets and says nothing of either', r.ok === true &&
+		r.plan.set.killswitch == null && r.plan.set.ipv6_mode == null && !said(r, 'kill switch') && !said(r, 'IPv6'), r);
+
+	// Between two process accounts the protection stays, as the tunnel
+	// ran with it, and is stored so.
+	fresh();
+	draft();
+	c = u();
+	c.set('burrow', 'acc3', 'account');
+	c.set('burrow', 'acc3', 'provider', 'fakeproc');
+	c.set('burrow', 'acc3', 'label', 'Process 3');
+	c.set('burrow', 'acc3', 'n', '3');
+	c.set('burrow', 'main', 'killswitch', '0');
+	c.set('burrow', 'main', 'ipv6_mode', 'auto');
+	c.commit('burrow');
+	r = ACC.set_instance_account(u(), 'main', 'acc3', { confirm: { all: true }, preview: true });
+	let stays = (what) => length(filter((r.plan || {}).notes || [], (n) => index(n, what) >= 0 && index(n, 'stays') >= 0)) == 1;
+	ok('between process accounts the kill switch and IPv6 are stored as the tunnel ran, said as staying', r.ok === true &&
+		r.plan.set.killswitch === '1' && r.plan.set.ipv6_mode === 'block' && stays('kill switch') && stays('IPv6'), r);
+
+	// The way back is no process target: no table proposed, no profile
+	// checked, whatever a process tunnel would refuse.
+	fresh();
+	draft();
+	c = u();
+	c.delete('burrow', 'main', 'routing_table');
+	c.set('burrow', 'main', 'auto_routing', '1');
+	c.commit('burrow');
+	r = ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true }, preview: true });
+	ok('moved to WireGuard, no routing table is proposed and no profile refused', r.ok === true &&
+		r.plan.set.routing_table == null && r.problems == null && !said(r, 'routing table'), r);
+
+	// Between WireGuard accounts nothing of it is set or said.
+	fresh();
+	c = u();
+	c.set('burrow', 'wgacct3', 'account');
+	c.set('burrow', 'wgacct3', 'provider', 'local');
+	c.set('burrow', 'wgacct3', 'label', 'WireGuard 3');
+	c.set('burrow', 'wgacct3', 'n', '3');
+	c.set('burrow', 'wgw', 'instance');
+	c.set('burrow', 'wgw', 'interface', 'wg4');
+	c.set('burrow', 'wgw', 'account', 'wgacct2');
+	c.set('burrow', 'wgw', 'killswitch', '0');
+	c.set('burrow', 'wgw', 'ipv6_mode', 'off');
+	c.set('burrow', 'wgw', 'auto_routing', '1');
+	c.commit('burrow');
+	r = ACC.set_instance_account(u(), 'wgw', 'wgacct3', { confirm: { all: true }, preview: true });
+	ok('between WireGuard accounts the kill switch, IPv6 and the table are neither set nor said', r.ok === true &&
+		r.plan.set.killswitch == null && r.plan.set.ipv6_mode == null && r.plan.set.routing_table == null &&
+		!said(r, 'kill switch') && !said(r, 'IPv6') && !said(r, 'routing table') && r.problems == null, r);
+
+	// A move that also needs a confirmation: the answer asking for it
+	// already carries what the change sets, and a profile the tunnel
+	// cannot run is refused before anything is asked.
+	for (let shape in [ 'steered', 'all LAN' ]) {
+		fresh();
+		c = u();
+		c.set('network', 'wg9', 'interface');
+		c.set('network', 'wg9', 'proto', 'wireguard');
+		c.commit('network');
+		c.set('burrow', 'wgk', 'instance');
+		c.set('burrow', 'wgk', 'interface', 'wg9');
+		c.set('burrow', 'wgk', 'account', 'wgacct2');
+		c.set('burrow', 'wgk', 'killswitch', '0');
+		c.set('burrow', 'wgk', 'ipv6_mode', 'off');
+		c.set('burrow', 'wgk', 'hop_mode', 'double');
+		c.set('burrow', 'wgk', 'vpn_dns', 'off');
+		if (shape == 'steered')
+			c.set('burrow', 'wgk', 'source_network', [ 'guest' ]);
+		else
+			c.set('burrow', 'wgk', 'auto_routing', '1');
+		c.commit('burrow');
+		r = ACC.set_instance_account(u(), 'wgk', 'acc1', { preview: true });
+		if (shape == 'steered')
+			ok('the confirmation carries the kill switch, IPv6 and the table, said', r.code == 'confirm' &&
+				r.plan.set.killswitch === '1' && r.plan.set.ipv6_mode === 'block' && r.plan.set.routing_table === 'wg9' &&
+				said(r, 'kill switch') && said(r, 'IPv6') && said(r, 'wg9'), r);
+		else
+			ok('a profile the tunnel cannot run is refused before any confirmation', r.code != 'confirm' &&
+				r.stage === 0 && length(r.problems || []) > 0, r);
+	}
 }
 
 // ── the removal ──────────────────────────────────────────────────────────
