@@ -11,6 +11,11 @@
 #   the Makefile writes it) and a "<name>:conflicts=<package> ..." line.
 #   APK=path/to/apk names the apk-tools binary for the apk flavour.
 #
+# A versioned dependency (a Makefile's EXTRA_DEPENDS) is read as
+# `<name><op><version>`: opkg writes `burrow (>= 0.2.2)` and keeps the plain
+# `burrow` of DEPENDS beside it, apk writes `burrow>=0.2.2` alone, so the
+# plain one is dropped where a versioned one of the same name is there.
+#
 # Where the two formats keep them: opkg in the control file (Require-User,
 # read as OpenWrt's add_group_and_user reads it: any blanks after the
 # colon, the words after them; Conflicts); apk in the package's
@@ -56,15 +61,26 @@ pkg_name() {
 pkg_depends() {
 	case "$FMT" in
 	opkg) tar -xzOf "$1" ./control.tar.gz | tar -xzOf - ./control |
-		sed -n 's/^Depends: //p' | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep . ;;
-	apk)  apk_depends "$1" | grep -v '^!' ;;
+		sed -n 's/^Depends: //p' | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep . | versioned ;;
+	apk)  apk_depends "$1" | grep -v '^!' | versioned ;;
 	esac
 }
 
-# Every depends entry of an apk, conflicts (!name) included.
+# Depends items with every versioned one as `<name><op><version>`, and a
+# plain item dropped when a versioned one of its name is there too.
+versioned() {
+	tr -d ' \t' | sed 's/^\([^(]*\)(\(.*\))$/\1\2/' |
+		awk '{ n = $0; sub(/[<>=~].*$/, "", n); if (n != $0) v[n] = 1; item[NR] = $0; name[NR] = n }
+			END { for (i = 1; i <= NR; i++) if (!(item[i] == name[i] && v[name[i]])) print item[i] }'
+}
+
+# Every depends entry of an apk, conflicts (!name) included. adbdump writes
+# the metadata as YAML: an item starting with `!` comes single-quoted.
 apk_depends() {
 	"$APK" adbdump "$1" |
-		awk '/^paths:/ { exit } /^  depends: #/ { f = 1; next } f && /^    - / { print $2; next } f { exit }'
+		awk '/^paths:/ { exit } /^  depends: #/ { f = 1; next }
+			f && /^    - / { v = $2; if (v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2); print v; next }
+			f { exit }'
 }
 
 # Its conflicts, one per line.
@@ -72,7 +88,10 @@ pkg_conflicts() {
 	case "$FMT" in
 	opkg) tar -xzOf "$1" ./control.tar.gz | tar -xzOf - ./control |
 		sed -n 's/^Conflicts: //p' | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep . ;;
-	apk)  apk_depends "$1" | sed -n 's/^!//p' ;;
+	# A conflict with every version, `!name>=0` (how a Makefile that has
+	# only EXTRA_DEPENDS to say it in gets one into an apk), is one with the
+	# package; any other version range is kept as written.
+	apk)  apk_depends "$1" | sed -n 's/^!//p' | sed 's/>=0$//' ;;
 	esac
 	return 0
 }

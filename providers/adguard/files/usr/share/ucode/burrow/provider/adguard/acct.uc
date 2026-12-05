@@ -13,11 +13,13 @@
 //     session: null | { epoch, access_token, access_expires_at, vpn_token,
 //                       license: { status, expires_at, key_present,
 //                                  max_devices },
-//                       checked_at, cred_seq? },
+//                       checked_at },
 //     cred: null | { username, password, revision, session_epoch,
 //                    app_id_gen, expires_at },
 //     inflight: { auth?, license?, cred? },
-//     retry: { license_at?, license_code? }, backoff: {} }
+//     retry: { license_at?, license_code?, credentials_at?,
+//              credentials_code? },
+//     backoff: { credentials_fails? } }
 //
 // Every request to the service goes through a slot of `inflight`:
 //
@@ -85,17 +87,24 @@ function problem(a) {
 	let s = a.session;
 	if (s != null && (type(s) != 'object' || !is_int(s.epoch) || !is_str(s.access_token) ||
 	    !is_int(s.access_expires_at) || !is_str(s.vpn_token) || type(s.license) != 'object' ||
-	    !is_str(s.license.status) || !is_int(s.checked_at) || (s.cred_seq != null && !is_int(s.cred_seq))))
+	    !is_str(s.license.status) || !is_int(s.checked_at)))
 		return 'the session';
 	let c = a.cred;
 	if (c != null && (type(c) != 'object' || !is_str(c.username) || !is_str(c.password) || !is_str(c.revision) ||
 	    !is_int(c.session_epoch) || !is_int(c.app_id_gen) || !is_int(c.expires_at)))
 		return 'the credentials';
-	if ((a.app_id != null && !is_str(a.app_id)) || (a.app_id_gen != null && !is_int(a.app_id_gen)))
+	if ((a.app_id != null && !is_str(a.app_id)) || (a.app_id_gen != null && !is_int(a.app_id_gen)) ||
+	    (a.app_id_regen_at != null && !is_int(a.app_id_regen_at)))
 		return 'the application id';
 	for (let k in [ 'inflight', 'retry', 'backoff' ])
 		if (a[k] != null && type(a[k]) != 'object')
 			return k;
+	let rt = a.retry || {}, bo = a.backoff || {};
+	if ((rt.credentials_at != null && !is_int(rt.credentials_at)) ||
+	    (rt.credentials_code != null &&
+	     index([ 'rate_limited', 'network', 'account_inactive', 'provider' ], rt.credentials_code) < 0) ||
+	    (bo.credentials_fails != null && !is_int(bo.credentials_fails, 1)))
+		return 'the wait after a failed credentials fetch';
 	for (let slot, r in (a.inflight || {}))
 		if (type(r) != 'object' || !is_str(r.req_id) || !is_int(r.deadline))
 			return 'the request in flight for ' + slot;
@@ -158,8 +167,16 @@ function new_id(ctx) {
 	return RND.string(ctx, 20);
 }
 
+// A mark of a vpn token: what a request sent with the token keeps of it
+// (the first 16 hex digits of its SHA-256), so that the token itself is
+// stored once, in the session.
+function token_mark(t) {
+	return is_str(t) ? substr(require('burrow.engine').sha256(t), 0, 16) : null;
+}
+
 // Whether `req`'s answer still counts in `a`: its slot holds it, and what it
-// was bound to is what the account has now.
+// was bound to is what the account has now: the sign-in attempt, the
+// session, the application id, the session's vpn token.
 function own(a, slot, req) {
 	let cur = a.inflight[slot];
 	return type(cur) == 'object' && cur.req_id === req.req_id;
@@ -170,6 +187,8 @@ function bound(a, req) {
 	if (req.epoch != null && !(type(a.session) == 'object' && a.session.epoch === req.epoch))
 		return false;
 	if (req.app_id_gen != null && a.app_id_gen !== req.app_id_gen)
+		return false;
+	if (req.token != null && !(type(a.session) == 'object' && token_mark(a.session.vpn_token) === req.token))
 		return false;
 	return true;
 }
@@ -288,4 +307,4 @@ function drop(ctx) {
 	return r.answer;
 }
 
-return { KEY, HOLD, fresh, problem, load, save, holds, settle, exchange, update, drop, new_id };
+return { KEY, HOLD, fresh, problem, load, save, holds, settle, exchange, update, drop, new_id, token_mark };

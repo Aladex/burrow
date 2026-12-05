@@ -680,7 +680,8 @@ clock_flight('token');
 	h.w.next_vpn_token = 'vt-next-Hy46Ws13Qa';
 	h.P.maintain(h.A(), { force: true });
 	ok('a license read that brings a new vpn token records it in the session', (got(h).session || {}).vpn_token == 'vt-next-Hy46Ws13Qa');
-	ok('and credentials() keeps handing out the pair in use', sprintf('%J', h.P.credentials(h.I('main'))) == sprintf('%J', pair));
+	ok('and the pair is replaced at once by the one of the new token', (h.P.credentials(h.I('main')).credentials || {}).username ==
+		'vt-next-Hy46Ws13Qa' && h.P.credentials(h.I('main')).credentials.revision != pair.credentials.revision);
 	// A rate limit is honoured.
 	h.w.scenario = 'rate_limited';
 	let mr = h.P.maintain(h.A(), { force: true });

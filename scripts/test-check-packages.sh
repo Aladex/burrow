@@ -66,7 +66,13 @@ apkpkg() {
 		n=$(printf '%s\n' $deps | grep -c .)
 		if [ "$n" -gt 0 ]; then
 			echo "  depends: # $n items"
-			for x in $deps; do echo "    - $x"; done
+			# As apk-tools writes them: an item starting with `!` is quoted.
+			for x in $deps; do
+				case "$x" in
+				'!'*) echo "    - '$x'" ;;
+				*) echo "    - $x" ;;
+				esac
+			done
 		fi
 		echo "  arch: noarch"
 		echo "paths:"
@@ -221,6 +227,43 @@ rm -rf "$d/burrow-1.0.0-r1.apk.root"
 run apk "$d" "$EXPECT"
 [ $? -ne 0 ] && grep -q 'unreadable' "$work/out"
 check 'apk: a package whose files cannot be read fails, not "no users"' $?
+
+# ── a versioned dependency ──
+# EXTRA_DEPENDS: opkg writes `burrow (>= 0.2.2)` beside the plain `burrow` of
+# DEPENDS; apk writes `burrow>=0.2.2` alone. Both read as `burrow>=0.2.2`.
+VEXPECT='burrow-adguard=libc burrow>=0.2.2 trusttunnel-client ip-full
+burrow-adguard:conflicts=trusttunnel'
+runv() {
+	fmt=$1 dir=$2
+	printf '%s\n' "$3" | APK="$work/apk" sh "$here/check-packages.sh" "$dir" "$fmt" > "$work/out" 2>&1
+}
+d="$work/opkg-versioned"
+ipk "$d" burrow-adguard 'burrow (>= 0.2.2), libc, burrow, trusttunnel-client, ip-full' 'Conflicts: trusttunnel'
+runv opkg "$d" "$VEXPECT"
+check 'opkg: a versioned dependency beside the plain one reads as one' $?
+grep -q 'burrow-adguard: burrow>=0.2.2 ip-full libc trusttunnel-client' "$work/out"
+check 'opkg: and is said as such' $?
+runv opkg "$d" "$(printf '%s\n' "$VEXPECT" | sed 's/burrow>=0.2.2/burrow>=0.3.0/')"
+[ $? -ne 0 ] && grep -q -- '-burrow>=0.3.0' "$work/out" && grep -q -- '+burrow>=0.2.2' "$work/out"
+check "opkg: another minimum than the one expected fails, naming both" $?
+d="$work/opkg-unversioned"
+ipk "$d" burrow-adguard 'libc, burrow, trusttunnel-client, ip-full' 'Conflicts: trusttunnel'
+runv opkg "$d" "$VEXPECT"
+[ $? -ne 0 ] && grep -q -- '-burrow>=0.2.2' "$work/out"
+check 'opkg: the plain dependency alone does not stand for the versioned one' $?
+d="$work/apk-versioned"
+apkpkg "$d" burrow-adguard 'burrow>=0.2.2 libc trusttunnel-client ip-full !trusttunnel'
+runv apk "$d" "$VEXPECT"
+check 'apk: the versioned dependency as apk writes it passes' $?
+d="$work/apk-conflict-all-versions"
+apkpkg "$d" burrow-adguard 'burrow>=0.2.2 !trusttunnel>=0 libc trusttunnel-client ip-full'
+runv apk "$d" "$VEXPECT"
+check 'apk: a conflict with every version (!name>=0) is a conflict with the package' $?
+d="$work/apk-conflict-some-versions"
+apkpkg "$d" burrow-adguard 'burrow>=0.2.2 !trusttunnel<2 libc trusttunnel-client ip-full'
+runv apk "$d" "$VEXPECT"
+[ $? -ne 0 ] && grep -q -- 'trusttunnel<2' "$work/out"
+check 'apk: a conflict with some versions only is not that, and is named' $?
 
 [ "$fails" -eq 0 ] && echo "ALL CHECK-PACKAGES TESTS PASSED" || echo "FAILURES: $fails"
 exit "$fails"

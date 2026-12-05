@@ -263,6 +263,8 @@ jobs:
         burrow-nord=libc burrow
         burrow-mullvad=libc burrow
         burrow-wireguard=libc burrow
+        burrow-adguard=libc burrow>=0.3.0 trusttunnel-client kmod-tun ip-full nftables
+        burrow-adguard:conflicts=trusttunnel
         luci-app-burrow=libc luci-base burrow
     strategy:
       # One flavour failing must not cancel the other: each is its own verdict.
@@ -339,12 +341,14 @@ jobs:
           # fails naming it (feeds-update.sh).
           sh "$GITHUB_WORKSPACE/scripts/feeds-mirror.sh" feeds.conf.default
           sh "$GITHUB_WORKSPACE/scripts/feeds-update.sh" 600 packages luci
-          rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-mullvad package/burrow-wireguard
+          rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-mullvad package/burrow-wireguard \
+            package/burrow-adguard
           cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
           cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton
           cp -r "$GITHUB_WORKSPACE/providers/nord" package/burrow-nord
           cp -r "$GITHUB_WORKSPACE/providers/mullvad" package/burrow-mullvad
           cp -r "$GITHUB_WORKSPACE/providers/wireguard" package/burrow-wireguard
+          cp -r "$GITHUB_WORKSPACE/providers/adguard" package/burrow-adguard
           # Stamp the current upstream client version into the copy being
           # packaged (never the checkout). The script always exits 0 and
           # falls back to the committed constant; its log line says which.
@@ -357,6 +361,21 @@ jobs:
           # compile target does not exist.
           ./scripts/feeds update -i luci
           ./scripts/feeds install -a
+          # burrow-adguard depends on trusttunnel-client, the engine, which
+          # comes from the TrustTunnelOpenWrt feed: pinned to a commit whose
+          # trusttunnel-client is the vendor's client 1.3.0. Only its
+          # metadata is needed here, so that the dependency exists for
+          # defconfig; the package itself is not built (NO_DEPS below).
+          # Added after `feeds install -a`, so that nothing else of that feed
+          # is installed, and in this workflow only.
+          echo 'src-git trusttunnel https://github.com/TrustTunnel/TrustTunnelOpenWrt.git^947aace7677924b30269c19c56f7ad4b8ccff0df' \
+            >> feeds.conf.default
+          timeout 600 ./scripts/feeds update trusttunnel
+          ./scripts/feeds install trusttunnel-client
+          [ -e package/feeds/trusttunnel/trusttunnel-client ] || {
+            echo "trusttunnel-client was not installed from the trusttunnel feed" >&2
+            exit 1
+          }
           make defconfig
           if [ "${{ matrix.flavor }}" = "apk" ]; then
             # The key apk packages are signed with. The SDK's own rule for
@@ -383,7 +402,7 @@ jobs:
           # dependencies as before. Image builds are untouched: NO_DEPS is a
           # switch on this invocation, not a property of the Makefiles.
           make package/burrow/compile package/burrow-proton/compile package/burrow-nord/compile package/burrow-mullvad/compile \
-            package/burrow-wireguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
+            package/burrow-wireguard/compile package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
       # Exactly one package per name, the name read from the package itself
       # (the apk file name pattern burrow-*.apk also matches
       # burrow-proton-*.apk), and a Depends field equal to EXPECTED_DEPENDS.
@@ -434,6 +453,18 @@ jobs:
             have=$(sed -n 's/^PKG_VERSION:=//p' "$mk")
             if [ "$have" != "$want" ]; then
               echo "$mk has PKG_VERSION $have, the tag says $want" >&2
+              bad=1
+            fi
+          done
+          # A provider that needs a newer core than the one released with it
+          # (its CORE_MIN_VERSION) would install beside a core that refuses
+          # it.
+          core=$(sed -n 's/^PKG_VERSION:=//p' burrow/Makefile)
+          for mk in providers/*/Makefile; do
+            min=$(sed -n 's/^CORE_MIN_VERSION:=//p' "$mk")
+            [ -n "$min" ] || continue
+            if [ "$(printf '%s\n%s\n' "$min" "$core" | sort -V | head -n 1)" != "$min" ]; then
+              echo "$mk needs the core at $min or later, the release's core is $core" >&2
               bad=1
             fi
           done

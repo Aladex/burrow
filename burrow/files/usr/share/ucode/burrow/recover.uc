@@ -10,7 +10,9 @@
 //      renewal, not a forced fetch), then the instance reconciled. A failed
 //      renewal leaves the credentials in use as they are and is tried again
 //      later (5 min, doubling, at most 1 h); while it waits the rest below
-//      goes on.
+//      goes on. A renewal the provider answers `busy` (another caller is
+//      fetching the account's credentials) is no failure: nothing is
+//      counted, and it is looked at again the next tick.
 //   2. process_down: procd gave up on the engine of the generation intended
 //      to run (the publisher records the give-up, its generation, and keeps
 //      the engine out for a backoff), or that generation keeps exiting fast
@@ -80,6 +82,11 @@
 //      record that is no longer the one rung 1 left (another operation
 //      stored one meanwhile): the evidence is about the credentials of
 //      before.
+// A rung the provider answers `busy` (another caller is fetching the
+// account's credentials) is no failure either: the ladder is not spent (its
+// time and rung are put back as they were) and goes on the next tick from
+// that rung (the second without the first again), while the generation it
+// was for is still the one intended.
 // What a rung or a renewal answers is checked against the contract
 // (validate_registration, the provider's capabilities) and stored under
 // the instance lock, the record read again under it: only while the
@@ -175,11 +182,13 @@ function load_own(path) {
 // registration of the same provider and account, registered at the same
 // time, of the same generation of the store: two records stored within one
 // second, the same registration in both, are still two).
+function record_key(r) {
+	return sprintf('%J', [ r.provider, r.account || null, r.registration, r.registered_at, r.gen ]);
+}
 function same_record(a, b) {
 	if (a == null || b == null)
 		return a == null && b == null;
-	let key = (r) => sprintf('%J', [ r.provider, r.account || null, r.registration, r.registered_at, r.gen ]);
-	return key(a) == key(b);
+	return record_key(a) == record_key(b);
 }
 
 // The debt last said per instance, in this process: the daemon keeps it
@@ -534,30 +543,62 @@ function step(uci, name) {
 			more += '; the reconcile failed (' + why_of(rc) + ')';
 		return more;
 	};
-	// The credential ladder, at mono time `t`: { action, debt? }. Nothing
-	// for an instance with no stored registration.
-	let ladder = function() {
+	// A rung the provider answered `busy` (another caller is fetching the
+	// account's credentials): not a failure, and the ladder not spent. What
+	// it recorded is put back as it was before the ladder, and the ladder is
+	// owed to the next tick: for `reason` and the generation `gen` it ran
+	// for, from the rung that was busy (`rung`; for the second, `left` is the
+	// key of the record the first left: a process tunnel's registration
+	// holds no key or address, only its expiry and names).
+	let is_busy = (r) => type(r) == 'object' && r.ok === false && type(r.error) == 'object' && r.error.code == 'busy';
+	let put_off = function(before, reason, gen, rung, left) {
+		for (let k, v in before)
+			if (v == null)
+				delete st[k];
+			else
+				st[k] = v;
+		st.ladder_owed = { reason: reason, gen: gen, rung: rung };
+		if (left != null)
+			st.ladder_owed.left = left;
+		return { action: 'the account\'s credentials are being fetched by another caller: the credential ladder is ' +
+			'looked at again the next tick' };
+	};
+	// The credential ladder, at mono time `t`, for `reason` and generation
+	// `gen`: { action, debt? }. Nothing for an instance with no stored
+	// registration. `from`, an owed ladder whose second rung was busy, goes
+	// on at that rung: the first answered the same credentials then.
+	let ladder = function(reason, gen, from) {
+		delete st.ladder_owed;
 		let prev = io.registration(name);
 		if (prev == null)
 			return { action: 'the instance has no stored registration, and the recovery never makes a first one: ' +
 				'nothing fetched' };
+		let before = { ladder_at: st.ladder_at, rung: st.rung };
 		st.ladder_at = t;
-		st.rung = 1;
-		if (!save(name, st))
-			return { debt: UNSTORED };
-		let r = io.register(uci, name, { force: true }, prev);
-		if (type(r) != 'object' || r.ok !== true)
-			return { action: 'the forced credential fetch failed (' + why_of(r) + '); the credentials in use stay' };
-		let s1 = store(r, prev);
-		if (s1 !== true)
-			return { action: 'the forced credential fetch answered, but ' + s1 + '; the credentials in use stay' };
-		if (r.changed !== false)
-			return { action: 'new credentials fetched' + installed() };
-		// The record rung 1 left: rung 2 asks for a new app id only while it
-		// is still the one stored.
-		let left = io.registration(name);
-		let rc = io.reconcile(name);
-		let rc_more = (type(rc) == 'object' && rc.ok === true) ? '' : '; the reconcile failed (' + why_of(rc) + ')';
+		// The record rung 1 left, as its key: rung 2 asks for a new app id
+		// only while it is still the one stored.
+		let left = null, rc_more = '';
+		if (from != null) {
+			left = from.left;
+		} else {
+			st.rung = 1;
+			if (!save(name, st))
+				return { debt: UNSTORED };
+			let r = io.register(uci, name, { force: true }, prev);
+			if (is_busy(r))
+				return put_off(before, reason, gen, 1, null);
+			if (type(r) != 'object' || r.ok !== true)
+				return { action: 'the forced credential fetch failed (' + why_of(r) + '); the credentials in use stay' };
+			let s1 = store(r, prev);
+			if (s1 !== true)
+				return { action: 'the forced credential fetch answered, but ' + s1 + '; the credentials in use stay' };
+			if (r.changed !== false)
+				return { action: 'new credentials fetched' + installed() };
+			let l1 = io.registration(name);
+			left = (l1 != null) ? record_key(l1) : null;
+			let rc = io.reconcile(name);
+			rc_more = (type(rc) == 'object' && rc.ok === true) ? '' : '; the reconcile failed (' + why_of(rc) + ')';
+		}
 		let wall = io.now();
 		let lg = io.logread();
 		if (lg == null)
@@ -579,13 +620,15 @@ function step(uci, name) {
 		// Another operation stored a registration meanwhile (the provider
 		// call is outside the instance lock): the evidence is about the
 		// credentials of before, and that operation's record stays.
-		if (!same_record(prev, left))
+		if (record_key(prev) !== left)
 			return { action: 'the engine is refused authorization, but another operation stored a registration since the ' +
 				'forced fetch: no new app id asked for' + rc_more };
 		st.rung = 2;
 		if (!save(name, st))
 			return { debt: UNSTORED };
 		let r2 = io.register(uci, name, { force: true, new_app_id: true }, prev);
+		if (is_busy(r2))
+			return put_off(before, reason, gen, 2, left);
 		if (type(r2) != 'object' || r2.ok !== true)
 			return { action: 'the engine is refused authorization; a new app id was asked for and refused (' +
 				why_of(r2) + ')' };
@@ -617,12 +660,21 @@ function step(uci, name) {
 	if (renewing && !(type(st.renew_at) == 'int' && t < st.renew_at)) {
 		let reason = R.expired(rec, now) ? 'registration_expired' : 'registration_due';
 		// Stored first as failed, in case it does not come back.
+		let before = { fails: st.renew_fails, at: st.renew_at };
 		st.renew_fails = ((type(st.renew_fails) == 'int') ? st.renew_fails : 0) + 1;
 		let wait = renew_wait(st.renew_fails);
 		st.renew_at = t + wait;
 		if (!save(name, st))
 			return debt(reason, UNSTORED);
 		let r = io.register(uci, name, {}, rec);
+		if (is_busy(r)) {
+			for (let k, v in { renew_fails: before.fails, renew_at: before.at })
+				if (v == null)
+					delete st[k];
+				else
+					st[k] = v;
+			return out(reason, 'the account\'s credentials are being fetched by another caller; looked at again the next tick');
+		}
 		if (type(r) == 'object' && r.ok === true) {
 			let s1 = store(r, rec);
 			if (s1 === true) {
@@ -722,7 +774,19 @@ function step(uci, name) {
 		if (type(st.ladder_at) == 'int' && t - st.ladder_at < LADDER_SPACING_MS)
 			return out('process_down', what + '; the credential ladder ran less than an hour ago, so the engine starts ' +
 				'again after its backoff');
-		return rung_out('process_down', '', ladder());
+		return rung_out('process_down', '', ladder('process_down', down_gen));
+	}
+	// A ladder put off by a busy provider runs now, from the rung that was
+	// busy, while the generation it was for is still the one intended and
+	// no ladder ran within the hour since; else it is dropped.
+	if (st.ladder_owed != null) {
+		let owed = st.ladder_owed;
+		delete st.ladder_owed;
+		if (type(owed) == 'object' && (owed.reason === 'process_down' || owed.reason === 'dead_path') &&
+		    down_gen != null && owed.gen === down_gen &&
+		    (owed.rung === 1 || (owed.rung === 2 && type(owed.left) == 'string')) &&
+		    !(type(st.ladder_at) == 'int' && t - st.ladder_at < LADDER_SPACING_MS))
+			return rung_out(owed.reason, '', ladder(owed.reason, down_gen, (owed.rung === 2) ? owed : null));
 	}
 
 	// 3. The path of the engine that runs, of the generation intended.
@@ -851,7 +915,7 @@ function step(uci, name) {
 				return server_change(text + '; ' + CYCLE_FAILED);
 			if (!ladder_due)
 				return out('dead_path', text);
-			return rung_out('dead_path', text + '; ', ladder());
+			return rung_out('dead_path', text + '; ', ladder('dead_path', down_gen));
 		}, sprintf('the engine (pid %d) did not end on its TERM, and its KILL could not be delivered (it may have ' +
 			'ended by itself just then); episode %d failed', tag.pid, n));
 	}
@@ -873,7 +937,7 @@ function step(uci, name) {
 	st.failed = 0;
 	st.cycle_done = true;
 	return rung_out('dead_path', sprintf('still no answer after the restart: episode %d failed; ', LADDER_EPISODES),
-		ladder());
+		ladder('dead_path', down_gen));
 }
 
 // One recovery step of process instance `name`: { reason, action } (both

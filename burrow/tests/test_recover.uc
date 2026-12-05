@@ -392,6 +392,156 @@ ok('the forced fetch fails: said, nothing reconciled, nothing lifted (the backof
 	index(r.action, 'the forced credential fetch failed') == 0 && sprintf('%J', acts()) == '[ "register { \\"force\\": true }" ]',
 	[ r, calls ]);
 
+// Another instance of the account is fetching its credentials when a rung
+// asks (the provider answers busy): the ladder is not spent, and the next
+// tick runs it, without another give-up.
+let busy_for = function(pred) {
+	let real = RC.io.register;
+	RC.io.register = function(uci, name, opts, prev) {
+		if (!pred(opts))
+			return real(uci, name, opts, prev);
+		push(calls, 'register ' + sprintf('%J', opts));
+		return { ok: false, error: { code: 'busy', message: 'the account\'s credentials are being fetched; try again shortly' } };
+	};
+	return function() { RC.io.register = real; };
+};
+let registers = () => filter(acts(), (c) => index(c, 'register') == 0);
+{
+	fresh();
+	let undo = busy_for((o) => true);
+	gives_up(G1);
+	r = tick(30);
+	let st = RC.state('main') || {};
+	ok('a rung answered busy is not spent: no ladder time recorded, looked at again the next tick',
+		r.reason == 'process_down' && st.ladder_at == null && st.rung == null && index(r.action || '', 'next tick') >= 0 &&
+		length(registers()) == 1, [ r, st, calls ]);
+	undo();
+	r = tick(30);
+	ok('the next tick runs the ladder, without another give-up', r.reason == 'process_down' &&
+		sprintf('%J', slice(acts(), 1)) == '[ "register { \\"force\\": true }", "lift", "reconcile" ]', [ r, calls ]);
+	r = tick(30);
+	ok('and once only', length(registers()) == 2, [ r, calls ]);
+}
+{
+	fresh();
+	world.scenario = 'network_down';
+	gives_up(G1);
+	tick(30);
+	world.scenario = 'ok';
+	r = tick(30);
+	engine(G1, 4101, '760', 0);
+	tick(30);
+	gives_up(G1);
+	r = tick(30);
+	ok('a rung that failed otherwise is spent: the next give-up within the hour runs no ladder',
+		length(registers()) == 1 && index(r.action, 'less than an hour ago') >= 0, [ r, calls ]);
+}
+{
+	fresh();
+	let undo = busy_for((o) => true);
+	r = two_episodes();
+	let st = RC.state('main') || {};
+	ok('the same for the ladder after two failed episodes', r.reason == 'dead_path' && st.ladder_at == null &&
+		index(r.action || '', 'next tick') >= 0, [ r, st ]);
+	undo();
+	r = tick(30);
+	ok('and the next tick runs it', r.reason == 'dead_path' && registers()[length(registers()) - 1] ==
+		'register { "force": true }' && type((RC.state('main') || {}).ladder_at) == 'int', [ r, calls ]);
+}
+{
+	fresh();
+	push(log, log_line(wall + 250, 'trusttunnel_client', 4111, 'proxy: Authorization Required (407)'));
+	let undo = busy_for((o) => o.new_app_id === true);
+	r = two_episodes();
+	let st = RC.state('main') || {};
+	ok('the second rung answered busy: the ladder is not spent either', st.ladder_at == null && st.rung == null &&
+		index(r.action || '', 'next tick') >= 0, [ r, st ]);
+	undo();
+}
+{
+	// The ladder was owed for G1; G2 is published and answers before the
+	// next tick: nothing is fetched for it.
+	fresh();
+	let undo = busy_for((o) => true);
+	gives_up(G1);
+	tick(30);
+	undo();
+	engine(G2, 6201, '1200', 0);
+	probe(true);
+	let n = length(registers());
+	r = tick(30);
+	let st = RC.state('main') || {};
+	ok('a ladder owed for a generation no longer intended is dropped: nothing fetched for the next one',
+		length(registers()) == n && st.ladder_owed == null, [ r, calls, st ]);
+}
+{
+	fresh();
+	push(log, log_line(wall + 250, 'trusttunnel_client', 4111, 'proxy: Authorization Required (407)'));
+	let undo = busy_for((o) => o.new_app_id === true);
+	two_episodes();
+	let n = length(registers());
+	tick(30);
+	tick(30);
+	tick(30);
+	let regs = slice(registers(), n);
+	ok('while the second rung is answered busy, each tick asks it again alone (the first rung is not fetched again)',
+		length(regs) == 3 && length(filter(regs, (c) => index(c, 'new_app_id') >= 0)) == 3, regs);
+	undo();
+	r = tick(30);
+	let st = RC.state('main') || {};
+	ok('once the account is free the second rung is fetched, and the ladder is spent',
+		index(r.action || '', 'new app id fetched') >= 0 && type(st.ladder_at) == 'int' && st.ladder_owed == null &&
+		length(registers()) == n + 4, [ r, st, slice(registers(), n) ]);
+}
+{
+	// The second rung is owed; before the next tick another operation
+	// stores a registration: the evidence is about the credentials of
+	// before, and no new app id is asked for.
+	fresh();
+	push(log, log_line(wall + 250, 'trusttunnel_client', 4111, 'proxy: Authorization Required (407)'));
+	let undo = busy_for((o) => o.new_app_id === true);
+	two_episodes();
+	undo();
+	reg_rec = { ...reg_rec, registered_at: wall + 1 };
+	let n = length(registers());
+	r = tick(30);
+	ok('an owed second rung after another operation stored a registration: no new app id asked for',
+		length(registers()) == n && index(r.action || '', 'another operation stored a registration') >= 0, [ r, calls ]);
+}
+{
+	// A debt as the state holds it after a give-up whose ladder was put off:
+	// it runs only while it reads (a known reason, rung 1, or rung 2 with the
+	// record's key), and never within the hour of a ladder.
+	const COM = require('burrow.common');
+	let owe = function(debt, ladder_ago_ms) {
+		fresh();
+		gives_up(G1);
+		let st = { down_seen: ps.instances.main.gave_up_at, ladder_owed: debt };
+		if (ladder_ago_ms != null)
+			st.ladder_at = mono - ladder_ago_ms;
+		COM.atomic_write(RUN + '/burrow/burrow_recover_main.json', sprintf('%J', st), 0o600);
+		let n = length(registers());
+		let r = tick(30);
+		return { fetched: length(registers()) - n, r: r, st: RC.state('main') || {} };
+	};
+	let o = owe({ reason: 'process_down', gen: G1, rung: 1 });
+	ok('an owed ladder that reads, for the generation intended: it runs, once', o.fetched == 1 &&
+		o.st.ladder_owed == null && type(o.st.ladder_at) == 'int', o);
+	o = owe({ reason: 'dead_path', gen: G1, rung: 1 }, 600000);
+	ok('the same with a ladder ten minutes before: nothing fetched, the debt gone', o.fetched == 0 &&
+		o.st.ladder_owed == null, o);
+	let odd = [
+		[ 'a reason no ladder runs for', { reason: 'registration_due', gen: G1, rung: 1 } ],
+		[ 'rung 3', { reason: 'process_down', gen: G1, rung: 3 } ],
+		[ 'rung 0', { reason: 'process_down', gen: G1, rung: 0 } ],
+		[ 'rung 2 without the record\'s key', { reason: 'process_down', gen: G1, rung: 2 } ]
+	];
+	for (let v in odd) {
+		o = owe(v[1]);
+		ok('an owed ladder of ' + v[0] + ': nothing fetched, the debt gone', o.fetched == 0 && o.st.ladder_owed == null, o);
+	}
+}
+
 // ── registration_expired: the renewal first ──────────────────────────────
 fresh();
 reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall - 10 }, registered_at: wall - 7 * 86400 };
@@ -429,6 +579,25 @@ ok('5 min on, the renewal is tried again', calls[length(calls) - 1] == 'register
 	(c) => c == 'register { }')) == 2, calls);
 ok('and failing again it waits twice as long', RC.state('main').renew_at - mono == 2 * RC.RENEW_RETRY_FIRST_MS,
 	RC.state('main'));
+// Another instance of the account is fetching its credentials (the
+// provider answers busy): not a failure, and looked at again the next tick.
+{
+	fresh();
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall - 10 }, registered_at: wall - 7 * 86400 };
+	let real = RC.io.register;
+	RC.io.register = function(uci, name, opts) {
+		push(calls, 'register ' + sprintf('%J', opts));
+		return { ok: false, error: { code: 'busy', message: 'the account\'s credentials are being fetched; try again shortly' } };
+	};
+	r = tick(30);
+	let st = RC.state('main') || {};
+	ok('a renewal answered busy is not counted as a failure: no wait recorded, nothing reconciled',
+		r.reason == 'registration_expired' && st.renew_fails == null && st.renew_at == null &&
+		sprintf('%J', calls) == '[ "register { }" ]' && index(r.action || '', 'next tick') >= 0, [ r, st, calls ]);
+	RC.io.register = real;
+	r = tick(30);
+	ok('the next tick renews', r.action == 'renewed' && length(filter(calls, (c) => c == 'register { }')) == 2, [ r, calls ]);
+}
 
 // ── never a rotation; the same whatever the pin, the watchdog, the servers ─
 let sequence = function(extra) {

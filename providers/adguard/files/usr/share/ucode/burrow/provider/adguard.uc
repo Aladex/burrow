@@ -32,6 +32,13 @@ const LICENSE_EVERY = 86400;
 const LICENSE_RETRY = 900;
 // A failed license read that would complete a sign-in is tried again sooner.
 const SIGNIN_RETRY = 30;
+// After a credential fetch the service did not answer (no answer, a rate
+// limit, its own trouble), the account waits: the service's Retry-After, or
+// 60 s doubling with each failure in a row; at most an hour either way.
+const CRED_RETRY_FIRST = 60;
+const CRED_RETRY_MOST = 3600;
+// A new application id is made at most once in this long.
+const APP_ID_EVERY = 86400;
 
 const fail = API.fail;
 function no_random() {
@@ -348,6 +355,244 @@ function logout(ctx) {
 	return ACCT.drop(ctx);
 }
 
+// ── account ──────────────────────────────────────────────────────────────
+
+// The plan, from the license read with the sign-in and once a day since:
+// premium when the license has a key (as the extension decides it), tier 1.
+// No device count: the service does not count the router's engines.
+function account_info(ctx) {
+	let wrong = account_call(ctx);
+	if (wrong)
+		return wrong;
+	let l = ACCT.load(ctx);
+	if (l.error)
+		return l.error;
+	let s = l.a.session;
+	if (s == null)
+		return fail('not_logged_in', 'sign in first');
+	let premium = s.license.key_present === true;
+	let acc = { plan: premium ? 'premium' : 'free', tier: premium ? 1 : 0 };
+	if (type(s.license.expires_at) == 'int' && s.license.expires_at > 0)
+		acc.expires_at = s.license.expires_at;
+	return { ok: true, account: acc };
+}
+
+// A request the service refuses with 401 ends the session it was sent for,
+// and only while the account is still what it was sent with: the session,
+// its vpn token and the application id (`gen`, its generation). One sent
+// with a vpn token the upkeep replaced, or an application id made anew,
+// meanwhile says nothing of the account now, whose caller looks again.
+function drop_session(ctx, epoch, token, gen) {
+	return ACCT.update(ctx, function(a) {
+		if (type(a.session) != 'object' || a.session.epoch !== epoch)
+			return { write: false, answer: fail('session_expired', 'the service no longer accepts this account\'s sign-in; sign in again') };
+		if (a.session.vpn_token !== token || a.app_id_gen !== gen)
+			return { write: false, answer: fail('busy', 'the account\'s vpn token or application id changed while they were used; try again') };
+		a.session = null;
+		a.cred = null;
+		return { write: true, answer: fail('session_expired', 'the service no longer accepts this account\'s sign-in; sign in again') };
+	});
+}
+
+// ── servers ──────────────────────────────────────────────────────────────
+
+function fetch_servers(ctx) {
+	let wrong = account_call(ctx);
+	if (wrong)
+		return wrong;
+	let l = ACCT.load(ctx);
+	if (l.error)
+		return l.error;
+	let s = l.a.session;
+	if (s == null)
+		return fail('not_logged_in', 'sign in to fetch the location list');
+	if (l.a.app_id == null)
+		return fail('provider', 'the account has no application id; sign in again');
+	let res = ctx.http(API.locations(l.a.app_id, s.vpn_token));
+	if (res.status == 401)
+		return drop_session(ctx, s.epoch, s.vpn_token, l.a.app_id_gen);
+	let r = API.read_locations(res);
+	if (r.error)
+		return r.error;
+	return { ok: true, servers: r.servers };
+}
+
+// ── credentials ──────────────────────────────────────────────────────────
+
+function cred_meta(c) {
+	return { expires_at: c.expires_at, refresh_at: c.expires_at - RENEW_MARGIN };
+}
+
+function app_version(ctx) {
+	let v = (type(ctx.options) == 'object') ? ctx.options.app_version : null;
+	return (type(v) == 'string' && match(v, /^[0-9][0-9.]{0,31}$/)) ? v : APP_VERSION;
+}
+
+// The revision of a pair: the first 16 hex digits of the SHA-256 of
+// [ username, password ] as JSON, so it changes exactly when the pair does,
+// whatever session or fetch it came from. The hash is the core's own
+// (burrow.engine), in ucode: the digest module is not on every router.
+function revision(username, password) {
+	return substr(require('burrow.engine').sha256(sprintf('%J', [ username, password ])), 0, 16);
+}
+
+// Whether the stored pair is the one for the account as it is now: of this
+// session, this application id and the session's current vpn token, with
+// more than two days left.
+function fresh_pair(a, now) {
+	let c = a.cred, s = a.session;
+	return c != null && s != null && c.session_epoch === s.epoch && c.app_id_gen === a.app_id_gen &&
+		c.username === s.vpn_token && c.expires_at - now > RENEW_MARGIN;
+}
+
+// What a caller is told while the account waits, by the code of the
+// failure it waits after: that code, in words of its own (never the
+// service's).
+const WAIT_TEXT = {
+	network: 'the account\'s credentials could not be fetched; they are fetched again shortly',
+	rate_limited: 'the account\'s credentials could not be fetched; they are fetched again shortly',
+	account_inactive: 'the service refuses the account\'s credentials: its license is not active; they are asked for again later',
+	provider: 'the service refused the account\'s credentials; they are asked for again later'
+};
+
+// The account's wait after a failed fetch, as { answer, write }, or null.
+// No wait is ever longer than the backoff's most: one that lies further
+// ahead (the clock was set back, or the record says so) is brought back to
+// that from `now` and stored (`write`), so it ends at most an hour after it
+// is first seen.
+function waiting(a, now) {
+	let at = a.retry.credentials_at;
+	if (!(type(at) == 'int' && now < at))
+		return null;
+	let write = false;
+	if (at - now > CRED_RETRY_MOST) {
+		at = now + CRED_RETRY_MOST;
+		a.retry.credentials_at = at;
+		write = true;
+	}
+	let code = (WAIT_TEXT[a.retry.credentials_code] != null) ? a.retry.credentials_code : 'network';
+	return { write: write, answer: fail(code, WAIT_TEXT[code], { retry_after: at - now }) };
+}
+
+// A fetch that failed, `e` its answer, makes the account wait: 60 s,
+// doubling with each failure in a row up to an hour, or the service's
+// Retry-After where it gives one (at most the hour). The answer keeps its
+// own code, now with the wait.
+function hold_off(a, res, e, now) {
+	let n = ((type(a.backoff.credentials_fails) == 'int') ? a.backoff.credentials_fails : 0) + 1;
+	let wait = CRED_RETRY_FIRST;
+	for (let i = 1; i < n && wait < CRED_RETRY_MOST; i++)
+		wait *= 2;
+	let ra = API.retry_after(res);
+	if (ra != null && ra > 0)
+		wait = ra;
+	if (wait > CRED_RETRY_MOST)
+		wait = CRED_RETRY_MOST;
+	a.backoff.credentials_fails = n;
+	a.retry.credentials_at = now + wait;
+	a.retry.credentials_code = e.error.code;
+	e.error.retry_after = wait;
+	return e;
+}
+
+// One fetch of the account's pair, for any caller (an instance, the upkeep):
+//   * a stored pair that is fresh is answered as it is, unless `force`;
+//   * every failure but a 401 makes the account wait (hold_off): no
+//     answer, a rate limit, the service's trouble, and a refusal that is an
+//     answer (a license that is not active, a 403, a 404, an answer without
+//     credentials) alike; while it waits, nobody asks the service, and
+//     `upkeep` (the replacement of a pair) is told there is nothing to do
+//     yet: that failure was answered when it happened;
+//   * one fetch at a time: a caller that finds one in flight is told `busy`
+//     (wait and look again);
+//   * `new_app_id` (the core's evidence that the engine is refused
+//     authorization) makes a new application id first, at most once a day,
+//     recorded before the request leaves; otherwise the fetch is a plain
+//     one;
+//   * an answer counts only while the session, the application id and the
+//     vpn token it was asked with are still the account's: the pair is then
+//     stored whole, replacing the old one in one write, and a 401 ends the
+//     session; an answer for a vpn token replaced meanwhile changes nothing
+//     (no pair, no session ended, no wait). Until a new pair is stored the
+//     old one is the one handed out.
+function fetch_pair(ctx, force, new_app_id, upkeep) {
+	let sent = null;
+	return ACCT.exchange(ctx, 'cred', {
+		reserve: function(a, now) {
+			if (a.session == null)
+				return { answer: fail('not_logged_in', 'sign in first') };
+			if (a.app_id == null)
+				return { answer: fail('provider', 'the account has no application id; sign in again') };
+			if (!force && fresh_pair(a, now))
+				return { answer: { ok: true, registration: cred_meta(a.cred), changed: false } };
+			let w = waiting(a, now);
+			if (w && upkeep)
+				return { write: w.write, answer: { ok: true } };
+			if (w)
+				return w;
+			if (ACCT.holds(ctx, a.inflight.cred, now))
+				return { answer: fail('busy', 'the account\'s credentials are being fetched; try again shortly') };
+			if (new_app_id && !(type(a.app_id_regen_at) == 'int' && now - a.app_id_regen_at <= APP_ID_EVERY)) {
+				let id = RND.string(ctx, 21);
+				if (id == null)
+					return { answer: fail('provider', 'no randomness could be had for a new application id; nothing was sent') };
+				a.app_id = id;
+				a.app_id_gen = a.app_id_gen + 1;
+				a.app_id_regen_at = now;
+			}
+			sent = a.session.vpn_token;
+			return { request: API.proxy_credentials(a.app_id, sent, app_version(ctx)), kind: 'cred',
+				bind: { epoch: a.session.epoch, app_id_gen: a.app_id_gen, token: ACCT.token_mark(sent) } };
+		},
+		apply: function(a, res, now) {
+			if (res.status == 401) {
+				a.session = null;
+				a.cred = null;
+				return fail('session_expired', 'the service no longer accepts this account\'s sign-in; sign in again');
+			}
+			// The session and the pair in use stay whatever the failure.
+			let r = API.transient(res) ? { error: API.failure(res, 'credentials') } : API.read_credentials(res, now);
+			if (r.error)
+				return hold_off(a, res, r.error, now);
+			let old = a.cred;
+			let changed = !(old && old.username === sent && old.password === r.password);
+			a.cred = { username: sent, password: r.password, revision: revision(sent, r.password),
+				session_epoch: a.session.epoch, app_id_gen: a.app_id_gen, expires_at: r.expires_at };
+			delete a.retry.credentials_at;
+			delete a.retry.credentials_code;
+			delete a.backoff.credentials_fails;
+			return { ok: true, registration: cred_meta(a.cred), changed: changed };
+		},
+		// The session, the application id or the vpn token changed
+		// meanwhile: the answer belongs to none of them; the caller looks
+		// again (the pair of a new token is fetched by the upkeep).
+		stale: function() {
+			return fail('busy', 'the account changed while its credentials were fetched; try again');
+		}
+	});
+}
+
+// The account's proxy credentials for an instance: what is stored while it
+// is fresh, otherwise a fetch (fetch_pair). opts: { force?, new_app_id? }.
+function register_key(ctx, key, prev, opts) {
+	let wrong = instance_call(ctx);
+	if (wrong)
+		return wrong;
+	if (key != null)
+		return fail('invalid_input', 'a process tunnel takes no key');
+	let force = (type(opts) == 'object' && opts.force === true);
+	let new_app_id = force && opts.new_app_id === true;
+	let l = ACCT.load(ctx);
+	if (l.error)
+		return l.error;
+	let a = l.a, now = ctx.now();
+	if (a.session == null)
+		return fail('not_logged_in', 'sign in first');
+	if (!force && fresh_pair(a, now))
+		return { ok: true, registration: cred_meta(a.cred), changed: false };
+	return fetch_pair(ctx, force, new_app_id);
+}
+
 // ── upkeep ───────────────────────────────────────────────────────────────
 
 // The daily license read: the plan, its expiry, and the vpn token, which the
@@ -400,8 +645,26 @@ function read_license(ctx) {
 	});
 }
 
+// A pair fetched with a vpn token the session no longer has is replaced at
+// once (fetch_pair: one at a time, honouring the account's wait), not at the
+// next renewal; until the new one is stored the old one is handed out.
+// Null when there is nothing to replace, the fetch went well, or there is
+// nothing to do yet (a fetch in flight, the account waiting after a failure
+// already answered); else the failure of the fetch it made.
+function replace_pair(ctx) {
+	let l = ACCT.load(ctx);
+	if (l.error)
+		return l.error;
+	let a = l.a, s = a.session, c = a.cred;
+	if (s == null || c == null || c.session_epoch !== s.epoch || c.username === s.vpn_token)
+		return null;
+	let r = fetch_pair(ctx, false, false, true);
+	return (r.ok === true || (r.ok === false && r.error.code == 'busy')) ? null : r;
+}
+
 // The daemon's tick: a sign-in under way is driven on (pending or
-// confirmed, whoever started it), and the license is read once a day. With
+// confirmed, whoever started it), the license is read once a day, and a pair
+// of a vpn token the service replaced is replaced at once. With
 // { force: true } the license is read now, whatever the last read was.
 function maintain(ctx, opts) {
 	let wrong = account_call(ctx);
@@ -428,146 +691,18 @@ function maintain(ctx, opts) {
 	if (!due) {
 		if (force && s == null)
 			return fail('not_logged_in', 'sign in first');
-		return signin || { ok: true };
+		return replace_pair(ctx) || signin || { ok: true };
 	}
 	let r = read_license(ctx);
 	if (!force && type(r) == 'object' && r.ok === false && r.error.code == 'busy')
 		r = { ok: true };
+	let f = replace_pair(ctx);
+	if (r.ok === true && f != null)
+		r = f;
 	return (r.ok === true && signin) ? signin : r;
 }
 
-// ── account ──────────────────────────────────────────────────────────────
-
-// The plan, from the license read with the sign-in and once a day since:
-// premium when the license has a key (as the extension decides it), tier 1.
-// No device count: the service does not count the router's engines.
-function account_info(ctx) {
-	let wrong = account_call(ctx);
-	if (wrong)
-		return wrong;
-	let l = ACCT.load(ctx);
-	if (l.error)
-		return l.error;
-	let s = l.a.session;
-	if (s == null)
-		return fail('not_logged_in', 'sign in first');
-	let premium = s.license.key_present === true;
-	let acc = { plan: premium ? 'premium' : 'free', tier: premium ? 1 : 0 };
-	if (type(s.license.expires_at) == 'int' && s.license.expires_at > 0)
-		acc.expires_at = s.license.expires_at;
-	return { ok: true, account: acc };
-}
-
-// A vpn token the service refuses ends the session it belongs to, and only
-// that one.
-function drop_session(ctx, epoch) {
-	ACCT.update(ctx, function(a) {
-		if (type(a.session) != 'object' || a.session.epoch !== epoch)
-			return { write: false };
-		a.session = null;
-		a.cred = null;
-		return { write: true };
-	});
-	return fail('session_expired', 'the service no longer accepts this account\'s sign-in; sign in again');
-}
-
-// ── servers ──────────────────────────────────────────────────────────────
-
-function fetch_servers(ctx) {
-	let wrong = account_call(ctx);
-	if (wrong)
-		return wrong;
-	let l = ACCT.load(ctx);
-	if (l.error)
-		return l.error;
-	let s = l.a.session;
-	if (s == null)
-		return fail('not_logged_in', 'sign in to fetch the location list');
-	if (l.a.app_id == null)
-		return fail('provider', 'the account has no application id; sign in again');
-	let res = ctx.http(API.locations(l.a.app_id, s.vpn_token));
-	if (res.status == 401)
-		return drop_session(ctx, s.epoch);
-	let r = API.read_locations(res);
-	if (r.error)
-		return r.error;
-	return { ok: true, servers: r.servers };
-}
-
-// ── credentials ──────────────────────────────────────────────────────────
-
-function cred_meta(c) {
-	return { expires_at: c.expires_at, refresh_at: c.expires_at - RENEW_MARGIN };
-}
-
-function app_version(ctx) {
-	let v = (type(ctx.options) == 'object') ? ctx.options.app_version : null;
-	return (type(v) == 'string' && match(v, /^[0-9][0-9.]{0,31}$/)) ? v : APP_VERSION;
-}
-
-// The account's proxy credentials: fetched when there are none for this
-// session and application id, when they have less than two days left, or
-// when the core forces it; otherwise what is stored. One fetch per account
-// at a time: a caller that finds one in flight is told `busy` (wait and look
-// again). The pair is stored whole with the vpn token it was fetched with,
-// and its revision is "<session epoch>.<n>": n counts the pairs of the
-// session and moves exactly when the pair changes, the epoch is drawn
-// anew by every sign-in.
-function register_key(ctx, key, prev, opts) {
-	let wrong = instance_call(ctx);
-	if (wrong)
-		return wrong;
-	if (key != null)
-		return fail('invalid_input', 'a process tunnel takes no key');
-	let force = (type(opts) == 'object' && opts.force === true);
-	let l = ACCT.load(ctx);
-	if (l.error)
-		return l.error;
-	let a = l.a, now = ctx.now();
-	if (a.session == null)
-		return fail('not_logged_in', 'sign in first');
-	let c = a.cred;
-	if (!force && c && c.session_epoch === a.session.epoch && c.app_id_gen === a.app_id_gen &&
-	    c.expires_at - now > RENEW_MARGIN)
-		return { ok: true, registration: cred_meta(c), changed: false };
-	let sent = null;
-	return ACCT.exchange(ctx, 'cred', {
-		reserve: function(a, now) {
-			if (a.session == null)
-				return { answer: fail('not_logged_in', 'sign in first') };
-			if (a.app_id == null)
-				return { answer: fail('provider', 'the account has no application id; sign in again') };
-			if (ACCT.holds(ctx, a.inflight.cred, now))
-				return { answer: fail('busy', 'the account\'s credentials are being fetched; try again shortly') };
-			sent = a.session.vpn_token;
-			return { request: API.proxy_credentials(a.app_id, sent, app_version(ctx)), kind: 'cred',
-				bind: { epoch: a.session.epoch, app_id_gen: a.app_id_gen } };
-		},
-		apply: function(a, res, now) {
-			if (res.status == 401) {
-				a.session = null;
-				a.cred = null;
-				return fail('session_expired', 'the service no longer accepts this account\'s sign-in; sign in again');
-			}
-			let r = API.read_credentials(res, now);
-			if (r.error)
-				return r.error;
-			let s = a.session, old = a.cred;
-			let changed = !(old && old.session_epoch === s.epoch && old.username === sent && old.password === r.password);
-			if (changed)
-				s.cred_seq = (s.cred_seq || 0) + 1;
-			a.cred = { username: sent, password: r.password,
-				revision: changed ? sprintf('%d.%d', s.epoch, s.cred_seq) : old.revision,
-				session_epoch: s.epoch, app_id_gen: a.app_id_gen, expires_at: r.expires_at };
-			return { ok: true, registration: cred_meta(a.cred), changed: changed };
-		},
-		// The session or the application id changed meanwhile: these
-		// credentials belong to neither; the caller looks again.
-		stale: function() {
-			return fail('busy', 'the account changed while its credentials were fetched; try again');
-		}
-	});
-}
+// ── an instance's credentials ────────────────────────────────────────────
 
 // Nothing is held at the service per instance: the credentials are the
 // account's.
