@@ -808,3 +808,163 @@ for (const [ what, other, title ] of [
 		assert.deepEqual(view.rpcCalls.filter((c) => c.method === 'login').map((c) => c.args[0]), [ PID ]);
 	});
 }
+
+// ── a step that runs by itself: the hooks a plugin drives it with ────────
+// A sign-in confirmed elsewhere (a code shown here, confirmed in a browser)
+// is asked about on a timer while its dialog is open: the plugin learns
+// whether the dialog is still showing this sign-in (api.open()), can close
+// it (api.close()), can answer that nothing changed ({ wait: true }), and
+// names the dialog's two buttons for its steps (loginLabels).
+
+test('{ wait: true }: the attempt ends, nothing is redrawn and the step stays', async () => {
+	const { ctx, plugin, attempts, btn } = openLogin({ step: 'confirm' });
+	let drawn = 0;
+	const render = plugin.renderLogin;
+	plugin.renderLogin = function (api) { drawn++; return render.call(this, api); };
+	press(btn);
+	await attempts[0].resolve({ wait: true });
+	assert.equal(drawn, 0, 'the dialog body was redrawn for an answer that changed nothing');
+	assert.equal(ctx.loginRec(PID).inFlight, 0, 'the attempt was left on the wire');
+	assert.equal(ctx.loginRec(PID).step, 'confirm');
+	assert.equal(ctx.loginRec(PID).cooldownUntil, 0, 'an answer that changed nothing opened a pause');
+	assert.ok(!btn.disabled);
+	assert.equal(text(ctx.loginErr), '');
+});
+
+test('api.open() is true while this sign-in\'s dialog is on screen, and false once it is closed', async () => {
+	const { view, ctx, modal } = openLogin();
+	const api = ctx.loginApi(PID);
+	assert.equal(api.open(), true);
+	cancelOf(modal).attrs.click(EV);
+	assert.equal(api.open(), false, 'Cancel closed the dialog, but the sign-in still reads as on screen');
+	ctx.showLoginModal(PID, '');
+	assert.equal(ctx.loginApi(PID).open(), true, 'a reopened dialog reads as closed');
+	assert.equal(lastModal(view).open, true);
+});
+
+test('api.open() is false once the sign-in has finished and its dialog closed', async () => {
+	const { view, ctx, attempts, btn } = openLogin();
+	const api = ctx.loginApi(PID);
+	press(btn);
+	await attempts[0].resolve({ ok: true });
+	assert.equal(lastModal(view).open, false);
+	assert.equal(api.open(), false);
+});
+
+test('api.close() closes the dialog the way Cancel does', () => {
+	const { view, ctx } = openLogin();
+	const api = ctx.loginApi(PID);
+	api.close();
+	assert.equal(lastModal(view).open, false);
+	assert.equal(api.open(), false);
+});
+
+test('api.close() from a sign-in no longer on screen leaves the dialog shown since alone', () => {
+	const { view, ctx, modal } = openLogin();
+	const stale = ctx.loginApi(PID);
+	cancelOf(modal).attrs.click(EV);
+	ctx.accts.acme2 = F.account({ id: 'acme2', label: 'Family', session: { logged_in: false } });
+	ctx.accountIds.push('acme2');
+	ctx.showLoginModal('acme2', '');
+	assert.equal(stale.open(), false, 'another account\'s dialog reads as this sign-in\'s');
+	stale.close();
+	assert.equal(lastModal(view).open, true, 'a stale close() shut another account\'s dialog');
+});
+
+test('an api from a dialog closed since cannot ask, close or read as open in the same account\'s dialog opened again', async () => {
+	const { view, ctx, modal, attempts } = openLogin();
+	const stale = ctx.loginApi(PID);
+	cancelOf(modal).attrs.click(EV);
+	ctx.showLoginModal(PID, '');
+	const shown = lastModal(view);
+	assert.equal(stale.open(), false, 'the closed dialog reads as the one on screen');
+	assert.equal(ctx.loginApi(PID).open(), true);
+	await stale.submit();
+	assert.equal(attempts.length, 0, 'the closed dialog started an attempt in the new one');
+	stale.close();
+	assert.equal(shown.open, true, 'the closed dialog closed the new one');
+	ctx.loginApi(PID).submit();
+	assert.equal(attempts.length, 1, 'the dialog on screen could not ask');
+	await attempts[0].resolve({ wait: true });
+});
+
+test('api.abandon(): the attempt its dialog started changes nothing when it answers, even after a reopen', async () => {
+	const { view, ctx, attempts, btn, plugin } = openLogin();
+	let drawn = 0;
+	const render = plugin.renderLogin;
+	plugin.renderLogin = function (api) { drawn++; return render.call(this, api); };
+	const api = ctx.loginApi(PID);
+	press(btn);
+	api.abandon();
+	assert.equal(ctx.loginRec(PID).inFlight, 0, 'the abandoned attempt is still on the wire');
+	assert.ok(!btn.disabled, 'the button stayed busy for an abandoned attempt');
+	api.close();
+	ctx.showLoginModal(PID, '');
+	drawn = 0;
+	await attempts[0].resolve({ next: { step: 'code', data: { hint: 'x' } } });
+	assert.equal(drawn, 0, 'the abandoned attempt\'s step was drawn');
+	assert.equal(ctx.loginRec(PID).step, '');
+	assert.equal(lastModal(view).open, true);
+});
+
+test('api.abandon() from a dialog closed since leaves the attempt of the one shown now alone', async () => {
+	const { view, ctx, modal, attempts } = openLogin();
+	const stale = ctx.loginApi(PID);
+	cancelOf(modal).attrs.click(EV);
+	ctx.showLoginModal(PID, '');
+	press(goOf(lastModal(view)));
+	const attempt = ctx.loginRec(PID).inFlight;
+	assert.ok(attempt, 'no attempt in the dialog shown now');
+	stale.abandon();
+	assert.equal(ctx.loginRec(PID).inFlight, attempt, 'a closed dialog abandoned the attempt of the one shown now');
+	await attempts[0].resolve({ wait: true });
+});
+
+test('loginLabels names the two buttons for the step; without it they stay Continue and Cancel', async () => {
+	const plain = openLogin();
+	assert.equal(text(plain.btn), 'Continue');
+	assert.equal(text(cancelOf(plain.modal)), 'Cancel');
+
+	const { view, ctx, plugin } = makeLogin({}, 25);
+	plugin.loginLabels = (api) => (api.step === 'confirm' ? { submit: 'Check now', close: 'Close' }
+		: { submit: 'Get a code' });
+	const attempts = [];
+	plugin.submitLogin = function () {
+		const d = deferred();
+		attempts.push(d);
+		return d.promise;
+	};
+	ctx.showLoginModal(PID, '');
+	const modal = lastModal(view);
+	assert.equal(text(goOf(modal)), 'Get a code');
+	assert.equal(text(cancelOf(modal)), 'Cancel', 'a label the plugin did not give changed');
+	press(goOf(modal));
+	assert.match(text(goOf(modal)), /Signing in/, 'the busy state lost its wording');
+	attempts[0].resolve({ next: { step: 'confirm', data: {} } });
+	await sleep(0);
+	assert.equal(text(goOf(modal)), 'Check now', 'the label of the new step was not taken');
+	assert.equal(text(cancelOf(modal)), 'Close');
+});
+
+test('a sign-in in progress without a session: the plugin\'s action for it is on the account row', () => {
+	const view = loadView({});
+	const ctx = F.ctxWith(view.spec);
+	const plugin = ctx.accountPlugin(PID);
+	plugin.statusAction = (action) => (action === 'device_pending'
+		? { label: 'Show code', detail: 'sign-in in progress', explain: 'Confirm it in a browser.', handler: () => {} }
+		: null);
+	ctx.accts[PID].session = { logged_in: false, pending_action: 'device_pending' };
+	const st = ctx.accountStatus(PID);
+	assert.equal(st.short, 'sign-in in progress');
+	assert.deepEqual(st.actions.map((a) => a.label), [ 'Show code' ]);
+	assert.equal(st.explain, 'Confirm it in a browser.');
+});
+
+test('a pending action the plugin does not know leaves the plain sign-in in place', () => {
+	const view = loadView({});
+	const ctx = F.ctxWith(view.spec);
+	ctx.accts[PID].session = { logged_in: false, pending_action: 'device_pending' };
+	const st = ctx.accountStatus(PID);
+	assert.equal(st.short, 'not signed in');
+	assert.deepEqual(st.actions.map((a) => a.label), [ 'Sign in' ]);
+});

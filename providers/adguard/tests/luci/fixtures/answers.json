@@ -1,0 +1,147 @@
+{
+	"session_signed_out": {
+		"account_id": "adguard1",
+		"action": "login",
+		"logged_in": false,
+		"provider": "adguard"
+	},
+	"start": {
+		"next": {
+			"data": {
+				"expires_at": {
+					"from_now": 1799
+				},
+				"interval": 10,
+				"user_code": "ADG-0001",
+				"verification_uri": "https://auth.adguard.io/device_code",
+				"verification_uri_complete": "https://auth.adguard.io/device_code?user_code=ADG-0001"
+			},
+			"step": "confirm"
+		},
+		"ok": false
+	},
+	"session_pending": {
+		"account_id": "adguard1",
+		"logged_in": false,
+		"pending_action": "device_pending",
+		"provider": "adguard"
+	},
+	"poll_pending": {
+		"next": {
+			"data": {
+				"expires_at": {
+					"from_now": 1789
+				},
+				"interval": 10,
+				"user_code": "ADG-0001",
+				"verification_uri": "https://auth.adguard.io/device_code",
+				"verification_uri_complete": "https://auth.adguard.io/device_code?user_code=ADG-0001"
+			},
+			"step": "confirm"
+		},
+		"ok": false
+	},
+	"resume": {
+		"next": {
+			"data": {
+				"expires_at": {
+					"from_now": 1789
+				},
+				"interval": 10,
+				"user_code": "ADG-0001",
+				"verification_uri": "https://auth.adguard.io/device_code",
+				"verification_uri_complete": "https://auth.adguard.io/device_code?user_code=ADG-0001"
+			},
+			"step": "confirm"
+		},
+		"ok": false
+	},
+	"poll_confirmed": {
+		"ok": true
+	},
+	"session_signed_in": {
+		"account_id": "adguard1",
+		"expires_at": {
+			"from_now": 2628000
+		},
+		"logged_in": true,
+		"provider": "adguard",
+		"session_epoch": 1
+	},
+	"account_premium": {
+		"account": {
+			"expires_at": {
+				"from_now": 31536000
+			},
+			"license_status": "VALID",
+			"max_devices": 10,
+			"plan": "premium",
+			"tier": 1
+		},
+		"ok": true
+	},
+	"resume_none": {
+		"code": "bad_credentials",
+		"error": "no sign-in is in progress; start again",
+		"ok": false
+	},
+	"poll_slow_down": {
+		"next": {
+			"data": {
+				"expires_at": {
+					"from_now": 1779
+				},
+				"interval": 15,
+				"user_code": "ADG-0001",
+				"verification_uri": "https://auth.adguard.io/device_code",
+				"verification_uri_complete": "https://auth.adguard.io/device_code?user_code=ADG-0001"
+			},
+			"step": "confirm"
+		},
+		"ok": false
+	},
+	"poll_denied": {
+		"code": "bad_credentials",
+		"error": "sign-in refused by the service: The user denied the request; start again",
+		"ok": false
+	},
+	"poll_expired_at_service": {
+		"code": "bad_credentials",
+		"error": "sign-in refused by the service: The device code has expired; start again",
+		"ok": false
+	},
+	"poll_past_expiry": {
+		"code": "bad_credentials",
+		"error": "the sign-in code expired; start again",
+		"ok": false
+	},
+	"cancel": {
+		"code": "not_logged_in",
+		"error": "the sign-in was cancelled",
+		"ok": false
+	},
+	"account_free": {
+		"account": {
+			"expires_at": {
+				"from_now": 31536000
+			},
+			"license_status": "VALID",
+			"max_devices": 10,
+			"plan": "free",
+			"tier": 0
+		},
+		"ok": true
+	},
+	"account_limit": {
+		"account": {
+			"expires_at": {
+				"from_now": 31536000
+			},
+			"license_status": "LIMIT_EXCEEDED",
+			"max_devices": 3,
+			"plan": "premium",
+			"tier": 1
+		},
+		"ok": true
+	}
+}

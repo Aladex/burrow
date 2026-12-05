@@ -106,6 +106,14 @@ define Package/burrow-adguard/install
 
 	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/provider/adguard
 	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/provider/adguard/*.uc $(1)/usr/share/ucode/burrow/provider/adguard/
+
+	# The LuCI plugin: the sign-in with a code, the account line, the
+	# provider's labels and an instance's connection settings. A plain file
+	# under the web root, inert without LuCI: luci-app-burrow loads it when
+	# it is installed, and nothing here depends on it.
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/burrow/provider
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/burrow/provider/adguard.js \
+		$(1)/www/luci-static/resources/burrow/provider/
 endef
 
 $(eval $(call BuildPackage,burrow-adguard))

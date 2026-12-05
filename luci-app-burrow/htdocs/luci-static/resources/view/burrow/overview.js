@@ -2063,8 +2063,25 @@ return view.extend({
 	//
 	//   { ok: true }                 signed in
 	//   { next: { step, data } }     another step needs the user (a code)
+	//   { wait: true }               nothing changed: the step goes on as
+	//                                it is drawn (a code still waiting to
+	//                                be confirmed elsewhere)
 	//   { error, local?, retry_after? }  refused; `local` when nothing left
 	//                                the browser (an empty field)
+	//
+	// A step that runs by itself (a code confirmed in another browser, asked
+	// about on a timer) stops when its dialog is closed: api.open() says
+	// whether it is still on screen, and api.close() closes it. Both, and
+	// api.submit(), belong to the dialog the api was made for: once that one
+	// is closed they do nothing, even after the same account's dialog is
+	// opened again (that is another dialog, with its own api).
+	// api.abandon() drops the attempt this dialog started that is still on
+	// the wire (a sign-in the provider has just been told to cancel): its
+	// answer, when it comes, changes nothing, whichever dialog is shown by
+	// then. Only closing keeps such an answer: it is drawn into the dialog
+	// opened again, as before. A plugin may
+	// name the dialog's two buttons for each step: loginLabels(api) answers
+	// { submit?, close? }, Continue and Cancel otherwise.
 	//
 	// A rejection or a throw is a failure too. Everything about pacing lives
 	// here, so every provider's sign-in is paced alike.
@@ -2091,6 +2108,9 @@ return view.extend({
 		var self = this;
 		var lg = this.loginRec(aid);
 		var a = this.acct(aid) || {};
+		// Each dialog shown is a new run; an api answers for its own only.
+		var run = this.loginRun;
+		var shown = function () { return self.loginShown === aid && self.loginRun === run; };
 		return {
 			provider: a.provider || '',
 			account: { id: aid, label: this.accountLabel(aid) },
@@ -2098,7 +2118,24 @@ return view.extend({
 			data: lg.data,
 			state: lg.scratch,
 			nodes: nodes,
-			submit: function () { return self.submitLogin(); },
+			submit: function () { return shown() ? self.submitLogin() : Promise.resolve(); },
+			// Whether the dialog this api was made for is the one on screen.
+			open: shown,
+			// Close it, as its Cancel button does; one closed already, or any
+			// dialog shown since (this account's again, or another's), is
+			// left alone.
+			close: function () {
+				if (shown())
+					self.cancelLogin();
+			},
+			abandon: function () {
+				var rec = self.loginRec(aid);
+				if (!rec.inFlight || rec.inFlightRun !== run)
+					return;
+				rec.inFlight = 0;
+				if (shown())
+					self.setLoginState('ready');
+			},
 			login: function (payload) {
 				return callLogin(aid, payload).then(function (res) {
 					if (typeof res === 'number')
@@ -2120,6 +2157,8 @@ return view.extend({
 		if (!lg.step)
 			lg.data = null;
 		this.loginAid = aid;
+		this.loginShown = aid;
+		this.loginRun = (this.loginRun || 0) + 1;
 		this.loginErr = E('div', { class: 'bw-err' });
 		// Everything the dialog is made of lives on the view and nothing here
 		// is captured in a closure: a step still pending when the user closes
@@ -2128,14 +2167,15 @@ return view.extend({
 		this.loginBody = E('div', {});
 		this.loginBtn = E('button', { class: 'cbi-button cbi-button-apply bw-login-go',
 			click: L.bind(this.submitLogin, this) }, nodes(_('Continue')));
+		this.loginCancelBtn = E('button', { class: 'cbi-button bw-login-cancel',
+			click: L.bind(this.cancelLogin, this) }, nodes(_('Cancel')));
 		this.resumeLoginState();
 		this.renderLoginBody();
 
 		ui.showModal(_('Sign in to %s').format(this.accountTitle(aid)), [
 			this.loginBody,
 			E('div', { class: 'right' }, nodes([
-				E('button', { class: 'cbi-button bw-login-cancel',
-					click: L.bind(this.cancelLogin, this) }, nodes(_('Cancel'))),
+				this.loginCancelBtn,
 				' ',
 				this.loginBtn
 			]))
@@ -2152,6 +2192,26 @@ return view.extend({
 		else
 			form = E('p', {}, nodes(_('This provider has no sign-in form in this web interface.')));
 		dom.content(this.loginBody, nodes([ this.loginErr, form ]));
+		if (this.loginCancelBtn)
+			dom.content(this.loginCancelBtn, nodes(this.loginLabel('close') || _('Cancel')));
+		if (this.loginState === 'ready')
+			this.setLoginState('ready');
+	},
+
+	// The plugin's name for one of the dialog's two buttons ('submit',
+	// 'close') as the sign-in stands now, or null. Asked again each time the
+	// button is drawn, so a step the plugin has ended by itself (a code that
+	// expired) can say what pressing it does next.
+	loginLabel: function (k) {
+		var pl = this.accountPlugin(this.loginAid);
+		if (!pl || typeof pl.loginLabels !== 'function')
+			return null;
+		try {
+			var lb = pl.loginLabels(this.loginApi(this.loginAid));
+			return (lb && typeof lb[k] === 'string' && lb[k]) ? lb[k] : null;
+		} catch (e) {
+			return null;
+		}
 	},
 
 	submitLogin: function (ev) {
@@ -2167,6 +2227,7 @@ return view.extend({
 		// so a resolution that arrives after the page has moved on cannot
 		// speak for a newer attempt.
 		var attempt = lg.inFlight = ++lg.attempt;
+		lg.inFlightRun = this.loginRun;
 		this.setLoginState('busy');
 		dom.content(this.loginErr, []);
 		var failFor = function (msg, local, retryAfter) {
@@ -2188,6 +2249,10 @@ return view.extend({
 			return;   // the safety net in runLoginAttempt settles it
 		if (out.error != null)
 			return failFor(out.error, !!out.local, out.retry_after);
+		if (out.wait === true) {
+			this.settleLogin(aid, attempt);
+			return;
+		}
 		if (out.next && out.next.step) {
 			if (!this.settleLogin(aid, attempt))
 				return;
@@ -2205,6 +2270,8 @@ return view.extend({
 			lg.scratch = {};
 			if (this.loginAid === aid)
 				ui.hideModal();
+			if (this.loginShown === aid)
+				this.loginShown = null;
 			this.notice(_('Signed in to %s.').format(this.accountTitle(aid)), 'info', 4000);
 			return this.afterLoginReported(aid);
 		}
@@ -2215,6 +2282,7 @@ return view.extend({
 	// stops; the deadline lives on the sign-in and is picked up on reopen.
 	cancelLogin: function () {
 		clearTimeout(this.loginCooldownTimer);
+		this.loginShown = null;
 		ui.hideModal();
 	},
 
@@ -2314,7 +2382,7 @@ return view.extend({
 		else if (state === 'cooldown')
 			dom.content(btn, nodes(label || _('Please wait…')));
 		else
-			dom.content(btn, nodes(_('Continue')));
+			dom.content(btn, nodes(this.loginLabel('submit') || _('Continue')));
 	},
 
 	// Count the pause down in the button's label, so the wait is something
@@ -4154,13 +4222,17 @@ return view.extend({
 			return out;
 		}
 		out.attention = true;
+		// What the provider says the account needs: its action, or, with no
+		// session to act on, a sign-in still under way (pending_action:
+		// a code waiting to be confirmed elsewhere).
+		var pending = (st.action && st.action !== 'login') ? st.action : st.pending_action;
 		if (st.action === 'second_factor') {
 			out.led = 'bw-led-warn';
 			out.short = _('second factor required');
 			out.explain = _('The password was accepted. Enter the code from your authenticator to finish signing in.');
 			out.actions.push(signIn(_('Enter code'), 'second_factor'));
-		} else if (st.action && st.action !== 'login' && this.statusAction(aid, st.action)) {
-			var sa = this.statusAction(aid, st.action);
+		} else if (pending && this.statusAction(aid, pending)) {
+			var sa = this.statusAction(aid, pending);
 			out.led = 'bw-led-warn';
 			out.short = sa.detail || sa.label;
 			out.explain = sa.explain || null;

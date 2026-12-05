@@ -215,6 +215,8 @@ ok('package: it adds no user (the engine user is the core\'s)', field(MK, 'USERI
 ok('package: it installs the module and every helper',
 	index(MK || '', './files/usr/share/ucode/burrow/provider/adguard.uc $(1)/usr/share/ucode/burrow/provider/') >= 0 &&
 	index(MK || '', './files/usr/share/ucode/burrow/provider/adguard/*.uc $(1)/usr/share/ucode/burrow/provider/adguard/') >= 0);
+ok('package: and the LuCI plugin, under the web root luci-app-burrow loads plugins from',
+	index(MK || '', './htdocs/luci-static/resources/burrow/provider/adguard.js \\\n\t\t$(1)/www/luci-static/resources/burrow/provider/') >= 0);
 
 // The scan itself bites: an exec call and a path are seen when present.
 let probe = code_of("let r = ctx.exec([ 'openssl', 'genpkey' ]); // ctx.exec in a comment\nlet p = '/usr/bin/curl';\n");

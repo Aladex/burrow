@@ -152,6 +152,39 @@ function by_city(list, city) {
 	ok('a free license: tier 0', r2 && r2.ok === true && r2.account.tier == 0 && r2.account.plan == 'free', r2);
 	ok('account_info in an instance context is invalid_input', code_of(h2.P.account_info(h2.I())) == 'invalid_input');
 }
+{
+	// What the stored license says of itself, read with the sign-in or the
+	// daily license read: its status and how many devices it allows. No
+	// request, and nothing the license does not say.
+	let h = H.make();
+	h.signin();
+	let n0 = length(h.w.log);
+	let r = h.P.account_info(h.A());
+	ok('the license\'s status and its devices allowed are reported, with no request',
+		r.ok === true && r.account.license_status == 'VALID' && r.account.max_devices == 10 && length(h.w.log) == n0, r);
+	let h2 = H.make();
+	h2.w.license.status = 'LIMIT_EXCEEDED';
+	h2.w.license.max_devices = 3;
+	h2.signin();
+	let r2 = h2.P.account_info(h2.A());
+	ok('a license over its device limit (the sign-in still holds) says so', r2.ok === true &&
+		r2.account.license_status == 'LIMIT_EXCEEDED' && r2.account.max_devices == 3, r2);
+	for (let v in [
+		[ 'no device count', null, 'VALID' ], [ 'a device count of 0', 0, 'VALID' ],
+		[ 'a device count that is not a number', '10', 'VALID' ], [ 'a negative device count', -2, 'VALID' ],
+		[ 'a status that is not the service\'s word', 10, 'valid; rm' ], [ 'a status in lower case', 10, 'valid' ]
+	]) {
+		let a = h.acct();
+		a.session.license.max_devices = v[1];
+		a.session.license.status = v[2];
+		h.put(a);
+		let rv = h.P.account_info(h.A());
+		let want_max = (v[1] === 10) ? 10 : null, want_status = (v[2] == 'VALID') ? 'VALID' : null;
+		ok('a stored license with ' + v[0] + ': that field is null, never a guess, and the plan stays',
+			rv.ok === true && rv.account.max_devices === want_max && rv.account.license_status === want_status &&
+			rv.account.plan == 'premium', rv);
+	}
+}
 
 // ── credentials ──────────────────────────────────────────────────────────
 {

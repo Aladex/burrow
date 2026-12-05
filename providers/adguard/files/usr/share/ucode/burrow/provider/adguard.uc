@@ -368,7 +368,11 @@ function logout(ctx) {
 
 // The plan, from the license read with the sign-in and once a day since:
 // premium when the license has a key (as the extension decides it), tier 1.
-// No device count: the service does not count the router's engines.
+// With it what the license says of itself: its status (LIMIT_EXCEEDED: the
+// service counts more devices than the license allows; the sign-in holds)
+// and the devices it allows, each null when the stored license does not say
+// it plainly. No count of devices in use: the service does not count the
+// router's engines.
 function account_info(ctx) {
 	let wrong = account_call(ctx);
 	if (wrong)
@@ -383,6 +387,9 @@ function account_info(ctx) {
 	let acc = { plan: premium ? 'premium' : 'free', tier: premium ? 1 : 0 };
 	if (type(s.license.expires_at) == 'int' && s.license.expires_at > 0)
 		acc.expires_at = s.license.expires_at;
+	let st = s.license.status, max = s.license.max_devices;
+	acc.license_status = (type(st) == 'string' && match(st, /^[A-Z_]{1,32}$/)) ? st : null;
+	acc.max_devices = (type(max) == 'int' && max > 0) ? max : null;
 	return { ok: true, account: acc };
 }
 
