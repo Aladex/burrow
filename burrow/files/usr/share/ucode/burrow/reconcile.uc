@@ -18,8 +18,9 @@
 //        3. the profile invalid;
 //        4. the uplink unsupported or unresolved;
 //        5. the engine user's preflight failed;
-//        6. not ready to attach: no TUN owned by the engine user, up, with
-//           its MTU;
+//        6. not ready to attach: the TUN, which the core makes when it is
+//           missing (burrow.tun), cannot be made ready, or is not owned by
+//           the engine user, up, with its MTU;
 //        7. backed off: the intent names the generation it holds out (the
 //           one rules 8 and 9 would run), none when they could run none;
 //        8. a package that conflicts with the engine installed (it stops a
@@ -84,6 +85,13 @@ const io = {
 	route_device: function(addr) { return _routing.route_device('-4', addr); },
 	netifd_dump: function() { return _routing.netifd_dump(); },
 	uplink_envelope: function(dev, proto) { return _routing.uplink_envelope(dev, proto); },
+	// The TUN of `iface` made ready by the core (burrow.tun ensure), as the
+	// configuration says: { ok } or { ok: false, why }.
+	ensure_tun: function(uci, iface, uid) {
+		let TUN = require('burrow.tun');
+		let w = TUN.want_of(uci, iface, uid);
+		return (w.why != null) ? { ok: false, why: w.why } : TUN.ensure(iface, w);
+	},
 	publish: function(caller) { return PUB.publish('update', { caller: caller }); },
 	activate: function(name, opts) { return A.activate(name, opts); },
 	reset_activation: function(name) { A.reset_backoff(name); },
@@ -168,19 +176,24 @@ function endpoint_of(uci, iface) {
 	return { tunnel: t, mtu: (mtu != null && match('' + mtu, /^[0-9]+$/)) ? int(mtu) : DEFAULT_MTU };
 }
 
-// The uplink to `addr`: { bound_if, envelope } or { why }.
-function uplink_of(addr) {
+// The uplink to `addr`: { bound_if, envelope } or { why }. `uci`: the
+// configuration that tells burrow's process tunnels apart (a cursor of its
+// own when none is given).
+function uplink_of(addr, uci) {
 	let dev = io.route_device(addr);
 	if (dev == null || !_common.validate_device(dev))
 		return { why: 'no route to the endpoint ' + addr };
-	let proto = null;
+	let proto = null, tunnel = false;
 	let data = io.netifd_dump();
 	for (let ifc in ((type(data) == 'object' && type(data.interface) == 'array') ? data.interface : []))
-		if (type(ifc) == 'object' && ifc.up === true && ifc.l3_device == dev)
+		if (type(ifc) == 'object' && ifc.up === true && ifc.l3_device == dev) {
 			proto = ifc.proto;
+			if (_tunnel.is_tunnel_ifc(ifc, uci))
+				tunnel = true;
+		}
 	if (proto == null)
 		return { why: 'the device ' + dev + ' toward the endpoint is no uplink netifd runs' };
-	if (_tunnel.is_tunnel_proto(proto))
+	if (tunnel)
 		return { why: 'the endpoint is reached through a tunnel (' + dev + ')' };
 	let env = io.uplink_envelope(dev, proto);
 	if (type(env) != 'object' || env.why != null || type(env.elements) != 'array')
@@ -276,14 +289,20 @@ function decide(uci, name) {
 	let ep = endpoint_of(uci, iface);
 	if (ep.why != null)
 		return stop('uplink unresolved: ' + ep.why);
-	let up = uplink_of(ep.tunnel.endpoint_host);
+	let up = uplink_of(ep.tunnel.endpoint_host, uci);
 	if (up.why != null)
 		return stop('uplink unsupported: ' + up.why);
 	// 5.
 	let user = E.preflight(E.ENGINE_USER);
 	if (user.why != null)
 		return stop('preflight: ' + user.why);
-	// 6.
+	// 6. The TUN is the core's (burrow.tun): made when it is missing (a
+	// boot, a deletion since), its address, rule and route put back, and
+	// nothing put on a device of that name that is not ours.
+	let tw = io.ensure_tun(uci, iface, user.uid);
+	if (type(tw) != 'object' || tw.ok !== true)
+		return stop('not ready to attach: ' + ((type(tw) == 'object' && tw.why != null) ? tw.why :
+			'the TUN could not be made ready'));
 	let why = attach_why(iface, user.uid, ep.mtu);
 	if (why != null)
 		return stop('not ready to attach: ' + why);

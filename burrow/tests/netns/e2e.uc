@@ -125,11 +125,37 @@ function uid_of_pid(pid) {
 	return m ? int(m[1]) : null;
 }
 // ── netifd (the model) ──────────────────────────────────────────────────
-// What it put in the kernel from the configuration (policy rules, routes)
-// and which interfaces are up; each reload takes back what the last one
-// put and puts what the configuration says now, as netifd's reload does
-// for its own.
-let NM = { rules: [], routes: [], up: {} };
+// netifd as the core meets it on OpenWrt 24.10 (netifd 7901e66), with the
+// real kernel underneath:
+//
+//   * it knows its built-in protocols and the handlers it found when it
+//     started. It started before burrow was installed and is never
+//     restarted here (NM.restarts): no protocol of burrow's. An interface of
+//     a protocol it does not know never comes up;
+//   * a reload re-reads the configuration: what it put from it (the stamped
+//     rules and routes) is taken back and put again;
+//   * it makes its object for a device when the configuration first names
+//     it; a device that exists then is cleared (link down, its IPv4
+//     addresses and routes removed, IPv6 back on);
+//   * `ifup` is a reload, then the interface down and up (/sbin/ifup);
+//   * an interface comes up when it is asked (ifup, or `auto` when the
+//     configuration first names it) and its device is present: the
+//     interface's device options applied (`mtu`, `ipv6`), the link up, then
+//     its hotplug event; it goes down (ifdown, its device gone, a change of
+//     its configuration) with the link down and IPv6 as it found it. Up
+//     again after a change of configuration, or when the device appears;
+//   * the hotplug event of an interface runs the hook's part for the core's
+//     TUN (burrow.tun ensure_iface; the hook itself is tests/
+//     test_hotplug_publish.uc's).
+//
+// It puts no address, rule or route on a `proto none` interface's device.
+const BASE_IFS = { loopback: true, lan: true, guest: true, wan: true };
+const KNOWN = { static: true, dhcp: true, none: true };
+const TUNC = require('burrow.tun');
+// What the kernel showed whenever netifd was asked to bring an interface up.
+let at_ifup = [];
+let NM = { rules: [], routes: [], up: {}, asked: {}, devs: {}, conf: {}, orig_v6: {}, ifindex: {}, restarts: 0,
+	cleared: [], hotplug: [] };
 function dev_of(c, net) {
 	return c.get('network', net, 'device');
 }
@@ -138,9 +164,19 @@ function first_v4(c, iface) {
 	a = (type(a) == 'array') ? a[0] : a;
 	return (type(a) == 'string') ? replace(a, /\/32$/, '') : null;
 }
-function far_end(c, iface) {
-	let sec = TUN.section(c, iface);
-	return sec ? c.get_all('network', sec) : null;
+function v6_file(dev) {
+	return '/proc/sys/net/ipv6/conf/' + dev + '/disable_ipv6';
+}
+function ifindex_of(dev) {
+	return trim(readfile('/sys/class/net/' + dev + '/ifindex') || '');
+}
+function own_ifaces(c) {
+	let out = [];
+	c.foreach('network', 'interface', function(s) {
+		if (!BASE_IFS[s['.name']])
+			push(out, s['.name']);
+	});
+	return out;
 }
 function write_dump() {
 	let c = cursor();
@@ -154,11 +190,9 @@ function write_dump() {
 			'ipv4-address': [ { address: '203.0.113.5', mask: 24 } ],
 			route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' } ] }
 	];
-	for (let iface in keys(NM.up)) {
-		let v4 = first_v4(c, iface);
-		push(ifs, { interface: iface, up: true, proto: 'burrowtun', l3_device: iface, device: iface,
-			'ipv4-address': v4 ? [ { address: v4, mask: 32 } ] : [] });
-	}
+	for (let iface in own_ifaces(c))
+		push(ifs, NM.up[iface] ? { interface: iface, up: true, proto: c.get('network', iface, 'proto'),
+			l3_device: iface, device: iface } : { interface: iface, up: false, proto: c.get('network', iface, 'proto') });
 	writefile(E2E + '/dump.json', sprintf('%J', { interface: ifs }));
 }
 // A table as netifd holds it: its number, resolved when the rule or the
@@ -173,6 +207,64 @@ function table_id(t) {
 			return m[1];
 	}
 	return t;
+}
+// The hotplug event of an interface.
+function hotplug(action, iface) {
+	push(NM.hotplug, [ action, iface ]);
+	if (action == 'ifup' && cursor().get('network', iface, 'burrow_tunnel') == 'process')
+		push(NM.hotplug, [ 'ensure', iface, TUNC.ensure_iface(iface, () => cursor(), 0) ]);
+}
+// system_if_clear_state: the device it makes its object for, cleared.
+function nm_clear(dev) {
+	push(NM.cleared, dev);
+	q('ip link set dev ' + dev + ' down');
+	q('ip -4 addr flush dev ' + dev);
+	q('ip -4 route flush dev ' + dev + ' table all');
+	writefile(v6_file(dev), '0');
+}
+// The device claimed: its options from the interface, the link up.
+function nm_claim(c, iface) {
+	NM.orig_v6[iface] = trim(readfile(v6_file(iface)) || '');
+	let mtu = c.get('network', iface, 'mtu');
+	if (mtu != null)
+		q('ip link set dev ' + iface + ' mtu ' + mtu);
+	let v6 = c.get('network', iface, 'ipv6');
+	if (v6 != null)
+		writefile(v6_file(iface), (v6 == '0') ? '1' : '0');
+	q('ip link set dev ' + iface + ' up');
+	NM.up[iface] = true;
+	NM.ifindex[iface] = ifindex_of(iface);
+	hotplug('ifup', iface);
+}
+// Released: the link down, IPv6 as it was found. A device that is gone has
+// nothing to release.
+function nm_release(iface) {
+	if (stat('/sys/class/net/' + iface) != null && ifindex_of(iface) == NM.ifindex[iface]) {
+		q('ip link set dev ' + iface + ' down');
+		if (NM.orig_v6[iface] != null && NM.orig_v6[iface] != '')
+			writefile(v6_file(iface), NM.orig_v6[iface]);
+	}
+	delete NM.up[iface];
+	delete NM.ifindex[iface];
+	hotplug('ifdown', iface);
+}
+function nm_try_up(c, iface) {
+	if (NM.up[iface] || !NM.asked[iface] || !KNOWN[c.get('network', iface, 'proto')])
+		return;
+	let dev = dev_of(c, iface);
+	if (dev == null || dev != iface || !NM.devs[dev] || stat('/sys/class/net/' + dev) == null)
+		return;
+	nm_claim(c, iface);
+}
+// Devices that appeared, went away or were replaced (netlink, here read).
+function netifd_events() {
+	let c = cursor();
+	for (let iface in keys(NM.up))
+		if (stat('/sys/class/net/' + iface) == null || ifindex_of(iface) != NM.ifindex[iface])
+			nm_release(iface);
+	for (let iface in own_ifaces(c))
+		nm_try_up(c, iface);
+	write_dump();
 }
 function netifd_reload() {
 	for (let r in NM.rules)
@@ -206,53 +298,79 @@ function netifd_reload() {
 			push(NM.routes, [ (t == 'route') ? '-4' : '-6', sprintf('%s default table %s metric %s', s.type,
 				table_id(s.table), s.metric) ]);
 		});
-	// An interface that is up: its address's rule into its table
-	// (ip4table) and the default route the far end asks for.
-	for (let iface in keys(NM.up)) {
-		let v4 = first_v4(c, iface);
-		let table = table_id(c.get('network', iface, 'ip4table'));
-		let fe = far_end(c, iface);
-		if (v4 && table)
-			push(NM.rules, [ '-4', sprintf(' from %s/32 priority 10000 lookup %s', v4, table) ]);
-		if (fe && fe.route_allowed_ips == '1')
-			push(NM.routes, [ '-4', sprintf('default dev %s table %s', iface, table || 'main') ]);
-	}
 	for (let r in NM.rules)
 		q('ip ' + r[0] + ' rule add ' + r[1]);
 	for (let r in NM.routes)
 		q('ip ' + r[0] + ' route add ' + r[1]);
+	// The interfaces: gone, changed, new.
+	let named = {};
+	let now = own_ifaces(c);
+	for (let iface in keys(NM.conf))
+		if (index(now, iface) < 0) {
+			if (NM.up[iface])
+				nm_release(iface);
+			delete NM.conf[iface];
+			delete NM.asked[iface];
+		}
+	for (let iface in now) {
+		let conf = sprintf('%J', c.get_all('network', iface));
+		let dev = dev_of(c, iface);
+		if (dev != null) {
+			named[dev] = true;
+			if (!NM.devs[dev]) {
+				NM.devs[dev] = true;
+				if (stat('/sys/class/net/' + dev) != null)
+					nm_clear(dev);
+			}
+		}
+		if (NM.conf[iface] == null)
+			NM.asked[iface] = (c.get('network', iface, 'auto') != '0');
+		else if (NM.conf[iface] != conf && NM.up[iface])
+			nm_release(iface);
+		NM.conf[iface] = conf;
+	}
+	for (let dev in keys(NM.devs))
+		if (!named[dev])
+			delete NM.devs[dev];
+	for (let iface in now)
+		nm_try_up(c, iface);
 	write_dump();
 }
-// The steps of the burrowtun protocol handler, with the real ip.
-let at_ifup = [];
-function netifd_ifup(iface) {
-	let c = cursor();
-	push(at_ifup, { iface: iface, guarded: guarded_in_kernel(), rules: steer_in_kernel(), engines: engine_pids() });
-	if (c.get('network', iface, 'proto') != 'burrowtun' || c.get('network', iface, 'auto') == '0')
-		return true;
-	if (stat('/sys/class/net/' + iface) == null) {
-		if (!q('ip tuntap add dev ' + iface + ' mode tun user burrowtun'))
-			return false;
-	} else if (trim(readfile('/sys/class/net/' + iface + '/owner') || '') != '427') {
-		return false;
+// A restart of netifd (by hand: /etc/init.d/network restart), which
+// nothing here asks for. Its start flushes every policy rule.
+function netifd_restart() {
+	NM.restarts++;
+	for (let iface in keys(NM.up))
+		nm_release(iface);
+	for (let f in [ '-4', '-6' ]) {
+		q('ip ' + f + ' rule flush');
+		q('ip ' + f + ' rule add priority 32766 lookup main');
 	}
-	writefile('/proc/sys/net/ipv6/conf/' + iface + '/disable_ipv6', '1');
-	let mtu = c.get('network', iface, 'mtu');
-	if (mtu != null)
-		q('ip link set dev ' + iface + ' mtu ' + mtu);
-	q('ip link set dev ' + iface + ' up');
-	let v4 = first_v4(c, iface);
-	if (v4 == null || far_end(c, iface) == null)
-		return false;
-	q('ip addr replace ' + v4 + '/32 dev ' + iface);
-	NM.up[iface] = true;
+	q('ip -4 rule add priority 32767 lookup default');
+	NM.rules = [];
+	NM.routes = [];
+	NM.devs = {};
+	NM.conf = {};
+	NM.asked = {};
 	netifd_reload();
+}
+// `ifup` as OpenWrt's /sbin/ifup runs it: a reload, then the interface
+// down and up.
+function netifd_ifup(iface) {
+	netifd_reload();
+	push(at_ifup, { iface: iface, guarded: guarded_in_kernel(), rules: steer_in_kernel(), engines: engine_pids() });
+	if (NM.up[iface])
+		nm_release(iface);
+	NM.asked[iface] = true;
+	nm_try_up(cursor(), iface);
+	write_dump();
 	return true;
 }
 function netifd_ifdown(iface) {
-	delete NM.up[iface];
-	q('ip addr flush dev ' + iface);
-	netifd_reload();
+	NM.asked[iface] = false;
+	if (NM.up[iface])
+		nm_release(iface);
+	write_dump();
 	return true;
 }
 // A reload some module asked of netifd through ubus (the stub records it).
@@ -261,6 +379,7 @@ function settle_asked() {
 		sh('rm -f ' + E2E + '/reload-asked');
 		netifd_reload();
 	}
+	netifd_events();
 }
 // A method of rpcd, called as the page calls it.
 function rpc(method, args) {
@@ -359,6 +478,129 @@ let iface = null;
 		sprintf('%J', engine_pids()) == sprintf('%J', pids), [ engine_pids(), pids ]);
 }
 
+// ── installed into a netifd that was already running ────────────────────
+// netifd knows only its own protocols here and was never restarted; the
+// interface is one of those, and everything of the tunnel on the TUN is the
+// core's.
+function tun_l3(dev, table) {
+	let a = sh('ip -4 addr show dev ' + dev);
+	return { addr: match(a, /inet ([0-9.]+)\/32/) ? match(a, /inet ([0-9.]+)\/32/)[1] : null,
+		route: index(sh('ip -4 route show table ' + table), 'default dev ' + dev) >= 0,
+		rule: index(sh('ip -4 rule show'), 'lookup ' + table + ' proto 211') >= 0 ||
+			index(sh('ip -4 rule show'), 'lookup ' + table_id(table) + ' proto 211') >= 0,
+		v6_off: trim(readfile(v6_file(dev)) || '') == '1',
+		up: index(sh('ip link show dev ' + dev), ',UP') >= 0,
+		mtu: match(sh('ip link show dev ' + dev), / mtu ([0-9]+)/) };
+}
+{
+	let c = cursor();
+	let l3 = tun_l3(iface, 'pv_main');
+	ok('connected on a netifd that was running before the install: never restarted, nothing asked to restart it',
+		NM.restarts == 0 && index(readfile(E2E + '/ubus.log') || '', 'restart') < 0, NM.restarts);
+	ok('its interface is proto none on the TUN, a protocol netifd has built in, marked as a process tunnel\'s',
+		c.get('network', iface, 'proto') == 'none' && c.get('network', iface, 'device') == iface &&
+		c.get('network', iface, 'burrow_tunnel') == 'process' && NM.up[iface] === true, c.get_all('network', iface));
+	ok('the core put its address, the rule from it into its table and the default route there; IPv6 is off on it',
+		l3.addr == first_v4(c, iface) && l3.rule && l3.route && l3.v6_off && l3.up, l3);
+	ok('no IPv6 address on the TUN', index(sh('ip -6 addr show dev ' + iface), 'inet6') < 0, sh('ip -6 addr show dev ' + iface));
+}
+
+// ── an interface an older build wrote ───────────────────────────────────
+// `proto burrowtun` is a protocol this netifd does not know: the interface
+// never comes up, which is why an install needed a restart of netifd
+// before. Nothing leaves through the TUN meanwhile; Connect writes it again
+// as proto none, and it comes up without a restart.
+{
+	let c = cursor();
+	c.set('network', iface, 'proto', 'burrowtun');
+	for (let o in [ 'device', 'burrow_tunnel', 'ipv6' ])
+		c.delete('network', iface, o);
+	c.commit('network');
+	netifd_reload();
+	ok('the protocol of an older build: the interface does not come up on this netifd', NM.up[iface] !== true, NM.up);
+	ok('and the guest is not sent anywhere meanwhile', !guest_ping('198.51.100.7') &&
+		index(sh('ip -4 route show table pv_main'), 'default dev ' + iface) < 0, sh('ip -4 route show table pv_main'));
+	NM.hotplug = [];
+	let r = rpc('apply', { instance: 'main' });
+	c = cursor();
+	let seen = { up: NM.up[iface], restarts: NM.restarts, ping: guest_ping('198.51.100.7'), l3: tun_l3(iface, 'pv_main'),
+		hotplug: NM.hotplug, engines: engine_pids() };
+	ok('Connect writes it again as proto none and it is connected, with no restart of netifd', r.state == 'success' &&
+		c.get('network', iface, 'proto') == 'none' && seen.up === true && seen.restarts == 0 && seen.ping,
+		[ r, seen ]);
+}
+
+// ── netifd takes the TUN over ───────────────────────────────────────────
+// A restart of netifd (by hand): its start flushes the policy rules and
+// clears the TUN it makes its object for (link down, address and routes
+// gone, IPv6 on). The interface's hotplug event has the core put it all
+// back at once: no tick needed, the same engine.
+{
+	let pids = engine_pids();
+	NM.hotplug = [];
+	NM.cleared = [];
+	netifd_restart();
+	let l3 = tun_l3(iface, 'pv_main');
+	ok('netifd cleared the TUN when it took it over', index(NM.cleared, iface) >= 0, NM.cleared);
+	ok('its ifup event had the core put the address, the rule and the route back; IPv6 off again by netifd',
+		l3.addr != null && l3.rule && l3.route && l3.v6_off && l3.up &&
+		length(filter(NM.hotplug, (h) => h[0] == 'ensure' && h[1] == iface && h[2].ok === true)) >= 1,
+		[ l3, NM.hotplug ]);
+	ok('connected again at once, the same engine', guest_ping('198.51.100.7') &&
+		sprintf('%J', engine_pids()) == sprintf('%J', pids), [ engine_pids(), pids ]);
+	NM.restarts = 0;
+}
+
+// ── a TUN replaced by someone else's device ─────────────────────────────
+// Deleted, and a device of the same name made that is not the engine
+// user's TUN. netifd adopts it and brings the interface up on it, as netifd
+// does; the core puts nothing on it, so the instance's table holds only its
+// floor and the guest's traffic does not leave through that device. The
+// reconcile stops the engine; once the device is gone the core makes its
+// TUN again and the tunnel comes back.
+{
+	q('ip link del dev ' + iface);
+	q('ip tuntap add dev ' + iface + ' mode tun user 0');
+	q('ip link set dev ' + iface + ' up');
+	netifd_events();
+	// What was sent into the device, delivered or dropped (nothing reads
+	// someone else's TUN here, so the kernel drops what it is given).
+	let tx = function() {
+		let n = 0;
+		for (let f in [ 'tx_packets', 'tx_dropped' ]) {
+			let m = match(readfile('/sys/class/net/' + iface + '/statistics/' + f) || '', /([0-9]+)/);
+			if (!m)
+				return -1;
+			n += int(m[1]);
+		}
+		return n;
+	};
+	// Where the kernel sends the guest's packet now.
+	let guest_route = () => sh('ip -4 route get 198.51.100.7 from 192.168.2.2 iif br-guest');
+	let before = tx();
+	let l3 = tun_l3(iface, 'pv_main');
+	ok('someone else\'s device by that name: netifd brings the interface up on it, the core puts nothing on it',
+		NM.up[iface] === true && l3.addr == null && !l3.route &&
+		length(filter(NM.hotplug, (h) => h[0] == 'ensure' && h[1] == iface && h[2].ok === false &&
+			h[2].code == 'FOREIGN_DEVICE')) >= 1, [ l3, NM.hotplug ]);
+	ok('and the guest\'s traffic does not leave through it: only the floor of its table',
+		!guest_ping('198.51.100.7') && tx() == before && index(guest_route(), 'dev ' + iface) < 0 &&
+		index(sh('ip -4 route show table pv_main'), 'blackhole default') >= 0,
+		[ before, tx(), guest_route(), sh('ip -4 route show table pv_main') ]);
+	tick();
+	ok('the reconcile stops the engine: not ready to attach', !length(engine_pids()) &&
+		index(json(readfile(TD + '/' + iface + '/intent.json') || '{}').reason || '', 'not ready to attach') == 0,
+		[ engine_pids(), readfile(TD + '/' + iface + '/intent.json') ]);
+	ok('nothing put on the foreign device by the reconcile either', tun_l3(iface, 'pv_main').addr == null &&
+		!tun_l3(iface, 'pv_main').route && tx() == before);
+	q('ip link del dev ' + iface);
+	for (let i = 0; i < 20 && !(length(engine_pids()) == 1 && guest_ping('198.51.100.7')); i++)
+		tick();
+	ok('once it is gone the core makes its TUN again, the engine runs on it, the guest is connected',
+		tun_exists(iface) && trim(readfile('/sys/class/net/' + iface + '/owner') || '') == '427' &&
+		length(engine_pids()) == 1 && guest_ping('198.51.100.7'), [ engine_pids(), tun_l3(iface, 'pv_main') ]);
+}
+
 // ── rotate ──────────────────────────────────────────────────────────────
 // The far side of the tunnel stops answering, or answers again.
 const SILENT = '/tmp/tunecho-silent';
@@ -448,6 +690,8 @@ function one_candidate(on) {
 	ok('the engine is stopped', !length(engine_pids()) && (!length(pids) || stat('/proc/' + pids[0]) == null ||
 		index(readfile('/proc/' + pids[0] + '/stat') || '', ') Z ') >= 0), pids);
 	ok('the TUN is deleted', !tun_exists(iface));
+	ok('and the rule the core made for its address with it', index(sh('ip -4 rule show'), 'proto 211') < 0,
+		sh('ip -4 rule show'));
 	ok('its guards are given back: no steering rule, no floor', !steer_in_kernel() &&
 		index(sh('ip -4 route show table pv_main'), 'blackhole') < 0);
 	ok('nothing of it is published: the guest is no longer claimed', !guarded_in_kernel());

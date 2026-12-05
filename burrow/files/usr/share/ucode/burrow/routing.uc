@@ -1113,11 +1113,11 @@ function recommend_mtu(wanmtu) {
 }
 
 // Logical networks a user could steer through an instance: every interface
-// section except loopback and WireGuard tunnels.
+// section except loopback and burrow's tunnels.
 function available_networks(uci) {
 	let out = [];
 	uci.foreach('network', 'interface', function(sec) {
-		if (sec['.name'] == 'loopback' || _tunnel.is_tunnel_proto(sec.proto))
+		if (sec['.name'] == 'loopback' || _tunnel.is_tunnel_net(uci, sec['.name'], sec.proto))
 			return;
 		push(out, sec['.name']);
 	});
@@ -2880,7 +2880,7 @@ function is_steering(uci, s, mode) {
 // outcome, which is the only reason they are left as they are.
 function v6_configures(uci, s, mode) {
 	return s.ipv6_mode == 'auto' && is_steering(uci, s, mode) &&
-		_tunnel.is_tunnel_proto(uci.get('network', s.interface, 'proto'));
+		_tunnel.is_tunnel_net(uci, s.interface, uci.get('network', s.interface, 'proto'));
 }
 
 // ...and whether it would configure IPv6 on THIS network: the same test, plus
@@ -3996,7 +3996,7 @@ function classify_net(uci, net, ifc) {
 	let proto = g('proto') || ((type(ifc) == 'object') ? ifc.proto : null);
 	if (has && g('disabled') == '1')
 		return { state: 'not_uplink', why: 'is disabled', devs: [], unresolved: null };
-	if (_tunnel.is_tunnel_proto(proto))
+	if (_tunnel.is_tunnel_net(uci, net, proto))
 		return { state: 'not_uplink', why: 'is a tunnel run on top of the uplinks', devs: [], unresolved: null };
 	let dv = carried_on(uci, net, proto, has);
 	let r = function(state, why) {
@@ -4052,7 +4052,7 @@ function classify_net(uci, net, ifc) {
 function possible_uplinks(uci, data) {
 	let out = [];
 	for (let ifc in ((data ? data.interface : null) || [])) {
-		if (type(ifc) != 'object' || !ifc.up || !ifc.l3_device || _tunnel.is_tunnel_proto(ifc.proto))
+		if (type(ifc) != 'object' || !ifc.up || !ifc.l3_device || _tunnel.is_tunnel_ifc(ifc, uci))
 			continue;
 		if (classify_net(uci, ifc.interface, ifc).state == 'not_uplink')
 			continue;

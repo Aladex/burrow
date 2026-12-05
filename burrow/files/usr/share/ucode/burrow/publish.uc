@@ -149,9 +149,9 @@ const io = {
 	kill: function(pid, sig) {
 		return _common.run([ 'kill', '-s', sig, '' + pid ]).code == 0;
 	},
-	delete_tun: function(dev) {
-		return _common.run_ip([ 'link', 'del', 'dev', dev ]).code == 0;
-	},
+	// Deletes the TUN `dev` and the rules the core made for its address
+	// (burrow.tun remove).
+	delete_tun: function(dev) { return require('burrow.tun').remove(dev); },
 	// What device `dev` is to the engine user `uid` (burrow.engine tun_state).
 	tun_state: function(dev, uid) { return E.tun_state(dev, uid); },
 	// How long an engine gets to exit before TERM, in ms.
@@ -573,8 +573,8 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 	// account), with something of it left that no engine record names: a
 	// configuration, or (disable, delete) the TUN of its interface, the
 	// engine user's. Its engine may never have run: a Connect that failed
-	// after the interface came up. That TUN is its own (the tunnel's
-	// handler made it, for this interface): deleted as an owned one.
+	// after the interface came up. That TUN is its own (the core made it,
+	// for this interface: burrow.tun): deleted as an owned one.
 	for (let n, s in procs) {
 		let iface = (type(s) == 'object') ? _common.validate_interface(s.interface) : null;
 		if (!iface || iface == '.' || iface == '..' || starts[iface] != null)

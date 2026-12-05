@@ -128,9 +128,27 @@ const owners_real = '#!/bin/sh\n' +
 writefile(owners_bin, owners_real);
 chmod(owners_bin, 0o755);
 
+// The script as it is shipped, with the core's TUN helper moved to a
+// recorder beside the fake uci; `ubus` is a recorder too (its exit status
+// from `ubus_rc`). Each records its arguments, and burrow-tun also what the
+// committed configuration says of the interfaces at that moment.
+const calls = workdir + '/calls';
+const script_run = workdir + '/90-burrow-migrate';
+writefile(script_run, replace(readfile(script), '/usr/libexec/burrow-tun', bindir + '/burrow-tun'));
+writefile(bindir + '/ubus', '#!/bin/sh\necho "ubus $*" >> "$MIGRATE_CALLS"\nexit "${MIGRATE_UBUS_RC:-0}"\n');
+writefile(bindir + '/burrow-tun', '#!/bin/sh\necho "burrow-tun $* $(grep \'^network\\.[^.]*\\.proto=\' "$FAKE_UCI_DB" | ' +
+	'tr \'\\n\' \' \')" >> "$MIGRATE_CALLS"\n');
+chmod(bindir + '/ubus', 0o755);
+chmod(bindir + '/burrow-tun', 0o755);
+let ubus_rc = 0;
+function calls_made() {
+	return filter(split(readfile(calls) || '', '\n'), (l) => l != '');
+}
+
 // Run the migration once against the given starting database. `refuse` is
 // the fake uci's list of writes that fail (helpers/fake-uci.sh).
 function migrate(lines, over, refuse) {
+	unlink(calls);
 	unlink(db + '.stage');
 	unlink(db + '.commits');
 	writefile(db, lines);
@@ -139,9 +157,9 @@ function migrate(lines, over, refuse) {
 	let env = [ 'env', 'PATH=' + bindir + ':' + (getenv('PATH') || '/bin:/usr/bin'),
 		'FAKE_UCI_DB=' + db, 'BURROW_CONFIG_DIR=' + confdir,
 		'BURROW_MOCK_UCI=' + mockdb, 'MIGRATE_OVER=' + overfile, 'MIGRATE_ORIG=' + origdb,
-		'FAKE_UCI_REFUSE=' + (refuse || '') ];
+		'FAKE_UCI_REFUSE=' + (refuse || ''), 'MIGRATE_CALLS=' + calls, 'MIGRATE_UBUS_RC=' + ubus_rc ];
 	_cmn.run([ ...env, 'sh', '-c', UCODE_RUN + ' -S ' + conv_src ]);
-	let r = _cmn.run([ ...env, 'sh', script ]);
+	let r = _cmn.run([ ...env, 'sh', script_run ]);
 	let out = {};
 	for (let line in split(readfile(db) || '', '\n')) {
 		let i = index(line, '=');
@@ -1112,8 +1130,71 @@ unlink(db + '.commits');
 unlink(mockdb);
 unlink(origdb);
 unlink(overfile);
+// ── a process tunnel's interface an older build wrote ────────────────────
+// `proto burrowtun` needed a protocol handler netifd loads only when it
+// starts. It becomes `proto none` on the TUN of its name, which netifd has
+// built in; on a running router netifd re-reads its configuration (a
+// reload, not a restart) and the core puts the TUN's address, rule and
+// route back at once.
+{
+	const OLD = 'burrow.globals=globals\nburrow.globals.config_version=4\n' +
+		'network.lan=interface\nnetwork.lan.proto=static\nnetwork.lan.device=br-lan\n' +
+		'network.wg0=interface\nnetwork.wg0.proto=wireguard\n' +
+		'network.off=interface\nnetwork.off.proto=none\n' +
+		'network.pv_main=interface\nnetwork.pv_main.proto=burrowtun\nnetwork.pv_main.vpn_type=burrow\n' +
+		'network.pv_main.addresses=172.16.219.2/32\nnetwork.pv_main.ip4table=pv_main\nnetwork.pv_main.mtu=1280\n' +
+		'network.pv_main.auto=1\n' +
+		'network.ep=burrowtun_pv_main\nnetwork.ep.interface=pv_main\nnetwork.ep.endpoint_host=192.0.2.10\n' +
+		'network.pv_two=interface\nnetwork.pv_two.proto=burrowtun\nnetwork.pv_two.auto=0\n';
+	ubus_rc = 0;
+	let s = migrate(OLD);
+	eq('burrowtun: the script succeeds', s['.code'], 0);
+	ok('burrowtun: becomes proto none on the TUN of its name, marked as a process tunnel\'s, IPv6 off by netifd',
+		s['network.pv_main.proto'] == 'none' && s['network.pv_main.device'] == 'pv_main' &&
+		s['network.pv_main.burrow_tunnel'] == 'process' && s['network.pv_main.ipv6'] == '0' &&
+		s['network.pv_two.ipv6'] == '0' && s['network.pv_two.proto'] == 'none' &&
+		s['network.pv_two.device'] == 'pv_two' && s['network.pv_two.burrow_tunnel'] == 'process');
+	ok('burrowtun: its other options stay as they are', s['network.pv_main.addresses'] == '172.16.219.2/32' &&
+		s['network.pv_main.ip4table'] == 'pv_main' && s['network.pv_main.mtu'] == '1280' &&
+		s['network.pv_main.auto'] == '1' && s['network.pv_main.vpn_type'] == 'burrow' && s['network.pv_two.auto'] == '0' &&
+		s['network.ep'] == 'burrowtun_pv_main' && s['network.ep.endpoint_host'] == '192.0.2.10');
+	ok('burrowtun: no other interface is touched', s['network.lan.proto'] == 'static' && s['network.lan.device'] == 'br-lan' &&
+		s['network.wg0.proto'] == 'wireguard' && s['network.off.proto'] == 'none' && s['network.off.device'] == null &&
+		s['network.off.burrow_tunnel'] == null && s['network.lan.burrow_tunnel'] == null && s['network.off.ipv6'] == null);
+	let c = calls_made();
+	ok('burrowtun: netifd re-reads its configuration once (a reload, no restart), then the core makes the TUNs',
+		length(c) == 2 && c[0] == 'ubus -t 10 call network reload' && index(c[1], 'burrow-tun boot') == 0, c);
+	ok('burrowtun: and the migration is committed before either', length(c) == 2 &&
+		index(c[1], 'network.pv_main.proto=none') >= 0 && index(c[1], 'burrowtun') < 0, c);
+	let again = migrate(join('\n', map(filter(keys(s), (k) => k != '.code'), (k) => k + '=' + s[k])) + '\n');
+	ok('burrowtun: a second run changes nothing and asks nothing of netifd', again['.code'] == 0 &&
+		again['network.pv_main.proto'] == 'none' && !length(calls_made()), calls_made());
+
+	ubus_rc = 1;
+	s = migrate(OLD);
+	ok('burrowtun: at boot (netifd not running yet): migrated, and the TUNs left to the guards\' init script',
+		s['.code'] == 0 && s['network.pv_main.proto'] == 'none' && length(calls_made()) == 1 &&
+		index(calls_made()[0], 'ubus') == 0, calls_made());
+	ubus_rc = 0;
+
+	s = migrate('burrow.globals=globals\nburrow.globals.config_version=4\n' +
+		'network.wg0=interface\nnetwork.wg0.proto=wireguard\n');
+	ok('burrowtun: a router without one: nothing asked of netifd', s['.code'] == 0 && !length(calls_made()), calls_made());
+
+	s = migrate(OLD, null, 'set:network.pv_main.device');
+	ok('burrowtun: a write that fails: the script fails, the interface stays as it was, nothing asked of netifd',
+		s['.code'] != 0 && s['network.pv_main.proto'] == 'burrowtun' && s['network.pv_main.device'] == null &&
+		!length(calls_made()), [ s, calls_made() ]);
+	s = migrate(OLD, null, 'commit:network');
+	ok('burrowtun: a commit that fails: the same', s['.code'] != 0 && s['network.pv_main.proto'] == 'burrowtun' &&
+		!length(calls_made()), [ s, calls_made() ]);
+}
+
 unlink(conv_src);
 unlink(bindir + '/uci');
 unlink(owners_bin);
+unlink(bindir + '/ubus');
+unlink(bindir + '/burrow-tun');
+unlink(script_run);
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL MIGRATION TESTS PASSED');
 exit(fails ? 1 : 0);

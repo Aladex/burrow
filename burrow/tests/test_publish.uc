@@ -315,8 +315,8 @@ function network(extra) {
 		kids: { '.type': 'interface', proto: 'static', device: 'br-kids' },
 		iot: { '.type': 'interface', proto: 'static', device: 'br-iot' },
 		wan: { '.type': 'interface', proto: 'dhcp', device: 'eth1' },
-		pv_main: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ] },
-		pv_two: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', addresses: [ '172.16.219.3/32' ] },
+		pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ] },
+		pv_two: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', addresses: [ '172.16.219.3/32' ] },
 		wg0: { '.type': 'interface', proto: 'wireguard', vpn_type: 'burrow' }
 	};
 	for (let k, v in (extra || {}))
@@ -1232,8 +1232,8 @@ reset();
 {
 	dev('br-new', { linkinfo: { info_kind: 'bridge' } });
 	ports('br-new', [ 'lan4' ]);
-	const TUNS = { pv_three: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow' },
-		pv_alt: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow' } };
+	const TUNS = { pv_three: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow' },
+		pv_alt: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow' } };
 	let inst = (iface, nets, extra) => ({ '.type': 'instance', interface: iface, enabled: '1', source_network: nets,
 		routing_table: iface, ...(extra || {}) });
 	const A1 = { A: inst('pv_main', [ 'guest' ]) };

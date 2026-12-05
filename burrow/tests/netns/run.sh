@@ -657,7 +657,7 @@ not_in_effect 'a default of the guest for one LAN source address' \
 # for anyone. The guest keeps its guard.
 cp "$W/uci.json" "$W/uci.saved0"
 sed -i 's/  "wgo": { ".type": "instance", "interface": "wg0", "enabled": "1", "source_network": \[ "lan" \] }/  "two": { ".type": "instance", "interface": "pv_two", "enabled": "1", "tunnel": "process", "source_network": [ "lan" ], "routing_table": "200" }/' "$W/uci.json"
-sed -i 's/  "wg0": { ".type": "interface", "proto": "wireguard", "vpn_type": "burrow" }/  "pv_two": { ".type": "interface", "proto": "burrowtun", "vpn_type": "burrow" }/' "$W/uci.json"
+sed -i 's/  "wg0": { ".type": "interface", "proto": "wireguard", "vpn_type": "burrow" }/  "pv_two": { ".type": "interface", "proto": "none", "device": "pv_two", "burrow_tunnel": "process", "ipv6": "0", "vpn_type": "burrow" }/' "$W/uci.json"
 R=$(pub update)
 check "the LAN claimed by a second process instance ($R)" table_has '"br-lan"'
 not_in_effect 'a default of the guest the LAN, protected by another instance, is routed to' \
@@ -723,7 +723,7 @@ cp "$W/tunnel/pubstate.json" "$W/pub.saved"
 handover_uci() {
 	sed -i 's/  "main": { ".type": "instance", "interface": "pv_main", "enabled": "1", "tunnel": "process",/  "main": { ".type": "instance", "interface": "pv_main", "enabled": "0", "tunnel": "process",/' "$W/uci.json"
 	sed -i 's/^   "source_network": \[ "guest" \], "routing_table": "100" },$/&\n  "two": { ".type": "instance", "interface": "pv_two", "enabled": "1", "tunnel": "process", "source_network": [ "guest" ], "routing_table": "200" },/' "$W/uci.json"
-	sed -i 's/^  "wg0": { ".type": "interface", "proto": "wireguard", "vpn_type": "burrow" }$/&,\n  "pv_two": { ".type": "interface", "proto": "burrowtun", "vpn_type": "burrow" }/' "$W/uci.json"
+	sed -i 's/^  "wg0": { ".type": "interface", "proto": "wireguard", "vpn_type": "burrow" }$/&,\n  "pv_two": { ".type": "interface", "proto": "none", "device": "pv_two", "burrow_tunnel": "process", "ipv6": "0", "vpn_type": "burrow" }/' "$W/uci.json"
 }
 handover_uci
 R=$(pub update)

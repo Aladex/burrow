@@ -82,7 +82,7 @@ function config(extra) {
 			provider: 'fakeproc', source_network: [ 'guest' ], ...(extra || {}) } },
 		network: {
 			guest: { '.type': 'interface', proto: 'static', device: 'br-guest' },
-			pv_main: { '.type': 'interface', proto: 'burrowtun', addresses: [ '172.16.219.2/32' ] }
+			pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', addresses: [ '172.16.219.2/32' ] }
 		}
 	};
 	return cursor();

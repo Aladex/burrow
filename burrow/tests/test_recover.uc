@@ -86,7 +86,7 @@ let mono, wall, ps, procs, calls, log, world, backing, reg_rec, intent, boot_wal
 function config(extra) {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'pv_main', enabled: '1', tunnel: 'process',
 		provider: 'fakeproc', ...(extra || {}) }, wgo: { '.type': 'instance', interface: 'wg0', enabled: '1' } },
-		network: { pv_main: { '.type': 'interface', proto: 'burrowtun' }, wg0: { '.type': 'interface',
+		network: { pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process' }, wg0: { '.type': 'interface',
 		proto: 'wireguard' } } };
 	return cursor();
 }

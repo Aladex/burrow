@@ -454,7 +454,7 @@ cat > "$EMU/uci.json" <<'EOF'
 { "burrow": { "main": { ".type": "instance", "interface": "pv_main", "enabled": "1", "tunnel": "process",
     "source_network": [ "guest" ], "routing_table": "pv_main" } },
   "network": { "guest": { ".type": "interface", "proto": "static", "device": "br-guest" },
-    "pv_main": { ".type": "interface", "proto": "burrowtun" } },
+    "pv_main": { ".type": "interface", "proto": "none", "burrow_tunnel": "process" } },
   "firewall": { "zl": { ".type": "zone", "name": "lan", "network": [ "guest" ] } }, "dhcp": {} }
 EOF
 echo '{ "interface": [ { "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest" } ] }' \

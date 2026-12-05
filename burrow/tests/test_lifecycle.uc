@@ -30,11 +30,13 @@
 //   group, the guards' run directory and the package's private directory,
 //   besides /etc/burrow. Only once the prerm's removal went through: a prerm
 //   that fails leaves everything for the retry. Never on an upgrade.
-// - The handler, with the user the package manager added: the device is
-//   made the engine user's, IPv6 off; teardown removes nothing, and after an
-//   upgrade the same device is still the engine user's.
+// - At boot, once the guards are published (and only then), the core makes
+//   the TUN of every enabled process instance (burrow-tun boot), owned by
+//   the user the package manager added, before netifd runs; after an
+//   upgrade the same TUN is taken as it is. On a WireGuard-only router it
+//   asks nothing of `ip`.
 // - Every shipped file has an install rule, and the CI syntax checks list
-//   the guards' init script, the handler and the publisher.
+//   the guards' init script, the publisher and the TUN helper.
 //
 // Run: part of tests/run.sh.
 
@@ -147,17 +149,19 @@ ok('USERID is a spec the SDK takes: user and group are each `name` or `name=<id>
 	ok('every file under files/ has an install rule', !length(missing), missing);
 }
 
-// The CI syntax checks: the shell set has the guards' init script and the
-// handler, the ucode set the publisher and the engine driver.
+// The CI syntax checks: the shell set has the guards' init script, the
+// ucode set the publisher, the TUN helper and the engine driver.
 {
 	let shell = lines(sh('cd ' + q(REPO) + ' && sh burrow/list-sources.sh shell'));
 	let uc = lines(sh('cd ' + q(REPO) + ' && sh burrow/list-sources.sh ucode'));
-	ok('list-sources: the shell set has the guards\' init script and the handler',
-		index(shell, 'burrow/files/etc/init.d/burrow-tunnel') >= 0 &&
-		index(shell, 'burrow/files/lib/netifd/proto/burrowtun.sh') >= 0, shell);
-	ok('list-sources: the ucode set has the publisher and the engine driver',
+	ok('list-sources: the shell set has the guards\' init script',
+		index(shell, 'burrow/files/etc/init.d/burrow-tunnel') >= 0, shell);
+	ok('list-sources: the ucode set has the publisher, the TUN helper and the engine driver',
 		index(uc, 'burrow/files/usr/libexec/burrow-publish') >= 0 &&
+		index(uc, 'burrow/files/usr/libexec/burrow-tun') >= 0 &&
 		index(uc, 'burrow/files/usr/share/ucode/burrow/engine/trusttunnel.uc') >= 0, uc);
+	ok('no netifd protocol handler is shipped: netifd loads one only when it starts',
+		!length(filter(shell, (f) => index(f, '/lib/netifd/') >= 0)) && index(MK, 'lib/netifd') < 0, shell);
 }
 
 // ── a router in a scratch root ────────────────────────────────────────────
@@ -166,6 +170,25 @@ ok('USERID is a spec the SDK takes: user and group are each `name` or `name=<id>
 // run directory, R/bin what the scripts run, R/calls what they asked, in
 // order. The configuration the publisher reads is release 0.2.2's router
 // (fixtures/compat-0.2.2): WireGuard instances only.
+
+// `ip` as the kernel would answer: `tuntap add` makes a persistent TUN
+// owned by the named user's uid; a query answers with nothing there.
+const IP = `#!/bin/sh
+echo "ip $*" >> "@R@/calls"
+case "$1 $2" in
+"tuntap add")
+	dev=$4; user=$8
+	uid=$(grep "^$user:" "@R@/cfg/passwd" | cut -d: -f3)
+	mkdir -p "@R@/sys/class/net/$dev" "@R@/proc/sys/net/ipv6/conf/$dev"
+	echo 0x1801 > "@R@/sys/class/net/$dev/tun_flags"
+	echo "\${uid:--1}" > "@R@/sys/class/net/$dev/owner"
+	echo 0x1090 > "@R@/sys/class/net/$dev/flags"
+	echo 1500 > "@R@/sys/class/net/$dev/mtu"
+	echo 0 > "@R@/proc/sys/net/ipv6/conf/$dev/disable_ipv6" ;;
+"-j -4") echo '[]' ;;
+esac
+exit 0
+`;
 
 const BASE_PASSWD = 'root:x:0:0:root:/root:/bin/ash\nnobody:*:65534:65534:nobody:/var:/bin/false\n' +
 	'burrowtun2:x:500:500:burrowtun2:/var/run/burrowtun2:/bin/false\n';
@@ -207,7 +230,15 @@ function mkroot() {
 		'BURROW_MOCK_UCI="' + R + '/uci.json" ' +
 		UCODE + ' ' + getenv('PVT_UCODE_L') + ' -S "' + FILES + '/usr/libexec/burrow-publish" "$@" >> "' + R +
 		'/publish.out" 2>&1\nrc=$?\necho "publish $* rc=$rc" >> "' + R + '/calls"\nexit $rc\n');
-	for (let c in [ 'rpcd-init', 'uplink', 'publish' ])
+	// The real TUN helper, its paths moved into the root, and an `ip` as
+	// the kernel answers it (IP below).
+	writefile(R + '/bin/tun', '#!/bin/sh\n' +
+		'BURROW_TEST_ROOT="' + R + '/pubroot" BURROW_SYS_ROOT="' + R + '/sys" BURROW_PROC_ROOT="' + R + '/proc" ' +
+		'BURROW_RT_TABLES="' + R + '/rt_tables" BURROW_MOCK_UCI="' + R + '/uci.json" ' +
+		UCODE + ' ' + getenv('PVT_UCODE_L') + ' -S "' + FILES + '/usr/libexec/burrow-tun" "$@" >> "' + R +
+		'/tun.out" 2>&1\nrc=$?\necho "tun $* rc=$rc" >> "' + R + '/calls"\nexit $rc\n');
+	writefile(R + '/bin/ip', replace(IP, '@R@', R));
+	for (let c in [ 'rpcd-init', 'uplink', 'publish', 'tun', 'ip' ])
 		chmod(R + '/bin/' + c, 0o755);
 	// The service: enabled while its rc.d link is there, running while
 	// R/burrow-running is.
@@ -226,6 +257,7 @@ function mkroot() {
 		[ '#!/bin/sh /etc/rc.common', '#!/bin/sh ' + R + '/rc.common' ],
 		[ '/etc/passwd', R + '/cfg/passwd' ], [ '/etc/group', R + '/cfg/group' ],
 		[ '/dev/net/tun', R + '/dev/net/tun' ], [ '/usr/libexec/burrow-publish', R + '/bin/publish' ],
+		[ '/usr/libexec/burrow-tun', R + '/bin/tun' ],
 		[ '/usr/lib/opkg/info/', R + '/opkg/' ], [ '/lib/apk/packages/', R + '/apk/' ] ]);
 	ok('the guards\' init script names no system path the test cannot move', index(init, '/etc/') < 0);
 	writefile(R + '/cfg/init.d/burrow-tunnel', init);
@@ -412,8 +444,9 @@ function first(list, prefix) {
 // state written: the guards' publication of a WireGuard-only router.
 function quiet(R) {
 	let c = calls(R);
-	return length(filter(c, (l) => match(l, /^(nft|ubus|ifup|ifdown|logger) /))) == 0 &&
-		stat(R + '/tmp/burrow-tunnel') == null && trim(readfile(R + '/publish.out') || '') == '';
+	return length(filter(c, (l) => match(l, /^(nft|ubus|ifup|ifdown|logger|ip) /))) == 0 &&
+		stat(R + '/tmp/burrow-tunnel') == null && trim(readfile(R + '/publish.out') || '') == '' &&
+		trim(readfile(R + '/tun.out') || '') == '';
 }
 // The engine user as the package manager adds it for burrowtun:burrowtun:
 // a dynamic uid, its own group (dynamic gid) as its primary group and as a
@@ -442,6 +475,8 @@ for (let rel in RELEASES) {
 		enabled(R, 'burrow-tunnel') && first(c, 'burrow-tunnel start') >= 0 &&
 		first(c, 'burrow-tunnel start user=no') < 0, c);
 	ok(rel + ': install: its publication succeeds', index(c, 'publish boot rc=0') >= 0, c);
+	ok(rel + ': install: then the core\'s TUNs are made, after the guards', index(c, 'tun boot rc=0') >
+		index(c, 'publish boot rc=0'), c);
 	ok(rel + ': install: on a WireGuard-only router it asks nothing of nft, procd or netifd, logs nothing, ' +
 		'writes no guard state', quiet(R), [ c, readfile(R + '/publish.out') ]);
 	ok(rel + ': install: the service is enabled and running', enabled(R, 'burrow') && stat(R + '/burrow-running') != null, c);
@@ -873,79 +908,62 @@ for (let rel in RELEASES) {
 	}
 }
 
-// ── the handler, with the user the package manager added ─────────────────
-// netifd's shell library reduced to a recorder, and `ip` as the kernel
-// would answer: `tuntap add` makes a persistent TUN owned by the named
-// user's uid (tests/test_proto_burrowtun.uc has the handler's own rows).
-const LIB = `
-log() { echo "$*" >> "$PVT_LOG"; }
-proto_init_update() { log "proto_init_update $*"; }
-proto_add_ipv4_address() { log "proto_add_ipv4_address $*"; }
-proto_add_ipv4_route() { log "proto_add_ipv4_route $*"; }
-proto_add_host_dependency() { log "proto_add_host_dependency $*"; }
-proto_send_update() { log "proto_send_update $*"; }
-proto_notify_error() { log "proto_notify_error $*"; }
-proto_block_restart() { log "proto_block_restart $*"; }
-json_get_values() { eval "$1=\\"\\$PVT_JSON_$2\\""; }
-json_get_vars() { for v in "$@"; do eval "$v=\\"\\$PVT_JSON_$v\\""; done; }
-config_load() { :; }
-config_foreach() { "$1" far; }
-config_get() { case "$3" in interface) eval "$1=pv_main" ;; endpoint_host) eval "$1=192.0.2.10" ;; *) eval "$1=" ;; esac; }
-config_get_bool() { eval "$1=1"; }
-`;
-const IP = `#!/bin/sh
-echo "ip $*" >> "$PVT_LOG"
-case "$1 $2" in
-"tuntap add")
-	dev=$4; user=$8
-	uid=$(grep "^$user:" "$BURROW_TEST_ROOT/etc/passwd" | cut -d: -f3)
-	mkdir -p "$BURROW_TEST_ROOT/sys/class/net/$dev" "$BURROW_TEST_ROOT/proc/sys/net/ipv6/conf/$dev"
-	echo 0x1801 > "$BURROW_TEST_ROOT/sys/class/net/$dev/tun_flags"
-	echo "\${uid:--1}" > "$BURROW_TEST_ROOT/sys/class/net/$dev/owner"
-	echo 0 > "$BURROW_TEST_ROOT/proc/sys/net/ipv6/conf/$dev/disable_ipv6" ;;
-"link del") rm -rf "$BURROW_TEST_ROOT/sys/class/net/$4" ;;
-esac
-exit 0
-`;
-function handler(H, action) {
-	writefile(H + '/log', '');
-	let script = sprintf('. %s\n. %s\nproto_burrowtun_%s pv_main\n', q(H + '/lib.sh'),
-		q(FILES + '/lib/netifd/proto/burrowtun.sh'), action);
-	writefile(H + '/run.sh', script);
-	let r = pm_step(H, 'PVT_LOG=' + q(H + '/log') + ' BURROW_TEST_ROOT=' + q(H + '/root') + ' INCLUDE_ONLY=1 ' +
-		'PVT_JSON_addresses=172.16.219.2/32 PVT_JSON_mtu=1280 PVT_JSON_tunlink=wan', H + '/run.sh', '');
-	return { rc: r.rc, out: r.out, log: lines(readfile(H + '/log')) };
+// ── the core's TUN, with the user the package manager added ──────────────
+// A router with an enabled process instance whose tunnel is written: the
+// guards' init script publishes the guards, then makes its TUN, owned by
+// the engine user, with its address, before netifd (START=20) runs.
+const PROC_UCI = {
+	burrow: { globals: { '.type': 'globals' },
+		pv: { '.type': 'instance', enabled: '1', interface: 'pv_main', tunnel: 'process', provider: 'fakeproc',
+			routing_table: 'pv_main' } },
+	network: {
+		pv_main: { '.type': 'interface', proto: 'none', device: 'pv_main', burrow_tunnel: 'process', vpn_type: 'burrow',
+			addresses: [ '172.16.219.2/32' ], ip4table: 'pv_main' },
+		ep: { '.type': 'burrowtun_pv_main', interface: 'pv_main', endpoint_host: '192.0.2.10', route_allowed_ips: '1' } },
+	firewall: {}, dhcp: {} };
+function boot_guards(R) {
+	reset_calls(R);
+	unlink(R + '/tun.out');
+	return pm_step(R, '', R + '/rc.common', q(R + '/cfg/init.d/burrow-tunnel') + ' boot');
 }
 for (let rel in RELEASES) {
 	let R = mkroot();
 	install(R, rel);
-	let H = R + '/handler';
-	for (let d in [ H, H + '/bin', H + '/root', H + '/root/etc', H + '/root/sys', H + '/root/sys/class',
-	                H + '/root/sys/class/net', H + '/root/proc', H + '/root/proc/sys', H + '/root/proc/sys/net',
-	                H + '/root/proc/sys/net/ipv6', H + '/root/proc/sys/net/ipv6/conf' ])
+	writefile(R + '/uci.json', sprintf('%J', PROC_UCI));
+	writefile(R + '/rt_tables', '254\tmain\n101\tpv_main\n');
+	for (let d in [ R + '/sys', R + '/sys/class', R + '/sys/class/net', R + '/proc', R + '/proc/sys', R + '/proc/sys/net',
+	                R + '/proc/sys/net/ipv6', R + '/proc/sys/net/ipv6/conf' ])
 		mkdir(d, 0o755);
-	writefile(H + '/lib.sh', LIB);
-	writefile(H + '/bin/ip', IP);
-	chmod(H + '/bin/ip', 0o755);
-	let sync_users = function() { writefile(H + '/root/etc/passwd', readfile(R + '/cfg/passwd')); };
-	sync_users();
+	// The guards' publication answered as it is when it succeeds or fails;
+	// what it renders is tests/test_publish.uc's.
+	writefile(R + '/bin/publish', '#!/bin/sh\necho "publish $* rc=0" >> "' + R + '/calls"\nexit 0\n');
+	let r = boot_guards(R);
+	let c = calls(R);
 	let u = entry(R, 'passwd', 'burrowtun');
-	let dev = H + '/root/sys/class/net/pv_main';
-	let h = handler(H, 'setup');
-	ok(rel + ': handler: the device is made the engine user\'s, the user the package manager added',
-		h.rc == 0 && index(h.log, 'ip tuntap add dev pv_main mode tun user burrowtun') >= 0 && u != null &&
-		trim(readfile(dev + '/owner') || '') == u[2] && index(h.log, 'proto_send_update pv_main') >= 0, [ h, u ]);
-	ok(rel + ': handler: with IPv6 off on it',
-		trim(readfile(H + '/root/proc/sys/net/ipv6/conf/pv_main/disable_ipv6') || '') == '1', h);
-	h = handler(H, 'teardown');
-	ok(rel + ': handler: teardown removes nothing', h.rc == 0 && !length(filter(h.log, (l) => index(l, 'ip ') == 0)) &&
-		stat(dev) != null, h);
+	let dev = R + '/sys/class/net/pv_main';
+	ok(rel + ': boot: the guards published, then the TUN made by the core', r.rc == 0 &&
+		index(c, 'publish boot rc=0') >= 0 && first(c, 'ip tuntap add') > index(c, 'publish boot rc=0') &&
+		index(c, 'tun boot rc=0') >= 0, [ r, c, readfile(R + '/tun.out') ]);
+	ok(rel + ': boot: as a TUN of the engine user, the user the package manager added',
+		index(c, 'ip tuntap add dev pv_main mode tun user burrowtun') >= 0 && u != null &&
+		trim(readfile(dev + '/owner') || '') == u[2], [ c, u ]);
+	ok(rel + ': boot: with IPv6 off, its MTU, its link up, its address, its rule and its route',
+		trim(readfile(R + '/proc/sys/net/ipv6/conf/pv_main/disable_ipv6') || '') == '1' &&
+		index(c, 'ip link set dev pv_main mtu 1280') >= 0 && index(c, 'ip link set dev pv_main up') >= 0 &&
+		index(c, 'ip -4 addr add 172.16.219.2/32 dev pv_main') >= 0 &&
+		index(c, 'ip -4 rule add from 172.16.219.2/32 lookup 101 priority 10000 protocol 211') >= 0 &&
+		index(c, 'ip -4 route replace default dev pv_main table 101') >= 0, c);
+	ok(rel + ': boot: nothing asked of netifd', !length(filter(c, (l) => match(l, /^(ubus|ifup|ifdown) /))), c);
 	upgrade(R, rel, LIST_NOW);
-	sync_users();
-	h = handler(H, 'setup');
-	ok(rel + ': handler: after an upgrade the device is still the engine user\'s, taken as it is',
-		h.rc == 0 && first(h.log, 'ip tuntap') < 0 && first(h.log, 'proto_notify_error') < 0 &&
-		index(h.log, 'proto_send_update pv_main') >= 0, h);
+	r = boot_guards(R);
+	c = calls(R);
+	ok(rel + ': after an upgrade the TUN is still the engine user\'s, taken as it is',
+		r.rc == 0 && first(c, 'ip tuntap') < 0 && index(c, 'tun boot rc=0') >= 0, [ c, readfile(R + '/tun.out') ]);
+	writefile(R + '/bin/publish', '#!/bin/sh\necho "publish $* rc=1" >> "' + R + '/calls"\nexit 1\n');
+	r = boot_guards(R);
+	c = calls(R);
+	ok(rel + ': boot: guards that could not be published: no TUN is made, and it is logged',
+		first(c, 'tun ') < 0 && first(c, 'ip ') < 0 && first(c, 'logger') >= 0, c);
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL LIFECYCLE TESTS PASSED');

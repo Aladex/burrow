@@ -1372,27 +1372,31 @@ function spec(extra) {
 // names, paths and the state of the instance's directory, nothing that
 // makes, starts or stops anything (the recovery signals the engine's
 // process itself, and leaves starting and stopping to procd and the
-// publisher).
+// publisher). The core's TUN module asks only whether the engine user
+// passes its check (preflight), to make the TUNs at boot with its uid.
 {
 	let lib = sourcepath(0, true) + '/../files';
 	let hits = trim(sh('grep -rlE "burrow\\.engine|burrow/engine" ' + lib + ' | grep -v "/usr/share/ucode/burrow/engine\\.uc$" | ' +
 		'grep -v "/usr/share/ucode/burrow/engine/" | grep -v "/usr/share/ucode/burrow/publish\\.uc$" | ' +
 		'grep -v "/usr/share/ucode/burrow/reconcile\\.uc$" | grep -v "/usr/share/ucode/burrow/probe\\.uc$" | ' +
 		'grep -v "/usr/share/ucode/burrow/status\\.uc$" | grep -v "/usr/share/ucode/burrow/recover\\.uc$" | ' +
-		'grep -v "/usr/share/ucode/burrow/process\\.uc$"'));
+		'grep -v "/usr/share/ucode/burrow/process\\.uc$" | grep -v "/usr/share/ucode/burrow/tun\\.uc$"'));
 	ok('no shipped file but the publisher, the reconcile, the probe, the status, the recovery, the apply side of ' +
-		'process tunnels and the engine modules themselves requires them', hits == '', hits);
+		'process tunnels, the TUN module and the engine modules themselves requires them', hits == '', hits);
 	const READS = [ 'identity', 'is_gen', 'tunnel_dir', 'instance_dir_state', 'PROBE_FILE' ];
 	let other = [];
-	for (let f in [ 'probe', 'status', 'recover' ]) {
+	const READS_OF = { tun: [ 'preflight' ] };
+	for (let f in [ 'probe', 'status', 'recover', 'tun' ]) {
+		let allowed = READS_OF[f] || READS;
 		let src = readfile(lib + '/usr/share/ucode/burrow/' + f + '.uc') || '';
 		let uses = [ ...(match(src, /[^A-Za-z_.]E\.([A-Za-z_]+)/g) || []),
 			...(match(src, /require\('burrow\.engine'\)\.([A-Za-z_]+)/g) || []) ];
 		for (let m in uses)
-			if (index(READS, m[1]) < 0)
+			if (index(allowed, m[1]) < 0)
 				push(other, f + ': ' + m[1]);
 	}
-	ok('and the probe, the status and the recovery only read it (identities, names, paths, the directory\'s state)',
+	ok('and the probe, the status and the recovery only read it (identities, names, paths, the directory\'s state), ' +
+		'the TUN module only the engine user\'s check',
 		!length(other),
 		other);
 }

@@ -335,6 +335,13 @@ P.io.commit_network = function(uci) {
 	push(trace, 'commit');
 	return commit_network(uci);
 };
+// Whether interface `iface` is written the way a process tunnel's is: proto
+// none on the TUN of its name, marked as a process tunnel's.
+function proc_iface(iface) {
+	let c = u();
+	return c.get('network', iface, 'proto') == 'none' && c.get('network', iface, 'device') == iface &&
+		c.get('network', iface, 'burrow_tunnel') == 'process' && c.get('network', iface, 'ipv6') == '0';
+}
 // The last position of `x` in `list`, or -1.
 function last_of(list, x) {
 	for (let i = length(list) - 1; i >= 0; i--)
@@ -342,11 +349,23 @@ function last_of(list, x) {
 			return i;
 	return -1;
 }
+// The core makes the TUN (burrow.tun ensure); netifd's ifup does not.
+let tun_r = null, tun_asked = [];
+P.io.ensure_tun = function(uci, iface) {
+	push(trace, 'tun');
+	push(tun_asked, [ iface, uci.get('network', iface, 'proto'), uci.get('network', iface, 'auto') ]);
+	if (tun_r != null)
+		return tun_r;
+	K.tun = true;
+	return { ok: true, created: true };
+};
 P.io.ifup = function(iface) {
 	push(trace, 'ifup');
-	K.tun = true;
 	return true;
 };
+// The rules the core made for the TUNs' addresses, taken out by the removal.
+let withdrawn = 0;
+P.io.withdraw_tun_rules = function() { withdrawn++; return true; };
 P.io.ifdown = function(iface) {
 	push(trace, 'ifdown');
 	return true;
@@ -366,6 +385,8 @@ function fresh() {
 	guards_lost = false;
 	refuse_wan = true;
 	verify_ok = true;
+	tun_r = null;
+	tun_asked = [];
 	teardowns = [];
 	signed_in(1);
 	locations();
@@ -482,11 +503,14 @@ if (global.DAEMON != null) {
 	ok('`ifup` only after the activation, then the reconcile, then the probe',
 		before(trace, 'reconcile:user', 'ifup') && before(trace, 'ifup', 'reconcile') &&
 		before(trace, 'reconcile', 'verify'), trace);
+	ok('the TUN made by the core after the activation, before `ifup`, on the interface written and set to come up',
+		before(trace, 'reconcile:user', 'tun') && before(trace, 'tun', 'ifup') && length(tun_asked) >= 1 &&
+		tun_asked[0][0] == iface_of('main') && tun_asked[0][1] == 'none' && tun_asked[0][2] == '1', [ trace, tun_asked ]);
 	let a = alloc_of('main');
 	ok('its address is the core\'s, active', type(a) == 'object' && a.state == 'active' &&
 		match(a.v4, /^172\.16\.219\.[0-9]+$/), a);
-	ok('the interface is the process tunnel\'s: burrowtun, the address as a /32, no key',
-		u().get('network', iface, 'proto') == 'burrowtun' &&
+	ok('the interface is the process tunnel\'s: proto none on its TUN, marked, the address as a /32, no key',
+		proc_iface(iface) &&
 		sprintf('%J', u().get('network', iface, 'addresses')) == sprintf('%J', [ a.v4 + '/32' ]) &&
 		u().get('network', iface, 'private_key') == null && u().get('network', iface, 'auto') == '1',
 		u().get_all('network', iface));
@@ -1288,8 +1312,11 @@ if (global.DAEMON != null) {
 	let r = ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true } });
 	ok('to a WireGuard account: the engine stopped with teardown disable, the address released',
 		index(teardowns, 'main:disable') >= 0 && alloc_of('main') == null, [ r, teardowns, R.all() ]);
-	ok('it is no longer a process tunnel\'s', u().get('burrow', 'main', 'tunnel') == null &&
-		u().get('network', iface, 'proto') != 'burrowtun', u().get_all('network', iface));
+	ok('it is no longer a process tunnel\'s: proto wireguard, no device or mark of the TUN',
+		u().get('burrow', 'main', 'tunnel') == null && u().get('network', iface, 'proto') == 'wireguard' &&
+		u().get('network', iface, 'device') == null && u().get('network', iface, 'burrow_tunnel') == null &&
+		u().get('network', iface, 'ipv6') == null &&
+		!require('burrow.tunnel').is_process_iface(u(), iface), u().get_all('network', iface));
 	ok('its steering rule stays: its networks are blocked until it connects again',
 		index(rules_of(iface), 'steer_lookup') >= 0, rules_of(iface));
 }
@@ -1342,10 +1369,33 @@ if (global.DAEMON != null) {
 	let r = P.uninstall(u());
 	ok('the removal asks every process engine to stop for good, and fails while one is owed',
 		r.ok === false && intent_of(iface).teardown == 'delete' && index(r.error, 'could not be stopped') >= 0, r);
+	ok('and takes out no rule of a TUN while an engine is still owed', withdrawn == 0, withdrawn);
 	owe = false;
 	r = P.uninstall(u());
 	ok('once it stopped, the removal goes on: nothing of it is published', r.ok === true &&
 		load_ps().instances.main == null && index(teardowns, 'main:delete') >= 0, [ r, teardowns ]);
+	ok('and the rules the core made for the TUNs\' addresses are taken out', withdrawn == 1, withdrawn);
+	P.io.withdraw_tun_rules = () => { withdrawn++; return false; };
+	ok('a rule that cannot be taken out is said, not a reason to keep the package', P.uninstall(u()).ok === true);
+	P.io.withdraw_tun_rules = function() { withdrawn++; return true; };
+}
+
+// ── the TUN the core cannot make ─────────────────────────────────────────
+{
+	fresh();
+	draft();
+	tun_r = { ok: false, code: 'FOREIGN_DEVICE', why: 'pv_main exists and is not the engine user\'s TUN' };
+	let r = rpc('apply', { instance: 'main' });
+	ok('a TUN the core refuses to make or take: Connect fails and says why', r.state == 'failure' &&
+		index(r.error || '', 'the TUN could not be made ready: pv_main exists and is not the engine user\'s TUN') >= 0,
+		[ r, trace ]);
+	ok('and netifd is not asked to bring the interface up on that device, nor an engine started',
+		index(trace, 'ifup') < 0 && index(trace, 'reconcile') < 0 && index(trace, 'tun') >= 0, trace);
+	fresh();
+	draft();
+	tun_r = 'garbage';
+	r = rpc('apply', { instance: 'main' });
+	ok('an answer that is not one: the same', r.state == 'failure' && index(trace, 'ifup') < 0, [ r, trace ]);
 }
 
 // ── enabled again: the teardown of the disable is withdrawn first ──────
@@ -1420,7 +1470,29 @@ if (global.DAEMON != null) {
 		seen.at_register.rec == null, seen);
 	ok('the record, with the address active, before the interface is written',
 		seen.at_iface && seen.at_iface.alloc && seen.at_iface.alloc.state == 'active' && seen.at_iface.rec != null, seen);
-	ok('and the interface carries it', r.ok === true && u().get('network', iface, 'proto') == 'burrowtun', r);
+	ok('and the interface carries it', r.ok === true && proc_iface(iface), r);
+	// An interface an older build wrote (proto burrowtun): the ensure writes
+	// it again in this version's shape, same address, nothing registered.
+	let c3 = u();
+	let before_v4 = alloc_of('main').v4;
+	c3.set('network', iface, 'proto', 'burrowtun');
+	c3.delete('network', iface, 'device');
+	c3.delete('network', iface, 'burrow_tunnel');
+	c3.delete('network', iface, 'ipv6');
+	c3.commit('network');
+	r = R.ensure(u(), I.resolve(u(), 'main'), true);
+	ok('an interface an older build wrote: written again as proto none on its TUN, same address', r.ok === true &&
+		proc_iface(iface) && alloc_of('main').v4 == before_v4 &&
+		sprintf('%J', u().get('network', iface, 'addresses')) == sprintf('%J', [ before_v4 + '/32' ]),
+		u().get_all('network', iface));
+	// One that lost its mark (a hand edit) is not a process tunnel's: written
+	// again with it.
+	let c4 = u();
+	c4.delete('network', iface, 'burrow_tunnel');
+	c4.commit('network');
+	r = R.ensure(u(), I.resolve(u(), 'main'), true);
+	ok('an interface without the mark of a process tunnel: written again with it', r.ok === true && proc_iface(iface),
+		u().get_all('network', iface));
 	// A crash after the record, before the interface: ensure writes it.
 	let c2 = u();
 	c2.delete('network', iface, 'addresses');
@@ -1428,7 +1500,7 @@ if (global.DAEMON != null) {
 	c2.commit('network');
 	r = R.ensure(u(), I.resolve(u(), 'main'), true);
 	ok('a record whose interface was never written: ensure writes it, same address', r.ok === true &&
-		u().get('network', iface, 'proto') == 'burrowtun' &&
+		proc_iface(iface) &&
 		sprintf('%J', u().get('network', iface, 'addresses')) == sprintf('%J', [ alloc_of('main').v4 + '/32' ]),
 		u().get_all('network', iface));
 	// The provider refuses: the reservation is released.
@@ -1506,14 +1578,14 @@ function resume(commit) {
 	let cr = crash_at_commit(false);
 	ok('the registration recorded with its address active, its interface not committed, when the process ends',
 		cr.crashed && cr.rec != null && cr.rec.pending != null && cr.rec.pending.stage == 'register' &&
-		cr.alloc != null && cr.alloc.state == 'active' && u().get('network', iface, 'proto') != 'burrowtun', cr);
+		cr.alloc != null && cr.alloc.state == 'active' && !proc_iface(iface), cr);
 	let rs = resume();
 	let rec = R.read('main');
 	ok('the next ensure finishes the interface from the record: nothing registered again, nothing given up',
 		rs.r.ok === true && !length(rs.events) && rec != null && rec.pending == null && rec.gen === cr.rec.gen &&
 		alloc_of('main').v4 == cr.alloc.v4 && alloc_of('main').state == 'active', [ rs, rec ]);
-	ok('and the interface carries the record: burrowtun, its address, its tag',
-		u().get('network', iface, 'proto') == 'burrowtun' &&
+	ok('and the interface carries the record: the process tunnel\'s, its address, its tag',
+		proc_iface(iface) &&
 		sprintf('%J', u().get('network', iface, 'addresses')) == sprintf('%J', [ cr.alloc.v4 + '/32' ]) &&
 		u().get('network', iface, R.IFACE_TAG) == cr.rec.pending.tag, u().get_all('network', iface));
 
@@ -1522,7 +1594,7 @@ function resume(commit) {
 	rec = R.read('main');
 	ok('ended right after the interface was committed: the next ensure keeps it, nothing registered again',
 		cr.crashed && rs.r.ok === true && !length(rs.events) && rec != null && rec.pending == null &&
-		rec.gen === cr.rec.gen && u().get('network', iface, 'proto') == 'burrowtun', [ cr, rs, rec ]);
+		rec.gen === cr.rec.gen && proc_iface(iface), [ cr, rs, rec ]);
 
 	cr = crash_at_commit(false);
 	rs = resume((uci) => false);
@@ -1534,7 +1606,7 @@ function resume(commit) {
 	rs = resume();
 	rec = R.read('main');
 	ok('and once it can be written, the next ensure finishes it', rs.r.ok === true && !length(rs.events) &&
-		rec.pending == null && u().get('network', iface, 'proto') == 'burrowtun', [ rs, rec ]);
+		rec.pending == null && proc_iface(iface), [ rs, rec ]);
 }
 
 // ── the completion of a device-code sign-in ─────────────────────────────

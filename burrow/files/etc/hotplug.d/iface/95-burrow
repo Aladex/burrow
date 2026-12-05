@@ -12,6 +12,12 @@
 # network gone, a device that became the way out). On a router without
 # process tunnels the publication does nothing: no nft, no procd.
 #
+# And, when netifd brought a process tunnel's interface up, into the core's
+# TUN (burrow-tun ensure): netifd clears a device it takes over and flushes
+# the policy rules when it starts, so the TUN's address, rule and route are
+# put back as soon as the interface is up. Only for an interface the
+# configuration marks as a process tunnel's.
+#
 # A trigger and nothing else — the decisions and their tests live in ucode.
 # Detached, because hotplug-call runs these scripts one after another and a
 # slow one delays every handler behind it. Each event starts one run of
@@ -22,5 +28,12 @@ case "$ACTION" in
 	*) exit 0 ;;
 esac
 [ -x /usr/libexec/burrow-publish ] && /usr/libexec/burrow-publish update >/dev/null 2>&1 &
+case "$ACTION" in
+	ifup|ifupdate)
+		if [ -x /usr/libexec/burrow-tun ] && [ -n "$INTERFACE" ] &&
+		   [ "$(uci -q get "network.$INTERFACE.burrow_tunnel")" = process ]; then
+			/usr/libexec/burrow-tun ensure "$INTERFACE" >/dev/null 2>&1 &
+		fi ;;
+esac
 [ -x /usr/bin/burrow-uplink ] || exit 0
 /usr/bin/burrow-uplink >/dev/null 2>&1 &

@@ -371,11 +371,6 @@ define Package/burrow/install
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	echo "/etc/burrow/" > $(1)/lib/upgrade/keep.d/burrow
 
-	# The netifd protocol of a process tunnel's interface (proto burrowtun);
-	# inert until an interface uses it.
-	$(INSTALL_DIR) $(1)/lib/netifd/proto
-	$(INSTALL_BIN) ./files/lib/netifd/proto/burrowtun.sh $(1)/lib/netifd/proto/burrowtun.sh
-
 	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow
 	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/*.uc $(1)/usr/share/ucode/burrow/
 	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/engine
@@ -389,6 +384,7 @@ define Package/burrow/install
 	# The only loader of the guard table (burrow.publish).
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) ./files/usr/libexec/burrow-publish $(1)/usr/libexec/burrow-publish
+	$(INSTALL_BIN) ./files/usr/libexec/burrow-tun $(1)/usr/libexec/burrow-tun
 
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) ./files/usr/bin/burrow-apply $(1)/usr/bin/burrow-apply

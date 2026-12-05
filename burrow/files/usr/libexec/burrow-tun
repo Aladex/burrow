@@ -1,0 +1,40 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// The TUNs of burrow's process tunnels, made by the core (burrow.tun).
+//
+//   burrow-tun boot            from /etc/init.d/burrow-tunnel, after the
+//                              guards are published and before netifd: the
+//                              TUN of every enabled process instance whose
+//                              tunnel is written, so that netifd finds the
+//                              device when it brings the interface up
+//   burrow-tun ensure <iface>  from the interface's hotplug event, once
+//                              netifd brought it up: what netifd cleared
+//                              (the address, the route; the rule its start
+//                              flushed) put back on the TUN
+//
+// On a router without process tunnels it does nothing. Exits 0 when every
+// TUN is ready (or there was nothing to do), 1 with the reasons on stderr
+// otherwise (the reconcile's next tick makes the ones that are not).
+
+'use strict';
+
+import { cursor } from 'uci';
+
+const TUN = require('burrow.tun');
+
+if (ARGV[0] == 'boot' && length(ARGV) == 1) {
+	let failed = TUN.boot(cursor());
+	for (let f in failed)
+		warn(sprintf('burrow-tun boot: %s: %s\n', f.name, f.why));
+	exit(length(failed) ? 1 : 0);
+}
+if (ARGV[0] == 'ensure' && length(ARGV) == 2) {
+	let r = TUN.ensure_iface(ARGV[1], () => cursor());
+	if (r.ok !== true) {
+		warn(sprintf('burrow-tun ensure: %s: %s\n', ARGV[1], r.why));
+		exit(1);
+	}
+	exit(0);
+}
+warn('usage: burrow-tun boot | burrow-tun ensure <interface>\n');
+exit(2);

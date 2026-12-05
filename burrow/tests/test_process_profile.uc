@@ -5,7 +5,7 @@
 // switch on, IPv6 blocked, a DNS variant of the provider's, and nothing of
 // the user's own on the interface (no manual routes or rules, no
 // nohostroute). The kill switch and the IPv6 block are forced whatever the
-// configuration says: by load_settings for a `proto burrowtun` interface, and
+// configuration says: by load_settings for a process tunnel's interface, and
 // when the instance is fitted to a process provider. A WireGuard instance is
 // untouched by any of it. Run via tests/run.sh.
 
@@ -47,7 +47,7 @@ function base_burrow(over) {
 }
 function config(burrow, network) {
 	global.MOCK_UCI = { burrow: burrow, network: network || {
-		pv_main: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ] },
+		pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ] },
 		guest: { '.type': 'interface', proto: 'static', device: 'br-guest', ipaddr: '192.168.3.1/24' }
 	}, firewall: {}, dhcp: {} };
 	return cursor();
@@ -122,7 +122,7 @@ for (let c in [
 }
 {
 	let net = {
-		pv_main: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', nohostroute: '1' },
+		pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', nohostroute: '1' },
 		guest: { '.type': 'interface', proto: 'static', device: 'br-guest' }
 	};
 	let p = problems(config(base_burrow(), net));
@@ -130,7 +130,7 @@ for (let c in [
 }
 {
 	let net = {
-		pv_main: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow' },
+		pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow' },
 		guest: { '.type': 'interface', proto: 'static', device: 'br-guest' },
 		myroute: { '.type': 'route', interface: 'pv_main', target: '10.9.0.0/16' }
 	};

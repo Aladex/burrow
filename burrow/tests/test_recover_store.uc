@@ -53,7 +53,7 @@ const REAL_IO = { ...RC.io };
 
 function config(extra) {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'pv_main', enabled: '1', tunnel: 'process',
-		provider: 'fakeproc', ...(extra || {}) } }, network: { pv_main: { '.type': 'interface', proto: 'burrowtun' } },
+		provider: 'fakeproc', ...(extra || {}) } }, network: { pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process' } },
 		firewall: {}, dhcp: {} };
 }
 config();

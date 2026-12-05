@@ -76,7 +76,7 @@ function config(offloading, dhcp) {
 		network: {
 			guest: { '.type': 'interface', proto: 'static', device: 'br-guest' },
 			wan: { '.type': 'interface', proto: 'dhcp', device: 'eth1' },
-			pv_main: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ] }
+			pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ] }
 		},
 		firewall: {
 			d: { '.type': 'defaults', ...((offloading != null) ? { flow_offloading: offloading } : {}) },

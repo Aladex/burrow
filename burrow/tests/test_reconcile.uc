@@ -88,7 +88,7 @@ function config(extra, net_extra) {
 			...(extra || {}) } },
 		network: {
 			guest: { '.type': 'interface', proto: 'static', device: 'br-guest' },
-			pv_main: { '.type': 'interface', proto: 'burrowtun', addresses: [ '172.16.219.2/32' ] },
+			pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', addresses: [ '172.16.219.2/32' ] },
 			ep: { '.type': 'burrowtun_pv_main', interface: 'pv_main', endpoint_host: '192.0.2.10',
 				endpoint_port: '443', server_name: 'endpoint.example.net', upstream_protocol: 'http2' },
 			...(net_extra || {})
@@ -147,7 +147,17 @@ R.io.credentials = (prov, name, uci) => creds_ok ? { ok: true, credentials: { us
 	password: 'PASSWORD-PLACEHOLDER', revision: 'rev-1' } } : { ok: false, error: { code: 'network' } };
 R.io.dns4 = (uci, name) => '94.140.14.14';
 R.io.route_device = (addr) => route_dev;
-R.io.netifd_dump = () => ({ interface: [ { interface: 'wan', up: true, proto: uplink_proto, l3_device: uplink_dev } ] });
+let uplink_ifc = 'wan';
+R.io.netifd_dump = () => ({ interface: [ { interface: uplink_ifc, up: true, proto: uplink_proto, l3_device: uplink_dev } ] });
+// The core's TUN (burrow.tun ensure): recorded; `ensure_r` answers, `ensure_fx`
+// is what it does (by default nothing: the TUN as tun() left it).
+let ensured = [], ensure_r = null, ensure_fx = null;
+R.io.ensure_tun = function(uci, iface, uid) {
+	push(ensured, [ iface, uid ]);
+	if (ensure_fx)
+		ensure_fx();
+	return (ensure_r != null) ? ensure_r : { ok: true, created: false };
+};
 R.io.uplink_envelope = (dev, proto) => (envelope_why != null) ? { why: envelope_why } : { elements: [] };
 R.io.publish = (caller) => fake_publish();
 // `commit_now`: the activation is committed by this call, as the real one
@@ -185,6 +195,7 @@ function healthy() {
 	activated = true; activate_why = null; publishes = 0; clock = 0; start_after = 1; starts_seen = 0;
 	claims = [ { net: 'guest', dev: 'br-guest' } ]; refused = []; backoff = null; uninstalling = false; bin_ok = true;
 	commit_now = false; seen_at_commit = null; engines_said = null;
+	uplink_ifc = 'wan'; ensured = []; ensure_r = null; ensure_fx = null;
 }
 function intent() {
 	return json(readfile(TD + '/pv_main/intent.json') || '{}');
@@ -278,6 +289,27 @@ r = R.reconcile('main', { wait_ms: 1000 });
 R.io.mono_ms = () => clock;
 ok('a clock that stands still does not hold the wait', r.run === true && r.waiting === true && sleeps <= 8, [ r, sleeps ]);
 
+// The TUN is the core's: made ready before the attach is checked, for the
+// instance's interface and the engine user.
+healthy();
+tun({ absent: true });
+ensure_fx = () => tun();
+r = R.reconcile('main', { wait_ms: 5000 });
+ok('rule 6: a TUN that is missing is made by the core, and the engine runs on it', r.run === true &&
+	length(ensured) == 1 && ensured[0][0] == 'pv_main' && ensured[0][1] == 427, [ r, ensured ]);
+healthy();
+uplink_ifc = 'lan_up'; uplink_proto = 'none';
+r = R.reconcile('main', { wait_ms: 5000 });
+ok('an uplink of proto none that is not a process tunnel\'s is an uplink', r.run === true, r);
+healthy();
+config({ enabled: '0' });
+R.reconcile('main');
+ok('a stop (rule 1) makes no TUN', !length(ensured), ensured);
+healthy();
+refused = [ { net: 'guest', why: 'is an uplink' } ];
+R.reconcile('main');
+ok('a claim refused (rule 2) makes no TUN', !length(ensured), ensured);
+
 // ── each rule, on its own ────────────────────────────────────────────────
 for (let c in [
 	[ 1, 'disabled', () => config({ enabled: '0' }) ],
@@ -289,6 +321,7 @@ for (let c in [
 	[ 4, 'uplink unresolved', () => config(null, { ep: null }) ],
 	[ 4, 'uplink unsupported', () => { route_dev = null; } ],
 	[ 4, 'uplink unsupported', () => { uplink_proto = 'burrowtun'; } ],
+	[ 4, 'uplink unsupported', () => { uplink_ifc = 'pv_main'; uplink_proto = 'none'; } ],
 	[ 4, 'uplink unsupported', () => { envelope_why = 'the uplink is not supported'; } ],
 	[ 5, 'preflight', () => writefile(W + '/root/etc/passwd', 'root:x:0:0::/:/bin/ash\n') ],
 	[ 6, 'not ready to attach', () => tun({ absent: true }) ],
@@ -297,6 +330,9 @@ for (let c in [
 	[ 6, 'not ready to attach', () => tun({ mtu: 1500 }) ],
 	[ 6, 'not ready to attach', () => tun({ flags: '0x1002' }) ],
 	[ 6, 'not ready to attach', () => tun({ flags: '0x1003' }) ],
+	[ 6, 'not ready to attach', () => { ensure_r = { ok: false, code: 'FOREIGN_DEVICE', why: 'pv_main is not ours' }; } ],
+	[ 6, 'pv_main is not ours', () => { ensure_r = { ok: false, code: 'FOREIGN_DEVICE', why: 'pv_main is not ours' }; } ],
+	[ 6, 'not ready to attach', () => { ensure_r = 'garbage'; } ],
 	[ 7, 'backed off', () => { backoff = 5000; } ],
 	[ 8, 'the provider is unavailable', () => { provider_ok = false; } ],
 	[ 8, 'the credentials are unavailable', () => { creds_ok = false; } ],
