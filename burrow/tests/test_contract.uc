@@ -210,6 +210,21 @@ for (let f in C.CAPABILITY_FIELDS) {
 	caught('a tiered list of one account is caught', C.validate_capabilities(c), 'shared among accounts');
 	c.servers_scope = 'provider';
 	clean('a tiered shared list is valid', C.validate_capabilities(c));
+	// A server that stands for its whole location (a pool the service
+	// balances behind one address): optional, a boolean when present.
+	c = copy(CAPS);
+	clean('a provider that says nothing of pools is valid', C.validate_capabilities(c));
+	for (let v in [ true, false ]) {
+		c.pooled = v;
+		clean(sprintf('pooled %J is valid', v), C.validate_capabilities(c));
+	}
+	for (let v in [ 'yes', 1, null ]) {
+		c.pooled = v;
+		if (v === null)
+			clean('pooled null reads as absent', C.validate_capabilities(c));
+		else
+			caught(sprintf('pooled %J is caught', v), C.validate_capabilities(c), 'pooled must be a boolean');
+	}
 }
 
 // ── server ───────────────────────────────────────────────────────────────
@@ -306,6 +321,21 @@ for (let f in [ 'id', 'name', 'country', 'city', 'city_code', 'hop_modes', 'ipv6
 	caught('an alias that is another server\'s id is caught', C.validate_servers([ a, b ], CAPS), 'alias');
 	b.aliases = [];
 	clean('distinct servers are valid', C.validate_servers([ a, b ], CAPS));
+	// A pooled provider's server is its location: one per city in each hop
+	// mode. Two in one city are fine for any other provider.
+	let pooled = { ...copy(CAPS), pooled: true };
+	caught('a pooled provider with two servers in one city of one mode is caught',
+		C.validate_servers([ a, b ], pooled), 'one server per city');
+	b.hop_modes = [ 'multi' ];
+	a.hop_modes = [ 'standard' ];
+	clean('a pooled provider may list one city once in each of two modes', C.validate_servers([ a, b ], pooled));
+	b.city_code = 'nl-rotterdam';
+	b.hop_modes = [ 'standard' ];
+	clean('a pooled provider with one server in each of two cities is valid', C.validate_servers([ a, b ], pooled));
+	a.hop_modes = b.hop_modes = [ 'standard', 'multi' ];
+	b.city_code = a.city_code;
+	clean('two servers in one city of a provider that is not pooled are valid',
+		C.validate_servers([ a, b ], { ...copy(CAPS), pooled: false }));
 	let many = [];
 	for (let i = 0; i < 200; i++)
 		push(many, { id: 'x' + i });

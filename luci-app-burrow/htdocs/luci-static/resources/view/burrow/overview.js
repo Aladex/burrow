@@ -901,6 +901,13 @@ return view.extend({
 		return (p && p.plugin) || null;
 	},
 
+	// Whether a server of provider `id` (the form's by default) stands for
+	// its whole location, a pool the service balances behind one address
+	// (capability `pooled`): the page then counts locations, not servers.
+	pooled: function (id) {
+		return this.caps(id).pooled === true;
+	},
+
 	// Whether the tunnel of provider `id` (the form's by default) is a
 	// process on a TUN of its own rather than a WireGuard interface. The
 	// provider's capability says so, never a status field: an instance
@@ -2067,6 +2074,13 @@ return view.extend({
 		}
 	},
 
+	// The locations of country row `c` of filteredCountries() for a pooled
+	// provider: its cities in the hop mode, or its servers when the tree
+	// carries no cities for it (each of them is a location).
+	poolCities: function (c) {
+		return (c.cities && c.cities.length) ? c.cities.length : (c.gateway_count || 0);
+	},
+
 	// Countries that have servers of the current hop mode.
 	filteredCountries: function () {
 		var l = this.locations || {};
@@ -2840,8 +2854,7 @@ return view.extend({
 								if (self.cacheRow)
 									dom.content(self.cacheRow, nodes(self.cacheSummary()));
 							}
-							self.notice(_('Server list updated: %d servers.')
-								.format(((res || {}).stats || {}).gateways || 0), 'info', 4000);
+							self.notice(self.listUpdatedText(aid, res), 'info', 4000);
 						});
 					}
 					// A wait in the queue is not the download's own time.
@@ -3070,6 +3083,16 @@ return view.extend({
 		this.repaintKeepingFocus(s.poolChips, L.bind(function () {
 			this.pkRebuildRows(s);
 		}, this), s.poolTrigger);
+
+		// A pooled provider's rotation turns on how many locations the set
+		// comes to. A change of the set marks the form itself; a list that
+		// arrived does not.
+		if (s === this && this.rotEnable && this.pooled()) {
+			var was = this._building;
+			this._building = true;
+			this.updateRotationAvailability();
+			this._building = was;
+		}
 	},
 
 	rebuildPoolWidget: function () {
@@ -3129,10 +3152,24 @@ return view.extend({
 		});
 
 		var list = (groups.length || unknown.length) ? E('div', { class: 'bw-sel' }) : null;
+		// A pooled provider's unit is the city, a location of its own.
+		var pool = this.pooled(), cities = 0;
+		var cityCount = L.bind(function (g) {
+			if (!g.whole)
+				return g.cities.length;
+			var c = (s._ccData || {})[g.cc];
+			return c ? this.poolCities(c) : 0;
+		}, this);
 		groups.forEach(L.bind(function (g) {
 			var cname = this.countryLabel(g.cc);
 			var name, detail;
-			if (g.whole) {
+			if (pool) {
+				var nc = cityCount(g);
+				cities += nc;
+				name = g.whole ? cname : cname + ': ' +
+					g.cities.map(function (e) { return e.name || e.code; }).join(', ');
+				detail = N_(nc, '%d city', '%d cities').format(nc);
+			} else if (g.whole) {
 				name = cname;
 				detail = _('%d servers').format(g.whole.count);
 			} else {
@@ -3156,7 +3193,9 @@ return view.extend({
 		// One location shows its count on its own row already; two or more
 		// are summed up.
 		var summary = '';
-		if (groups.length > 1)
+		if (groups.length > 1 && pool)
+			summary = _('%d countries, %d cities').format(groups.length, cities);
+		else if (groups.length > 1)
 			summary = total ? _('%d locations, about %d servers').format(groups.length, total)
 				: _('%d locations').format(groups.length);
 		s.poolChips.appendChild(s.poolCount);
@@ -3414,7 +3453,8 @@ return view.extend({
 		}
 		panel.appendChild(E('div', { class: 'bw-pool-filterrow' }, nodes(row)));
 		panel.appendChild(E('div', { class: 'bw-pool-legend' },
-			nodes(_('Average server load, and the number of servers in brackets.'))));
+			nodes(this.pooled() ? _('Average load, and the number of cities in brackets.')
+				: _('Average server load, and the number of servers in brackets.'))));
 		s._poolListEl = E('div', {});
 		panel.appendChild(s._poolListEl);
 		this.pkRenderCountryList(s);
@@ -3436,8 +3476,16 @@ return view.extend({
 				title: _('Average load of these servers') }));
 			kids.push(E('span', { title: _('Average load of these servers') }, nodes('%d%%'.format(avg))));
 		}
-		kids.push(E('span', { title: _('Number of servers') },
-			nodes('(%d)'.format(count) + (s.pkV6 === false ? '' : this.v6CountLabel(v6row)))));
+		var v6 = s.pkV6 === false ? '' : this.v6CountLabel(v6row);
+		// A pooled provider's city is one location and has no count; its
+		// country counts cities.
+		if (count === null) {
+			if (v6)
+				kids.push(E('span', {}, nodes(v6)));
+			return kids;
+		}
+		kids.push(E('span', { title: this.pooled() ? _('Number of cities') : _('Number of servers') },
+			nodes('(%d)'.format(count) + v6)));
 		return kids;
 	},
 
@@ -3478,6 +3526,7 @@ return view.extend({
 		var f = (s._poolFilter || '').toLowerCase();
 		var any = false;
 		var hop = this.hopMode();
+		var pool = this.pooled();
 		var v6only = s.pkV6 !== false && this.v6FilterOn(s);
 		var v6hidden = 0;
 		var v6chidden = 0;
@@ -3503,7 +3552,8 @@ return view.extend({
 					L.bind(function () { this.pkToggleWhole(s, cc); }, this), [
 						E('span', { class: 'grow' }, nodes([ this.flagNode(cc), ' ' + c.name ])),
 						E('span', { class: 'bw-acc-meta' },
-							nodes(this.pkMetaKids(s, c.gateway_count || 0, this.loadOf(c, hop), c)))
+							nodes(this.pkMetaKids(s, pool ? this.poolCities(c) : (c.gateway_count || 0),
+								this.loadOf(c, hop), c)))
 					]),
 				c.cities && c.cities.length
 					? E('button', { type: 'button', class: 'bw-rowbtn bw-acc-exp',
@@ -3531,7 +3581,7 @@ return view.extend({
 						L.bind(function () { this.pkToggleCity(s, cc, city.code); }, this), [
 							E('span', { class: 'grow' }, nodes(city.name)),
 							E('span', { class: 'bw-acc-meta' },
-								nodes(this.pkMetaKids(s, this.countOf(city, hop), this.loadOf(city, hop), city)))
+								nodes(this.pkMetaKids(s, pool ? null : this.countOf(city, hop), this.loadOf(city, hop), city)))
 						]),
 					E('span', { class: 'bw-acc-exp' })
 				])));
@@ -6576,17 +6626,26 @@ return view.extend({
 		// is kept, so switching back finds it. A configuration from before
 		// exit_mode reads as the backend reads it (burrow.common
 		// load_settings): a pin is a specific server.
+		//
+		// A pooled provider's server is a location: there is no server of
+		// its own to pin. An instance that has one pinned from an earlier
+		// version shows it as a pinned location, and can switch back.
 		var stored = uci.get('burrow', this.instance, 'exit_mode');
+		var exitValue = ({ locations: 'chosen', server: 'server' })[stored] ||
+			(this._serverChosen ? 'server' : 'chosen');
+		var pool = this.pooled();
+		var exitOpts = [ E('option', { value: 'chosen' }, nodes(_('Chosen locations'))) ];
+		if (!pool || exitValue === 'server')
+			exitOpts.push(E('option', { value: 'server' }, nodes(pool ? _('Pinned location') : _('Specific server'))));
 		this.exitMode = E('select', { class: 'cbi-input-select', id: 'bw-exit-mode', 'data-bw-focus': 'exit-mode',
 			change: L.bind(function () {
 				this.updateExitMode();
 				this.markDirty();
-			}, this) }, nodes([
-			E('option', { value: 'chosen' }, nodes(_('Chosen locations'))),
-			E('option', { value: 'server' }, nodes(_('Specific server')))
-		]));
-		this.exitMode.value = ({ locations: 'chosen', server: 'server' })[stored] ||
-			(this._serverChosen ? 'server' : 'chosen');
+			}, this) }, nodes(exitOpts));
+		this.exitMode.value = exitValue;
+		// One choice is no choice: the line under it says how it picks.
+		if (exitOpts.length === 1)
+			this.exitMode.classList.add('hidden');
 
 		this.hopRoute = E('div', { class: 'bw-route' });
 		this.entryGroup = this.buildEntryGroup();
@@ -6783,12 +6842,16 @@ return view.extend({
 			eg.q.setAttribute('aria-label', _('More about the entry selection'));
 		}
 		if (xg) {
-			dom.content(xg.title, nodes(multi ? _('Exit') : _('Server')));
+			// A pooled provider's one hop is a location, not a server.
+			var pool = this.pooled();
+			dom.content(xg.title, nodes(multi ? _('Exit') : (pool ? _('Location') : _('Server'))));
 			dom.content(xg.sub, nodes(multi ? _('where traffic leaves to the internet') : ''));
-			xg.select.setAttribute('aria-label', multi ? _('Exit selection') : _('Server selection'));
-			xg.q.setAttribute('aria-label', multi ? _('More about the exit selection') : _('More about the server selection'));
+			xg.select.setAttribute('aria-label', multi ? _('Exit selection')
+				: (pool ? _('Location selection') : _('Server selection')));
+			xg.q.setAttribute('aria-label', multi ? _('More about the exit selection')
+				: (pool ? _('More about the location selection') : _('More about the server selection')));
 			this.setRowTitle(this.poolRow, multi ? _('Exit locations') : _('Locations'));
-			this.setRowTitle(this.srvRow, multi ? _('Exit server') : _('Server'));
+			this.setRowTitle(this.srvRow, multi ? _('Exit server') : (pool ? _('Location') : _('Server')));
 			if (this.poolTrigger)
 				this.poolTrigger.setAttribute('aria-label', multi ? _('Add an exit location') : _('Add a location'));
 		}
@@ -6825,13 +6888,18 @@ return view.extend({
 		}
 		if (xg && this.exitMode) {
 			var text;
+			var pool = this.pooled();
 			if (this.exitMode.value === 'server')
-				text = multi ? _('Rotation is off while the exit is pinned.') : _('Rotation is off while the server is pinned.');
+				text = multi ? _('Rotation is off while the exit is pinned.')
+					: (pool ? _('Rotation is off while the location is pinned.') : _('Rotation is off while the server is pinned.'));
 			else
-				text = (multi ? _('The exit is picked from these places.') : _('The server is picked from these places.')) +
+				text = (multi ? _('The exit is picked from these places.')
+					: (pool ? _('The location is picked from these places.') : _('The server is picked from these places.'))) +
 					' ' + this.rotationSummary();
 			dom.content(xg.helpText, nodes(text));
-			dom.content(xg.more, nodes(_('Chosen locations: every connection and every rotation picks a server from these places. Specific server: every connection uses this one server, and rotation stops until you switch back. Your locations are kept meanwhile.')));
+			dom.content(xg.more, nodes(pool
+				? _('Every connection and every rotation uses one of these locations. Each is one address that the provider balances across servers of its own, so there is no single server to pin. A location pinned by an earlier version stays in use, without rotation, until you switch to Chosen locations; your locations are kept meanwhile.')
+				: _('Chosen locations: every connection and every rotation picks a server from these places. Specific server: every connection uses this one server, and rotation stops until you switch back. Your locations are kept meanwhile.')));
 		}
 	},
 
@@ -7377,7 +7445,13 @@ return view.extend({
 		this.refs.rotation_interval = this.rotInterval;
 		this.refs.rotation_time = this.rotTime;
 
-		this.rotFixedNote = E('div', { class: 'cbi-value-description bw-inline-note hidden' }, nodes(_('Automatic rotation is unavailable while a specific server is pinned.')));
+		var pool = this.pooled();
+		this.rotFixedNote = E('div', { class: 'cbi-value-description bw-inline-note hidden' }, nodes(pool
+			? _('Automatic rotation is unavailable while a location is pinned.')
+			: _('Automatic rotation is unavailable while a specific server is pinned.')));
+		// A pooled provider's set of one location leaves nothing to rotate.
+		this.rotSingleNote = pool ? E('div', { class: 'cbi-value-description bw-inline-note hidden' },
+			nodes(_('There is one location to use: choose more locations to rotate between them.'))) : null;
 		this.rotModeRow = this.row(_('Schedule'), [
 			E('div', { class: 'bw-radio-group' }, nodes([
 				E('label', {}, nodes([ this.rotModeInterval, _('Every few hours') ])),
@@ -7393,9 +7467,11 @@ return view.extend({
 			E('legend', {}, nodes(_('Automatic rotation'))),
 			E('div', { class: 'cbi-section-node' }, nodes([
 				this.row(_('Automatic rotation'), [
-					E('label', { class: 'bw-check' }, nodes([ this.rotEnable, _('Change server automatically on a schedule') ])),
+					E('label', { class: 'bw-check' }, nodes([ this.rotEnable, pool
+						? _('Move between the chosen locations on a schedule')
+						: _('Change server automatically on a schedule') ])),
 					this.rotFixedNote
-				]),
+				].concat(this.rotSingleNote ? [ this.rotSingleNote ] : [])),
 				this.rotModeRow, this.rotIntervalRow, this.rotTimeRow, this.rotNextRow
 			]))
 		]));
@@ -7440,18 +7516,35 @@ return view.extend({
 	// than silently ignored.
 	updateRotationAvailability: function () {
 		var fixed = this.exitPinned();
+		var single = !fixed && this.poolSingle();
 		if (this.rotEnable) {
-			this.rotEnable.disabled = !!fixed || this.processProviderGone();
-			if (fixed)
+			this.rotEnable.disabled = !!fixed || single || this.processProviderGone();
+			if (fixed || single)
 				this.rotEnable.checked = false;
 		}
 		if (this.rotFixedNote)
 			this.rotFixedNote.classList.toggle('hidden', !fixed);
+		if (this.rotSingleNote)
+			this.rotSingleNote.classList.toggle('hidden', !single);
 		if (this.maxRetriesRow)
 			this.maxRetriesRow.classList.toggle('hidden', !!fixed);
 		if (this.wdRow)
 			this.wdRow.classList.toggle('hidden', !!fixed);
 		this.onRotationToggle();
+	},
+
+	// Whether the chosen locations of a pooled provider come to one server,
+	// which is one location: nothing to rotate between. An empty set is not
+	// that case, nor one whose list is not loaded (its entries have no count).
+	poolSingle: function () {
+		if (!this.pooled())
+			return false;
+		var n = 0;
+		(this.poolEntries || []).forEach(function (e) {
+			if (e && e.count != null)
+				n += e.count;
+		});
+		return n === 1;
 	},
 
 	// The DNS variants the provider declares, with their addresses: the
@@ -7602,6 +7695,17 @@ return view.extend({
 		]));
 	},
 
+	// What a list that arrived for account `aid` holds, in the provider's
+	// unit: locations for a pooled one, servers otherwise.
+	listUpdatedText: function (aid, res) {
+		var st = (res || {}).stats || {};
+		if (this.pooled(this.accountProvider(aid))) {
+			var n = st.cities || st.gateways || 0;
+			return N_(n, 'Server list updated: %d location.', 'Server list updated: %d locations.').format(n);
+		}
+		return _('Server list updated: %d servers.').format(st.gateways || 0);
+	},
+
 	cacheSummary: function () {
 		var l = this.locations || {};
 		if (!l.available)
@@ -7610,7 +7714,13 @@ return view.extend({
 		// what the backend said.
 		var when = l.cached_at ? (fmtStamp(l.cached_at) || l.cached_at) : '';
 		var count = (l.stats && l.stats.gateways) ? l.stats.gateways : 0;
-		var txt = when ? _('%d servers, updated %s').format(count, when) : _('%d servers').format(count);
+		var txt;
+		if (this.pooled()) {
+			count = (l.stats && l.stats.cities) || count;
+			txt = when ? N_(count, '%d location, updated %s', '%d locations, updated %s').format(count, when)
+				: N_(count, '%d location', '%d locations').format(count);
+		} else
+			txt = when ? _('%d servers, updated %s').format(count, when) : _('%d servers').format(count);
 		if (l.state === 'stale')
 			txt += ' ' + _('(stale)');
 		return txt;

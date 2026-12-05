@@ -582,6 +582,8 @@ function validate_capabilities(c) {
 		push(out, 'capabilities.tiered must be a boolean when present');
 	if (c.tiered === true && c.servers_scope == 'account')
 		push(out, 'capabilities.tiered applies to a list shared among accounts; servers_scope is "account"');
+	if (c.pooled != null && !is_bool(c.pooled))
+		push(out, 'capabilities.pooled must be a boolean when present');
 	if (c.login == 'none' && c.servers_need_login === true)
 		push(out, 'capabilities.servers_need_login is true but capabilities.login is "none"');
 	return out;
@@ -813,6 +815,24 @@ function validate_servers(list, caps) {
 			if (ids[s.id] && length(out) < MAX_REPORTED)
 				push(out, 'server id "' + s.id + '" occurs more than once');
 			ids[s.id] = true;
+		}
+	}
+	// A pooled provider's server stands for its whole location (the service
+	// balances a pool behind its address): one per city in each hop mode,
+	// or a location would read as two.
+	if (type(caps) == 'object' && caps.pooled === true) {
+		let at = {};
+		for (let s in list) {
+			if (type(s) != 'object' || !is_text(s.city_code) || !is_list(s.hop_modes))
+				continue;
+			for (let m in s.hop_modes) {
+				let k = s.city_code + ' ' + m;
+				if (at[k] == null)
+					at[k] = s.id;
+				else if (length(out) < MAX_REPORTED)
+					push(out, sprintf('servers "%s" and "%s" are both in %s for hop mode "%s": a pooled provider ' +
+						'lists one server per city', at[k], s.id, s.city_code, m));
+			}
 		}
 	}
 	for (let s in list)

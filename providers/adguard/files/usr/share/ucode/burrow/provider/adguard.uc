@@ -783,6 +783,8 @@ return {
 		servers_need_login: true,
 		servers_scope: 'provider',
 		tiered: true,
+		// One gateway per city, a pool AdGuard balances behind its address.
+		pooled: true,
 		features: [ 'free' ],
 		options: [
 			{ name: 'protocol', scope: 'instance', type: 'enum', values: [ 'http2', 'http3' ], default: 'http2' },
