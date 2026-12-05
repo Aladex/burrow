@@ -121,8 +121,10 @@ function stack(name) {
 	let child = RUN + '/tunnel-helpers-child.uc';
 	writefile(child, "print(sprintf('%J', require('burrow.routing').uplink_stack('" + name + "')));\n" +
 		"print('\\n');\nprint(sprintf('%J', require('burrow.routing').stack_refusal('" + name + "')));\n");
-	let p = popen('PATH=' + BIN + ':' + getenv('PATH') + ' ' + getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') +
-		' -S ' + child, 'r');
+	// An empty sysfs of its own, so that no device of the machine running
+	// the suite is asked about: Wi-Fi devices are known by name then.
+	let p = popen('BURROW_TEST_ROOT=' + RUN + '/tunnel-helpers-root PATH=' + BIN + ':' + getenv('PATH') + ' ' +
+		getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') + ' -S ' + child, 'r');
 	let out = split(trim(p.read('all') || ''), '\n');
 	p.close();
 	return { stack: json(out[0] || 'null'), refusal: json(out[1] || 'null') };
@@ -139,6 +141,15 @@ dev('lan2', {});
 dev('eth1.7', { link: 'eth1', linkinfo: { info_kind: 'vlan' } });
 dev('wg0', { linkinfo: { info_kind: 'wireguard' } });
 dev('loopy', { link: 'loopy', linkinfo: { info_kind: 'vlan' } });
+// Wi-Fi: a station that is the uplink itself, and a bridge with an access
+// point among its ports (which has no kind, only the port's data).
+dev('phy0-sta0', {});
+dev('br-wl', { linkinfo: { info_kind: 'bridge' } });
+writefile(BIN + '/members-br-wl.json', sprintf('%J', [ { ifname: 'lan1' }, { ifname: 'phy1-ap0' } ]));
+dev('phy1-ap0', { linkinfo: { info_slave_kind: 'bridge', info_slave_data: { state: 'forwarding' } } });
+dev('br-odd', { linkinfo: { info_kind: 'bridge' } });
+writefile(BIN + '/members-br-odd.json', sprintf('%J', [ { ifname: 'port9' } ]));
+dev('port9', { linkinfo: { info_slave_kind: 'bridge' } });
 
 {
 	let s = stack('eth1');
@@ -163,6 +174,16 @@ dev('loopy', { link: 'loopy', linkinfo: { info_kind: 'vlan' } });
 	eq('and stack_refusal says the same', s.refusal, 'loopy > loopy: device stack loops');
 	s = stack('nosuch');
 	eq('an unknown device', s.stack, { why: 'device kind could not be determined' });
+	s = stack('phy0-sta0');
+	eq('a Wi-Fi station uplink is one layer, of kind wlan', s.stack, { layers: [ { dev: 'phy0-sta0', kind: 'wlan',
+		link: null, remote: null, proto: null, local: null } ] });
+	eq('and is not refused', s.refusal, null);
+	s = stack('br-wl');
+	eq('a bridge over an access point: the access point is a wlan leaf', map(s.stack.layers, (l) => [ l.dev, l.kind ]),
+		[ [ 'br-wl', 'bridge' ], [ 'lan1', '' ], [ 'phy1-ap0', 'wlan' ] ]);
+	s = stack('br-odd');
+	eq('a bridged port with no kind that neither sysfs nor its name says is Wi-Fi: not established', s.stack,
+		{ why: 'br-odd > port9: device kind could not be determined' });
 }
 
 // ── the sites that use the helpers ───────────────────────────────────────

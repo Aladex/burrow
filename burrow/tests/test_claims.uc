@@ -985,5 +985,272 @@ for (let c in [
 		index(refused(res, 'usbnet') || '', 'could not be resolved') >= 0, res);
 }
 
+// ── Wi-Fi in the device stack ────────────────────────────────────────────
+// A GL-MT6000 on ImmortalWrt 24.10.3, as `ip -d -j link` and sysfs show it.
+// br-lan is a VLAN-filtering bridge over the DSA ports lan1..lan4 and three
+// access points; its VLANs 1, 30 and 40 are the LAN and the uplinks of the
+// guest and media bridges, each of which also bridges an access point of
+// each radio. The uplinks are eth1 (static IPv4 WAN, DHCPv6, DS-Lite over
+// it) and the DSA port lan5 (a second DHCP WAN). None of them is in these
+// bridges.
+//
+// An access point has no kind: the kernel reports only its bridge port data,
+// and /sys/class/net/<dev>/phy80211 says it is wireless. Admission walks the
+// claimed bridge down to it, and reads its mode from the kernel (nl80211):
+// an access point, or one of its per-station WDS interfaces, is a leaf of
+// the household's own; a station is a client of another network and is
+// refused, whether or not netifd shows it as the router's way out now.
+//
+// Under a VLAN sub-interface of a VLAN-filtering bridge the walk takes every
+// port of the bridge, not only the VLAN's members: more of the stack than
+// carries the VLAN, so it can only find more to refuse.
+{
+	const NETSYS = RUN + '/claims-root/sys/class/net';
+	let mkp = function(path) {
+		let acc = '';
+		for (let part in split(path, '/')) {
+			if (part == '')
+				continue;
+			acc += '/' + part;
+			mkdir(acc);
+		}
+	};
+	// sysfs entries for devices: a directory each, and phy80211 for the
+	// wireless ones.
+	// `wext`: wireless by cfg80211's wireless directory alone.
+	let sysfs = function(devs, wireless, plain, wext) {
+		for (let d in keys(devs)) {
+			mkp(NETSYS + '/' + d);
+			if (index(wext || [], d) >= 0)
+				mkp(NETSYS + '/' + d + '/wireless');
+			else if ((match(d, /^phy[0-9]+-/) || index(wireless || [], d) >= 0) && index(plain || [], d) < 0)
+				mkp(NETSYS + '/' + d + '/phy80211');
+		}
+	};
+	let drop_sysfs = function() {
+		system('rm -rf ' + NETSYS);
+	};
+	const PORT = { info_slave_kind: 'bridge', info_slave_data: { state: 'forwarding', hairpin: true } };
+	const VLAN = (id) => ({ info_kind: 'vlan', info_data: { protocol: '802.1Q', id: id } });
+	let base_devs = function() {
+		let d = {
+			eth0: {},
+			eth1: {},
+			lan5: { link: 'eth0', linkinfo: { info_kind: 'dsa' } },
+			'ds-dslite': { link: 'eth1', linkinfo: { info_kind: 'ip6tnl',
+				info_data: { proto: 'ipip6', remote: '2001:db8::aftr', local: '2001:db8::1a9' } } },
+			'br-lan': { linkinfo: { info_kind: 'bridge', info_data: { vlan_filtering: 1 } } },
+			'br-lan.1': { link: 'br-lan', linkinfo: VLAN(1) },
+			'br-lan.30': { link: 'br-lan', linkinfo: { ...VLAN(30), ...PORT } },
+			'br-lan.40': { link: 'br-lan', linkinfo: { ...VLAN(40), ...PORT } },
+			'br-guest': { linkinfo: { info_kind: 'bridge', info_data: { vlan_filtering: 0 } } },
+			'br-media': { linkinfo: { info_kind: 'bridge', info_data: { vlan_filtering: 0 } } }
+		};
+		for (let p in [ 'lan1', 'lan2', 'lan3', 'lan4' ])
+			d[p] = { link: 'eth0', linkinfo: { info_kind: 'dsa', ...PORT } };
+		for (let p in [ 'phy0-ap0', 'phy0-ap1', 'phy0-ap2', 'phy0-ap3', 'phy1-ap0', 'phy1-ap1', 'phy1-ap2' ])
+			d[p] = { linkinfo: PORT };
+		return d;
+	};
+	const BASE_PORTS = {
+		'br-lan': [ 'lan1', 'lan2', 'lan3', 'lan4', 'phy0-ap0', 'phy0-ap3', 'phy1-ap0' ],
+		'br-guest': [ 'br-lan.40', 'phy0-ap1', 'phy1-ap1' ],
+		'br-media': [ 'br-lan.30', 'phy0-ap2', 'phy1-ap2' ]
+	};
+	const AP_MODES = { 'phy0-ap0': 3, 'phy0-ap1': 3, 'phy0-ap2': 3, 'phy0-ap3': 3, 'phy1-ap0': 3, 'phy1-ap1': 3,
+		'phy1-ap2': 3 };
+	let base_net = function() {
+		let n = {
+			lan: { proto: 'static', device: 'br-lan.1', ipaddr: '192.168.1.1/24' },
+			wan: { proto: 'static', device: 'eth1', ipaddr: '203.0.113.5/24', gateway: '203.0.113.1' },
+			wan6: { proto: 'dhcpv6', device: 'eth1' },
+			dslite: { proto: 'dslite', tunlink: 'wan6', peeraddr: '2001:db8::aftr' },
+			wan2: { proto: 'dhcp', device: 'lan5' },
+			sim_mgmt: { proto: 'static', device: 'lan5', ipaddr: '192.168.8.2/24' },
+			guest: { proto: 'static', device: 'br-guest', ipaddr: '192.168.40.1/24' },
+			media: { proto: 'static', device: 'br-media', ipaddr: '192.168.30.1/24' },
+			camwifi: { proto: 'static', ipaddr: '192.168.50.1/24' }
+		};
+		for (let k, v in n)
+			n[k] = { '.type': 'interface', ...v };
+		return n;
+	};
+	let base_dump = function() {
+		return [
+			{ interface: 'lan', up: true, proto: 'static', l3_device: 'br-lan.1', device: 'br-lan.1' },
+			{ interface: 'wan', up: true, proto: 'static', l3_device: 'eth1', device: 'eth1',
+				route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' } ] },
+			{ interface: 'wan6', up: true, proto: 'dhcpv6', l3_device: 'eth1', device: 'eth1' },
+			{ interface: 'dslite', up: true, proto: 'dslite', l3_device: 'ds-dslite', device: 'ds-dslite' },
+			{ interface: 'wan2', up: true, proto: 'dhcp', l3_device: 'lan5', device: 'lan5' },
+			{ interface: 'guest', up: true, proto: 'static', l3_device: 'br-guest', device: 'br-guest' },
+			{ interface: 'media', up: true, proto: 'static', l3_device: 'br-media', device: 'br-media' }
+		];
+	};
+	// One scenario: devices and ports over the base, networks over the base,
+	// netifd's interfaces, Wi-Fi modes; the result of admitting `nets`.
+	let wifi = function(name, o) {
+		let devs = { ...base_devs(), ...(o.devs || {}) };
+		let pts = { ...BASE_PORTS, ...(o.ports || {}) };
+		topology('wifi_' + name, devs, pts, { '2001:db8::aftr': 'eth1' });
+		drop_sysfs();
+		if (!o.no_sysfs)
+			sysfs(devs, o.wireless, o.plain, o.wext);
+		delete global.modules.nl80211;
+		global.MOCK_NL80211 = o.no_nl80211 ? null : { ...AP_MODES, ...(o.modes || {}) };
+		// What require() answers for a module whose loading failed before,
+		// on some ucode releases: the cached null.
+		if (o.nl_null)
+			global.modules.nl80211 = null;
+		let net = { ...base_net(), ...(o.net || {}) };
+		let zw = [ 'wan', 'wan6', 'dslite', 'wan2', ...(o.wan_nets || []) ];
+		global.MOCK_UCI = { network: net,
+			burrow: { main: { '.type': 'instance', interface: 'pv_main', enabled: '1' } },
+			firewall: {
+				zl: { '.type': 'zone', name: 'lan', network: [ 'lan', 'sim_mgmt', ...(o.lan_nets || []) ] },
+				zg: { '.type': 'zone', name: 'guest', network: [ 'guest' ] },
+				zm: { '.type': 'zone', name: 'media', network: [ 'media' ] },
+				zw: { '.type': 'zone', name: 'wan', masq: '1', network: zw }
+			}, dhcp: {} };
+		let dump = { interface: [ ...filter(base_dump(), (x) => index(o.down || [], x.interface) < 0),
+			...(o.up || []) ] };
+		return RT.claim_admission(cursor(), 'main', o.nets, { data: dump });
+	};
+
+	// The router as it is.
+	let res = wifi('house', { nets: [ 'guest', 'media', 'lan', 'wan', 'wan6', 'dslite', 'wan2', 'sim_mgmt' ] });
+	ok('Wi-Fi: the guest bridge (br-lan.40 and two access points) is admitted',
+		admitted(res, 'guest') == 'br-guest', res);
+	ok('Wi-Fi: so is the media bridge (br-lan.30 and two access points)', admitted(res, 'media') == 'br-media', res);
+	ok('Wi-Fi: so is the LAN on br-lan.1, over the ports and access points of br-lan',
+		admitted(res, 'lan') == 'br-lan.1', res);
+	let uplinks_refused = true;
+	for (let n in [ 'wan', 'wan6', 'dslite', 'wan2', 'sim_mgmt' ])
+		if (refused(res, n) == null)
+			uplinks_refused = false;
+	ok('Wi-Fi: wan, wan6, dslite, wan2 and sim_mgmt are still refused', uplinks_refused && length(res.admitted) == 3,
+		res);
+	ok('Wi-Fi: sim_mgmt is refused as the port of wan2',
+		index(refused(res, 'sim_mgmt') || '', 'lan5') >= 0 && index(refused(res, 'sim_mgmt') || '', 'wan2') >= 0,
+		res);
+
+	// A WDS access point's per-station interface (AP_VLAN), bridged into
+	// br-lan when the remote station associates: still the household's own.
+	res = wifi('wds', { devs: { 'phy0-ap3.sta1': { linkinfo: PORT } },
+		ports: { 'br-lan': [ ...BASE_PORTS['br-lan'], 'phy0-ap3.sta1' ] }, modes: { 'phy0-ap3.sta1': 4 },
+		nets: [ 'guest', 'lan' ] });
+	ok('Wi-Fi: with a WDS station associated (phy0-ap3.sta1, AP_VLAN) the guest and the LAN are admitted',
+		admitted(res, 'guest') == 'br-guest' && admitted(res, 'lan') == 'br-lan.1', res);
+
+	// A travel setup: the way out is a Wi-Fi station, phy0-sta0, the
+	// device of the wwan network (its device comes from the wireless
+	// configuration, so the network names none). A relay bridge carries the
+	// station as a port (4-address mode).
+	let sta = {
+		devs: { 'phy0-sta0': { linkinfo: PORT }, 'br-relay': { linkinfo: { info_kind: 'bridge' } } },
+		ports: { 'br-relay': [ 'phy0-sta0', 'phy1-ap2' ] },
+		modes: { 'phy0-sta0': 2 },
+		net: { wwan: { '.type': 'interface', proto: 'dhcp' },
+			relay: { '.type': 'interface', proto: 'static', device: 'br-relay', ipaddr: '10.60.0.1/24' } },
+		wan_nets: [ 'wwan' ], lan_nets: [ 'relay' ]
+	};
+	res = wifi('sta_up', { ...sta, nets: [ 'relay', 'wwan', 'guest' ],
+		up: [ { interface: 'wwan', up: true, proto: 'dhcp', l3_device: 'phy0-sta0', device: 'phy0-sta0' } ] });
+	ok('Wi-Fi station uplink up: a bridge over the station is refused, naming the uplink',
+		index(refused(res, 'relay') || '', 'the device of uplink wwan') >= 0, res);
+	ok('Wi-Fi station uplink up: the station\'s own network is refused', refused(res, 'wwan') != null, res);
+	ok('Wi-Fi station uplink up: the guest is still admitted', admitted(res, 'guest') == 'br-guest', res);
+	res = wifi('sta_down', { ...sta, nets: [ 'relay', 'guest' ] });
+	ok('Wi-Fi station whose network is down: a bridge over it is still refused, as a station',
+		index(refused(res, 'relay') || '', 'phy0-sta0') >= 0 &&
+		index(refused(res, 'relay') || '', 'Wi-Fi station') >= 0, res);
+	ok('Wi-Fi station whose network is down: the guest is admitted', admitted(res, 'guest') == 'br-guest', res);
+	// Claimed directly by a static network of its own: refused as a station.
+	res = wifi('sta_own', { ...sta, net: { ...sta.net,
+		stanet: { '.type': 'interface', proto: 'static', device: 'phy0-sta0', ipaddr: '10.61.0.1/24' } },
+		lan_nets: [ 'relay', 'stanet' ], nets: [ 'stanet' ] });
+	ok('Wi-Fi: a station claimed as the network\'s own device is refused, as a station',
+		index(refused(res, 'stanet') || '', 'phy0-sta0 is a Wi-Fi station') >= 0, res);
+
+	// Other modes, and modes that cannot be read.
+	for (let c in [
+		[ 'a mesh point', { 'phy1-ap1': 7 }, 'mesh point' ],
+		[ 'an ad-hoc device', { 'phy1-ap1': 1 }, 'ad-hoc' ],
+		[ 'a P2P client', { 'phy1-ap1': 8 }, 'Wi-Fi station' ],
+		[ 'a device the kernel reports no mode for', { 'phy1-ap1': null }, 'mode' ]
+	]) {
+		res = wifi('mode', { modes: c[1], nets: [ 'guest', 'media' ] });
+		ok('Wi-Fi: a guest bridge over ' + c[0] + ' is refused, saying so',
+			index(refused(res, 'guest') || '', 'phy1-ap1') >= 0 && index(refused(res, 'guest') || '', c[2]) >= 0,
+			res);
+		ok('Wi-Fi: beside ' + c[0] + ' the media bridge is admitted', admitted(res, 'media') == 'br-media', res);
+	}
+	res = wifi('nonl', { no_nl80211: true, nets: [ 'guest' ] });
+	ok('Wi-Fi: without the nl80211 module no bridge over an access point is admitted, naming the package',
+		index(refused(res, 'guest') || '', 'ucode-mod-nl80211') >= 0, res);
+	res = wifi('nlnull', { nl_null: true, nets: [ 'guest' ] });
+	ok('Wi-Fi: a module require() answers as null is none: the bridge is refused, naming the package',
+		index(refused(res, 'guest') || '', 'ucode-mod-nl80211') >= 0, res);
+	global.MOCK_NL80211 = { ...AP_MODES };
+	delete global.modules.nl80211;
+
+	// sysfs that cannot be read: OpenWrt's names are the fallback; a bridged
+	// device that has no kind and no such name is still not established.
+	res = wifi('nosysfs', { no_sysfs: true, nets: [ 'guest', 'media', 'lan' ] });
+	ok('Wi-Fi without sysfs: phyN-apM are recognised by name, and the bridges admitted',
+		length(res.admitted) == 3, res);
+	res = wifi('nosysfs_odd', { no_sysfs: true, devs: { 'guestwifi': { linkinfo: PORT } },
+		ports: { 'br-guest': [ ...BASE_PORTS['br-guest'], 'guestwifi' ] }, nets: [ 'guest', 'media' ] });
+	ok('Wi-Fi without sysfs: a bridged port with no kind and no Wi-Fi name refuses the bridge',
+		index(refused(res, 'guest') || '', 'guestwifi: device kind could not be determined') >= 0 &&
+		admitted(res, 'media') == 'br-media', res);
+	// With sysfs, a Wi-Fi device under any name is one, and a bridged port
+	// with no kind that sysfs reports not wireless is a plain device.
+	res = wifi('named', { devs: { 'guestwifi': { linkinfo: PORT }, 'eth2': { linkinfo: PORT } },
+		ports: { 'br-guest': [ ...BASE_PORTS['br-guest'], 'guestwifi', 'eth2' ] }, modes: { guestwifi: 2 },
+		wireless: [ 'guestwifi' ], nets: [ 'guest' ] });
+	ok('Wi-Fi: sysfs, not the name, finds a station called guestwifi',
+		index(refused(res, 'guest') || '', 'guestwifi, which is a Wi-Fi station') >= 0, res);
+	res = wifi('plain', { devs: { 'eth2': { linkinfo: PORT } },
+		ports: { 'br-guest': [ ...BASE_PORTS['br-guest'], 'eth2' ] }, nets: [ 'guest' ] });
+	ok('a bridged Ethernet port with no kind, not wireless by sysfs: a plain device, the bridge admitted',
+		admitted(res, 'guest') == 'br-guest', res);
+	res = wifi('wext', { devs: { 'guestwifi': { linkinfo: PORT } },
+		ports: { 'br-guest': [ ...BASE_PORTS['br-guest'], 'guestwifi' ] }, modes: { guestwifi: 2 },
+		wext: [ 'guestwifi' ], nets: [ 'guest' ] });
+	ok('Wi-Fi: a device sysfs shows only a wireless directory for is Wi-Fi too',
+		index(refused(res, 'guest') || '', 'guestwifi, which is a Wi-Fi station') >= 0, res);
+	res = wifi('phyplain', { plain: [ 'phy0-ap1' ], modes: { 'phy0-ap1': null }, nets: [ 'guest' ] });
+	ok('sysfs wins over the name: phy0-ap1 without phy80211 is a plain device',
+		admitted(res, 'guest') == 'br-guest', res);
+
+	// An uplink among the ports. eth1 bridged into the guest bridge; lan5,
+	// wan2's port, among br-lan's ports (more than VLAN 40 may carry, so
+	// refused).
+	res = wifi('wanport', { ports: { 'br-guest': [ ...BASE_PORTS['br-guest'], 'eth1' ] }, nets: [ 'guest', 'media' ] });
+	ok('a guest bridge with the WAN port eth1 among its ports is refused, naming the uplink',
+		index(refused(res, 'guest') || '', 'eth1, the device of uplink wan') >= 0, res);
+	ok('beside it the media bridge is admitted', admitted(res, 'media') == 'br-media', res);
+	res = wifi('lan5port', { ports: { 'br-lan': [ ...BASE_PORTS['br-lan'], 'lan5' ] }, nets: [ 'guest', 'media', 'lan' ] });
+	ok('lan5 (wan2) among br-lan\'s ports: every network on a VLAN of br-lan is refused, naming wan2',
+		index(refused(res, 'guest') || '', 'uplink wan2') >= 0 && index(refused(res, 'media') || '', 'uplink wan2') >= 0 &&
+		index(refused(res, 'lan') || '', 'uplink wan2') >= 0 && length(res.admitted) == 0, res);
+
+	// The WAN on a VLAN of the same bridge (br-lan.2): the uplink's own
+	// stack takes br-lan, its ports and access points, and the guest on VLAN
+	// 40 merely shares them below, as the LAN shares a DSA conduit.
+	res = wifi('wanvlan', { devs: { 'br-lan.2': { link: 'br-lan', linkinfo: VLAN(2) } },
+		net: { wan: { '.type': 'interface', proto: 'dhcp', device: 'br-lan.2' } },
+		down: [ 'wan' ], up: [ { interface: 'wan', up: true, proto: 'dhcp', l3_device: 'br-lan.2', device: 'br-lan.2' } ],
+		nets: [ 'guest', 'wan' ] });
+	ok('a WAN on br-lan.2 over the same ports and access points: its stack is walked, the guest admitted',
+		admitted(res, 'guest') == 'br-guest' && refused(res, 'wan') != null, res);
+
+	drop_sysfs();
+	unlink(BIN + '/current');
+	global.MOCK_NL80211 = null;
+	delete global.modules.nl80211;
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL CLAIM ADMISSION TESTS PASSED');
 exit(fails ? 1 : 0);

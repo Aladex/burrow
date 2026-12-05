@@ -32,6 +32,7 @@
 'use strict';
 
 import { readfile, writefile } from 'fs';
+import { cursor } from 'uci';
 
 const PUB = require('burrow.publish');
 const E = require('burrow.engine');
@@ -98,4 +99,11 @@ if (global.cmd == 'publish') {
 	printf('%J\n', r);
 } else if (global.cmd == 'envelope') {
 	printf('%J\n', require('burrow.routing').uplink_envelope(global.dev, global.proto));
+} else if (global.cmd == 'admit') {
+	// Claim admission for instance `inst` of the networks `nets` (comma
+	// separated), the Wi-Fi modes from the file NL80211_MODES given to the
+	// nl80211 stand-in.
+	global.MOCK_NL80211 = json(readfile(getenv('NL80211_MODES')) || '{}');
+	printf('%J\n', require('burrow.routing').claim_admission(cursor(), global.inst, split(global.nets, ','),
+		{ data: PUB.io.netifd_dump() }));
 }

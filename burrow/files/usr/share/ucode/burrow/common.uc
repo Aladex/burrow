@@ -177,6 +177,16 @@ function validate_interface(name) {
 	return match(name, /^[A-Za-z0-9_]+$/) ? name : null;
 }
 
+// A kernel network device name as the kernel or netifd gives it (an uplink:
+// eth1, ds-wan, pppoe-wan, eth0.2), or null. Narrower than the kernel allows:
+// no '/', ':', '@', whitespace or control characters, not '.' or '..', at
+// most 15 bytes, and not starting with '-' (it is passed to commands).
+function validate_device(name) {
+	if (!one_line(name) || length(name) < 1 || length(name) > 15 || name == '.' || name == '..')
+		return null;
+	return match(name, /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/) ? name : null;
+}
+
 // WireGuard key: 44 chars, base64 with '=' padding (char-by-char, no regex).
 function validate_wg_key(k) {
 	// substr(), not k[i]: ucode strings are not indexable as arrays, and the
@@ -907,10 +917,118 @@ function self_uid() {
 	return m ? int(m[2]) : null;
 }
 
+// ── who may own what root keeps things under ─────────────────────────────
+// A directory root keeps something under (the run directory, its ancestors,
+// /) must not be one an unprivileged identity of this router can rename or
+// replace a name in. Its owner can, whatever its mode says. Root is one such
+// owner; a uid no identity has is another: community images often leave the
+// root filesystem (an overlay's upper directory) to the uid of whoever built
+// the image or packed a backup, an uid with no account on the router.
+
+function etc_path(name) {
+	return (getenv('BURROW_TEST_ROOT') || '') + '/etc/' + name;
+}
+function proc_dir() {
+	return getenv('BURROW_PROC_ROOT') || '/proc';
+}
+
+// Who on this router can act as uid `uid`: { who } naming the first found
+// (an account of /etc/passwd with that uid, an account whose subordinate
+// uids in /etc/subuid cover it, a process running with it as its real,
+// effective, saved or filesystem uid), { unknown } saying what could not be
+// read to its end (nobody is never assumed), or null when nobody can.
+function uid_holder(uid) {
+	let pw = readfile(etc_path('passwd'));
+	if (pw == null)
+		return { unknown: etc_path('passwd') + ' cannot be read' };
+	for (let line in split(pw, '\n')) {
+		let f = split(line, ':');
+		if (length(f) > 2 && match(f[2], /^[0-9]+$/) && int(f[2]) == uid)
+			return { who: 'the account ' + f[0] };
+	}
+	let sub = readfile(etc_path('subuid'));
+	if (sub == null && lstat(etc_path('subuid')) != null)
+		return { unknown: etc_path('subuid') + ' cannot be read' };
+	for (let line in split(sub || '', '\n')) {
+		let f = split(trim(line), ':');
+		if (length(f) == 3 && match(f[1], /^[0-9]+$/) && match(f[2], /^[0-9]+$/) &&
+		    uid >= int(f[1]) && uid < int(f[1]) + int(f[2]))
+			return { who: 'the subordinate uids of ' + f[0] + ' (' + etc_path('subuid') + ')' };
+	}
+	let names = lsdir(proc_dir());
+	if (names == null)
+		return { unknown: proc_dir() + ' cannot be listed' };
+	for (let name in names) {
+		if (!match(name, /^[0-9]+$/))
+			continue;
+		let st = readfile(proc_dir() + '/' + name + '/status');
+		if (st == null) {
+			if (lstat(proc_dir() + '/' + name) == null)
+				continue;
+			return { unknown: 'the uids of process ' + name + ' cannot be read' };
+		}
+		let m = match(st, /(^|\n)Uid:[ \t]*([0-9]+)[ \t]+([0-9]+)[ \t]+([0-9]+)[ \t]+([0-9]+)/);
+		if (!m)
+			return { unknown: 'the uids of process ' + name + ' cannot be read' };
+		for (let i = 2; i <= 5; i++)
+			if (int(m[i]) == uid)
+				return { who: 'process ' + name };
+	}
+	return null;
+}
+
+// The upper directory of the overlay mounted at /, or null.
+function root_upper() {
+	for (let line in split(readfile(proc_dir() + '/mounts') || '', '\n')) {
+		let f = split(line, ' ');
+		if (length(f) > 3 && f[1] == '/' && f[2] == 'overlay') {
+			let m = match(f[3], /(^|,)upperdir=([^,]+)/);
+			if (m)
+				return m[2];
+		}
+	}
+	return null;
+}
+
+// How to give directory `path` to root, as a reason's remedy.
+function chown_remedy(path) {
+	let r = 'give it to root: chown 0:0 ' + path;
+	if (path == '/') {
+		let up = root_upper();
+		if (up != null)
+			r += ' (/ is an overlay: that changes the owner of its upper directory ' + up + ')';
+	}
+	return r;
+}
+
+// Why directory `path` (`s`, its lstat) must not hold what root keeps under
+// it, by its owner and mode, or null. Its owner is root (uid 0, or `root`,
+// the uid root runs as here), or a uid nobody on the router can act as
+// (uid_holder) that is not `forbid` (the engine user's, when given); others
+// and its group may write to it only when it is sticky. Each refusal says
+// how to remedy it.
+function owner_why(path, s, root, forbid) {
+	if ((s.mode & 0o022) && !(s.mode & 0o1000))
+		return sprintf('%s is writable by others (mode %o): take that away: chmod go-w %s', path, s.mode & 0o7777, path);
+	if (s.uid == 0 || s.uid == root)
+		return null;
+	let pre = sprintf('%s is not owned by root but by uid %d', path, s.uid);
+	if (forbid != null && s.uid == forbid)
+		return pre + ', the engine user\'s: ' + chown_remedy(path);
+	let h = uid_holder(s.uid);
+	if (h == null)
+		return null;
+	if (h.who != null)
+		return pre + ', which ' + h.who + ' has, and whoever acts as it can replace what is under it: ' +
+			chown_remedy(path);
+	return pre + ', and whether anyone can act as it cannot be told (' + h.unknown + '): ' + chown_remedy(path);
+}
+
 // PRIVATE_DIR, made when missing and checked before every use: a directory
 // (not a symlink) of this process's user (root on a router), mode 0700,
-// under a run directory that is not a symlink and that others cannot
-// rename it out of (theirs to write only when sticky). { dir } or { why }.
+// under a run directory that is not a symlink and that no one else can
+// rename it out of (owner_why: root's, or a uid nobody here has; theirs to
+// write only when sticky). { dir } or { why }.
 // One made or replaced by anyone else is refused, never taken over.
 function private_dir() {
 	let me = self_uid();
@@ -923,10 +1041,9 @@ function private_dir() {
 	let p = lstat(RUN_DIR);
 	if (p == null || p.type != 'directory')
 		return { why: RUN_DIR + ' is not a directory' };
-	if (p.uid != 0 && p.uid != me)
-		return { why: RUN_DIR + ' is not owned by root' };
-	if ((p.mode & 0o022) && !(p.mode & 0o1000))
-		return { why: RUN_DIR + ' is writable by others' };
+	let ow = owner_why(RUN_DIR, p, me);
+	if (ow != null)
+		return { why: ow };
 	if (lstat(PRIVATE_DIR) == null)
 		mkdir(PRIVATE_DIR, 0o700);
 	let s = lstat(PRIVATE_DIR);
@@ -2300,7 +2417,7 @@ return {
 	MIN_VERIFY_TIMEOUT, MAX_VERIFY_TIMEOUT,
 	WATCHDOG_GRACE, WATCHDOG_COOLDOWN_BASE, WATCHDOG_COOLDOWN_MAX, TICK_MS,
 	bounded_int, one_line, safe_header_value,
-	validate_interface, instance_interface, validate_wg_key, validate_hostname,
+	validate_interface, validate_device, instance_interface, validate_wg_key, validate_hostname,
 	validate_port, validate_hop_mode, validate_dns_mode, validate_ipv6_mode, validate_provider_id,
 	iface_ipv6_capable, require_ipv6_active,
 	iface_ipv6_unmet, IPV6_UNMET_CAUSES,
@@ -2314,6 +2431,7 @@ return {
 	process_identity, proc_io, owner_self, owner_alive, entropy, random_bytes,
 	sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, shell_bounded, run_bounded, private_dir,
+	uid_holder, owner_why, chown_remedy,
 	private_path, PRIVATE_DIR, private_quiet, private_found, private_heard, private_check, lock_refused, own_plain,
 	norm_path, in_private, dir_refusal, dir_usable, opener, open_own, read_own, drop_old_run_files, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,

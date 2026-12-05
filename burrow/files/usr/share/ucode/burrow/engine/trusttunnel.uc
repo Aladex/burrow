@@ -49,6 +49,12 @@ const MIN_MTU = 576;
 const MAX_MTU = 9000;
 const CAPS = { tunnel: { kind: 'process', engine: ID } };
 const IFNAME_RE = /^[A-Za-z0-9_.-]{1,15}$/;
+// Packages that must not be installed while this engine runs. The feed's
+// own trusttunnel package runs the same client with routing, a firewall
+// table and a restart on WAN hotplug of its own; burrow-adguard declares the
+// conflict, but opkg checks only the package being installed, so it can
+// still arrive second (burrow.engine conflict_why).
+const CONFLICTS = [ 'trusttunnel' ];
 
 // A TOML basic string: `\` and `"` escaped. A control character (or DEL)
 // is refused: null.
@@ -148,6 +154,7 @@ function render(tunnel, credentials, host) {
 return {
 	id: ID,
 	binary: BINARY,
+	conflicts: CONFLICTS,
 	schema: C.ENGINES[ID].options,
 	CONFIG, CONFIG_REF, DEFAULT_MTU,
 	validate, validate_host, render, toml_string

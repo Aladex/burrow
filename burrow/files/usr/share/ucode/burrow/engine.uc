@@ -57,6 +57,9 @@ const GRACE_MS = 2000;
 // may give a file away), and the chown that gives it.
 const io = {
 	root_uid: 0,
+	// lstat of an ancestor of the run directory (and of /): a test stands
+	// in for it to give / an owner it cannot give it.
+	lstat: (path) => lstat(path),
 	chown: function(path, uid, gid) {
 		return chown(path, uid, gid) == true;
 	}
@@ -182,6 +185,39 @@ function binary_id(path) {
 	return { dev: sprintf('%d:%d', s.dev.major, s.dev.minor), inode: s.inode, size: s.size, mtime: s.mtime };
 }
 
+// ── packages that conflict with an engine ───────────────────────────────
+
+// Where an installed package shows, relative to the root: what opkg records
+// (info/<pkg>.control), what OpenWrt records for apk (packages/<pkg>.list),
+// and the package's init script, which a forced or partial removal may
+// leave running. Its configuration is not one: a removal may leave it
+// behind.
+const PACKAGE_MARKS = [ '/usr/lib/opkg/info/%s.control', '/lib/apk/packages/%s.list', '/etc/init.d/%s' ];
+
+// Why engine driver `drv` must not run, or null: a package it conflicts
+// with (its `conflicts`) is installed, or whether it is cannot be told.
+// With no driver, every driver's conflicts count.
+function conflict_why(drv) {
+	let names = [];
+	for (let d in (drv != null) ? [ drv ] : map(keys(DRIVERS), (k) => DRIVERS[k]))
+		for (let n in (d.conflicts || []))
+			if (index(names, n) < 0)
+				push(names, n);
+	let root = getenv('BURROW_TEST_ROOT') || '';
+	for (let n in names)
+		for (let m in PACKAGE_MARKS) {
+			let p = sprintf(m, n);
+			if (lstat(root + p) != null)
+				return sprintf('the %s package is installed (%s); it runs the same client with routing and a ' +
+					'firewall of its own, which conflict with burrow\'s: remove it (opkg remove %s, or apk del %s)',
+					n, p, n, n);
+			let e = error();
+			if (e != 'No such file or directory')
+				return sprintf('whether the %s package is installed cannot be told: %s: %s', n, p, e || 'unknown error');
+		}
+	return null;
+}
+
 // ── accounts ────────────────────────────────────────────────────────────
 
 // { uid, gid } of user `name` from passwd, or null.
@@ -265,33 +301,33 @@ function post_start(pid, want) {
 // ── the run directory ───────────────────────────────────────────────────
 
 // Why the ancestors of `path` are not safe to keep the run directory under,
-// or null: each must be a directory (not a symlink), owned by root, and not
-// writable by others unless sticky (like /tmp).
+// or null: each, and /, must be a directory (not a symlink) that no
+// unprivileged identity of the router can rename or replace a name in
+// (common owner_why: owned by root, or by a uid nobody here has that is not
+// the engine user's; not writable by others unless sticky, like /tmp).
 function ancestors_why(path) {
 	let parts = filter(split(path, '/'), (x) => x != '');
+	let a = account(ENGINE_USER);
+	let engine_uid = (a != null) ? a.uid : null;
 	let cur = '';
 	for (let i = 0; i < length(parts) - 1; i++) {
 		cur += '/' + parts[i];
-		let s = lstat(cur);
+		let s = io.lstat(cur);
 		if (s == null)
-			return cur + ' does not exist';
+			return cur + ' does not exist: the run directory ' + path + ' needs its ancestors';
 		if (s.type == 'link' || s.type == 'symlink')
-			return cur + ' is a symlink';
+			return cur + ' is a symlink: the run directory ' + path + ' must be under real directories ' +
+				'(make ' + cur + ' a directory of root\'s)';
 		if (s.type != 'directory')
-			return cur + ' is not a directory';
-		if (s.uid != 0 && s.uid != io.root_uid)
-			return cur + ' is not owned by root';
-		if ((s.mode & 0o022) && !(s.mode & 0o1000))
-			return cur + ' is writable by others';
+			return cur + ' is not a directory: the run directory ' + path + ' needs it to be one';
+		let ow = _common.owner_why(cur, s, io.root_uid, engine_uid);
+		if (ow != null)
+			return ow;
 	}
-	let s = lstat('/');
+	let s = io.lstat('/');
 	if (s == null || s.type != 'directory')
 		return '/ cannot be read';
-	if (s.uid != 0 && s.uid != io.root_uid)
-		return '/ is not owned by root';
-	if ((s.mode & 0o022) && !(s.mode & 0o1000))
-		return '/ is writable by others';
-	return null;
+	return _common.owner_why('/', s, io.root_uid, engine_uid);
 }
 
 // Whether lstat of `path` failed because nothing is there (as opposed to
@@ -300,6 +336,73 @@ function absent(path) {
 	if (lstat(path) != null)
 		return false;
 	return error() == 'No such file or directory';
+}
+
+// How long a process procd just started for an engine gets to become it
+// (procd's fork to its exec), and how often it is looked at, in ms.
+const EXEC_WAIT_MS = 3000;
+const EXEC_STEP_MS = 50;
+
+// What process `pid` runs: { state: 'engine' } when its command line is
+// exactly `argv`, { state: 'gone' }, { state: 'unread' } when it is there but
+// its command line cannot be read, or { state: 'other', shows } with the
+// first word of what it runs instead.
+function exec_state(pid, argv) {
+	let d = proc_root() + '/' + pid;
+	let cmd = readfile(d + '/cmdline');
+	if (cmd == null)
+		return { state: absent(d) ? 'gone' : 'unread' };
+	let a = split(cmd, '\u0000');
+	if (length(a) && a[length(a) - 1] == '')
+		pop(a);
+	if (length(a) == length(argv)) {
+		let same = true;
+		for (let i = 0; i < length(a); i++)
+			if (a[i] !== argv[i])
+				same = false;
+		if (same)
+			return { state: 'engine' };
+	}
+	return { state: 'other', shows: length(a) ? a[0] : '' };
+}
+
+// Waits until process `pid`, which procd started for the engine `argv`, is
+// that engine, before anything judges it: procd forks, sets the child's
+// groups, gid and uid, and execs only then, so until the exec /proc shows
+// procd's own command line, and for a moment root's uids. Bounded by
+// EXEC_WAIT_MS as `t.now` (a monotonic clock in ms) measures it, and never
+// past the deadline in force; looked at every EXEC_STEP_MS (`t.sleep`).
+// Null once its command line is `argv`, or once it is gone (post_start then
+// says so); why it is not the engine otherwise.
+function await_exec(pid, argv, t) {
+	if (type(pid) != 'int' || pid <= 0)
+		return 'the engine\'s process is not known';
+	if (type(argv) != 'array' || !length(argv))
+		return 'the engine\'s command line is not known';
+	let bound = EXEC_WAIT_MS;
+	let left = _common.time_left();
+	if (left != null && left * 1000 < bound)
+		bound = (left > 0) ? left * 1000 : 0;
+	let last = t.now(), spent = 0, still = 0, s;
+	for (;;) {
+		s = exec_state(pid, argv);
+		if (s.state == 'engine' || s.state == 'gone')
+			return null;
+		let now = t.now();
+		if (type(now) != 'int' || type(last) != 'int')
+			break;
+		if (now > last)
+			spent += now - last;
+		else
+			still++;
+		last = now;
+		if (spent >= bound || still > int(EXEC_WAIT_MS / EXEC_STEP_MS) + 2 || _common.expired())
+			break;
+		t.sleep(EXEC_STEP_MS);
+	}
+	return sprintf('process %d did not become the engine within %d ms: %s', pid, spent,
+		(s.state == 'unread') ? 'its command line cannot be read' : 'it still runs ' +
+		((s.shows != '') ? s.shows : 'nothing it names') + ', not ' + argv[0]);
 }
 
 // Why `path` is not what ensure_dirs or write_config left there, looked at
@@ -315,7 +418,8 @@ function owned_why(path, mode, gid, file) {
 	if (s.type != (file ? 'file' : 'directory'))
 		return path + ' is not a ' + (file ? 'regular file' : 'directory');
 	if (s.uid != io.root_uid)
-		return path + ' is not owned by root';
+		return sprintf('%s is not owned by root but by uid %d: burrow makes it itself; remove it (rm -rf %s) ' +
+			'and it is made again', path, s.uid, path);
 	if (s.gid != gid)
 		return path + ' is not the engine user\'s group\'s';
 	if ((s.mode & 0o7777) != mode)
@@ -340,7 +444,8 @@ function own_dir(path, mode, gid) {
 	if (s.type != 'directory')
 		return path + ' is not a directory';
 	if (s.uid != io.root_uid)
-		return path + ' is not owned by root';
+		return sprintf('%s is not owned by root but by uid %d: burrow makes it itself; remove it (rm -rf %s) ' +
+			'and it is made again', path, s.uid, path);
 	if (io.chown(path, io.root_uid, gid) !== true)
 		return path + ' could not be given to the engine user\'s group';
 	if (!chmod(path, mode))
@@ -918,7 +1023,7 @@ function stop(spec, sio) {
 
 return {
 	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, io,
-	driver, sha256, canonical, gen, binary_id, account, group_gid, preflight, post_start,
+	driver, sha256, canonical, gen, binary_id, conflict_why, account, group_gid, preflight, post_start, await_exec,
 	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
 	alive_why, named_why, instance_dir_state, has_configs, tun_state,
 	is_gen

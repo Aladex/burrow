@@ -106,6 +106,7 @@ function config(extra, net_extra) {
 
 // ── the fakes ────────────────────────────────────────────────────────────
 const CAPS = { tunnel: { kind: 'process', engine: 'trusttunnel' }, dns: [ { id: 'adguard' } ] };
+let uplink_dev = 'eth1';
 let provider_ok = true, creds_ok = true, route_dev = 'eth1', uplink_proto = 'dhcp', envelope_why = null,
 	activated = true, activate_why = null, publishes = 0, clock = 0, start_after = 1, starts_seen = 0,
 	claims = [ { net: 'guest', dev: 'br-guest' } ], refused = [], backoff = null, uninstalling = false, bin_ok = true,
@@ -146,7 +147,7 @@ R.io.credentials = (prov, name, uci) => creds_ok ? { ok: true, credentials: { us
 	password: 'PASSWORD-PLACEHOLDER', revision: 'rev-1' } } : { ok: false, error: { code: 'network' } };
 R.io.dns4 = (uci, name) => '94.140.14.14';
 R.io.route_device = (addr) => route_dev;
-R.io.netifd_dump = () => ({ interface: [ { interface: 'wan', up: true, proto: uplink_proto, l3_device: 'eth1' } ] });
+R.io.netifd_dump = () => ({ interface: [ { interface: 'wan', up: true, proto: uplink_proto, l3_device: uplink_dev } ] });
 R.io.uplink_envelope = (dev, proto) => (envelope_why != null) ? { why: envelope_why } : { elements: [] };
 R.io.publish = (caller) => fake_publish();
 // `commit_now`: the activation is committed by this call, as the real one
@@ -180,7 +181,7 @@ function healthy() {
 	tun();
 	sh('rm -rf ' + TD);
 	writefile(W + '/root/etc/passwd', PASSWD);
-	provider_ok = true; creds_ok = true; route_dev = 'eth1'; uplink_proto = 'dhcp'; envelope_why = null;
+	provider_ok = true; creds_ok = true; route_dev = 'eth1'; uplink_dev = 'eth1'; uplink_proto = 'dhcp'; envelope_why = null;
 	activated = true; activate_why = null; publishes = 0; clock = 0; start_after = 1; starts_seen = 0;
 	claims = [ { net: 'guest', dev: 'br-guest' } ]; refused = []; backoff = null; uninstalling = false; bin_ok = true;
 	commit_now = false; seen_at_commit = null; engines_said = null;
@@ -225,6 +226,34 @@ let pubs = publishes;
 r = R.reconcile('main', { wait_ms: 5000 });
 ok('nothing changed and the generation runs: its identity at once, no waiting, one publication', r.identity != null &&
 	publishes - pubs == 1 && clock == 200, [ r, publishes - pubs, clock ]);
+
+// Uplink devices are named by the kernel and netifd, hyphens and dots
+// included: DS-Lite (ds-<iface>), PPPoE (pppoe-<iface>), a VLAN (eth0.2).
+for (let up in [ [ 'ds-dslite', 'dslite' ], [ 'pppoe-wan', 'pppoe' ], [ 'eth0.2', 'dhcp' ] ]) {
+	healthy();
+	route_dev = up[0]; uplink_dev = up[0]; uplink_proto = up[1];
+	let rr = R.reconcile('main', { wait_ms: 5000 });
+	let ii = intent();
+	ok('the engine is bound to uplink device ' + up[0], rr.ok === true && rr.run === true && ii.bound_if == up[0],
+		[ rr, ii.bound_if, ii.reason ]);
+}
+for (let bad in [ '', '.', '..', 'a/b', 'eth 1', 'eth1\nx', 'averyverylongname0' ]) {
+	healthy();
+	route_dev = bad; uplink_dev = bad;
+	let rr = R.reconcile('main');
+	ok('no engine bound to a device the kernel cannot have named: ' + sprintf('%J', bad), rr.run !== true, rr);
+}
+{
+	let V = require('burrow.common').validate_device;
+	ok('device names the kernel gives uplinks are valid',
+		V('eth1') == 'eth1' && V('ds-dslite') == 'ds-dslite' && V('pppoe-wan') == 'pppoe-wan' && V('eth0.2') == 'eth0.2' &&
+		V('br_x') == 'br_x' && V('abcdefghijklmno') == 'abcdefghijklmno');
+	ok('names no device of an uplink has, or that would be read as an option, are not',
+		V(null) == null && V('') == null && V('.') == null && V('..') == null && V('a/b') == null && V('eth 1') == null &&
+		V('eth1\nx') == null && V('a:b') == null && V('a@b') == null && V('-x') == null && V('abcdefghijklmnop') == null &&
+		V(5) == null);
+}
+healthy();
 
 // The configuration of the running generation gone: written again.
 unlink(E.config_path('pv_main', r.gen));
@@ -392,6 +421,78 @@ ok('the answer carries what the last publication said of the engines', r.engines
 engines_said = null;
 r = R.reconcile('main');
 ok('and nothing when it said nothing', r.engines == null, r);
+
+// ── the feed's own trusttunnel package installed ─────────────────────────
+// It runs the same client with routing, a firewall table and a hotplug
+// restart of its own. apk refuses it beside burrow-adguard whichever comes
+// second (the provider's `!trusttunnel` depends item); opkg refuses only
+// burrow-adguard after it (opkg reads the new package's Conflicts, not the
+// installed ones'), so `opkg install trusttunnel` later goes through.
+// However it got there, the engine does not run while it is installed: the
+// reason names it and says to remove it. The claims are published and
+// activated before (rule 2), so the protected networks stay cut off rather
+// than leak. Installed is what either package manager records (opkg's
+// info/<pkg>.control, OpenWrt's apk packages/<pkg>.list), or its init script
+// still being there. Its configuration alone, which a removal may leave
+// behind, is not.
+for (let c in [
+	[ 'opkg', '/usr/lib/opkg/info/trusttunnel.control' ],
+	[ 'apk', '/lib/apk/packages/trusttunnel.list' ],
+	[ 'its init script', '/etc/init.d/trusttunnel' ]
+]) {
+	healthy();
+	r = R.reconcile('main');
+	let ran = (r.run === true);
+	let path = W + '/root' + c[1];
+	sh('mkdir -p ' + replace(path, /\/[^\/]+$/, '') + ' && : > ' + path);
+	let pubs0 = publishes;
+	r = R.reconcile('main');
+	it = intent();
+	ok(sprintf('trusttunnel installed (%s): the engine that ran is stopped, the reason names the package and says to remove it',
+		c[0]), ran && r.run === false && it.run === false && it.reason == r.reason &&
+		index(it.reason, 'the trusttunnel package is installed') >= 0 && index(it.reason, 'remove it') >= 0 &&
+		it.gen == null && it.argv == null, [ ran, r, it ]);
+	ok(sprintf('trusttunnel installed (%s): the claims were published and activated first (the networks stay cut off)',
+		c[0]), publishes > pubs0 && activated === true, publishes - pubs0);
+	sh('rm -f ' + path);
+	r = R.reconcile('main');
+	ok(sprintf('trusttunnel removed (%s): the engine runs again', c[0]), r.run === true && intent().run === true, r);
+}
+{
+	healthy();
+	sh('mkdir -p ' + W + '/root/etc/config && : > ' + W + '/root/etc/config/trusttunnel');
+	r = R.reconcile('main');
+	ok('only the configuration trusttunnel left behind: the engine runs', r.run === true, r);
+	sh('rm -f ' + W + '/root/etc/config/trusttunnel');
+	// Whether it is installed cannot be told: refused all the same.
+	healthy();
+	sh('mkdir -p ' + W + '/root/usr/lib && rm -rf ' + W + '/root/usr/lib/opkg && : > ' + W + '/root/usr/lib/opkg');
+	r = R.reconcile('main');
+	ok('whether trusttunnel is installed cannot be told: the engine does not run, the reason says so',
+		r.run === false && index(intent().reason, 'trusttunnel') >= 0 && index(intent().reason, 'cannot be told') >= 0,
+		[ r, intent() ]);
+	sh('rm -f ' + W + '/root/usr/lib/opkg');
+	// With the provider unavailable (its engine not known), every engine's
+	// conflicts count: a generation that runs is not kept.
+	healthy();
+	R.reconcile('main');
+	provider_ok = false;
+	sh('mkdir -p ' + W + '/root/etc/init.d && : > ' + W + '/root/etc/init.d/trusttunnel');
+	r = R.reconcile('main');
+	ok('provider unavailable with trusttunnel installed: the generation that ran is not kept', r.run === false &&
+		index(intent().reason, 'the trusttunnel package is installed') >= 0, [ r, intent() ]);
+	sh('rm -f ' + W + '/root/etc/init.d/trusttunnel');
+	// Backed off, the package's reason is still the one given: what has to
+	// change first is the package.
+	healthy();
+	backoff = 5000;
+	sh('mkdir -p ' + W + '/root/etc/init.d && : > ' + W + '/root/etc/init.d/trusttunnel');
+	r = R.reconcile('main');
+	ok('backed off with trusttunnel installed: the reason is the package', r.run === false &&
+		index(r.reason, 'the trusttunnel package is installed') >= 0, r);
+	sh('rm -f ' + W + '/root/etc/init.d/trusttunnel');
+	backoff = null;
+}
 
 // ── the order of the rules ───────────────────────────────────────────────
 // Everything wrong at once; each fix reveals the next rule's reason.
