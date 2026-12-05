@@ -183,6 +183,39 @@ solange die Instanz mangels Uplink geparkt ist
 ([Traffic-Routing](routing.de.md#der-weg-des-tunnels-selbst)). `routing.mode`
 ist eines von `auto`, `steered`, `manual`, `none`.
 
+Diese Zustände gelten für eine WireGuard-Instanz. Eine Prozessinstanz (AdGuard
+VPN) hat `"tunnel_kind": "process"`, keinen Handshake und keine
+Schlüsselregistrierung und beurteilt ihren Zustand nach der Engine und nach
+burrows Probe durch den Tunnel: `disconnected` (die Schutzregeln sind nicht
+bestätigt, oder die Engine soll nicht laufen, läuft nicht, wurde aufgegeben
+oder wartet nach Fehlschlägen), `connecting` (die Engine läuft, noch keine
+Probe hat geantwortet), `connected` (eine Probe hat in den letzten 90 Sekunden
+geantwortet) oder `degraded` (älter). Dazu kommt:
+
+```json
+{
+  "tunnel_kind": "process",
+  "protection": { "confirmed": true, "missing": [], "activation": null },
+  "engine": { "running": true, "pid": 4242, "since": 1797000000, "restarts": 0,
+              "gave_up": false, "backoff_until": null, "blocked_packets": 0, "reason": null },
+  "liveness": { "age_seconds": 12, "misses": 0 }
+}
+```
+
+`protection` sagt, ob die Schutzregeln ihrer Netze geladen und bestätigt sind,
+und `missing`, was fehlt (ein Netz, das bei der Zulassung abgewiesen wurde,
+mit dem Grund). `activation` ist `null`, sobald die Netze aktiviert sind;
+solange die erste Aktivierung darauf wartet, dass ausgelagerte Flows
+abfließen, ist es `{ reason, failures, reloads, next_attempt, next_reload }`.
+`engine.reason` sagt in den Worten des Kerns, warum die Engine nicht (oder
+noch nicht) läuft: das widersprechende Paket `trusttunnel`, ein Uplink, auf
+den burrow die Engine nicht beschränken kann, ein Besitzer des
+Root-Dateisystems, dem es nicht trauen kann, eine Pause nach wiederholten
+Fehlschlägen, `not ready to attach: …`, solange das Netzwerkgerät des Tunnels
+nicht da ist. `blocked_packets` zählt, was der Ausgangsfilter der Engine
+verworfen hat. `liveness.age_seconds` ist das Alter der letzten erfolgreichen
+Probe, `misses` die Zahl der seitdem verpassten Proben.
+
 Ohne `offset` antwortet `servers` mit der ganzen Auswahl in `relays`. Eine
 Auswahl, die nicht in eine ubus-Nachricht passt (ein großes Land zum Beispiel),
 wird mit einem `error` und `"paged": true` abgelehnt, statt abgeschnitten zu
@@ -204,6 +237,7 @@ burrow-apply [instance]        # eine Instanz jetzt verbinden; gibt das Ergebnis
 burrow-rotate [instance]       # eine Instanz jetzt rotieren, Exit 1 bei Misserfolg
 burrow-cache-update [list]     # eine Serverliste oder jede benutzte aktualisieren
 burrow-uplink                  # ein Durchlauf über den Weg der Tunnel selbst; sagt je Instanz, was es tat
+/usr/libexec/burrow-publish boot|update|uninstall   # Prozesstunnel: Schutztabelle laden, Engines starten
 ```
 
 Ohne `instance` arbeiten `burrow-apply` und `burrow-rotate` auf der einzigen
@@ -216,6 +250,12 @@ asynchrone Verbinden der Seite ausführt; `burrow-rotate` und
 läuft durch den Hotplug-Hook bei jedem Interface-Ereignis und durch den Daemon
 alle 30 Sekunden; von Hand gibt es ein JSON-Objekt aus,
 `{ "<instance>": "up" | "brought up" | "waiting" | "leak" | … }`.
+`burrow-publish` ist das einzige Programm, das die Tabelle `inet burrow` lädt
+und procd sagt, welche Engines von AdGuard VPN laufen sollen; der Daemon und
+die Seite rufen es auf, `/etc/init.d/burrow-tunnel` führt es beim Booten aus,
+das Entfernen des Pakets mit `uninstall`. Von Hand ausgeführt, veröffentlicht
+`update`, was die Konfiguration gerade sagt; auf einem Router ohne
+Prozesstunnel tut es nichts.
 
 ## Dienste und Logs
 
@@ -223,7 +263,17 @@ alle 30 Sekunden; von Hand gibt es ein JSON-Objekt aus,
 /etc/init.d/burrow status
 /etc/init.d/burrow version        # die installierte Version
 logread -e burrow
+ubus call service list '{"name":"burrow-engines"}'   # die AdGuard-VPN-Engines, die procd ausführt
+nft list table inet burrow        # die Schutzregeln von AdGuard VPN, falls es einen Prozesstunnel gibt
 ```
+
+`/etc/init.d/burrow-tunnel` (START 19, vor Firewall und Netzwerk) lädt die
+Schutzregeln von AdGuard VPN beim Booten aus der festgeschriebenen
+Konfiguration. Es startet keinen eigenen Prozess, und wenn man es stoppt,
+bleiben die Schutzregeln bestehen: Nur das Deaktivieren oder Löschen der
+Instanz oder das Entfernen des Pakets nimmt sie zurück. Die Engines laufen
+unter procd als Instanzen des Dienstes `burrow-engines`, eine je
+AdGuard-VPN-Instanz, als Benutzer `burrowtun`.
 
 Ein von procd beaufsichtigter Daemon (`/usr/bin/burrow-service`) liest
 `/etc/config/burrow` bei jedem 30-Sekunden-Takt neu ein und tut bei jedem Takt

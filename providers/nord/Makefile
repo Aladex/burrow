@@ -25,10 +25,10 @@ define Package/burrow-nord
 endef
 
 define Package/burrow-nord/description
-The NordVPN provider for burrow, the multi-provider WireGuard client for
+The NordVPN provider for burrow, the multi-provider VPN client for
 OpenWrt: sign-in with the access token from the NordVPN dashboard, the
-account's assigned NordLynx key, and the public server list with its
-single-hop, Double VPN and Onion over VPN servers. Ships the LuCI plugin for
+account's assigned NordLynx (WireGuard) key, and the public server list
+with its single-hop, Double VPN and Onion over VPN servers. Ships the LuCI plugin for
 luci-app-burrow (token sign-in, labels); it is unused without LuCI.
 Unofficial; not affiliated with Nord Security.
 endef

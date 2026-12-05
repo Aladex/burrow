@@ -27,7 +27,7 @@ define Package/burrow-proton
 endef
 
 define Package/burrow-proton/description
-The Proton VPN provider for burrow, the multi-provider WireGuard client for
+The Proton VPN provider for burrow, the multi-provider VPN client for
 OpenWrt: SRP sign-in relayed from the LuCI page, Ed25519 certificate
 registration with the WireGuard key derived from it, the logical server list
 with its location filters, and the official client version picker. Ships the

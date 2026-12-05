@@ -1,26 +1,30 @@
-# burrow: one WireGuard client for several VPN services
+# burrow: one VPN client for several VPN services
 
 <p align="center"><img src="docs/mascot.png" alt="burrow mascot" width="240"></p>
 
 **English** · [Русский](README.ru.md) · [Deutsch](README.de.md)
 
-**Supported: Proton VPN, NordVPN, Mullvad VPN and any WireGuard `.conf`. More
-providers are planned.**
+**Supported: Proton VPN, NordVPN, Mullvad VPN, AdGuard VPN and any WireGuard
+`.conf`. More providers are planned.**
 
-burrow is a WireGuard client for OpenWrt that talks to several VPN services
+burrow is a multi-provider VPN client for OpenWrt that keeps routing, the
+kill switch and DNS under the router's control. Several VPN services work
 through one core and one LuCI page. The core is provider-independent: it owns
-the instances (each with its own WireGuard interface and key), the routing
-(all LAN traffic, selected networks, or a table of your own), the kill
-switch, IPv6 handling, server rotation, the watchdog, handshake verification
-and the server cache. A provider package adds one service: `burrow-proton`,
-`burrow-nord`, `burrow-mullvad` or `burrow-wireguard` for any WireGuard
-`.conf`. Instances of different providers run side by side.
+the instances (each with a tunnel of its own), the routing (all LAN traffic,
+selected networks, or a table of your own), the kill switch, IPv6 handling,
+the VPN DNS, server rotation, the watchdog, the check that a new tunnel really
+carries traffic, and the server cache. A provider package adds one service and
+brings the tunnel that service speaks: `burrow-proton`, `burrow-nord`,
+`burrow-mullvad` and `burrow-wireguard` (any WireGuard `.conf`) run WireGuard
+in the kernel; `burrow-adguard` speaks AdGuard VPN's TrustTunnel protocol
+through the open TrustTunnel client, which burrow starts and confines itself. Instances of
+different providers run side by side.
 
 > **Unofficial.** burrow is not affiliated with, endorsed by or supported by
-> Proton AG, Nord Security or Mullvad VPN AB. "Proton", "ProtonVPN",
-> "NordVPN", "NordLynx" and "Mullvad VPN" are trademarks of their respective
-> owners, named here only to say what is supported. Use your own account with
-> each service.
+> Proton AG, Nord Security, Mullvad VPN AB or AdGuard Software Ltd. "Proton",
+> "ProtonVPN", "NordVPN", "NordLynx", "Mullvad VPN", "AdGuard" and "AdGuard
+> VPN" are trademarks of their respective owners, named here only to say what
+> is supported. Use your own account with each service.
 
 ![The LuCI page](docs/screenshots/overview.png)
 
@@ -57,6 +61,10 @@ apk update
 apk add luci-app-burrow burrow-proton
 ```
 
+`burrow-adguard` needs one more feed first, the one that carries the
+TrustTunnel client: see [AdGuard VPN](docs/installation.md#adguard-vpn-the-trusttunnel-client-feed)
+in Installation.
+
 Log out of LuCI and back in after installing, then open **VPN → burrow**.
 Under **Providers** press **+ Add account**, choose the provider and a name
 for the account, and sign in as it asks (for WireGuard, import a `.conf` from
@@ -73,16 +81,20 @@ For a build of your own, see [Installation](docs/installation.md).
 
 ## Provider packages
 
-| Package | Sign-in | Connection kinds | IPv6 in the tunnel |
-|---|---|---|---|
-| `burrow-proton` | Proton username and password, turned into a proof in the browser; a two-factor code when the account uses one | Standard, Secure Core, Tor | on the servers that forward it |
-| `burrow-nord` | an access token from the Nord Account dashboard | Standard, Double VPN, Onion over VPN | none |
-| `burrow-mullvad` | the account number | Standard, Multihop | on every server |
-| `burrow-wireguard` | none; a WireGuard `.conf` is imported | Standard (each imported peer is a server) | what the file carries |
+| Package | Protocol | Sign-in | Connection kinds | IPv6 in the tunnel |
+|---|---|---|---|---|
+| `burrow-proton` | WireGuard | Proton username and password, turned into a proof in the browser; a two-factor code when the account uses one | Standard, Secure Core, Tor | on the servers that forward it |
+| `burrow-nord` | WireGuard (NordLynx) | an access token from the Nord Account dashboard | Standard, Double VPN, Onion over VPN | none |
+| `burrow-mullvad` | WireGuard | the account number | Standard, Multihop | on every server |
+| `burrow-wireguard` | WireGuard | none; a WireGuard `.conf` is imported | Standard (each imported peer is a server) | what the file carries |
+| `burrow-adguard` | TrustTunnel (HTTP/2 or HTTP/3 over TLS), through the open TrustTunnel client | a code confirmed on AdGuard's sign-in page | Standard; a location is a city | none: IPv6 is blocked |
 
-Every instance has its own key registration with its provider and keeps its
-key across servers; rotation only changes the peer. With NordVPN and
-WireGuard it is the same key for every instance of an account. You add the
+A WireGuard instance has its own key registration with its provider and keeps
+its key across servers; rotation only changes the peer. With NordVPN and
+WireGuard it is the same key for every instance of an account. An AdGuard VPN
+instance has no key: it connects with the account's short-lived credentials,
+which burrow renews, and its networks are guarded by the router's firewall
+before the tunnel starts. You add the
 accounts you use on the Providers tab, several of one service if you need
 them (up to eight on a router); every instance uses one of them, and the
 instances of one account share its sign-in and server list.
@@ -112,12 +124,16 @@ routing afresh. You can delete those two files.
 
 ## Not supported
 
-- OpenVPN and IKEv2: burrow speaks WireGuard only.
+- OpenVPN and IKEv2: no provider package offers them.
 - Proton Stealth, NordVPN's obfuscated servers.
 - Mullvad DAITA, quantum-resistant tunnels and obfuscation (Shadowsocks,
   QUIC, LWO): these need Mullvad's own client.
 - Mullvad device-key rotation: burrow keeps a device's key and does not
   rotate it.
+- AdGuard VPN: IPv6 through the tunnel, automatic routing of the whole LAN
+  (an AdGuard VPN instance steers the networks you tick), the router's own
+  local names (`*.lan`) for the steered networks, and a specific server
+  inside a city. [How it works](docs/architecture.md#limits) lists the rest.
 
 ## Documentation
 
@@ -126,7 +142,7 @@ routing afresh. You can delete those two files.
 - [Traffic routing](docs/routing.md) — routing modes, the kill switch, the IPv6 modes
 - [Configuration](docs/configuration.md) — every `/etc/config/burrow` option
 - [Command line](docs/cli.md) — the ubus API, the programs, services and logs
-- [How it works](docs/architecture.md) — the packages, keys, security
+- [How it works](docs/architecture.md) — the packages, the two kinds of tunnel, keys and credentials, security
 - [Provider contract](docs/provider-contract.md) — what a provider package must do
 - [Development](docs/development.md) — tests and CI
 

@@ -1,17 +1,18 @@
 # The shared options live in the `globals` section below. A fresh install
 # ships no instance: each `config instance '<name>'` section is one the user
 # adds (Add instance on the page, or `ubus call burrow create_instance`), and
-# runs its own tunnel on its own interface with its own WireGuard key (each
-# instance registers its own key with its provider, so instances never share
-# a device key). No instance name is special.
+# runs its own tunnel on its own interface: a WireGuard interface with its own
+# key (each instance registers its own key with its provider, so instances
+# never share a device key), or, for a provider whose tunnel is a process
+# (AdGuard VPN), its own engine on a TUN device. No instance name is special.
 #
 # Accounts are `config account '<id>'` sections (option provider, the id of
 # an installed provider package, and option label), added from the page or
 # with `ubus call burrow create_account`; an instance names the one it uses.
 #
 # Secrets are NEVER stored here: an account's session and tokens live in its
-# root-only state file under /etc/burrow/accounts, and the WireGuard private
-# key lives on the managed interface in /etc/config/network.
+# root-only state file under /etc/burrow/accounts, and a WireGuard instance's
+# private key lives on its managed interface in /etc/config/network.
 config globals 'globals'
 	# Server-list cache directory (empty = /tmp/burrow) and background refresh
 	# period in seconds, shared by every instance.
@@ -32,12 +33,12 @@ config globals 'globals'
 #	# Master switch. An instance created without an account starts disabled,
 #	# so no tunnel starts and no routing changes before one is chosen.
 #	option enabled '1'
-#	# Managed WireGuard interface (UCI section name in /etc/config/network).
+#	# Managed network interface (UCI section name in /etc/config/network).
 #	# Empty = pv_<instance>, the name Add instance gives it.
 #	option interface 'pv_home'
 #	# Optional custom routing table (ip4table/ip6table). Empty = main table.
 #	option routing_table ''
-#	# Optional WireGuard interface MTU. Empty = netifd default (1420); the UI
+#	# Optional interface MTU. Empty = netifd default (1420); the UI
 #	# recommends WAN_MTU-80 (e.g. 1412 on 1492 PPPoE). Lower for LTE/5G.
 #	option mtu ''
 #	# Connection kind: one of the hop modes the provider offers (its
@@ -75,14 +76,15 @@ config globals 'globals'
 #	# (entry_locations) or server (entry_fixed_server). Unset: server with a
 #	# pin, locations with entry locations, auto with neither.
 #	# option entry_mode 'auto'
-#	# Seconds to wait for a WireGuard handshake when verifying a server, and
+#	# Seconds to wait for a WireGuard handshake (a process tunnel: for its
+#	# first probe through the tunnel, at least 10) when verifying a server, and
 #	# how many candidate servers a rotation may try before giving up.
 #	option verify_timeout '8'
 #	option max_retries '10'
 #	# Optional watchdog: when the tunnel stays connecting, degraded, or
 #	# disconnected past a grace period, rotate to another server automatically.
-#	# Detection is handshake-based only (no external egress probe); ignored
-#	# when a fixed_server is pinned.
+#	# Detection is the WireGuard handshake, or for a process tunnel burrow's
+#	# probe through it; ignored when a fixed_server is pinned.
 #	# option watchdog '0'
 #	# Automatic traffic routing: create a firewall zone and route all LAN
 #	# traffic through the tunnel. Off when unset; ignored (never

@@ -9,6 +9,7 @@ und **Providers** (Anbieter); die Adresse nennt den offenen (`#instances`,
 **Providers** listet die Anbieterkonten, die du hinzugefügt hast, eine Zeile
 je Konto ([Proton VPN](#anmeldung-bei-proton-vpn),
 [NordVPN](#anmeldung-bei-nordvpn), [Mullvad](#anmeldung-bei-mullvad),
+[AdGuard VPN](#anmeldung-bei-adguard-vpn),
 [WireGuard](#wireguard-konfigurationen)): den Namen des Kontos mit einer
 Leuchte (und daneben den Dienst, wenn der Name ihn nicht nennt), seinen
 Zustand in wenigen Worten (*signed in, session until …*, *not signed in*,
@@ -56,11 +57,13 @@ Instanz und verbinden nichts neu. Die Optionen eines Anbieters für eine einzeln
 Instanz (der Mullvad-Port) stehen im Formular dieser Instanz, in einem Abschnitt
 mit dem Namen des Anbieters.
 
-Gespeichert wird das Formular nur mit **Save and reconnect** (Speichern und neu
-verbinden): Es schreibt die Einstellungen, registriert den Schlüssel der
+Gespeichert wird das Formular nur mit **Save and reconnect** (Speichern und
+neu verbinden): Es schreibt die Einstellungen, registriert den Schlüssel der
 Instanz bei ihrem Anbieter, wenn sie noch keinen hat, und verbindet. Die erste
-Verbindung prüft einen echten WireGuard-Handshake und kann Dutzende Sekunden
-dauern. Die Seite folgt dem Verbinden und meldet sein Ergebnis.
+Verbindung wartet, bis der Tunnel wirklich funktioniert (ein
+WireGuard-Handshake oder bei AdGuard VPN eine Probe durch den Tunnel), und
+kann Dutzende Sekunden dauern. Die Seite folgt dem Verbinden und meldet sein
+Ergebnis.
 
 ## Anmeldung
 
@@ -129,6 +132,35 @@ hält fünf, jede Instanz belegt eines, und das Löschen einer Instanz entfernt
 ihr Gerät. **Check again** fragt Mullvad nach der aktuellen Zeit; burrow tut das
 von selbst alle paar Stunden.
 
+### Anmeldung bei AdGuard VPN
+
+AdGuard VPN meldet den Router mit einem Code an. **Sign in with AdGuard**
+fordert bei AdGuard einen an; der Dialog zeigt den Code mit **Open the AdGuard
+sign-in page**, wo du dich mit deinem AdGuard-Konto anmeldest und den Code
+bestätigst. Dein AdGuard-Passwort gibst du nur auf der Seite von AdGuard ein,
+und es erreicht den Router nie. Der Code gilt 30 Minuten, der Dialog zählt sie
+herunter; ist er abgelaufen, beginnt **Get a new code** von vorn.
+
+Du kannst den Dialog schließen: Der Router schließt die Anmeldung von selbst
+ab, sobald der Code bestätigt ist, und die Zeile des Kontos sagt, dass eine
+Anmeldung aussteht, mit **Show code**, das den Code wieder anzeigt, und
+**Cancel sign-in**. Ist der Code bestätigt, zeigt die Zeile den Tarif (Premium
+oder Free und wann die Lizenz endet), und die Liste der Standorte wird
+geladen.
+
+AdGuard gibt dem Router ein Access-Token ohne Refresh-Token, die Sitzung hält
+also so lange, wie AdGuard sie gewährt, meist 30 Tage; die Zeile zeigt, bis
+wann, und die Seite warnt fünf Tage vorher. **Sign in again** ersetzt die
+Sitzung vorher, während die Tunnel weiterlaufen. Ist sie abgelaufen, werden
+laufende Tunnel nicht gestoppt: Sie behalten ihre Zugangsdaten, und burrow
+erneuert diese mit dem VPN-Token des Kontos, solange AdGuard es akzeptiert.
+Lehnt AdGuard es ab, zeigt das Konto *not signed in*, die Statuskarte fordert
+zur Anmeldung auf, und die Netze der Instanzen bleiben gesperrt (sie fallen
+nie auf das WAN zurück), bis du dich wieder anmeldest.
+
+**Sign out** stoppt die Tunnel des Kontos und vergisst seine Token; ihre Netze
+bleiben gesperrt, bis du dich wieder anmeldest oder die Instanz ausschaltest.
+
 ### WireGuard-Konfigurationen
 
 `burrow-wireguard` hat keine Anmeldung: Ein WireGuard-Konto sind die Dateien,
@@ -166,9 +198,10 @@ Servern eines Anbieters. Drei Dinge sind zu wissen:
 
 ![Eine Instanz hinzufügen](screenshots/provider-choice.png)
 
-Jede Instanz betreibt ihre eigene WireGuard-Schnittstelle (`pv_<name>`),
-ihren eigenen Schlüssel und ihre eigene
-Registrierung bei ihrem Anbieter, ihre eigenen Standorte und ihren eigenen
+Jede Instanz betreibt ihren eigenen Tunnel auf ihrem eigenen Interface
+(`pv_<name>`): eine WireGuard-Schnittstelle mit eigenem Schlüssel und eigener
+Registrierung bei ihrem Anbieter oder, bei AdGuard VPN, die TrustTunnel-Engine
+auf einem eigenen TUN-Gerät; ihre eigenen Standorte und ihren eigenen
 Zeitplan und, sofern sie Traffic steuert, ihre eigene Routing-Tabelle und
 Firewall-Zone. Instanzen eines Kontos teilen dessen Sitzung und Serverliste;
 Instanzen verschiedener Konten, eines Dienstes oder mehrerer, laufen
@@ -227,6 +260,31 @@ Netze offline. Ein Wechsel, der auf halbem Weg stehen bleibt, sagt das auf der
 Statuskarte, mit **Finish**. Ungespeicherte Änderungen im Formular verwirft
 ein Kontowechsel.
 
+**Zwischen WireGuard und AdGuard VPN.** Ein AdGuard-VPN-Tunnel läuft nur in
+einer Form (siehe [Traffic-Routing](routing.de.md#adguard-vpn-der-prozesstunnel)),
+deshalb ändert ein Umzug zwischen einem WireGuard-Konto und einem
+AdGuard-VPN-Konto auch, was diese Form braucht, und die Vorschau nennt jede
+Änderung:
+
+- das VPN-DNS wird zu einem der Resolver von AdGuard (*AdGuard DNS, blocking
+  ads and trackers*, mit seinen Adressen), wenn die Instanz keines hatte oder
+  eines, das AdGuard nicht anbietet; ein Umzug zurück zu WireGuard nennt den
+  Resolver, der es dort wird;
+- der Kill Switch wird eingeschaltet und IPv6 blockiert, und beides wird
+  gespeichert, sodass ein späterer Umzug zurück zu WireGuard den Schutz
+  behält, mit dem der Tunnel lief;
+- die Instanz bekommt eine eigene Routing-Tabelle, benannt nach ihrem
+  Interface, wenn sie keine hatte.
+
+Was der Wechsel nicht für dich entscheiden kann, lehnt er ab, bevor etwas
+geschrieben wird, mit einer Zeile je Problem, die sagt, was wo zu ändern ist:
+Routing des ganzen LANs (nimm unter **Traffic routing** den Haken heraus und
+hake die Netze an, die der Tunnel tragen soll), kein Netz angehakt, eine
+Routing-Tabelle, die eine der Kernel-eigenen oder die einer anderen Instanz
+ist, **No Host Routes** auf dem Interface gesetzt (unter **Network →
+Interfaces**) oder eigene Routen und Regeln darauf (unter **Network →
+Routing**). Ändere das, speichere und wähle das Konto erneut.
+
 ![Das Konto einer Instanz wechseln](screenshots/change-account.png)
 
 **Hop mode** ist eine der Verbindungsarten,
@@ -241,6 +299,12 @@ Moduswechsel behält die Servereinstellungen: Der Server eines Ein-Hop-Modus
 wird zum Ausgang von Multihop und umgekehrt. Ein Standort oder festgelegter
 Server, den der neue Modus nicht anbietet, bleibt markiert stehen, und Save
 bittet um einen anderen.
+
+AdGuard VPN hat eine Verbindungsart, und seine Standorte sind Städte: Jede ist
+ein einzelnes Gateway, hinter dem AdGuard seine eigenen Server verteilt; die
+Auswahl listet also Städte, keine Server, und ein bestimmter Server lässt sich
+nicht wählen. Rotation und Watchdog wechseln die Instanz zwischen den Städten,
+die du gewählt hast.
 
 Der Rest des Abschnitts folgt dem Verkehr. Bei Mullvads Multihop, wo burrow das
 Relay wählt, über das der Tunnel eintritt, hat er zwei Gruppen, **Entry** (wo
@@ -358,8 +422,10 @@ gezeigt statt versteckt; **Remove** ist der Weg, ihn loszuwerden.
 Die Statuskarte ist eine einzige Zeile, solange alles in Ordnung ist: der
 Zustand, die Instanz (wenn es mehrere gibt), der Server und sein Standort, der
 Endpoint. Darunter kommen die Fakten als beschriftete Paare: der Eintritt eines
-Multihop-Tunnels (wo er liegt, und sein Server), Handshake-Alter, IPv6,
-Rotation, Schlüsselregistrierung (verbleibende Tage), externe IP und Tarif.
+Multihop-Tunnels (wo er liegt, und sein Server), Handshake-Alter (bei AdGuard
+VPN: das Alter der letzten erfolgreichen Probe durch den Tunnel), IPv6,
+Rotation, Schlüsselregistrierung (verbleibende Tage; AdGuard VPN hat keine),
+externe IP und Tarif.
 Liegt der Eintritt im Land des Ausgangs oder wurde er beliebig gewählt, weil
 die Zeitzone des Routers keinen Ort nennt (etwa UTC), sagt das ein Satz unter
 den Fakten. Die durch den Tunnel sichtbare externe IP ist die einzige Prüfung, die
@@ -368,9 +434,12 @@ allein nicht tut.
 
 Die Zustände:
 
-- **Connected**: ein Handshake in den letzten 3 Minuten.
-- **Degraded**: Die Schnittstelle ist oben, der letzte Handshake aber älter.
-- **Connecting**: Die Schnittstelle ist oben, ein Handshake fehlt noch.
+- **Connected**: ein Handshake in den letzten 3 Minuten; bei AdGuard VPN hat
+  eine Probe durch den Tunnel in den letzten 90 Sekunden geantwortet.
+- **Degraded**: Die Schnittstelle ist oben, der letzte Handshake (die letzte
+  Probe) aber älter.
+- **Connecting**: Die Schnittstelle ist oben, ein Handshake fehlt noch; bei
+  AdGuard VPN läuft die Engine, und noch keine Probe hat geantwortet.
 - **Disconnected**: Die Schnittstelle ist unten. Der Tunnel wurde abgebaut
   (fehlgeschlagene Verbindung, ein Leak, den der Daemon stoppte)
   oder er wartet auf einen Uplink.
@@ -392,6 +461,15 @@ Ein Tunnel, der auf einen Uplink wartet, sagt das auf der Karte (kein Uplink
 deckt die Adresse seines Servers ab), und kommt von selbst zurück, wenn einer
 da ist.
 
+Eine AdGuard-VPN-Instanz sagt auf der Karte außerdem, was ihre Netze schützt,
+und, wenn ihre Engine nicht läuft, warum: Netze, die noch nicht zugelassen
+oder geschützt sind, ein Uplink, auf den burrow die Engine nicht beschränken
+kann, das widersprechende Paket `trusttunnel`, eine Pause der Engine nach
+wiederholten Fehlschlägen oder ein Netzwerkgerät des Tunnels, das noch nicht
+da ist. Was auch immer der Grund ist, ihre Netze bleiben gesperrt und gehen
+nie über das WAN hinaus, und die Zeile sagt das. burrow versucht es von selbst
+erneut; nennt der Grund etwas, das zu ändern ist, ändere es.
+
 ## Rotation und der Watchdog
 
 ![Automatische Rotation](screenshots/rotation.png)
@@ -399,25 +477,31 @@ da ist.
 **Automatic rotation** wechselt die Instanz auf einen anderen Server ihres
 Sets, entweder alle N Minuten (**Every few hours**) oder zu einer festen
 Tageszeit (**At a set time**, lokale Zeit des Routers). Die Karte zeigt die
-**Next rotation**. Das Einschalten der Rotation startet die Uhr, statt sofort zu
-rotieren. Ein Kandidat wird erst akzeptiert, wenn ein echter WireGuard-Handshake
-zustande kommt; wenn keiner zustande kommt, wird der vorherige Peer
-wiederhergestellt. Die Rotation wählt nie den Server, auf dem die Instanz
-bereits ist, und nur innerhalb ihres Hop-Modus.
+**Next rotation**. Das Einschalten der Rotation startet die Uhr, statt sofort
+zu rotieren. Ein Kandidat wird erst akzeptiert, wenn der Tunnel auf ihm
+wirklich funktioniert (ein WireGuard-Handshake oder eine AdGuard-VPN-Probe
+durch den Tunnel); andernfalls wird der vorherige Server wiederhergestellt.
+Die Rotation wählt nie den Server, auf dem die Instanz bereits ist, und nur
+innerhalb ihres Hop-Modus.
 
 Der optionale **Auto-reconnect (watchdog)** unter Advanced settings holt einen
 Tunnel zurück, der eine Minute lang *Connecting*, *Degraded* oder *Disconnected*
 bleibt: Er rotiert auf einen anderen verifizierten Server und wartet zwischen
-fehlgeschlagenen Versuchen länger (2 Minuten, verdoppelt bis 15). Die Erkennung
-erfolgt nur über den Handshake, ohne externe Probe, und ist aus, solange ein
-Ausgangsserver angepinnt ist.
+fehlgeschlagenen Versuchen länger (2 Minuten, verdoppelt bis 15). Bei
+WireGuard erfolgt die Erkennung nur über den Handshake, ohne externe Probe;
+bei AdGuard VPN über burrows Probe durch den Tunnel, und die Wiederherstellung
+wechselt zu einer anderen der gewählten Städte. Er ist aus, solange ein
+Ausgangsserver angepinnt ist. Eine AdGuard-VPN-Engine, die sich beendet oder
+abstürzt, wird in jedem Fall wieder gestartet; der Watchdog entscheidet nur
+über einen Wechsel des Standorts.
 
 ## Die Serverliste
 
 Serverlisten werden auf dem Router zwischengespeichert: eine Liste je
 Anbieter, geladen mit seinem angemeldeten Konto mit dem umfassendsten Tarif,
 von der jedes Konto nur sieht, was sein Tarif enthält; WireGuard hat eine
-Liste je Konto. Sie werden im Hintergrund alle paar Stunden aktualisiert
+Liste je Konto. Die Standortliste von AdGuard VPN wird nur bei angemeldeter
+Sitzung geladen. Sie werden im Hintergrund alle paar Stunden aktualisiert
 (**Server cache** unter Advanced settings), gezählt seit dem letzten Laden
 der Liste; der Daemon startet bei jeder Konfigurationsänderung neu und
 aktualisiert beim Start nur eine Liste, die fehlt, nicht lesbar oder älter

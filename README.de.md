@@ -1,27 +1,32 @@
-# burrow: ein WireGuard-Client für mehrere VPN-Dienste
+# burrow: ein VPN-Client für mehrere VPN-Dienste
 
 <p align="center"><img src="docs/mascot.png" alt="burrow-Maskottchen" width="240"></p>
 
 [English](README.md) · [Русский](README.ru.md) · **Deutsch**
 
-**Unterstützt: Proton VPN, NordVPN, Mullvad VPN und jede WireGuard-`.conf`.
-Weitere Anbieter sind geplant.**
+**Unterstützt: Proton VPN, NordVPN, Mullvad VPN, AdGuard VPN und jede
+WireGuard-`.conf`. Weitere Anbieter sind geplant.**
 
-burrow ist ein WireGuard-Client für OpenWrt, der über einen Kern und eine
-LuCI-Seite mit mehreren VPN-Diensten spricht. Der Kern ist unabhängig vom
-Anbieter: er verwaltet die Instanzen (jede mit eigener WireGuard-Schnittstelle
-und eigenem Schlüssel), das Routing (gesamter LAN-Verkehr, ausgewählte Netze
-oder eine eigene Tabelle), den Kill Switch, die IPv6-Behandlung, die
-Serverrotation, den Watchdog, die Handshake-Prüfung und den Server-Cache. Ein
-Anbieterpaket fügt einen Dienst hinzu: `burrow-proton`, `burrow-nord`,
-`burrow-mullvad` oder `burrow-wireguard` für jede WireGuard-`.conf`. Instanzen
-verschiedener Anbieter laufen nebeneinander.
+burrow ist ein VPN-Client für OpenWrt, der mehrere Anbieter bedient und dabei
+Routing, Kill Switch und DNS in der Hand des Routers lässt. Mehrere
+VPN-Dienste laufen über einen Kern und eine LuCI-Seite. Der Kern ist
+unabhängig vom Anbieter: er verwaltet die Instanzen (jede mit eigenem Tunnel),
+das Routing (gesamter LAN-Verkehr, ausgewählte Netze oder eine eigene
+Tabelle), den Kill Switch, die IPv6-Behandlung, das VPN-DNS, die
+Serverrotation, den Watchdog, die Prüfung, ob ein neuer Tunnel wirklich
+Verkehr trägt, und den Server-Cache. Ein Anbieterpaket fügt einen Dienst hinzu
+und bringt den Tunnel mit, den dieser Dienst spricht: `burrow-proton`,
+`burrow-nord`, `burrow-mullvad` und `burrow-wireguard` (jede WireGuard-`.conf`)
+nutzen WireGuard im Kernel; `burrow-adguard` spricht das TrustTunnel-Protokoll
+von AdGuard VPN über den offenen TrustTunnel-Client, den burrow selbst startet
+und einsperrt. Instanzen verschiedener Anbieter laufen nebeneinander.
 
-> **Inoffiziell.** burrow ist weder mit Proton AG noch mit Nord Security oder
-> Mullvad VPN AB verbunden, wird von ihnen weder unterstützt noch befürwortet.
-> „Proton“, „ProtonVPN“, „NordVPN“, „NordLynx“ und „Mullvad VPN“ sind Marken
-> ihrer jeweiligen Inhaber und werden hier nur genannt, um zu sagen, was
-> unterstützt wird. Verwende bei jedem Dienst dein eigenes Konto.
+> **Inoffiziell.** burrow ist weder mit Proton AG noch mit Nord Security,
+> Mullvad VPN AB oder AdGuard Software Ltd. verbunden, wird von ihnen weder
+> unterstützt noch befürwortet. „Proton“, „ProtonVPN“, „NordVPN“, „NordLynx“,
+> „Mullvad VPN“, „AdGuard“ und „AdGuard VPN“ sind Marken ihrer jeweiligen
+> Inhaber und werden hier nur genannt, um zu sagen, was unterstützt wird.
+> Verwende bei jedem Dienst dein eigenes Konto.
 
 ![Die LuCI-Seite](docs/screenshots/overview.png)
 
@@ -58,6 +63,10 @@ apk update
 apk add luci-app-burrow burrow-proton
 ```
 
+`burrow-adguard` braucht vorher noch einen Feed, den mit dem
+TrustTunnel-Client: siehe [AdGuard VPN](docs/installation.de.md#adguard-vpn-der-feed-für-den-trusttunnel-client)
+in der Installation.
+
 Melde dich nach der Installation bei LuCI ab und wieder an, dann öffne
 **VPN → burrow**. Drücke unter **Providers** auf **+ Add account**, wähle den
 Anbieter und einen Namen für das Konto und melde dich an, wie es verlangt wird
@@ -75,20 +84,24 @@ Für einen eigenen Build siehe [Installation](docs/installation.de.md).
 
 ## Anbieterpakete
 
-| Paket | Anmeldung | Verbindungsarten | IPv6 im Tunnel |
-|---|---|---|---|
-| `burrow-proton` | Proton-Benutzername und Passwort, im Browser in einen Beweis verwandelt; ein Zwei-Faktor-Code, wenn das Konto einen verwendet | Standard, Secure Core, Tor | auf den Servern, die es weiterleiten |
-| `burrow-nord` | ein Access-Token aus dem Nord-Account-Dashboard | Standard, Double VPN, Onion over VPN | keines |
-| `burrow-mullvad` | die Kontonummer | Standard, Multihop | auf jedem Server |
-| `burrow-wireguard` | keine; eine WireGuard-`.conf` wird importiert | Standard (jeder importierte Peer ist ein Server) | wie in der Datei |
+| Paket | Protokoll | Anmeldung | Verbindungsarten | IPv6 im Tunnel |
+|---|---|---|---|---|
+| `burrow-proton` | WireGuard | Proton-Benutzername und Passwort, im Browser in einen Beweis verwandelt; ein Zwei-Faktor-Code, wenn das Konto einen verwendet | Standard, Secure Core, Tor | auf den Servern, die es weiterleiten |
+| `burrow-nord` | WireGuard (NordLynx) | ein Access-Token aus dem Nord-Account-Dashboard | Standard, Double VPN, Onion over VPN | keines |
+| `burrow-mullvad` | WireGuard | die Kontonummer | Standard, Multihop | auf jedem Server |
+| `burrow-wireguard` | WireGuard | keine; eine WireGuard-`.conf` wird importiert | Standard (jeder importierte Peer ist ein Server) | wie in der Datei |
+| `burrow-adguard` | TrustTunnel (HTTP/2 oder HTTP/3 über TLS), über den offenen TrustTunnel-Client | ein Code, den du auf der Anmeldeseite von AdGuard bestätigst | Standard; ein Standort ist eine Stadt | keines: IPv6 wird blockiert |
 
-Jede Instanz hat ihre eigene Schlüsselregistrierung bei ihrem Anbieter und
-behält ihren Schlüssel über alle Server; die Rotation wechselt nur den Peer.
-Bei NordVPN und WireGuard ist es derselbe Schlüssel für jede Instanz eines
-Kontos. Die Konten, die du nutzt, fügst du im Reiter Providers hinzu, bei
-Bedarf mehrere eines Dienstes (bis zu acht auf einem Router); jede Instanz
-nutzt eines davon, und die Instanzen eines Kontos teilen dessen Anmeldung und
-Serverliste.
+Eine WireGuard-Instanz hat ihre eigene Schlüsselregistrierung bei ihrem
+Anbieter und behält ihren Schlüssel über alle Server; die Rotation wechselt
+nur den Peer. Bei NordVPN und WireGuard ist es derselbe Schlüssel für jede
+Instanz eines Kontos. Eine AdGuard-VPN-Instanz hat keinen Schlüssel: sie
+verbindet sich mit den kurzlebigen Zugangsdaten des Kontos, die burrow
+erneuert, und ihre Netze werden von der Firewall des Routers abgesichert,
+bevor der Tunnel startet. Die Konten, die du nutzt, fügst du im Reiter
+Providers hinzu, bei Bedarf mehrere eines Dienstes (bis zu acht auf einem
+Router); jede Instanz nutzt eines davon, und die Instanzen eines Kontos teilen
+dessen Anmeldung und Serverliste.
 
 ## Umstieg von protonvpn-wireguard oder nordvpn-wireguard
 
@@ -116,12 +129,17 @@ ein. Diese beiden Dateien darfst du löschen.
 
 ## Nicht unterstützt
 
-- OpenVPN und IKEv2: burrow spricht nur WireGuard.
+- OpenVPN und IKEv2: kein Anbieterpaket bietet sie an.
 - Proton Stealth, die obfuszierten Server von NordVPN.
 - Mullvad DAITA, quantenresistente Tunnel und Verschleierung (Shadowsocks,
   QUIC, LWO): dafür braucht es Mullvads eigenen Client.
 - Rotation der Mullvad-Geräteschlüssel: burrow behält den Schlüssel eines
   Geräts und rotiert ihn nicht.
+- AdGuard VPN: IPv6 durch den Tunnel, automatisches Routing des ganzen LANs
+  (eine AdGuard-VPN-Instanz lenkt die Netze, die du anhakst), die lokalen
+  Namen des Routers (`*.lan`) für die gelenkten Netze und ein bestimmter
+  Server innerhalb einer Stadt. [Wie es funktioniert](docs/architecture.de.md#grenzen)
+  nennt den Rest.
 
 ## Dokumentation
 
@@ -130,7 +148,7 @@ ein. Diese beiden Dateien darfst du löschen.
 - [Traffic-Routing](docs/routing.de.md) — Routing-Modi, Kill Switch, die IPv6-Modi
 - [Konfiguration](docs/configuration.de.md) — jede Option in `/etc/config/burrow`
 - [Befehlszeile](docs/cli.de.md) — die ubus-API, die Programme, Dienste und Logs
-- [Wie es funktioniert](docs/architecture.de.md) — die Pakete, Schlüssel, Sicherheit
+- [Wie es funktioniert](docs/architecture.de.md) — die Pakete, die zwei Arten von Tunneln, Schlüssel und Zugangsdaten, Sicherheit
 - [Anbietervertrag](docs/provider-contract.md) — was ein Anbieterpaket leisten muss
 - [Entwicklung](docs/development.de.md) — Tests und CI
 

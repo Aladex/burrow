@@ -25,7 +25,7 @@ define Package/burrow-wireguard
 endef
 
 define Package/burrow-wireguard/description
-The generic WireGuard provider for burrow, the multi-provider WireGuard
+The generic WireGuard provider for burrow, the multi-provider VPN
 client for OpenWrt: import the standard WireGuard configuration files a VPN
 service or your own server hands out, and burrow's routing, kill switch,
 rotation across their peers, watchdog and handshake check work with them.

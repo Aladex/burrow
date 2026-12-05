@@ -9,20 +9,20 @@ ausgeliefert, damit der VPN-Dienst auch ohne Weboberfläche nützlich ist und di
 Seite ein schlankes Frontend bleibt:
 
 - **`burrow`**: der Kern. ucode + procd + ein rpcd/ubus-Objekt. Alles, was für
-  jeden Dienst gleich ist: Instanzen, WireGuard-Interface und Peer,
-  Serverauswahl und Rotation, der Watchdog, die Handshake-Prüfung, der
-  Cache der Serverlisten, Routing, Kill Switch, IPv6-Politik, der DNS-Override,
-  Schlüsselregistrierungen und ihre Erneuerung sowie die Geheimnisspeicher.
-  Funktioniert über die Befehlszeile und über ubus, auch ohne installiertes
-  LuCI.
+  jeden Dienst gleich ist: Instanzen und ihre Tunnel (die zwei Arten unten),
+  Serverauswahl und Rotation, der Watchdog, die Prüfung, ob ein neuer Tunnel
+  Verkehr trägt, der Cache der Serverlisten, Routing, Kill Switch,
+  IPv6-Politik, das VPN-DNS, Schlüsselregistrierungen und Zugangsdaten und
+  ihre Erneuerung sowie die Geheimnisspeicher. Funktioniert über die
+  Befehlszeile und über ubus, auch ohne installiertes LuCI.
 - **`burrow-<id>`**: je eines pro Dienst: `burrow-proton`, `burrow-nord`,
-  `burrow-mullvad`, `burrow-wireguard`. Ein Anbieter ist ein Übersetzer
-  zwischen der API seines Dienstes und den Formen, die der Kern versteht:
-  Anmeldung, Serverliste, Schlüssel, der Peer für einen Server. Er fasst UCI,
-  Dateien und das Netz nur über den Kontext an, den der Kern ihm reicht, und
-  bringt sein eigenes LuCI-Plugin mit (Anmeldeformular, Beschriftungen,
-  Einstellungen) als einfache Dateien unter dem Web-Root, wirkungslos ohne
-  LuCI.
+  `burrow-mullvad`, `burrow-wireguard`, `burrow-adguard`. Ein Anbieter ist
+  ein Übersetzer zwischen der API seines Dienstes und den Formen, die der Kern
+  versteht: Anmeldung, Serverliste, Schlüssel oder Zugangsdaten, der Tunnel
+  für einen Server. Er fasst UCI, Dateien und das Netz nur über den Kontext
+  an, den der Kern ihm reicht, und bringt sein eigenes LuCI-Plugin mit
+  (Anmeldeformular, Beschriftungen, Einstellungen) als einfache Dateien unter
+  dem Web-Root, wirkungslos ohne LuCI.
 - **`luci-app-burrow`**: die LuCI-Seite. Eine JavaScript-Ansicht, die das
   ubus-Objekt aufruft und ihr Formular aus dem baut, was die Anbieter erklären;
   sie kennt keinen Anbieter beim Namen. Das Plugin jedes Anbieters liefert, was
@@ -31,6 +31,73 @@ Seite ein schlankes Frontend bleibt:
 Die Grenze ist als [Anbietervertrag](provider-contract.md) aufgeschrieben und
 existiert auch als Code: `contract.uc` prüft jedes Anbietermodul, bevor der Kern
 es lädt, und es gibt eine Testreihe, die jeder Anbieter bestehen muss.
+
+## Zwei Arten von Tunneln
+
+Ein Anbieter erklärt, welche Art Tunnel sein Dienst braucht, und der Kern
+betreibt ihn; der Anbieter startet selbst nie einen Prozess und fasst kein
+Interface an.
+
+- **WireGuard** (Proton VPN, NordVPN, Mullvad, importierte `.conf`-Dateien):
+  ein netifd-Interface `proto wireguard` mit seinem Peer. Den Verkehr trägt
+  der Kernel; ob der Tunnel lebt, zeigt der WireGuard-Handshake.
+- **Ein Prozesstunnel** (AdGuard VPN): eine Engine im Userspace, der offene
+  TrustTunnel-Client aus dem Paket `trusttunnel-client`, auf einem
+  TUN-Gerät, das burrow gehört. Der Anbieter erzeugt nichts Ausführbares: er
+  liefert den Endpoint und die Zugangsdaten des Kontos, und der Engine-Treiber
+  des Kerns schreibt die Konfiguration der Engine mit erzwungenen
+  Sicherheitseinstellungen (der eigene Kill Switch der Engine an, keine
+  Ausnahmen, kein eigenes DNS). Die Engine läuft:
+  - als der unprivilegierte Benutzer `burrowtun`, ohne Capabilities, auf einem
+    TUN, das diesem Benutzer gehört;
+  - unter procd, als Instanz des Dienstes `burrow-engines`;
+  - eingesperrt durch burrows eigene Firewall-Tabelle `inet burrow`, deren
+    Ausgangsfilter Pakete dieses Benutzers nur zu seinem Endpoint hinauslässt,
+    und zwar über den Uplink, auf dem die Engine gestartet wurde.
+
+  burrow liest nie den Exit-Code der Engine oder ihren eigenen Health-Check:
+  Ob der Tunnel lebt, zeigt eine Probe, die burrow selbst durch den Tunnel
+  schickt.
+
+**Das geschützte Profil.** Ein Prozesstunnel läuft nur als gelenktes Routing
+mit seinen Schutzregeln, damit seine Netze nie auf anderem Weg ins Internet
+gelangen, auch nicht, während die Engine startet, stoppt, sich neu verbindet
+oder abstürzt:
+
+- er trägt die Netze, die unter **Steered networks** angehakt sind, und jedes
+  wird zuerst zugelassen (ein Netz auf der LAN-Seite mit eigenem Gerät, das zu
+  keinem Uplink-Stack gehört: die Bridge, das VLAN-Elterngerät oder die
+  WLAN-Station eines Uplinks wird abgewiesen);
+- eine eigene Routing-Tabelle, Kill Switch an und IPv6 blockiert, egal was in
+  den gespeicherten Optionen steht;
+- die Schutzregeln (die Lenkungsregel, dahinter eine `prohibit`-Regel für IPv4
+  und IPv6, ein Blackhole als Boden der Tabelle, eine Forward-Kette, die ein
+  geschütztes Netz nur in seinen Tunnel und zurück weiterleiten lässt, und sein
+  DNS, in den Tunnel umgeleitet, siehe
+  [Traffic-Routing](routing.de.md#adguard-vpn-der-prozesstunnel)) werden
+  geladen und bestätigt, bevor sich irgendetwas verbindet, und bleiben, bis die
+  Instanz deaktiviert oder gelöscht wird.
+
+**Ein einziger Schreiber.** `burrow-publish` (`/usr/libexec/burrow-publish`)
+ist das einzige Programm, das `inet burrow` lädt und procd sagt, welche
+Engines laufen sollen. Jede Änderung geht in derselben Reihenfolge durch: die
+Netze zulassen, die Tabelle erzeugen und als ein Batch laden, dann die
+Engines. Beim Booten führt `/etc/init.d/burrow-tunnel` (START 19, vor Firewall
+und Netzwerk) es einmal mit der festgeschriebenen Konfiguration aus, sodass
+die Schutzregeln im Kernel sind, bevor irgendein Netz hochkommt. Auf einem
+Router ohne Prozesstunnel lädt es nichts.
+
+**Flow Offloading.** Ist Software- oder Hardware-Flow-Offloading an, behalten
+Flows, die schon vor dem Schutz eines Netzes ausgelagert wurden, ihren
+zwischengespeicherten Weg, bis die Flowtable neu aufgebaut wird. Deshalb lädt
+die erste Aktivierung eines Netzes (und jeder Boot) die Firewall einmal neu
+und wartet, bis kein ausgelagerter Flow dieses Netzes mehr übrig ist; erst
+dann darf es in seinen Tunnel weiterleiten. Während dieses einen Neuladens
+der Firewall, normalerweise unter zwei Sekunden, behalten Pakete von Flows,
+die vorher ausgelagert wurden, ihren alten Weg: Das ist das verbleibende
+Fenster, und es endet mit dem Neuladen. Beschleuniger der Hersteller außerhalb
+der nftables-Flowtables (NSS- oder SFE-Stacks außerhalb des Kernelbaums)
+werden nicht erkannt und nicht abgedeckt.
 
 ## Prozesse
 
@@ -83,7 +150,11 @@ Freigabe abgebrochen wurde, den nächsten nicht für immer blockiert.
 | `/etc/burrow/accounts/<account>.meta` | die zuletzt gelesene Tarifstufe eines Kontos bei einem Anbieter, dessen Tarife sich unterscheiden (Proton), keine Geheimnisse | ja |
 | `/etc/burrow/accounts/deleted` | die IDs gelöschter Konten, die nie wieder vergeben werden | ja |
 | `/etc/burrow/registrations.json` | die Notiz des Kerns über die Schlüsselregistrierung jeder Instanz: Adressen, DNS, Seriennummer oder Geräte-ID, Ablauf, Erneuerungszeit | ja |
-| `/etc/config/network` | das WireGuard-Interface (`private_key`, Adressen) und sein Peer; die Routing-Regeln, der Endpoint-Wächter, `tunlink` | mit dem Rest der Konfiguration |
+| `/etc/config/network` | das Interface einer WireGuard-Instanz (`private_key`, Adressen) und sein Peer; das Interface einer Prozessinstanz und ihr Abschnitt `burrowtun_<interface>` (Endpoint und Stempel, keine Geheimnisse); die Routing-Regeln, die Regeln und Blackhole-Routen der Schutzregeln, der Endpoint-Wächter, `tunlink` | mit dem Rest der Konfiguration |
+| `/etc/burrow/tunnels.json` | welche Engines burrow gestartet hat und besitzt, damit keine über einen Absturz oder Neustart hinweg aus dem Blick gerät | ja |
+| `/etc/burrow/nft/` | eine Kopie des letzten `inet burrow`-Batches, nur zur Diagnose; beim Booten wird aus der Konfiguration erzeugt | ja |
+| `/tmp/burrow-tunnel/` | das Laufzeitverzeichnis der Prozesstunnel: was veröffentlicht wurde (`pubstate.json`), Absicht und Probe-Notiz jeder Instanz, die Konfigurationen der Engines (lesbar für `burrowtun`, schreibbar nur für root) | nein |
+| nft-Tabelle `inet burrow` | die Schutzregeln der Prozesstunnel, die DNS-Umleitung und der Ausgangsfilter der Engine, geladen von `burrow-publish` | beim Booten aus der Konfiguration neu gebaut |
 | `/etc/config/firewall`, `/etc/config/dhcp`, `/etc/iproute2/rt_tables` | die Objekte des verwalteten Routings und von IPv6 `auto`, gestempelt | mit dem Rest der Konfiguration |
 | `/tmp/burrow/burrow_servers_<id>.json`, `/tmp/burrow/burrow_servers_acct_<account>.json` | eine Serverliste je Anbieter, geteilt von seinen Konten, oder je Konto bei einem Anbieter, dessen Liste dem Konto selbst gehört (`burrow-wireguard`); `cache_dir`, falls gesetzt | nein, wird neu gebaut |
 | `/tmp/burrow/` | das eigene Verzeichnis des Pakets (gehört root, `0700`): Fortschritt des Ladens und des Verbindens, Rotations- und Watchdog-Timer, Parknotizen, noch ausstehende Neuladungen, Sperren | nein |
@@ -94,13 +165,14 @@ selbst.
 
 ## Anmeldung
 
-Vier Arten, vom Anbieter erklärt:
+Fünf Arten, vom Anbieter erklärt:
 
 | Art | Anbieter | Was geschieht |
 |---|---|---|
 | `browser_srp` | Proton VPN | Der Browser führt SRP-6a aus (und bcrypt für die SRP-Version des Kontos) mit nativem `BigInt`, weil das ucode des Routers keine 2048-Bit-Modexp bewältigt, und der Router leitet lediglich die HTTP-Schritte weiter. Das Passwort erreicht den Router nie. Ein Zwei-Faktor-Code, wenn das Konto einen hat, ist ein zweiter Schritt. Danach hält der Router die Sitzung von selbst aufrecht (30 Tage Horizont, rotierende Refresh-Token) |
 | `token` | NordVPN | Das Access-Token aus dem Dashboard wird einmal gegen den Dienst geprüft und nur für root lesbar als Sitzung aufbewahrt. Es holt für jede Instanz den Schlüssel des Kontos |
 | `account_number` | Mullvad | Die Kontonummer wird gegen ein Access-Token getauscht, das der Daemon erneuert; die Nummer ist die Sitzung. Verbleibende bezahlte Zeit ist eine Eigenschaft des Kontos, nicht der Sitzung, und wird als solche gemeldet |
+| `device_code` | AdGuard VPN | Der Router fordert bei AdGuard einen Code an; die Seite zeigt ihn mit einem Link zur Anmeldeseite von AdGuard, wo du ihn mit deinem AdGuard-Konto bestätigst. Der Router fragt nach, bis der Code bestätigt ist (die Seite oder, sobald sie geschlossen ist, der Daemon), und bewahrt das Access-Token, das AdGuard ausgibt, nur für root lesbar auf. Das Passwort wird nie auf dem Router eingegeben. Ein Refresh-Token gibt es nicht: Die Sitzung hält, solange das Token von AdGuard gilt |
 | `none` | `burrow-wireguard` | Keine Anmeldung: Es gibt nichts, womit man sich anmelden könnte. Ein Konto wird trotzdem hinzugefügt, beim Anbieter `wireguard`, und die `.conf` wird über eine Schreibmethode des Anbieters in dieses importiert |
 
 Anmeldungen gehören zu Konten: Ein Router kann mehrere Konten eines Anbieters
@@ -111,9 +183,10 @@ jedem Konto werden nur die Server angeboten, die sein eigener Tarif umfasst.
 Ein `burrow-wireguard`-Konto hat eine eigene Liste: das, was in dieses Konto
 importiert wurde.
 
-## Schlüssel
+## Schlüssel und Zugangsdaten
 
-Der Schlüssel gehört zur Instanz, nicht zum Server: Er wird einmal registriert
+Bei einer WireGuard-Instanz gehört der Schlüssel zur Instanz, nicht zum
+Server: Er wird einmal registriert
 und an Ort und Stelle erneuert, und Verbinden wie Rotation wechseln nur den
 Peer, den der Anbieter für jeden Kandidaten offline baut. Wer den Schlüssel
 macht, sagt der Anbieter:
@@ -145,8 +218,14 @@ macht, sagt der Anbieter:
   ([Verwendung](usage.de.md#wireguard-konfigurationen)), sonst gelangen bei
   dieser Erneuerung der neue Schlüssel, die Adressen und der DNS auf das
   Interface.
+- **AdGuard VPN** hat keinen Schlüssel. Ein Konto hält ein `vpn_token` und
+  ein Paar Proxy-Zugangsdaten, das eine Woche gilt, je Konto geholt und von
+  seinen Instanzen geteilt; burrow holt zwei Tage vor dem Ablauf ein neues
+  Paar. Die Konfiguration der Engine enthält das Paar; sie wird root-eigen
+  geschrieben, ist nur für den Engine-Benutzer lesbar und wird gelöscht, wenn
+  ihre Engine stoppt.
 
-Für jeden Anbieter ist die Reihenfolge dieselbe: erst registrieren, dann
+Für jeden WireGuard-Anbieter ist die Reihenfolge dieselbe: erst registrieren, dann
 vermerken, dann den Schlüssel auf das Interface schreiben; eine misslungene
 Registrierung hinterlässt nie einen verwaisten Schlüssel. Der private Schlüssel
 bleibt auf dem Interface in `/etc/config/network`, wie jeder andere
@@ -187,6 +266,13 @@ eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
   Lesemethoden; die eigenen Methoden eines Anbieters sind als `provider_rpc`
   (lesen) und `provider_rpc_write` (schreiben) ausgestellt, und jede Weitergabe
   weist eine Methode der anderen Zugriffsstufe zurück.
+- **Eine Engine ist eingesperrt.** Die Engine eines Prozesstunnels läuft als
+  `burrowtun` ohne Capabilities, ihre Konfiguration und ihr Laufzeitverzeichnis
+  gehören root, und `inet burrow` lässt die Pakete dieses Benutzers nur zum
+  Endpoint hinaus. Der Kern prüft, dass kein anderes Konto des Routers als
+  Besitzer eines Verzeichnisses auftreten kann, unter dem er Dateien der
+  Engine ablegt (siehe
+  [Installation](installation.de.md#ein-root-dateisystem-das-nicht-root-gehört)).
 - **Nur gestempelte Objekte werden berührt.** Routing- und
   Firewall-Änderungen tragen `burrow_managed` und das Interface, zu dem sie
   gehören; alles Ungestempelte ist deins und bleibt.
@@ -201,8 +287,26 @@ eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
 
 ## Grenzen
 
-- Nur WireGuard: kein OpenVPN, kein IKEv2, kein Stealth, keine obfuszierten
+- Die Protokolle sind die der Anbieter: WireGuard für Proton VPN, NordVPN,
+  Mullvad und importierte Dateien, TrustTunnel (HTTP/2 oder HTTP/3 über TLS)
+  für AdGuard VPN. Kein OpenVPN, kein IKEv2, kein Stealth, keine obfuszierten
   Server.
+- Ein Prozesstunnel (AdGuard VPN) in dieser ersten Version:
+  - nur gelenktes Routing, nie das ganze LAN (`auto_routing`), und nie ein
+    Netz, das den Uplink trägt oder dessen Gerät oder Bridge mitbenutzt;
+  - kein IPv6 im Tunnel: Es ist für die Netze, die er trägt, blockiert;
+  - die gelenkten Netze erreichen die anderen LANs des Routers nicht, und die
+    lokalen Namen des Routers (`*.lan`) lösen für sie nicht auf: Ihr DNS geht
+    in den Tunnel;
+  - Uplinks: Ethernet (auch unter VLANs, Bridges und Bonds), PPPoE,
+    LTE-Modems, DS-Lite, MAP-E und IPIP funktionieren; 6in4/6rd, 464XLAT, L2TP,
+    PPTP, ein anderer Tunnel als Uplink (keine Verkettung über eine
+    WireGuard-Instanz), ein reiner IPv6-Uplink und mwan3 nicht, und der Status
+    nennt den Uplink;
+  - ein Standort ist eine Stadt des Dienstes, hinter der AdGuard seine Server
+    verteilt; ein bestimmter Server lässt sich nicht wählen;
+  - Flow Offloading: das Fenster des einen Neuladens oben; Beschleuniger der
+    Hersteller außerhalb von nftables sind nicht abgedeckt.
 - Ein Hop-Modus je Instanz, jedes eine eigene Flotte; ein Tor-Ausgang oder ein
   Secure-Core-Server wird nie zufällig gewählt, und kein Modus fällt auf einen
   anderen zurück.

@@ -172,6 +172,36 @@ not been read yet, or the server list is being completed for it). `uplink_wait` 
 ([Traffic routing](routing.md#the-tunnels-own-path)). `routing.mode` is one of
 `auto`, `steered`, `manual`, `none`.
 
+The states above are a WireGuard instance's. A process instance (AdGuard VPN)
+has `"tunnel_kind": "process"`, no handshake and no key registration, and
+judges its state by the engine and burrow's probe through the tunnel:
+`disconnected` (the guards are not confirmed, or the engine is not to run,
+does not run, was given up on or is backed off), `connecting` (the engine
+runs, no probe has answered yet), `connected` (a probe answered in the last
+90 seconds) or `degraded` (older). It adds:
+
+```json
+{
+  "tunnel_kind": "process",
+  "protection": { "confirmed": true, "missing": [], "activation": null },
+  "engine": { "running": true, "pid": 4242, "since": 1797000000, "restarts": 0,
+              "gave_up": false, "backoff_until": null, "blocked_packets": 0, "reason": null },
+  "liveness": { "age_seconds": 12, "misses": 0 }
+}
+```
+
+`protection` says whether the guards of its networks are loaded and
+confirmed, and `missing` what is not (a network refused at admission, with
+the reason). `activation` is `null` once the networks are activated, and
+while the first activation waits for offloaded flows to drain it is
+`{ reason, failures, reloads, next_attempt, next_reload }`. `engine.reason` says why the engine does not run (or not yet),
+in the core's words: the conflicting `trusttunnel` package, an uplink burrow
+cannot confine the engine to, a root-filesystem owner it cannot trust, a
+back-off after repeated failures, `not ready to attach: …` while the tunnel's
+network device is not there. `blocked_packets` counts what the engine egress
+filter has dropped. `liveness.age_seconds` is the age of the last successful
+probe, `misses` the probes missed since.
+
 Without `offset`, `servers` answers the whole selection in `relays`. A
 selection too large for one ubus message (a large country is one) is refused
 with an `error` and `"paged": true` instead of being cut short. Ask for pages
@@ -192,6 +222,7 @@ burrow-apply [instance]        # connect one instance now; prints the result, ex
 burrow-rotate [instance]       # rotate one instance now, exit 1 on failure
 burrow-cache-update [list]     # refresh one server list, or every list in use
 burrow-uplink                  # one pass of the tunnel's own path; prints what it did per instance
+/usr/libexec/burrow-publish boot|update|uninstall   # process tunnels: load the guard table, run the engines
 ```
 
 Without `instance`, `burrow-apply` and `burrow-rotate` act on the only
@@ -203,6 +234,11 @@ asynchronous apply runs; `burrow-rotate` and `burrow-cache-update` are the
 workers the daemon spawns. `burrow-uplink` is what the hotplug hook runs on
 every interface event and the daemon every 30 seconds; by hand it prints one
 JSON object, `{ "<instance>": "up" | "brought up" | "waiting" | "leak" | … }`.
+`burrow-publish` is the only program that loads the table `inet burrow` and
+tells procd which AdGuard VPN engines to run; the daemon and the page call
+it, `/etc/init.d/burrow-tunnel` runs it at boot, the package's removal with
+`uninstall`. Run by hand, `update` publishes what the configuration says now;
+on a router without process tunnels it does nothing.
 
 ## Services and logs
 
@@ -210,7 +246,16 @@ JSON object, `{ "<instance>": "up" | "brought up" | "waiting" | "leak" | … }`.
 /etc/init.d/burrow status
 /etc/init.d/burrow version        # the installed version
 logread -e burrow
+ubus call service list '{"name":"burrow-engines"}'   # the AdGuard VPN engines procd runs
+nft list table inet burrow        # the AdGuard VPN guards, if there is a process tunnel
 ```
+
+`/etc/init.d/burrow-tunnel` (START 19, before the firewall and the network)
+loads the AdGuard VPN guards at boot from the committed configuration. It runs
+no process of its own, and stopping it leaves the guards in place: only
+disabling or deleting the instance, or removing the package, takes them back.
+The engines run under procd as instances of the service `burrow-engines`, one
+per AdGuard VPN instance, as the user `burrowtun`.
 
 One procd-supervised daemon (`/usr/bin/burrow-service`) re-reads
 `/etc/config/burrow` on every 30-second tick and, on each tick: lets every

@@ -14,8 +14,10 @@ section with the options every instance shares. A fresh install ships only
 `create_instance` ([Command line](cli.md)), and no instance name is special.
 Secrets are never stored here: an account's
 session and tokens live in a root-only file under `/etc/burrow/accounts`, the
-key registrations in another one under `/etc/burrow`, and the WireGuard
-private key on the managed network interface in `/etc/config/network`.
+key registrations in another one under `/etc/burrow`, and a WireGuard
+instance's private key on its network interface in `/etc/config/network`. An
+AdGuard VPN instance has no key; its account's credentials stay under
+`/etc/burrow/accounts`.
 
 ```sh
 config account 'proton1'
@@ -53,7 +55,7 @@ instances. A router holds at most eight accounts.
 
 | Option | Meaning |
 |---|---|
-| `provider` | The id of an installed provider package (`proton`, `nord`, `mullvad`, `wireguard`) |
+| `provider` | The id of an installed provider package (`proton`, `nord`, `mullvad`, `wireguard`, `adguard`) |
 | `label` | The name the page shows. Trimmed first; then 1 to 32 characters, counted as a person reads them, on one line, with no control characters. No two accounts may have exactly the same name after trimming. The case is kept, so `Home` and `home` are two names |
 | `n` | The number in the id; written by burrow |
 
@@ -74,30 +76,30 @@ number is ignored and rebuilt from the numbers in use, with a log line.
 | `account` | — | The account this instance uses: the id of a `config account` section. There is no default; until it is set the instance is not runnable, and burrow says so instead of guessing. An `option provider` left from an earlier version is ignored, and the status asks for an account |
 | `account_pending` | — | Internal: the target of a change of account that did not finish (`set_instance_account`), the new account's id. While it is set burrow starts nothing for the instance and keeps its kill switch and IPv6 block; burrow removes it when the change finishes ([Command line](cli.md)). Do not edit |
 | `enabled` | `0` | Master switch. An instance added on an account starts enabled, one added without an account disabled. A connect turns it on, **Disable** turns it off |
-| `interface` | `pv_<name>` | Managed WireGuard interface, 1 to 15 characters. **Add instance** writes `pv_<name>`; that is also the name an instance without the option owns |
-| `routing_table` | — | Custom routing table (`ip4table`/`ip6table` on the interface); empty means the main table. Steered routing needs one: the page fills in the interface name when you tick steered networks with it empty. A table of your own with your own routes or rules is detected as manual routing and left alone ([Traffic routing](routing.md)) |
+| `interface` | `pv_<name>` | The instance's managed network interface, 1 to 15 characters. **Add instance** writes `pv_<name>`; that is also the name an instance without the option owns |
+| `routing_table` | — | Custom routing table (`ip4table`/`ip6table` on the interface); empty means the main table. Steered routing needs one: the page fills in the interface name when you tick steered networks with it empty. A table of your own with your own routes or rules is detected as manual routing and left alone ([Traffic routing](routing.md)). An AdGuard VPN instance needs a table no other instance uses and not one of the kernel's own (`main`, `local`, `default`); a move to AdGuard VPN with it empty sets the interface name |
 | `mtu` | — | Interface MTU, 1280 to 1500; empty is the netifd default (1420). The page recommends WAN MTU − 80 |
-| `hop_mode` | the provider's first | One of the provider's connection kinds: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. A mode the provider does not offer makes the instance not runnable; it never falls back to another |
-| `locations` (list) | — | Countries (`ch`) and/or cities (`nl-amsterdam`) to connect and rotate across. Empty: the `country_code`/`city_code` pair below is used |
+| `hop_mode` | the provider's first | One of the provider's connection kinds: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`; AdGuard VPN `standard`. A mode the provider does not offer makes the instance not runnable; it never falls back to another |
+| `locations` (list) | — | Countries (`ch`) and/or cities (`nl-amsterdam`) to connect and rotate across. Empty: the `country_code`/`city_code` pair below is used. For AdGuard VPN a location is a city of the service: one gateway, behind which AdGuard balances its servers, so the codes are cities and rotation moves between them |
 | `entry_locations` (list) | — | For a hop mode whose entry burrow picks (Mullvad multihop): where the tunnel may enter, in the same codes. Empty: automatic, near this router (by `system.@system[0].zonename`): a server in the city nearest to the router, or in another city at most 500 km further from the router than that one. Either way never in the exit's country while another is left |
 | `entry_mode` | derived | For a hop mode whose entry burrow picks (Mullvad multihop): how the entry is chosen: `auto` (near this router), `locations` (`entry_locations`) or `server` (`entry_fixed_server`). Only that one is in effect; the others stay stored. `locations` with none chosen, or `server` with no pin, is refused rather than entering elsewhere; a move to another account that drops the value the mode needs sets it back to `auto`. Without the option a configuration means what it did before it: a pin is `server`, entry locations are `locations`, neither is `auto` |
 | `entry_fixed_server` | — | For a hop mode whose entry burrow picks (Mullvad multihop): pin the entry server by its name, as `fixed_server` pins the exit. In effect when `entry_mode` is `server`; it may be in the exit's country, and does not stop rotation or the watchdog. A pin that is not in the list or does not carry the mode fails the connect, as a pinned exit does. A move to another account removes it; outside such a hop mode it is kept and ignored |
 | `country_code`, `city_code` | — | The single-country selection of the earliest versions; read only when `locations` is empty |
 | `exit_mode` | derived | How the exit (in a one-hop mode: the server) is chosen: `locations` (a server of `locations`, rotating) or `server` (`fixed_server`; rotation and the watchdog are off). Only that one is in effect; the other stays stored. `server` with no pin is refused rather than connecting to a server of the locations; a move to another account that drops the pin sets it back to `locations`. Named and valued like `entry_mode`, its counterpart. Without the option a configuration means what it did before it: a pin is `server`, anything else `locations` |
-| `fixed_server` | — | Pin one server by its name (Proton `NL#85`, NordVPN and Mullvad: the hostname; WireGuard: `<name>.<n>`, the import's name and the peer's number, `home.1`). In effect when `exit_mode` is `server`, and then disables rotation and the watchdog |
+| `fixed_server` | — | Pin one server by its name (Proton `NL#85`, NordVPN and Mullvad: the hostname; WireGuard: `<name>.<n>`, the import's name and the peer's number, `home.1`). Not offered for AdGuard VPN, whose locations have no single server. In effect when `exit_mode` is `server`, and then disables rotation and the watchdog |
 | `rotation_enabled` | `0` | Automatic rotation |
 | `rotation_mode` | `interval` | `interval` or `time` |
 | `rotation_interval` | `360` | Minutes between rotations, 5 to 44640 |
 | `rotation_time` | `04:30` | Time of day for `time` mode, router local time |
-| `watchdog` | `0` | Reconnect automatically when the tunnel stays connecting, degraded or disconnected for 60 s; the pause between failed attempts doubles from 2 to 15 minutes. Handshake-based only; ignored while a server is pinned |
-| `verify_timeout` | `8` | Seconds to wait for a WireGuard handshake before a server is given up, 2 to 30 |
+| `watchdog` | `0` | Reconnect automatically when the tunnel stays connecting, degraded or disconnected for 60 s; the pause between failed attempts doubles from 2 to 15 minutes. For a WireGuard instance this is the handshake; for an AdGuard VPN instance burrow's probe through the tunnel, and its recovery moves to another of the chosen locations. Ignored while a server is pinned. An AdGuard VPN engine that stops or crashes is started again whatever this option says |
+| `verify_timeout` | `8` | Seconds to wait for a WireGuard handshake before a server is given up, 2 to 30. An AdGuard VPN instance waits for its first probe through the tunnel instead, at least 10 s |
 | `max_retries` | `10` | Candidate servers one rotation may try, 1 to 50 (a whole rotation is bounded to 300 s regardless) |
-| `auto_routing` | `0` | Create the firewall zone and route all LAN traffic through the tunnel. An instance added with **Add instance** starts with it off; the page's routing choice sets it. Ignored, and nothing touched, when manual routing is detected |
+| `auto_routing` | `0` | Create the firewall zone and route all LAN traffic through the tunnel. An instance added with **Add instance** starts with it off; the page's routing choice sets it. Ignored, and nothing touched, when manual routing is detected. Not available for AdGuard VPN: such an instance carries only its `source_network`s |
 | `source_network` (list) | — | Steer only these networks (logical network names from `/etc/config/network`) through the instance, into its `routing_table`. Used only with `auto_routing` off; `auto_routing` wins when both are set |
-| `killswitch` | `0` | Block the routed networks from the WAN while the tunnel is down |
-| `ipv6_mode` | `block` | `block` (prohibit IPv6), `auto` (through the tunnel on servers that forward it, prohibited on the others) or `off` (leave IPv6 alone). `auto` rides on the per-network rules of steered routing, so it acts as `block` under `auto_routing`, with no `source_network` or with no `routing_table`; what a provider offers depends on its servers ([Traffic routing](routing.md)) |
+| `killswitch` | `0` | Block the routed networks from the WAN while the tunnel is down. Always on for an AdGuard VPN instance, whatever is stored; a move to or from AdGuard VPN stores `1` |
+| `ipv6_mode` | `block` | `block` (prohibit IPv6), `auto` (through the tunnel on servers that forward it, prohibited on the others) or `off` (leave IPv6 alone). `auto` rides on the per-network rules of steered routing, so it acts as `block` under `auto_routing`, with no `source_network` or with no `routing_table`; what a provider offers depends on its servers ([Traffic routing](routing.md)). Always `block` for an AdGuard VPN instance, whatever is stored; a move to or from AdGuard VPN stores `block` |
 | `require_ipv6` | `0` | Only consider servers that forward IPv6, for the connect, the rotation and the watchdog alike. Applies only with `ipv6_mode` `auto`, a hop mode that can carry IPv6 and steered routing; elsewhere the stored value is kept but inert. When the selected locations hold no such server the instance does not connect |
-| `vpn_dns` | `off` | Resolver while the tunnel is up: `off` (the system resolver) or a variant the provider declares. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, the resolvers of the imported file. The page lists them with their addresses; a variant the provider does not know is treated as `off` |
+| `vpn_dns` | `off` | Resolver while the tunnel is up: `off` (the system resolver) or a variant the provider declares. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, the resolvers of the imported file. AdGuard VPN: `adguard` (AdGuard DNS, blocking ads and trackers) or `adguard_unfiltered` (AdGuard DNS without filtering), reached through the tunnel; an AdGuard VPN instance needs one, `off` is not offered, and a move to AdGuard VPN sets `adguard` when none is set. The page lists them with their addresses; a variant the provider does not know is treated as `off` |
 
 A value outside its range or not of its kind falls back to the default; the
 interface name falls back to `pv_<name>` when it is not a valid interface
@@ -145,11 +147,17 @@ default, with a log line, when it does not fit.
 | Option | Scope | Default | Meaning |
 |---|---|---|---|
 | `proton_app_version` | account | empty | The client version burrow sends Proton as `x-pm-appversion`. Empty means the version built into the package. Must look like `linux-vpn-gui@6.2.0` (the official Linux client's string: type `gui` and the version of its API library, `python-proton-vpn-api-core`, not of the GTK app). Takes effect at once. Change it only when Proton refuses sign-ins with Code 5003, "this version of the app is no longer supported", and no package update is available yet; **Fetch versions** in the Proton row's detail lists what the official client has released, and nothing changes until you pick one and save |
+| `adguard_protocol` | instance | `http2` | How the tunnel reaches the server: `http2` or `http3` (QUIC, can be faster on a lossy line; some networks block it) |
+| `adguard_post_quantum` | instance | `1` | Post-quantum key exchange on the tunnel's connection |
+| `adguard_app_version` | account | `2.12.0.3` | The client version burrow sends AdGuard when it fetches the account's credentials; one to 32 digits and dots |
 | `mullvad_port` | instance | `51820` | The port of a standard (single-hop) connection: 51820 or one of 53, 123, 4000–33433, 33565–51820, 52001–60000 |
 
 ## What lives elsewhere
 
-Written by burrow, not by you:
+Written by burrow, not by you. An instance's interface has one of two shapes,
+by the kind of tunnel its provider runs.
+
+A WireGuard instance (Proton VPN, NordVPN, Mullvad, imported files):
 
 - On the instance's interface in `/etc/config/network`: `proto 'wireguard'`,
   `vpn_type 'burrow'`, `private_key`, `addresses`, `ip4table`/`ip6table`,
@@ -172,6 +180,24 @@ Written by burrow, not by you:
   `burrow_entry_zone` (the router's time zone it was picked by, absent when
   that zone named no place). A rollback restores them with the peer and with
   the interface's `burrow_country_code` and `burrow_city_code`.
+
+An AdGuard VPN instance:
+
+<!-- pending: the shape of a process instance's interface (the core makes the TUN itself) -->
+- The interface on the instance's TUN device, with the address burrow gave
+  the instance, its `ip4table`, IPv6 off and burrow's stamps of the
+  server. It carries no key and no `dns`: the steered networks'
+  DNS is redirected into the tunnel by burrow's firewall table.
+- One `burrowtun_<interface>` section, the counterpart of the WireGuard peer:
+  the endpoint (the city's gateway) and the stamps of the location. The
+  account's credentials are never written here.
+- The guards, as netifd rules and routes stamped for the interface: the
+  steering rule, a `prohibit` rule for IPv4 and one for IPv6 behind it, and a
+  blackhole route at the bottom of the instance's table, for IPv4 and IPv6.
+- burrow's own firewall table `inet burrow` is not in `/etc/config/firewall`:
+  `burrow-publish` renders it from this configuration and loads it.
+
+For both:
 - In `/etc/config/firewall` and `/etc/config/dhcp`: the zone, forwardings and
   rules of managed routing, and the `dhcp` options of IPv6 `auto`, each
   stamped `burrow_managed '1'` with a `burrow_role` and the `burrow_iface` it
