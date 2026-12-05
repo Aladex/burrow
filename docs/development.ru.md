@@ -72,6 +72,10 @@ sh providers/proton/tests/test_stamp.sh
 sh -n scripts/check-packages.sh
 sh scripts/test-feeds-update.sh
 sh scripts/test-feeds-mirror.sh
+# process tunnels in a real kernel and as the engine user (Linux, nft, cc,
+# setpriv, unshare; unprivileged through a user namespace, or as root)
+UCODE=$UC/ucode UCODE_EXTRA_L="$UC/*.so" sh burrow/tests/netns/run.sh
+UCODE=$UC/ucode UCODE_EXTRA_L="$UC/*.so" sh burrow/tests/engine/run.sh
 node --test luci-app-burrow/tests/*.test.mjs
 node --test providers/*/tests/luci/*.test.mjs
 npm install --no-save eslint@9 @eslint/js@9 globals@15 && npx eslint --max-warnings 0 luci-app-burrow providers/*/htdocs
@@ -97,6 +101,28 @@ Node-тесты плагина провайдера загружают плаг�
 тем, что объявляет цепочка зависимостей пакета (та же проверка, которую ядро
 запускает на своих исходниках в `burrow/tests/test_target_commands.uc`), а
 `test_stamp.sh` — регрессионный набор парсера для `stamp-appversion.sh`.
+
+У процессных туннелей есть ещё два набора, которым нужно настоящее ядро Linux;
+CI запускает оба от root на раннере:
+
+- `burrow/tests/netns/run.sh` загружает таблицу защит `inet burrow` настоящим
+  публикатором и настоящим `nft` в собственные сетевые неймспейсы, рядом с
+  набором правил, собранным firewall4, и настоящими пакетами проверяет, что она
+  пропускает (незащищённую LAN, DS-Lite, WireGuard в ядре, собственный трафик
+  роутера) и что останавливает (защищённую сеть вне её туннеля, пользователя
+  движка вне его endpoint).
+- `burrow/tests/engine/run.sh` запускает рантайм движка от пользователя движка
+  в собственном свежем корне: рабочий каталог и конфигурация с настоящими
+  владельцами и правами, заглушка вместо бинарника движка
+  (`tests/engine/standin.c`, собирается через `cc`), запущенная с целевым uid,
+  проверка её id, групп и capabilities, и остановка движка, которого procd
+  перезапустил в обход burrow.
+
+Офлайн-набору не нужно ни то, ни другое: там движок поддельный. Тесты
+контракта загружают поддельного процессного провайдера
+(`burrow/tests/test_contract_fake_process.uc`) рядом с поддельными провайдерами
+WireGuard, а движок, procd, nft и netifd — моки, которые записывают, что
+burrow от них попросил.
 
 ## Ограничения по времени
 
@@ -175,6 +201,7 @@ cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
 cp -r providers/mullvad "$SDK/package/burrow-mullvad"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
+cp -r providers/adguard "$SDK/package/burrow-adguard"
 # The client version constant comes from upstream at package time, into the
 # copy being packaged — never the checkout. Falls back to the committed value.
 providers/proton/stamp-appversion.sh "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
@@ -182,7 +209,14 @@ rm -rf "$SDK/feeds/luci/applications/luci-app-burrow"
 cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"
 # Reindex the luci feed without fetching, so the app is registered, then install
 # the links and let defconfig see everything that was copied.
-(cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
+(cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a)
+# burrow-adguard depends on trusttunnel-client from the TrustTunnel feed,
+# pinned to the commit whose client is the vendor's 1.3.0. Only its metadata
+# is needed, so that the dependency exists for defconfig: the client is not
+# built (NO_DEPS below), and nothing else of that feed is installed.
+echo 'src-git trusttunnel https://github.com/TrustTunnel/TrustTunnelOpenWrt.git^947aace7677924b30269c19c56f7ad4b8ccff0df' \
+    >> "$SDK/feeds.conf.default"
+(cd "$SDK" && ./scripts/feeds update trusttunnel && ./scripts/feeds install trusttunnel-client && make defconfig)
 # Every apk package is signed with private-key.pem in the SDK root, and the
 # rule that generates it is one NO_DEPS drops below — so make a throwaway
 # first, the same two commands build.yml runs (harmless in an opkg SDK,
@@ -194,15 +228,18 @@ cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"
 # NO_DEPS: build the packages without compiling their runtime dependencies.
 (cd "$SDK" && make package/burrow/compile package/burrow-proton/compile \
     package/burrow-nord/compile package/burrow-mullvad/compile package/burrow-wireguard/compile \
-    package/luci-app-burrow/compile NO_DEPS=1 V=s)
+    package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s)
 # The package set and what each package declares, read back from the packages
 # themselves: one "<name>=<depends>" line per package on stdin. "opkg" for ipk.
 APK="$SDK/staging_dir/host/bin/apk" sh scripts/check-packages.sh "$SDK/bin/packages" apk <<'EOF'
 burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
+burrow:users=burrowtun:burrowtun
 burrow-proton=libc burrow
 burrow-nord=libc burrow
 burrow-mullvad=libc burrow
 burrow-wireguard=libc burrow
+burrow-adguard=libc burrow>=0.3.0 trusttunnel-client kmod-tun ip-full nftables
+burrow-adguard:conflicts=trusttunnel
 luci-app-burrow=libc luci-base burrow
 EOF
 ```

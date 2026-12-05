@@ -8,7 +8,8 @@ and the browser remembers it.
 
 **Providers** lists the provider accounts you added, one row each
 ([Proton VPN](#signing-in-to-proton-vpn), [NordVPN](#signing-in-to-nordvpn),
-[Mullvad](#signing-in-to-mullvad), [WireGuard](#wireguard-configurations)):
+[Mullvad](#signing-in-to-mullvad), [AdGuard VPN](#signing-in-to-adguard-vpn),
+[WireGuard](#wireguard-configurations)):
 the account's name with a light (and the service beside it when the name does
 not say it), its state in a few words (*signed in, session until …*, *not
 signed in*, *2 files imported*), how many instances use it, and its buttons.
@@ -56,7 +57,8 @@ provider.
 
 The form is saved only by **Save and reconnect**: it writes the settings,
 registers the instance's key with its provider if it has none yet, and
-connects. The first connect verifies a real WireGuard handshake and can take
+connects. The first connect waits until the tunnel really works (a WireGuard
+handshake, or for AdGuard VPN a probe sent through the tunnel) and can take
 tens of seconds. The page follows the apply and reports its outcome.
 
 ## Signing in
@@ -122,6 +124,34 @@ five, every instance takes one, and deleting an instance removes its device.
 **Check again** asks Mullvad for the current time; burrow does so every few
 hours on its own.
 
+### Signing in to AdGuard VPN
+
+AdGuard VPN signs the router in with a code. **Sign in with AdGuard** asks
+AdGuard for one; the dialog shows the code with **Open the AdGuard sign-in
+page**, where you sign in with your AdGuard account and confirm the code.
+Your AdGuard password is entered on AdGuard's page only and never reaches the
+router. The code is valid for 30 minutes, counted down in the dialog; once it
+has expired, **Get a new code** starts again.
+
+You can close the dialog: the router finishes the sign-in by itself once the
+code is confirmed, and the account's row says a sign-in is waiting, with
+**Show code** to bring the code back and **Cancel sign-in**. Once the code is
+confirmed the row shows the plan (Premium or Free, and when the license ends) and
+the list of locations is fetched.
+
+AdGuard gives the router an access token without a refresh token, so the
+session lasts as long as AdGuard grants it, usually 30 days; the row shows
+until when, and the page warns five days ahead. **Sign in again** before then
+replaces the session while the tunnels keep running. When it has run out,
+running tunnels are not stopped: they keep the credentials they have, and
+burrow keeps renewing those with the account's VPN token for as long as
+AdGuard accepts it. Once AdGuard refuses it, the account shows *not signed
+in*, the status card says to sign in, and the instances' networks stay
+blocked (they never fall back to the WAN) until you sign in again.
+
+**Sign out** stops the account's tunnels and forgets its tokens; their
+networks stay blocked until you sign in again or disable the instance.
+
 ### WireGuard configurations
 
 `burrow-wireguard` has no sign-in: a WireGuard account is the files you
@@ -157,8 +187,9 @@ know:
 
 ![Adding an instance](screenshots/provider-choice.png)
 
-Every instance runs its own WireGuard interface (`pv_<name>`), its own key
-and registration with its provider,
+Every instance runs its own tunnel on its own interface (`pv_<name>`): a
+WireGuard interface with its own key and registration with its provider, or,
+for AdGuard VPN, the TrustTunnel engine on a TUN device of its own;
 its own locations and schedule, and, when it steers traffic, its own routing
 table and firewall zone. Instances of one account share its session and its
 server list; instances of different accounts, of one service or of several,
@@ -213,6 +244,29 @@ it is on, keeps its networks offline. A change that stops part of the way
 says so on the status card, with **Finish**. Unsaved changes in the form are
 discarded by a change of account.
 
+**Between WireGuard and AdGuard VPN.** An AdGuard VPN tunnel runs in one shape
+only (see [Traffic routing](routing.md#adguard-vpn-the-process-tunnel)), so a
+move between a WireGuard account and an AdGuard VPN account also changes what
+that shape needs, and the preview names each change:
+
+- the VPN DNS becomes one of AdGuard's resolvers (*AdGuard DNS, blocking ads
+  and trackers*, with its addresses) when the instance had none or one
+  AdGuard does not offer; a move back to WireGuard names the resolver it
+  becomes there;
+- the kill switch is switched on and IPv6 blocked, and both are stored, so a
+  later move back to WireGuard keeps the protection the tunnel ran with;
+- the instance gets a routing table of its own, named after its interface,
+  when it had none.
+
+What the change cannot decide for you it refuses, before anything is
+written, with one line per problem saying what to change and where: routing
+of the whole LAN (untick it under **Traffic routing** and tick the networks
+the tunnel should carry), no network ticked, a routing table that is one of
+the kernel's own or another instance's, **No Host Routes** set on the
+interface (under **Network → Interfaces**), or routes and rules of your own on
+it (under **Network → Routing**). Change those, save, and choose the account
+again.
+
 ![Changing the account of an instance](screenshots/change-account.png)
 
 **Hop mode** is one of the connection kinds
@@ -225,6 +279,11 @@ in a mode whose entry burrow picks, *Router → Server → Internet* otherwise.
 Switching mode keeps the server settings: the server of a one-hop mode becomes
 the exit of Multihop, and back. A location or pinned server the new mode does
 not offer stays where it is, marked, and Save asks for another.
+
+AdGuard VPN has one connection kind, and its locations are cities: each is a
+single gateway behind which AdGuard balances its own servers, so the picker
+lists cities, not servers, and a specific server cannot be chosen. Rotation and the
+watchdog move the instance between the cities you chose.
 
 The rest of the section follows the traffic. In Mullvad's Multihop, where
 burrow picks the relay the tunnel enters through, it has two groups, **Entry**
@@ -334,8 +393,9 @@ get rid of it.
 The status card is one line while all is well: the state, the instance (when
 there are several), the server and where it is, and the endpoint. Under it
 come the facts as labelled pairs: the entry of a multihop tunnel (where it is,
-and its server), handshake age, IPv6, rotation, key registration (days left),
-external IP and plan. When the entry is in the exit's country, or was picked
+and its server), handshake age (for AdGuard VPN: the age of the last
+successful probe through the tunnel), IPv6, rotation, key registration (days
+left; AdGuard VPN has none), external IP and plan. When the entry is in the exit's country, or was picked
 anywhere because the router's time zone names no place (UTC, for example), a
 sentence under the facts says so. The external IP as seen
 through the tunnel is the one check that proves traffic really leaves through
@@ -343,9 +403,11 @@ the VPN, which a handshake alone does not.
 
 The states:
 
-- **Connected** — a handshake in the last 3 minutes.
-- **Degraded** — the interface is up but the last handshake is older.
-- **Connecting** — the interface is up, no handshake yet.
+- **Connected** — a handshake in the last 3 minutes; for AdGuard VPN, a probe
+  through the tunnel answered in the last 90 seconds.
+- **Degraded** — the interface is up but the last handshake (probe) is older.
+- **Connecting** — the interface is up, no handshake yet; for AdGuard VPN, the
+  engine runs and no probe has answered yet.
 - **Disconnected** — the interface is down: the tunnel was taken down (a
   failed connect, a leak the daemon stopped) or it is parked waiting for an
   uplink.
@@ -363,6 +425,14 @@ action: it registers the same key again with the provider.
 A tunnel that is waiting for an uplink says so on the card (no uplink covers
 its server's address), and comes back by itself when one does.
 
+An AdGuard VPN instance also says on the card what protects its networks and,
+when its engine does not run, why: its networks not yet admitted or guarded,
+an uplink burrow cannot confine the engine to, the conflicting `trusttunnel`
+package, the engine backed off after repeated failures, or the tunnel's
+network device not there yet. Whatever the reason, its networks stay
+blocked, never sent out through the WAN, and the line says so. burrow tries
+again on its own; when the reason names something to change, change it.
+
 ## Rotation and the watchdog
 
 ![Automatic rotation](screenshots/rotation.png)
@@ -371,21 +441,26 @@ its server's address), and comes back by itself when one does.
 every N minutes (**Every few hours**) or at a fixed time of day (**At a set
 time**, router local time). The card shows the **Next rotation**. Enabling
 rotation starts the clock rather than rotating at once. A candidate is only
-accepted once a real WireGuard handshake completes; if none does, the previous
-peer is restored. Rotation never picks the server the instance is already on,
+accepted once the tunnel really works on it (a WireGuard handshake, or an
+AdGuard VPN probe through the tunnel); if it does not, the previous server is
+restored. Rotation never picks the server the instance is already on,
 and only ever within the instance's hop mode.
 
 The optional **Auto-reconnect (watchdog)**, under Advanced settings, recovers
 a tunnel that stays *Connecting*, *Degraded* or *Disconnected* for a minute:
 it rotates to another verified server, waiting longer between failed attempts
-(2 minutes, doubling up to 15). Detection is by handshake only, with no
-external probe, and it is off while an exit server is pinned.
+(2 minutes, doubling up to 15). For WireGuard, detection is by handshake
+only, with no external probe; for AdGuard VPN it is burrow's probe through the
+tunnel, and recovery moves to another of the chosen cities. It is off while an
+exit server is pinned. An AdGuard VPN engine that exits or crashes is started
+again in any case; the watchdog only decides about changing the location.
 
 ## The server list
 
 Server lists are cached on the router: one list per provider, fetched with
 its best-plan account that is signed in, of which each account sees only what
-its plan includes; WireGuard has one list per account. They are refreshed in
+its plan includes; WireGuard has one list per account. AdGuard VPN's list of
+locations is fetched only while signed in. They are refreshed in
 the background every few hours (**Server cache** under Advanced settings),
 counted from when the list was last fetched; the daemon restarts on every
 config change, and a restart refreshes only a list that is missing,

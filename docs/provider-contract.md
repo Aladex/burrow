@@ -166,8 +166,8 @@ runtime tripwires (§18) for the routes it can observe.
 
 `capabilities` is a plain object. The provider states every field. None of
 them has a default, so a missing field is a defect, not an implied "no". The
-two exceptions are `servers_scope` and `tiered`, added in version 2: they
-are optional and their absence means the default given below.
+exceptions are `servers_scope`, `tiered`, `tunnel` and `pooled`, added in
+version 2: they are optional and their absence means the default given below.
 `validate_capabilities()` checks all of them.
 
 | field | type | meaning | what the core and UI do with it |
@@ -181,6 +181,7 @@ are optional and their absence means the default given below.
 | `servers_need_login` | bool | Whether `fetch_servers` needs a session. | If true, the core refreshes the cache only while logged in, and again after a login, because the list may depend on the account. If false, the server picker works before sign-in. |
 | `servers_scope` | `'provider' \| 'account'`, optional (default `'provider'`) | Whose list `fetch_servers` returns. `'provider'`: the same servers for every account of the service. `'account'`: each account has its own (the generic WireGuard provider: the configurations imported into it). | `'provider'`: one list per provider, shared by all its accounts and fetched with one of them (§7). `'account'`: one list per account, fetched in that account's context. |
 | `tiered` | bool, optional (default `false`) | Whether the service's plans differ in which servers they may use. A tiered provider puts `tier` on every server (§7) and reports the account's `tier` in `account_info` (§6.5), which it must therefore have. Not with `servers_scope: 'account'`. | Each account is offered and selects only the servers its plan includes (`Server.tier <= account tier`); an account whose tier was never read gets the tier-0 servers only, and an error never widens a known tier. Without `tiered` there is no such filter, whatever fields happen to be on the servers. |
+| `pooled` | bool, optional (default `false`) | Whether a server stands for its whole location: behind its address is a pool the service balances itself, as its own apps present one location. Such a provider lists one server per city in each hop mode (`validate_servers`). | The page counts locations rather than servers (cities in a country, none on a city), offers no specific server for a new choice and shows one an instance already has pinned, so it can switch back; rotation moves between the chosen locations, and with one location there is nothing to rotate. The core selects, pins and rotates as for any provider. |
 | `tunnel` | `{ kind: 'wireguard' }` or `{ kind: 'process', engine }`, optional (default `{ kind: 'wireguard' }`) | What carries the traffic. `'wireguard'`: a WireGuard interface and peer. `'process'`: a supervised userspace engine on a TUN the core owns. `engine` names one of the engines the core drives (`contract.ENGINES`: `trusttunnel`). A process tunnel has no `key_source`, no hop mode with `entry: 'select'`, no `dns` variant `from_registration`, `ipv6: 'none'` and `device_limit: null`. | `'wireguard'`: everything in §8 and §9. `'process'`: the provider answers `tunnel()` and `credentials()` instead of `peer()` (§9.1); the core renders the engine's configuration from them and owns routing, the kill switch and DNS as for WireGuard. |
 | `features` | array of ids | Server feature tags this provider may put in `Server.features` (`p2p`, `streaming`, `free`, `owned`, …). | Filter chips and badges in the server list, labelled by the plugin. The core never acts on a feature. Anything that changes behaviour must be a hop mode or a capability. |
 | `options` | array of option declarations | Provider-specific UCI options (§11). | The core reads, type-checks and passes them as `ctx.options`. The plugin renders them in "provider settings". |
@@ -915,6 +916,12 @@ offered as a filter.
 - **Features:** a filter checkbox per declared feature in the server picker,
   and a badge per declared feature on a server row. The filters are kept per
   provider, and only declared features are evaluated.
+- **Pooled servers** (`pooled`): the location picker counts the cities of a
+  country and gives a city no count, the server-list lines count
+  locations, the Selection offers no Specific server (an instance with one
+  pinned shows it and can switch back to its locations), and rotation reads
+  as moving between the chosen locations; with one location it is off and
+  says why.
 - **Servers and locations** are always an account's: the provider's list as
   that account's plan sees it, or the account's own list (`servers_scope:
   'account'`, WireGuard). Update server list refreshes the account's list;
@@ -1056,6 +1063,7 @@ as a build-only dependency.
 | 2 | Optional `capabilities.tunnel` with process tunnels: `tunnel()` and `credentials()` in place of `peer()`, the engine registry, process endpoints `{ host, port, server_name }`, registrations without key or addresses (§4, §7, §8.2, §9.1). Login type `device_code` (§6.2), `session_status.session_epoch` and `pending_action` (§6.1), `register_key` `opts` and `changed` (§8.2), `ctx.http` `form` (§5). Additive: a provider that sets none of them is unchanged, and one that does is refused by an older core (no `peer()`, an unknown login type), so the version stays. |
 | 2 | `ctx.owner()` and `ctx.owner_alive(owner)` (§5). Additive: a provider that does not call them is unchanged, so the version stays. |
 | 2 | `ctx.random(nbytes)` (§5). Additive: a provider that does not call it is unchanged, so the version stays. |
+| 2 | Optional `capabilities.pooled` (§4): a server that stands for its location, one per city. Additive: a provider that does not set it is unchanged, so the version stays. |
 
 ## 15. What the core guarantees
 
@@ -1451,7 +1459,9 @@ TrustTunnel client is the engine (`tunnel: { kind: 'process', engine:
   the token endpoint, form-encoded with a Basic client header (`ctx.http`
   `form`); no refresh token is issued, so the session has an `expires_at`.
 - **Servers:** locations, one endpoint each, `{ host: IPv4, port: 443,
-  server_name }`; premium locations as a tier (`tiered`).
+  server_name }`; premium locations as a tier (`tiered`). Each is a pool
+  AdGuard balances behind its address, one per city (`pooled`): choosing a
+  server is choosing its city.
 - **`register_key`:** keeps the account's proxy credentials fresh (they last
   days, not months); `refresh_at` before they expire; `force` asks the
   service again.

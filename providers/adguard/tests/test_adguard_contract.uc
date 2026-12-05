@@ -26,5 +26,13 @@ if (C.tunnel_kind(p.capabilities) != 'process' || p.capabilities.tunnel.engine !
 } else
 	printf('ok   the provider is walked as a device-code, process-tunnel provider on the trusttunnel engine\n');
 
+// A city of AdGuard VPN is one address with a pool behind it: the page
+// counts locations, not servers, for it.
+if (p.capabilities.pooled !== true) {
+	fails++;
+	printf('FAIL the provider says that each of its servers is a pool standing for its location\n');
+} else
+	printf('ok   the provider says that each of its servers is a pool standing for its location\n');
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL ADGUARD CONTRACT TESTS PASSED');
 exit(fails ? 1 : 0);

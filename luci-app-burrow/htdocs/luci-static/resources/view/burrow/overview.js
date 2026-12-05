@@ -901,6 +901,13 @@ return view.extend({
 		return (p && p.plugin) || null;
 	},
 
+	// Whether a server of provider `id` (the form's by default) stands for
+	// its whole location, a pool the service balances behind one address
+	// (capability `pooled`): the page then counts locations, not servers.
+	pooled: function (id) {
+		return this.caps(id).pooled === true;
+	},
+
 	// Whether the tunnel of provider `id` (the form's by default) is a
 	// process on a TUN of its own rather than a WireGuard interface. The
 	// provider's capability says so, never a status field: an instance
@@ -1155,6 +1162,30 @@ return view.extend({
 		return _('Save the settings of this instance again: they are saved in the one shape its tunnel runs in.');
 	},
 
+	// Reasons of the core for an engine that does not run, said in plain
+	// words: [ the start of the core's reason, the line ]. The core's own
+	// words stay with it.
+	engineReasons: function () {
+		return [
+			// burrow.reconcile: the TUN the engine attaches to.
+			[ 'not ready to attach: ', _('The tunnel\'s network device is not there yet. burrow tries again on its own; if this stays, the router\'s reason says why.') ]
+		];
+	},
+
+	// The line of engineReasons() for core reason `why` (found anywhere in
+	// it: an apply names the server first), or null.
+	engineReasonLine: function (why) {
+		var hit = this.engineReasons().filter(function (r) { return String(why || '').indexOf(r[0]) >= 0; })[0];
+		return hit ? hit[1] : null;
+	},
+
+	// Error `err` of an apply, in plain words where engineReasons() has a
+	// line for it, the core's words after it; otherwise as it is.
+	engineReasonText: function (err) {
+		var line = this.engineReasonLine(err);
+		return line ? line + ' ' + _('The router\'s reason: %s').format(err) : err;
+	},
+
 	// The instance a refused claim names as holding the network, when that
 	// instance is on this page; null otherwise.
 	claimHolder: function (why) {
@@ -1242,6 +1273,10 @@ return view.extend({
 			return { line: [ _('The router refuses the settings of this instance.') ].concat(held ? [ blocked ] : [])
 				.concat([ this.profileRemedy(m[1]) ]).join(' '),
 			detail: held ? m[1] : [ m[1] ].concat(missing).join('; '), blocked: held };
+		var plain = this.engineReasonLine(why);
+		if (plain)
+			return { line: [ plain ].concat(held ? [ blocked ] : []).join(' '),
+				detail: [ why ].concat(missing).join('; '), blocked: held };
 		if (!held)
 			return why ? { line: _('The tunnel is not running.'), detail: [ why ].concat(missing).join('; '), blocked: false } : null;
 		if ((m = /^uplink unsupported: (.*)$/.exec(why)))
@@ -1334,6 +1369,16 @@ return view.extend({
 	// Instances of different accounts live side by side: every instance has
 	// its own key, interface and schedule, and an account is shared by all
 	// of its instances.
+	// The instances list's cell for where an instance runs: its gateway's
+	// id, or for a pooled provider the city (the id as a tooltip).
+	gatewayCell: function (st) {
+		var loc = st.location || {};
+		if (!this.pooled(st.provider) || !loc.country)
+			return E('span', {}, nodes(st.gateway));
+		var names = this.locationNames(loc.country, loc.city);
+		return E('span', { title: st.gateway }, nodes(names[1] || names[0]));
+	},
+
 	updateInstancesTable: function () {
 		if (!this.instancesNode)
 			return;
@@ -1345,9 +1390,10 @@ return view.extend({
 			var selected = (st.instance === this.instance);
 			var r = st.rotation || {};
 			var next = '';
-			if (r.enabled && r.next_run)
+			var rotOn = this.rotationInForce(st);
+			if (rotOn && r.next_run)
 				next = _('next rotation %s').format(fmtTime(r.next_run));
-			else if (r.enabled)
+			else if (rotOn)
 				next = _('rotation on schedule');
 			var aid = st.account || uci.get('burrow', st.instance, 'account') || '';
 			var alabel = this.acct(aid) ? this.accountLabel(aid) : (st.account_label || '');
@@ -1367,7 +1413,7 @@ return view.extend({
 					E('span', { style: 'color:' + info.color }, nodes(info.label)),
 					(several || !alabel) ? E('span', { class: 'bw-inst-dim bw-inst-prov' },
 						nodes(alabel || _('no account'))) : '',
-					st.gateway ? E('span', {}, nodes(st.gateway)) : '',
+					st.gateway ? this.gatewayCell(st) : '',
 					next ? E('span', { class: 'bw-inst-dim' }, nodes(next)) : ''
 				])),
 				// The selected row says it is the one being edited; the
@@ -2065,6 +2111,13 @@ return view.extend({
 			dom.content(this.hopNote, nodes(note));
 			this.hopNote.classList.toggle('hidden', !note);
 		}
+	},
+
+	// The locations of country row `c` of filteredCountries() for a pooled
+	// provider: its cities in the hop mode, or its servers when the tree
+	// carries no cities for it (each of them is a location).
+	poolCities: function (c) {
+		return (c.cities && c.cities.length) ? c.cities.length : (c.gateway_count || 0);
 	},
 
 	// Countries that have servers of the current hop mode.
@@ -2840,8 +2893,7 @@ return view.extend({
 								if (self.cacheRow)
 									dom.content(self.cacheRow, nodes(self.cacheSummary()));
 							}
-							self.notice(_('Server list updated: %d servers.')
-								.format(((res || {}).stats || {}).gateways || 0), 'info', 4000);
+							self.notice(self.listUpdatedText(aid, res), 'info', 4000);
 						});
 					}
 					// A wait in the queue is not the download's own time.
@@ -3070,6 +3122,16 @@ return view.extend({
 		this.repaintKeepingFocus(s.poolChips, L.bind(function () {
 			this.pkRebuildRows(s);
 		}, this), s.poolTrigger);
+
+		// A pooled provider's rotation turns on how many locations the set
+		// comes to. A change of the set marks the form itself; a list that
+		// arrived does not.
+		if (s === this && this.rotEnable && this.pooled()) {
+			var was = this._building;
+			this._building = true;
+			this.updateRotationAvailability();
+			this._building = was;
+		}
 	},
 
 	rebuildPoolWidget: function () {
@@ -3129,10 +3191,25 @@ return view.extend({
 		});
 
 		var list = (groups.length || unknown.length) ? E('div', { class: 'bw-sel' }) : null;
+		// A pooled provider's unit is the city, a location of its own.
+		var pool = this.pooled(), cities = 0;
+		var cityCount = L.bind(function (g) {
+			if (!g.whole)
+				return g.cities.length;
+			var c = (s._ccData || {})[g.cc];
+			return c ? this.poolCities(c) : 0;
+		}, this);
 		groups.forEach(L.bind(function (g) {
 			var cname = this.countryLabel(g.cc);
 			var name, detail;
-			if (g.whole) {
+			if (pool) {
+				var nc = cityCount(g);
+				cities += nc;
+				name = g.whole ? cname : cname + ': ' +
+					g.cities.map(function (e) { return e.name || e.code; }).join(', ');
+				// Chosen cities are named already; a count would repeat them.
+				detail = g.whole ? N_(nc, '%d city', '%d cities').format(nc) : '';
+			} else if (g.whole) {
 				name = cname;
 				detail = _('%d servers').format(g.whole.count);
 			} else {
@@ -3156,7 +3233,10 @@ return view.extend({
 		// One location shows its count on its own row already; two or more
 		// are summed up.
 		var summary = '';
-		if (groups.length > 1)
+		if (groups.length > 1 && pool)
+			summary = [ N_(groups.length, '%d country', '%d countries').format(groups.length),
+				N_(cities, '%d city', '%d cities').format(cities) ].join(', ');
+		else if (groups.length > 1)
 			summary = total ? _('%d locations, about %d servers').format(groups.length, total)
 				: _('%d locations').format(groups.length);
 		s.poolChips.appendChild(s.poolCount);
@@ -3414,7 +3494,9 @@ return view.extend({
 		}
 		panel.appendChild(E('div', { class: 'bw-pool-filterrow' }, nodes(row)));
 		panel.appendChild(E('div', { class: 'bw-pool-legend' },
-			nodes(_('Average server load, and the number of servers in brackets.'))));
+			nodes(this.pooled() ? (this.poolHasLoad() ? _('Average load, and the number of cities in brackets.')
+				: _('The number of cities in brackets.'))
+				: _('Average server load, and the number of servers in brackets.'))));
 		s._poolListEl = E('div', {});
 		panel.appendChild(s._poolListEl);
 		this.pkRenderCountryList(s);
@@ -3429,6 +3511,17 @@ return view.extend({
 	// The metadata half of an accordion row: the average-load dot and
 	// figure (only when the tree carries them), then the server count and
 	// the IPv6 count label.
+	// Whether any country or city of the current hop mode carries a load:
+	// a pooled provider's legend promises one only then.
+	poolHasLoad: function () {
+		var hop = this.hopMode();
+		return this.filteredCountries().some(L.bind(function (c) {
+			return this.loadOf(c, hop) != null || (c.cities || []).some(L.bind(function (city) {
+				return this.loadOf(city, hop) != null;
+			}, this));
+		}, this));
+	},
+
 	pkMetaKids: function (s, count, avg, v6row) {
 		var kids = [];
 		if (typeof avg === 'number') {
@@ -3436,8 +3529,17 @@ return view.extend({
 				title: _('Average load of these servers') }));
 			kids.push(E('span', { title: _('Average load of these servers') }, nodes('%d%%'.format(avg))));
 		}
-		kids.push(E('span', { title: _('Number of servers') },
-			nodes('(%d)'.format(count) + (s.pkV6 === false ? '' : this.v6CountLabel(v6row)))));
+		var v6 = s.pkV6 === false ? '' : this.v6CountLabel(v6row);
+		// A pooled provider's city is one location and has no count; its
+		// country counts cities.
+		if (count === null) {
+			// Alone, the mark has nothing to follow: no comma before it.
+			if (v6)
+				kids.push(E('span', {}, nodes(v6.replace(/^, /, ''))));
+			return kids;
+		}
+		kids.push(E('span', { title: this.pooled() ? _('Number of cities') : _('Number of servers') },
+			nodes('(%d)'.format(count) + v6)));
 		return kids;
 	},
 
@@ -3478,6 +3580,7 @@ return view.extend({
 		var f = (s._poolFilter || '').toLowerCase();
 		var any = false;
 		var hop = this.hopMode();
+		var pool = this.pooled();
 		var v6only = s.pkV6 !== false && this.v6FilterOn(s);
 		var v6hidden = 0;
 		var v6chidden = 0;
@@ -3503,7 +3606,8 @@ return view.extend({
 					L.bind(function () { this.pkToggleWhole(s, cc); }, this), [
 						E('span', { class: 'grow' }, nodes([ this.flagNode(cc), ' ' + c.name ])),
 						E('span', { class: 'bw-acc-meta' },
-							nodes(this.pkMetaKids(s, c.gateway_count || 0, this.loadOf(c, hop), c)))
+							nodes(this.pkMetaKids(s, pool ? this.poolCities(c) : (c.gateway_count || 0),
+								this.loadOf(c, hop), c)))
 					]),
 				c.cities && c.cities.length
 					? E('button', { type: 'button', class: 'bw-rowbtn bw-acc-exp',
@@ -3531,7 +3635,7 @@ return view.extend({
 						L.bind(function () { this.pkToggleCity(s, cc, city.code); }, this), [
 							E('span', { class: 'grow' }, nodes(city.name)),
 							E('span', { class: 'bw-acc-meta' },
-								nodes(this.pkMetaKids(s, this.countOf(city, hop), this.loadOf(city, hop), city)))
+								nodes(this.pkMetaKids(s, pool ? null : this.countOf(city, hop), this.loadOf(city, hop), city)))
 						]),
 					E('span', { class: 'bw-acc-exp' })
 				])));
@@ -3599,6 +3703,32 @@ return view.extend({
 	tunnelUp: function () {
 		var st = (this.status || {}).state;
 		return st === 'connected' || st === 'degraded';
+	},
+
+	// "Connected via <place>." for a pooled provider's gateway `id`, or
+	// "Connected." when its place cannot be told: never its opaque id.
+	connectedText: function (id) {
+		var place = this.poolPlace(id);
+		return place ? _('Connected via %s.').format(place) : _('Connected.');
+	},
+
+	// Where gateway `id` of a pooled provider is, as the user reads it
+	// ("Germany, Frankfurt"): from the server list, or from the status of
+	// this form's instance when it runs there; null when neither says.
+	// A pooled provider's id is its own opaque name for a location, so
+	// the page shows the place instead. Not asked for other providers,
+	// whose ids are the names their users know.
+	poolPlace: function (id) {
+		if (!id)
+			return null;
+		var r = this.srvRelayByHost(id);
+		if (r)
+			return this.skPlace(r);
+		var st = this.status || {};
+		var loc = st.location || {};
+		if (st.gateway === id && loc.country)
+			return this.locationNames(loc.country, loc.city).filter(Boolean).join(', ');
+		return null;
 	},
 
 	srvCurrentGateway: function () {
@@ -3701,7 +3831,9 @@ return view.extend({
 		if (r) {
 			kids = [
 				this.flagNode(r.country),
-				E('span', { class: 'bw-srv-text' }, nodes([
+				E('span', { class: 'bw-srv-text' }, nodes(this.pooled() ? [
+					E('span', { class: 'bw-srv-place', title: r.id }, nodes(this.skPlace(r)))
+				] : [
 					E('span', { class: 'bw-srv-place' }, nodes(this.skPlace(r))),
 					E('span', { class: 'bw-sid' }, nodes(r.id))
 				]))
@@ -4158,7 +4290,9 @@ return view.extend({
 				title: _('This server forwards IPv6 through the tunnel') }, nodes(_('IPv6'))));
 		if (current && this.relayMatches(r, current))
 			tags.push(E('span', { class: 'bw-srv-cur' }, nodes('● ' + _('Connected now'))));
-		var name = [ E('span', { class: 'bw-sid' }, nodes(r.id)) ];
+		var pool = this.pooled();
+		var name = pool ? [ E('span', { class: 'bw-sid', title: r.id }, nodes(r.city || this.skPlace(r))) ]
+			: [ E('span', { class: 'bw-sid' }, nodes(r.id)) ];
 		if (flat)
 			name.push(E('span', { class: 'bw-srv-sub' }, nodes([ this.flagNode(r.country), ' ', this.skPlace(r) ])));
 		var row = E('label', { class: 'bw-tree-row bw-tree-srv' + (flat ? ' bw-tree-flat' : (oneCity ? ' bw-tree-one' : '')),
@@ -5554,11 +5688,17 @@ return view.extend({
 		// Rotation cannot work on a pinned server, so that case drops the
 		// button. Otherwise it is greyed while there is no live tunnel: a
 		// control that appears and disappears under the poll is worse.
+		// A pooled provider's saved set of one location leaves nothing to
+		// rotate to: greyed, saying why, rather than failing when pressed.
 		if (!st.fixed) {
 			var live = (disp === 'connected' || disp === 'degraded');
-			secondary.push(E('button', { class: 'cbi-button', disabled: !live || null,
+			var one = this.savedPoolSingle();
+			var rattrs = { class: 'cbi-button', disabled: (!live || one) || null,
 				'data-bw-focus': 'rotate',
-				click: ui.createHandlerFn(this, 'handleRotateNow') }, nodes(_('Rotate now'))));
+				click: ui.createHandlerFn(this, 'handleRotateNow') };
+			if (one)
+				rattrs.title = _('There is one location to use: choose more locations to rotate between them.');
+			secondary.push(E('button', rattrs, nodes(_('Rotate now'))));
 		}
 		secondary.push(disable());
 
@@ -5648,7 +5788,8 @@ return view.extend({
 		var head = [];
 		if ((this.instances || []).length > 1)
 			head.push(this.instance);
-		if (st.gateway)
+		// A pooled provider's place follows; its id says nothing more.
+		if (st.gateway && !(this.pooled(pid) && st.location && st.location.country))
 			head.push(st.gateway);
 		if (st.location && st.location.country) {
 			var where = this.locationNames(st.location.country, st.location.city)
@@ -5708,7 +5849,8 @@ return view.extend({
 			else if (v6.reason === 'gateway_no_ipv6')
 				facts.push(this.fact(_('IPv6'), _('blocked, this server does not forward it')));
 		}
-		if (st.rotation && st.rotation.enabled)
+		// A choice kept under a pin or a set of one location is not in force.
+		if (this.rotationInForce(st))
 			facts.push(this.fact(_('Rotation'), this.rotationFact()));
 		var reg = st.registration || {};
 		if (reg.present && reg.days_left != null)
@@ -6067,6 +6209,7 @@ return view.extend({
 		var n = this.notice(proc ? _('Connecting. This checks that traffic passes through the tunnel and can take a few seconds.')
 			: _('Connecting. This verifies a real WireGuard handshake and can take a few seconds.'), 'info');
 		this.forgetExternalIp();
+		var pool = this.pooled(), later = null;
 		return this.applyAsync(this.instance).then(function (res) {
 			self.dismiss(n);
 			// An IPv6 refusal is an error, not a passing warning: the user asked
@@ -6075,9 +6218,17 @@ return view.extend({
 			if (res && res.ipv6_required)
 				self.notice(res.error || _('the IPv6 requirement could not be met'), 'error');
 			else if (!res || res.error)
-				self.notice((res && res.error) || _('apply failed'), 'warning');
+				self.notice(self.engineReasonText((res && res.error) || _('apply failed')), 'warning');
+			else if (res.state === 'success' && pool)
+				later = function () { self.notice(self.connectedText(res.gateway), 'info', 4000); };
 			else if (res.state === 'success')
 				self.notice(_('Connected via %s.').format(res.gateway || '?'), 'info', 4000);
+			else if (res.state === 'partial_failure' && pool)
+				later = function () {
+					self.notice((proc ? _('The tunnel came up on %s, but no traffic passed through it. Try reconnecting or pick another location.')
+						: _('The interface came up on %s, but the server never answered the handshake. Traffic may not pass. Try reconnecting or pick another location.'))
+						.format(self.poolPlace(res.gateway) || res.gateway || '?'), 'warning');
+				};
 			else if (res.state === 'partial_failure')
 				// The interface is up but no handshake came back (a process
 				// tunnel: no traffic passed through it).
@@ -6086,7 +6237,12 @@ return view.extend({
 					.format(res.gateway || '?'), 'warning');
 			else
 				self.notice(res.error || _('the tunnel did not come up'), 'warning');
-			return self.refreshStatus().then(function () { return self.registrationChanged([ aid ]); });
+			return self.refreshStatus().then(function () {
+				// A pooled provider's place is read from the status it runs at.
+				if (later)
+					later();
+				return self.registrationChanged([ aid ]);
+			});
 		}).catch(function (e) {
 			self.dismiss(n);
 			self.notice(_('Connect failed: %s').format(e), 'error');
@@ -6142,16 +6298,24 @@ return view.extend({
 	handleRotateNow: function () {
 		var self = this;
 		var n = this.notice(_('Rotating…'), 'info');
+		var pool = this.pooled();
 		return callRotateNow(this.instance).then(function (res) {
 			self.dismiss(n);
 			if (res && res.error)
-				self.notice(res.error, 'warning');
+				self.notice(self.engineReasonText(res.error), 'warning');
 			else if (res && res.skipped)
 				self.notice(res.reason || _('nothing to rotate to'), 'info', 4000);
-			else if (res && res.server)
+			else if (res && res.server && !pool)
 				self.notice(_('Rotated to %s.').format(res.server), 'info', 4000);
 			self.forgetExternalIp();
-			return self.refreshStatus();
+			if (!(pool && res && res.server && !res.error && !res.skipped))
+				return self.refreshStatus();
+			// A pooled provider's place is read from the status it moved to.
+			return self.refreshStatus().then(function () {
+				var place = self.poolPlace(res.server);
+				self.notice(place ? _('Rotated to %s.').format(place)
+					: _('Rotated to another of the chosen locations.'), 'info', 4000);
+			});
 		}).catch(function (e) {
 			self.dismiss(n);
 			self.notice(_('Rotation failed: %s').format(e), 'error');
@@ -6241,6 +6405,8 @@ return view.extend({
 				return null;
 			if (res && typeof res === 'object' && (res.ok === true || res.code === 'confirm') && res.plan)
 				return self.showAccountChangeModal(inst, aid, res.plan, Array.isArray(res.needs) ? res.needs : []);
+			if (self.profileRefusal(res))
+				return self.showAccountRefusal(inst, aid, res.problems);
 			if (res && typeof res === 'object' && res.code === 'device_limit') {
 				self.notice([ _('The change of account was not started: %s').format(String(res.error)), ' ',
 					self.devicesLead(aid) ], 'error');
@@ -6311,8 +6477,25 @@ return view.extend({
 			out.changes.push(_('The country and city chosen in an older version of the settings are cleared.'));
 		if (set.hop_mode && !needs.some(function (n) { return n.what === 'hop_mode'; }))
 			out.changes.push(_('The connection type becomes %s.').format(hopName(set.hop_mode)));
-		if (set.vpn_dns && set.vpn_dns !== 'off')
+		// A move to or from a process tunnel names the resolver: it is part of
+		// what that tunnel runs with, and the core picked it.
+		var toProc = this.processTunnel(pid || '', null);
+		var wasProc = this.processTunnel(oldPid, inst);
+		if (set.vpn_dns && set.vpn_dns !== 'off' && (toProc || wasProc))
+			out.changes.push((toProc ? _('The VPN DNS becomes %s: the tunnel of %s needs a resolver of its own.')
+				: _('The VPN DNS becomes %s, a resolver %s offers.')).format(this.dnsName(pid, set.vpn_dns), title));
+		else if (set.vpn_dns && set.vpn_dns !== 'off')
 			out.changes.push(_('The VPN DNS becomes the resolver %s offers.').format(title));
+		// What a process tunnel runs with, stored by the change.
+		if (set.killswitch === '1')
+			out.changes.push(toProc ? _('The kill switch is switched on: the tunnel of %s runs only with it.').format(title)
+				: _('The kill switch stays on, as the tunnel ran with it.'));
+		if (set.ipv6_mode === 'block')
+			out.changes.push(toProc ? _('IPv6 is blocked: the tunnel of %s does not carry it.').format(title)
+				: _('IPv6 stays blocked, as the tunnel ran with it.'));
+		if (set.routing_table)
+			out.changes.push(_('Routing table %s, the interface\'s name, is used: the tunnel of %s needs a table of its own.')
+				.format(set.routing_table, title));
 		if (oldPid && oldPid !== pid && unset.some(function (o) { return o.indexOf(oldPid + '_') === 0; }))
 			out.changes.push(_('This instance\'s own settings for %s are dropped.').format(this.providerLabel(oldPid)));
 
@@ -6328,6 +6511,71 @@ return view.extend({
 				out.confirms.push(_('%s changes to %s.').format(String(n.what), String(n.proposed)));
 		}, this));
 		return out;
+	},
+
+	// Resolver `id` of provider `pid` by its name, with its addresses when
+	// the provider declares them.
+	dnsName: function (pid, id) {
+		var pl = this.plugin(pid);
+		var label = (pl && pl.dns && pl.dns[id]) || id;
+		var d = (this.caps(pid).dns || []).filter(function (x) { return x && x.id === id; })[0];
+		var addrs = d ? (d.v4 || []).concat(d.v6 || []) : [];
+		return addrs.length ? _('%s (%s)').format(label, addrs.join(', ')) : label;
+	},
+
+	// What settles problem `why` of a refused move (burrow.tunnel
+	// validate_profile, one sentence each): the control that holds it and
+	// where it is, or the core's sentence itself when it is none of these.
+	// `inst`: the instance moved.
+	refusalRemedy: function (inst, why) {
+		var iface = uci.get('burrow', inst, 'interface') || ('pv_' + inst);
+		var table = [
+			[ /^automatic routing\b/, function () {
+				return _('Untick "Route all LAN traffic through the VPN" under Traffic routing: this tunnel carries only the networks ticked under Steered networks.'); } ],
+			[ /\bsource network\b/, function () {
+				return _('Tick at least one network under Steered networks, in Traffic routing.'); } ],
+			[ /^routing table (\S+) is one of the router's own tables/, function (m) {
+				return _('Routing table %s is one of the router\'s own: enter a table of its own under Advanced settings, or clear the field to use the interface\'s name.').format(m[1]); } ],
+			[ /^routing table (\S+) is also used by instance (\S+)/, function (m) {
+				return _('Routing table %s is also used by instance %s: enter a table of its own under Advanced settings, or clear the field to use the interface\'s name.').format(m[1], m[2]); } ],
+			[ /^a routing table of its own is needed/, function () {
+				return _('Enter a routing table of its own under Advanced settings.'); } ],
+			[ /^nohostroute\b/, function () {
+				return _('Its interface %s has "No Host Routes" set: clear it under Network → Interfaces, in the interface\'s advanced settings.').format(iface); } ],
+			[ /^routes or rules of your own on interface (\S+)/, function (m) {
+				return _('Interface %s has routes or rules of your own: remove them under Network → Routing.').format(m[1]); } ]
+		];
+		for (var i = 0; i < table.length; i++) {
+			var m = table[i][0].exec(why);
+			if (m)
+				return table[i][1](m);
+		}
+		return null;
+	},
+
+	// A move the core refused for the instance's profile: what to change,
+	// and where, one item per problem it named, each with its own words
+	// below. Nothing was changed, and nothing is offered but closing.
+	showAccountRefusal: function (inst, aid, problems) {
+		var title = this.accountTitle(aid);
+		var items = problems.filter(function (p) { return typeof p === 'string' && p; }).map(L.bind(function (p) {
+			var fix = this.refusalRemedy(inst, p);
+			return E('li', {}, nodes(fix ? [ fix, E('div', { class: 'bw-srv-sub' }, nodes(p)) ] : p));
+		}, this));
+		ui.showModal(_('%s cannot move to %s yet').format(inst, title), [
+			E('p', {}, nodes(_('The tunnel of %s runs only in one shape, and this instance is set up otherwise. Nothing was changed. Change these first, save, then choose the account again:').format(title))),
+			E('ul', { class: 'bw-plan' }, nodes(items)),
+			E('div', { class: 'right' }, nodes([
+				E('button', { class: 'cbi-button', 'data-bw-focus': 'change-cancel', click: ui.hideModal }, nodes(_('Close')))
+			]))
+		]);
+	},
+
+	// Whether answer `res` is a move refused for the instance's profile:
+	// a refusal naming its problems (burrow.account set_instance_account
+	// answers them only so, at stage 0, nothing changed).
+	profileRefusal: function (res) {
+		return !!(res && typeof res === 'object' && res.ok !== true && Array.isArray(res.problems) && res.problems.length);
 	},
 
 	showAccountChangeModal: function (inst, aid, plan, needs) {
@@ -6365,8 +6613,10 @@ return view.extend({
 			])));
 		// What happens between the switch and the next connection. Enabled is
 		// what the core reads: '1', and nothing else.
+		// The kill switch as the change leaves it.
+		var ks = (plan && plan.set && plan.set.killswitch) || uci.get('burrow', inst, 'killswitch');
 		if (uci.get('burrow', inst, 'enabled') === '1')
-			lines.push(E('p', {}, nodes(uci.get('burrow', inst, 'killswitch') === '1'
+			lines.push(E('p', {}, nodes(ks === '1'
 				? _('Until %s connects, the kill switch keeps this instance\'s networks offline.').format(title)
 				: _('Until %s connects, this instance\'s networks use your internet connection without the VPN.').format(title))));
 		if (this.accountStatus(aid).attention)
@@ -6419,7 +6669,9 @@ return view.extend({
 			// A refusal at stage 0 (the target's device limit, a reload owed,
 			// the target gone) changed nothing; a later stage left the change
 			// part done, and the state card offers to finish it.
-			if (!ok && res && typeof res === 'object' && res.stage === 0)
+			if (self.profileRefusal(res))
+				self.showAccountRefusal(inst, aid, res.problems);
+			else if (!ok && res && typeof res === 'object' && res.stage === 0)
 				self.notice(res.code === 'device_limit'
 					? [ _('The account of %s was not changed: %s').format(inst, why), ' ', self.devicesLead(aid) ]
 					: _('The account of %s was not changed: %s').format(inst, why), 'error');
@@ -6459,10 +6711,15 @@ return view.extend({
 				if (inst === self.instance)
 					self.forgetExternalIp();
 				return self.applyAsync(inst).then(function (r) {
+					// A pooled provider's place is read from the status it runs at.
+					if (r && r.state === 'success' && self.pooled(self.accountProvider(aid)))
+						return self.refreshStatus().then(function () {
+							self.notice(self.connectedText(r.gateway), 'info', 4000);
+						});
 					if (r && r.state === 'success')
 						self.notice(_('Connected via %s.').format(r.gateway || '?'), 'info', 4000);
 					else
-						self.notice(_('Could not connect: %s').format((r && r.error) || _('unknown error')), 'warning');
+						self.notice(_('Could not connect: %s').format(self.engineReasonText((r && r.error) || _('unknown error'))), 'warning');
 					return self.refreshStatus();
 				});
 			});
@@ -6576,17 +6833,26 @@ return view.extend({
 		// is kept, so switching back finds it. A configuration from before
 		// exit_mode reads as the backend reads it (burrow.common
 		// load_settings): a pin is a specific server.
+		//
+		// A pooled provider's server is a location: there is no server of
+		// its own to pin. An instance that has one pinned from an earlier
+		// version shows it as a pinned location, and can switch back.
 		var stored = uci.get('burrow', this.instance, 'exit_mode');
+		var exitValue = ({ locations: 'chosen', server: 'server' })[stored] ||
+			(this._serverChosen ? 'server' : 'chosen');
+		var pool = this.pooled();
+		var exitOpts = [ E('option', { value: 'chosen' }, nodes(_('Chosen locations'))) ];
+		if (!pool || exitValue === 'server')
+			exitOpts.push(E('option', { value: 'server' }, nodes(pool ? _('Pinned location') : _('Specific server'))));
 		this.exitMode = E('select', { class: 'cbi-input-select', id: 'bw-exit-mode', 'data-bw-focus': 'exit-mode',
 			change: L.bind(function () {
 				this.updateExitMode();
 				this.markDirty();
-			}, this) }, nodes([
-			E('option', { value: 'chosen' }, nodes(_('Chosen locations'))),
-			E('option', { value: 'server' }, nodes(_('Specific server')))
-		]));
-		this.exitMode.value = ({ locations: 'chosen', server: 'server' })[stored] ||
-			(this._serverChosen ? 'server' : 'chosen');
+			}, this) }, nodes(exitOpts));
+		this.exitMode.value = exitValue;
+		// One choice is no choice: the line under it says how it picks.
+		if (exitOpts.length === 1)
+			this.exitMode.classList.add('hidden');
 
 		this.hopRoute = E('div', { class: 'bw-route' });
 		this.entryGroup = this.buildEntryGroup();
@@ -6630,7 +6896,8 @@ return view.extend({
 				g.q.setAttribute('aria-expanded', open ? 'true' : 'false');
 				g.more.classList.toggle('hidden', !open);
 			}, this) }, nodes('?'));
-		g.selRow = this.row(_('Selection'), [ select,
+		// One choice is no choice: the select is hidden, and so is its title.
+		g.selRow = this.row(select.classList.contains('hidden') ? '' : _('Selection'), [ select,
 			E('div', { class: 'bw-help' }, nodes([ g.q, g.helpText ])), g.more ], null, select.id);
 		g.live = E('div', { class: 'bw-live' });
 		g.nodes = [ g.head, g.selRow ].concat(modeRows.map(function (m) { return m.row; })).concat([ g.live ]);
@@ -6783,12 +7050,16 @@ return view.extend({
 			eg.q.setAttribute('aria-label', _('More about the entry selection'));
 		}
 		if (xg) {
-			dom.content(xg.title, nodes(multi ? _('Exit') : _('Server')));
+			// A pooled provider's one hop is a location, not a server.
+			var pool = this.pooled();
+			dom.content(xg.title, nodes(multi ? _('Exit') : (pool ? _('Location') : _('Server'))));
 			dom.content(xg.sub, nodes(multi ? _('where traffic leaves to the internet') : ''));
-			xg.select.setAttribute('aria-label', multi ? _('Exit selection') : _('Server selection'));
-			xg.q.setAttribute('aria-label', multi ? _('More about the exit selection') : _('More about the server selection'));
+			xg.select.setAttribute('aria-label', multi ? _('Exit selection')
+				: (pool ? _('Location selection') : _('Server selection')));
+			xg.q.setAttribute('aria-label', multi ? _('More about the exit selection')
+				: (pool ? _('More about the location selection') : _('More about the server selection')));
 			this.setRowTitle(this.poolRow, multi ? _('Exit locations') : _('Locations'));
-			this.setRowTitle(this.srvRow, multi ? _('Exit server') : _('Server'));
+			this.setRowTitle(this.srvRow, multi ? _('Exit server') : (pool ? _('Location') : _('Server')));
 			if (this.poolTrigger)
 				this.poolTrigger.setAttribute('aria-label', multi ? _('Add an exit location') : _('Add a location'));
 		}
@@ -6825,13 +7096,18 @@ return view.extend({
 		}
 		if (xg && this.exitMode) {
 			var text;
+			var pool = this.pooled();
 			if (this.exitMode.value === 'server')
-				text = multi ? _('Rotation is off while the exit is pinned.') : _('Rotation is off while the server is pinned.');
+				text = multi ? _('Rotation is off while the exit is pinned.')
+					: (pool ? _('Rotation is off while the location is pinned.') : _('Rotation is off while the server is pinned.'));
 			else
-				text = (multi ? _('The exit is picked from these places.') : _('The server is picked from these places.')) +
+				text = (multi ? _('The exit is picked from these places.')
+					: (pool ? _('The location is picked from these places.') : _('The server is picked from these places.'))) +
 					' ' + this.rotationSummary();
 			dom.content(xg.helpText, nodes(text));
-			dom.content(xg.more, nodes(_('Chosen locations: every connection and every rotation picks a server from these places. Specific server: every connection uses this one server, and rotation stops until you switch back. Your locations are kept meanwhile.')));
+			dom.content(xg.more, nodes(pool
+				? _('Every connection and every rotation uses one of these locations. Each is one address that the provider balances across servers of its own, so there is no single server to pin. A location pinned by an earlier version stays in use, without rotation, until you switch to Chosen locations; your locations are kept meanwhile.')
+				: _('Chosen locations: every connection and every rotation picks a server from these places. Specific server: every connection uses this one server, and rotation stops until you switch back. Your locations are kept meanwhile.')));
 		}
 	},
 
@@ -6868,8 +7144,13 @@ return view.extend({
 			}
 			var names = this.locationNames(cc, city);
 			var place = names[1] ? names[0] + ', ' + names[1] : names[0];
-			dom.content(g.live, nodes([ _('Connected now:') + ' ', this.flagNode(cc), ' ',
-				E('b', {}, nodes(place)), ' ', E('span', { class: 'bw-sid' }, nodes(id)) ]));
+			// A pooled provider's id is its name for the place: a tooltip.
+			if (this.pooled() && place)
+				dom.content(g.live, nodes([ _('Connected now:') + ' ', this.flagNode(cc), ' ',
+					E('b', { title: id }, nodes(place)) ]));
+			else
+				dom.content(g.live, nodes([ _('Connected now:') + ' ', this.flagNode(cc), ' ',
+					E('b', {}, nodes(place)), ' ', E('span', { class: 'bw-sid' }, nodes(id)) ]));
 		}, this);
 		var ed = st.entry_detail || {};
 		line(this.entryGroup, st.entry, ed.country, ed.city);
@@ -7359,6 +7640,12 @@ return view.extend({
 		var interval = uci.get('burrow', this.instance, 'rotation_interval') || '360';
 		var time = uci.get('burrow', this.instance, 'rotation_time') || '04:30';
 
+		// The box is the user's choice until a gate (a pinned server, one
+		// location) greys it out: then it shows unticked, and the choice
+		// is kept aside in rotWanted, is what a save writes meanwhile, and
+		// is back in the box once the gate lifts.
+		this.rotWanted = enabled;
+		this.rotGated = false;
 		this.rotEnable = E('input', { type: 'checkbox', change: L.bind(this.onRotationToggle, this) });
 		this.rotEnable.checked = enabled;
 
@@ -7377,7 +7664,13 @@ return view.extend({
 		this.refs.rotation_interval = this.rotInterval;
 		this.refs.rotation_time = this.rotTime;
 
-		this.rotFixedNote = E('div', { class: 'cbi-value-description bw-inline-note hidden' }, nodes(_('Automatic rotation is unavailable while a specific server is pinned.')));
+		var pool = this.pooled();
+		this.rotFixedNote = E('div', { class: 'cbi-value-description bw-inline-note hidden' }, nodes(pool
+			? _('Automatic rotation is unavailable while a location is pinned.')
+			: _('Automatic rotation is unavailable while a specific server is pinned.')));
+		// A pooled provider's set of one location leaves nothing to rotate.
+		this.rotSingleNote = pool ? E('div', { class: 'cbi-value-description bw-inline-note hidden' },
+			nodes(_('There is one location to use: choose more locations to rotate between them.'))) : null;
 		this.rotModeRow = this.row(_('Schedule'), [
 			E('div', { class: 'bw-radio-group' }, nodes([
 				E('label', {}, nodes([ this.rotModeInterval, _('Every few hours') ])),
@@ -7393,9 +7686,11 @@ return view.extend({
 			E('legend', {}, nodes(_('Automatic rotation'))),
 			E('div', { class: 'cbi-section-node' }, nodes([
 				this.row(_('Automatic rotation'), [
-					E('label', { class: 'bw-check' }, nodes([ this.rotEnable, _('Change server automatically on a schedule') ])),
+					E('label', { class: 'bw-check' }, nodes([ this.rotEnable, pool
+						? _('Move between the chosen locations on a schedule')
+						: _('Change server automatically on a schedule') ])),
 					this.rotFixedNote
-				]),
+				].concat(this.rotSingleNote ? [ this.rotSingleNote ] : [])),
 				this.rotModeRow, this.rotIntervalRow, this.rotTimeRow, this.rotNextRow
 			]))
 		]));
@@ -7440,18 +7735,62 @@ return view.extend({
 	// than silently ignored.
 	updateRotationAvailability: function () {
 		var fixed = this.exitPinned();
+		var single = !fixed && this.poolSingle();
 		if (this.rotEnable) {
-			this.rotEnable.disabled = !!fixed || this.processProviderGone();
-			if (fixed)
-				this.rotEnable.checked = false;
+			this.rotEnable.disabled = !!fixed || single || this.processProviderGone();
+			if (!this.rotGated)
+				this.rotWanted = this.rotEnable.checked;
+			this.rotGated = !!(fixed || single);
+			this.rotEnable.checked = this.rotGated ? false : !!this.rotWanted;
 		}
 		if (this.rotFixedNote)
 			this.rotFixedNote.classList.toggle('hidden', !fixed);
+		if (this.rotSingleNote)
+			this.rotSingleNote.classList.toggle('hidden', !single);
 		if (this.maxRetriesRow)
 			this.maxRetriesRow.classList.toggle('hidden', !!fixed);
 		if (this.wdRow)
 			this.wdRow.classList.toggle('hidden', !!fixed);
 		this.onRotationToggle();
+	},
+
+	// Whether status `st` has rotation on and able to run: the stored
+	// choice is kept under a pinned server, and for this form's pooled
+	// instance under a saved set of one location, but runs under neither.
+	rotationInForce: function (st) {
+		if (!st || !st.rotation || !st.rotation.enabled || st.fixed)
+			return false;
+		return !(st.instance === this.instance && this.savedPoolSingle());
+	},
+
+	// The same for the saved set, which is what the core rotates within.
+	savedPoolSingle: function () {
+		if (!this.pooled())
+			return false;
+		var saved = uci.get('burrow', this.instance, 'locations') || [];
+		if (typeof saved === 'string')
+			saved = saved.length ? [ saved ] : [];
+		var n = 0;
+		saved.forEach(L.bind(function (code) {
+			var e = this.poolResolve(code);
+			if (e && e.count != null)
+				n += e.count;
+		}, this));
+		return n === 1;
+	},
+
+	// Whether the chosen locations of a pooled provider come to one server,
+	// which is one location: nothing to rotate between. An empty set is not
+	// that case, nor one whose list is not loaded (its entries have no count).
+	poolSingle: function () {
+		if (!this.pooled())
+			return false;
+		var n = 0;
+		(this.poolEntries || []).forEach(function (e) {
+			if (e && e.count != null)
+				n += e.count;
+		});
+		return n === 1;
 	},
 
 	// The DNS variants the provider declares, with their addresses: the
@@ -7602,6 +7941,17 @@ return view.extend({
 		]));
 	},
 
+	// What a list that arrived for account `aid` holds, in the provider's
+	// unit: locations for a pooled one, servers otherwise.
+	listUpdatedText: function (aid, res) {
+		var st = (res || {}).stats || {};
+		if (this.pooled(this.accountProvider(aid))) {
+			var n = st.cities || st.gateways || 0;
+			return N_(n, 'Server list updated: %d location.', 'Server list updated: %d locations.').format(n);
+		}
+		return _('Server list updated: %d servers.').format(st.gateways || 0);
+	},
+
 	cacheSummary: function () {
 		var l = this.locations || {};
 		if (!l.available)
@@ -7610,7 +7960,13 @@ return view.extend({
 		// what the backend said.
 		var when = l.cached_at ? (fmtStamp(l.cached_at) || l.cached_at) : '';
 		var count = (l.stats && l.stats.gateways) ? l.stats.gateways : 0;
-		var txt = when ? _('%d servers, updated %s').format(count, when) : _('%d servers').format(count);
+		var txt;
+		if (this.pooled()) {
+			count = (l.stats && l.stats.cities) || count;
+			txt = when ? N_(count, '%d location, updated %s', '%d locations, updated %s').format(count, when)
+				: N_(count, '%d location', '%d locations').format(count);
+		} else
+			txt = when ? _('%d servers, updated %s').format(count, when) : _('%d servers').format(count);
 		if (l.state === 'stale')
 			txt += ' ' + _('(stale)');
 		return txt;
@@ -7798,7 +8154,10 @@ return view.extend({
 		if (gone)
 			return;
 		var rotOn = this.rotEnable && this.rotEnable.checked && !this.exitPinned();
-		uci.set('burrow', inst, 'rotation_enabled', rotOn ? '1' : '0');
+		// Greyed out by a gate, the box says nothing of the choice: the
+		// choice is saved as it stands.
+		var rotGated = this.rotEnable && (this.exitPinned() || this.poolSingle());
+		uci.set('burrow', inst, 'rotation_enabled', (rotGated ? this.rotWanted : rotOn) ? '1' : '0');
 		if (rotOn) {
 			var timeMode = this.rotModeTime && this.rotModeTime.checked;
 			setv('rotation_mode', timeMode ? 'time' : 'interval');
@@ -7937,8 +8296,12 @@ return view.extend({
 			return self.applyAsync(inst);
 		}).then(function (res) {
 			self.dismiss(p);
+			var later = null;
 			if (res && res.error)
-				self.notice(_('Apply failed: %s').format(res.error), 'error');
+				self.notice(_('Apply failed: %s').format(self.engineReasonText(res.error)), 'error');
+			else if (res && res.state === 'success' && self.pooled(self.accountProvider(aid)))
+				// A pooled provider's place is read from the status it runs at.
+				later = function () { self.notice(self.connectedText(res.gateway), 'info', 4000); };
 			else if (res && res.state === 'success')
 				self.notice(_('Connected via %s.').format(res.gateway || '?'), 'info', 4000);
 			else if (res && res.state === 'partial_failure')
@@ -7952,6 +8315,8 @@ return view.extend({
 			// Rebuild the whole form: a saved change can flip the detected
 			// routing mode, and the panel's shape follows it.
 			return self.refreshStatus().then(function () {
+				if (later)
+					later();
 				if (unedited())
 					dom.content(self.formNode, nodes(self.buildFormSections()));
 				else if (still())

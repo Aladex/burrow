@@ -19,6 +19,9 @@ irgendetwas berührt:
 - **Keins**: Weder noch: Der Tunnel kommt hoch, und nichts wird in ihn
   geroutet.
 
+Eine AdGuard-VPN-Instanz läuft nur gelenkt, mit eigenen Schutzregeln; siehe
+[AdGuard VPN: der Prozesstunnel](#adguard-vpn-der-prozesstunnel).
+
 ![Traffic-Routing](screenshots/routing.png)
 
 Alles, was die verwalteten Schemata erzeugen, trägt einen Stempel:
@@ -51,6 +54,14 @@ LAN-Zone in die WAN-Zone, ausgewertet vor jedem Forwarding:
 **DNS** (`vpn_dns`) schreibt die gewählten Resolver auf das Interface, solange
 das Routing verwaltet wird, sodass die Clients des Tunnels durch ihn auflösen.
 `off` lässt den System-Resolver.
+
+Ein Hinweis zu gelenkten WireGuard-Netzen: In der Standard-DNS-Einrichtung von
+OpenWrt fragen ihre Clients den Router, und dnsmasq leitet alles, was nicht im
+Cache liegt, als eigenen Verkehr des Routers weiter, über die Haupttabelle,
+also über das WAN. Der Resolver, den `vpn_dns` hinzufügt, kommt in die Liste
+der Upstream-Server von dnsmasq, statt diesen Weg zu übernehmen; solche
+Anfragen können also über deinen ISP hinausgehen. AdGuard-VPN-Netze sind nicht
+betroffen: Ihr DNS wird in den Tunnel umgeleitet (unten).
 
 Ein Forwarding aus der LAN-Zone, das bereits besteht und nicht gestempelt ist,
 bleibt, wie es ist, und wird nicht dupliziert.
@@ -223,9 +234,65 @@ die keine der Bedingungen erfüllt, behält ihre ganze Flotte, statt an einer
 Option zu scheitern, die nichts ändert. Der gespeicherte Wert übersteht einen
 Ausflug durch die anderen Modi.
 
+## AdGuard VPN: der Prozesstunnel
+
+Eine AdGuard-VPN-Instanz trägt die Netze, die unter **Steered networks**
+angehakt sind, und sonst nichts: Ein automatisches Routing des ganzen LANs
+gibt es nicht. Ihr Traffic geht über eine Engine im Userspace hinaus statt
+über den Kernel, und eine Engine kann jederzeit stoppen, neu starten oder sich
+neu verbinden; burrow verlässt sich deshalb nicht darauf, dass sie diese Netze
+drinnen hält. Jedes gelenkte Netz wird von Schutzregeln gehalten, die stehen,
+bevor die Engine startet, und bleiben, solange sie unten ist:
+
+- **Zulassung.** Ein Netz wird nur genommen, wenn es auf der LAN-Seite liegt,
+  ein eigenes Gerät hat und dieses Gerät zu keinem Uplink gehört: nicht die
+  Bridge oder das VLAN-Elterngerät des WAN, keine WLAN-Station, nicht mit
+  einem anderen Netz geteilt. Ein Netz, das durchfällt, wird mit dem Grund
+  abgewiesen und bleibt, wie es ist; der Status der Instanz nennt es.
+- **Routing.** Die Lenkungsregel schickt das Netz in die Tabelle der Instanz
+  (Priorität 20000), eine `prohibit`-Regel direkt dahinter (21000) fängt, was
+  diese Tabelle nicht routet, für IPv4 und IPv6, und eine Blackhole-Route ganz
+  unten in der Tabelle verhindert, dass es nach `main` durchfällt. Das ist der
+  Kill Switch, und er lässt sich nicht ausschalten.
+- **Weiterleitung.** burrows Firewall-Tabelle `inet burrow` lässt ein
+  geschütztes Netz nur in seinen Tunnel und zurück weiterleiten. Traffic ins
+  WAN, in andere LANs und in andere Tunnel wird verworfen.
+- **DNS.** Neue DNS-Anfragen aus dem Netz, an den Router oder an jede andere
+  Adresse auf Port 53, werden durch den Tunnel zum AdGuard-Resolver aus
+  `vpn_dns` umgeleitet. Anfragen, die den Router trotzdem erreichen, werden
+  abgewiesen, sodass ein Client es erneut versucht und seine nächste Anfrage
+  umgeleitet wird. Solange der Resolver nicht bekannt ist, wird DNS aus dem
+  Netz abgelehnt, statt an den Router zu gehen. Die lokalen Namen des Routers
+  (`*.lan`) lösen für diese Netze nicht auf. Verschlüsseltes DNS (DoH, DoT)
+  ist gewöhnlicher Traffic und geht durch den Tunnel.
+- **IPv6** ist für das Netz verboten; die Engine trägt nur IPv4.
+- **Die Engine selbst** läuft als Benutzer `burrowtun`; `inet burrow` lässt
+  die Pakete dieses Benutzers nur zu seinem Server hinaus, über den Uplink,
+  auf dem die Engine gestartet wurde (bei DS-Lite oder MAP-E auch die
+  Kapselung zum Border Router des Tunnels). Wechselt der Uplink, wird die
+  Engine auf dem neuen neu gestartet.
+
+Die Schutzregeln werden geladen und bestätigt, bevor die Engine starten darf;
+beim Booten sind sie im Kernel, bevor das Netzwerk hochkommt. Ist Flow
+Offloading an, wartet die erste Aktivierung eines Netzes, bis früher
+ausgelagerte Flows verschwunden sind (siehe
+[Wie es funktioniert](architecture.de.md#zwei-arten-von-tunneln)). Sie
+bleiben, bis die Instanz deaktiviert oder gelöscht wird: Dann läuft das Netz
+wieder über das normale Routing.
+
+Läuft die Engine also nicht, aus welchem Grund auch immer (sie wird gerade
+eingerichtet, ist gestoppt oder abgestürzt, das Konto ist abgemeldet, der
+Uplink wird nicht unterstützt), haben die gelenkten Netze gar kein Internet,
+und die Statuskarte sagt warum. Ungeschützt über das WAN gehen sie nie.
+
+Der eigene Traffic des Routers, einschließlich des Steuerverkehrs zwischen
+burrow und AdGuard (Anmeldung, Standorte, Zugangsdaten), und seine
+DNS-Anfragen gehen wie bisher über das WAN.
+
 ## Der Weg des Tunnels selbst
 
-Die WireGuard-Pakete des Tunnels selbst müssen den Server über deinen echten
+Die Pakete des Tunnels selbst (die von WireGuard oder die Verbindung der
+AdGuard-VPN-Engine zu ihrem Server) müssen den Server über deinen echten
 Uplink erreichen. Hat das Interface kein `nohostroute '1'`, legt netifd eine
 Host-Route zum Server (dem Endpoint) an und nimmt sie, sich selbst überlassen,
 von irgendeiner Route, die den Endpoint abdeckt, auch vom `0.0.0.0/0`, das der
@@ -257,11 +324,11 @@ womöglich ein anderer als zuvor, beim nächsten Interface-Ereignis (ein Hook in
 `/etc/hotplug.d/iface`) oder innerhalb von 30 Sekunden (der Takt des Dienstes).
 
 Ein `tunlink`, den du selbst gesetzt hast, wird nie geändert, aber an dieselbe
-Regel gehalten: Nennt er einen Tunnel (irgendein WireGuard-Interface, von burrow
-oder nicht) oder ein Interface, das unten ist oder den Endpoint nicht abdeckt,
-wird die Instanz nicht darüber gestartet, und das Log sagt einmal, warum.
-Routest du den Endpoint wirklich auf anderem Weg, setze stattdessen
-`nohostroute '1'`.
+Regel gehalten: Nennt er einen Tunnel (irgendein WireGuard- oder
+TUN-Interface, von burrow oder nicht) oder ein Interface, das unten ist oder
+den Endpoint nicht abdeckt, wird die Instanz nicht darüber gestartet, und das
+Log sagt einmal, warum. Routest du den Endpoint wirklich auf anderem Weg,
+setze stattdessen `nohostroute '1'`.
 
 Jede aktivierte Instanz, auch mit `nohostroute` oder selbst gesetztem `tunlink`,
 wird außerdem geprüft, solange sie oben ist: Routet der Kernel ihren Endpoint
@@ -294,7 +361,9 @@ Was garantiert ist und was nicht:
   und das erste Paket des Tunnels kann nicht vor der Host-Route hinaus: Das
   Setup legt das WireGuard-Gerät heruntergefahren an, und netifd bringt es erst
   mit dem Update hoch, das auf die Endpoint-Abhängigkeit folgt, wenn die
-  Host-Route schon steht.
+  Host-Route schon steht. Eine AdGuard-VPN-Engine wird erst gestartet, wenn
+  ihr Interface oben ist, und ihre Pakete können nur über den Uplink hinaus,
+  an den sie gebunden ist.
 - Ohne Uplink wird nichts gestartet.
 - Nicht verhindert, nur erkannt: eine Instanz, die netifd von selbst startet,
   bevor diese Version sie zum ersten Mal gebunden hat, oder eine schlechte
@@ -308,8 +377,9 @@ Was garantiert ist und was nicht:
 Das Entfernen des Pakets nimmt alles Gestempelte wieder aus `/etc/config/network`
 und `/etc/config/firewall`: die Schutzregeln, die von ihm geschriebenen
 `tunlink`-Werte (den Platzhalter eingeschlossen), die Schnittstellen und Peers,
-die Regeln und Routen des gelenkten Routings und den DNS-Override. Ein `tunlink`
-von dir bleibt, und ebenso alles, was du selbst gemacht hast. Ein Update behält
+die Regeln und Routen des gelenkten Routings und den DNS-Override, dazu die
+Schutzregeln von AdGuard VPN samt der Tabelle `inet burrow`. Ein `tunlink` von
+dir bleibt, und ebenso alles, was du selbst gemacht hast. Ein Update behält
 alles. Lädt netifd das Ergebnis nicht, schlägt das Entfernen fehl (der Dienst
 bleibt gestoppt) und kann wiederholt werden, solange das Paket noch da ist
 ([Installation](installation.de.md#upgrade-und-entfernen)).

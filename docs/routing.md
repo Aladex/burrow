@@ -17,6 +17,9 @@ burrow finds out which one applies before it touches anything:
   your own rules.
 - **None** — neither: the tunnel comes up and nothing is routed into it.
 
+An AdGuard VPN instance runs only steered, with guards of its own; see
+[AdGuard VPN: the process tunnel](#adguard-vpn-the-process-tunnel).
+
 ![Traffic routing](screenshots/routing.png)
 
 Everything the managed schemes create carries a stamp: `burrow_managed '1'`,
@@ -47,6 +50,13 @@ zone, evaluated before any forwarding:
 **DNS** (`vpn_dns`) writes the chosen resolver set on the interface while the
 routing is managed, so the clients of the tunnel resolve through it. `off`
 keeps the system resolver.
+
+A note on steered WireGuard networks: in OpenWrt's default DNS setup their
+clients ask the router, and dnsmasq forwards what it does not have cached as
+the router's own traffic, through the main table, which is the WAN. The
+resolver `vpn_dns` adds joins dnsmasq's list of upstream servers rather than
+taking that path over, so such lookups may leave through your ISP. AdGuard VPN
+networks are not affected: their DNS is redirected into the tunnel (below).
 
 A forwarding that already exists from the LAN zone, unstamped, is left as it
 is and not duplicated.
@@ -206,10 +216,60 @@ reason shown, and a hand-written configuration that meets none of the
 conditions keeps its whole fleet rather than being refused over an option that
 changes nothing. The stored value survives a trip through the other modes.
 
+## AdGuard VPN: the process tunnel
+
+An AdGuard VPN instance carries the networks ticked under **Steered
+networks**, and nothing else: there is no automatic routing of the whole LAN.
+Its traffic leaves through a userspace engine rather than the kernel, and an
+engine can stop, restart or reconnect at any moment, so burrow does not rely
+on it to keep those networks in. Each steered network is held by guards that
+are in place before the engine starts and stay while it is down:
+
+- **Admission.** A network is taken only if it is on the LAN side, has one
+  device of its own, and that device is not part of any uplink: not the WAN's
+  bridge or VLAN parent, not a Wi-Fi station, not shared with another
+  network. A network that fails is refused with the reason and left as it is;
+  the instance's status names it.
+- **Routing.** The steering rule sends the network into the instance's table
+  (priority 20000), a `prohibit` rule right behind it (21000) catches whatever
+  that table does not route, for IPv4 and IPv6, and a blackhole route at the
+  bottom of the table keeps it from falling through to `main`. This is the
+  kill switch, and it cannot be turned off.
+- **Forwarding.** burrow's firewall table `inet burrow` lets a guarded network
+  forward only into its tunnel and back. Traffic to the WAN, to other LANs and
+  to other tunnels is dropped.
+- **DNS.** New DNS queries from the network, to the router or to any other
+  address on port 53, are redirected to the AdGuard resolver of `vpn_dns`
+  through the tunnel. Queries that reach the router anyway are rejected, so a
+  client retries and its next query is redirected. While the resolver is
+  unknown, DNS from the network is refused rather than sent to the router.
+  The router's local names (`*.lan`) do not resolve for these networks.
+  Encrypted DNS (DoH, DoT) is ordinary traffic and goes through the tunnel.
+- **IPv6** is prohibited for the network; the engine carries IPv4 only.
+- **The engine itself** runs as the user `burrowtun`; `inet burrow` lets that
+  user's packets out only to its server, through the uplink it was started on
+  (with DS-Lite or MAP-E, also the encapsulation to the tunnel's border
+  router). If the uplink changes, the engine is restarted on the new one.
+
+The guards are loaded and confirmed before the engine is allowed to start; at boot they are in the kernel before the
+network comes up. With flow offloading on, the first activation of a network
+waits for flows offloaded earlier to be gone (see
+[How it works](architecture.md#two-kinds-of-tunnel)). They stay until the
+instance is disabled or deleted: then the network is back on normal routing.
+
+So if the engine does not run, for whatever reason (being set up, stopped,
+crashed, signed out, the uplink not supported), the steered networks have no
+internet at all, and the status card says why. They never go out through the
+WAN unprotected.
+
+The router's own traffic, the control traffic burrow exchanges with AdGuard
+(sign-in, locations, credentials) included, and its DNS lookups go through the
+WAN as before.
+
 ## The tunnel's own path
 
-The tunnel's WireGuard packets have to reach the server through your real
-uplink. Unless the interface has `nohostroute '1'`, netifd installs a host
+The tunnel's own packets (WireGuard's, or the AdGuard VPN engine's connection
+to its server) have to reach the server through your real uplink. Unless the interface has `nohostroute '1'`, netifd installs a host
 route to the server (the endpoint), and left to itself it takes that route from
 whatever covers the endpoint, including the `0.0.0.0/0` another instance's
 tunnel carries in its routing table. During a WAN outage that is the only route
@@ -239,7 +299,7 @@ on the next interface event (an `/etc/hotplug.d/iface` hook) or within 30
 seconds (the service tick).
 
 A `tunlink` you set yourself is never changed, but it is held to the same rule:
-if it names a tunnel (any WireGuard interface, burrow's or not), or an
+if it names a tunnel (any WireGuard or TUN interface, burrow's or not), or an
 interface that is down or does not cover the endpoint, the instance is not
 brought up through it, and the log says why once. If you really route the
 endpoint by other means, set `nohostroute '1'` instead.
@@ -273,7 +333,8 @@ What this does and does not guarantee:
   tunnel's first packet cannot leave before the host route exists: the setup
   creates the WireGuard device down, and netifd brings it up only with the
   update that follows the endpoint dependency, after it has installed the host
-  route.
+  route. An AdGuard VPN engine is started only after its interface is up,
+  and its packets can leave only through the uplink it is bound to.
 - With no uplink, nothing is brought up.
 - Not prevented, only detected: an instance netifd starts by itself before this
   version first pinned it, or a bad route someone puts into `main`. Those are
@@ -286,7 +347,8 @@ What this does and does not guarantee:
 Removing the package takes everything it stamped back out of
 `/etc/config/network` and `/etc/config/firewall`: the guards, the `tunlink`
 values it wrote (the placeholder included), the interfaces and peers, the
-steering rules and routes and the DNS override. A `tunlink` of yours stays,
+steering rules and routes and the DNS override, and the AdGuard VPN guards
+with the table `inet burrow`. A `tunlink` of yours stays,
 and so does anything you made yourself. An upgrade keeps them all. If netifd
 will not load the result, the removal fails (with the service stopped) so it
 can be retried while the package is still there

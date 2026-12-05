@@ -42,7 +42,7 @@
 # Then a process tunnel end to end, from its draft to the package's removal
 # (tests/netns/e2e.sh, which says what it measures), its rows counted here.
 #
-# Needs nft, ip, ping, socat, setpriv, nsenter, unshare (util-linux 2.38 or
+# Needs nft, ip, ss, ping, socat, setpriv, nsenter, unshare (util-linux 2.38 or
 # later for --map-users=auto when not root), and wg for the WireGuard case
 # (WG= names it; without it that case is reported as skipped); for the end
 # to end, cc, chroot and mount as well.
@@ -72,7 +72,10 @@ ENGINE_UID=427
 W="$(mktemp -d "${TMPDIR:-/tmp}/burrow-netns.XXXXXX")" || exit 1
 mkdir -p "$W/bin" "$W/tunnel" "$W/state" "$W/run" "$W/root/etc"
 PIDS=""
-trap 'for p in $PIDS; do kill $p 2>/dev/null; done; rm -rf "$W"' EXIT INT TERM
+trap 'for p in $PIDS; do kill $p 2>/dev/null; done; rm -rf "$W"' EXIT
+# Stopped (a timeout's TERM): clean up and stop, rather than run on with the
+# namespaces gone and report what that breaks.
+trap 'exit 143' INT TERM
 
 printf 'root:x:0:0:root:/root:/bin/ash\nburrowtun:x:%s:%s:burrowtun:/var:/bin/false\n' $ENGINE_UID $ENGINE_UID \
 	> "$W/root/etc/passwd"
@@ -240,7 +243,20 @@ tcp6_as() {
 }
 # udp_from NS ADDR: a DNS-sized UDP exchange to ADDR:53; prints the answer.
 udp_from() {
-	echo q | nsx "$1" timeout 4 socat -T 2 - "UDP:$2:53" 2>/dev/null
+	echo q | nsx "$1" timeout 4 socat -T 2 - "UDP4:$2:53" 2>/dev/null
+}
+# udp_bound NS ADDR:PORT: a UDP socket of NS (router for this one) is bound
+# to ADDR:PORT, waiting up to 3 s for it.
+udp_bound() {
+	ub_n=0
+	while [ $ub_n -lt 30 ]; do
+		if [ "$1" = router ]; then ub_s=$(ss -Hlun src "$2")
+		else ub_s=$(nsx "$1" ss -Hlun src "$2"); fi
+		[ -n "$ub_s" ] && return 0
+		ub_n=$((ub_n + 1))
+		sleep 0.1
+	done
+	return 1
 }
 
 # ════════════════════════════════════════════════════════════════════════
@@ -308,15 +324,23 @@ nsx tun ip link set inet0 up
 nsx tun ip addr add 198.51.100.10/32 dev inet0
 nsx tun ip addr add 94.140.14.14/32 dev inet0
 nsx tun ip route add default via 10.99.0.1
-bg_in tun socat UDP-LISTEN:53,bind=94.140.14.14,fork,reuseaddr SYSTEM:'echo tunnel-dns'
+bg_in tun socat UDP4-LISTEN:53,bind=94.140.14.14,fork,reuseaddr SYSTEM:'echo tunnel-dns'
 # A service of the router's own on loopback.
 socat TCP-LISTEN:7,bind=127.0.0.1,fork,reuseaddr SYSTEM:'echo pong' >/dev/null 2>&1 &
 PIDS="$PIDS $!"
 # The router's own resolver, on both LANs.
-socat UDP-LISTEN:53,bind=192.168.3.1,fork,reuseaddr SYSTEM:'echo router-dns' >/dev/null 2>&1 &
+socat UDP4-LISTEN:53,bind=192.168.3.1,fork,reuseaddr SYSTEM:'echo router-dns' >/dev/null 2>&1 &
 PIDS="$PIDS $!"
-socat UDP-LISTEN:53,bind=192.168.1.1,fork,reuseaddr SYSTEM:'echo router-dns' >/dev/null 2>&1 &
+socat UDP4-LISTEN:53,bind=192.168.1.1,fork,reuseaddr SYSTEM:'echo router-dns' >/dev/null 2>&1 &
 PIDS="$PIDS $!"
+# The UDP listeners name their family (UDP4-): socat 1.8.0.0, Ubuntu 24.04's,
+# cannot bind UDP-LISTEN or UDP-RECV to an address without it ("unknown
+# address family 0") and exits. The DNS rows below measure answers against
+# these responders, and a refused query only shows the guard when they would
+# have answered, so they must be up before any of it is measured.
+check "the tunnel's resolver is listening (94.140.14.14:53)" udp_bound tun 94.140.14.14:53
+check "the router's resolver is listening on the guest (192.168.3.1:53)" udp_bound router 192.168.3.1:53
+check "the router's resolver is listening on the LAN (192.168.1.1:53)" udp_bound router 192.168.1.1:53
 # The routing the instance's netifd rules set up (G1): the guest's traffic
 # looks up the instance's table, whose default is the tunnel.
 ip rule add iif br-guest lookup 100 priority 20000
@@ -865,7 +889,7 @@ refuse '(e) the engine gets no loopback exemption' tcp_as $ENGINE_UID lo 127.0.0
 refuse '(e) the engine reaches nothing over IPv6 outside its envelope' tcp6_as $ENGINE_UID eth1 2001:db8:9::10 443
 check "(f) root's own service on loopback is not filtered" tcp_as 0 lo 127.0.0.1 7
 refuse '(e) the engine does not reach the router'"'"'s own resolver' sh -c \
-	"echo q | timeout 4 setpriv --reuid $ENGINE_UID --regid $ENGINE_UID --clear-groups socat -T 2 - UDP:192.168.1.1:53 | grep -q dns"
+	"echo q | timeout 4 setpriv --reuid $ENGINE_UID --regid $ENGINE_UID --clear-groups socat -T 2 - UDP4:192.168.1.1:53 | grep -q dns"
 if [ "$(drops)" -gt "$d0" ]; then ok "(e) the engine's refused packets are counted ($d0 -> $(drops))"
 else fail '(e) the engine'"'"'s refused packets are counted' "$d0 -> $(drops)"; fi
 
@@ -1115,10 +1139,14 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
 		# else of the guest is in the fast path at that moment.
 		nsx guest ip addr add 10.9.0.5/32 dev lo
 		ip route add 10.9.0.0/24 via 192.168.3.2 dev br-guest
-		bg_in tun socat -u UDP-RECV:9998,bind=198.51.100.10 /dev/null
+		bg_in tun socat -u UDP4-RECV:9998,bind=198.51.100.10 /dev/null
 		sleep 0.3
+		# The senders below run as nsenter itself (it execs socat), not
+		# through nsx: $! is then the sender, which kill stops, and the
+		# writer before it ends on the closed pipe. Through nsx, $! is the
+		# function's subshell; socat outlives it and wait never returns.
 		( while :; do echo x; sleep 0.25; done ) |
-			nsx guest socat -u - UDP4-SENDTO:198.51.100.10:9998,bind=10.9.0.5:40001 >/dev/null 2>&1 &
+			nsenter -t "$NS_guest" -n -- socat -u - UDP4-SENDTO:198.51.100.10:9998,bind=10.9.0.5:40001 >/dev/null 2>&1 &
 		SUBNET=$!
 		sleep 2
 		ct=$(grep 'dport=9998 ' /proc/net/nf_conntrack | head -1)
@@ -1136,9 +1164,9 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
 		wait "$SUBNET" 2>/dev/null
 		ip route del 10.9.0.0/24 via 192.168.3.2 dev br-guest
 		nsx guest ip addr del 10.9.0.5/32 dev lo
-		bg_in tun socat -u UDP-RECV:9999,bind=198.51.100.10 /dev/null
+		bg_in tun socat -u UDP4-RECV:9999,bind=198.51.100.10 /dev/null
 		( while :; do echo x; sleep 0.25; done ) |
-			nsx guest socat -u - UDP4-SENDTO:198.51.100.10:9999,sourceport=40000 >/dev/null 2>&1 &
+			nsenter -t "$NS_guest" -n -- socat -u - UDP4-SENDTO:198.51.100.10:9999,sourceport=40000 >/dev/null 2>&1 &
 		SENDER=$!
 		sleep 2
 		ct=$(grep 'dport=9999 ' /proc/net/nf_conntrack | head -1)

@@ -10,7 +10,7 @@ PKG_MAINTAINER:=Andrey Aleksandrov <aladex@gmail.com>
 PKG_LICENSE:=MIT
 
 LUCI_TITLE:=LuCI support for burrow
-LUCI_DESCRIPTION:=Web interface for burrow, the multi-provider WireGuard client: \
+LUCI_DESCRIPTION:=Web interface for burrow, the multi-provider VPN client: \
 	instance management, runtime status, server selection, rotation and cache \
 	management for every provider package.
 LUCI_DEPENDS:=+luci-base +burrow

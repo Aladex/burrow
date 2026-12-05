@@ -30,14 +30,79 @@ apk add luci-app-burrow burrow-proton
 ```
 
 Добавьте пакеты провайдеров, у которых есть аккаунты: `burrow-nord`,
-`burrow-mullvad`, `burrow-wireguard`. `luci-app-burrow` тянет за собой `burrow`,
-и каждый пакет провайдера тоже зависит от `burrow`, так что `opkg install
-burrow-nord` (или `apk add burrow-nord`) само по себе — полная установка без
-LuCI. Остальное, что нужно burrow (WireGuard, `wg`, `ip`, `curl`, `openssl`,
-пакет корневых сертификатов, rpcd с модулем ucode, ucode с модулями `fs`,
-`math`, `ubus`, `uci` и `uloop`), приходит как зависимости.
+`burrow-mullvad`, `burrow-wireguard`, `burrow-adguard`. `luci-app-burrow`
+тянет за собой `burrow`, и каждый пакет провайдера тоже зависит от `burrow`,
+так что `opkg install burrow-nord` (или `apk add burrow-nord`) само по себе —
+полная установка без LuCI. Остальное, что нужно burrow (WireGuard, `wg`, `ip`,
+`curl`, `openssl`, пакет корневых сертификатов, rpcd с модулем ucode, ucode с
+модулями `fs`, `math`, `ubus`, `uci` и `uloop`), приходит как зависимости.
+`burrow-adguard` тянет ещё клиент TrustTunnel и то, что ему нужно для работы
+(`kmod-tun`, `ip-full`, `nftables`); клиент лежит в отдельном фиде, который
+надо добавить заранее ([ниже](#adguard-vpn-фид-клиента-trusttunnel)).
+
+Сетям, которые работают через Wi-Fi, нужен `ucode-mod-nl80211`: через него
+burrow спрашивает ядро, работает ли интерфейс Wi-Fi точкой доступа. В образах
+OpenWrt для устройств с Wi-Fi он есть. Без него инстанс AdGuard VPN не берёт
+сеть, которая работает через Wi-Fi, и объясняет почему
+(`… is a Wi-Fi device whose mode cannot be read: the ucode nl80211 module
+(ucode-mod-nl80211) is not installed`); `opkg install ucode-mod-nl80211`
+(или `apk add ucode-mod-nl80211`) это исправляет.
 
 После установки выйдите из LuCI и войдите снова, затем откройте **VPN → burrow**.
+
+<!-- pending: no network restart after install (the core makes the TUN itself) -->
+После первой установки `burrow-adguard` один раз перезапустите сеть
+(`/etc/init.d/network restart`) или перезагрузите роутер, прежде чем
+подключать инстанс AdGuard VPN: до этого у его интерфейса нет устройства, и
+статус говорит, что сетевого устройства туннеля ещё нет. Инстансам WireGuard
+это не нужно.
+
+## AdGuard VPN: фид клиента TrustTunnel
+
+`burrow-adguard` запускает AdGuard VPN через открытый клиент TrustTunnel,
+пакет `trusttunnel-client`. Его нет ни в фидах OpenWrt, ни в фиде burrow: он
+лежит в собственном подписанном фиде проекта TrustTunnel на
+<https://trusttunnel.github.io/TrustTunnelOpenWrt/>, собранном для `x86_64`,
+`aarch64`, `arm` (v7/v8), `mips` и `mipsel`. Добавьте этот фид до установки
+`burrow-adguard`. Команды ниже делают с менеджером пакетов то же, что
+`install.sh` проекта, но больше ничего не ставят.
+
+**OpenWrt 24.10 (opkg).** Пакеты opkg собраны под 22.03.7 и работают на
+24.10; каталог — это архитектура пакетов (`DISTRIB_ARCH` в
+`/etc/openwrt_release`, например `aarch64_cortex-a53`):
+
+```sh
+. /etc/openwrt_release
+TT=https://trusttunnel.github.io/TrustTunnelOpenWrt/releases/22.03.7/packages/$DISTRIB_ARCH/trusttunnel
+echo "src/gz trusttunnel $TT" >> /etc/opkg/customfeeds.conf
+# opkg ищет ключ фида по его отпечатку usign
+wget -O /tmp/trusttunnel.pub "$TT/opkg-key.pub"
+cp /tmp/trusttunnel.pub "/etc/opkg/keys/$(usign -F -p /tmp/trusttunnel.pub)"
+opkg update
+opkg install burrow-adguard luci-app-burrow
+```
+
+**OpenWrt 25.12 и snapshots (apk).** Пакеты apk собраны под 25.12.5; каталог —
+это архитектура из `/etc/apk/arch`:
+
+```sh
+TT=https://trusttunnel.github.io/TrustTunnelOpenWrt/releases/25.12.5/packages/$(cat /etc/apk/arch)/trusttunnel
+wget -O /etc/apk/keys/trusttunnel.pub "$TT/key-build.pub"
+echo "$TT/packages.adb" > /etc/apk/repositories.d/trusttunnel.list
+apk update
+apk add burrow-adguard luci-app-burrow
+```
+
+В том же фиде есть `trusttunnel` и `luci-app-trusttunnel` — собственный
+сервис проекта для этого клиента. **Не ставьте их рядом с burrow:** у этого
+сервиса своя маршрутизация, своя зона файрвола и свои перезапуски, и они
+воюют с burrow. `burrow-adguard` объявляет конфликт, а если `trusttunnel` всё
+же установлен, burrow не запускает туннель AdGuard VPN и объясняет почему на
+карточке состояния:
+`the trusttunnel package is installed (…); it runs the same client with
+routing and a firewall of its own, which conflict with burrow's: remove it
+(opkg remove trusttunnel, or apk del trusttunnel)`. Удалите его (и
+`luci-app-trusttunnel`), и burrow запустит туннель при следующем проходе.
 
 ## Что попадает на роутер
 
@@ -55,6 +120,13 @@ LuCI. Остальное, что нужно burrow (WireGuard, `wg`, `ip`, `curl
   провайдера, регистрации ключей. Создаётся при первом использовании,
   переживает sysupgrade (`/lib/upgrade/keep.d/burrow`) и удаляется вместе с
   пакетом.
+- Для процессных туннелей (AdGuard VPN), в ядре: пользователь и группа
+  `burrowtun`, от которых работают движки (их добавляет менеджер пакетов на
+  каждом роутере с burrow, есть там такой туннель или нет);
+  `/usr/libexec/burrow-publish`, который загружает их защиты и сообщает procd,
+  какие движки запускать; и `/etc/init.d/burrow-tunnel`, который при загрузке
+  ставит защиты раньше, чем поднимется сеть. На роутере без процессных
+  туннелей они ничего не делают: ни таблицы файрвола, ни процесса.
 - `luci-app-burrow` — страница в **VPN → burrow**, её пункт меню и права
   доступа.
 - Каждый пакет провайдера — его модуль в
@@ -76,12 +148,18 @@ cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
 cp -r providers/mullvad "$SDK/package/burrow-mullvad"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
+cp -r providers/adguard "$SDK/package/burrow-adguard"
 # Stamps the current Proton client version into the copy being packaged
 providers/proton/stamp-appversion.sh \
   "$SDK/package/burrow-proton/files/usr/share/ucode/burrow/provider/proton/api.uc"
 cp -r luci-app-burrow "$SDK/feeds/luci/applications/luci-app-burrow"
 # Only now does defconfig see the packages; one copied after it is not built
-(cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a && make defconfig)
+(cd "$SDK" && ./scripts/feeds update -i luci && ./scripts/feeds install -a)
+# burrow-adguard depends on trusttunnel-client from the TrustTunnel feed,
+# pinned to the commit CI builds with; only that package of it is installed
+echo 'src-git trusttunnel https://github.com/TrustTunnel/TrustTunnelOpenWrt.git^947aace7677924b30269c19c56f7ad4b8ccff0df' \
+  >> "$SDK/feeds.conf.default"
+(cd "$SDK" && ./scripts/feeds update trusttunnel && ./scripts/feeds install trusttunnel-client && make defconfig)
 # An apk build signs every package with private-key.pem in the SDK root
 openssl ecparam -name prime256v1 -genkey -noout -out "$SDK/private-key.pem"
 openssl ec -in "$SDK/private-key.pem" -pubout -out "$SDK/public-key.pem"
@@ -89,11 +167,14 @@ openssl ec -in "$SDK/private-key.pem" -pubout -out "$SDK/public-key.pem"
 make -C "$SDK" package/feeds/luci/luci-base/host/compile NO_DEPS=1
 make -C "$SDK" package/burrow/compile package/burrow-proton/compile \
   package/burrow-nord/compile package/burrow-mullvad/compile \
-  package/burrow-wireguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
+  package/burrow-wireguard/compile package/burrow-adguard/compile \
+  package/luci-app-burrow/compile NO_DEPS=1 V=s
 ```
 
 Полный рецепт, включая то, почему сборка идёт с `NO_DEPS`, и проверку пакетов,
-которую CI делает после, — в [Разработке](development.ru.md). Поставьте
+которую CI делает после, — в [Разработке](development.ru.md). Из-за `NO_DEPS`
+не собирается и `trusttunnel-client`: на роутер он приходит из фида
+TrustTunnel ([выше](#adguard-vpn-фид-клиента-trusttunnel)). Поставьте
 результат на роутер:
 
 ```sh
@@ -114,7 +195,9 @@ apk add --allow-untrusted ./burrow-*.apk ./burrow-proton-*.apk ./luci-app-burrow
 Удаление `burrow` возвращает роутер в то состояние, в котором он был до него:
 всё, что пакет создал и отметил как своё, уходит вместе с ним — зона файрвола
 с её forwarding и правилами (kill switch и блок IPv6 включены), правила и
-маршруты steered-режима, интерфейсы WireGuard и их пиры, подмена DNS, — после
+маршруты steered-режима, интерфейсы WireGuard и их пиры, подмена DNS; у
+инстансов AdGuard VPN ещё и их движки, их TUN-устройства, собственная таблица
+файрвола burrow `inet burrow` и пользователь движков `burrowtun`, — после
 чего файрвол и сеть перезагружаются один раз. Созданные вами объекты не
 трогаются, и заданный вами `tunlink` остаётся. `/etc/config/burrow` тоже
 остаётся (это conffile; удалите его вручную, если хотите начать с чистого
@@ -145,6 +228,34 @@ apk add --allow-untrusted ./burrow-*.apk ./burrow-proton-*.apk ./luci-app-burrow
 Запись в `rt_tables`, которую не удалось убрать, тоже делает удаление
 неудачным: всё остальное уже сохранено и перезагружено, а повтор убирает и
 её.
+
+<!-- pending: whether burrow tells a forced reinstall from a removal -->
+**В opkg принудительная переустановка — это удаление.** `opkg install
+--force-reinstall burrow` перед повторной установкой выполняет удаление
+пакета, и удаление делает всё, что описано выше: уходят интерфейсы WireGuard
+с их ключами, зона файрвола и маршрутизация, а вместе с `/etc/burrow` — и
+входы в аккаунты. Чтобы обновить burrow, ставьте новую версию через
+`opkg upgrade` или `opkg install` нового пакета.
+
+## Корневая файловая система не принадлежит root
+
+Файлы движка AdGuard VPN и собственное приватное состояние burrow хранит в
+каталогах, которые может менять только root, и проверяет каждый из них,
+включая `/`, прежде чем на него положиться. Образы сборки сообщества и
+восстановленные бэкапы часто оставляют корневую файловую систему (в OpenWrt —
+верхний каталог overlay, смонтированного в `/`) во владении uid того, кто их
+собирал. burrow с этим соглашается, если ни у одной учётной записи, ни у
+одного диапазона подчинённых uid и ни у одного запущенного процесса на роутере
+этого uid нет: тогда никто на роутере не может от него действовать. Если такой
+есть, burrow не запускает движок (удаление пакета отказывает по той же
+причине) и называет исправление, например `/ is not owned by root but by uid
+1000, which the account … has, and whoever acts as it can replace what is
+under it: give it to root: chown 0:0 / (/ is an overlay: that changes the
+owner of its upper directory /overlay/upper)`. Выполните то, что он называет:
+
+```sh
+chown 0:0 /overlay/upper
+```
 
 ## Если стояли protonvpn-wireguard или nordvpn-wireguard
 

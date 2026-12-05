@@ -15,7 +15,7 @@ define Package/burrow
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=VPN
-  TITLE:=burrow multi-provider WireGuard client (core)
+  TITLE:=burrow multi-provider VPN client (core)
   URL:=https://github.com/Aladex/burrow
   PKGARCH:=all
 # Every external command this package runs has to come from somewhere the
@@ -54,8 +54,10 @@ define Package/burrow
 endef
 
 define Package/burrow/description
-The provider-independent core of burrow, a multi-provider WireGuard client
-for OpenWrt: instances, interface generation, routing, kill switch, IPv6,
+The provider-independent core of burrow, a multi-provider VPN client for
+OpenWrt that keeps routing, the kill switch and DNS under the router's
+control: instances and their tunnels (WireGuard interfaces, or a provider's
+userspace engine on a guarded TUN device), routing, kill switch, IPv6, DNS,
 server rotation and the server cache. Provider support arrives in separate
 packages on a fixed contract.
 endef
@@ -68,8 +70,9 @@ endef
 # configuration (burrow.apply uninstall, through burrow-uplink --uninstall):
 # the firewall zone, forwardings and rules (kill switch, IPv6 block, neighbour
 # discovery), the steering rules, bypass routes and endpoint guards, the
-# WireGuard interfaces with their peers and private keys, the DNS override, the
-# tunlinks, the rt_tables lines and the IPv6 addressing claimed on the user's
+# WireGuard interfaces with their peers and private keys, the process
+# tunnels' interfaces, engines and guard table (inet burrow), the DNS
+# override, the tunlinks, the rt_tables lines and the IPv6 addressing claimed on the user's
 # networks — found by the package's stamps only, so nothing made by hand goes.
 # Left behind, a whole-LAN kill switch with no tunnel to go on blocking it
 # cuts the LAN off from the WAN, and a key on the interface outlives the
@@ -366,8 +369,9 @@ define Package/burrow/install
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
 	$(INSTALL_DATA) ./files/etc/hotplug.d/iface/95-burrow $(1)/etc/hotplug.d/iface/95-burrow
 
-	# Keep the runtime secret store (session + WireGuard certificates) across
-	# sysupgrade; without this the user has to re-run the SRP login by hand.
+	# Keep the runtime secret store (sessions, tokens, key registrations and
+	# credentials) across sysupgrade; without this every account has to sign
+	# in again.
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	echo "/etc/burrow/" > $(1)/lib/upgrade/keep.d/burrow
 

@@ -26,10 +26,11 @@ define Package/burrow-mullvad
 endef
 
 define Package/burrow-mullvad/description
-The Mullvad VPN provider for burrow, the multi-provider WireGuard client for
+The Mullvad VPN provider for burrow, the multi-provider VPN client for
 OpenWrt: sign-in with the account number, one device of the account per
-instance (five per account), the public relay list with standard and
-multihop connections, Mullvad's in-tunnel and content-blocking resolvers.
+instance (five per account) with a WireGuard key of its own, the public
+relay list with standard and multihop connections, Mullvad's in-tunnel and
+content-blocking resolvers.
 DAITA, quantum-resistant tunnels and the obfuscation modes (Shadowsocks,
 QUIC, LWO) need Mullvad's own client and are not supported. The device key
 is kept for the life of an instance: unlike Mullvad's app, burrow does not

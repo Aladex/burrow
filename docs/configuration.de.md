@@ -15,8 +15,10 @@ hinzu, mit **Add instance** auf der Seite oder `create_instance`
 ([Befehlszeile](cli.de.md)), und kein Instanzname ist besonders. Geheimnisse
 werden hier nie gespeichert: Sitzung und Token eines Kontos liegen in einer nur für root
 lesbaren Datei unter `/etc/burrow/accounts`, die Schlüsselregistrierungen in
-einer weiteren unter `/etc/burrow`, und der private WireGuard-Schlüssel am
-verwalteten Netzwerk-Interface in `/etc/config/network`.
+einer weiteren unter `/etc/burrow`, und der private Schlüssel einer
+WireGuard-Instanz an ihrem Netzwerk-Interface in `/etc/config/network`. Eine
+AdGuard-VPN-Instanz hat keinen Schlüssel; die Zugangsdaten ihres Kontos
+bleiben unter `/etc/burrow/accounts`.
 
 ```sh
 config account 'proton1'
@@ -55,7 +57,7 @@ Ein Router hält höchstens acht Konten.
 
 | Option | Bedeutung |
 |---|---|
-| `provider` | Die ID eines installierten Anbieterpakets (`proton`, `nord`, `mullvad`, `wireguard`) |
+| `provider` | Die ID eines installierten Anbieterpakets (`proton`, `nord`, `mullvad`, `wireguard`, `adguard`) |
 | `label` | Der Name, den die Seite zeigt. Zuerst wird an den Rändern beschnitten; dann 1 bis 32 Zeichen, gezählt, wie ein Mensch sie liest, in einer Zeile, ohne Steuerzeichen. Keine zwei Konten dürfen nach dem Beschneiden genau denselben Namen haben. Die Groß- und Kleinschreibung bleibt, `Home` und `home` sind also zwei Namen |
 | `n` | Die Nummer in der ID; von burrow geschrieben |
 
@@ -78,30 +80,30 @@ einer Zeile im Log.
 | `account` | — | Das Konto dieser Instanz: die ID eines `config account`-Abschnitts. Es gibt keinen Standard; bis sie gesetzt ist, ist die Instanz nicht lauffähig, und burrow sagt das, statt ein Konto zu raten. Ein `option provider` aus einer früheren Version wird ignoriert, und der Status verlangt ein Konto |
 | `account_pending` | — | Intern: das Ziel eines Kontowechsels, der nicht abgeschlossen wurde (`set_instance_account`), die ID des neuen Kontos. Solange es gesetzt ist, startet burrow für die Instanz nichts, und Kill Switch und IPv6-Sperre bleiben bestehen; burrow entfernt es, wenn der Wechsel abgeschlossen ist ([Befehlszeile](cli.de.md)). Nicht bearbeiten |
 | `enabled` | `0` | Hauptschalter. Eine Instanz, die mit einem Konto hinzugefügt wird, beginnt eingeschaltet, eine ohne Konto ausgeschaltet. Verbinden schaltet sie ein, **Disable** aus |
-| `interface` | `pv_<name>` | Verwaltetes WireGuard-Interface, 1 bis 15 Zeichen. **Add instance** schreibt `pv_<name>`; das ist auch der Name, der einer Instanz ohne diese Option gehört |
-| `routing_table` | — | Eigene Routing-Tabelle (`ip4table`/`ip6table` am Interface); leer heißt die Haupttabelle. Gelenktes Routing braucht eine: Die Seite trägt den Namen des Interfaces ein, wenn du gelenkte Netze ankreuzt, während sie leer ist. Eine eigene Tabelle mit eigenen Routen oder Regeln wird als manuelles Routing erkannt und nicht angefasst ([Traffic-Routing](routing.de.md)) |
+| `interface` | `pv_<name>` | Das verwaltete Netzwerk-Interface der Instanz, 1 bis 15 Zeichen. **Add instance** schreibt `pv_<name>`; das ist auch der Name, der einer Instanz ohne diese Option gehört |
+| `routing_table` | — | Eigene Routing-Tabelle (`ip4table`/`ip6table` am Interface); leer heißt die Haupttabelle. Gelenktes Routing braucht eine: Die Seite trägt den Namen des Interfaces ein, wenn du gelenkte Netze ankreuzt, während sie leer ist. Eine eigene Tabelle mit eigenen Routen oder Regeln wird als manuelles Routing erkannt und nicht angefasst ([Traffic-Routing](routing.de.md)). Eine AdGuard-VPN-Instanz braucht eine Tabelle, die keine andere Instanz benutzt und die keine der Kernel-eigenen ist (`main`, `local`, `default`); ein Umzug zu AdGuard VPN setzt bei leerem Wert den Namen des Interfaces |
 | `mtu` | — | Interface-MTU, 1280 bis 1500; leer ist der netifd-Standard (1420). Die Seite empfiehlt WAN-MTU − 80 |
-| `hop_mode` | der erste des Anbieters | Eine der Verbindungsarten des Anbieters: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`. Ein Modus, den der Anbieter nicht anbietet, macht die Instanz nicht lauffähig; auf einen anderen fällt sie nie zurück |
-| `locations` (Liste) | — | Länder (`ch`) und/oder Städte (`nl-amsterdam`) zum Verbinden und Rotieren. Leer: Das Paar `country_code`/`city_code` unten wird benutzt |
+| `hop_mode` | der erste des Anbieters | Eine der Verbindungsarten des Anbieters: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; WireGuard `standard`; AdGuard VPN `standard`. Ein Modus, den der Anbieter nicht anbietet, macht die Instanz nicht lauffähig; auf einen anderen fällt sie nie zurück |
+| `locations` (Liste) | — | Länder (`ch`) und/oder Städte (`nl-amsterdam`) zum Verbinden und Rotieren. Leer: Das Paar `country_code`/`city_code` unten wird benutzt. Bei AdGuard VPN ist ein Standort eine Stadt des Dienstes: ein Gateway, hinter dem AdGuard seine Server verteilt; die Codes sind also Städte, und die Rotation wechselt zwischen ihnen |
 | `entry_locations` (Liste) | — | Für einen Hop-Modus, dessen Eintritt burrow wählt (Mullvad Multihop): Wo der Tunnel eintreten darf, in denselben Codes. Leer: automatisch, nahe dem Router (nach `system.@system[0].zonename`): ein Server in der Stadt, die dem Router am nächsten liegt, oder in einer anderen, die höchstens 500 km weiter vom Router entfernt ist als diese. In beiden Fällen nie im Land des Ausgangs, solange ein anderes bleibt |
 | `entry_mode` | abgeleitet | Für einen Hop-Modus, dessen Eintritt burrow wählt (Mullvad Multihop): wie der Eintritt gewählt wird: `auto` (nahe dem Router), `locations` (`entry_locations`) oder `server` (`entry_fixed_server`). Nur diese Art gilt; die anderen bleiben gespeichert. `locations` ohne gewählte Standorte oder `server` ohne Festlegung wird abgelehnt, statt anderswo einzutreten; ein Umzug auf ein anderes Konto, der den nötigen Wert entfernt, setzt `auto`. Ohne die Option bedeutet eine Konfiguration, was sie vorher bedeutete: eine Festlegung ist `server`, Eintrittsstandorte sind `locations`, keins von beiden ist `auto` |
 | `entry_fixed_server` | — | Für einen Hop-Modus, dessen Eintritt burrow wählt (Mullvad Multihop): den Eintrittsserver namentlich festlegen, wie `fixed_server` den Ausgang. Gilt, wenn `entry_mode` `server` ist; darf im Land des Ausgangs liegen und schaltet Rotation und Watchdog nicht ab. Eine Festlegung, die nicht in der Liste ist oder den Modus nicht trägt, lässt die Verbindung scheitern, wie ein festgelegter Ausgang. Ein Umzug auf ein anderes Konto entfernt sie; außerhalb eines solchen Modus bleibt sie gespeichert und wirkungslos |
 | `country_code`, `city_code` | — | Die Ein-Land-Auswahl der frühesten Versionen; wird nur gelesen, wenn `locations` leer ist |
 | `exit_mode` | abgeleitet | Wie der Ausgang (in einem Ein-Hop-Modus der Server) gewählt wird: `locations` (ein Server aus `locations`, rotierend) oder `server` (`fixed_server`; Rotation und Watchdog sind aus). Nur diese Art gilt; der Wert der anderen bleibt gespeichert. `server` ohne Festlegung wird abgelehnt, statt einen Server der Standorte zu nehmen; ein Umzug auf ein anderes Konto, der die Festlegung entfernt, setzt `locations`. Benannt und belegt wie `entry_mode`, ihr Gegenstück. Ohne die Option bedeutet eine Konfiguration, was sie vorher bedeutete: eine Festlegung ist `server`, alles andere `locations` |
-| `fixed_server` | — | Einen Server namentlich anpinnen (Proton `NL#85`, NordVPN und Mullvad: der Hostname; WireGuard: `<name>.<n>`, der Name des Imports und die Nummer des Peers, `home.1`). Gilt, wenn `exit_mode` `server` ist, und deaktiviert dann Rotation und Watchdog |
+| `fixed_server` | — | Einen Server namentlich anpinnen (Proton `NL#85`, NordVPN und Mullvad: der Hostname; WireGuard: `<name>.<n>`, der Name des Imports und die Nummer des Peers, `home.1`). Für AdGuard VPN nicht angeboten, weil seine Standorte keinen einzelnen Server haben. Gilt, wenn `exit_mode` `server` ist, und deaktiviert dann Rotation und Watchdog |
 | `rotation_enabled` | `0` | Automatische Rotation |
 | `rotation_mode` | `interval` | `interval` oder `time` |
 | `rotation_interval` | `360` | Minuten zwischen zwei Rotationen, 5 bis 44640 |
 | `rotation_time` | `04:30` | Tageszeit für den Modus `time`, lokale Zeit des Routers |
-| `watchdog` | `0` | Automatisch neu verbinden, wenn der Tunnel 60 s lang connecting, degraded oder disconnected bleibt; die Pause zwischen fehlgeschlagenen Versuchen verdoppelt sich von 2 bis 15 Minuten. Nur über den Handshake; ignoriert, solange ein Server angepinnt ist |
-| `verify_timeout` | `8` | Sekunden, die auf einen WireGuard-Handshake gewartet wird, bevor ein Server aufgegeben wird, 2 bis 30 |
+| `watchdog` | `0` | Automatisch neu verbinden, wenn der Tunnel 60 s lang connecting, degraded oder disconnected bleibt; die Pause zwischen fehlgeschlagenen Versuchen verdoppelt sich von 2 bis 15 Minuten. Bei einer WireGuard-Instanz ist das der Handshake, bei einer AdGuard-VPN-Instanz burrows Probe durch den Tunnel, und ihre Wiederherstellung wechselt zu einem anderen der gewählten Standorte. Ignoriert, solange ein Server angepinnt ist. Eine AdGuard-VPN-Engine, die stoppt oder abstürzt, wird unabhängig von dieser Option wieder gestartet |
+| `verify_timeout` | `8` | Sekunden, die auf einen WireGuard-Handshake gewartet wird, bevor ein Server aufgegeben wird, 2 bis 30. Eine AdGuard-VPN-Instanz wartet stattdessen auf ihre erste Probe durch den Tunnel, mindestens 10 s |
 | `max_retries` | `10` | Kandidaten-Server, die eine Rotation probieren darf, 1 bis 50 (eine ganze Rotation ist ohnehin auf 300 s begrenzt) |
-| `auto_routing` | `0` | Firewall-Zone anlegen und den gesamten LAN-Traffic durch den Tunnel leiten. Eine über **Add instance** hinzugefügte Instanz beginnt damit ausgeschaltet; die Routing-Wahl auf der Seite setzt sie. Wird ignoriert, und nichts wird berührt, wenn manuelles Routing erkannt wird |
+| `auto_routing` | `0` | Firewall-Zone anlegen und den gesamten LAN-Traffic durch den Tunnel leiten. Eine über **Add instance** hinzugefügte Instanz beginnt damit ausgeschaltet; die Routing-Wahl auf der Seite setzt sie. Wird ignoriert, und nichts wird berührt, wenn manuelles Routing erkannt wird. Für AdGuard VPN nicht verfügbar: Eine solche Instanz trägt nur ihre `source_network`s |
 | `source_network` (Liste) | — | Nur diese Netze (logische Netzwerknamen aus `/etc/config/network`) durch die Instanz leiten, in ihre `routing_table`. Wird nur bei ausgeschaltetem `auto_routing` benutzt; Sind beide gesetzt, gewinnt `auto_routing` |
-| `killswitch` | `0` | Den geleiteten Netzen das WAN sperren, solange der Tunnel unten ist |
-| `ipv6_mode` | `block` | `block` (IPv6 verbieten), `auto` (durch den Tunnel auf Servern, die es weiterleiten, auf den übrigen verboten) oder `off` (IPv6 nicht anfassen). `auto` hängt an den netzspezifischen Regeln des gelenkten Routings und wirkt darum bei `auto_routing`, ohne `source_network` oder ohne `routing_table` wie `block`; was ein Anbieter anbietet, hängt von seinen Servern ab ([Traffic-Routing](routing.de.md)) |
+| `killswitch` | `0` | Den geleiteten Netzen das WAN sperren, solange der Tunnel unten ist. Bei einer AdGuard-VPN-Instanz immer an, egal was gespeichert ist; ein Umzug zu oder von AdGuard VPN speichert `1` |
+| `ipv6_mode` | `block` | `block` (IPv6 verbieten), `auto` (durch den Tunnel auf Servern, die es weiterleiten, auf den übrigen verboten) oder `off` (IPv6 nicht anfassen). `auto` hängt an den netzspezifischen Regeln des gelenkten Routings und wirkt darum bei `auto_routing`, ohne `source_network` oder ohne `routing_table` wie `block`; was ein Anbieter anbietet, hängt von seinen Servern ab ([Traffic-Routing](routing.de.md)). Bei einer AdGuard-VPN-Instanz immer `block`, egal was gespeichert ist; ein Umzug zu oder von AdGuard VPN speichert `block` |
 | `require_ipv6` | `0` | Nur Server berücksichtigen, die IPv6 weiterleiten, beim Verbinden, bei der Rotation und beim Watchdog gleichermaßen. Gilt nur mit `ipv6_mode` `auto`, einem Hop-Modus, der IPv6 tragen kann, und gelenktem Routing; anderswo bleibt der Wert gespeichert, ist aber wirkungslos. Enthält die gewählten Standorte keinen solchen Server, verbindet die Instanz nicht |
-| `vpn_dns` | `off` | Resolver, solange der Tunnel oben ist: `off` (der System-Resolver) oder eine Variante, die der Anbieter erklärt. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, die Resolver der importierten Datei. Die Seite listet sie mit ihren Adressen; eine Variante, die der Anbieter nicht kennt, gilt als `off` |
+| `vpn_dns` | `off` | Resolver, solange der Tunnel oben ist: `off` (der System-Resolver) oder eine Variante, die der Anbieter erklärt. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, die Resolver der importierten Datei. AdGuard VPN: `adguard` (AdGuard DNS, blockiert Werbung und Tracker) oder `adguard_unfiltered` (AdGuard DNS ohne Filter), erreicht durch den Tunnel; eine AdGuard-VPN-Instanz braucht eine davon, `off` wird nicht angeboten, und ein Umzug zu AdGuard VPN setzt `adguard`, wenn keine gesetzt ist. Die Seite listet sie mit ihren Adressen; eine Variante, die der Anbieter nicht kennt, gilt als `off` |
 
 Ein Wert außerhalb seines Bereichs oder nicht von seiner Art fällt auf den
 Standard zurück; ein Interface-Name, der kein gültiger Interface-Name ist, auf
@@ -151,11 +153,17 @@ bei Nichtpassung auf den erklärten Standard zurück, mit einer Logzeile.
 | Option | Geltungsbereich | Standard | Bedeutung |
 |---|---|---|---|
 | `proton_app_version` | account | leer | Die Client-Version, die burrow Proton als `x-pm-appversion` sendet. Leer heißt die im Paket eingebaute Version. Muss aussehen wie `linux-vpn-gui@6.2.0` (die Zeichenkette des offiziellen Linux-Clients: Typ `gui` und die Version seiner API-Bibliothek `python-proton-vpn-api-core`, nicht der GTK-App). Wirkt sofort. Ändere sie nur, wenn Proton Anmeldungen mit Code 5003 ablehnt, „diese Version der App wird nicht mehr unterstützt“, und noch kein Paket-Update verfügbar ist; **Fetch versions** in den Details der Proton-Zeile listet, was der offizielle Client veröffentlicht hat, und nichts ändert sich, bis du eine wählst und speicherst |
+| `adguard_protocol` | instance | `http2` | Wie der Tunnel den Server erreicht: `http2` oder `http3` (QUIC, kann auf einer verlustreichen Leitung schneller sein; manche Netze blockieren es) |
+| `adguard_post_quantum` | instance | `1` | Post-Quanten-Schlüsselaustausch auf der Verbindung des Tunnels |
+| `adguard_app_version` | account | `2.12.0.3` | Die Client-Version, die burrow AdGuard sendet, wenn es die Zugangsdaten des Kontos holt; eine bis 32 Ziffern und Punkte |
 | `mullvad_port` | instance | `51820` | Der Port einer Standardverbindung (einzelner Hop): 51820 oder einer aus 53, 123, 4000–33433, 33565–51820, 52001–60000 |
 
 ## Was anderswo liegt
 
-Von burrow geschrieben, nicht von dir:
+Von burrow geschrieben, nicht von dir. Das Interface einer Instanz hat eine
+von zwei Formen, je nachdem, welche Art Tunnel ihr Anbieter betreibt.
+
+Eine WireGuard-Instanz (Proton VPN, NordVPN, Mullvad, importierte Dateien):
 
 - Am Interface der Instanz in `/etc/config/network`: `proto 'wireguard'`,
   `vpn_type 'burrow'`, `private_key`, `addresses`, `ip4table`/`ip6table`,
@@ -180,6 +188,26 @@ Von burrow geschrieben, nicht von dir:
   gewählt wurde; fehlt, wenn sie keinen Ort nannte). Ein Rollback stellt sie
   mit dem Peer und mit `burrow_country_code` und `burrow_city_code` des
   Interfaces wieder her.
+
+Eine AdGuard-VPN-Instanz:
+
+<!-- pending: the shape of a process instance's interface (the core makes the TUN itself) -->
+- Das Interface auf dem TUN-Gerät der Instanz, mit der Adresse, die burrow
+  der Instanz gegeben hat, ihrer `ip4table`, IPv6 aus und burrows Stempeln des
+  Servers. Es trägt keinen Schlüssel und kein `dns`: Das DNS der gelenkten
+  Netze leitet burrows Firewall-Tabelle in den Tunnel um.
+- Ein Abschnitt `burrowtun_<interface>`, das Gegenstück zum WireGuard-Peer:
+  der Endpoint (das Gateway der Stadt) und die Stempel des Standorts. Die
+  Zugangsdaten des Kontos werden hier nie geschrieben.
+- Die Schutzregeln, als netifd-Regeln und -Routen, gestempelt für das
+  Interface: die Lenkungsregel, dahinter je eine `prohibit`-Regel für IPv4 und
+  IPv6 und ganz unten in der Tabelle der Instanz eine Blackhole-Route, für IPv4
+  und IPv6.
+- burrows eigene Firewall-Tabelle `inet burrow` steht nicht in
+  `/etc/config/firewall`: `burrow-publish` erzeugt sie aus dieser
+  Konfiguration und lädt sie.
+
+Für beide:
 - In `/etc/config/firewall` und `/etc/config/dhcp`: Zone, Forwardings und Regeln
   des verwalteten Routings und die `dhcp`-Optionen von IPv6 `auto`, jeweils
   gestempelt mit `burrow_managed '1'`, einer `burrow_role` und dem `burrow_iface`,

@@ -1,0 +1,355 @@
+{
+	"_source": "burrow.account set_instance_account, preview and change, over the files and fakes of burrow/tests/test_process_apply.uc (ucode 24.10): \"acc1\" is an account of the fake process provider (fakeproc), \"wgacct2\" one of the WireGuard provider (local). before/after: the instance section as uci holds it.",
+	"wg-to-process": {
+		"before": {
+			"interface": "wg9",
+			"account": "wgacct2",
+			"killswitch": "0",
+			"ipv6_mode": "off",
+			"source_network": [
+				"guest"
+			],
+			"vpn_dns": "off",
+			"enabled": "1"
+		},
+		"preview": {
+			"ok": true,
+			"preview": true,
+			"plan": {
+				"set": {
+					"vpn_dns": "plain",
+					"killswitch": "1",
+					"ipv6_mode": "block",
+					"routing_table": "wg9"
+				},
+				"unset": [],
+				"notes": [
+					"the VPN DNS is now \"plain\": this provider's tunnel needs its own",
+					"the kill switch is now on: this provider's tunnel runs only with it",
+					"IPv6 is now blocked: this provider's tunnel does not carry it",
+					"the routing table is now \"wg9\", the interface's name: this provider's tunnel needs one of its own"
+				],
+				"needs": [],
+				"devices": null
+			}
+		},
+		"change": {
+			"ok": true,
+			"notes": [
+				"the VPN DNS is now \"plain\": this provider's tunnel needs its own",
+				"the kill switch is now on: this provider's tunnel runs only with it",
+				"IPv6 is now blocked: this provider's tunnel does not carry it",
+				"the routing table is now \"wg9\", the interface's name: this provider's tunnel needs one of its own"
+			]
+		},
+		"after": {
+			"interface": "wg9",
+			"account": "acc1",
+			"killswitch": "1",
+			"ipv6_mode": "block",
+			"source_network": [
+				"guest"
+			],
+			"vpn_dns": "plain",
+			"enabled": "1",
+			"routing_table": "wg9",
+			"tunnel": "process"
+		}
+	},
+	"wg-to-process-as-it-runs": {
+		"before": {
+			"interface": "wg6",
+			"account": "wgacct2",
+			"killswitch": "1",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "pv_wgs",
+			"vpn_dns": "off"
+		},
+		"preview": {
+			"ok": true,
+			"preview": true,
+			"plan": {
+				"set": {
+					"vpn_dns": "plain"
+				},
+				"unset": [],
+				"notes": [
+					"the VPN DNS is now \"plain\": this provider's tunnel needs its own"
+				],
+				"needs": [],
+				"devices": null
+			}
+		},
+		"change": {
+			"ok": true,
+			"notes": [
+				"the VPN DNS is now \"plain\": this provider's tunnel needs its own"
+			]
+		},
+		"after": {
+			"interface": "wg6",
+			"account": "acc1",
+			"killswitch": "1",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "pv_wgs",
+			"vpn_dns": "plain",
+			"tunnel": "process"
+		}
+	},
+	"refused-all-lan": {
+		"before": {
+			"interface": "wg5",
+			"account": "wgacct2",
+			"auto_routing": "1",
+			"vpn_dns": "off"
+		},
+		"preview": {
+			"ok": false,
+			"code": "invalid_input",
+			"error": "this account's tunnel cannot run on the instance as it is set up: automatic routing is not supported for a process tunnel: choose steered routing; nothing was changed",
+			"stage": 0,
+			"problems": [
+				"automatic routing is not supported for a process tunnel: choose steered routing",
+				"at least one source network to steer is needed"
+			]
+		}
+	},
+	"refused-no-network": {
+		"before": {
+			"interface": "wg4",
+			"account": "wgacct2",
+			"source_network": [],
+			"routing_table": "pv_wgn"
+		},
+		"preview": {
+			"ok": false,
+			"code": "invalid_input",
+			"error": "this account's tunnel cannot run on the instance as it is set up: at least one source network to steer is needed; nothing was changed",
+			"stage": 0,
+			"problems": [
+				"at least one source network to steer is needed"
+			]
+		}
+	},
+	"refused-system-table": {
+		"before": {
+			"interface": "wg3",
+			"account": "wgacct2",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "main"
+		},
+		"preview": {
+			"ok": false,
+			"code": "invalid_input",
+			"error": "this account's tunnel cannot run on the instance as it is set up: routing table main is one of the router's own tables (main, local, default, unspec): a table of its own is needed; nothing was changed",
+			"stage": 0,
+			"problems": [
+				"routing table main is one of the router's own tables (main, local, default, unspec): a table of its own is needed"
+			]
+		}
+	},
+	"refused-shared-table": {
+		"before": {
+			"interface": "wg2",
+			"account": "wgacct2",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "200"
+		},
+		"preview": {
+			"ok": false,
+			"code": "invalid_input",
+			"error": "this account's tunnel cannot run on the instance as it is set up: routing table 200 is also used by instance other; nothing was changed",
+			"stage": 0,
+			"problems": [
+				"routing table 200 is also used by instance other"
+			]
+		}
+	},
+	"refused-nohostroute": {
+		"before": {
+			"interface": "wgh0",
+			"account": "wgacct2",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "pv_wgh"
+		},
+		"preview": {
+			"ok": false,
+			"code": "invalid_input",
+			"error": "this account's tunnel cannot run on the instance as it is set up: nohostroute is not supported for a process tunnel: its endpoint is always routed by burrow; nothing was changed",
+			"stage": 0,
+			"problems": [
+				"nohostroute is not supported for a process tunnel: its endpoint is always routed by burrow"
+			]
+		}
+	},
+	"refused-manual-routes": {
+		"before": {
+			"interface": "wgr0",
+			"account": "wgacct2",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "pv_wgr"
+		},
+		"preview": {
+			"ok": false,
+			"code": "invalid_input",
+			"error": "this account's tunnel cannot run on the instance as it is set up: routes or rules of your own on interface wgr0 (manual routing) are not supported for a process tunnel; nothing was changed",
+			"stage": 0,
+			"problems": [
+				"routes or rules of your own on interface wgr0 (manual routing) are not supported for a process tunnel"
+			]
+		}
+	},
+	"process-to-wg": {
+		"before": {
+			"interface": "pv_main",
+			"account": "acc1",
+			"enabled": "0",
+			"tunnel": "process",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "pv_main",
+			"routing_mode": "steered",
+			"vpn_dns": "plain"
+		},
+		"preview": {
+			"ok": true,
+			"preview": true,
+			"plan": {
+				"set": {
+					"vpn_dns": "standard",
+					"killswitch": "1"
+				},
+				"unset": [],
+				"notes": [
+					"the VPN DNS is now \"standard\"",
+					"the kill switch stays on, as the tunnel ran with it"
+				],
+				"needs": [],
+				"devices": null
+			}
+		},
+		"change": {
+			"ok": true,
+			"notes": [
+				"the VPN DNS is now \"standard\"",
+				"the kill switch stays on, as the tunnel ran with it"
+			]
+		},
+		"after": {
+			"interface": "pv_main",
+			"account": "wgacct2",
+			"enabled": "0",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "pv_main",
+			"routing_mode": "steered",
+			"vpn_dns": "standard",
+			"killswitch": "1"
+		}
+	},
+	"_caps": {
+		"fakeproc": {
+			"login": "device_code",
+			"tunnel": {
+				"kind": "process",
+				"engine": "trusttunnel"
+			},
+			"hop_modes": [
+				{
+					"id": "standard",
+					"entry": "none",
+					"ipv6": false
+				}
+			],
+			"ipv6": "none",
+			"dns": [
+				{
+					"id": "plain",
+					"v4": [
+						"198.51.100.53"
+					]
+				}
+			],
+			"device_limit": null,
+			"servers_need_login": true,
+			"features": [],
+			"options": [
+				{
+					"name": "speed",
+					"scope": "instance",
+					"type": "enum",
+					"values": [
+						"fast",
+						"slow"
+					],
+					"default": "fast"
+				}
+			]
+		},
+		"local": {
+			"login": "none",
+			"hop_modes": [
+				{
+					"id": "standard",
+					"entry": "none",
+					"ipv6": true
+				},
+				{
+					"id": "double",
+					"entry": "fixed",
+					"ipv6": false
+				},
+				{
+					"id": "multi",
+					"entry": "select",
+					"ipv6": true
+				}
+			],
+			"ipv6": "per_server",
+			"dns": [
+				{
+					"id": "standard",
+					"v4": [
+						"10.64.0.1"
+					],
+					"v6": [
+						"fd64::1"
+					]
+				},
+				{
+					"id": "filtered",
+					"v4": [
+						"10.64.0.3"
+					]
+				},
+				{
+					"id": "assigned",
+					"from_registration": true
+				}
+			],
+			"device_limit": null,
+			"key_source": "core",
+			"servers_need_login": false,
+			"features": [
+				"p2p",
+				"streaming",
+				"free"
+			],
+			"options": []
+		}
+	}
+}

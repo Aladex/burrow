@@ -9,15 +9,17 @@ VPN service is useful without a web interface and the page stays a thin
 frontend:
 
 - **`burrow`** — the core. ucode + procd + an rpcd/ubus object. Everything that
-  is the same for every service: instances, the WireGuard interface and peer,
-  server selection and rotation, the watchdog, handshake verification, the
-  server-list cache, routing, the kill switch, IPv6 policy, the DNS override,
-  key registrations and their renewal, and the secret stores. Works from the
-  command line and over ubus with no LuCI installed.
+  is the same for every service: instances and their tunnels (the two kinds
+  below), server selection and rotation, the watchdog, the check that a new
+  tunnel carries traffic, the server-list cache, routing, the kill switch,
+  IPv6 policy, the VPN DNS, key registrations and credentials and their
+  renewal, and the secret stores. Works from the command line and over ubus
+  with no LuCI installed.
 - **`burrow-<id>`** — one per service: `burrow-proton`, `burrow-nord`,
-  `burrow-mullvad`, `burrow-wireguard`. A provider is a translator between
-  its service's API and the shapes the core understands: sign-in, the server
-  list, the key, the peer for a server. It never touches UCI, files or the
+  `burrow-mullvad`, `burrow-wireguard`, `burrow-adguard`. A provider is a
+  translator between its service's API and the shapes the core understands:
+  sign-in, the server list, the key or the credentials, the tunnel for a
+  server. It never touches UCI, files or the
   network except through the context the core hands it, and it ships its own
   LuCI plugin (the sign-in form, labels, settings) as plain files under the
   web root, inert without LuCI.
@@ -29,6 +31,66 @@ frontend:
 The boundary is written down as the [provider contract](provider-contract.md),
 and it exists as code too: `contract.uc` validates every provider module
 before the core loads it, and a test suite every provider must pass.
+
+## Two kinds of tunnel
+
+A provider declares which kind of tunnel its service needs, and the core runs
+it; the provider never starts a process or touches an interface itself.
+
+- **WireGuard** (Proton VPN, NordVPN, Mullvad, imported `.conf` files): a
+  netifd interface `proto wireguard` and its peer. The kernel carries the
+  traffic; liveness is the WireGuard handshake.
+- **A process tunnel** (AdGuard VPN): a userspace engine, the open TrustTunnel
+  client from the package `trusttunnel-client`, on a TUN device that burrow
+  owns. The provider renders nothing executable: it returns the endpoint and
+  the account's credentials, and the core's engine driver writes the engine's
+  configuration with the safety settings forced (the engine's own kill switch
+  on, no exclusions, no DNS of its own). The engine runs:
+  - as the unprivileged user `burrowtun`, with no capabilities, on a TUN
+    owned by that user;
+  - under procd, as an instance of the service `burrow-engines`;
+  - confined by burrow's own firewall table `inet burrow`, whose egress filter
+    lets packets of that user out only to its endpoint, through the uplink it
+    was started on.
+
+  burrow never reads the engine's exit code or its own health check: liveness
+  is a probe burrow sends through the tunnel itself.
+
+**The protected profile.** A process tunnel runs only as steered routing with
+its guards in place, so that its networks never reach the internet any other
+way, not even while the engine starts, stops, reconnects or crashes:
+
+- the networks it carries are the ones ticked under **Steered networks**,
+  each admitted first (a LAN-side network on a device of its own, not part of
+  any uplink's stack: the uplink's bridge, VLAN parent or Wi-Fi station is
+  refused);
+- a routing table of its own, the kill switch on and IPv6 blocked, whatever
+  the stored options say;
+- the guards (the steering rule, a `prohibit` rule behind it for IPv4 and
+  IPv6, a blackhole floor in the table, a forward chain that lets a guarded
+  network forward only into its tunnel and back, and its DNS redirected into
+  the tunnel, see [Traffic routing](routing.md#adguard-vpn-the-process-tunnel))
+  are loaded and confirmed before anything connects, and stay until the
+  instance is disabled or deleted.
+
+**One writer.** `burrow-publish` (`/usr/libexec/burrow-publish`) is the only
+program that loads `inet burrow` and tells procd which engines to run. Every
+change goes through it in one order: the networks admitted, the table
+rendered and loaded as one batch, then the engines. At boot
+`/etc/init.d/burrow-tunnel` (START 19, before the firewall and the network)
+runs it once from the committed configuration, so the guards are in the
+kernel before any network comes up. On a router without process tunnels it
+loads nothing.
+
+**Flow offloading.** With software or hardware flow offloading on, flows
+offloaded before a network was guarded keep their cached path until the
+flowtable is rebuilt. So the first activation of a network (and every boot)
+reloads the firewall once and waits until no offloaded flow of that network is
+left; only then may it forward into its tunnel. During that one firewall
+reload, normally under two seconds, packets of flows offloaded before it keep
+their old path: that is the remaining window, and it ends with the reload.
+Vendor accelerators outside nftables flowtables (out-of-tree NSS or SFE
+stacks) are not detected and not covered.
 
 ## Processes
 
@@ -74,7 +136,11 @@ without releasing one cannot block the next one for good.
 | `/etc/burrow/accounts/<account>.meta` | the plan tier last read for an account of a provider whose plans differ (Proton), no secrets | yes |
 | `/etc/burrow/accounts/deleted` | the ids of deleted accounts, never given out again | yes |
 | `/etc/burrow/registrations.json` | the core's record of each instance's key registration: addresses, DNS, serial or device id, expiry, renewal time | yes |
-| `/etc/config/network` | the WireGuard interface (`private_key`, addresses) and its peer; the routing rules, the endpoint guard, `tunlink` | with the rest of the config |
+| `/etc/config/network` | a WireGuard instance's interface (`private_key`, addresses) and its peer; a process instance's interface and its `burrowtun_<interface>` section (endpoint and stamps, no secrets); the routing rules, the guards' rules and blackhole routes, the endpoint guard, `tunlink` | with the rest of the config |
+| `/etc/burrow/tunnels.json` | which engines burrow started and owns, so that one is never lost track of across a crash or a reboot | yes |
+| `/etc/burrow/nft/` | a copy of the last `inet burrow` batch, for diagnosis only; boot renders from the configuration | yes |
+| `/tmp/burrow-tunnel/` | the process tunnels' run directory: what was published (`pubstate.json`), each instance's intent and probe record, the engines' configurations (readable by `burrowtun`, written by root only) | no |
+| nft table `inet burrow` | the process tunnels' guards, the DNS redirect and the engine egress filter, loaded by `burrow-publish` | rebuilt at boot from the config |
 | `/etc/config/firewall`, `/etc/config/dhcp`, `/etc/iproute2/rt_tables` | the objects of managed routing and IPv6 `auto`, stamped | with the rest of the config |
 | `/tmp/burrow/burrow_servers_<id>.json`, `/tmp/burrow/burrow_servers_acct_<account>.json` | one server list per provider, shared by its accounts, or per account for a provider whose list is the account's own (`burrow-wireguard`); `cache_dir` when set | no, rebuilt |
 | `/tmp/burrow/` | the package's private directory (root's, `0700`): fetch progress, apply progress, rotation and watchdog timers, park records, reloads still owed, locks | no |
@@ -84,13 +150,14 @@ stay out of config diffs and of backups other than sysupgrade's own.
 
 ## Sign-in
 
-Four kinds, declared by the provider:
+Five kinds, declared by the provider:
 
 | Kind | Provider | What happens |
 |---|---|---|
 | `browser_srp` | Proton VPN | The browser runs SRP-6a (and bcrypt for the account's SRP version) with native `BigInt`, because the router's ucode cannot do 2048-bit modular exponentiation, and the router only relays the HTTP steps. The password never reaches the router. A two-factor code, when the account has one, is a second step. Afterwards the router keeps the session alive on its own (a 30-day horizon, rotating refresh tokens) |
 | `token` | NordVPN | The access token from the dashboard is checked once against the service and kept root-only as the session. It is what fetches the account's key for every instance |
 | `account_number` | Mullvad | The account number is exchanged for an access token the daemon renews; the number is the session. Paid time left is the account's, not the session's, and is reported as such |
+| `device_code` | AdGuard VPN | The router asks AdGuard for a code; the page shows it with a link to AdGuard's sign-in page, where you confirm it with your AdGuard account. The router polls until the code is confirmed (the page or, once it is closed, the daemon) and keeps the access token AdGuard gives, root-only. The password is never entered on the router. There is no refresh token: the session lasts as long as AdGuard's token does |
 | `none` | `burrow-wireguard` | No sign-in: nothing to sign in to. An account is still added, of the `wireguard` provider, and the `.conf` is imported into it through a write method of the provider |
 
 Sign-ins belong to accounts: a router may hold several accounts of one
@@ -100,9 +167,9 @@ server list, fetched with the highest plan among them; each account is
 offered only the servers its own plan includes. A `burrow-wireguard` account
 keeps a list of its own: what was imported into it.
 
-## Keys
+## Keys and credentials
 
-The key belongs to the instance, not to the server: it is registered once and
+For a WireGuard instance the key belongs to the instance, not to the server: it is registered once and
 renewed in place, and apply and rotation only ever change the peer, which the
 provider builds offline for each candidate. Who makes the key is the
 provider's to say:
@@ -130,8 +197,13 @@ provider's to say:
   that is imported at the time — the same key, unless it was replaced in the
   meantime ([Usage](usage.md#wireguard-configurations)), in which case the
   new key, addresses and DNS reach the interface at that renewal.
+- **AdGuard VPN** has no key. An account holds a `vpn_token` and a pair of
+  proxy credentials valid for a week, fetched per account and shared by its
+  instances; burrow fetches a new pair two days before the old one expires.
+  The engine's configuration carries the pair; it is written root-owned and
+  readable by the engine user only, and deleted when its engine stops.
 
-For every provider the order is the same: register first, record it, then put
+For every WireGuard provider the order is the same: register first, record it, then put
 the key on the interface; a failed registration never leaves an orphaned key.
 The private key stays on the interface in `/etc/config/network`, as every other
 WireGuard key on OpenWrt does, and nowhere else in the core's own state: the
@@ -168,6 +240,12 @@ the status.
   a provider's own methods are exposed as `provider_rpc` (read) and
   `provider_rpc_write` (write), and each relay refuses a method of the other
   access level.
+- **An engine is confined.** A process tunnel's engine runs as `burrowtun`
+  with no capabilities, its configuration and run directory are root's, and
+  `inet burrow` lets that user's packets out only to the endpoint. The core
+  checks that no other account of the router can act as the owner of a
+  directory it keeps engine files under (see
+  [Installation](installation.md#a-root-filesystem-not-owned-by-root)).
 - **Only stamped objects are touched.** Routing and firewall changes carry
   `burrow_managed` and the interface they belong to; anything unstamped is
   yours and stays.
@@ -181,7 +259,25 @@ the status.
 
 ## Limits
 
-- WireGuard only: no OpenVPN, no IKEv2, no Stealth, no obfuscated servers.
+- Protocols are the providers': WireGuard for Proton VPN, NordVPN, Mullvad
+  and imported files, TrustTunnel (HTTP/2 or HTTP/3 over TLS) for AdGuard
+  VPN. No
+  OpenVPN, no IKEv2, no Stealth, no obfuscated servers.
+- A process tunnel (AdGuard VPN), in this first version:
+  - steered routing only, never the whole LAN (`auto_routing`), and never a
+    network that carries the uplink or shares its device or bridge;
+  - no IPv6 inside the tunnel: it is blocked for the networks it carries;
+  - the steered networks cannot reach the router's other LANs, and the
+    router's local names (`*.lan`) do not resolve for them: their DNS goes
+    into the tunnel;
+  - uplinks: Ethernet (also under VLANs, bridges and bonds), PPPoE, LTE
+    modems, DS-Lite, MAP-E and IPIP work; 6in4/6rd, 464XLAT, L2TP, PPTP,
+    another tunnel as the uplink (no chaining through a WireGuard instance),
+    an IPv6-only uplink and mwan3 do not, and the status names the uplink;
+  - one location is a city of the service, behind which AdGuard balances its
+    servers; a specific server cannot be chosen;
+  - flow offloading: the one-reload window above; vendor accelerators outside
+    nftables are not covered.
 - One hop mode per instance, each a separate fleet; a Tor exit or a Secure
   Core server is never chosen by accident and no mode falls back to another.
 - Mullvad's nested multihop (two peers on one interface) is outside the
