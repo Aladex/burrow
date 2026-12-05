@@ -197,8 +197,12 @@ jobs:
         run: |
           sudo apt-get install -y nftables=1.0.9-1ubuntu0.1 socat=1.8.0.0-4ubuntu0.1 \
             wireguard-tools=1.0.20210914-1ubuntu4
-          sudo env UCODE="$UCODE_DIR/build/ucode" UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
-            timeout -k 10 600 sh burrow/tests/netns/run.sh
+          # bash over /bin/sh, as for the unit tests: the bounded commands
+          # under test need `read -t`.
+          sudo unshare --mount --propagation private sh -c '
+            mount --bind /usr/bin/bash /bin/sh &&
+            exec env UCODE="$1" UCODE_EXTRA_L="$2" timeout -k 10 600 sh burrow/tests/netns/run.sh' \
+            sh "$UCODE_DIR/build/ucode" "$UCODE_DIR/build/*.so"
       # The engine runtime as the engine user: the run directory and the
       # configuration with real owners and modes, a stand-in for the engine
       # binary (built from tests/engine/standin.c with the runner's cc)
@@ -211,8 +215,12 @@ jobs:
       # unshare and chroot come with the pinned runner image.
       - name: Engine runtime as the engine user
         run: |
-          sudo env UCODE="$UCODE_DIR/build/ucode" UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
-            timeout -k 10 300 sh burrow/tests/engine/run.sh
+          # bash over /bin/sh, as above; the test's fresh root takes /usr
+          # recursively, the bound /bin/sh with it.
+          sudo unshare --mount --propagation private sh -c '
+            mount --bind /usr/bin/bash /bin/sh &&
+            exec env UCODE="$1" UCODE_EXTRA_L="$2" timeout -k 10 300 sh burrow/tests/engine/run.sh' \
+            sh "$UCODE_DIR/build/ucode" "$UCODE_DIR/build/*.so"
       - name: Build libubox and the same ucode with uloop
         run: |
           # burrow-service runs on uloop; how it answers SIGTERM is only seen
