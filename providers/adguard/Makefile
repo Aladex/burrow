@@ -65,6 +65,19 @@ endef
 define Package/burrow-adguard/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+# The feed's own trusttunnel package already installed (opkg checks only the
+# Conflicts of the package it installs, so it may have come after an earlier
+# version of this one): said here, and the core does not start the engine
+# while it is installed. Installed is what opkg or apk records, or its init
+# script.
+for f in /usr/lib/opkg/info/trusttunnel.control /lib/apk/packages/trusttunnel.list /etc/init.d/trusttunnel; do
+	if [ -e "$$f" ] || [ -L "$$f" ]; then
+		msg="burrow-adguard: the trusttunnel package is installed and conflicts with it: the instances of this provider do not start until it is removed (opkg remove trusttunnel, or apk del trusttunnel)"
+		echo "$$msg" >&2
+		logger -t burrow-adguard "$$msg" 2>/dev/null
+		break
+	fi
+done
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
 if [ ! -e /etc/burrow/uninstalling ] && /etc/init.d/burrow running >/dev/null 2>&1; then
 	/etc/init.d/burrow restart >/dev/null 2>&1

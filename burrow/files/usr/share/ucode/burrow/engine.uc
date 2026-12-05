@@ -182,6 +182,39 @@ function binary_id(path) {
 	return { dev: sprintf('%d:%d', s.dev.major, s.dev.minor), inode: s.inode, size: s.size, mtime: s.mtime };
 }
 
+// ── packages that conflict with an engine ───────────────────────────────
+
+// Where an installed package shows, relative to the root: what opkg records
+// (info/<pkg>.control), what OpenWrt records for apk (packages/<pkg>.list),
+// and the package's init script, which a forced or partial removal may
+// leave running. Its configuration is not one: a removal may leave it
+// behind.
+const PACKAGE_MARKS = [ '/usr/lib/opkg/info/%s.control', '/lib/apk/packages/%s.list', '/etc/init.d/%s' ];
+
+// Why engine driver `drv` must not run, or null: a package it conflicts
+// with (its `conflicts`) is installed, or whether it is cannot be told.
+// With no driver, every driver's conflicts count.
+function conflict_why(drv) {
+	let names = [];
+	for (let d in (drv != null) ? [ drv ] : map(keys(DRIVERS), (k) => DRIVERS[k]))
+		for (let n in (d.conflicts || []))
+			if (index(names, n) < 0)
+				push(names, n);
+	let root = getenv('BURROW_TEST_ROOT') || '';
+	for (let n in names)
+		for (let m in PACKAGE_MARKS) {
+			let p = sprintf(m, n);
+			if (lstat(root + p) != null)
+				return sprintf('the %s package is installed (%s); it runs the same client with routing and a ' +
+					'firewall of its own, which conflict with burrow\'s: remove it (opkg remove %s, or apk del %s)',
+					n, p, n, n);
+			let e = error();
+			if (e != 'No such file or directory')
+				return sprintf('whether the %s package is installed cannot be told: %s: %s', n, p, e || 'unknown error');
+		}
+	return null;
+}
+
 // ── accounts ────────────────────────────────────────────────────────────
 
 // { uid, gid } of user `name` from passwd, or null.
@@ -918,7 +951,7 @@ function stop(spec, sio) {
 
 return {
 	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, io,
-	driver, sha256, canonical, gen, binary_id, account, group_gid, preflight, post_start,
+	driver, sha256, canonical, gen, binary_id, conflict_why, account, group_gid, preflight, post_start,
 	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
 	alive_why, named_why, instance_dir_state, has_configs, tun_state,
 	is_gen

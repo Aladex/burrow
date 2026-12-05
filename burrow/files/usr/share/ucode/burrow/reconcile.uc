@@ -22,8 +22,10 @@
 //           its MTU;
 //        7. backed off: the intent names the generation it holds out (the
 //           one rules 8 and 9 would run), none when they could run none;
-//        8. the provider or its credentials unavailable: the generation that
-//           runs is kept while it runs (render_unavailable), else stop;
+//        8. a package that conflicts with the engine installed (it stops a
+//           generation that runs, too); the provider or its credentials
+//           unavailable: the generation that runs is kept while it runs
+//           (render_unavailable), else stop;
 //        9. otherwise run = true, with the rendered generation.
 //   4. Write the intent, with the generation's configuration written as
 //      burrow.engine write_config leaves it (re-written when it is missing,
@@ -72,6 +74,7 @@ const io = {
 			settings: (type(r) == 'object') ? r.s : null }, []);
 	},
 	binary_id: function(path) { return E.binary_id(path); },
+	conflict: function(drv) { return E.conflict_why(drv); },
 	// The IPv4 resolver the instance's DNS variant names, or null.
 	dns4: function(uci, name) {
 		let r = require('burrow.instance').resolve(uci, name);
@@ -292,7 +295,14 @@ function decide(uci, name) {
 	let backed = type(inst.backoff_until) == 'int' && inst.backoff_until > io.now();
 	let held_out = (why, g) => (why != null && backed) ? stop(BACKED_OFF) : (g != null) ? stop(BACKED_OFF, { gen: g }) :
 		stop(why);
-	// 8.
+	// 8. A package that conflicts with the engine (the feed's own
+	// trusttunnel, which opkg lets in after burrow-adguard) stops it
+	// outright, a generation that runs included: the claims are published
+	// and activated, so the networks stay cut off until it is removed.
+	let drv = caps ? E.driver(C.tunnel_kind(caps) == 'process' ? caps.tunnel.engine : null) : null;
+	let conflict = io.conflict(drv);
+	if (conflict != null)
+		return stop('conflicting package: ' + conflict);
 	let live = (type(inst.engine) == 'object' && inst.engine.gen == prev.gen && prev.run === true) ? prev : null;
 	let unavailable = function(reason) {
 		if (backed)
@@ -307,7 +317,6 @@ function decide(uci, name) {
 		return { run: true, reason: 'render_unavailable: ' + reason, intent: live, iface: iface, kept: true,
 			changed: false, pub: pub, committed: committed };
 	};
-	let drv = caps ? E.driver(C.tunnel_kind(caps) == 'process' ? caps.tunnel.engine : null) : null;
 	if (drv == null)
 		return unavailable('the provider is unavailable');
 	let cr = io.credentials(pr.provider, name, uci);

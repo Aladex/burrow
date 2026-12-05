@@ -79,11 +79,18 @@ printf 'root:x:0:0:root:/root:/bin/ash\nburrowtun:x:%s:%s:burrowtun:/var:/bin/fa
 
 # ip as burrow sees it: veth and dummy devices are physical ports, with no
 # kind and no parent (the kernel names a veth's peer, in another namespace,
-# as its link).
+# as its link). A veth named like a Wi-Fi interface (phyN-apM, phyN-staM)
+# has no kind at all, as a wireless device has none: only a bridge port's
+# data, or no linkinfo when it is in no bridge.
 cat > "$W/bin/ip" <<EOF
 #!/bin/sh
 if [ "\$1 \$2 \$3 \$4 \$5" = "-d -j link show dev" ]; then
 	out=\$("$REAL_IP" "\$@") || exit \$?
+	case "\$6" in
+	phy[0-9]*-*)
+		echo "\$out" | sed -e 's/"link":"[^"]*",//g' -e 's/"linkinfo":{"info_kind":"veth"},//' -e 's/"info_kind":"veth",//'
+		exit 0 ;;
+	esac
 	case "\$out" in
 	*'"info_kind":"veth"'*|*'"info_kind":"dummy"'*)
 		echo "\$out" | sed -e 's/"link_netnsid":[0-9]*,//g' -e 's/"link_index":[0-9]*,//g' \
@@ -1537,6 +1544,74 @@ nsx wan ip route replace 192.0.0.6/32 dev ipipw
 sleep 0.2
 matrix 'IPIP' ipip ipip-wan
 teardown ipip-wan eth1
+
+# ════════════════════════════════════════════════════════════════════════
+# Claim admission over Wi-Fi and a VLAN-filtering bridge, as on a router
+# whose guest bridge holds a VLAN of the LAN bridge and an access point:
+# br-wl filters VLANs over lan7 and two access points, br-wl.40 is its VLAN
+# 40, and the guest bridge br-wg holds br-wl.40 and a third access point.
+# The bridges, the VLAN and the kernel's answers about them are real. The
+# Wi-Fi devices are veths named like them (see the ip wrapper above), sysfs
+# says they are wireless (phy80211, under BURROW_TEST_ROOT), and their modes
+# come from the nl80211 stand-in: the kernel here has no Wi-Fi to ask.
+# A travel setup's way out, the station phy0-sta0, sits in a relay bridge.
+# ════════════════════════════════════════════════════════════════════════
+echo "── [$(date +%s)] claim admission over Wi-Fi and a VLAN-filtering bridge"
+ip link add br-wl type bridge vlan_filtering 1
+ip link add br-wg type bridge
+ip link add br-ws type bridge
+for d in lan7 phy0-ap0 phy1-ap0 phy0-ap1 phy0-sta0; do
+	ip link add "$d" type veth peer name "x-$d"
+	mkdir -p "$W/root/sys/class/net/$d"
+done
+for d in phy0-ap0 phy1-ap0 phy0-ap1 phy0-sta0; do mkdir -p "$W/root/sys/class/net/$d/phy80211"; done
+for d in lan7 phy0-ap0 phy1-ap0; do ip link set "$d" master br-wl; done
+ip link add link br-wl name br-wl.40 type vlan id 40
+ip link set br-wl.40 master br-wg
+ip link set phy0-ap1 master br-wg
+ip link set phy0-sta0 master br-ws
+for d in br-wl br-wl.40 br-wg br-ws lan7 phy0-ap0 phy1-ap0 phy0-ap1 phy0-sta0; do ip link set "$d" up; done
+printf '{ "phy0-ap0": 3, "phy1-ap0": 3, "phy0-ap1": 3, "phy0-sta0": 2 }\n' > "$W/nl80211.json"
+cat > "$W/uci.json" <<'EOF'
+{ "burrow": { "main": { ".type": "instance", "interface": "pv_main", "enabled": "1", "tunnel": "process",
+   "source_network": [ "wlguest" ], "routing_table": "100" } },
+  "network": {
+   "wlguest": { ".type": "interface", "proto": "static", "device": "br-wg", "ipaddr": "192.168.40.1/24" },
+   "relay": { ".type": "interface", "proto": "static", "device": "br-ws", "ipaddr": "10.60.0.1/24" },
+   "wwan": { ".type": "interface", "proto": "dhcp" } },
+  "firewall": { "zg": { ".type": "zone", "name": "guest", "network": [ "wlguest", "relay" ] },
+   "zw": { ".type": "zone", "name": "wan", "masq": "1", "network": [ "wwan" ] } }, "dhcp": {} }
+EOF
+# admit DUMP: claim admission of wlguest and relay, netifd answering DUMP.
+admit() {
+	echo "$1" > "$W/dump.json"
+	NL80211_MODES="$W/nl80211.json" pub_env -D cmd=admit -D inst=main -D nets=wlguest,relay
+}
+WLG='{ "interface": "wlguest", "up": true, "proto": "static", "l3_device": "br-wg", "device": "br-wg" }'
+A=$(admit "{ \"interface\": [ $WLG ] }")
+case "$A" in
+	*'"admitted": [ { "net": "wlguest", "device": "br-wg" } ]'*) ok 'Wi-Fi: the guest bridge over br-wl.40 and an access point is admitted' ;;
+	*) fail 'Wi-Fi: the guest bridge over br-wl.40 and an access point is admitted' "$A" ;;
+esac
+case "$A" in
+	*'br-ws is built on phy0-sta0, which is a Wi-Fi station'*) ok 'Wi-Fi: a bridge over a station whose network is down is refused, as a station' ;;
+	*) fail 'Wi-Fi: a bridge over a station whose network is down is refused, as a station' "$A" ;;
+esac
+A=$(admit "{ \"interface\": [ $WLG, { \"interface\": \"wwan\", \"up\": true, \"proto\": \"dhcp\", \"l3_device\": \"phy0-sta0\", \"device\": \"phy0-sta0\" } ] }")
+case "$A" in
+	*'"admitted": [ { "net": "wlguest", "device": "br-wg" } ]'*'phy0-sta0, the device of uplink wwan'*)
+		ok 'Wi-Fi: with the station up as the way out, the guest is admitted and the relay bridge refused, naming the uplink' ;;
+	*) fail 'Wi-Fi: with the station up as the way out, the guest is admitted and the relay bridge refused, naming the uplink' "$A" ;;
+esac
+printf '{ "phy0-ap0": 3, "phy1-ap0": 7, "phy0-ap1": 3, "phy0-sta0": 2 }\n' > "$W/nl80211.json"
+A=$(admit '{ "interface": [] }')
+case "$A" in
+	*'br-wg is built on phy1-ap0, which is a Wi-Fi device in mesh point mode'*)
+		ok 'Wi-Fi: a mesh point among the ports of the VLAN-filtering bridge refuses the guest above it' ;;
+	*) fail 'Wi-Fi: a mesh point among the ports of the VLAN-filtering bridge refuses the guest above it' "$A" ;;
+esac
+for d in br-wg br-ws br-wl.40 br-wl lan7 phy0-ap0 phy1-ap0 phy0-ap1 phy0-sta0; do ip link del "$d" 2>/dev/null; done
+rm -rf "$W/root/sys"
 
 # ── a process tunnel end to end ─────────────────────────────────────────
 # From its draft to the package's removal, through rpcd and the daemon's

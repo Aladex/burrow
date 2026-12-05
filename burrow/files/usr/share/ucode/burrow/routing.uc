@@ -700,8 +700,12 @@ const UPLINK_PROTOS = [
 // both passed a top-level check and displaced the lost DS-Lite default (the
 // gate reproduced both on real devices). So the rule is applied to the whole
 // stack — see stack_refusal().
+//
+// 'wlan' is not a kernel kind: it is what link_info() reports for a wireless
+// device, which has none. Which Wi-Fi devices a claim may stand on is decided
+// by their mode (claim_admission).
 const UPLINK_KINDS = [ '', 'vlan', 'bridge', 'macvlan', 'bond', 'dsa', 'ppp',
-	'ip6tnl', 'sit', 'ipip', 'wwan', 'rmnet' ];
+	'ip6tnl', 'sit', 'ipip', 'wwan', 'rmnet', 'wlan' ];
 
 // Kinds that carry traffic through every one of their ports, so every port
 // is part of the stack.
@@ -721,6 +725,62 @@ const MAX_STACK = 8;
 // Reported once per process: an ip that cannot answer in JSON makes every
 // device unidentifiable, and saying so per device would bury the cause.
 let nojson_reported = false;
+
+// Where the kernel's network devices are in sysfs; BURROW_TEST_ROOT
+// relocates it for the offline suite.
+const NET_SYSFS = (getenv('BURROW_TEST_ROOT') || '') + '/sys/class/net/';
+// OpenWrt's names for Wi-Fi interfaces (wlan0, wlan0-1, phy0-ap0,
+// phy1-sta0, phy0-ap3.sta1): the fallback when sysfs cannot be read.
+const WIFI_NAME = /^(wlan[0-9]|phy[0-9]+-(ap|sta)[0-9])/;
+
+// Whether the kernel's sysfs reports `dev` as a wireless device (mac80211's
+// phy80211 link, or cfg80211's wireless directory): true or false, or null
+// when sysfs has no entry for it to ask.
+function wireless(dev) {
+	if (stat(NET_SYSFS + dev) == null)
+		return null;
+	return stat(NET_SYSFS + dev + '/phy80211') != null || stat(NET_SYSFS + dev + '/wireless') != null;
+}
+
+// The kernel's interface types (NL80211_IFTYPE_*) a claimed stack may hold:
+// an access point, and the per-station interface of a WDS (four-address)
+// access point. The names of the others, for the refusal.
+const WIFI_STATION_TYPES = [ 2, 8 ];
+const WIFI_TYPE_NAMES = { '1': 'ad-hoc', '5': 'WDS', '6': 'monitor', '7': 'mesh point', '9': 'P2P group owner',
+	'10': 'P2P device', '11': 'OCB', '12': 'NAN' };
+
+// Why Wi-Fi device `dev` may not be part of a claimed stack, as a predicate
+// ("is a Wi-Fi station ..."), or null when the kernel reports it as an access
+// point. Its mode is the kernel's answer through nl80211 (ucode-mod-nl80211,
+// which OpenWrt's Wi-Fi scripts already use, so it is there wherever Wi-Fi
+// is): not the configuration's, which a WDS access point's per-station
+// interfaces are not in. Loaded when first needed, so that routing.uc still
+// loads where it is missing; then no Wi-Fi device is admitted.
+function wifi_refusal(dev) {
+	// A module that cannot be loaded throws; one whose loading failed before
+	// may also come back from require()'s cache as null.
+	let nl = null;
+	try {
+		nl = require('nl80211');
+	} catch (e) {
+		nl = null;
+	}
+	if (type(nl) != 'object' || type(nl.request) != 'function')
+		return 'is a Wi-Fi device whose mode cannot be read: the ucode nl80211 module (ucode-mod-nl80211) ' +
+			'is not installed';
+	let r = nl.request(nl.const.NL80211_CMD_GET_INTERFACE, 0, { dev: dev });
+	if (type(r) != 'object' || type(r.iftype) != 'int') {
+		let e = nl.error();
+		return 'is a Wi-Fi device whose mode the kernel did not report' + (e ? ' (' + e + ')' : '');
+	}
+	if (r.iftype == nl.const.NL80211_IFTYPE_AP || r.iftype == nl.const.NL80211_IFTYPE_AP_VLAN)
+		return null;
+	if (index(WIFI_STATION_TYPES, r.iftype) >= 0)
+		return 'is a Wi-Fi station (a client of another access point): it joins another network, ' +
+			'which may be the router\'s way out';
+	return 'is a Wi-Fi device in ' + (WIFI_TYPE_NAMES['' + r.iftype] || 'type ' + r.iftype) +
+		' mode, not an access point';
+}
 
 // What the kernel says about `dev`: { kind, link, foreign, remote }, or null
 // when it cannot be established (no such device, `ip` failing or printing
@@ -753,6 +813,13 @@ function ip_json(argv) {
 	}
 }
 
+//
+// A device with no kind of its own (a physical port, a Wi-Fi interface) has
+// no linkinfo at all, or, when it is a port of a bridge or bond, linkinfo
+// with only the port's data (info_slave_kind). Wireless devices are told
+// apart by sysfs (see wireless()) and reported with kind 'wlan'. A port with
+// no kind that sysfs cannot vouch for is not established: it may be a Wi-Fi
+// station, and only the name would be left to go by.
 function link_info(dev) {
 	let j = ip_json([ '-d', '-j', 'link', 'show', 'dev', dev ]);
 	if (type(j) != 'array' || type(j[0]) != 'object')
@@ -760,9 +827,24 @@ function link_info(dev) {
 	let o = j[0], li = o.linkinfo;
 	let kind = '';
 	if (li != null) {
-		if (type(li) != 'object' || type(li.info_kind) != 'string')
+		if (type(li) != 'object')
 			return null;
-		kind = li.info_kind;
+		if (li.info_kind != null) {
+			if (type(li.info_kind) != 'string')
+				return null;
+			kind = li.info_kind;
+		} else if (type(li.info_slave_kind) != 'string') {
+			return null;
+		}
+	}
+	if (li == null || li.info_kind == null) {
+		let w = wireless(dev);
+		if (w == null)
+			w = (match(dev, WIFI_NAME) != null) ? true : (li == null) ? false : null;
+		if (w == null)
+			return null;
+		if (w)
+			kind = 'wlan';
 	}
 	let data = (type(li) == 'object' && type(li.info_data) == 'object') ? li.info_data : {};
 	return {
@@ -4243,6 +4325,20 @@ function claim_admission(uci, instance, nets, opts) {
 					break;
 				}
 			}
+		// A Wi-Fi device in the claimed stack must be an access point of the
+		// router's own. A station is a client of someone else's network: it
+		// may be the router's way out whether or not netifd shows it as one
+		// now (a wwan network that is down names no device), so it refuses
+		// on its own, as does a mode that is neither or cannot be read.
+		if (why == null)
+			for (let l in mine.layers)
+				if (l.kind == 'wlan') {
+					let w = wifi_refusal(l.dev);
+					if (w != null) {
+						why = 'device ' + dev + ((l.dev == dev) ? ' ' : ' is built on ' + l.dev + ', which ') + w;
+						break;
+					}
+				}
 		// A modem whose data interfaces are unknown: no device that looks
 		// like one may be claimed, or claimed through.
 		if (why == null && length(unresolved))
