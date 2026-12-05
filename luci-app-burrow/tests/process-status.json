@@ -1,0 +1,1517 @@
+{
+	"_source": "burrow.status of a process instance \"main\", one entry per state: the core over the files and fakes of burrow/tests/test_status_process.uc (ucode 24.10). Times are on the clock of _wall, the wall clock of that run.",
+	"draft": {
+		"instance": "main",
+		"configured": false,
+		"enabled": false,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "not_configured",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"no network is claimed"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "no intent to run"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"connected": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "connected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": true,
+			"missing": [],
+			"activation": null
+		},
+		"engine": {
+			"running": true,
+			"pid": 4100,
+			"since": 1796464636,
+			"restarts": 2,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": null
+		},
+		"liveness": {
+			"age_seconds": 14,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"disabled-released": {
+		"instance": "main",
+		"configured": true,
+		"enabled": false,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"no network is claimed"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "disabled"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"disabled-claims-still-published": {
+		"instance": "main",
+		"configured": true,
+		"enabled": false,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": true,
+			"missing": [],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "disabled"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"claim-refused": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"guest is refused: the network has a default route",
+				"no network is claimed"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "claim refused: guest the network has a default route"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"claim-refused-by-instance": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"guest is refused: device br-guest is claimed by instance media",
+				"no network is claimed"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "claim refused: guest device br-guest is claimed by instance media"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"guards-missing-engine-running": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"the guards of br-guest are not in the kernel"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": true,
+			"pid": 4100,
+			"since": 1796464636,
+			"restarts": 2,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": null
+		},
+		"liveness": {
+			"age_seconds": 0,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"guards-missing-engine-stopped": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"the guards of br-guest are not in the kernel",
+				"the activation is not committed"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "protection_not_activated: the guards of br-guest are not in the kernel"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"prohibit-rule-missing": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"the IPv4 prohibit rule of br-guest is not in the kernel"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": true,
+			"pid": 4100,
+			"since": 1796464636,
+			"restarts": 2,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": null
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"pubstate-unknown": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"the publication's state cannot be read (it does not parse)"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "the publication's state cannot be read (it does not parse)"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"not-activated": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"the activation is not committed"
+			],
+			"activation": {
+				"reason": "offload drain failed (offloaded flows of the claimed networks are still in conntrack; 2 fw4 reloads)",
+				"failures": 3,
+				"reloads": 2,
+				"next_attempt": 1796465256,
+				"next_reload": 1796465336
+			}
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "protection_not_activated: offload drain failed (offloaded flows of the claimed networks are still in conntrack; 2 fw4 reloads)"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"uplink-unsupported": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": true,
+			"missing": [],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "uplink unsupported: the uplink (pppoe, device pppoe-wan) is not supported: an unknown kind"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"profile-invalid": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": true,
+			"missing": [],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "profile invalid: routing table main is one of the router's own tables (main, local, default, unspec): a table of its own is needed"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"uplink-unresolved": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": true,
+			"missing": [],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "uplink unresolved: the interface has no endpoint section"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"enabled-nothing-claimed": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"no network is claimed"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "no network is claimed"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"drops-unknown": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "connecting",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": true,
+			"missing": [],
+			"activation": null
+		},
+		"engine": {
+			"running": true,
+			"pid": 4100,
+			"since": 1796464636,
+			"restarts": 2,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": null,
+			"reason": null
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"gave-up": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": true,
+			"missing": [],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 2,
+			"gave_up": true,
+			"backoff_until": 1796465536,
+			"blocked_packets": 12,
+			"reason": "procd gave up on the engine; backed off"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"markup-in-reason": {
+		"instance": "main",
+		"configured": true,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "disconnected",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": false,
+			"missing": [
+				"guest is refused: <img src=x onerror=alert(1)> & <b>bold</b>",
+				"no network is claimed"
+			],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "claim refused: guest <img src=x onerror=alert(1)> & <b>bold</b>"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	},
+	"enabled-guarded-not-configured": {
+		"instance": "main",
+		"configured": false,
+		"enabled": true,
+		"fixed": false,
+		"exit_mode": "locations",
+		"state": "not_configured",
+		"interface": "pv_main",
+		"provider": null,
+		"account": null,
+		"account_label": null,
+		"account_pending": null,
+		"plan": null,
+		"runnable": false,
+		"hop_mode": null,
+		"location": {
+			"country": null,
+			"city": null
+		},
+		"gateway": null,
+		"entry": null,
+		"entry_detail": null,
+		"entry_pin": null,
+		"entry_missing": null,
+		"ipv6": {
+			"mode": "block",
+			"gateway_ipv6": false,
+			"active": false,
+			"reason": "mode_block",
+			"require_ipv6": false,
+			"require_ipv6_active": false,
+			"required_cause": null,
+			"clients_settling": false
+		},
+		"endpoint": null,
+		"latest_handshake_seconds": null,
+		"session": {
+			"logged_in": false,
+			"action": "set_account",
+			"error": "instance \"main\" names a provider but no account; choose an account"
+		},
+		"registration": {
+			"present": false,
+			"expires_at": 0,
+			"expired": false,
+			"days_left": null
+		},
+		"action_required": "set_account",
+		"uplink_wait": null,
+		"rotation": {
+			"enabled": false,
+			"mode": "interval",
+			"interval": 360,
+			"time": "04:30",
+			"next_run": null
+		},
+		"tunnel_kind": "process",
+		"protection": {
+			"confirmed": true,
+			"missing": [],
+			"activation": null
+		},
+		"engine": {
+			"running": false,
+			"pid": null,
+			"since": null,
+			"restarts": 0,
+			"gave_up": false,
+			"backoff_until": null,
+			"blocked_packets": 12,
+			"reason": "uplink unresolved: the interface has no endpoint section"
+		},
+		"liveness": {
+			"age_seconds": null,
+			"misses": 0
+		},
+		"_wall": 1796465236
+	}
+}

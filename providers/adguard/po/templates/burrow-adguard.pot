@@ -7,185 +7,193 @@ msgstr "Content-Type: text/plain; charset=UTF-8"
 #       > providers/adguard/po/templates/burrow-adguard.pot
 # Do not hand-edit it.
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:283
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:369
 msgid ""
 "A sign-in is waiting for its code to be confirmed on the AdGuard sign-in "
 "page. The router finishes it by itself once the code is confirmed; Show code "
 "shows the code again."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:78
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:83
 msgid "AdGuard DNS, blocking ads and trackers"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:79
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:84
 msgid "AdGuard DNS, without filtering"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:67
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:72
 msgid "AdGuard VPN"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:117
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:165
 msgid ""
 "AdGuard VPN signs this router in with a code: the next step shows it, with a "
 "link to the AdGuard sign-in page, where you confirm it with your AdGuard "
 "account."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:111
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:146
 msgid "Asking the router for the code of the sign-in in progress…"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:141
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:188
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:376
 msgid "Cancel sign-in"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:263
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:338
 msgid "Cancelling the sign-in…"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:94
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:127
 msgid "Check now"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:94
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:127
 msgid "Close"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:143
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:190
 msgid "Confirm this code on the AdGuard sign-in page:"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:74
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:79
 msgid "Free"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:303
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:419
 msgid "Free plan"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:95
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:128
 msgid "Get a new code"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:321
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:437
 msgid "HTTP/2"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:322
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:438
 msgid "HTTP/3 (QUIC)"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:331
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:447
 msgid ""
 "How the tunnel reaches the server. HTTP/2 by default; HTTP/3 can be faster "
 "on a lossy line, but some networks block it."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:334
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:450
 msgid ""
 "On by default: the connection's keys are agreed in a way a future quantum "
 "computer cannot break. Turn it off only if the tunnel does not connect with "
 "it."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:146
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:193
 msgid "Open the AdGuard sign-in page"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:147
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:194
 msgid ""
 "Open the AdGuard sign-in page from the AdGuard VPN app or website and enter "
 "the code there."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:333
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:449
 msgid "Post-quantum key exchange"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:301
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:417
 msgid "Premium"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:330
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:446
 msgid "Protocol"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:281
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:366
 msgid "Show code"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:95
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:128
 msgid "Sign in with AdGuard"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:82
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:87
 msgid ""
 "Signing out stops this account's tunnels and forgets its tokens. Networks "
 "routed through them stay blocked until you sign in again or disable the "
 "instance."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:70
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:75
 msgid "Standard"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:168
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:217
 msgid "The code expires in %s."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:169
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:152
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:218
 msgid "The code has expired."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:269
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:271
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:347
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:350
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:381
 msgid "The sign-in could not be cancelled: %s"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:254
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:324
 msgid "This code can no longer be confirmed."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:135
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:182
 msgid "Waiting for confirmation…"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:151
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:198
 msgid ""
 "You can close this window: the router finishes the sign-in by itself once "
 "the code is confirmed. Show code on the account brings the code back."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:119
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:167
 msgid ""
 "Your AdGuard password is entered on AdGuard's page only; it never reaches "
 "this router."
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:307
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:368
+msgid "a new sign-in is waiting for its code"
+msgstr ""
+
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:423
 msgid "device limit reached, so AdGuard may refuse new devices"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:74
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:79
 msgid "free"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:305
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:421
 msgid "license until %s"
 msgstr ""
 
 #: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:24
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:269
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:347
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:392
 msgid "no response"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:282
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:367
 msgid "sign-in in progress"
 msgstr ""
 
-#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:309
+#: providers/adguard/htdocs/luci-static/resources/burrow/provider/adguard.js:425
 msgid "up to %d device"
 msgid_plural "up to %d devices"
 msgstr[0] ""

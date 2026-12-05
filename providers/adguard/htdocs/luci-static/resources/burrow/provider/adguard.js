@@ -328,12 +328,16 @@ return baseclass.extend({
 
 	// Cancel sign-in: the router drops the sign-in in progress (its answer
 	// to that is "not signed in"); whatever the page still awaits for it is
-	// abandoned, and the dialog closes.
+	// abandoned, and the dialog closes. Until the router answers, the
+	// dialog's button is held out of reach: no new sign-in can start in
+	// this dialog under the cancel, so its answer only ever speaks for the
+	// sign-in it was sent for.
 	cancelSignIn: function (run) {
 		var self = this;
 		var api = run.api;
 		this.endCode(run, _('Cancelling the sign-in…'));
-		return api.login({ step: 'cancel' }).then(function (res) {
+		var asked = api.login({ step: 'cancel' });
+		return (typeof api.hold === 'function' ? api.hold(asked) : asked).then(function (res) {
 			if (res.ok === true || res.code === 'not_logged_in') {
 				api.abandon();
 				api.close();
@@ -347,19 +351,56 @@ return baseclass.extend({
 		});
 	},
 
-	// A sign-in still in progress (a code not yet confirmed) on an account
-	// without a session: Show code opens the dialog with that code.
+	// A sign-in still in progress (a code not yet confirmed), with or
+	// without a session beside it: Show code opens the dialog with that
+	// code, and Cancel sign-in drops it at the router (a session there
+	// stays). Both handlers run on the page. The cancel drops at once what
+	// the page still awaits for that sign-in, so a late answer to it draws
+	// nothing; pressed again before the router answers, it sends nothing
+	// more.
 	statusAction: function (action, api) {
 		if (action !== 'device_pending')
 			return null;
-		return {
+		var self = this;
+		var out = {
 			label: _('Show code'),
 			detail: _('sign-in in progress'),
+			alongside: _('a new sign-in is waiting for its code'),
 			explain: _('A sign-in is waiting for its code to be confirmed on the AdGuard sign-in page. The router finishes it by itself once the code is confirmed; Show code shows the code again.'),
 			handler: function () {
 				return this.showLoginModal(api.account.id, 'resume');
 			}
 		};
+		if (typeof api.login === 'function' && typeof api.reloadSession === 'function')
+			out.cancel = {
+				label: _('Cancel sign-in'),
+				handler: function (ev) {
+					var page = this;
+					var aid = api.account.id;
+					var failed = function (why) {
+						page.notice(_('The sign-in could not be cancelled: %s').format(why), 'error');
+					};
+					if (ev && ev.preventDefault)
+						ev.preventDefault();
+					self.rowCancels = self.rowCancels || {};
+					if (self.rowCancels[aid])
+						return self.rowCancels[aid];
+					if (typeof api.abandon === 'function')
+						api.abandon();
+					var p = api.login({ step: 'cancel' }).then(function (res) {
+						if (res.ok !== true && res.code !== 'not_logged_in')
+							failed(res.error || _('no response'));
+					}, function (e) {
+						failed((e && e.message) || e);
+					}).then(function () {
+						delete self.rowCancels[aid];
+						return api.reloadSession();
+					});
+					self.rowCancels[aid] = p;
+					return p;
+				}
+			};
+		return out;
 	},
 
 	// ── the account line ─────────────────────────────────────────────────

@@ -262,6 +262,109 @@ test('a sign-in in progress shows Show code on the account; it opens the dialog 
 	assert.deepEqual(logins(L), [ 'resume', 'poll' ], 'the code shown again was not asked about');
 });
 
+// A session, and beside it a sign-in in progress (a new code waiting).
+function signedInPending() {
+	return Object.assign(answer('session_signed_in'), { pending_action: 'device_pending' });
+}
+
+for (const [ name, session ] of [ [ 'signed in', signedInPending ], [ 'not signed in', () => answer('session_pending') ] ]) {
+	test('a sign-in in progress on an account ' + name + ': Show code and Cancel sign-in on its row', async () => {
+		const sessions = [ session(), name === 'signed in' ? answer('session_signed_in') : answer('session_signed_out') ];
+		const r = await adguardPage({ session: sessions[0], rpc: {
+			login: script({ cancel: [ 'cancel' ] }),
+			session_state: () => sessions.length > 1 ? sessions.shift() : sessions[0]
+		} });
+		const { L, ctx } = r;
+		const row = () => findAllClass(ctx.provListEl, 'bw-prov').find((c) => c.attrs['data-provider'] === 'adguard');
+		if (name === 'signed in') {
+			assert.match(ctx.accountStatus('adguard1').short, /^signed in, session until .+ · a new sign-in is waiting for its code$/);
+			// What the sign-in waits for and what Sign out does are two
+			// sentences apart, the one about Sign out on its own.
+			const said = ctx.accountStatus('adguard1').explain;
+			assert.ok(Array.isArray(said) && said.length === 2, JSON.stringify(said));
+			assert.match(text(said[0]), /^A sign-in is waiting for its code/);
+			assert.match(text(said[1]), /^Signing out stops this account's tunnels/);
+		} else
+			assert.match(text(row()), /sign-in in progress/);
+		const btns = findAllClass(row(), 'cbi-button').filter((b) => b.tag === 'button').map(text);
+		assert.deepEqual(btns.slice(0, 2), [ 'Show code', 'Cancel sign-in' ], JSON.stringify(btns));
+		const cancel = findAllClass(row(), 'cbi-button').find((b) => b.attrs['data-bw-focus'] === 'status-cancel');
+		const asked = L.rpcCalls.filter((c) => c.method === 'session_state').length;
+		await cancel.attrs.click(EV);
+		await settle();
+		assert.deepEqual(logins(L), [ 'cancel' ]);
+		assert.ok(L.rpcCalls.filter((c) => c.method === 'session_state').length > asked, 'the session was not asked again');
+		assert.doesNotMatch(text(row()), /sign-in in progress|a new sign-in is waiting/);
+		assert.equal(ctx._notices.filter((n) => n.kind === 'error').length, 0);
+	});
+}
+
+test('the row\'s Cancel sign-in pressed twice before the router answers asks it once', async () => {
+	const held = deferred();
+	const { L, ctx } = await adguardPage({ session: signedInPending(), rpc: {
+		login: script({ cancel: [ () => held.promise ] }),
+		session_state: () => signedInPending()
+	} });
+	const press = () => ctx.accountStatus('adguard1').actions.find((a) => a.key === 'status-cancel').handler.call(ctx, EV);
+	const one = press();
+	const two = press();
+	held.resolve(answer('cancel'));
+	await one;
+	await two;
+	assert.deepEqual(logins(L), [ 'cancel' ]);
+});
+
+test('the row\'s Cancel sign-in drops the question the page still awaits: a late answer with another code is not drawn in a dialog opened after it', async () => {
+	const poll = deferred();
+	let cancelled = false;
+	const { L, ctx } = await adguardPage({ session: 'session_pending', rpc: {
+		session_state: () => answer(cancelled ? 'session_signed_out' : 'session_pending'),
+		login: (aid, p) => {
+			if (p.step === 'poll')
+				return poll.promise;
+			if (p.step === 'cancel') {
+				cancelled = true;
+				return answer('cancel');
+			}
+			return answer('start');
+		}
+	} });
+	let signedIn = 0;
+	ctx.afterLogin = () => { signedIn++; return Promise.resolve(); };
+	mock.timers.enable({ apis: [ 'setTimeout', 'Date' ], now: Date.now() });
+	ctx.showLoginModal('adguard1', '');
+	await ctx.submitLogin();
+	await settle();
+	await advance(10000);
+	assert.deepEqual(logins(L), [ 'start', 'poll' ]);
+	closeOf(L).attrs.click(EV);
+	await ctx.accountStatus('adguard1').actions.find((a) => a.key === 'status-cancel').handler.call(ctx, EV);
+	ctx.showLoginModal('adguard1', '');
+	await settle();
+	const other = answer('poll_pending');
+	other.next.data.user_code = 'ADG-0002';
+	poll.resolve(other);
+	await settle();
+	assert.equal(findAllClass(ctx.loginBody, 'bw-adguard-code').length, 0, 'the cancelled sign-in\'s code was drawn');
+	assert.equal(text(goOf(L)), 'Sign in with AdGuard');
+	assert.equal(goOf(L).disabled, false);
+	assert.equal(signedIn, 0);
+	ctx.cancelLogin();
+});
+
+test('a Cancel the router refuses on the row is said, and the row stays as the router has it', async () => {
+	const r = await adguardPage({ session: signedInPending(), rpc: {
+		login: script({ cancel: [ () => ({ ok: false, error: 'the account is busy', code: 'busy' }) ] }),
+		session_state: () => signedInPending()
+	} });
+	const { ctx } = r;
+	const row = () => findAllClass(ctx.provListEl, 'bw-prov').find((c) => c.attrs['data-provider'] === 'adguard');
+	await findAllClass(row(), 'cbi-button').find((b) => b.attrs['data-bw-focus'] === 'status-cancel').attrs.click(EV);
+	await settle();
+	assert.ok(ctx._notices.some((n) => n.kind === 'error' && n.text === 'The sign-in could not be cancelled: the account is busy'), JSON.stringify(ctx._notices));
+	assert.match(text(row()), /a new sign-in is waiting for its code/);
+});
+
 test('Show code with no sign-in left at the router says so, and the button asks for a new code', async () => {
 	const { L, ctx } = await dialog({ resume: [ 'resume_none' ], start: [ 'start' ] }, 'resume', 'session_pending');
 	await advance(0);
@@ -602,4 +705,202 @@ test('a question due when the code expires is not asked on the timer: the one la
 	await settle();
 	assert.equal(sent.filter((t) => t >= expiry).length, 1, 'more than one question after the expiry: ' + JSON.stringify(logins(L)));
 	assert.equal(logins(L).at(-1), 'start');
+});
+
+// ── Cancel sign-in on the wire ───────────────────────────────────────────
+
+// A start the user presses while Cancel sign-in is still on the wire, still
+// unanswered or already answered when the cancel's answer comes.
+for (const answered of [ false, true ]) {
+	test('while Cancel sign-in is on the wire the button is out of reach: no new code is asked for (' +
+		(answered ? 'the cancel answered' : 'the cancel still unanswered') + ')', async () => {
+		const held = deferred();
+		const { L, ctx } = await started({ poll: [ 'poll_pending' ], cancel: [ () => held.promise ], start: [ 'start' ] });
+		const pressed = findOneClass(ctx.loginBody, 'bw-adguard-cancel').attrs.click(EV);
+		await settle();
+		assert.equal(goOf(L).disabled, true, 'the button is usable while the sign-in is being cancelled');
+		await goOf(L).attrs.click(EV);
+		await ctx.submitLogin();
+		await settle();
+		assert.deepEqual(logins(L), [ 'start', 'cancel' ], 'a new sign-in was started under the cancel');
+		if (answered) {
+			held.resolve(answer('cancel'));
+			await pressed;
+			await settle();
+			assert.equal(lastModal(L).open, false);
+		}
+		await advance(60000);
+		assert.deepEqual(logins(L), [ 'start', 'cancel' ]);
+		if (!answered)
+			held.resolve(answer('cancel'));
+	});
+}
+
+test('a cancel the router refuses gives the button back, and it asks for a new code', async () => {
+	const held = deferred();
+	const { L, ctx } = await started({ cancel: [ () => held.promise ], start: [ 'start' ] });
+	const pressed = findOneClass(ctx.loginBody, 'bw-adguard-cancel').attrs.click(EV);
+	await settle();
+	assert.equal(goOf(L).disabled, true);
+	held.resolve({ ok: false, error: 'the account is busy', code: 'busy' });
+	await pressed;
+	await settle();
+	assert.equal(goOf(L).disabled, false);
+	assert.equal(text(goOf(L)), 'Get a new code');
+	await ctx.submitLogin();
+	await settle();
+	assert.deepEqual(logins(L), [ 'start', 'cancel', 'start' ]);
+});
+
+test('a question answered while Cancel sign-in is on the wire does not give the button back', async () => {
+	const poll = deferred();
+	const cancel = deferred();
+	const { L, ctx } = await started({ poll: [ () => poll.promise ], cancel: [ () => cancel.promise ] });
+	await advance(10000);
+	const pressed = findOneClass(ctx.loginBody, 'bw-adguard-cancel').attrs.click(EV);
+	await settle();
+	poll.resolve(answer('poll_pending'));
+	await settle();
+	assert.equal(goOf(L).disabled, true, 'the question\'s answer made the button usable under the cancel');
+	cancel.resolve(answer('cancel'));
+	await pressed;
+	await settle();
+	assert.equal(lastModal(L).open, false);
+	assert.deepEqual(logins(L), [ 'start', 'poll', 'cancel' ]);
+});
+
+test('a cancel answered after Close and reopen retires the question it was sent over, and frees the dialog opened since', async () => {
+	const poll = deferred();
+	const cancel = deferred();
+	const { L, ctx } = await started({ poll: [ () => poll.promise ], cancel: [ () => cancel.promise ], start: [ 'start' ] });
+	await advance(10000);
+	const pressed = findOneClass(ctx.loginBody, 'bw-adguard-cancel').attrs.click(EV);
+	closeOf(L).attrs.click(EV);
+	ctx.showLoginModal('adguard1', '');
+	await settle();
+	const shown = lastModal(L);
+	assert.equal(goOf(L).disabled, true, 'the question still on the wire');
+	cancel.resolve(answer('cancel'));
+	await pressed;
+	await settle();
+	assert.equal(shown.open, true);
+	assert.equal(ctx.loginRec('adguard1').inFlight, 0, 'the question the cancel was sent over is still awaited');
+	assert.equal(goOf(L).disabled, false, 'the dialog opened since still waits for the retired question');
+	assert.equal(text(goOf(L)), 'Sign in with AdGuard');
+	const other = answer('poll_pending');
+	other.next.data.user_code = 'ADG-0002';
+	poll.resolve(other);
+	await settle();
+	assert.equal(findAllClass(ctx.loginBody, 'bw-adguard-code').length, 0);
+	await ctx.submitLogin();
+	await settle();
+	assert.deepEqual(logins(L), [ 'start', 'poll', 'cancel', 'start' ]);
+});
+
+test('two cancels: the older one answered first does not free the dialog the newer one holds', async () => {
+	const first = deferred();
+	const second = deferred();
+	const poll = deferred();
+	let cancels = 0;
+	const { L, ctx } = await started({ cancel: [ () => (++cancels === 1 ? first.promise : second.promise) ], poll: [ () => poll.promise ], start: [ 'start' ] });
+	const one = findOneClass(ctx.loginBody, 'bw-adguard-cancel').attrs.click(EV);
+	closeOf(L).attrs.click(EV);
+	ctx.showLoginModal('adguard1', '');
+	await settle();
+	await ctx.submitLogin();
+	await settle();
+	await advance(10000);
+	const two = findOneClass(ctx.loginBody, 'bw-adguard-cancel').attrs.click(EV);
+	await settle();
+	first.resolve(answer('cancel'));
+	await one;
+	poll.resolve(answer('poll_pending'));
+	await settle();
+	assert.equal(goOf(L).disabled, true, 'the older cancel\'s answer freed the dialog the newer cancel holds');
+	await ctx.submitLogin();
+	assert.deepEqual(logins(L), [ 'start', 'cancel', 'start', 'poll', 'cancel' ]);
+	second.resolve(answer('cancel'));
+	await two;
+	await settle();
+	assert.equal(lastModal(L).open, false);
+});
+
+test('a question due exactly when the code expires is not asked on the timer, on a whole-second clock', async () => {
+	const held = deferred();
+	let expiry;
+	const sent = [];
+	const r = await adguardPage({ session: 'session_pending', rpc: { login: script({
+		resume: [ () => {
+			const res = answer('resume');
+			expiry = res.next.data.expires_at = Math.floor(Date.now() / 1000) + 10;
+			return res;
+		} ],
+		poll: [ () => { sent.push(Date.now() / 1000); return sent.length === 1 ? held.promise : answer('poll_past_expiry'); } ],
+		start: [ 'start' ]
+	}) } });
+	const { L, ctx } = r;
+	ctx.afterLogin = () => Promise.resolve();
+	mock.timers.enable({ apis: [ 'setTimeout', 'Date' ], now: Math.floor(Date.now() / 1000) * 1000 });
+	ctx.showLoginModal('adguard1', 'resume');
+	await advance(0);
+	await advance(10000);
+	assert.equal(sent.length, 1);
+	held.reject(new Error('XHR request timed out'));
+	await settle();
+	await advance(6000);
+	await ctx.submitLogin();
+	await settle();
+	assert.equal(sent.filter((t) => t >= expiry).length, 1, 'more than one question at or after the expiry: ' + JSON.stringify(logins(L)));
+	assert.equal(logins(L).at(-1), 'start');
+});
+
+for (const how of [ 'refused', 'rejected' ])
+	test('the row\'s Cancel sign-in that fails (' + how + ') is said once, and a later press asks the router again', async () => {
+		let n = 0;
+		const { L, ctx } = await adguardPage({ session: signedInPending(), rpc: {
+			session_state: () => signedInPending(),
+			login: (aid, p) => {
+				if (p.step !== 'cancel')
+					return answer('start');
+				n++;
+				if (n === 1)
+					return (how === 'refused') ? { ok: false, code: 'network', error: 'the service did not answer' } : Promise.reject(new Error('ubus down'));
+				return answer('cancel');
+			}
+		} });
+		const press = () => ctx.accountStatus('adguard1').actions.find((a) => a.key === 'status-cancel').handler.call(ctx, EV);
+		await press();
+		assert.equal(ctx._notices.filter((x) => /could not be cancelled/.test(x.text)).length, 1, JSON.stringify(ctx._notices));
+		await press();
+		assert.deepEqual(logins(L), [ 'cancel', 'cancel' ]);
+	});
+
+test('the row\'s Cancel sign-in with the dialog open on a start still on the wire gives the dialog back at once', async () => {
+	const fresh = deferred();
+	const { L, ctx } = await adguardPage({ session: 'session_pending', rpc: {
+		login: (aid, p) => p.step === 'cancel' ? answer('cancel') : p.step === 'start' ? fresh.promise : answer('poll_pending')
+	} });
+	ctx.afterLogin = () => Promise.resolve();
+	mock.timers.enable({ apis: [ 'setTimeout', 'Date' ], now: Date.now() });
+	ctx.showLoginModal('adguard1', '');
+	const starting = ctx.submitLogin();
+	await settle();
+	await ctx.accountStatus('adguard1').actions.find((a) => a.key === 'status-cancel').handler.call(ctx, EV);
+	const busy = goOf(L).disabled;
+	const other = answer('start');
+	other.next.data.user_code = 'ADG-0002';
+	fresh.resolve(other);
+	await starting;
+	await settle();
+	assert.equal(busy, false, 'the dialog stayed busy after the row\'s Cancel dropped what it awaited');
+	assert.equal(findAllClass(ctx.loginBody, 'bw-adguard-code').length, 0, 'the start the row\'s Cancel dropped drew its code');
+	ctx.cancelLogin();
+});
+
+test('a sign-in in progress beside a session about to end: what the sign-in waits for first, the session\'s end after it', async () => {
+	const sess = () => Object.assign(signedInPending(), { expires_at: Math.floor(Date.now() / 1000) + 86400 });
+	const { ctx } = await adguardPage({ session: sess(), rpc: { session_state: sess } });
+	const blocks = ctx.accountStatus('adguard1').explain.map((b) => text(b));
+	assert.match(blocks[0], /^A sign-in is waiting for its code/, JSON.stringify(blocks));
+	assert.match(blocks[1], /^The session ends on/, JSON.stringify(blocks));
 });

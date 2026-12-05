@@ -62,15 +62,17 @@ var callRefreshLocations = rpc.declare({ object: 'burrow', method: 'refresh_loca
 var callRefreshStatus = rpc.declare({ object: 'burrow', method: 'refresh_status', params: [ 'account' ] });
 var callExternalIp = rpc.declare({ object: 'burrow', method: 'external_ip', params: [ 'instance' ] });
 // An apply is a key registration over HTTPS and then a real handshake probe
-// per candidate server, routinely 20 s and more. Called synchronously it
+// per candidate server (a process tunnel: its credentials, and a check that
+// traffic passes through it), routinely 20 s and more. Called synchronously it
 // would hold the single rpcd worker for that whole time, so the page starts
 // the job and watches it; `apply` itself stays in the backend for the CLI.
 var callApplyStart = rpc.declare({ object: 'burrow', method: 'apply_start', params: [ 'instance' ] });
 var callApplyStatus = rpc.declare({ object: 'burrow', method: 'apply_status' });
 var callDisconnect = rpc.declare({ object: 'burrow', method: 'disconnect', params: [ 'instance' ] });
 var callRotateNow = rpc.declare({ object: 'burrow', method: 'rotate_now', params: [ 'instance' ] });
-// Renews the instance's key registration at the provider now. A reconnect
-// would not: it reuses the registration it has.
+// Renews the instance's key registration (a process tunnel: its
+// credentials) at the provider now. A reconnect would not: it reuses the
+// registration it has.
 var callKeyRenew = rpc.declare({ object: 'burrow', method: 'key_renew', params: [ 'instance' ] });
 // LuCI's uci.apply() arms a rollback and confirms it from a timer the
 // returned promise does not wait for. The long backend apply that follows
@@ -899,6 +901,42 @@ return view.extend({
 		return (p && p.plugin) || null;
 	},
 
+	// Whether the tunnel of provider `id` (the form's by default) is a
+	// process on a TUN of its own rather than a WireGuard interface. The
+	// provider's capability says so, never a status field: an instance
+	// that is down, or not set up yet, reads the same. A provider the page
+	// has no capabilities of (its package removed, or not loadable) cannot
+	// say: then the kind instance `inst` (the form's by default; null for
+	// none) was stored with decides, so such an instance is never taken
+	// for a WireGuard one and saved as one.
+	processTunnel: function (id, inst) {
+		if (this.providerLoaded(id)) {
+			var t = this.caps(id).tunnel;
+			return !!(t && typeof t === 'object' && t.kind === 'process');
+		}
+		var name = (inst === undefined) ? this.instance : inst;
+		return !!name && uci.get('burrow', name, 'tunnel') === 'process';
+	},
+
+	// Whether provider `id` (the form's by default) is loaded, with its
+	// capabilities.
+	providerLoaded: function (id) {
+		var p = this.prov(id);
+		return !!(p && !p.unavailable && p.caps);
+	},
+
+	// A process instance in the form whose provider is not loaded: its
+	// routing and resolver are shown as stored and left as they are.
+	processProviderGone: function () {
+		return this.processTunnel() && !this.providerLoaded();
+	},
+
+	// The same for instance `inst`, through the provider of its account.
+	instanceProcess: function (inst) {
+		var aid = uci.get('burrow', inst, 'account') || '';
+		return this.processTunnel(aid ? (this.accountProvider(aid) || '') : '', inst);
+	},
+
 	providerLabel: function (id) {
 		var p = this.prov(id);
 		if (!p)
@@ -1017,6 +1055,202 @@ return view.extend({
 			return (sec == 1) ? _('1 second ago') : _('%d seconds ago').format(sec);
 		var min = Math.floor(sec / 60);
 		return (min == 1) ? _('1 minute ago') : _('%d minutes ago').format(min);
+	},
+
+	// How long ago a process tunnel last passed a check through it; null
+	// for an age that is not one.
+	fmtChecked: function (sec) {
+		if (typeof sec !== 'number' || !isFinite(sec) || sec < 0)
+			return null;
+		if (sec < 90)
+			return _('%d s ago').format(sec);
+		return _('%d min ago').format(Math.floor(sec / 60));
+	},
+
+	// A count the core may not have been able to read (null), as words.
+	fmtCount: function (n) {
+		return (typeof n === 'number' && isFinite(n)) ? String(n) : _('unknown');
+	},
+
+	// The engine of a process instance, in one line: since when it runs,
+	// how often it was restarted and what its guards dropped; or that it
+	// does not run, with the reason when no note of the card gives it; or
+	// that its state is not known. The drop counter is the router's, so
+	// an instance switched off (`off`) is given none.
+	engineFact: function (en, withReason, off) {
+		var blocked = _('blocked packets: %s').format(this.fmtCount(en.blocked_packets));
+		var drops = (!off && typeof en.blocked_packets === 'number' && en.blocked_packets > 0) ? [ blocked ] : [];
+		if (en.running !== true && en.running !== false)
+			return [ _('unknown') ].concat(drops).join(' · ');
+		if (en.running !== true)
+			return [ (withReason && typeof en.reason === 'string' && en.reason)
+				? _('not running: %s').format(en.reason) : _('not running') ]
+				.concat(drops).join(' · ');
+		var since = (typeof en.since === 'number' && en.since > 0) ? fmtStamp(en.since) : null;
+		return [ since ? _('running since %s').format(since) : _('running'),
+			_('restarted %s×').format(this.fmtCount(en.restarts || 0)), blocked ].join(' · ');
+	},
+
+	// The protection of a process instance, in a word: only what the core
+	// confirms reads as confirmed.
+	// Where the core holds the networks blocked with their guards
+	// confirmed, that is what is said: "confirmed" beside a tunnel that is
+	// down would read as all is well.
+	protectionFact: function (st) {
+		var prot = (st.protection && typeof st.protection === 'object') ? st.protection : {};
+		if (this.protectionUnreadable(st) || typeof prot.confirmed !== 'boolean')
+			return _('unknown');
+		if (prot.confirmed && this.processBlocked(st))
+			return _('its networks are blocked');
+		return prot.confirmed ? _('confirmed') : _('not confirmed');
+	},
+
+	// The core's reason a process instance's engine does not run, or ''.
+	engineStop: function (st) {
+		var en = (st.engine && typeof st.engine === 'object') ? st.engine : {};
+		return (en.running !== true && typeof en.reason === 'string') ? en.reason : '';
+	},
+
+	// Whether the core could not read what is published for the instance,
+	// so its protection is unknown.
+	protectionUnreadable: function (st) {
+		return /^the publication's state cannot be read/.test(this.engineStop(st));
+	},
+
+	// Whether the core holds the networks of a process instance blocked:
+	// its guards are published and activated while the engine is down (the
+	// reasons that come after the activation), or published while their
+	// activation is retried. Never for an instance switched off, a draft,
+	// one with nothing claimed or a state that cannot be read.
+	processBlocked: function (st) {
+		var en = (st.engine && typeof st.engine === 'object') ? st.engine : {};
+		var prot = (st.protection && typeof st.protection === 'object') ? st.protection : {};
+		if (st.enabled !== true || en.running !== false)
+			return false;
+		return prot.confirmed === true || /^protection_not_activated\b/.test(this.engineStop(st));
+	},
+
+	// The sentence that names what the kill switch blocks: the networks the
+	// core claims for instance `name` (its steered networks, whatever its
+	// stored all-LAN option says, less those the core refused it in `st`).
+	killSwitchLine: function (name, st) {
+		var v = name ? uci.get('burrow', name, 'source_network') : null;
+		var refused = this.refusedClaims(st || {});
+		var list = (Array.isArray(v) ? v : (v ? [ v ] : [])).filter(function (n) { return refused[n] == null; });
+		var nets = !list.length ? null : (list.length === 1) ? list[0]
+			: _('%s and %s').format(list.slice(0, -1).join(', '), list[list.length - 1]);
+		return nets ? _('The kill switch is blocking %s.').format(nets) : _('The kill switch is blocking its networks.');
+	},
+
+	// What settles a stored profile the core refuses for `why`, its first
+	// problem: the control that holds it, or a plain Save, which writes the
+	// one shape the tunnel runs in.
+	profileRemedy: function (why) {
+		if (/source network/.test(why))
+			return _('Choose Steered networks under Traffic routing and save.');
+		if (/^routes or rules of your own|^nohostroute/.test(why))
+			return _('Remove them from its interface in the router\'s network settings, then save.');
+		if (/^(routing table|a routing table)\b/.test(why))
+			return _('Correct them under Advanced settings and save.');
+		return _('Save the settings of this instance again: they are saved in the one shape its tunnel runs in.');
+	},
+
+	// The instance a refused claim names as holding the network, when that
+	// instance is on this page; null otherwise.
+	claimHolder: function (why) {
+		var m = /\bis claimed by instance (\S+)$/.exec(why || '');
+		if (!m)
+			return null;
+		return (this.instances || []).some(function (x) { return x && x.instance === m[1]; }) ? m[1] : null;
+	},
+
+	// The networks a process instance asked for and was refused, mapped to
+	// the core's reason.
+	refusedClaims: function (st) {
+		var out = {};
+		var prot = (st && st.protection && typeof st.protection === 'object') ? st.protection : {};
+		(Array.isArray(prot.missing) ? prot.missing : []).forEach(function (line) {
+			var m = (typeof line === 'string') ? /^(\S+) is refused: (.*)$/.exec(line) : null;
+			if (m)
+				out[m[1]] = m[2];
+		});
+		var c = /^claim refused: (\S+) (.*)$/.exec(this.engineStop(st || {}));
+		if (c && !out[c[1]])
+			out[c[1]] = c[2];
+		return out;
+	},
+
+	// What the card says of a process instance as the core reports it:
+	// one sentence in plain words with what to do (`line`), the core's own
+	// words below it (`detail`), and whether the line says the networks are
+	// blocked (`blocked`); null when there is nothing to say. That the
+	// networks are blocked is said only where the core holds them so.
+	processNote: function (st) {
+		var en = (st.engine && typeof st.engine === 'object') ? st.engine : {};
+		var prot = (st.protection && typeof st.protection === 'object') ? st.protection : {};
+		var missing = (Array.isArray(prot.missing) ? prot.missing : []).filter(function (x) { return typeof x === 'string'; });
+		var name = st.instance || this.instance;
+		var why = this.engineStop(st);
+		var act = (prot.activation && typeof prot.activation === 'object') ? prot.activation : null;
+		var blocked = this.killSwitchLine(name, st);
+		var m;
+		// A draft has nothing set up: the card says what it still needs.
+		if (st.configured !== true && st.enabled === false)
+			return null;
+		if (st.enabled === false)
+			return { line: (prot.confirmed === true)
+				? _('Disabled: its networks use your internet connection directly once it has stopped.')
+				: _('Disabled: its networks use your internet connection directly.'), detail: null, blocked: false };
+		if (en.running === true) {
+			if (prot.confirmed === true)
+				return null;
+			if (prot.confirmed === false)
+				return { line: _('Warning: the protection of its networks is not confirmed while the tunnel runs. If the tunnel stops, their traffic may use your internet connection directly.'),
+					detail: missing.join('; ') || null, blocked: false };
+			return { line: _('Whether its networks are protected is unknown.'), detail: missing.join('; ') || null, blocked: false };
+		}
+		// An engine the core gives no state of is neither running nor
+		// stopped: nothing is said to hold.
+		if (en.running !== false)
+			return { line: _('Whether the tunnel is running is unknown.'), detail: [ why ].concat(missing).filter(Boolean).join('; ') || null,
+				blocked: false };
+		if ((m = /^claim refused: (\S+) (.*)$/.exec(why))) {
+			var holder = this.claimHolder(m[2]);
+			return { line: holder
+				? _('%s is already steered by %s, so this instance cannot take it. Untick it under Steered networks here or in %s, then connect again.').format(m[1], holder, holder)
+				: _('This instance cannot take %s for the reason below. Untick it under Steered networks, or remove that reason, then connect again.').format(m[1]),
+			detail: why, blocked: false };
+		}
+		if ((m = /^protection_not_activated(?:: (.*))?$/.exec(why))) {
+			var next = act && act.next_attempt;
+			var valid = typeof next === 'number' && isFinite(next) && next > 0;
+			return { line: [ _('Could not switch protection on safely.'), blocked,
+				valid ? _('Next automatic attempt at %s.').format(fmtTime(next)) : _('The router tries again by itself.') ].join(' '),
+			detail: m[1] || (act && act.reason) || null, blocked: true };
+		}
+		if (this.protectionUnreadable(st))
+			return { line: _('The state of its protection cannot be read, so whether its networks are blocked is unknown.'),
+				detail: why, blocked: false };
+		if (why === 'no network is claimed')
+			return this.instanceNetworks(name)
+				? { line: _('None of its networks is protected: no network is claimed by this instance.'), detail: null, blocked: false }
+				: null;
+		var held = this.processBlocked(st);
+		// A refused profile is said with what settles it, whether or not
+		// its networks are held blocked meanwhile.
+		if ((m = /^profile invalid: (.*)$/.exec(why)))
+			return { line: [ _('The router refuses the settings of this instance.') ].concat(held ? [ blocked ] : [])
+				.concat([ this.profileRemedy(m[1]) ]).join(' '),
+			detail: held ? m[1] : [ m[1] ].concat(missing).join('; '), blocked: held };
+		if (!held)
+			return why ? { line: _('The tunnel is not running.'), detail: [ why ].concat(missing).join('; '), blocked: false } : null;
+		if ((m = /^uplink unsupported: (.*)$/.exec(why)))
+			return { line: [ _('The tunnel cannot run over this internet connection.'), blocked,
+				_('Reach the server over another uplink, or disable the instance to give its networks back.') ].join(' '),
+			detail: m[1], blocked: true };
+		if (why)
+			return { line: [ _('The tunnel is not running.'), blocked ].join(' '), detail: why, blocked: true };
+		return null;
 	},
 
 	// Display names for the country/city pair the tunnel reports. The city
@@ -2079,7 +2313,12 @@ return view.extend({
 	// the wire (a sign-in the provider has just been told to cancel): its
 	// answer, when it comes, changes nothing, whichever dialog is shown by
 	// then. Only closing keeps such an answer: it is drawn into the dialog
-	// opened again, as before. A plugin may
+	// opened again, as before. api.hold(promise) keeps this dialog's
+	// button out of reach until the promise settles, for a call the plugin
+	// makes outside the attempts (cancelling the sign-in): nothing can be
+	// started under it, and an answer to a question asked before does not
+	// give the button back meanwhile. A dialog opened since is not held. A
+	// plugin may
 	// name the dialog's two buttons for each step: loginLabels(api) answers
 	// { submit?, close? }, Continue and Cancel otherwise.
 	//
@@ -2133,8 +2372,34 @@ return view.extend({
 				if (!rec.inFlight || rec.inFlightRun !== run)
 					return;
 				rec.inFlight = 0;
-				if (shown())
-					self.setLoginState('ready');
+				// The account's dialog on screen, this one or one opened
+				// since, no longer waits for it.
+				if (self.loginShown === aid && self.loginAid === aid)
+					self.resumeLoginState();
+			},
+			hold: function (p) {
+				var rec = self.loginRec(aid);
+				var mine = { run: run };
+				rec.hold = mine;
+				if (shown()) {
+					self.loginBusy = true;
+					if (self.loginBtn)
+						self.loginBtn.disabled = true;
+				}
+				var release = function () {
+					if (rec.hold !== mine)
+						return;
+					rec.hold = null;
+					if (shown())
+						self.resumeLoginState();
+				};
+				return Promise.resolve(p).then(function (v) {
+					release();
+					return v;
+				}, function (e) {
+					release();
+					throw e;
+				});
 			},
 			login: function (payload) {
 				return callLogin(aid, payload).then(function (res) {
@@ -2371,11 +2636,15 @@ return view.extend({
 	// down in its label). Anything but 'ready' also stops submitLogin().
 	setLoginState: function (state, label) {
 		this.loginState = state;
-		this.loginBusy = (state !== 'ready');
+		// A call the plugin holds the dialog for (loginApi hold) keeps the
+		// button out of reach whatever else settles meanwhile.
+		var hold = this.loginAid ? this.loginRec(this.loginAid).hold : null;
+		var held = !!hold && hold.run === this.loginRun;
+		this.loginBusy = (state !== 'ready') || held;
 		var btn = this.loginBtn;
 		if (!btn)
 			return;
-		btn.disabled = (state !== 'ready');
+		btn.disabled = this.loginBusy;
 		btn.classList.toggle('bw-busy', state !== 'ready');
 		if (state === 'busy')
 			dom.content(btn, nodes([ E('span', { class: 'spinning' }), ' ', _('Signing in…') ]));
@@ -3325,7 +3594,8 @@ return view.extend({
 		return (this.status && (v === this ? this.status.gateway : this.status.entry)) || '';
 	},
 
-	// Whether the tunnel runs: connected, or up with a stale handshake.
+	// Whether the tunnel runs: connected, or up with a stale handshake (a
+	// process tunnel: a stale check through it).
 	tunnelUp: function () {
 		var st = (this.status || {}).state;
 		return st === 'connected' || st === 'degraded';
@@ -4179,6 +4449,7 @@ return view.extend({
 		if (a.available === false || p.unavailable || !p.caps) {
 			out.led = 'bw-led-bad';
 			out.short = _('provider not installed');
+			out.missingProvider = true;
 			out.explain = _('The provider package of this account (%s) is not installed or cannot be loaded: %s. Reinstall it to use the account again, or remove the account.')
 				.format(pid || '?', a.reason || (p.problems || []).join('; ') || '?');
 			out.actions.push(remove);
@@ -4206,6 +4477,10 @@ return view.extend({
 			return out;
 		}
 		if (st.logged_in === true) {
+			// A session about to end is said ahead of time, with the way to
+			// renew it, whatever the provider: past its end the server list
+			// cannot be updated nor this router registered again.
+			var ending = st.expires_at && (st.expires_at * 1000 - Date.now()) <= this.SESSION_WARN_MS;
 			out.short = st.expires_at ? _('signed in, session until %s').format(fmtDay(st.expires_at))
 				: _('signed in');
 			// The choice of an account names it already: its state there
@@ -4214,8 +4489,30 @@ return view.extend({
 			if (st.account)
 				out.short = st.account + ', ' + out.short;
 			// What signing out does not do at the provider (Nord: the token
-			// stays valid there), said next to the Sign out button.
-			out.explain = this.signOutNote(aid);
+			// stays valid there), said next to the Sign out button. Said
+			// beside other sentences, each stands on a line of its own, so
+			// the one about Sign out reads as about Sign out.
+			var lines = [];
+			var note = this.signOutNote(aid);
+			if (ending) {
+				out.led = 'bw-led-warn';
+				var end = fmtStamp(st.expires_at) || fmtDay(st.expires_at);
+				lines.push((st.expires_at * 1000 > Date.now())
+					? _('The session ends on %s. Sign in again before then: signing in again keeps the tunnels running. Once it has ended, the tunnels keep running until their keys or credentials expire, since renewing those needs a session. The server list cannot be updated then, and this router cannot register with the provider again.').format(end)
+					: _('The session ended on %s. Sign in again: the tunnels keep running until their keys or credentials expire, since renewing those needs a session. The server list cannot be updated, and this router cannot register with the provider again.').format(end));
+				out.actions.push(signIn(_('Sign in again'), ''));
+			}
+			// A sign-in still in progress beside the session (a new code
+			// waiting to be confirmed elsewhere): the plugin's action for it
+			// and its Cancel come first.
+			var also = st.pending_action ? this.statusAction(aid, st.pending_action) : null;
+			if (also) {
+				out.short += ' · ' + (also.alongside || also.detail || also.label);
+				if (also.explain)
+					lines.unshift(also.explain);
+				out.actions = this.statusActionButtons(also).concat(out.actions);
+			}
+			out.explain = lines.length ? lines.concat(note ? [ note ] : []).map(function (t) { return E('div', {}, nodes(t)); }) : note;
 			out.actions.push({ key: 'update-list', label: _('Update server list'), cls: 'cbi-button',
 				fn: [ 'handleRefreshLocations', aid ] });
 			out.actions.push(signOut);
@@ -4236,9 +4533,7 @@ return view.extend({
 			out.led = 'bw-led-warn';
 			out.short = sa.detail || sa.label;
 			out.explain = sa.explain || null;
-			if (sa.handler)
-				out.actions.push({ key: 'login', label: sa.label, cls: 'cbi-button cbi-button-apply',
-					handler: sa.handler });
+			out.actions = out.actions.concat(this.statusActionButtons(sa));
 		} else if (st.expires_at && st.expires_at * 1000 <= Date.now()) {
 			out.led = 'bw-led-warn';
 			out.short = _('session expired');
@@ -4533,9 +4828,15 @@ return view.extend({
 			var s = this.accountStatus(aid);
 			if (!s.attention)
 				return;
+			// A process instance whose provider package is gone can neither
+			// connect nor be changed: the line says what brings it back.
+			var gonePid = s.missingProvider ? this.accountProvider(aid) : null;
+			var said = (gonePid && users.some(L.bind(function (n) { return this.instanceProcess(n); }, this)))
+				? _('%s: its provider package (burrow-%s) is not installed or cannot be loaded. Install it again, then reload this page; until then %s cannot connect nor be changed.')
+					.format(this.accountLabel(aid), gonePid, this.nameList(users))
+				: _('%s: %s. Used by %s.').format(this.accountLabel(aid), s.short, this.nameList(users));
 			lines.push(E('div', { class: 'alert-message warning bw-attn', 'data-account': aid }, nodes([
-				E('span', { class: 'bw-attn-text' }, nodes(
-					_('%s: %s. Used by %s.').format(this.accountLabel(aid), s.short, this.nameList(users)))),
+				E('span', { class: 'bw-attn-text' }, nodes(said)),
 				E('button', { class: 'cbi-button', 'data-bw-focus': 'attn:' + aid,
 					click: L.bind(function (ev) {
 						if (ev && ev.preventDefault)
@@ -4554,6 +4855,24 @@ return view.extend({
 	signOutNote: function (aid) {
 		var pl = this.accountPlugin(aid);
 		return (pl && typeof pl.signOutNote === 'string' && pl.signOutNote) ? pl.signOutNote : null;
+	},
+
+	// How far ahead of its end a session is warned of: less than any
+	// provider's own renewal ahead of the end (Proton renews five days
+	// before), so a session its provider renews by itself is never warned of.
+	SESSION_WARN_MS: 3 * 86400 * 1000,
+
+	// The row's buttons for what a plugin's statusAction() answered: its
+	// action, then the one that ends what is in progress (`cancel`), each
+	// with a handler run on the page.
+	statusActionButtons: function (sa) {
+		var out = [];
+		if (typeof sa.handler === 'function')
+			out.push({ key: 'login', label: sa.label, cls: 'cbi-button cbi-button-apply', handler: sa.handler });
+		var c = sa.cancel;
+		if (c && typeof c === 'object' && c.label && typeof c.handler === 'function')
+			out.push({ key: 'status-cancel', label: c.label, cls: 'cbi-button', handler: c.handler });
+		return out;
 	},
 
 	// A session action the core does not know, as the plugin renders it.
@@ -4941,6 +5260,28 @@ return view.extend({
 				});
 			},
 			refreshSession: function () { return callRefreshSession(aid); },
+			// A sign-in step relayed to the provider outside the dialog (a
+			// statusAction's cancel), answered as loginApi's login().
+			login: function (payload) { return self.loginApi(aid).login(payload); },
+			// Drop the sign-in step the page still awaits for this account,
+			// whichever dialog asked it: its answer, when it comes, changes
+			// nothing (a sign-in cancelled from outside the dialog).
+			abandon: function () {
+				var rec = self.loginRec(aid);
+				if (!rec.inFlight)
+					return;
+				rec.inFlight = 0;
+				if (self.loginShown === aid && self.loginAid === aid)
+					self.resumeLoginState();
+			},
+			// The account's session asked again, and the page redrawn on it.
+			reloadSession: function () {
+				return callSessionState(aid).catch(function () { return null; }).then(function (st) {
+					self.setSession(aid, st);
+					self.renderBand();
+					self.updateStatusBand();
+				});
+			},
 			uci: uci,
 			config: 'burrow',
 			nodes: nodes,
@@ -5155,17 +5496,46 @@ return view.extend({
 	// for an instance that is switched off; otherwise Reconnect, Rotate and
 	// Disable. "Disable", because the button turns the instance off and the
 	// daemon will not bring it back.
-	actionButtons: function (st, disp) {
+	actionButtons: function (st, disp, proc, lacks, gone) {
 		var refresh = E('button', { class: 'cbi-button', 'data-bw-focus': 'refresh',
 			click: ui.createHandlerFn(this, 'refreshStatus') }, nodes(_('Refresh status')));
 
+		// Reversible, so not drawn like Delete or Sign out.
+		var disable = L.bind(function () {
+			return E('button', { class: 'cbi-button',
+				'data-bw-focus': 'disable',
+				title: _('Takes the tunnel down and returns its networks to normal routing; the settings stay, and Enable brings it back'),
+				click: ui.createHandlerFn(this, 'handleDisconnect') }, nodes(_('Disable')));
+		}, this);
+
+		// A process instance whose provider is not loaded cannot connect,
+		// rotate nor be set up: nothing is offered that would only fail.
+		// Disable needs no provider (the core stops the engine and gives
+		// the networks back), so an enabled one keeps it.
+		if (gone)
+			return { primary: [ refresh ], secondary: (st.enabled === true) ? [ disable() ] : [] };
+
 		// An expired key registration stops the tunnel until it is renewed,
-		// so renewing it is the action, whatever else the state offers.
+		// so renewing it is the action, whatever else the state offers. A
+		// process tunnel's registration is its credentials.
 		if (st.action_required === 'renew_key')
 			return {
 				primary: [ E('button', { class: 'cbi-button cbi-button-apply',
 					'data-bw-focus': 'renew',
-					click: ui.createHandlerFn(this, 'handleRenewKey') }, nodes(_('Renew key'))) ],
+					click: ui.createHandlerFn(this, 'handleRenewKey') }, nodes(proc ? _('Refresh credentials') : _('Renew key'))) ],
+				secondary: [ refresh ]
+			};
+
+		// A process instance starts as a disabled draft with nothing set up:
+		// Connect admits its networks, publishes their guards and connects.
+		// A first Connect that stopped after its guards leaves it enabled
+		// and still not set up, its networks blocked: Connect again. What
+		// it still lacks is said instead, while it lacks anything.
+		if (!st.configured && proc && !(lacks || []).length)
+			return {
+				primary: [ E('button', { class: 'cbi-button cbi-button-apply',
+					'data-bw-focus': 'connect',
+					click: ui.createHandlerFn(this, 'handleConnect') }, nodes(_('Connect'))) ],
 				secondary: [ refresh ]
 			};
 
@@ -5190,11 +5560,7 @@ return view.extend({
 				'data-bw-focus': 'rotate',
 				click: ui.createHandlerFn(this, 'handleRotateNow') }, nodes(_('Rotate now'))));
 		}
-		// Reversible, so not drawn like Delete or Sign out.
-		secondary.push(E('button', { class: 'cbi-button',
-			'data-bw-focus': 'disable',
-			title: _('Takes the tunnel down and returns its networks to normal routing; the settings stay, and Enable brings it back'),
-			click: ui.createHandlerFn(this, 'handleDisconnect') }, nodes(_('Disable'))));
+		secondary.push(disable());
 
 		return {
 			primary: [ E('button', { class: 'cbi-button cbi-button-apply',
@@ -5266,6 +5632,15 @@ return view.extend({
 		var led = leds[disp] || 'bw-led-bad';
 		if (disp === 'degraded')
 			cls += ' bw-acct-warn';
+		var aid = st.account || this.accountId();
+		var pid = this.accountProvider(aid) || st.provider || '';
+		var proc = this.processTunnel(pid);
+		// A process instance not set up yet is no fault: it is named as in
+		// the instances list, and lit as one switched off.
+		if (proc && disp === 'not_configured') {
+			title = this.stateInfo(disp).label;
+			led = 'bw-led-warn';
+		}
 
 		// The header's flexing column: where the tunnel is, in one line,
 		// ordered by what identifies it, because at 320px only its beginning
@@ -5286,8 +5661,6 @@ return view.extend({
 			head.push(st.endpoint);
 
 		var facts = [];
-		var aid = st.account || this.accountId();
-		var pid = this.accountProvider(aid) || st.provider || '';
 		if (this.acct(aid) && this.accountOrder().length > 1)
 			facts.push(this.fact(_('Account'), this.accountTitle(aid)));
 		// Whose traffic this is: a connected tunnel says nothing about a
@@ -5302,9 +5675,24 @@ return view.extend({
 			var eserver = ewhere ? (eflag ? eflag + ' ' : '') + ewhere + ' (' + st.entry + ')' : st.entry;
 			facts.push(this.fact(_('Entry'), ed.basis === 'pinned' ? _('%s, pinned').format(eserver) : eserver));
 		}
-		var hs = this.fmtHandshake(st.latest_handshake_seconds);
-		if (hs)
-			facts.push(this.fact(_('Handshake'), hs));
+		// A process tunnel has no handshake: what it has is its last check
+		// through the tunnel, its engine and the protection of its networks.
+		// A draft has none of them yet. What stops it is said once, in the
+		// note below, so the facts do not repeat the reason.
+		var pnote = proc ? this.processNote(st) : null;
+		if (proc && !(st.configured !== true && st.enabled === false)) {
+			var checked = this.fmtChecked((st.liveness || {}).age_seconds);
+			if (checked)
+				facts.push(this.fact(_('Checked through the tunnel'), checked));
+			if (st.engine && typeof st.engine === 'object')
+				facts.push(this.fact(_('Engine'), this.engineFact(st.engine, !pnote, st.enabled === false)));
+			if (st.protection && typeof st.protection === 'object')
+				facts.push(this.fact(_('Protection'), this.protectionFact(st)));
+		} else if (!proc) {
+			var hs = this.fmtHandshake(st.latest_handshake_seconds);
+			if (hs)
+				facts.push(this.fact(_('Handshake'), hs));
+		}
 		// IPv6 is the one routing decision that changes from server to
 		// server, so the card says what it is doing right now, and when it is
 		// doing nothing, that the server is the reason rather than a setting.
@@ -5324,8 +5712,10 @@ return view.extend({
 			facts.push(this.fact(_('Rotation'), this.rotationFact()));
 		var reg = st.registration || {};
 		if (reg.present && reg.days_left != null)
-			facts.push(this.fact(_('Key'), reg.expired ? _('expired')
-				: _('expires in %d days').format(reg.days_left)));
+			facts.push(proc ? this.fact(_('Credentials'), reg.expired ? _('expired')
+				: _('expire in %d days').format(reg.days_left))
+				: this.fact(_('Key'), reg.expired ? _('expired')
+					: _('expires in %d days').format(reg.days_left)));
 		if (disp === 'connected') {
 			var ipKey = this.instance + '|' + (st.gateway || '');
 			if (this.extIp && this.extIp.key === ipKey)
@@ -5358,7 +5748,16 @@ return view.extend({
 		} else if (st.action_required === 'set_provider' || st.action_required === 'set_account') {
 			notes.push(_('This instance has no account. Choose one below and save.'));
 		} else if (st.action_required === 'renew_key')
-			notes.push(_('The key registration of this instance has expired, so the tunnel cannot come up. Renew key registers it again with the provider.'));
+			notes.push(proc ? _('The credentials of this instance have expired, so the tunnel cannot come up. Refresh credentials gets new ones from the provider.')
+				: _('The key registration of this instance has expired, so the tunnel cannot come up. Renew key registers it again with the provider.'));
+		// What stops a process instance, and what to do about it, with the
+		// core's own words below in a quieter line.
+		if (pnote)
+			notes.push(pnote.detail ? [ pnote.line, E('span', { class: 'bw-srv-sub' }, nodes(pnote.detail)) ] : pnote.line);
+		// A stored profile the core refuses opens a clean form: saving it
+		// again, in the one shape the page writes, is what settles it.
+		if (proc && /^profile invalid: /.test(this.engineStop(st)) && this.saveBtn && st.instance === this.instance)
+			this.saveBtn.disabled = false;
 		// A hop mode with its own caveat says so (Proton: Tor).
 		var hopNote = st.hop_mode && this.plugin(pid) && this.plugin(pid).hopModes &&
 			this.plugin(pid).hopModes[st.hop_mode] && this.plugin(pid).hopModes[st.hop_mode].statusNote;
@@ -5392,14 +5791,28 @@ return view.extend({
 		// An instance that routes nothing passes no traffic, connected or
 		// not: said plainly, with the way to the controls that change it.
 		var rmode = (st.routing || {}).mode;
-		if (this.instance && rmode !== 'manual' && !this.instanceNetworks(this.instance))
-			notes.push([ this.noRouteText(((st.routing || {}).networks || []).length > 0), ' ',
+		var lacks = (proc && st.configured !== true) ? this.draftLacks(this.instance) : [];
+		if (lacks.length)
+			notes.push([ _('It cannot connect yet: %s.').format(lacks.join('; ')) ].concat(this.instanceNetworks(this.instance) ? [] : [ ' ',
 				E('button', { class: 'cbi-button bw-choose-routing', 'data-bw-focus': 'choose-routing',
 					click: L.bind(function (ev) {
 						if (ev && ev.preventDefault)
 							ev.preventDefault();
-						if (this.autoRouting && this.autoRouting.focus)
-							this.autoRouting.focus();
+						var first = this.steerBoxes[Object.keys(this.steerBoxes || {})[0]];
+						if (first && first.focus)
+							first.focus();
+					}, this) }, nodes(_('Choose routing'))) ]));
+		else if (this.instance && rmode !== 'manual' && !this.instanceNetworks(this.instance))
+			notes.push([ this.noRouteText(((st.routing || {}).networks || []).length > 0, proc), ' ',
+				E('button', { class: 'cbi-button bw-choose-routing', 'data-bw-focus': 'choose-routing',
+					click: L.bind(function (ev) {
+						if (ev && ev.preventDefault)
+							ev.preventDefault();
+						// A process instance's all-LAN box is disabled: its
+						// first network to steer is the control.
+						var first = proc ? this.steerBoxes[Object.keys(this.steerBoxes || {})[0]] : this.autoRouting;
+						if (first && first.focus)
+							first.focus();
 					}, this) }, nodes(_('Choose routing'))) ]);
 		if (v6note)
 			notes.push(v6note);
@@ -5410,10 +5823,15 @@ return view.extend({
 			notes.push(_('Clients are moving to the tunnel address; one that was asleep may take a few minutes.'));
 		// From the LAN a working kill switch looks exactly like a broken
 		// connection, so it is named whenever it is the reason.
-		if (disp !== 'connected' && st.routing && st.routing.killswitch)
+		// A process instance's kill switch is always on: it names the
+		// networks it blocks, and only while the core holds them blocked.
+		if (proc) {
+			if (disp !== 'connected' && !(pnote && pnote.blocked) && this.processBlocked(st))
+				notes.push(this.killSwitchLine(this.instance, st));
+		} else if (disp !== 'connected' && st.routing && st.routing.killswitch)
 			notes.push(_('The kill switch is blocking LAN traffic.'));
 
-		var acts = this.actionButtons(st, disp);
+		var acts = this.actionButtons(st, disp, proc, lacks, proc && !this.providerLoaded(pid));
 
 		this.stateEl.className = this.keepOpenFlag(this.stateEl, cls);
 		var kids = [ this.cardLine(this.stateEl, led, title,
@@ -5638,7 +6056,16 @@ return view.extend({
 	handleConnect: function () {
 		var self = this;
 		var aid = uci.get('burrow', this.instance, 'account') || '';
-		var n = this.notice(_('Connecting. This verifies a real WireGuard handshake and can take a few seconds.'), 'info');
+		var proc = this.instanceProcess(this.instance);
+		// The core connects a process instance on its saved settings: the
+		// networks ticked in the form and not saved would not be the ones
+		// admitted.
+		if (proc && this._dirty) {
+			this.notice(_('Save the changes first: Connect uses the saved settings. Save and reconnect saves them and connects.'), 'warning');
+			return Promise.resolve();
+		}
+		var n = this.notice(proc ? _('Connecting. This checks that traffic passes through the tunnel and can take a few seconds.')
+			: _('Connecting. This verifies a real WireGuard handshake and can take a few seconds.'), 'info');
 		this.forgetExternalIp();
 		return this.applyAsync(this.instance).then(function (res) {
 			self.dismiss(n);
@@ -5652,8 +6079,10 @@ return view.extend({
 			else if (res.state === 'success')
 				self.notice(_('Connected via %s.').format(res.gateway || '?'), 'info', 4000);
 			else if (res.state === 'partial_failure')
-				// The interface is up but no handshake came back.
-				self.notice(_('The interface came up on %s, but the server never answered the handshake. Traffic may not pass. Try reconnecting or pick another location.')
+				// The interface is up but no handshake came back (a process
+				// tunnel: no traffic passed through it).
+				self.notice((proc ? _('The tunnel came up on %s, but no traffic passed through it. Try reconnecting or pick another location.')
+					: _('The interface came up on %s, but the server never answered the handshake. Traffic may not pass. Try reconnecting or pick another location.'))
 					.format(res.gateway || '?'), 'warning');
 			else
 				self.notice(res.error || _('the tunnel did not come up'), 'warning');
@@ -5681,26 +6110,32 @@ return view.extend({
 		});
 	},
 
-	// Renew the instance's key registration with its provider, then show
-	// what the status says about it now.
+	// Renew the instance's key registration with its provider (a process
+	// tunnel's credentials: refresh them), then show what the status says
+	// about it now.
 	handleRenewKey: function () {
 		var self = this;
 		var inst = this.instance;
 		var aid = uci.get('burrow', inst, 'account') || '';
-		var n = this.notice(_('Renewing the key registration…'), 'info');
+		// A process tunnel's registration is its credentials.
+		var proc = this.instanceProcess(inst);
+		var failed = function (why) {
+			return (proc ? _('The credentials could not be refreshed: %s') : _('The key could not be renewed: %s')).format(why);
+		};
+		var n = this.notice(proc ? _('Refreshing the credentials…') : _('Renewing the key registration…'), 'info');
 		return callKeyRenew(inst).then(function (res) {
 			self.dismiss(n);
 			var err = (!res || typeof res !== 'object') ? _('no response')
 				: (res.ok === true ? null
 					: ((res.error && typeof res.error === 'object') ? res.error.message : res.error) || _('the renewal failed'));
 			if (err)
-				self.notice(_('The key could not be renewed: %s').format(err), 'error');
+				self.notice(failed(err), 'error');
 			else
-				self.notice(_('The key registration of "%s" was renewed.').format(inst), 'info', 6000);
+				self.notice((proc ? _('The credentials of "%s" were refreshed.') : _('The key registration of "%s" was renewed.')).format(inst), 'info', 6000);
 			return self.refreshStatus().then(function () { return self.registrationChanged([ aid ]); });
 		}).catch(function (e) {
 			self.dismiss(n);
-			self.notice(_('The key could not be renewed: %s').format(e), 'error');
+			self.notice(failed(e), 'error');
 		});
 	},
 
@@ -5905,8 +6340,16 @@ return view.extend({
 			? _('%s moves from %s to %s.').format(inst, this.accountTitle(from), title)
 			: _('%s moves to %s.').format(inst, title))));
 		var reg = st.registration || {};
+		// What it has now is the old provider's kind; what it gets, the new
+		// one's.
+		var wasProc = this.processTunnel(this.accountProvider(from) || '', inst);
+		var toProc = this.processTunnel(this.accountProvider(aid) || '', null);
 		if (reg.present)
-			lines.push(E('p', {}, nodes(_('Its key is taken off the old account and registered with %s at the next connection.').format(title))));
+			lines.push(E('p', {}, nodes((toProc
+				? (wasProc ? _('Its credentials are taken off the old account, and %s gives it its own at the next connection.')
+					: _('Its key is taken off the old account, and %s gives it credentials of its own at the next connection.'))
+				: (wasProc ? _('Its credentials are taken off the old account, and its key is registered with %s at the next connection.')
+					: _('Its key is taken off the old account and registered with %s at the next connection.'))).format(title))));
 		// The target's devices as its provider counted them for this preview.
 		var devs = plan && plan.devices;
 		if (devs && devs.max != null)
@@ -6536,10 +6979,13 @@ return view.extend({
 		var tbl = g('routing_table', '') || iface;
 		body.appendChild(this.row(_('Interface and table'), [
 			E('span', { class: 'bw-inline-note' },
-				nodes(_('Interface %s, routing table %s. Both can be changed under Advanced settings.').format(iface, tbl)))
+				nodes(this.processProviderGone() ? _('Interface %s, routing table %s.').format(iface, tbl)
+					: _('Interface %s, routing table %s. Both can be changed under Advanced settings.').format(iface, tbl)))
 		]));
 
-		if (rt.mode === 'manual') {
+		if (this.processTunnel()) {
+			this.buildProcessRouting(body, rt);
+		} else if (rt.mode === 'manual') {
 			var what = [];
 			if (rt.user_routes)
 				what.push(_('%d custom routes or rules').format(rt.user_routes));
@@ -6592,28 +7038,8 @@ return view.extend({
 			}
 			this.v6Note = E('div', { class: 'cbi-value-description bw-inline-note hidden' }, nodes(''));
 
-			var current = uci.get('burrow', this.instance, 'source_network');
-			var currentList = Array.isArray(current) ? current : (current ? [ current ] : []);
-			// Two instances steering one network give it two policy rules at
-			// the same priority and one shared IPv6 addressing record, so
-			// whichever is torn down first re-addresses the other's clients.
-			// The page writes uci directly, so the choice is refused here.
-			var takenBy = this.networkOwners();
 			var nets = rt.networks || [];
-			this.steerWrap = E('div', { class: 'bw-inline', style: 'gap:1em' }, nodes(nets.map(L.bind(function (n) {
-				var owner = takenBy[n];
-				var cb = E('input', { type: 'checkbox', change: L.bind(this.onRoutingToggle, this) });
-				cb.checked = currentList.indexOf(n) >= 0;
-				// Never lock a box this instance already owns, or the network
-				// could not be handed back.
-				cb.disabled = !!owner && !cb.checked;
-				this.steerBoxes[n] = cb;
-				var label = E('label', { class: 'bw-check' }, nodes([ cb, n ]));
-				if (cb.disabled)
-					label.appendChild(E('span', { class: 'bw-inline-note' },
-						nodes(_('(steered by %s)').format(owner))));
-				return label;
-			}, this))));
+			this.steerWrap = this.steerChoices(nets);
 
 			body.appendChild(this.row(_('Traffic routing'), [
 				E('label', { class: 'bw-check' }, nodes([ this.autoRouting, _('Route all LAN traffic through the VPN') ]))
@@ -6659,12 +7085,112 @@ return view.extend({
 		]));
 	},
 
+	// The steered networks' boxes, one per network in `nets`.
+	steerChoices: function (nets) {
+		var current = uci.get('burrow', this.instance, 'source_network');
+		var currentList = Array.isArray(current) ? current : (current ? [ current ] : []);
+		// Two instances steering one network give it two policy rules at
+		// the same priority and one shared IPv6 addressing record, so
+		// whichever is torn down first re-addresses the other's clients.
+		// The page writes uci directly, so the choice is refused here.
+		var takenBy = this.networkOwners();
+		// A process instance's networks the core refused to it are marked
+		// where they are ticked, by who holds them when that is an instance
+		// on this page.
+		var refused = this.processTunnel() ? this.refusedClaims(this.status || {}) : {};
+		var locked = this.processProviderGone();
+		return E('div', { class: 'bw-inline', style: 'gap:1em' }, nodes(nets.map(L.bind(function (n) {
+			var owner = takenBy[n];
+			var cb = E('input', { type: 'checkbox', change: L.bind(this.onRoutingToggle, this) });
+			cb.checked = currentList.indexOf(n) >= 0;
+			// Never lock a box this instance already owns, or the network
+			// could not be handed back.
+			cb.disabled = !!owner && !cb.checked;
+			var mark = null;
+			if (cb.disabled)
+				mark = _('(steered by %s)').format(owner);
+			else if (cb.checked && refused[n] != null) {
+				var holder = this.claimHolder(refused[n]) || owner;
+				mark = holder ? _('(steered by %s)').format(holder) : _('(refused: %s)').format(refused[n]);
+			}
+			// Shown as stored, and left so, while the provider is gone.
+			if (locked)
+				cb.disabled = true;
+			this.steerBoxes[n] = cb;
+			var label = E('label', { class: 'bw-check' }, nodes([ cb, n ]));
+			if (mark)
+				label.appendChild(E('span', { class: 'bw-inline-note' }, nodes(mark)));
+			return label;
+		}, this))));
+	},
+
+	// The routing of a process instance, into `body`: it runs in one shape
+	// only, which the core holds it to whatever is configured (steered
+	// networks through a table of its own, the kill switch on, IPv6
+	// blocked). What cannot be chosen is said, not offered; a manual
+	// scheme on its interface is refused, so it is named as such.
+	buildProcessRouting: function (body, rt) {
+		var nets = rt.networks || [];
+		if (this.processProviderGone())
+			body.appendChild(this.row('', [ E('div', { class: 'cbi-value-description bw-inline-note' },
+				nodes(_('The provider package for this instance is not installed or cannot be loaded; its settings cannot be changed until it is back.'))) ]));
+		this.ksBox = null;
+		this.ksLabel = null;
+		this.autoRouting = E('input', { type: 'checkbox', disabled: true });
+		this.autoRouting.disabled = true;
+		this.autoRouting.checked = false;
+		this.steerWrap = this.steerChoices(nets);
+		body.appendChild(this.row(_('Traffic routing'), [
+			E('label', { class: 'bw-check' }, nodes([ this.autoRouting, _('Route all LAN traffic through the VPN') ]))
+		], _('Not available for this provider: its tunnel carries only the networks steered through it, so choose them under Steered networks. Manual routing (routes or rules of your own on its interface) is not supported either.')));
+		if (rt.mode === 'manual')
+			body.appendChild(this.row('', [ E('div', { class: 'cbi-value-description bw-inline-note' },
+				nodes(_('Routes or rules of your own on this interface are not supported for this provider: remove them, or the tunnel does not come up.'))) ]));
+		this.steerRow = this.row(_('Steered networks'), [ this.steerWrap ],
+			_('Only the networks ticked here go through this instance; the others keep using your internet connection directly.'));
+		if (nets.length)
+			body.appendChild(this.steerRow);
+		this.noRouteNote = this.row('', [ E('div', { class: 'cbi-value-description bw-inline-note' },
+			nodes(this.noRouteText(nets.length > 0, true))) ]);
+		this.noRouteNote.classList.add('bw-noroute');
+		body.appendChild(this.noRouteNote);
+		this.ksRow = this.row(_('Kill switch'), [ E('span', {}, nodes(_('Always on for this provider'))) ],
+			_('While the instance is enabled, its networks are blocked whenever its tunnel is down, so they never go around it.'));
+		this.v6Row = this.row(_('IPv6'), [ E('span', {}, nodes(_('Blocked'))) ],
+			_('This provider does not carry IPv6: it is blocked on these networks, so it never goes around the tunnel.'));
+		body.appendChild(this.ksRow);
+		body.appendChild(this.v6Row);
+		body.appendChild(this.row('', [ E('div', { class: 'cbi-value-description bw-inline-note' },
+			nodes(_('Networks routed through this provider reach only the tunnel (not your other local networks).'))) ]));
+		this.onRoutingToggle(true);
+	},
+
 	// What an instance that routes nothing is told, naming the controls that
-	// change it; `steer` when there are networks to steer.
-	noRouteText: function (steer) {
+	// change it; `steer` when there are networks to steer, `steerOnly` when
+	// steering them is the only way (a process instance).
+	noRouteText: function (steer, steerOnly) {
+		if (steerOnly)
+			return steer ? _('No traffic goes through this instance yet. Choose Steered networks under Traffic routing.')
+				: _('No traffic goes through this instance yet: there is no network to steer through it.');
 		return steer
 			? _('No traffic goes through this instance yet. Tick "Route all LAN traffic through the VPN" or choose Steered networks under Traffic routing.')
 			: _('No traffic goes through this instance yet. Tick "Route all LAN traffic through the VPN" under Traffic routing.');
+	},
+
+	// What a process instance not set up yet still needs before Connect can
+	// set it up, from its saved settings, as phrases; none when nothing.
+	draftLacks: function (name) {
+		var out = [];
+		if (!name)
+			return out;
+		if (!this.instanceNetworks(name))
+			out.push(_('no network is ticked under Steered networks'));
+		var locs = uci.get('burrow', name, 'locations');
+		var pinned = uci.get('burrow', name, 'exit_mode') === 'server';
+		if (pinned ? !uci.get('burrow', name, 'fixed_server')
+			: !((Array.isArray(locs) ? locs.length : !!locs) || uci.get('burrow', name, 'country_code')))
+			out.push(_('no location is chosen under Server'));
+		return out;
 	},
 
 	// Logical networks another instance already steers, mapped to its name.
@@ -6875,6 +7401,10 @@ return view.extend({
 		]));
 
 		this.onRotationToggle();
+		if (this.processProviderGone())
+			[ this.rotEnable, this.rotModeInterval, this.rotModeTime, this.rotInterval, this.rotTime ].forEach(function (el) {
+				el.disabled = true;
+			});
 		return section;
 	},
 
@@ -6911,7 +7441,7 @@ return view.extend({
 	updateRotationAvailability: function () {
 		var fixed = this.exitPinned();
 		if (this.rotEnable) {
-			this.rotEnable.disabled = !!fixed;
+			this.rotEnable.disabled = !!fixed || this.processProviderGone();
 			if (fixed)
 				this.rotEnable.checked = false;
 		}
@@ -6925,17 +7455,20 @@ return view.extend({
 	},
 
 	// The DNS variants the provider declares, with their addresses: the
-	// page shows what will actually be pushed.
+	// page shows what will actually be pushed. A process instance always
+	// resolves through one of them: no Off, and no key registration to
+	// hand one out.
 	dnsOptions: function () {
 		var pl = this.plugin();
-		var out = [ [ 'off', _('Off: use the system resolver') ] ];
+		var proc = this.processTunnel();
+		var out = proc ? [] : [ [ 'off', _('Off: use the system resolver') ] ];
 		(this.caps().dns || []).forEach(function (d) {
 			if (!d || !d.id || d.id === 'off')
 				return;
 			var label = (pl && pl.dns && pl.dns[d.id]) || d.id;
 			var addrs = (d.v4 || []).concat(d.v6 || []);
 			out.push([ d.id, label, addrs.length ? addrs.join(', ')
-				: (d.from_registration ? _('from the key registration') : '') ]);
+				: ((d.from_registration && !proc) ? _('from the key registration') : '') ]);
 		});
 		return out;
 	},
@@ -6953,12 +7486,15 @@ return view.extend({
 		this.cacheRow = E('span', {}, nodes(this.cacheSummary()));
 
 		// MTU with a recommendation derived from the WAN (WAN MTU minus 80).
+		// A process tunnel has a default of its own and no recommendation:
+		// the WAN's says nothing about the engine's overhead.
+		var proc = this.processTunnel();
 		var rtx = (this.status || {}).routing || {};
-		var recMtu = rtx.recommended_mtu;
+		var recMtu = proc ? null : rtx.recommended_mtu;
 		var curMtu = g('mtu', '');
 		var atRec = recMtu && curMtu !== '' && parseInt(curMtu, 10) === recMtu;
 		var mtuInput = this.input('mtu', 'number', g('mtu', ''),
-			{ min: 1280, max: 1500, style: 'width:90px', placeholder: recMtu ? ('' + recMtu) : '1420' });
+			{ min: 1280, max: 1500, style: 'width:90px', placeholder: proc ? '1280' : (recMtu ? ('' + recMtu) : '1420') });
 		var mtuCtl = [ mtuInput ];
 		if (atRec) {
 			mtuCtl.push(' ');
@@ -6976,15 +7512,22 @@ return view.extend({
 			? _('This is the recommended MTU for your WAN (MTU %d). Empty means the system default (1420).').format(rtx.wan_mtu || 0)
 			: (recMtu
 				? _('Recommended %d for your WAN (MTU %d). Empty means the default (1420). Lower it if sites hang or throughput is poor; LTE and 5G often need less.').format(recMtu, rtx.wan_mtu || 0)
-				: _('WireGuard interface MTU. Empty means the system default (1420).'));
+				: (proc ? _('Tunnel interface MTU. Empty means 1280 by default for this provider.')
+					: _('WireGuard interface MTU. Empty means the system default (1420).')));
 
 		this.wdBox = E('input', { type: 'checkbox', change: L.bind(this.markDirty, this) });
 		this.wdBox.checked = (g('watchdog', '0') === '1');
 
-		var dnsList = this.dnsOptions();
-		var dnsMode = g('vpn_dns', 'off');
+		// With its provider gone, a process instance's resolver is shown as
+		// stored and cannot be changed: there is nothing to choose it from.
+		var gone = this.processProviderGone();
+		var dnsList = gone ? (g('vpn_dns', '') ? [ [ g('vpn_dns', ''), g('vpn_dns', '') ] ] : []) : this.dnsOptions();
+		// A process instance not given one yet (a draft) proposes the
+		// provider's first.
+		var dnsFirst = (proc && dnsList.length) ? dnsList[0][0] : 'off';
+		var dnsMode = g('vpn_dns', dnsFirst);
 		if (!dnsList.some(function (o) { return o[0] === dnsMode; }))
-			dnsMode = 'off';
+			dnsMode = dnsFirst;
 		// The option is the resolver's name; its addresses are said on the
 		// line below, for the one selected, so the select never cuts a name.
 		this.dnsAddrs = E('div', { class: 'bw-dns-addrs' }, nodes(''));
@@ -6998,23 +7541,33 @@ return view.extend({
 			this.markDirty();
 		}, this) }, nodes(dnsList.map(function (o) { return E('option', { value: o[0] }, nodes(o[1])); })));
 		this.dnsSel.value = dnsMode;
+		if (gone)
+			this.dnsSel.disabled = true;
 		showAddrs();
 
 		var aid = this.accountId();
 		var listed = this.accountUsable(aid);
+		// A process instance needs a routing table of its own: its interface's
+		// name is proposed, written with the next save.
+		var ifname = g('interface', 'pv_' + this.instance);
 		var body = E('div', { class: 'cbi-section-node' }, nodes([
-			this.row(_('Interface name'), [ this.input('interface', 'text', g('interface', 'pv_' + this.instance)) ],
-				_('Name of the managed WireGuard interface. Changing it after setup recreates the tunnel under the new name and leaves the old interface\'s firewall and routing objects behind.')),
-			this.row(_('Routing table'), [ this.input('routing_table', 'text', g('routing_table', ''), { placeholder: 'main' }) ],
-				_('Custom routing table. Empty means the interface name when steering, otherwise the main table.')),
+			this.row(_('Interface name'), [ this.input('interface', 'text', ifname) ],
+				proc ? _('Name of the tunnel interface. Changing it after setup recreates the tunnel under the new name and leaves the old interface\'s firewall and routing objects behind.')
+					: _('Name of the managed WireGuard interface. Changing it after setup recreates the tunnel under the new name and leaves the old interface\'s firewall and routing objects behind.')),
+			proc ? this.row(_('Routing table'), [ this.input('routing_table', 'text', g('routing_table', ifname), { placeholder: ifname }) ],
+				_('A routing table of its own, which no other instance uses: the interface name is proposed.'))
+				: this.row(_('Routing table'), [ this.input('routing_table', 'text', g('routing_table', ''), { placeholder: 'main' }) ],
+					_('Custom routing table. Empty means the interface name when steering, otherwise the main table.')),
 			this.row(_('MTU'), mtuCtl, mtuDesc),
 			this.row(_('Connection wait (seconds)'), [ this.input('verify_timeout', 'number', g('verify_timeout', '8'), { min: 2, max: 30, style: 'width:80px' }) ],
-				_('How long to wait for a WireGuard handshake before giving up on a server')),
+				proc ? _('How long to wait for traffic to pass through the tunnel before giving up on a server')
+					: _('How long to wait for a WireGuard handshake before giving up on a server')),
 			this.maxRetriesRow = this.row(_('Max server attempts'), [ this.input('max_retries', 'number', g('max_retries', '10'), { min: 1, max: 50, style: 'width:80px' }) ],
 				_('How many candidate servers a rotation may try')),
 			this.wdRow = this.row(_('Auto-reconnect (watchdog)'), [
 				E('label', { class: 'bw-check' }, nodes([ this.wdBox, _('Reconnect automatically when the tunnel goes stale') ]))
-			], _('Based on the handshake only, with no external probe. Off while a specific server is pinned.')),
+			], proc ? _('Restarts the engine and refreshes credentials when the tunnel stops passing traffic; changes server only when this is on and no server is pinned.')
+				: _('Based on the handshake only, with no external probe. Off while a specific server is pinned.')),
 			this.row(_('Cache directory'), [ this.input('cache_dir', 'text', gs('cache_dir', ''), { placeholder: '/tmp/burrow' }) ],
 				shared(_('Where downloaded server lists are stored. Empty means /tmp/burrow.'))),
 			this.row(_('Server cache'), [
@@ -7023,13 +7576,24 @@ return view.extend({
 					listed ? E('button', { class: 'cbi-button', click: L.bind(this.refreshCache, this) }, nodes(_('Update server list'))) : ''
 				]))
 			], listed ? _('The server list of %s.').format(this.accountTitle(aid)) : ''),
-			this.row(_('DNS'), [ this.dnsSel, this.dnsAddrs ],
-				_('Which resolver to use while connected. The provider\'s resolvers only work through the tunnel.'))
+			this.row(_('DNS'), [ this.dnsSel, this.dnsAddrs ], proc
+				? _('Which of the provider\'s resolvers to use. Clients on these networks resolve through the tunnel; names of the local network are not available to them.')
+				: _('Which resolver to use while connected. The provider\'s resolvers only work through the tunnel.'))
 		]));
 
 		if (this.exitPinned()) {
 			this.maxRetriesRow.classList.add('hidden');
 			this.wdRow.classList.add('hidden');
+		}
+		// With its provider gone, a process instance's settings are shown
+		// as stored and left so (the shared cache options are no setting of
+		// the instance).
+		if (gone) {
+			[ 'interface', 'routing_table', 'verify_timeout', 'max_retries', 'mtu' ].forEach(L.bind(function (k) {
+				if (this.refs[k])
+					this.refs[k].disabled = true;
+			}, this));
+			this.wdBox.disabled = true;
 		}
 
 		return E('details', { class: 'bw-advanced cbi-section' }, nodes([
@@ -7123,8 +7687,11 @@ return view.extend({
 			else
 				uci.set('burrow', sec, o, v);
 		};
+		// A process instance whose provider is gone keeps its settings as
+		// stored: nothing in the form can say what they should be.
+		var gone = this.processProviderGone();
 		[ 'interface', 'routing_table', 'verify_timeout', 'max_retries', 'mtu' ].forEach(L.bind(function (k) {
-			if (this.refs[k]) setv(k, (this.refs[k].value || '').trim());
+			if (this.refs[k] && !gone) setv(k, (this.refs[k].value || '').trim());
 		}, this));
 		if (this.refs.cache_dir) {
 			// LuCI sets options only in a section that exists.
@@ -7140,9 +7707,15 @@ return view.extend({
 
 		// An instance without an account takes the one picked in its form.
 		// Moving an instance that has one is set_instance_account's, never
-		// a plain write.
-		if (this.formAccount && !this.boundAccount())
+		// a plain write. An account whose provider runs a process tunnel
+		// makes it a process instance, stored as the core stores one
+		// (burrow.account set_instance_account, burrow.apply create): the
+		// core reads the kind from that option.
+		if (this.formAccount && !this.boundAccount()) {
 			uci.set('burrow', inst, 'account', this.formAccount);
+			if (this.providerLoaded() && this.processTunnel())
+				uci.set('burrow', inst, 'tunnel', 'process');
+		}
 
 		if (this.hopSeg)
 			uci.set('burrow', inst, 'hop_mode', this.hopMode());
@@ -7181,16 +7754,20 @@ return view.extend({
 		}
 
 		// Routing toggles exist only when no manual scheme was detected; a
-		// manual setup's options are never written.
-		if (this.autoRouting) {
-			var autoOn = this.autoRouting.checked;
+		// manual setup's options are never written. A process instance has
+		// them whatever was detected: it runs in one shape only.
+		// So do its routing and resolver.
+		if (this.autoRouting && !gone) {
+			// A process instance is saved in the one shape it runs in.
+			var proc = this.processTunnel();
+			var autoOn = !proc && this.autoRouting.checked;
 			var steered = autoOn ? [] : this.steeredNetworks();
 			uci.set('burrow', inst, 'auto_routing', autoOn ? '1' : '0');
-			uci.set('burrow', inst, 'killswitch', (this.ksBox && this.ksBox.checked) ? '1' : '0');
+			uci.set('burrow', inst, 'killswitch', (proc || (this.ksBox && this.ksBox.checked)) ? '1' : '0');
 			// Where the backend would ignore 'auto', the 'block' it behaves as
 			// is stored, never an 'auto' the control no longer shows. A missing
 			// routing table is filled in below instead.
-			var v6 = (this.v6Sel && this.v6Sel.value) || 'block';
+			var v6 = (!proc && this.v6Sel && this.v6Sel.value) || 'block';
 			var v6inert = this.v6AutoInert();
 			uci.set('burrow', inst, 'ipv6_mode',
 				(v6 === 'auto' && (v6inert === 'auto_routing' || v6inert === 'no_steered')) ? 'block' : v6);
@@ -7215,9 +7792,11 @@ return view.extend({
 				uci.unset('burrow', inst, 'source_network');
 			}
 		}
-		if (this.dnsSel)
+		if (this.dnsSel && !gone)
 			uci.set('burrow', inst, 'vpn_dns', this.dnsSel.value || 'off');
 
+		if (gone)
+			return;
 		var rotOn = this.rotEnable && this.rotEnable.checked && !this.exitPinned();
 		uci.set('burrow', inst, 'rotation_enabled', rotOn ? '1' : '0');
 		if (rotOn) {
@@ -7274,8 +7853,41 @@ return view.extend({
 				return _('The entry server %s is not in the server list. Pick another, or set the entry to Automatic.')
 					.format(epin);
 		}
+		// Not while its provider is gone: the table is then kept as stored.
+		if (this.processTunnel() && this.refs.routing_table && !this.processProviderGone()) {
+			var tableWhy = this.tableProblem((this.refs.routing_table.value || '').trim());
+			if (tableWhy)
+				return tableWhy;
+		}
 		var ib = this._instSettings;
 		return (ib && typeof ib.validate === 'function') ? (ib.validate() || null) : null;
+	},
+
+	// Why routing table `t` cannot be a process instance's, as the core
+	// would refuse it, or null: one is needed, of a name the core accepts,
+	// none of the router's own tables, and none another instance uses.
+	tableProblem: function (t) {
+		if (!t)
+			return _('This instance needs a routing table of its own: enter one under Advanced settings.');
+		if (!/^[A-Za-z0-9_]+$/.test(t))
+			return _('The routing table name %s can only have letters, digits and underscores.').format(t);
+		// A name and its number are one table, as the kernel's own are.
+		var sys = { unspec: 0, 'default': 253, main: 254, local: 255 };
+		var id = function (x) {
+			if (/^[0-9]+$/.test(x))
+				return parseInt(x, 10);
+			return Object.prototype.hasOwnProperty.call(sys, x) ? sys[x] : x;
+		};
+		var mine = id(t);
+		if ([ 0, 253, 254, 255 ].indexOf(mine) >= 0)
+			return _('Routing table %s is one of the router\'s own tables (main, local, default, unspec): this instance needs one of its own.').format(t);
+		var user = null;
+		uci.sections('burrow', 'instance', L.bind(function (sec, name) {
+			var other = sec.routing_table;
+			if (user == null && (name || sec['.name']) !== this.instance && other && id(other) === mine)
+				user = name || sec['.name'];
+		}, this));
+		return user ? _('Routing table %s is already used by instance %s: this instance needs one of its own.').format(t, user) : null;
 	},
 
 	save: function () {
@@ -7302,6 +7914,7 @@ return view.extend({
 		// once the apply is done, whatever the outcome and whatever form is on
 		// screen by then.
 		var aid = uci.get('burrow', inst, 'account') || '';
+		var proc = this.instanceProcess(inst);
 		var still = this.formTicket();
 		// The form as it was saved: an edit after this point is not in uci,
 		// and nothing on completion may clear it, mark it saved or rebuild
@@ -7331,7 +7944,8 @@ return view.extend({
 			else if (res && res.state === 'partial_failure')
 				// Settings are saved and the interface is up; only the
 				// handshake is missing.
-				self.notice(_('Settings saved, but the server never answered the handshake. The interface is up. Try reconnecting or pick another location.'), 'warning');
+				self.notice(proc ? _('Settings saved, but no traffic passed through the tunnel. Try reconnecting or pick another location.')
+					: _('Settings saved, but the server never answered the handshake. The interface is up. Try reconnecting or pick another location.'), 'warning');
 			else
 				self.notice(_('Could not connect: %s')
 					.format((res && res.error) || _('unknown error')), 'error');
