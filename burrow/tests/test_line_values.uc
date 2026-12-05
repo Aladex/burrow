@@ -59,8 +59,16 @@ function check(label, cond, detail) {
 	let spid = p ? trim(p.read('line')) : '';
 	if (p)
 		p.close();
-	let stat_of = require('fs').readfile('/proc/' + spid + '/stat') || '';
-	let state = substr(trim(substr(stat_of, rindex(stat_of, ')') + 1)), 0, 1);
+	// SIGSTOP takes effect once the child is scheduled: wait for state T
+	// (bounded), so a busy runner does not read it while still R.
+	let stat_of = '', state = '';
+	for (let i = 0; i < 40; i++) {
+		stat_of = require('fs').readfile('/proc/' + spid + '/stat') || '';
+		state = substr(trim(substr(stat_of, rindex(stat_of, ')') + 1)), 0, 1);
+		if (state != 'R' && state != 'S')
+			break;
+		sleep(50);
+	}
 	let sid = _common.process_identity(spid);
 	check('a stopped process runs', state == 'T' && sid != null && _common.process_running(spid, sid) === true,
 		sprintf('%s %s', state, sid));
