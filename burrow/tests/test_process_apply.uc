@@ -1349,6 +1349,8 @@ if (global.DAEMON != null) {
 	let r = ACC.set_instance_account(u(), 'wgk', 'acc1', { confirm: { all: true }, preview: true });
 	ok('moved to a process account, the kill switch is stored on, said', r.ok === true &&
 		r.plan.set.killswitch === '1' && said(r, 'kill switch'), r);
+	ok('and the preview writes none of it', u().get('burrow', 'wgk', 'killswitch') == '0' &&
+		u().get('burrow', 'wgk', 'ipv6_mode') == 'off' && u().get('burrow', 'wgk', 'routing_table') == null);
 	ok('IPv6 is stored blocked, said', r.ok === true && r.plan.set.ipv6_mode === 'block' && said(r, 'IPv6'), r);
 	ok('a routing table is the interface\'s name when none is set, said', r.ok === true &&
 		r.plan.set.routing_table === 'wg9' && said(r, 'wg9'), r);
@@ -1386,6 +1388,7 @@ if (global.DAEMON != null) {
 	ok('all LAN traffic through the VPN is refused with every problem listed, none of what the change sets',
 		r.ok !== true && r.stage === 0 && has('automatic routing') && has('source network') &&
 		!has('routing table') && !has('kill switch') && !has('IPv6') && !has('DNS'), r);
+	ok('and a refusal carries no plan to confirm', r.plan == null && r.needs == null, r);
 
 	// Back to WireGuard: the protection the tunnel ran with stays, said,
 	// rather than whatever was stored under it.
@@ -1438,6 +1441,40 @@ if (global.DAEMON != null) {
 	r = ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true }, preview: true });
 	ok('stored on and blocked, the way back sets and says nothing of either', r.ok === true &&
 		r.plan.set.killswitch == null && r.plan.set.ipv6_mode == null && !said(r, 'kill switch') && !said(r, 'IPv6'), r);
+
+	// A stored IPv6 mode that is none of the three reads as blocked
+	// already: nothing of it to set or say.
+	fresh();
+	draft();
+	c = u();
+	c.set('burrow', 'main', 'killswitch', '1');
+	c.set('burrow', 'main', 'ipv6_mode', 'sideways');
+	c.commit('burrow');
+	r = ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true }, preview: true });
+	ok('a stored IPv6 mode that is none of the three reads as blocked: neither set nor said', r.ok === true &&
+		r.plan.set.ipv6_mode == null && !said(r, 'IPv6'), r);
+
+	// The way back that also needs a confirmation: the answer asking for
+	// it already carries the kill switch.
+	fresh();
+	draft();
+	c = u();
+	c.set('burrow', 'main', 'hop_mode', 'onion');
+	c.commit('burrow');
+	r = ACC.set_instance_account(u(), 'main', 'wgacct2', { preview: true });
+	ok('the way back asking for a confirmation carries the kill switch, said', r.code == 'confirm' &&
+		r.plan.set.killswitch === '1' && said(r, 'kill switch'), r);
+
+	// A change left pending part of the way and tried again: the kill
+	// switch is decided from the section as on the first try.
+	fresh();
+	draft();
+	c = u();
+	c.set('burrow', 'main', 'account_pending', 'wgacct2');
+	c.commit('burrow');
+	r = ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true }, preview: true });
+	ok('a change pending and tried again still sets the kill switch, said', r.ok === true &&
+		r.plan.set.killswitch === '1' && said(r, 'kill switch'), r);
 
 	// Between two process accounts the protection stays, as the tunnel
 	// ran with it, and is stored so.

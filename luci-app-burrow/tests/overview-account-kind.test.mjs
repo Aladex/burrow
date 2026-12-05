@@ -71,10 +71,10 @@ async function page(key, opts) {
 		globals: { '.type': 'globals' }
 	}, opts.uci || {}) };
 	const provOf = (aid) => uci.burrow[aid] && uci.burrow[aid].provider;
-	const L = loadView({ uci, plugins: {
+	const L = loadView({ uci, plugins: Object.assign({
 		'burrow.provider.acme': F.plugin({ dns: { standard: 'Acme standard resolver', filtered: 'Acme filtering resolver' } }),
 		'burrow.provider.pool': F.plugin({ id: 'pool', label: 'Pool VPN', dns: { plain: 'Pool resolver' } })
-	}, rpc: Object.assign({
+	}, opts.plugins || {}), rpc: Object.assign({
 		providers: { providers: [
 			{ id: 'acme', name: 'Acme VPN', contract_version: 2, capabilities: WG_CAPS, rpc: [] },
 			{ id: 'pool', name: 'Pool VPN', contract_version: 2, capabilities: PROC_CAPS, rpc: [] } ] },
@@ -510,3 +510,240 @@ test('the instances list keeps counting the saved set of the account the page op
 	ctx.locationsFor = 'acc1';
 	assert.equal(ctx.savedSingleOf('other'), true);
 });
+
+// ── 5. `enabled` as the router has it ────────────────────────────────────
+//
+// The page's copy of the configuration is what it loaded; Disable, Enable,
+// Connect and Save and reconnect change `enabled` on the router (the core's
+// disconnect stores 0, its apply 1) and leave the copy as it was. Here the
+// two are kept apart, as in LuCI: uci.load copies the router's into the
+// page, the core's calls write the router's.
+
+// A move between two WireGuard accounts: nothing to set, nothing to say.
+const WG_WG = {
+	before: { interface: 'wgw', account: 'wgacct2', killswitch: '0', source_network: [ 'guest' ], enabled: '1' },
+	preview: { ok: true, preview: true, plan: { set: {}, unset: [], notes: [], needs: [] } },
+	change: { ok: true, notes: [] }
+};
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+async function apart(key, on) {
+	const wgwg = key === 'wg-to-wg';
+	const sc = wgwg ? WG_WG : CORE[key];
+	const inst = wgwg ? 'wgw' : sceneInstance(key);
+	const after = wgwg ? Object.assign({}, WG_WG.before, { account: 'wgacct3' }) : sc.after;
+	const router = { burrow: {
+		wgacct2: { '.type': 'account', provider: 'acme', label: 'Work' },
+		wgacct3: { '.type': 'account', provider: 'acme', label: 'Spare' },
+		acc1: { '.type': 'account', provider: 'pool', label: 'Home' },
+		[inst]: Object.assign({ '.type': 'instance' }, sc.before, { enabled: on ? '1' : '0' }),
+		globals: { '.type': 'globals' }
+	} };
+	const copy = clone(router);
+	const provOf = (aid) => router.burrow[aid] && router.burrow[aid].provider;
+	const stOf = () => ({ instance: inst, provider: provOf(router.burrow[inst].account), account: router.burrow[inst].account,
+		configured: true, enabled: router.burrow[inst].enabled === '1', state: 'disconnected',
+		registration: { present: true, days_left: 30 } });
+	const L = loadView({ uci: copy, plugins: {
+		'burrow.provider.acme': F.plugin({ dns: { standard: 'Acme standard resolver', filtered: 'Acme filtering resolver' } }),
+		'burrow.provider.pool': F.plugin({ id: 'pool', label: 'Pool VPN', dns: { plain: 'Pool resolver' } })
+	}, rpc: {
+		providers: { providers: [
+			{ id: 'acme', name: 'Acme VPN', contract_version: 2, capabilities: WG_CAPS, rpc: [] },
+			{ id: 'pool', name: 'Pool VPN', contract_version: 2, capabilities: PROC_CAPS, rpc: [] } ] },
+		instances: () => ({ instances: [ stOf() ] }),
+		status: () => stOf(),
+		session_state: { logged_in: true, expires_at: NOW + 20 * 86400 },
+		locations: F.tree([ F.row('nl', 'NL', { standard: { count: 3, load: 40 } }, 1) ]),
+		servers: { relays: [], available: true },
+		account: { ok: false, error: 'no' },
+		disconnect: () => { router.burrow[inst].enabled = '0'; return {}; },
+		// The change keeps `enabled` as it is.
+		set_instance_account: (i, aid, confirm, preview) => {
+			if (preview)
+				return sc.preview;
+			router.burrow[inst] = Object.assign({ '.type': 'instance' }, after, { enabled: router.burrow[inst].enabled });
+			return sc.change;
+		}
+	} });
+	L.globals.ui.createHandlerFn = (c, fn, ...args) => (ev) => c[fn](...args, ev);
+	L.globals.uci.load = () => { copy.burrow = clone(router.burrow); return Promise.resolve(); };
+	const ctx = Object.create(L.spec);
+	ctx.maybeFetchExternalIp = () => {};
+	ctx.bindOutsideClose = () => {};
+	ctx.render(await ctx.load());
+	ctx._notes = [];
+	ctx.notice = function (t, kind) { this._notes.push({ kind, text: text(t) }); return {}; };
+	ctx.dismiss = () => {};
+	ctx.registrationChanged = () => Promise.resolve();
+	ctx.applied = [];
+	ctx.applyAsync = (i) => {
+		ctx.applied.push(i);
+		router.burrow[i].enabled = '1';
+		return Promise.resolve({ state: 'success', gateway: 'X#1' });
+	};
+	await tick();
+	return { L, ctx, router, copy, inst, to: wgwg ? 'wgacct3' : target(key) };
+}
+// The verbs as the page runs them; Enable is Connect on a disabled instance.
+const VERB = {
+	disable: (ctx) => ctx.handleDisconnect(),
+	connect: (ctx) => ctx.handleConnect(),
+	// What the form checks before a save is not the point here.
+	save: (ctx) => { ctx.saveProblem = () => null; ctx._dirty = true; return ctx.save(); }
+};
+// The account change after `verb`: the wait line of its dialog and the
+// applies it started.
+async function moveAfter(key, on, verb) {
+	const r = await apart(key, on);
+	if (verb)
+		await VERB[verb](r.ctx);
+	const before = r.ctx.applied.length;
+	await r.ctx.changeAccount(r.inst, r.to);
+	const dialog = text(lastModal(r.L).children);
+	await byKey(lastModal(r.L).children, 'change-go').attrs.click(EV);
+	await tick();
+	return Object.assign(r, { dialog, applies: r.ctx.applied.length - before });
+}
+const WAITS = /Until .* connects|Until the change is applied/;
+
+for (const [ key, on, verb, applies ] of [
+	[ 'wg-to-process', true, 'disable', 0 ],
+	[ 'wg-to-process', false, 'connect', 1 ],
+	[ 'wg-to-process', false, 'save', 1 ],
+	[ 'process-to-wg', false, 'connect', 1 ],
+	[ 'process-to-wg', true, 'disable', 0 ],
+	[ 'wg-to-wg', true, 'disable', 0 ],
+	[ 'wg-to-wg', false, 'connect', 1 ],
+	[ 'wg-to-wg', false, 'save', 1 ],
+	[ 'wg-to-process', true, null, 1 ],
+	[ 'wg-to-process', false, null, 0 ]
+]) {
+	const how = (on ? 'enabled' : 'disabled') + ' when the page loaded' + (verb ? ', then ' + verb : '');
+	test(`${key}, ${how}: the change ${applies ? 'connects' : 'leaves it off'}, as the router has it`, async () => {
+		const r = await moveAfter(key, on, verb);
+		assert.equal(r.applies, applies, JSON.stringify(r.ctx._notes));
+		assert.equal(r.router.burrow[r.inst].enabled, applies ? '1' : '0');
+		assert.equal(r.router.burrow[r.inst].account, r.to);
+		const said = r.ctx._notes.map((n) => n.text).join(' | ');
+		if (applies)
+			assert.match(said, /now uses .*\. Connecting…/);
+		else
+			assert.doesNotMatch(said, /Connecting…|Connected via/);
+		// The dialog said what follows: a wait only where it connects.
+		if (applies)
+			assert.match(r.dialog, WAITS);
+		else
+			assert.doesNotMatch(r.dialog, WAITS);
+	});
+}
+
+test('switched off on the router after the page loaded, the status not yet polled: the change follows the router', async () => {
+	const r = await apart('wg-to-wg', true);
+	r.router.burrow[r.inst].enabled = '0';
+	await r.ctx.changeAccount(r.inst, r.to);
+	await byKey(lastModal(r.L).children, 'change-go').attrs.click(EV);
+	await tick();
+	assert.equal(r.ctx.applied.length, 0, JSON.stringify(r.ctx._notes));
+	assert.equal(r.router.burrow[r.inst].enabled, '0');
+});
+
+test('the reload after a change fails: the apply still goes by the router, as the status has it', async () => {
+	const r = await apart('wg-to-process', true);
+	await r.ctx.handleDisconnect();
+	r.L.globals.uci.load = () => Promise.reject(new Error('reload refused'));
+	await r.ctx.changeAccount(r.inst, r.to);
+	await byKey(lastModal(r.L).children, 'change-go').attrs.click(EV);
+	await tick();
+	assert.equal(r.ctx.applied.length, 0, JSON.stringify(r.ctx._notes));
+	assert.match(r.ctx._notes.map((n) => n.text).join(' | '), /The form could not be shown again: reload refused/);
+});
+
+// ── 6. the dialog and what follows the change ───────────────────────────
+
+test('the connection type the instance has now is named as its own provider names it', async () => {
+	const { L, ctx, inst } = await page('wg-to-process-confirm', { plugins: {
+		'burrow.provider.pool': F.plugin({ id: 'pool', label: 'Pool VPN', dns: { plain: 'Pool resolver' },
+			hopModes: { standard: { label: 'Usual' } } }) } });
+	await ctx.changeAccount(inst, 'acc1');
+	const m = lastModal(L);
+	assert.match(text(m.children), /Home \(Pool VPN\) does not offer the connection type Double\. It becomes Usual\./);
+	// Its list sits inside the warning box, as the list of changes does.
+	const box = findAllClass(m.children, 'bw-plan-confirm')[0];
+	assert.equal(findAllClass(box, 'bw-plan').length, 1);
+});
+
+test('the change made, a status that cannot be read after it does not stop its apply', async () => {
+	const { L, ctx, inst } = await page('wg-to-process');
+	await ctx.changeAccount(inst, 'acc1');
+	const real = ctx.refreshStatus;
+	let failed = 0;
+	ctx.refreshStatus = function () {
+		if (!failed++)
+			return Promise.reject(new Error('status gone'));
+		return real.apply(this, arguments);
+	};
+	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+	for (let i = 0; i < 4; i++)
+		await tick();
+	assert.equal(failed > 0, true);
+	assert.deepEqual(ctx.applied, [ inst ]);
+	assert.ok(!ctx._notes.some((n) => /did not finish/.test(n.text)), JSON.stringify(ctx._notes));
+});
+
+test('a change that failed and a reload that failed after it: not said to have gone on', async () => {
+	const { L, ctx, inst } = await page('wg-to-process', { change: () => ({ ok: false, code: 'apply_failed', stage: 2,
+		error: 'the old device could not be removed' }) });
+	await ctx.changeAccount(inst, 'acc1');
+	L.globals.uci.load = () => Promise.reject(new Error('gone'));
+	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+	for (let i = 0; i < 4; i++)
+		await tick();
+	const said = ctx._notes.map((n) => n.text);
+	assert.ok(said.includes('The change of account did not finish: the old device could not be removed'), JSON.stringify(said));
+	assert.ok(!said.some((t) => /could not be shown again|now uses/.test(t)), JSON.stringify(said));
+	assert.deepEqual(ctx.applied, []);
+});
+
+test('the apply after a change is for the instance moved, not the one in the form', async () => {
+	const { L, ctx, inst } = await page('wg-to-process', { uci: {
+		other: { '.type': 'instance', interface: 'wg1', account: 'wgacct2', enabled: '1', source_network: [ 'lan' ] } } });
+	ctx.instance = 'other';
+	await ctx.changeAccount(inst, 'acc1');
+	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+	for (let i = 0; i < 4; i++)
+		await tick();
+	assert.deepEqual(ctx.applied, [ inst ]);
+});
+
+test('without the kill switch in the plan, the wait is one part: the networks use the connection without the VPN', async () => {
+	const r = await apart('wg-to-wg', true);
+	await r.ctx.changeAccount(r.inst, r.to);
+	const t = text(lastModal(r.L).children);
+	assert.match(t, /Until Spare \(Acme VPN\) connects, this instance's networks use your internet connection without the VPN\./);
+	assert.doesNotMatch(t, /Until the change is applied|kill switch keeps/);
+});
+
+test('"stays" goes by the kind of the account left, whatever the instance stores as its tunnel', async () => {
+	const before = Object.assign({ '.type': 'instance' }, CORE['process-to-wg'].before);
+	delete before.tunnel;
+	const { L, ctx, inst } = await page('process-to-wg', { rpc: { set_instance_account: { ok: true, preview: true,
+		plan: { set: { killswitch: '1', ipv6_mode: 'block' }, unset: [], notes: [], needs: [] } } },
+		uci: { main: before, acc9: { '.type': 'account', provider: 'pool', label: 'Office' } } });
+	await ctx.changeAccount(inst, 'acc9');
+	const t = text(lastModal(L).children);
+	assert.match(t, /The kill switch stays on, as the tunnel ran with it\./);
+	assert.match(t, /IPv6 stays blocked, as the tunnel ran with it\./);
+});
+
+for (const name of [ 'local', 'default', 'unspec' ]) {
+	test(`an interface named ${name}, one of the router's own tables: no empty field offered`, async () => {
+		const problems = [ 'routing table 200 is also used by instance other' ];
+		const { L, ctx, inst } = await page('refused-shared-table', { rpc: { set_instance_account: { ok: false,
+			code: 'invalid_input', error: 'x', stage: 0, problems } }, uci: { wgu: { '.type': 'instance', interface: name,
+			account: 'wgacct2', source_network: [ 'guest' ], routing_table: '200' } } });
+		await ctx.changeAccount(inst, 'acc1');
+		const items = findAllClass(lastModal(L).children, 'bw-plan')[0].children.filter((n) => n && n.tag === 'li');
+		assert.match(text(items[0]), /^Routing table 200 is also used by instance other: enter a table of its own under Advanced settings\.routing/);
+	});
+}

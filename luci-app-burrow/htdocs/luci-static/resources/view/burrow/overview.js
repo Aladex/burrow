@@ -6443,8 +6443,10 @@ return view.extend({
 		var oldPid = this.accountProvider(uci.get('burrow', inst, 'account') || '') ||
 			uci.get('burrow', inst, 'provider') || '';
 		var list = function (v) { return Array.isArray(v) ? v : (v ? [ v ] : []); };
-		var hopName = L.bind(function (id) {
-			var pl = this.plugin(pid);
+		// A connection type by its name with provider `p` (the target's by
+		// default): the one the instance has now is the old provider's.
+		var hopName = L.bind(function (id, p) {
+			var pl = this.plugin(p || pid);
 			return (pl && pl.hopModes && pl.hopModes[id] && pl.hopModes[id].label) || id;
 		}, this);
 		var names = L.bind(function (codes) {
@@ -6515,7 +6517,7 @@ return view.extend({
 		needs.forEach(L.bind(function (n) {
 			if (n.what === 'hop_mode')
 				out.confirms.push(_('%s does not offer the connection type %s. It becomes %s.')
-					.format(title, hopName(n.current) || n.current, hopName(n.proposed)));
+					.format(title, hopName(n.current, oldPid) || n.current, hopName(n.proposed)));
 			else if (n.what === 'require_ipv6')
 				out.confirms.push(_('%s cannot carry IPv6 in this connection type, so servers with IPv6 are no longer required.').format(title));
 			else if (n.what === 'vpn_dns')
@@ -6609,6 +6611,17 @@ return view.extend({
 		]);
 	},
 
+	// Whether instance `inst` is enabled as the router has it: the status
+	// the page polls (the core's read of `enabled`, refreshed after every
+	// Connect, Enable and Disable), else the page's copy of the
+	// configuration, which only a reload brings up to date.
+	storedOn: function (inst) {
+		var st = this.statusOf(inst);
+		if (st && typeof st.enabled === 'boolean')
+			return st.enabled;
+		return uci.get('burrow', inst, 'enabled') === '1';
+	},
+
 	// Whether answer `res` is a move refused for the instance's profile:
 	// a refusal naming its problems (burrow.account set_instance_account
 	// answers them only so, at stage 0, nothing changed).
@@ -6648,7 +6661,7 @@ return view.extend({
 		if (say.confirms.length)
 			lines.push(E('div', { class: 'alert-message warning bw-plan-confirm' }, nodes([
 				E('p', {}, nodes(_('Changing the account also means:'))),
-				E('ul', {}, nodes(say.confirms.map(function (t) { return E('li', {}, nodes(t)); })))
+				E('ul', { class: 'bw-plan' }, nodes(say.confirms.map(function (t) { return E('li', {}, nodes(t)); })))
 			])));
 		// What happens between the switch and the next connection. Enabled is
 		// what the core reads: '1', and nothing else. Until the apply the page
@@ -6658,7 +6671,7 @@ return view.extend({
 		// from that apply on.
 		var storedKs = uci.get('burrow', inst, 'killswitch');
 		var ks = (plan && plan.set && plan.set.killswitch) || storedKs;
-		if (uci.get('burrow', inst, 'enabled') === '1')
+		if (this.storedOn(inst))
 			lines.push(E('p', {}, nodes((wasProc || storedKs === '1')
 				? _('Until %s connects, the kill switch keeps this instance\'s networks offline.').format(title)
 				: (ks === '1'
@@ -6695,9 +6708,11 @@ return view.extend({
 		var self = this;
 		var title = this.accountTitle(aid);
 		var from = uci.get('burrow', inst, 'account') || '';
-		// The change never touches `enabled`: read now, it holds whatever
-		// the reload of the configuration below does.
-		var on = uci.get('burrow', inst, 'enabled') === '1';
+		// The change never touches `enabled`. The page's copy of it is the
+		// one it loaded, and Connect, Enable, Save and Disable change it on
+		// the router only: it is read again once the reload below brings
+		// the copy up to date, and until then taken from the status.
+		var on = this.storedOn(inst);
 		var asked = false;
 		var n = this.notice(_('Moving %s to %s…').format(inst, title), 'info');
 		this.pauseStatusPoll();
@@ -6727,6 +6742,7 @@ return view.extend({
 				self.notice(_('The change of account did not finish: %s').format(why), 'error');
 			uci.unload('burrow');
 			return uci.load('burrow').then(function () {
+				on = uci.get('burrow', inst, 'enabled') === '1';
 				if (inst === self.instance) {
 					self.formAccount = self.defaultFormAccount();
 					self._dirty = false;
@@ -6747,8 +6763,14 @@ return view.extend({
 					throw e;
 				self.notice(_('The form could not be shown again: %s').format((e && e.message) || e), 'warning');
 			}).then(function () {
-				self.resumeStatusPoll();
-				return self.refreshStatus();
+				// Nor does a status that cannot be read now stop that apply.
+				return Promise.resolve().then(function () {
+					self.resumeStatusPoll();
+					return self.refreshStatus();
+				}).catch(function (e) {
+					if (!ok)
+						throw e;
+				});
 			}).then(function () {
 				if (!ok)
 					return;
