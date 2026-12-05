@@ -326,6 +326,68 @@ function fake_proc(pid, o) {
 		sh('rm -rf ' + PROC + '/' + p);
 }
 
+// ── a process procd started, before and after its exec ──────────────────
+// procd forks, drops to the user and execs only then: await_exec waits,
+// bounded, until the command line is the engine's; post_start judges it
+// only after.
+{
+	const ARGV = [ BINARY, '-c', W + '/run/pv_main/engine-' + E.sha256('x') + '.toml' ];
+	let ms = 0, sleeps = 0, then = null;
+	let t = {
+		now: () => ms,
+		sleep: function(n) { ms += n; sleeps++; if (then && sleeps == then.at) then.fn(); }
+	};
+	let reset = function() { ms = 0; sleeps = 0; then = null; };
+	fake_proc(520, { argv: ARGV });
+	reset();
+	ok('await_exec: a process that runs the engine\'s command line is the engine, at once',
+		E.await_exec(520, ARGV, t) == null && sleeps == 0, sleeps);
+	fake_proc(521, { argv: [ '/sbin/procd' ], uid: 0, gid: 0 });
+	reset();
+	then = { at: 4, fn: () => fake_proc(521, { argv: ARGV }) };
+	ok('await_exec: procd\'s child, until it execs the engine: waited for in steps', E.await_exec(521, ARGV, t) == null &&
+		sleeps == 4 && ms == 200, [ sleeps, ms ]);
+	fake_proc(522, { argv: [ '/sbin/procd' ], uid: 0, gid: 0 });
+	reset();
+	let why = E.await_exec(522, ARGV, t);
+	ok('await_exec: never exec\'d: refused after 3 s, naming what it runs', why != null && ms >= 3000 && ms <= 3050 &&
+		index(why, 'did not become the engine') >= 0 && index(why, '/sbin/procd') >= 0, [ why, ms ]);
+	ok('and post_start, asked anyway, refuses its root uids', E.post_start(522, { uid: 427, gid: MYGID }) != null);
+	fake_proc(523, { argv: [ ...ARGV, '--extra' ] });
+	reset();
+	ok('await_exec: a command line that only begins like the engine\'s is not the engine',
+		E.await_exec(523, ARGV, t) != null);
+	fake_proc(524, { argv: slice(ARGV, 0, 2) });
+	reset();
+	ok('await_exec: a command line that is only part of the engine\'s is not the engine',
+		E.await_exec(524, ARGV, t) != null);
+	fake_proc(526, { argv: [ BINARY, '-c', W + '/run/pv_main/engine-' + E.sha256('y') + '.toml' ] });
+	reset();
+	ok('await_exec: the engine with another configuration is not this engine', E.await_exec(526, ARGV, t) != null);
+	reset();
+	ok('await_exec: a process that is gone is not waited for (post_start says it is not there)',
+		E.await_exec(598, ARGV, t) == null && sleeps == 0 && E.post_start(598, { uid: 427, gid: MYGID }) != null);
+	fake_proc(525, { argv: ARGV });
+	chmod(PROC + '/525/cmdline', 0);
+	reset();
+	why = E.await_exec(525, ARGV, t);
+	ok('await_exec: a command line that cannot be read is not the engine', why != null &&
+		index(why, 'cannot be read') >= 0, why);
+	// A clock that does not move still ends the wait.
+	let stuck = { now: () => 7, sleep: function(n) { sleeps++; } };
+	sleeps = 0;
+	why = E.await_exec(522, ARGV, stuck);
+	ok('await_exec: a monotonic clock that does not move: the wait still ends', why != null && sleeps <= 62, sleeps);
+	let none = { now: () => null, sleep: function(n) { sleeps++; } };
+	sleeps = 0;
+	ok('await_exec: no monotonic clock: looked at once, not waited for', E.await_exec(522, ARGV, none) != null &&
+		sleeps == 0, sleeps);
+	ok('await_exec: no command line to wait for: refused', E.await_exec(520, [], t) != null &&
+		E.await_exec(520, null, t) != null);
+	for (let p in [ 520, 521, 522, 523, 524, 525, 526 ])
+		sh('rm -rf ' + PROC + '/' + p);
+}
+
 // ── whether any engine can be alive ─────────────────────────────────────
 // What a record that cannot be read is set aside on: no process anywhere
 // is, or may be, an engine (its command line names an instance's engine

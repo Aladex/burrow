@@ -335,6 +335,73 @@ function absent(path) {
 	return error() == 'No such file or directory';
 }
 
+// How long a process procd just started for an engine gets to become it
+// (procd's fork to its exec), and how often it is looked at, in ms.
+const EXEC_WAIT_MS = 3000;
+const EXEC_STEP_MS = 50;
+
+// What process `pid` runs: { state: 'engine' } when its command line is
+// exactly `argv`, { state: 'gone' }, { state: 'unread' } when it is there but
+// its command line cannot be read, or { state: 'other', shows } with the
+// first word of what it runs instead.
+function exec_state(pid, argv) {
+	let d = proc_root() + '/' + pid;
+	let cmd = readfile(d + '/cmdline');
+	if (cmd == null)
+		return { state: absent(d) ? 'gone' : 'unread' };
+	let a = split(cmd, '\u0000');
+	if (length(a) && a[length(a) - 1] == '')
+		pop(a);
+	if (length(a) == length(argv)) {
+		let same = true;
+		for (let i = 0; i < length(a); i++)
+			if (a[i] !== argv[i])
+				same = false;
+		if (same)
+			return { state: 'engine' };
+	}
+	return { state: 'other', shows: length(a) ? a[0] : '' };
+}
+
+// Waits until process `pid`, which procd started for the engine `argv`, is
+// that engine, before anything judges it: procd forks, sets the child's
+// groups, gid and uid, and execs only then, so until the exec /proc shows
+// procd's own command line, and for a moment root's uids. Bounded by
+// EXEC_WAIT_MS as `t.now` (a monotonic clock in ms) measures it, and never
+// past the deadline in force; looked at every EXEC_STEP_MS (`t.sleep`).
+// Null once its command line is `argv`, or once it is gone (post_start then
+// says so); why it is not the engine otherwise.
+function await_exec(pid, argv, t) {
+	if (type(pid) != 'int' || pid <= 0)
+		return 'the engine\'s process is not known';
+	if (type(argv) != 'array' || !length(argv))
+		return 'the engine\'s command line is not known';
+	let bound = EXEC_WAIT_MS;
+	let left = _common.time_left();
+	if (left != null && left * 1000 < bound)
+		bound = (left > 0) ? left * 1000 : 0;
+	let last = t.now(), spent = 0, still = 0, s;
+	for (;;) {
+		s = exec_state(pid, argv);
+		if (s.state == 'engine' || s.state == 'gone')
+			return null;
+		let now = t.now();
+		if (type(now) != 'int' || type(last) != 'int')
+			break;
+		if (now > last)
+			spent += now - last;
+		else
+			still++;
+		last = now;
+		if (spent >= bound || still > int(EXEC_WAIT_MS / EXEC_STEP_MS) + 2 || _common.expired())
+			break;
+		t.sleep(EXEC_STEP_MS);
+	}
+	return sprintf('process %d did not become the engine within %d ms: %s', pid, spent,
+		(s.state == 'unread') ? 'its command line cannot be read' : 'it still runs ' +
+		((s.shows != '') ? s.shows : 'nothing it names') + ', not ' + argv[0]);
+}
+
 // Why `path` is not what ensure_dirs or write_config left there, looked at
 // without following or changing anything: a directory (or, with `file`, a
 // regular file) owned by root and the engine user's group, with exactly
@@ -951,7 +1018,7 @@ function stop(spec, sio) {
 
 return {
 	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, io,
-	driver, sha256, canonical, gen, binary_id, conflict_why, account, group_gid, preflight, post_start,
+	driver, sha256, canonical, gen, binary_id, conflict_why, account, group_gid, preflight, post_start, await_exec,
 	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
 	alive_why, named_why, instance_dir_state, has_configs, tun_state,
 	is_gen

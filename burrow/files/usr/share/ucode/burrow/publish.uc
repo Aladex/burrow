@@ -457,8 +457,10 @@ function gave_up_wait(n) {
 //   * Then the service is set to the admitted engines; one procd already
 //     runs with the same command line is left as it runs.
 //   * Then each admitted engine's process is checked once procd names its
-//     pid: post_start (its uids, gids, groups and capabilities); one that
-//     fails is stopped at once and its generation refused. One procd gave
+//     pid and it has become the engine (await_exec: procd execs only after
+//     it forked and dropped to the user): post_start (its uids, gids, groups
+//     and capabilities); one that fails, or does not become the engine in
+//     time, is stopped at once and its generation refused. One procd gave
 //     up on (not running, no respawn) is backed off.
 //
 // Nothing is asked of procd on a router without process instances and
@@ -667,7 +669,10 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 			continue;
 		if (type(inst.engine) == 'object' && inst.engine.pid == i.pid && inst.engine.gen == want.gen)
 			continue;
-		let why = (user.why != null) ? user.why : E.post_start(i.pid, { uid: user.uid, gid: user.gid });
+		// Judged once it is the engine: until procd's exec /proc shows procd.
+		let why = (user.why != null) ? user.why : E.await_exec(i.pid, want.argv, { now: io.mono_ms, sleep: io.sleep });
+		if (why == null)
+			why = E.post_start(i.pid, { uid: user.uid, gid: user.gid });
 		let id = (why == null) ? E.identity(i.pid) : null;
 		if (why == null && id == null)
 			why = 'the identity of process ' + i.pid + ' could not be read';

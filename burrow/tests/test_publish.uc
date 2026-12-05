@@ -135,6 +135,12 @@ mkdir(PROC + '/sys/kernel');
 mkdir(PROC + '/sys/kernel/random');
 writefile(PROC + '/sys/kernel/random/boot_id', 'b0071d00-0000-4000-8000-0000000000aa\n');
 let procd = {}, next_pid = 3000, as_uid = 427, svc_calls = [], procd_down = false, set_fails = false, clock_ms = 0;
+// procd's fork before its exec: with `pre_exec` ({ after, uid, cmd }) a
+// started process first shows procd's own command line and root's uids, as
+// procd's child does until it execs, and becomes `cmd` (the instance's
+// command when absent) as `uid` (as_uid when absent) once `after` sleeps
+// have passed; `after` null: it never execs.
+let pre_exec = null, pending_exec = [];
 function proc_write(pid, cmd, uid) {
 	let d = PROC + '/' + pid;
 	popen('rm -rf ' + d).close();
@@ -155,6 +161,8 @@ function procd_reset() {
 	as_uid = 427;
 	procd_down = false;
 	set_fails = false;
+	pre_exec = null;
+	pending_exec = [];
 }
 
 // An intent to run with its configuration written, as the reconcile leaves
@@ -230,7 +238,12 @@ PUB.io.service_set = function(payload) {
 	for (let k, i in payload.instances)
 		if (procd[k] == null) {
 			let pid = next_pid++;
-			proc_write(pid, i.command, as_uid);
+			if (pre_exec != null) {
+				proc_write(pid, [ '/sbin/procd' ], 0);
+				push(pending_exec, { pid: pid, left: pre_exec.after, cmd: pre_exec.cmd || i.command,
+					uid: (pre_exec.uid != null) ? pre_exec.uid : as_uid });
+			} else
+				proc_write(pid, i.command, as_uid);
 			procd[k] = { running: true, pid: pid, command: i.command, respawn: {} };
 		}
 	return true;
@@ -238,7 +251,16 @@ PUB.io.service_set = function(payload) {
 PUB.io.service_delete = function() { push(svc_calls, 'delete'); procd = {}; return true; };
 PUB.io.kill = function(pid, sig) { push(svc_calls, 'kill ' + pid + ' ' + sig); proc_gone(pid); return true; };
 PUB.io.mono_ms = () => clock_ms;
-PUB.io.sleep = function(ms) { clock_ms += ms; };
+PUB.io.sleep = function(ms) {
+	clock_ms += ms;
+	pending_exec = filter(pending_exec, function(x) {
+		if (x.left == null || --x.left > 0)
+			return true;
+		if (stat(PROC + '/' + x.pid) != null)
+			proc_write(x.pid, x.cmd, x.uid);
+		return false;
+	});
+};
 PUB.io.delete_tun = function(dev) { push(svc_calls, 'deltun ' + dev); return true; };
 PUB.io.stop_deadline_ms = 300;
 
@@ -746,6 +768,58 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	PUB.publish('update');
 	ok('nor once its configuration is written again', i4b.gen == i4.gen && procd.pv_main == null &&
 		!has_call('set pv_main'), [ svc_calls, procd ]);
+
+	// procd forks, sets the child's groups, gid and uid, and execs only
+	// then: until the exec its /proc shows procd's command line and, for a
+	// moment, root's uids. The process is judged once it is the engine;
+	// what it becomes is judged as strictly as before.
+	let started = function(p, around) {
+		reset();
+		config({ main: MAIN });
+		let i = ready_intent('pv_main');
+		put_intent('pv_main', i);
+		PUB.publish('update');
+		activate();
+		pre_exec = p;
+		let t0 = clock_ms;
+		let r = around ? around(() => PUB.publish('update')) : PUB.publish('update');
+		return { i: i, r: r, inst: pubstate().instances.main, waited: clock_ms - t0 };
+	};
+	let x = started({ after: 3 });
+	ok('caught before procd\'s exec (procd\'s command line, root\'s uids): waited for, then admitted as the engine',
+		x.inst.refused == null && type(x.inst.engine) == 'object' && x.inst.engine.gen == x.i.gen &&
+		procd.pv_main != null && x.inst.engine.pid == procd.pv_main.pid && x.waited < 1000, [ x.inst, x.waited ]);
+	ok('and it is recorded with the pid procd named, its start unchanged by the exec',
+		type(x.inst.engine) == 'object' && procd.pv_main != null &&
+		x.inst.engine.start == E.identity(procd.pv_main.pid).start, x.inst.engine);
+	x = started({ after: null });
+	let ms = x.inst.refused ? match(x.inst.refused.why, /within ([0-9]+) ms/) : null;
+	ok('never exec\'d: refused once the wait is over, saying it did not become the engine, and stopped',
+		x.inst.refused != null && x.inst.refused.gen == x.i.gen && index(x.inst.refused.why, 'did not become the engine') >= 0 &&
+		index(x.inst.refused.why, '/sbin/procd') >= 0 && procd.pv_main == null && x.inst.engine == null, [ x.inst, procd ]);
+	ok('and the wait is bounded: 3 s on the monotonic clock, in small steps', ms != null && int(ms[1]) >= 3000 &&
+		int(ms[1]) <= 3100 && x.waited >= 3000, [ ms, x.waited, x.inst.refused ]);
+	x = started({ after: 2, uid: 0 });
+	ok('exec\'d as root: still refused after the wait, by its uids', x.inst.refused != null &&
+		index(x.inst.refused.why, 'Uid 0/0/0/0') >= 0 && procd.pv_main == null && x.inst.engine == null, x.inst);
+	x = started({ after: 2, uid: 1000 });
+	ok('exec\'d as another user: refused, by its uids', x.inst.refused != null &&
+		index(x.inst.refused.why, 'Uid 1000/1000/1000/1000') >= 0 && procd.pv_main == null, x.inst);
+	x = started({ after: 2, cmd: [ D.binary, '-c', '/tmp/elsewhere.toml' ] });
+	ok('exec\'d into another command line: not the engine, refused when the wait is over', x.inst.refused != null &&
+		index(x.inst.refused.why, 'did not become the engine') >= 0 && procd.pv_main == null, x.inst);
+	// The deadline in force cuts the wait short (here 1 s away on a clock
+	// that moves with the sleeps).
+	{
+		let C = require('burrow.common');
+		let real_now = C.clock.now;
+		C.clock.now = () => clock_ms / 1000.0;
+		x = started({ after: null }, (fn) => C.with_deadline(clock_ms / 1000.0 + 1, fn));
+		C.clock.now = real_now;
+		ms = x.inst.refused ? match(x.inst.refused.why, /within ([0-9]+) ms/) : null;
+		ok('never past the deadline in force: 1 s left, the wait ends at 1 s', ms != null && int(ms[1]) >= 1000 &&
+			int(ms[1]) < 1100, [ ms, x.inst.refused ]);
+	}
 
 	// procd that cannot be asked: nothing is started or stopped, the table
 	// is still loaded.
