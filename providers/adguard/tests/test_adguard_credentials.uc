@@ -672,6 +672,8 @@ function replaced_during(kind, h, token, answer_with) {
 	let r = h.P.register_key(h.I('main'), null, null, { force: true });
 	ok('a 401 for the session\'s own vpn token still ends the session and its pair',
 		code_of(r) == 'session_expired' && got(h).session == null && got(h).cred == null, [ r, got(h).session ]);
+	ok('a 401 makes the account wait for nothing and counts no failure', retry_of(h).credentials_at == null &&
+		retry_of(h).credentials_code == null && fails_of(h) == null, [ got(h).retry, got(h).backoff ]);
 	let h2 = ready();
 	answer(h2, 'locations', () => status(401));
 	let r2 = h2.P.fetch_servers(h2.A());
@@ -720,6 +722,156 @@ function replaced_during(kind, h, token, answer_with) {
 	let r = h.P.register_key(h.I('second'), null, null, { force: true });
 	ok('a wait within the hour is left as it is', code_of(r) == 'network' && r.error.retry_after == 40 &&
 		retry_of(h).credentials_at == at, [ r, retry_of(h) ]);
+}
+
+{
+	// The upkeep can be the account's only caller for days (a replaced
+	// vpn token, an engine that runs well): the hour it brings a far wait
+	// back to is stored, and the replacement is fetched when it ends.
+	let h = ready();
+	h.advance(86400 + 30);
+	let a = got(h);
+	a.retry.credentials_at = h.now() + 30 * 86400;
+	a.retry.credentials_code = 'network';
+	a.backoff.credentials_fails = 1;
+	h.put(a);
+	h.w.next_vpn_token = UPKEEP_TOKEN;
+	let n0 = cred_reqs(h);
+	let m = h.P.maintain(h.A());
+	ok('a stored wait of 30 days seen by the upkeep: an hour from then is what is stored, nothing asked',
+		m.ok === true && retry_of(h).credentials_at == h.now() + 3600 && cred_reqs(h) == n0, [ m, retry_of(h) ]);
+	for (let i = 0; i < 120; i++) {
+		h.advance(30);
+		h.P.maintain(h.A());
+	}
+	ok('an hour of upkeep on, the pair of the new vpn token is fetched, once', cred_reqs(h) == n0 + 1 &&
+		got(h).cred.username == UPKEEP_TOKEN && retry_of(h).credentials_at == null, [ cred_reqs(h) - n0, got(h).retry ]);
+}
+
+// ── once the service accepts the account again ───────────────────────────
+// The wait after a refusal ends with time, with the first fetch the service
+// accepts, with a new session (a sign-in starts with no wait and no failures
+// of the session before it), and, when the license was not active, with a
+// license read that finds it usable. A refresh the user asks for is told
+// the wait; the daemon's tick is told nothing until it asks.
+const REFUSALS = {
+	inactive: [ 'account_inactive', function(h, on) {
+		h.w.cred_status = on ? 'EXPIRED' : 'VALID';
+		h.w.license.status = on ? 'EXPIRED' : 'VALID';
+	} ],
+	http403: [ 'provider', function(h, on) {
+		h.w.hook = on ? ((req, k) => (k == 'credentials') ? status(403) : null) : null;
+	} ]
+};
+// A signed-in account whose replaced vpn token is refused for `hours` of
+// upkeep, the last refusal 30 s ago (so the wait is long), then the service
+// accepts the account again.
+function refused_for(how, hours) {
+	let h = ready();
+	h.advance(86400 + 30);
+	h.w.next_vpn_token = UPKEEP_TOKEN;
+	REFUSALS[how][1](h, true);
+	for (let i = 0; i < hours * 120; i++) {
+		h.P.maintain(h.A());
+		h.advance(30);
+	}
+	h.advance(retry_of(h).credentials_at - h.now());
+	h.P.maintain(h.A());
+	h.advance(30);
+	REFUSALS[how][1](h, false);
+	return h;
+}
+for (let how in [ 'inactive', 'http403' ]) {
+	let h = refused_for(how, 4);
+	let left = retry_of(h).credentials_at - h.now();
+	let s = h.signin();
+	let clean = retry_of(h).credentials_at == null && retry_of(h).credentials_code == null && fails_of(h) == null;
+	let n0 = cred_reqs(h);
+	let r = h.P.register_key(h.I('main'), null, null);
+	let c = h.P.credentials(h.I('main'));
+	ok(how + ': a sign-in after hours of refusals starts with no wait and no failures of the session before',
+		left > 3000 && s.ok === true && clean, [ left, s, got(h).retry, got(h).backoff ]);
+	ok(how + ': its first fetch asks at once, and the account has a pair',
+		r.ok === true && cred_reqs(h) == n0 + 1 && c.ok === true, [ r, c ]);
+}
+{
+	// The session ended by a locations 401 while the account waited.
+	let h = refused_for('http403', 1);
+	answer(h, 'locations', () => status(401));
+	let e = h.P.fetch_servers(h.A());
+	h.w.hook = null;
+	let s = h.signin();
+	let n0 = cred_reqs(h);
+	let r = h.P.register_key(h.I('main'), null, null);
+	ok('a locations 401 during the wait, then a sign-in: the first fetch asks at once',
+		code_of(e) == 'session_expired' && s.ok === true && r.ok === true && cred_reqs(h) == n0 + 1, [ e, s, r ]);
+}
+{
+	// The session ended by a credentials 401 after many refusals.
+	let h = refused_for('http403', 4);
+	let n = fails_of(h);
+	h.advance(retry_of(h).credentials_at - h.now());
+	answer(h, 'credentials', () => status(401));
+	let e = h.P.register_key(h.I('main'), null, null, { force: true });
+	h.w.hook = null;
+	h.signin();
+	answer(h, 'credentials', () => status(403));
+	let r = h.P.register_key(h.I('main'), null, null);
+	ok('the failures in a row of the session before do not count for a new one: its first refusal waits 60 s',
+		n >= 8 && code_of(e) == 'session_expired' && code_of(r) == 'provider' && r.error.retry_after == 60 &&
+		fails_of(h) == 1, [ n, e, r, got(h).backoff ]);
+}
+{
+	// A license that was not active: the read that finds it usable ends
+	// the wait.
+	let h = refused_for('inactive', 4);
+	let n0 = cred_reqs(h);
+	let held = h.P.register_key(h.I('main'), null, null, { force: true });
+	ok('accepted again, before the license is read: a renew is still told the wait, nothing asked',
+		code_of(held) == 'account_inactive' && held.error.retry_after > 3000 && cred_reqs(h) == n0, held);
+	let m = h.P.maintain(h.A(), { force: true });
+	ok('a refresh that reads a usable license ends the wait: the pair of the new vpn token is fetched at once',
+		m.ok === true && cred_reqs(h) == n0 + 1 && got(h).cred.username == UPKEEP_TOKEN &&
+		retry_of(h).credentials_at == null && retry_of(h).credentials_code == null && fails_of(h) == null,
+		[ m, got(h).retry, got(h).backoff ]);
+	let r = h.P.register_key(h.I('main'), null, null, { force: true });
+	ok('and a renew after it asks at once', r.ok === true && cred_reqs(h) == n0 + 2, r);
+}
+{
+	// Any other refusal: the license says nothing of it, the wait stays.
+	let h = refused_for('http403', 4);
+	let at = retry_of(h).credentials_at, n0 = cred_reqs(h);
+	let m = h.P.maintain(h.A(), { force: true });
+	let r = h.P.register_key(h.I('main'), null, null, { force: true });
+	ok('a 403 refusal: a refresh that reads a usable license leaves the wait, and is told it; a renew too; nothing asked',
+		code_of(m) == 'provider' && m.error.retry_after == at - h.now() && code_of(r) == 'provider' &&
+		retry_of(h).credentials_at == at && cred_reqs(h) == n0, [ m, r, retry_of(h) ]);
+}
+{
+	// While the account waits: the tick is told nothing, a refresh the user
+	// asks for is told the wait.
+	let waits = [
+		[ 'a license that is not active', 'account_inactive', 60, (h) => REFUSALS.inactive[1](h, true) ],
+		[ 'HTTP 403', 'provider', 60, (h) => REFUSALS.http403[1](h, true) ],
+		[ 'a 429 with Retry-After: 900', 'rate_limited', 900,
+			(h) => answer(h, 'credentials', (req) => status(429, { 'Retry-After': '900' })) ],
+		[ 'HTTP 503', 'network', 60, (h) => answer(h, 'credentials', (req) => status(503)) ]
+	];
+	for (let v in waits) {
+		let h = ready();
+		h.advance(86400 + 30);
+		h.w.next_vpn_token = UPKEEP_TOKEN;
+		v[3](h);
+		let first = h.P.maintain(h.A());
+		h.advance(30);
+		let n0 = cred_reqs(h);
+		let tick = h.P.maintain(h.A());
+		let forced = h.P.maintain(h.A(), { force: true });
+		ok(v[0] + ' for the replacement: 30 s into the wait the tick is told ok, a refresh is told the wait (' +
+			v[1] + ', ' + (v[2] - 30) + ' s left); neither asks',
+			code_of(first) == v[1] && tick.ok === true && code_of(forced) == v[1] &&
+			forced.error.retry_after == v[2] - 30 && cred_reqs(h) == n0, [ first, tick, forced ]);
+	}
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL ADGUARD CREDENTIAL TESTS PASSED');

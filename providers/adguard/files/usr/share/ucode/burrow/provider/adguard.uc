@@ -68,6 +68,14 @@ function end_signin(a) {
 	a.auth = { attempt: a.auth.attempt + 1, phase: 'none' };
 }
 
+// The account's wait after failed fetches ends, with its count of failures
+// in a row.
+function end_credentials_wait(a) {
+	delete a.retry.credentials_at;
+	delete a.retry.credentials_code;
+	delete a.backoff.credentials_fails;
+}
+
 // What a caller whose request no longer counts is told: where the sign-in
 // stands now. Signed in by another caller since the request was made (a
 // session other than the one there was then): ok.
@@ -202,8 +210,8 @@ function commit(ctx) {
 				end_signin(a);
 				return fail('account_inactive', why);
 			}
-			// One write: the new session, no credentials of the old one, the
-			// sign-in over.
+			// One write: the new session, no credentials of the old one nor
+			// its wait or failures in a row, the sign-in over.
 			// The session's identity: the kernel's randomness, so that it
 			// does not come back after a logout forgot the one before,
 			// whatever the clock did meanwhile, nor in another process
@@ -222,6 +230,7 @@ function commit(ctx) {
 			}
 			delete a.retry.license_at;
 			delete a.retry.license_code;
+			end_credentials_wait(a);
 			end_signin(a);
 			return { ok: true };
 		},
@@ -500,9 +509,10 @@ function hold_off(a, res, e, now) {
 //   * every failure but a 401 makes the account wait (hold_off): no
 //     answer, a rate limit, the service's trouble, and a refusal that is an
 //     answer (a license that is not active, a 403, a 404, an answer without
-//     credentials) alike; while it waits, nobody asks the service, and
-//     `upkeep` (the replacement of a pair) is told there is nothing to do
-//     yet: that failure was answered when it happened;
+//     credentials) alike; while it waits, nobody asks the service, every
+//     caller is told the wait, and `tick` (the daemon's replacement of a
+//     pair) is told there is nothing to do yet: that failure was answered
+//     when it happened;
 //   * one fetch at a time: a caller that finds one in flight is told `busy`
 //     (wait and look again);
 //   * `new_app_id` (the core's evidence that the engine is refused
@@ -515,7 +525,7 @@ function hold_off(a, res, e, now) {
 //     session; an answer for a vpn token replaced meanwhile changes nothing
 //     (no pair, no session ended, no wait). Until a new pair is stored the
 //     old one is the one handed out.
-function fetch_pair(ctx, force, new_app_id, upkeep) {
+function fetch_pair(ctx, force, new_app_id, tick) {
 	let sent = null;
 	return ACCT.exchange(ctx, 'cred', {
 		reserve: function(a, now) {
@@ -526,7 +536,7 @@ function fetch_pair(ctx, force, new_app_id, upkeep) {
 			if (!force && fresh_pair(a, now))
 				return { answer: { ok: true, registration: cred_meta(a.cred), changed: false } };
 			let w = waiting(a, now);
-			if (w && upkeep)
+			if (w && tick)
 				return { write: w.write, answer: { ok: true } };
 			if (w)
 				return w;
@@ -558,9 +568,7 @@ function fetch_pair(ctx, force, new_app_id, upkeep) {
 			let changed = !(old && old.username === sent && old.password === r.password);
 			a.cred = { username: sent, password: r.password, revision: revision(sent, r.password),
 				session_epoch: a.session.epoch, app_id_gen: a.app_id_gen, expires_at: r.expires_at };
-			delete a.retry.credentials_at;
-			delete a.retry.credentials_code;
-			delete a.backoff.credentials_fails;
+			end_credentials_wait(a);
 			return { ok: true, registration: cred_meta(a.cred), changed: changed };
 		},
 		// The session, the application id or the vpn token changed
@@ -635,6 +643,11 @@ function read_license(ctx) {
 			s.checked_at = now;
 			delete a.retry.license_at;
 			delete a.retry.license_code;
+			// The credentials were refused for a license that was not
+			// active, and it is usable now: that wait is over. Any other
+			// failure says nothing the license answers.
+			if (a.retry.credentials_code == 'account_inactive' && API.usable(r.license, now) == null)
+				end_credentials_wait(a);
 			return { ok: true };
 		},
 		// The session changed meanwhile (a new sign-in, a logout): its own
@@ -649,23 +662,25 @@ function read_license(ctx) {
 // once (fetch_pair: one at a time, honouring the account's wait), not at the
 // next renewal; until the new one is stored the old one is handed out.
 // Null when there is nothing to replace, the fetch went well, or there is
-// nothing to do yet (a fetch in flight, the account waiting after a failure
-// already answered); else the failure of the fetch it made.
-function replace_pair(ctx) {
+// nothing to do yet (a fetch in flight, or, for the daemon's `tick`, the
+// account waiting after a failure already answered); else the failure of
+// the fetch it made, or the wait.
+function replace_pair(ctx, tick) {
 	let l = ACCT.load(ctx);
 	if (l.error)
 		return l.error;
 	let a = l.a, s = a.session, c = a.cred;
 	if (s == null || c == null || c.session_epoch !== s.epoch || c.username === s.vpn_token)
 		return null;
-	let r = fetch_pair(ctx, false, false, true);
+	let r = fetch_pair(ctx, false, false, tick);
 	return (r.ok === true || (r.ok === false && r.error.code == 'busy')) ? null : r;
 }
 
 // The daemon's tick: a sign-in under way is driven on (pending or
 // confirmed, whoever started it), the license is read once a day, and a pair
 // of a vpn token the service replaced is replaced at once. With
-// { force: true } the license is read now, whatever the last read was.
+// { force: true } (the user's refresh) the license is read now, whatever the
+// last read was, and a wait of the account is answered as it is.
 function maintain(ctx, opts) {
 	let wrong = account_call(ctx);
 	if (wrong)
@@ -691,12 +706,12 @@ function maintain(ctx, opts) {
 	if (!due) {
 		if (force && s == null)
 			return fail('not_logged_in', 'sign in first');
-		return replace_pair(ctx) || signin || { ok: true };
+		return replace_pair(ctx, !force) || signin || { ok: true };
 	}
 	let r = read_license(ctx);
 	if (!force && type(r) == 'object' && r.ok === false && r.error.code == 'busy')
 		r = { ok: true };
-	let f = replace_pair(ctx);
+	let f = replace_pair(ctx, !force);
 	if (r.ok === true && f != null)
 		r = f;
 	return (r.ok === true && signin) ? signin : r;
