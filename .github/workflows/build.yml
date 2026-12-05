@@ -170,11 +170,20 @@ jobs:
             echo "ucode -c $f"
             "$UC" -L "$MOCKS/*.uc" -L "$CMOCKS/*.uc" -L "$LIB/*.uc" -L "$B/*.so" -c "$f"
           done
+      # The runner's /bin/sh is dash, which has no `read -t`; the guard of
+      # every bounded command (burrow.common GUARD) is run by /bin/sh and needs
+      # it, as the router's busybox ash has it. Ubuntu's busybox is no stand-in:
+      # its ash has `sleep` built in, which hides the suite's stub. So the suite
+      # runs with bash bound over /bin/sh, the shell it is developed on, in a
+      # mount namespace of its own (nothing else on the runner sees it), as
+      # the runner's own user.
       - name: Run offline unit tests (modules compiled by import)
         run: |
-          UCODE="$UCODE_DIR/build/ucode" \
-          UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
-            sh burrow/tests/run.sh
+          sudo unshare --mount --propagation private sh -c '
+            mount --bind /usr/bin/bash /bin/sh &&
+            exec setpriv --reuid="$1" --regid="$2" --init-groups \
+              env HOME="$3" PATH="$4" UCODE="$5" UCODE_EXTRA_L="$6" sh burrow/tests/run.sh' \
+            sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$UCODE_DIR/build/ucode" "$UCODE_DIR/build/*.so"
       # The guard table of process tunnels in a real kernel: the real
       # publisher loads it with the real nft into network namespaces of the
       # test's own, and real packets measure what it lets through (the

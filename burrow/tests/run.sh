@@ -13,6 +13,17 @@
 LC_ALL=C
 export LC_ALL
 
+# The guard of every bounded command (burrow.common GUARD) is run by
+# /bin/sh and reads its pipe with `read -t`, as the router's /bin/sh (busybox
+# ash) can, and bash. dash cannot: there every bounded command would be killed
+# at once and dozens of tests would fail for that one reason. Said once, instead.
+if ! /bin/sh -c 'read -t 0 x </dev/null; [ $? -le 1 ]' 2>/dev/null; then
+	echo "FAIL /bin/sh has no 'read -t' (dash?), which the guard of every bounded command needs:" \
+		"run the suite with a /bin/sh that has it, busybox ash as on the router or bash" \
+		"(see the ucode job in .github/workflows/build.yml)."
+	exit 1
+fi
+
 here="$(cd "$(dirname "$0")" && pwd)"
 lib="$here/../files/usr/share/ucode"
 mocks="$here/mocks"
@@ -58,6 +69,22 @@ export BURROW_RUN_DIR
 # can drive a code path that shells out without a device.
 PATH="$here/stubs:$PATH"
 export PATH
+
+# A stub only stands in where /bin/sh, which runs the bounded commands, finds
+# it on PATH. A shell with the command built in runs its own instead (Ubuntu's
+# busybox ash has `sleep` built in; the router's has not), and the tests that
+# count on the stub would fail far from the reason. The init scripts are run
+# by absolute path, not looked up.
+for s in "$here"/stubs/*; do
+	n="${s##*/}"
+	case "$n" in *-init) continue ;; esac
+	found="$(/bin/sh -c "command -v $n" 2>/dev/null)"
+	if [ "$found" != "$s" ]; then
+		echo "FAIL /bin/sh runs '$found' for $n, not the stub $s: run the suite with a /bin/sh" \
+			"that has no $n built in (see the ucode job in .github/workflows/build.yml)."
+		exit 1
+	fi
+done
 
 # Routing-table registry: the same relocation, so allocation can be tested
 # without writing to the host's /etc/iproute2/rt_tables.

@@ -116,13 +116,17 @@ if (getenv('PVT_RF_READER') != null) {
 		let real = C.opener.open;
 		C.opener.open = function(p, mode) {
 			if (p == path) {
+				// The target is made while the record still holds its inode.
+				// Made after the unlink, it may get the very inode number the
+				// reader saw (ext4 reuses a freed one at once; tmpfs never
+				// does), and then it really is the file that was checked.
+				if (swap != 'pipe')
+					writefile(W + '/target', r.text);
 				unlink(path);
 				if (swap == 'pipe')
 					sh('mkfifo ' + path);
-				else {
-					writefile(W + '/target', r.text);
+				else
 					symlink(W + '/target', path);
-				}
 				planted = at(path);
 			}
 			return real(p, mode);
