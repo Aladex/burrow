@@ -1331,6 +1331,76 @@ if (global.DAEMON != null) {
 	r = ACC.set_instance_account(u(), 'wgd', 'acc1', { confirm: { all: true } });
 	ok('and the change is made with it', r.ok === true && u().get('burrow', 'wgd', 'vpn_dns') == first, r);
 }
+{
+	// What a process tunnel runs with whatever is stored, the change stores
+	// and says: the kill switch on, IPv6 blocked, and, with none set, the
+	// interface's name as its routing table.
+	fresh();
+	let c = u();
+	c.set('burrow', 'wgk', 'instance');
+	c.set('burrow', 'wgk', 'interface', 'wg9');
+	c.set('burrow', 'wgk', 'account', 'wgacct2');
+	c.set('burrow', 'wgk', 'killswitch', '0');
+	c.set('burrow', 'wgk', 'ipv6_mode', 'off');
+	c.set('burrow', 'wgk', 'source_network', [ 'guest' ]);
+	c.set('burrow', 'wgk', 'vpn_dns', 'off');
+	c.commit('burrow');
+	let said = (r, what) => length(filter((r.plan || {}).notes || [], (n) => index(n, what) >= 0)) == 1;
+	let r = ACC.set_instance_account(u(), 'wgk', 'acc1', { confirm: { all: true }, preview: true });
+	ok('moved to a process account, the kill switch is stored on, said', r.ok === true &&
+		r.plan.set.killswitch === '1' && said(r, 'kill switch'), r);
+	ok('IPv6 is stored blocked, said', r.ok === true && r.plan.set.ipv6_mode === 'block' && said(r, 'IPv6'), r);
+	ok('a routing table is the interface\'s name when none is set, said', r.ok === true &&
+		r.plan.set.routing_table === 'wg9' && said(r, 'wg9'), r);
+	r = ACC.set_instance_account(u(), 'wgk', 'acc1', { confirm: { all: true } });
+	ok('and the change writes them', r.ok === true && u().get('burrow', 'wgk', 'killswitch') == '1' &&
+		u().get('burrow', 'wgk', 'ipv6_mode') == 'block' && u().get('burrow', 'wgk', 'routing_table') == 'wg9', r);
+
+	fresh();
+	c = u();
+	c.set('burrow', 'wgs', 'instance');
+	c.set('burrow', 'wgs', 'interface', 'wg6');
+	c.set('burrow', 'wgs', 'account', 'wgacct2');
+	c.set('burrow', 'wgs', 'killswitch', '1');
+	c.set('burrow', 'wgs', 'source_network', [ 'guest' ]);
+	c.set('burrow', 'wgs', 'routing_table', 'pv_wgs');
+	c.set('burrow', 'wgs', 'vpn_dns', 'off');
+	c.commit('burrow');
+	r = ACC.set_instance_account(u(), 'wgs', 'acc1', { confirm: { all: true }, preview: true });
+	ok('what is already so is neither set nor said', r.ok === true && r.plan.set.killswitch == null &&
+		r.plan.set.ipv6_mode == null && r.plan.set.routing_table == null &&
+		!said(r, 'kill switch') && !said(r, 'IPv6') && !said(r, 'routing table'), r);
+
+	// Routing only the user can choose is refused, every part of it named
+	// at once; what the change sets itself is not among them.
+	fresh();
+	c = u();
+	c.set('burrow', 'wga', 'instance');
+	c.set('burrow', 'wga', 'interface', 'wg5');
+	c.set('burrow', 'wga', 'account', 'wgacct2');
+	c.set('burrow', 'wga', 'auto_routing', '1');
+	c.set('burrow', 'wga', 'vpn_dns', 'off');
+	c.commit('burrow');
+	r = ACC.set_instance_account(u(), 'wga', 'acc1', { confirm: { all: true }, preview: true });
+	let has = (what) => length(filter(r.problems || [], (p) => index(p, what) >= 0)) == 1;
+	ok('all LAN traffic through the VPN is refused with every problem listed, none of what the change sets',
+		r.ok !== true && r.stage === 0 && has('automatic routing') && has('source network') &&
+		!has('routing table') && !has('kill switch') && !has('IPv6') && !has('DNS'), r);
+
+	// Back to WireGuard: the protection the tunnel ran with stays, said,
+	// rather than whatever was stored under it.
+	fresh();
+	draft();
+	c = u();
+	c.set('burrow', 'main', 'killswitch', '0');
+	c.set('burrow', 'main', 'ipv6_mode', 'auto');
+	c.commit('burrow');
+	r = ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true }, preview: true });
+	ok('moved to WireGuard, the kill switch it ran with stays on, said', r.ok === true &&
+		r.plan.set.killswitch === '1' && said(r, 'kill switch'), r);
+	ok('and IPv6 stays blocked, said', r.ok === true && r.plan.set.ipv6_mode === 'block' && said(r, 'IPv6'), r);
+	ok('its routing table is its own already: not set', r.ok === true && r.plan.set.routing_table == null, r);
+}
 
 // ── the removal ──────────────────────────────────────────────────────────
 {

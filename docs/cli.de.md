@@ -98,6 +98,19 @@ wenn der neue Anbieter keine anbietet (DNS wird `off`). Der Wechsel wird mit
 abgelehnt, bis die Antwort als `confirm` zurückkommt, z. B.
 `{ "hop_mode": "standard", "vpn_dns": "off" }`.
 
+Ein Wechsel auf ein Konto, dessen Tunnel ein Prozess ist (AdGuard VPN),
+speichert auch, womit dieser Tunnel läuft, jeweils mit einem Hinweis: den
+Kill-Switch an, IPv6 blockiert, eine DNS-Variante des neuen Anbieters (seine
+erste, wenn das VPN-DNS `off` war) und den Namen des Interfaces als
+Routing-Tabelle, wenn keine gesetzt ist. Ein Wechsel von einem solchen Konto
+zurück zu WireGuard behält den Kill-Switch und die IPv6-Sperre, mit denen der
+Tunnel lief. Was nur du wählen kannst, wird in Stage 0 mit
+`code: 'invalid_input'` und `problems` abgelehnt, ein Satz je Punkt, und
+nichts wird geändert: der ganze LAN-Verkehr durch das VPN (`auto_routing`;
+ein Prozess-Tunnel trägt nur gesteuerte Netze), kein gesteuertes Netz, eine
+Routing-Tabelle, die eine der eigenen des Routers ist oder die einer anderen
+Instanz, `nohostroute` am Interface und eigene Routen oder Regeln darauf.
+
 Ein Wechsel, der den Plan besteht, ist nicht ein Schritt. Zuerst wird die
 Instanz mit `account_pending` markiert, der ID des Ziels, und burrow startet
 von da an nichts mehr für sie; dann wird ihr Tunnel gestoppt und ihre Schlüsselregistrierung beim

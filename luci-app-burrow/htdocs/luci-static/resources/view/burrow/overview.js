@@ -1162,6 +1162,30 @@ return view.extend({
 		return _('Save the settings of this instance again: they are saved in the one shape its tunnel runs in.');
 	},
 
+	// Reasons of the core for an engine that does not run, said in plain
+	// words: [ the start of the core's reason, the line ]. The core's own
+	// words stay with it.
+	engineReasons: function () {
+		return [
+			// burrow.reconcile: the TUN the engine attaches to.
+			[ 'not ready to attach: ', _('The tunnel\'s network device is not there yet. burrow tries again on its own; if this stays, the router\'s reason says why.') ]
+		];
+	},
+
+	// The line of engineReasons() for core reason `why` (found anywhere in
+	// it: an apply names the server first), or null.
+	engineReasonLine: function (why) {
+		var hit = this.engineReasons().filter(function (r) { return String(why || '').indexOf(r[0]) >= 0; })[0];
+		return hit ? hit[1] : null;
+	},
+
+	// Error `err` of an apply, in plain words where engineReasons() has a
+	// line for it, the core's words after it; otherwise as it is.
+	engineReasonText: function (err) {
+		var line = this.engineReasonLine(err);
+		return line ? line + ' ' + _('The router\'s reason: %s').format(err) : err;
+	},
+
 	// The instance a refused claim names as holding the network, when that
 	// instance is on this page; null otherwise.
 	claimHolder: function (why) {
@@ -1249,6 +1273,10 @@ return view.extend({
 			return { line: [ _('The router refuses the settings of this instance.') ].concat(held ? [ blocked ] : [])
 				.concat([ this.profileRemedy(m[1]) ]).join(' '),
 			detail: held ? m[1] : [ m[1] ].concat(missing).join('; '), blocked: held };
+		var plain = this.engineReasonLine(why);
+		if (plain)
+			return { line: [ plain ].concat(held ? [ blocked ] : []).join(' '),
+				detail: [ why ].concat(missing).join('; '), blocked: held };
 		if (!held)
 			return why ? { line: _('The tunnel is not running.'), detail: [ why ].concat(missing).join('; '), blocked: false } : null;
 		if ((m = /^uplink unsupported: (.*)$/.exec(why)))
@@ -6125,7 +6153,7 @@ return view.extend({
 			if (res && res.ipv6_required)
 				self.notice(res.error || _('the IPv6 requirement could not be met'), 'error');
 			else if (!res || res.error)
-				self.notice((res && res.error) || _('apply failed'), 'warning');
+				self.notice(self.engineReasonText((res && res.error) || _('apply failed')), 'warning');
 			else if (res.state === 'success')
 				self.notice(_('Connected via %s.').format(res.gateway || '?'), 'info', 4000);
 			else if (res.state === 'partial_failure')
@@ -6195,7 +6223,7 @@ return view.extend({
 		return callRotateNow(this.instance).then(function (res) {
 			self.dismiss(n);
 			if (res && res.error)
-				self.notice(res.error, 'warning');
+				self.notice(self.engineReasonText(res.error), 'warning');
 			else if (res && res.skipped)
 				self.notice(res.reason || _('nothing to rotate to'), 'info', 4000);
 			else if (res && res.server)
@@ -6291,6 +6319,8 @@ return view.extend({
 				return null;
 			if (res && typeof res === 'object' && (res.ok === true || res.code === 'confirm') && res.plan)
 				return self.showAccountChangeModal(inst, aid, res.plan, Array.isArray(res.needs) ? res.needs : []);
+			if (self.profileRefusal(res))
+				return self.showAccountRefusal(inst, aid, res.problems);
 			if (res && typeof res === 'object' && res.code === 'device_limit') {
 				self.notice([ _('The change of account was not started: %s').format(String(res.error)), ' ',
 					self.devicesLead(aid) ], 'error');
@@ -6361,8 +6391,25 @@ return view.extend({
 			out.changes.push(_('The country and city chosen in an older version of the settings are cleared.'));
 		if (set.hop_mode && !needs.some(function (n) { return n.what === 'hop_mode'; }))
 			out.changes.push(_('The connection type becomes %s.').format(hopName(set.hop_mode)));
-		if (set.vpn_dns && set.vpn_dns !== 'off')
+		// A move to or from a process tunnel names the resolver: it is part of
+		// what that tunnel runs with, and the core picked it.
+		var toProc = this.processTunnel(pid || '', null);
+		var wasProc = this.processTunnel(oldPid, inst);
+		if (set.vpn_dns && set.vpn_dns !== 'off' && (toProc || wasProc))
+			out.changes.push((toProc ? _('The VPN DNS becomes %s: the tunnel of %s needs a resolver of its own.')
+				: _('The VPN DNS becomes %s, a resolver %s offers.')).format(this.dnsName(pid, set.vpn_dns), title));
+		else if (set.vpn_dns && set.vpn_dns !== 'off')
 			out.changes.push(_('The VPN DNS becomes the resolver %s offers.').format(title));
+		// What a process tunnel runs with, stored by the change.
+		if (set.killswitch === '1')
+			out.changes.push(toProc ? _('The kill switch is switched on: the tunnel of %s runs only with it.').format(title)
+				: _('The kill switch stays on, as the tunnel ran with it.'));
+		if (set.ipv6_mode === 'block')
+			out.changes.push(toProc ? _('IPv6 is blocked: the tunnel of %s does not carry it.').format(title)
+				: _('IPv6 stays blocked, as the tunnel ran with it.'));
+		if (set.routing_table)
+			out.changes.push(_('Routing table %s, the interface\'s name, is used: the tunnel of %s needs a table of its own.')
+				.format(set.routing_table, title));
 		if (oldPid && oldPid !== pid && unset.some(function (o) { return o.indexOf(oldPid + '_') === 0; }))
 			out.changes.push(_('This instance\'s own settings for %s are dropped.').format(this.providerLabel(oldPid)));
 
@@ -6378,6 +6425,71 @@ return view.extend({
 				out.confirms.push(_('%s changes to %s.').format(String(n.what), String(n.proposed)));
 		}, this));
 		return out;
+	},
+
+	// Resolver `id` of provider `pid` by its name, with its addresses when
+	// the provider declares them.
+	dnsName: function (pid, id) {
+		var pl = this.plugin(pid);
+		var label = (pl && pl.dns && pl.dns[id]) || id;
+		var d = (this.caps(pid).dns || []).filter(function (x) { return x && x.id === id; })[0];
+		var addrs = d ? (d.v4 || []).concat(d.v6 || []) : [];
+		return addrs.length ? _('%s (%s)').format(label, addrs.join(', ')) : label;
+	},
+
+	// What settles problem `why` of a refused move (burrow.tunnel
+	// validate_profile, one sentence each): the control that holds it and
+	// where it is, or the core's sentence itself when it is none of these.
+	// `inst`: the instance moved.
+	refusalRemedy: function (inst, why) {
+		var iface = uci.get('burrow', inst, 'interface') || ('pv_' + inst);
+		var table = [
+			[ /^automatic routing\b/, function () {
+				return _('Untick "Route all LAN traffic through the VPN" under Traffic routing: this tunnel carries only the networks ticked under Steered networks.'); } ],
+			[ /\bsource network\b/, function () {
+				return _('Tick at least one network under Steered networks, in Traffic routing.'); } ],
+			[ /^routing table (\S+) is one of the router's own tables/, function (m) {
+				return _('Routing table %s is one of the router\'s own: enter a table of its own under Advanced settings, or clear the field to use the interface\'s name.').format(m[1]); } ],
+			[ /^routing table (\S+) is also used by instance (\S+)/, function (m) {
+				return _('Routing table %s is also used by instance %s: enter a table of its own under Advanced settings, or clear the field to use the interface\'s name.').format(m[1], m[2]); } ],
+			[ /^a routing table of its own is needed/, function () {
+				return _('Enter a routing table of its own under Advanced settings.'); } ],
+			[ /^nohostroute\b/, function () {
+				return _('Its interface %s has "No Host Routes" set: clear it under Network → Interfaces, in the interface\'s advanced settings.').format(iface); } ],
+			[ /^routes or rules of your own on interface (\S+)/, function (m) {
+				return _('Interface %s has routes or rules of your own: remove them under Network → Routing.').format(m[1]); } ]
+		];
+		for (var i = 0; i < table.length; i++) {
+			var m = table[i][0].exec(why);
+			if (m)
+				return table[i][1](m);
+		}
+		return null;
+	},
+
+	// A move the core refused for the instance's profile: what to change,
+	// and where, one item per problem it named, each with its own words
+	// below. Nothing was changed, and nothing is offered but closing.
+	showAccountRefusal: function (inst, aid, problems) {
+		var title = this.accountTitle(aid);
+		var items = problems.filter(function (p) { return typeof p === 'string' && p; }).map(L.bind(function (p) {
+			var fix = this.refusalRemedy(inst, p);
+			return E('li', {}, nodes(fix ? [ fix, E('div', { class: 'bw-srv-sub' }, nodes(p)) ] : p));
+		}, this));
+		ui.showModal(_('%s cannot move to %s yet').format(inst, title), [
+			E('p', {}, nodes(_('The tunnel of %s runs only in one shape, and this instance is set up otherwise. Nothing was changed. Change these first, save, then choose the account again:').format(title))),
+			E('ul', { class: 'bw-plan' }, nodes(items)),
+			E('div', { class: 'right' }, nodes([
+				E('button', { class: 'cbi-button', 'data-bw-focus': 'change-cancel', click: ui.hideModal }, nodes(_('Close')))
+			]))
+		]);
+	},
+
+	// Whether answer `res` is a move refused for the instance's profile:
+	// a refusal naming its problems (burrow.account set_instance_account
+	// answers them only so, at stage 0, nothing changed).
+	profileRefusal: function (res) {
+		return !!(res && typeof res === 'object' && res.ok !== true && Array.isArray(res.problems) && res.problems.length);
 	},
 
 	showAccountChangeModal: function (inst, aid, plan, needs) {
@@ -6415,8 +6527,10 @@ return view.extend({
 			])));
 		// What happens between the switch and the next connection. Enabled is
 		// what the core reads: '1', and nothing else.
+		// The kill switch as the change leaves it.
+		var ks = (plan && plan.set && plan.set.killswitch) || uci.get('burrow', inst, 'killswitch');
 		if (uci.get('burrow', inst, 'enabled') === '1')
-			lines.push(E('p', {}, nodes(uci.get('burrow', inst, 'killswitch') === '1'
+			lines.push(E('p', {}, nodes(ks === '1'
 				? _('Until %s connects, the kill switch keeps this instance\'s networks offline.').format(title)
 				: _('Until %s connects, this instance\'s networks use your internet connection without the VPN.').format(title))));
 		if (this.accountStatus(aid).attention)
@@ -6469,7 +6583,9 @@ return view.extend({
 			// A refusal at stage 0 (the target's device limit, a reload owed,
 			// the target gone) changed nothing; a later stage left the change
 			// part done, and the state card offers to finish it.
-			if (!ok && res && typeof res === 'object' && res.stage === 0)
+			if (self.profileRefusal(res))
+				self.showAccountRefusal(inst, aid, res.problems);
+			else if (!ok && res && typeof res === 'object' && res.stage === 0)
 				self.notice(res.code === 'device_limit'
 					? [ _('The account of %s was not changed: %s').format(inst, why), ' ', self.devicesLead(aid) ]
 					: _('The account of %s was not changed: %s').format(inst, why), 'error');
@@ -6512,7 +6628,7 @@ return view.extend({
 					if (r && r.state === 'success')
 						self.notice(_('Connected via %s.').format(r.gateway || '?'), 'info', 4000);
 					else
-						self.notice(_('Could not connect: %s').format((r && r.error) || _('unknown error')), 'warning');
+						self.notice(_('Could not connect: %s').format(self.engineReasonText((r && r.error) || _('unknown error'))), 'warning');
 					return self.refreshStatus();
 				});
 			});
@@ -8048,7 +8164,7 @@ return view.extend({
 		}).then(function (res) {
 			self.dismiss(p);
 			if (res && res.error)
-				self.notice(_('Apply failed: %s').format(res.error), 'error');
+				self.notice(_('Apply failed: %s').format(self.engineReasonText(res.error)), 'error');
 			else if (res && res.state === 'success')
 				self.notice(_('Connected via %s.').format(res.gateway || '?'), 'info', 4000);
 			else if (res && res.state === 'partial_failure')

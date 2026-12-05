@@ -92,6 +92,18 @@ becomes `off`). The move is refused with `code: 'confirm'` and `needs`
 (`[ { what, current, proposed } ]`) until the answer comes back as
 `confirm`, e.g. `{ "hop_mode": "standard", "vpn_dns": "off" }`.
 
+A move to an account whose tunnel is a process (AdGuard VPN) also stores
+what that tunnel runs with, each with a note: the kill switch on, IPv6
+blocked, a DNS variant of the new provider (its first when the VPN DNS was
+`off`), and the interface's name as the routing table when none is set. A
+move from such an account back to WireGuard keeps the kill switch and the
+IPv6 block the tunnel ran with. What only you can choose is refused at stage
+0 with `code: 'invalid_input'` and `problems`, one sentence each, and
+nothing is changed: all LAN traffic through the VPN (`auto_routing`; a
+process tunnel carries only steered networks), no steered network, a routing
+table that is one of the router's own or another instance's, `nohostroute`
+on the interface, and routes or rules of your own on it.
+
 A move that passes the plan is not one step. The instance is first marked
 with `account_pending`, the target's id, and runs nothing from then on;
 then its tunnel is stopped and its key registration with the old account is

@@ -994,8 +994,10 @@ function switch_plan(raw, from_caps, to_caps, to_codes, old_provider, new_provid
 // releases it at stage 3 with the registration (and the TUN at stage 1,
 // whose name the WireGuard device takes). Moving
 // to a process account is refused at stage 0 when the instance's profile
-// cannot run one (burrow.tunnel validate_profile), and the instance is
-// marked a process tunnel's in the commit of stage 4.
+// cannot run one (burrow.tunnel validate_profile), every problem listed;
+// what the plan can set itself (the kill switch, IPv6 blocked, a DNS
+// variant, a routing table named after the interface) it sets and says.
+// The instance is marked a process tunnel's in the commit of stage 4.
 // `enabled` is never touched. A failure answers its stage; the instance stays
 // pending (not runnable, its protection in force), and the same call — or one
 // with another target — continues from stage 1.
@@ -1046,11 +1048,35 @@ function set_instance_account(uci, instance, target, opts) {
 			return fail('confirm', 'the change needs a confirmation', { stage: 0, needs: plan.needs, plan: plan });
 		let from_process = _tunnel.is_process(uci, name);
 		let to_process = C.tunnel_kind(tp.provider.capabilities) == 'process';
+		// What a process tunnel runs with whatever is stored is stored, and
+		// said: the kill switch on, IPv6 blocked. Moved to one, the settings
+		// then read as they run; moved from one, the protection it ran with
+		// stays rather than whatever was stored under it.
+		if (to_process || from_process) {
+			if (settings.killswitch !== true) {
+				plan.set.killswitch = '1';
+				push(plan.notes, to_process ? 'the kill switch is now on: this provider\'s tunnel runs only with it'
+					: 'the kill switch stays on, as the tunnel ran with it');
+			}
+			if (settings.ipv6_mode != 'block') {
+				plan.set.ipv6_mode = 'block';
+				push(plan.notes, to_process ? 'IPv6 is now blocked: this provider\'s tunnel does not carry it'
+					: 'IPv6 stays blocked, as the tunnel ran with it');
+			}
+		}
 		if (to_process) {
-			// Checked as the change leaves it: with the DNS variant the plan sets.
+			// A routing table of its own, when none is set, is the
+			// interface's name, as the page proposes it.
+			if (!settings.routing_table && settings.interface) {
+				plan.set.routing_table = settings.interface;
+				push(plan.notes, sprintf('the routing table is now "%s", the interface\'s name: this provider\'s ' +
+					'tunnel needs one of its own', settings.interface));
+			}
+			// Checked as the change leaves it: with what the plan sets.
 			let after = _tunnel.force({ ...settings });
-			if (plan.set.vpn_dns != null)
-				after.vpn_dns = plan.set.vpn_dns;
+			for (let k in [ 'vpn_dns', 'routing_table' ])
+				if (plan.set[k] != null)
+					after[k] = plan.set[k];
 			let problems = _tunnel.validate_profile(uci, after, tp.provider.capabilities);
 			if (length(problems))
 				return fail('invalid_input', 'this account\'s tunnel cannot run on the instance as it is set up: ' +
