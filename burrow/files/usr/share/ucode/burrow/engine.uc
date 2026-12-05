@@ -57,6 +57,9 @@ const GRACE_MS = 2000;
 // may give a file away), and the chown that gives it.
 const io = {
 	root_uid: 0,
+	// lstat of an ancestor of the run directory (and of /): a test stands
+	// in for it to give / an owner it cannot give it.
+	lstat: (path) => lstat(path),
 	chown: function(path, uid, gid) {
 		return chown(path, uid, gid) == true;
 	}
@@ -298,33 +301,33 @@ function post_start(pid, want) {
 // ── the run directory ───────────────────────────────────────────────────
 
 // Why the ancestors of `path` are not safe to keep the run directory under,
-// or null: each must be a directory (not a symlink), owned by root, and not
-// writable by others unless sticky (like /tmp).
+// or null: each, and /, must be a directory (not a symlink) that no
+// unprivileged identity of the router can rename or replace a name in
+// (common owner_why: owned by root, or by a uid nobody here has that is not
+// the engine user's; not writable by others unless sticky, like /tmp).
 function ancestors_why(path) {
 	let parts = filter(split(path, '/'), (x) => x != '');
+	let a = account(ENGINE_USER);
+	let engine_uid = (a != null) ? a.uid : null;
 	let cur = '';
 	for (let i = 0; i < length(parts) - 1; i++) {
 		cur += '/' + parts[i];
-		let s = lstat(cur);
+		let s = io.lstat(cur);
 		if (s == null)
-			return cur + ' does not exist';
+			return cur + ' does not exist: the run directory ' + path + ' needs its ancestors';
 		if (s.type == 'link' || s.type == 'symlink')
-			return cur + ' is a symlink';
+			return cur + ' is a symlink: the run directory ' + path + ' must be under real directories ' +
+				'(make ' + cur + ' a directory of root\'s)';
 		if (s.type != 'directory')
-			return cur + ' is not a directory';
-		if (s.uid != 0 && s.uid != io.root_uid)
-			return cur + ' is not owned by root';
-		if ((s.mode & 0o022) && !(s.mode & 0o1000))
-			return cur + ' is writable by others';
+			return cur + ' is not a directory: the run directory ' + path + ' needs it to be one';
+		let ow = _common.owner_why(cur, s, io.root_uid, engine_uid);
+		if (ow != null)
+			return ow;
 	}
-	let s = lstat('/');
+	let s = io.lstat('/');
 	if (s == null || s.type != 'directory')
 		return '/ cannot be read';
-	if (s.uid != 0 && s.uid != io.root_uid)
-		return '/ is not owned by root';
-	if ((s.mode & 0o022) && !(s.mode & 0o1000))
-		return '/ is writable by others';
-	return null;
+	return _common.owner_why('/', s, io.root_uid, engine_uid);
 }
 
 // Whether lstat of `path` failed because nothing is there (as opposed to
@@ -415,7 +418,8 @@ function owned_why(path, mode, gid, file) {
 	if (s.type != (file ? 'file' : 'directory'))
 		return path + ' is not a ' + (file ? 'regular file' : 'directory');
 	if (s.uid != io.root_uid)
-		return path + ' is not owned by root';
+		return sprintf('%s is not owned by root but by uid %d: burrow makes it itself; remove it (rm -rf %s) ' +
+			'and it is made again', path, s.uid, path);
 	if (s.gid != gid)
 		return path + ' is not the engine user\'s group\'s';
 	if ((s.mode & 0o7777) != mode)
@@ -440,7 +444,8 @@ function own_dir(path, mode, gid) {
 	if (s.type != 'directory')
 		return path + ' is not a directory';
 	if (s.uid != io.root_uid)
-		return path + ' is not owned by root';
+		return sprintf('%s is not owned by root but by uid %d: burrow makes it itself; remove it (rm -rf %s) ' +
+			'and it is made again', path, s.uid, path);
 	if (io.chown(path, io.root_uid, gid) !== true)
 		return path + ' could not be given to the engine user\'s group';
 	if (!chmod(path, mode))

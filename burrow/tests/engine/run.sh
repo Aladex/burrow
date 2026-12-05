@@ -128,6 +128,27 @@ as() {
 	shift
 	setpriv --reuid "$u" --regid "$u" --clear-groups "$@"
 }
+# start_as UID CMD...: CMD in the background as UID. The background job is
+# setpriv itself, which execs CMD, so $! is CMD's own process under any
+# POSIX sh: a backgrounded function would be a subshell in bash ($! the
+# shell, not the engine), where dash happens to exec its last command.
+start_as() {
+	u="$1"
+	shift
+	setpriv --reuid "$u" --regid "$u" --clear-groups "$@" &
+}
+# execd PID [ARG0]: waits (at most 3 s) until process PID runs ARG0 (the
+# engine's binary by default), as its command line shows: a process is
+# checked once it has exec'd, not after a fixed sleep.
+execd() {
+	n=0
+	while [ $n -lt 60 ]; do
+		[ "$(tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null | head -n 1)" = "${2:-$BIN}" ] && return 0
+		n=$((n + 1))
+		sleep 0.05
+	done
+	return 1
+}
 # gone_within PID: whether the process ends within a second; one that does
 # not is killed, so no wait below can hang on an engine a stop missed.
 gone_within() {
@@ -161,15 +182,15 @@ refuse 'another user cannot enter the run directory' as 428 ls "$TOP/pv_main"
 refuse 'another user cannot list the run directory' as 428 ls "$TOP"
 
 # ── the binary, run as the target uid ───────────────────────────────────
-out=$(STANDIN_ONESHOT=1 as 427 "$BIN" -c "$CFG" 2>&1)
+out=$(as 427 env STANDIN_ONESHOT=1 "$BIN" -c "$CFG" 2>&1)
 case "$out" in *'standin uid=427 euid=427 gid=427 egid=427'*) ok "the engine runs as the engine user and accepts the configuration ($out)" ;;
 	*) fail 'the engine runs as the engine user and accepts the configuration' "$out" ;; esac
-out=$(STANDIN_ONESHOT=1 as 428 "$BIN" -c "$CFG" 2>&1)
+out=$(as 428 env STANDIN_ONESHOT=1 "$BIN" -c "$CFG" 2>&1)
 case "$out" in *'Permission denied'*) ok 'another uid cannot start the engine on that configuration' ;;
 	*) fail 'another uid cannot start the engine on that configuration' "$out" ;; esac
 sed 's/^killswitch_enabled = true$/killswitch_enabled = false/' "$CFG" > /tmp/mutated.toml
 chmod 0644 /tmp/mutated.toml
-out=$(STANDIN_ONESHOT=1 as 427 "$BIN" -c /tmp/mutated.toml 2>&1)
+out=$(as 427 env STANDIN_ONESHOT=1 "$BIN" -c /tmp/mutated.toml 2>&1)
 case "$out" in *'refused'*) ok 'the stand-in refuses a configuration with the kill switch off' ;;
 	*) fail 'the stand-in refuses a configuration with the kill switch off' "$out" ;; esac
 R=$(eng -D cmd=write -D iface=pv_two -D bound_if=)
@@ -179,9 +200,9 @@ case "$R" in *'"why"'*bound_if*) ok 'no uplink device: nothing is written' ;; *)
 case "$(eng -D cmd=preflight -D user=burrowtun)" in *'"uid": 427'*) ok 'preflight: the engine user' ;;
 	*) fail 'preflight: the engine user' ;; esac
 case "$(eng -D cmd=preflight -D user=root)" in *'"why"'*) ok 'preflight: root is refused' ;; *) fail 'preflight: root is refused' ;; esac
-as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+start_as 427 "$BIN" -c "$CFG" >/dev/null 2>&1
 P1=$!
-sleep 0.3
+execd $P1
 R=$(eng -D cmd=post_start -D pid=$P1 -D uid=427 -D gid=427)
 [ "$R" = null ] && ok "post-start: the running engine's ids are the engine user's ($P1)" ||
 	fail "post-start: the running engine's ids are the engine user's" "$R"
@@ -189,7 +210,7 @@ kill $P1 2>/dev/null
 wait $P1 2>/dev/null
 "$BIN" -c "$CFG" >/dev/null 2>&1 &
 P2=$!
-sleep 0.3
+execd $P2
 R=$(eng -D cmd=post_start -D pid=$P2 -D uid=427 -D gid=427)
 case "$R" in *'runs with Uid 0/0/0/0'*) ok "post-start: an engine running as root is refused ($R)" ;;
 	*) fail 'post-start: an engine running as root is refused' "$R" ;; esac
@@ -199,14 +220,14 @@ wait $P2 2>/dev/null
 # ── the stop: an engine procd respawned since it was observed ───────────
 R=$(eng -D cmd=write -D iface=pv_main -D bound_if=eth8)
 CFG2=$(echo "$R" | field path)
-as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+start_as 427 "$BIN" -c "$CFG" >/dev/null 2>&1
 E1=$!
-sleep 0.2
+execd $E1
 kill -9 $E1
 wait $E1 2>/dev/null
-as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+start_as 427 "$BIN" -c "$CFG" >/dev/null 2>&1
 E2=$!
-sleep 0.2
+execd $E2
 R=$(eng -D cmd=stop -D iface=pv_main -D gen="$GEN" -D deadline=300)
 case "$R" in *'"done": true'*) ok "stop: the engine respawned as $E2 after $E1 is found and stopped ($R)" ;;
 	*) fail 'stop: the respawned engine is found and stopped' "$R" ;; esac
@@ -216,9 +237,9 @@ wait $E2 2>/dev/null
 	fail "stop: only the stopped generation's file is deleted" "$(ls -la "$TOP/pv_main")"
 # One that ignores TERM is killed.
 R=$(eng -D cmd=write -D iface=pv_main)
-STANDIN_IGNORE_TERM=1 as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+start_as 427 env STANDIN_IGNORE_TERM=1 "$BIN" -c "$CFG" >/dev/null 2>&1
 E3=$!
-sleep 0.2
+execd $E3
 R=$(eng -D cmd=stop -D iface=pv_main -D gen="$GEN" -D deadline=200)
 gone_within $E3
 wait $E3 2>/dev/null
@@ -283,9 +304,9 @@ ln -s /store-opt /opt
 R=$(eng -D cmd=write -D iface=pv_main)
 CFG=$(echo "$R" | field path)
 GEN=$(echo "$R" | field gen)
-as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+start_as 427 "$BIN" -c "$CFG" >/dev/null 2>&1
 E4=$!
-sleep 0.2
+execd $E4
 exe=$(readlink /proc/$E4/exe)
 case "$exe" in /store-opt/*) ok "the engine's binary reads as its resolved path ($exe)" ;;
 	*) fail "the engine's binary reads as its resolved path" "$exe" ;; esac
@@ -306,9 +327,9 @@ for how in renamed replaced; do
 	R=$(eng -D cmd=write -D iface=pv_main)
 	CFG=$(echo "$R" | field path)
 	GEN=$(echo "$R" | field gen)
-	as 427 "$BIN" -c "$CFG" >/dev/null 2>&1 &
+	start_as 427 "$BIN" -c "$CFG" >/dev/null 2>&1
 	E5=$!
-	sleep 0.2
+	execd $E5
 	if [ "$how" = renamed ]; then
 		mv "$BIN" "$BIN.old"
 		cp "$BIN.old" "$BIN"
@@ -331,7 +352,7 @@ CFG=$(echo "$R" | field path)
 GEN=$(echo "$R" | field gen)
 setpriv --reuid 428 --regid 428 --clear-groups sh -c 'while :; do /bin/sleep 1; done' other "$CFG" >/dev/null 2>&1 &
 O1=$!
-sleep 0.2
+execd $O1 sh
 R=$(eng -D cmd=stop -D iface=pv_main -D gen="$GEN" -D deadline=200)
 case "$R" in *'"done": true'*'"signalled": [ ]'*) ok "stop: a process of another user naming the configuration is left alone ($R)" ;;
 	*) fail 'stop: a process of another user naming the configuration is left alone' "$R" ;; esac
@@ -359,7 +380,7 @@ R=$(eng -D cmd=write -D iface=pv_main)
 CFG=$(echo "$R" | field path)
 setpriv --reuid 427 --regid 427 --groups 0 "$BIN" -c "$CFG" >/dev/null 2>&1 &
 P3=$!
-sleep 0.3
+execd $P3
 R=$(eng -D cmd=post_start -D pid=$P3 -D uid=427 -D gid=427)
 case "$R" in *"root's group"*) ok "post-start: an engine with root's group among its groups is refused ($R)" ;;
 	*) fail "post-start: an engine with root's group among its groups is refused" "$R" ;; esac
@@ -368,7 +389,7 @@ wait $P3 2>/dev/null
 setpriv --reuid 427 --regid 427 --clear-groups --inh-caps +net_admin,+net_raw --ambient-caps +net_admin,+net_raw \
 	"$BIN" -c "$CFG" >/dev/null 2>&1 &
 P4=$!
-sleep 0.3
+execd $P4
 caps=$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/$P4/status)
 R=$(eng -D cmd=post_start -D pid=$P4 -D uid=427 -D gid=427)
 case "$R" in *'holds capabilities'*) ok "post-start: an engine holding capabilities ($caps) is refused" ;;
@@ -472,9 +493,9 @@ case "$(cat "$TOP/pubstate.json")" in *"\"pid\": $P1"*) ok "its identity is reco
 case "$(cat "$EMU/state/tunnels.json" 2>/dev/null)" in *'"pv_main"'*'"state": "active"'*) ok 'the ownership record says active' ;;
 	*) fail 'the ownership record says active' "$(cat "$EMU/state/tunnels.json" 2>/dev/null)" ;; esac
 # A new generation, with a process of the old one procd knows nothing of.
-as 427 "$BIN" -c "$CFG1" >/dev/null 2>&1 &
+start_as 427 "$BIN" -c "$CFG1" >/dev/null 2>&1
 X=$!
-sleep 0.2
+execd $X
 intent eth8
 CFG2=$CFG
 R=$(publish)
@@ -544,6 +565,23 @@ case "$R" in *'"why"'*writable*) ok 'a writable ancestor of the run directory is
 	*) fail 'a writable ancestor of the run directory is refused' "$R" ;; esac
 [ ! -e /tmp/real/burrow-tunnel ] && [ ! -e /tmp/open/burrow-tunnel ] && ok 'and nothing was created under either' ||
 	fail 'and nothing was created under either'
+# A root filesystem left to the uid of whoever built the image (1000:1000
+# 0755, no account here, no process of it): the run directory is made under
+# it. Once an account has that uid, it is refused and the reason says how to
+# remedy it. / is given back to root afterwards.
+chown 1000:1000 /
+R=$(eng -D cmd=ensure -D iface=pv_main)
+case "$R" in *'"dir"'*) ok '/ owned by uid 1000 that nobody here has: the run directory is made' ;;
+	*) fail '/ owned by uid 1000 that nobody here has: the run directory is made' "$R" ;; esac
+cp /etc/passwd /etc/passwd.keep
+echo 'builder:x:1000:1000:builder:/home/builder:/bin/sh' >> /etc/passwd
+R=$(eng -D cmd=ensure -D iface=pv_main)
+case "$R" in *'"why"'*'/ is not owned by root but by uid 1000, which the account builder has'*'chown 0:0 /'*)
+	ok '/ owned by uid 1000 that an account has: refused, with the remedy' ;;
+	*) fail '/ owned by uid 1000 that an account has: refused, with the remedy' "$R" ;; esac
+mv /etc/passwd.keep /etc/passwd
+chown 0:0 /
+rm -rf "$TOP"
 # The run directory itself, or the instance's, left by another user.
 mkdir -p /tmp/own/burrow-tunnel /tmp/own2/burrow-tunnel/pv_main
 chown 428 /tmp/own/burrow-tunnel /tmp/own2/burrow-tunnel/pv_main
@@ -619,6 +657,17 @@ for m in 0755 1777; do
 		*) fail "a run directory of another user ($m): the private directory is not made in it, nothing runs" "$R" ;; esac
 done
 rm -rf /tmp/theirs_run
+# A run directory of an uid nobody here has (no account, no process): the
+# private directory is made in it, and the bounded command runs.
+mkdir -m 1777 /tmp/nobodys_run
+chmod 1777 /tmp/nobodys_run
+chown 1000 /tmp/nobodys_run
+R=$(BURROW_RUN_DIR=/tmp/nobodys_run eng -D cmd=bounded)
+case "$R" in *'"ran": true'*)
+	[ -d /tmp/nobodys_run/burrow ] && ok 'a run directory of an uid nobody here has: the private directory is made, it runs' ||
+		fail 'a run directory of an uid nobody here has: the private directory is made' "$(ls -la /tmp/nobodys_run)" ;;
+	*) fail 'a run directory of an uid nobody here has: the private directory is made, it runs' "$R" ;; esac
+rm -rf /tmp/nobodys_run
 
 # ── the locks: no name the engine user makes holds one ─────────────────
 # Every lock's file is in the private directory; at a lock's old places in

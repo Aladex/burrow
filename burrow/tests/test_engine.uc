@@ -326,6 +326,110 @@ function fake_proc(pid, o) {
 		sh('rm -rf ' + PROC + '/' + p);
 }
 
+// ── a root filesystem that is not root's ────────────────────────────────
+// Community images often leave / (an overlay's upper directory) to the uid
+// of whoever built the image: 1000:1000 0755, an uid with no account here.
+// Whoever can act as the owner of / or of an ancestor could rename /tmp and
+// put another in its place; nobody can act as an uid that no account, no
+// subordinate uid range and no process has. Anything else stays refused,
+// and every refusal says how to remedy it.
+{
+	const C = require('burrow.common');
+	const PASSWD = W + '/root/etc/passwd', SUBUID = W + '/root/etc/subuid';
+	const KEEP = readfile(PASSWD);
+	let fake = {};
+	let real_lstat = E.io.lstat;
+	E.io.lstat = (p) => (fake[p] != null) ? fake[p] : real_lstat(p);
+	let ensure = () => E.ensure_dirs('pv_main');
+	// The router's uid 1000, unless the test itself runs as 1000 (it stands
+	// in for root here).
+	const B = (ME != 1000) ? 1000 : 1001;
+	let dirst = (uid, mode) => ({ type: 'directory', uid: uid, gid: uid, mode: 0o40000 | mode });
+
+	fake['/'] = dirst(B, 0o755);
+	let r = ensure();
+	ok('/ owned by uid 1000:1000 (no account, no process has it), 0755: the run directory is made', r.why == null, r);
+	writefile(PASSWD, KEEP + sprintf('builder:x:%d:%d:builder:/home/builder:/bin/ash\n', B, B));
+	r = ensure();
+	ok('the same / with an account of that uid: refused, naming the account and the remedy (chown 0:0 /)',
+		r.why != null && index(r.why, '/ is not owned by root but by uid ' + B) >= 0 &&
+		index(r.why, 'the account builder') >= 0 && index(r.why, 'chown 0:0 /') >= 0, r);
+	writefile(PASSWD, KEEP);
+	writefile(SUBUID, sprintf('builder:%d:200\n', B - 100));
+	r = ensure();
+	ok('an uid inside a subordinate uid range (/etc/subuid): refused', r.why != null &&
+		index(r.why, 'subordinate uids of builder') >= 0 && index(r.why, 'chown 0:0 /') >= 0, r);
+	writefile(SUBUID, sprintf('builder:%d:200\n', B + 1000));
+	r = ensure();
+	ok('a subordinate uid range that does not cover it: the run directory is made', r.why == null, r);
+	chmod(SUBUID, 0);
+	r = ensure();
+	ok('/etc/subuid that cannot be read: refused, it cannot be told', r.why != null && index(r.why, 'cannot be told') >= 0 &&
+		index(r.why, 'chown 0:0 /') >= 0, r);
+	unlink(SUBUID);
+	fake_proc(530, { argv: [ '/bin/sh' ], uid: [ B, B, B, B ] });
+	r = ensure();
+	ok('a process running as that uid: refused, naming it', r.why != null && index(r.why, 'process 530') >= 0, r);
+	fake_proc(530, { argv: [ '/bin/sh' ], uid: [ 500, 500, B, 500 ] });
+	r = ensure();
+	ok('a process with that uid only as its saved uid: refused', r.why != null && index(r.why, 'process 530') >= 0, r);
+	fake_proc(530, { argv: [ '/bin/sh' ], uid: [ 500, 500, 500, B ] });
+	r = ensure();
+	ok('a process with that uid only as its filesystem uid: refused', r.why != null && index(r.why, 'process 530') >= 0, r);
+	fake_proc(530, { argv: [ '/bin/sh' ] });
+	chmod(PROC + '/530/status', 0);
+	r = ensure();
+	ok('a process whose uids cannot be read: refused, it cannot be told', r.why != null && index(r.why, 'cannot be told') >= 0,
+		r);
+	sh('rm -rf ' + PROC + '/530');
+	chmod(PASSWD, 0);
+	r = ensure();
+	ok('a passwd that cannot be read: refused, it cannot be told', r.why != null && index(r.why, 'cannot be told') >= 0, r);
+	chmod(PASSWD, 0o644);
+	fake['/'] = dirst(427, 0o755);
+	r = ensure();
+	ok('/ owned by the engine user: refused, saying so', r.why != null && index(r.why, 'the engine user') >= 0 &&
+		index(r.why, 'chown 0:0 /') >= 0, r);
+	fake['/'] = dirst(B, 0o777);
+	r = ensure();
+	ok('/ of an uid nobody has but writable by others: refused, with the remedy (chmod go-w /)', r.why != null &&
+		index(r.why, 'writable by others') >= 0 && index(r.why, 'chmod go-w /') >= 0, r);
+	fake['/'] = dirst(B, 0o775);
+	r = ensure();
+	ok('/ of an uid nobody has but writable by its group: refused', r.why != null && index(r.why, 'writable') >= 0, r);
+	fake['/'] = { ...dirst(B, 0o755), type: 'symlink' };
+	r = ensure();
+	ok('/ that is not a directory: refused', r.why != null, r);
+	// An ancestor between / and the run directory, the same rule.
+	delete fake['/'];
+	fake[W + '/base'] = dirst(B, 0o755);
+	r = ensure();
+	ok('an ancestor of an uid nobody has: the run directory is made', r.why == null, r);
+	writefile(PASSWD, KEEP + sprintf('builder:x:%d:%d:builder:/home/builder:/bin/ash\n', B, B));
+	r = ensure();
+	ok('an ancestor of an uid an account has: refused, naming it and its remedy', r.why != null &&
+		index(r.why, W + '/base is not owned by root') >= 0 && index(r.why, 'chown 0:0 ' + W + '/base') >= 0, r);
+	writefile(PASSWD, KEEP);
+	delete fake[W + '/base'];
+	// The remedy for / on an overlay root names its upper directory.
+	writefile(PROC + '/mounts', 'overlayfs:/overlay / overlay rw,noatime,lowerdir=/,upperdir=/overlay/upper,' +
+		'workdir=/overlay/work,xino=off 0 0\n');
+	fake['/'] = dirst(427, 0o755);
+	r = ensure();
+	ok('on an overlay root the remedy names its upper directory', r.why != null && index(r.why, '/overlay/upper') >= 0, r);
+	unlink(PROC + '/mounts');
+	delete fake['/'];
+	// The private directory's run directory (burrow.common): the same rule.
+	ok('owner_why: an uid nobody has is accepted', C.owner_why('/tmp', dirst(B, 0o1777), ME) == null);
+	ok('owner_why: root\'s is accepted', C.owner_why('/tmp', dirst(0, 0o1777), ME) == null);
+	ok('owner_why: an uid an account has is refused, with the remedy', index(C.owner_why('/tmp', dirst(427, 0o1777), ME) || '',
+		'chown 0:0 /tmp') >= 0);
+	ok('owner_why: others may write, not sticky: refused', C.owner_why('/tmp', dirst(0, 0o777), ME) != null);
+	E.io.lstat = real_lstat;
+	r = ensure();
+	ok('and with / as it really is, the run directory is made again', r.why == null, r);
+}
+
 // ── a process procd started, before and after its exec ──────────────────
 // procd forks, drops to the user and execs only then: await_exec waits,
 // bounded, until the command line is the engine's; post_start judges it
