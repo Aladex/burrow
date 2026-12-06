@@ -806,12 +806,25 @@ function one_candidate(on) {
 		[ NM.pubs, sh('nft list table inet burrow') ]);
 	// Until the configuration is taken back, the guest's steering rule
 	// still sends it into the instance's table, where only the floor is:
-	// nothing of it reaches the WAN.
-	let eth1_tx = () => int(trim(readfile('/sys/class/net/eth1/statistics/tx_packets') || '-1'));
-	let tx0 = eth1_tx();
+	// nothing of it reaches the WAN. Counted exactly: the guest's own
+	// packets leaving by eth1, after every filter (the interface's tx
+	// counter also moves with the router's own IPv6 router solicitations,
+	// which the kernel keeps sending on eth1 with a growing interval).
+	// Nothing runs on its own between the steps here: the engine is gone,
+	// the netifd model and the hook's publication run only when settled.
+	let w = sh('nft add table inet e2ewatch && nft add chain inet e2ewatch post ' +
+		"'{ type filter hook postrouting priority 300; policy accept; }' && " +
+		"nft add rule inet e2ewatch post iifname br-guest oifname eth1 counter && echo watched");
+	let guest_wan = function() {
+		let m = match(sh('nft list chain inet e2ewatch post'), /counter packets ([0-9]+)/);
+		return m ? int(m[1]) : -1;
+	};
+	let gw0 = guest_wan();
+	let pings = [ guest_ping('198.51.100.7'), guest_ping('198.51.100.7') ];
+	let gw1 = guest_wan();
 	ok('between the engine\'s stop and the configuration taken back the guest reaches nothing, nothing of it on the WAN',
-		!guest_ping('198.51.100.7') && !guest_ping('198.51.100.7') && eth1_tx() == tx0,
-		[ tx0, eth1_tx(), sh('ip -4 rule show'), sh('ip -4 route show table pv_last') ]);
+		index(w, 'watched') >= 0 && gw0 == 0 && !pings[0] && !pings[1] && gw1 == 0,
+		[ w, gw0, gw1, pings, sh('ip -4 rule show'), sh('ip -4 route show table pv_last') ]);
 	let au = require('burrow.apply').uninstall(cursor());
 	settle_asked();
 	netifd_reload();
@@ -841,6 +854,12 @@ function one_candidate(on) {
 		index(sh('grep -rl pw-e2e-31c7a0 ' + TD + ' 2>/dev/null'), TD) < 0, files);
 	printf('       (left in the run directory: %s)\n', join(' ', map(files, (f) => replace(f, TD + '/', ''))));
 	ok('the WAN still reaches its default route', index(sh('ip -4 route show default'), 'dev eth1') >= 0);
+	// The counter above sees a leak: with the package gone the guest goes
+	// by main to the WAN (the dummy answers nothing), and it is counted.
+	guest_ping('198.51.100.7');
+	ok('once the package is gone the guest is back on the WAN, and the counter of the window above sees it',
+		guest_wan() >= 1, [ guest_wan(), sh('nft list chain inet e2ewatch post') ]);
+	sh('nft delete table inet e2ewatch');
 	sh('rm -f ' + COM.UNINSTALL_MARK);
 }
 
