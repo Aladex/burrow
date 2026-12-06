@@ -14,7 +14,7 @@
 
 'use strict';
 
-import { writefile, readfile, mkdir, popen } from 'fs';
+import { writefile, readfile, mkdir, popen, unlink } from 'fs';
 import { cursor } from 'uci';
 
 const RUN = getenv('BURROW_RUN_DIR');
@@ -124,6 +124,12 @@ ok('the engine fields: running, its pid, since, restarts, the drops of its filte
 ok('the protection: confirmed, nothing missing, no pending activation', s.protection.confirmed === true &&
 	!length(s.protection.missing) && s.protection.activation == null, s.protection);
 ok('no WireGuard handshake for a process tunnel', s.latest_handshake_seconds == null && s.configured === true, s);
+ok('no Connect owed: none said', s.connect_owed === null, s.connect_owed);
+writefile(TD + '/connect-owed-main', '{}\n');
+s = st();
+unlink(TD + '/connect-owed-main');
+ok('a Connect owed: said, for the page to show after a reload', s.connect_owed === true, s.connect_owed);
+s = st();
 P.note('pv_main', T1, { ok: true }, mono - 30000);
 s = st();
 ok('a success of this engine 30 s ago: connected, its age', s.state == 'connected' && s.liveness.age_seconds == 30, s);

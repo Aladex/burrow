@@ -846,6 +846,20 @@ for (const [ how, opts ] of [
 	});
 }
 
+test('a Connect the router owes is said on the card, after a reload of the page too; none owed, nothing said', () => {
+	const st = core('uplink-unresolved');
+	st.connect_owed = true;
+	const { ctx } = view({ status: st, uci: STORED });
+	assert.equal(facts(ctx).Connect,
+		'not finished yet: burrow finishes connecting by itself once its networks are protected');
+	const none = view({ status: core('uplink-unresolved'), uci: STORED });
+	assert.equal(facts(none.ctx).Connect, undefined);
+	const off = core('uplink-unresolved');
+	off.connect_owed = true;
+	off.enabled = false;
+	assert.equal(facts(view({ status: off, uci: STORED }).ctx).Connect, undefined);
+});
+
 test('a process instance whose provider is gone: no Reconnect nor Rotate now, its blocked networks said as blocked', () => {
 	const st = core('uplink-unresolved');
 	st.engine.reason = 'the provider is unavailable';

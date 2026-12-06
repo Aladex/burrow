@@ -34,12 +34,16 @@
 // Rotate is step 7 with another server, the gate first as always: stop,
 // write, gate, `ifup`, reconcile, verify.
 //
-// From its admission on, a Connect is owed (connect_owed) until it answers:
-// one stopped at step 5, and one whose process ended before it answered
-// (between the enforcement and the tunnel write, say, which leaves the
-// steering rule on a table the interface is not on yet), is finished by the
-// daemon's tick once the guards are confirmed (finish_connect), under the
-// lock and never while another operation of the instance holds it.
+// From its enforcement on (step 4 done), a Connect is owed (connect_owed)
+// until it answers: one stopped at step 5, and one whose process ended
+// before it answered (between the enforcement and the tunnel write, say,
+// which leaves the steering rule on a table the interface is not on yet),
+// is finished by the daemon's tick once the guards are confirmed
+// (finish_connect), under the lock and never while another operation of
+// the instance holds it. The tick does not enforce: a process that ended
+// before its enforcement was done owes nothing, and its networks stay
+// blocked until the next Apply. A record of an instance that is no longer
+// an enabled process instance is forgotten by the tick (forget_stale).
 //
 // A stop is written as intent (`run: false` and a teardown: clear,
 // disable or delete) and carried out by the publisher's stop protocol.
@@ -58,7 +62,7 @@
 
 'use strict';
 
-import { stat, unlink, mkdir, chmod } from 'fs';
+import { stat, unlink, mkdir, chmod, lsdir } from 'fs';
 import { cursor } from 'uci';
 
 const _common = require('burrow.common');
@@ -694,8 +698,6 @@ function connect_steps(uci, name) {
 			(type(adm) == 'object') ? adm.refused[0].net : nets[0],
 			(type(adm) == 'object') ? adm.refused[0].why : 'admission failed'),
 			{ claim_refused: (type(adm) == 'object') ? adm.refused : null });
-	// Owed from here until it answers (connect).
-	let owed = owe_connect(name);
 	// 2. The claims committed and published.
 	let tw = withdraw_teardown(iface);
 	if (tw != null)
@@ -737,6 +739,9 @@ function connect_steps(uci, name) {
 	uci = en.uci;
 	if (!en.ok)
 		return failure('its routing guards could not be loaded (' + en.why + '); what is published stays');
+	// Owed from here until it answers (connect): the tick can finish it,
+	// since what it waits for (the activation) is the tick's own.
+	let owed = owe_connect(name);
 	// 5. The activation, as the user's action, then the guards confirmed.
 	// Not confirmed: the reason is the activation's own when it was not
 	// committed, and the rest is owed to the tick.
@@ -1216,6 +1221,46 @@ function finish_teardowns(names) {
 	return out;
 }
 
+// The instances whose Connect owed can no longer be finished: no enabled
+// process instance of that name (disabled, by hand in the configuration
+// too, deleted, or another tunnel now). The tick runs jobs for enabled
+// process instances only, so it would never look at these records again,
+// and one left would be honoured long after, by a later hand-enable. Read
+// only.
+function stale_owed(uci) {
+	let out = [];
+	for (let f in (lsdir(PUB.TUNNEL_DIR) || [])) {
+		let m = match(f, /^connect-owed-(.+)$/);
+		if (!m || !_common.validate_instance(m[1]))
+			continue;
+		let n = m[1];
+		if (uci.get('burrow', n) != 'instance' || !_tunnel.is_process(uci, n) || !_common.load_settings(uci, n).enabled)
+			push(out, n);
+	}
+	return sort(out);
+}
+
+// Each of `names` (stale_owed) forgotten under its lock, asked again there
+// with the configuration as it is then: an Apply that holds the lock is
+// left alone (the next tick looks again). The names forgotten.
+function forget_stale(names) {
+	let out = [];
+	for (let name in names) {
+		let n = name;
+		let r = R.with_instance(n, function() {
+			if (!length(filter(stale_owed(cursor()), (x) => x == n)))
+				return false;
+			forget_connect(n);
+			return true;
+		}, 0);
+		if (r === true) {
+			io.log(sprintf('%s: it is not an enabled instance any more: the Connect it owed is forgotten', n));
+			push(out, n);
+		}
+	}
+	return out;
+}
+
 // The package's removal: every process instance's intent a stop with
 // teardown `delete`, then the publication in uninstall mode (every engine
 // stopped, every TUN deleted, every claim released, and with no stop owed
@@ -1275,4 +1320,4 @@ function uninstall_last() {
 }
 
 return { io, DEFAULT_MTU, connect, connect_owed, finish_connect, rotate, disable, remove, clear, stop_keep_guards, logout_stop, account_stop,
-	teardowns_owed, claims_owed, finish_teardowns, uninstall, uninstall_last, guards_why, write_teardown, current_tunnel, write_tunnel };
+	teardowns_owed, claims_owed, finish_teardowns, stale_owed, forget_stale, uninstall, uninstall_last, guards_why, write_teardown, current_tunnel, write_tunnel };

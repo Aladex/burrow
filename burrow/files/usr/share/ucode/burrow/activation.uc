@@ -28,12 +28,17 @@
 //      while the device proxies NDP) are refusals with nothing reloaded:
 //      the hosts of the device cannot be told apart. With nothing of them
 //      flagged, no reload: the commit follows (this is the case at every
-//      boot). An IPv4 entry between two hosts of the local networks the
-//      guard table in the kernel admits (its protect_local4 set; the
-//      original source and the reply's source, as the forward hook sees
-//      the two ends) is not counted: fw4 offloads such a flow again right
+//      boot). An IPv4 entry whose two ends (the original source and the
+//      reply's source, as the forward hook sees them) the guard in the
+//      kernel admits is not counted: fw4 offloads such a flow again right
 //      after any reload while it sends, and it carries nothing out of the
-//      router.
+//      router. The guard admits by device and address (its protect_local4
+//      set), and the entry names no device, so an end is admitted only
+//      when an element holds it, the main table's longest match for it
+//      leaves through that element's device, and no route of any table as
+//      long as the element or longer takes it to another device. A flow
+//      to an address inside a local prefix that the routing sends
+//      elsewhere is drained.
 //   3. The drain: fw4's flowtable must be there (flowtables that cannot be
 //      listed, or none of fw4's, is a refusal with nothing reloaded); fw4 is
 //      reloaded, which re-creates its flowtable (a different handle proves
@@ -382,35 +387,110 @@ function claim_prefixes(claims, data) {
 	return { v4: v4, v6: v6 };
 }
 
-// The local networks the guard table in the kernel lets a claimed device
-// forward to and from (its protect_local4 set): a list of [ bytes, len ],
-// IPv4 only, or null when the table cannot be read.
+// Whether route `q` may take an address it covers to a device other than
+// `dev`: a route of any type with a device or a nexthop other than `dev`
+// (or with neither), or one that sends nowhere or on (blackhole,
+// unreachable, prohibit, throw). Stricter than elsewhere(): a route only
+// partly through `dev` counts, and so does one of the router's own
+// addresses on another device (no forwarded flow ends there, so it costs
+// nothing).
+function off_dev(q, dev) {
+	if (index([ 'blackhole', 'unreachable', 'prohibit', 'throw' ], q.type) >= 0)
+		return true;
+	if (q.dev != null && q.dev !== dev)
+		return true;
+	let hops = (type(q.nexthops) == 'array') ? q.nexthops : [];
+	for (let n in hops)
+		if (type(n) != 'object' || n.dev !== dev)
+			return true;
+	return q.dev == null && !length(hops);
+}
+
+// The local networks the guard in the kernel lets a claimed device forward
+// to and from, as it admits them: by device and address together
+// (`iifname . ip saddr` and `oifname . ip daddr` in its set
+// protect_local4): { elements, routes }, IPv4 only, each element
+// [ bytes, len, dev, except ] where `except` are the routes as long as the
+// element or longer, in any table, that may take a part of it to another
+// device; routes, the kernel's IPv4 routes of every table. Null when the
+// table cannot be read, { why } when the routes cannot. A route that
+// cannot be read leaves no element: nothing is left out of the drain then.
 function guard_locals() {
 	let t = io.nft([ 'list', 'table', 'inet', 'burrow' ]);
 	if (t.code != 0)
 		return null;
+	let routes = io.ip_json([ '-4', 'route', 'show', 'table', 'all' ]);
+	if (type(routes) != 'array')
+		return { why: 'the IPv4 routes cannot be read, so the flows the guard admits cannot be told apart' };
 	let text = set_text(t.stdout || '', 'protect_local4');
 	let out = [];
-	for (let m in ((text != null) ? (match(text, /"[^"]+" \. ([0-9.]+)(\/([0-9]+))?/g) || []) : [])) {
-		let w = ip_bytes(m[1]);
-		let len = (m[3] != null) ? int(m[3]) : 32;
+	for (let m in ((text != null) ? (match(text, /"([^"]+)" \. ([0-9.]+)(\/([0-9]+))?/g) || []) : [])) {
+		let w = ip_bytes(m[2]);
+		let len = (m[4] != null) ? int(m[4]) : 32;
 		if (w && length(w) == 4 && len >= 0 && len <= 32)
-			push(out, [ w, len ]);
+			push(out, [ w, len, m[1], [] ]);
 	}
-	return out;
+	for (let q in routes) {
+		let e = (type(q) == 'object') ? route_dst(q.dst, 32) : null;
+		if (e == null)
+			return { elements: [], routes: [] };
+		if (e == 'default')
+			continue;
+		for (let p in out)
+			if (e[1] >= p[1] && in_prefix(arrtoip(e[0]), p) && off_dev(q, p[2]))
+				push(p[3], e);
+	}
+	return { elements: out, routes: routes };
+}
+
+// Whether the guard admits IPv4 address `a` as a local host, by
+// `locals` (guard_locals): an element holds it, no route of any table as
+// long as the element or longer takes it to another device, and the
+// longest match of the main table leaves through the element's device
+// only. Anything else is not admitted (the entry is drained).
+function guard_admits(a, locals) {
+	if (type(locals) != 'object' || type(locals.elements) != 'array')
+		return false;
+	let best = -1, via = [];
+	for (let q in locals.routes) {
+		if ((q.table || 'main') != 'main')
+			continue;
+		if (q.type != null && index([ 'unicast', 'blackhole', 'unreachable', 'prohibit', 'throw' ], q.type) < 0)
+			continue;
+		let e = route_dst(q.dst, 32);
+		let len = (e == 'default') ? 0 : e[1];
+		if (e != 'default' && !in_prefix(a, e))
+			continue;
+		if (len > best) {
+			best = len;
+			via = [ q ];
+		}
+		else if (len == best)
+			push(via, q);
+	}
+	if (best < 0)
+		return false;
+	for (let p in locals.elements) {
+		if (!in_prefix(a, p) || length(filter(p[3], (e) => in_prefix(a, e))))
+			continue;
+		if (!length(filter(via, (q) => off_dev(q, p[2]))))
+			return true;
+	}
+	return false;
 }
 
 // Whether conntrack text `raw` holds an offloaded entry with an address in
 // `prefixes` (as claim_prefixes gives them): true, false, or null when
 // there is no text. An IPv4 entry whose two ends as the forward hook sees
 // them (the original source and the reply's source, that is after the
-// destination NAT) both lie in `locals` (guard_locals) is left out: the
-// guard admits it, so it is offloaded again after any reload, and it
-// carries nothing out of the router.
+// destination NAT) are both admitted by the guard (guard_admits) is left
+// out: the guard forwards it, so it is offloaded again after any reload,
+// and it carries nothing out of the router. An end inside a local prefix
+// that the routing sends through another device is not admitted, as the
+// guard does not admit it.
 function flagged_in(raw, prefixes, locals) {
 	if (raw == null)
 		return null;
-	let local = (a) => length(filter((type(locals) == 'array') ? locals : [], (p) => in_prefix(a, p))) > 0;
 	for (let line in split(raw, '\n')) {
 		if (index(line, '[OFFLOAD]') < 0 && index(line, '[HW_OFFLOAD]') < 0)
 			continue;
@@ -425,7 +505,7 @@ function flagged_in(raw, prefixes, locals) {
 		if (!claimed)
 			continue;
 		let srcs = map(filter(found, (m) => m[1] == 'src'), (m) => m[2]);
-		if (fam == 'v4' && length(srcs) == 2 && local(srcs[0]) && local(srcs[1]))
+		if (fam == 'v4' && length(srcs) == 2 && guard_admits(srcs[0], locals) && guard_admits(srcs[1], locals))
 			continue;
 		return true;
 	}
@@ -450,6 +530,8 @@ function drain(claims, reloads, held) {
 	let locals = guard_locals();
 	if (locals == null)
 		return 'the guard table cannot be read, so the flows it admits cannot be told apart';
+	if (locals.why != null)
+		return locals.why;
 	let o = offloaded(prefixes, locals);
 	if (o == null)
 		return 'conntrack cannot be read, so the offloaded flows cannot be told gone';

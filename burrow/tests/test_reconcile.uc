@@ -1024,6 +1024,23 @@ ok('the old generation still recorded: the wait ends without an identity', r.run
 		'tick\'s job having used the directory', length(lines)), length(lines) == 2 && found[3] === '', [ lines, found ]);
 }
 
+// ── a Connect owed to an instance that is no longer one ─────────────────
+// The tick runs jobs for enabled process instances only: a record owed to
+// any other name gets a job of its own, which forgets it.
+{
+	healthy();
+	mkdir(TD);
+	writefile(TD + '/connect-owed-gone', '{}\n');
+	writefile(TD + '/connect-owed-main', '{}\n');
+	let js = filter(R.tick_jobs(cursor()), (x) => x.key == 'connect owed');
+	let forgot = length(js) ? js[0].run() : null;
+	ok('a record of an instance that is gone: the tick forgets it, and keeps the enabled instance\'s',
+		length(js) == 1 && sprintf('%J', forgot) == '[ "gone" ]' && !stat(TD + '/connect-owed-gone') &&
+		stat(TD + '/connect-owed-main') != null, [ js, forgot ]);
+	ok('nothing stale: no such job', !length(filter(R.tick_jobs(cursor()), (x) => x.key == 'connect owed')));
+	unlink(TD + '/connect-owed-main');
+}
+
 // ── the follow step itself ───────────────────────────────────────────────
 // What the tick runs when the instance's local routes changed: the network
 // configuration committed, then netifd told, in that order; a commit that

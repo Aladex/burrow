@@ -511,6 +511,12 @@ function tick_jobs(uci) {
 	let owed = require('burrow.process').teardowns_owed(uci);
 	if (length(owed))
 		push(jobs, { key: 'guards', run: function() { return require('burrow.process').finish_teardowns(owed); } });
+	// A Connect owed to an instance that is no longer an enabled process
+	// instance is forgotten (burrow.process stale_owed, read only): no job
+	// of the instance's own would ever look at it again.
+	let stale = require('burrow.process').stale_owed(uci);
+	if (length(stale))
+		push(jobs, { key: 'connect owed', run: function() { return require('burrow.process').forget_stale(stale); } });
 	// A loop variable is one binding for the whole loop in ucode, and a
 	// closure keeps the binding: each job gets its own through a call.
 	// Each job ends by TICK_JOB_MOST_S: what heeds the deadline in force

@@ -775,6 +775,9 @@ function process_sample(uci, s, result) {
 // liveness (never connected or degraded) and no running process (no pid,
 // no since).
 function process_state(uci, s, result) {
+	// A Connect owed (burrow.process connect_owed): the daemon finishes it
+	// once the networks are protected. true, or null.
+	result = { ...result, connect_owed: require('burrow.process').connect_owed(s.name) ? true : null };
 	let r = process_sample(uci, s, { ...result });
 	if (r.coherent)
 		return r.result;

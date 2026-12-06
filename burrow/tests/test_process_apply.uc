@@ -822,8 +822,8 @@ function tick_activates() {
 }
 // An Apply whose process ended between the enforcement and the tunnel
 // write (the steering rule loaded, no tunnel yet): its networks would stay
-// cut off through every tick. Owed from its admission on, it is finished by
-// the tick, under the lock: never while another operation holds it.
+// cut off through every tick. Owed from its enforcement on, it is finished
+// by the tick, under the lock: never while another operation holds it.
 {
 	fresh();
 	draft();
@@ -872,6 +872,91 @@ function tick_activates() {
 	ok('the next tick finishes it: the tunnel written, through the gate and `ifup`', type(f) == 'object' &&
 		f.state == 'success' && tunnel_of('main') != null && before(trace, 'reconcile:user', 'ifup'), [ f, trace ]);
 	ok('and nothing is owed after it', P.connect_owed('main') === false);
+}
+// An Apply whose process ended inside its enforcement (netifd's guards not
+// all loaded): the tick does not enforce, so it could never finish such a
+// Connect. Nothing is owed and nothing promised; the networks stay blocked
+// until the next Apply, which goes through.
+{
+	fresh();
+	draft();
+	let real_settle = P.io.settle_network;
+	P.io.settle_network = function() {
+		die('the process ended');
+	};
+	let died = false;
+	try {
+		require('burrow.apply').apply(u(), 'main');
+	} catch (e) {
+		died = true;
+	}
+	P.io.settle_network = real_settle;
+	ok('the Apply ended inside its enforcement, after the publication', died && index(trace, 'publish') >= 0 &&
+		tunnel_of('main') == null, trace);
+	ok('nothing is owed by it', P.connect_owed('main') === false);
+	tick_activates();
+	trace = [];
+	ok('and the tick does nothing for it', P.finish_connect('main') == null && !length(trace), trace);
+	let r = rpc('apply', { instance: 'main' });
+	ok('the next Apply goes through', r.state == 'success' && tunnel_of('main') != null && P.connect_owed('main') === false,
+		r);
+}
+// A record owed to an instance that is no longer an enabled process
+// instance: no job of its own looks at it again, so the tick forgets it,
+// under the instance's lock, and a later hand-enable connects nothing by it.
+{
+	let owed_then = function(change) {
+		fresh();
+		draft();
+		refuse_act = true;
+		rpc('apply', { instance: 'main' });
+		refuse_act = false;
+		if (!P.connect_owed('main'))
+			return 'not owed before';
+		change(u());
+		return { stale: P.stale_owed(u()) };
+	};
+	let o = owed_then(function(c) {
+		c.set('burrow', 'main', 'enabled', '0');
+		c.commit('burrow');
+	});
+	ok('disabled by hand in the configuration: the record is stale', type(o) == 'object' &&
+		sprintf('%J', o.stale) == '[ "main" ]', o);
+	let held = R.with_instance('main', () => P.forget_stale([ 'main' ]), 0);
+	ok('while an operation holds its lock the tick leaves it', sprintf('%J', held) == '[ ]' &&
+		P.connect_owed('main') === true, held);
+	let c = u();
+	c.set('burrow', 'main', 'enabled', '1');
+	c.commit('burrow');
+	ok('enabled again before the tick forgot it: asked again under the lock, it is kept',
+		sprintf('%J', P.forget_stale([ 'main' ])) == '[ ]' && P.connect_owed('main') === true);
+	c = u();
+	c.set('burrow', 'main', 'enabled', '0');
+	c.commit('burrow');
+	ok('disabled again: the tick forgets it', sprintf('%J', P.forget_stale([ 'main' ])) == '[ "main" ]' &&
+		P.connect_owed('main') === false);
+	c = u();
+	c.set('burrow', 'main', 'enabled', '1');
+	c.commit('burrow');
+	tick_activates();
+	trace = [];
+	ok('enabled by hand later, protected: the tick connects nothing by it', P.finish_connect('main') == null &&
+		index(trace, 'ifup') < 0 && tunnel_of('main') == null, trace);
+	o = owed_then(function(c) {
+		c.delete('burrow', 'main');
+		c.commit('burrow');
+	});
+	ok('its section gone from the configuration: the record is stale, and forgotten', type(o) == 'object' &&
+		sprintf('%J', o.stale) == '[ "main" ]' && sprintf('%J', P.forget_stale(o.stale)) == '[ "main" ]' &&
+		P.connect_owed('main') === false, o);
+	o = owed_then((c) => null);
+	ok('an enabled process instance\'s record is not stale', type(o) == 'object' && !length(o.stale), o);
+	writefile(TD + '/connect-owed-x..y', '{}\n');
+	writefile(TD + '/connect-owed-', '{}\n');
+	let st = P.stale_owed(u());
+	unlink(TD + '/connect-owed-x..y');
+	unlink(TD + '/connect-owed-');
+	ok('a file whose name is no instance\'s is not read', !length(filter(st, (n) => n != 'main')), st);
 }
 // The record cannot be written: nothing is promised.
 {

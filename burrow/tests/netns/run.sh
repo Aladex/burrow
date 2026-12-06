@@ -1398,6 +1398,51 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
 		kill "$LANFLOW" 2>/dev/null
 		wait "$LANFLOW" 2>/dev/null
 
+		# The guard admits by device and address together. An address
+		# inside the LAN's prefix that a more specific route sends out of
+		# the uplink (192.168.1.128/25 via the uplink's gateway) is not
+		# admitted: the guest's flow to it, offloaded before the guard was
+		# loaded, would keep leaving by eth1 past the guard, so it is
+		# drained before the commit, and stops.
+		sed -e 's/^\t\tiifname "br-guest" oifname "br-lan" accept$/&\n\t\tiifname "br-guest" oifname "eth1" accept/' \
+			"$W/fw4-lan.nft" > "$W/fw4-up.nft"
+		reloader "$W/fw4-up-reload" "$W/fw4-up.nft"
+		ip route add 192.168.1.128/25 via 192.168.100.1 dev eth1
+		ip route add 192.168.1.128/25 via 192.168.100.1 dev eth1 table 100
+		nsx wan ip addr add 192.168.1.200/32 dev w0
+		nsx wan ip route add 192.168.3.0/24 via 192.168.100.5
+		: > "$W/up.bin"
+		bg_in wan socat -u TCP4-LISTEN:5004,bind=192.168.1.200,reuseaddr OPEN:"$W/up.bin",append
+		"$W/fw4-up-reload"
+		nft delete table inet burrow
+		sleep 0.3
+		nsenter -t "$NS_guest" -n -- socat -u /dev/zero TCP4:192.168.1.200:5004 >/dev/null 2>&1 &
+		UPFLOW=$!
+		sleep 2
+		ct=$(grep 'dport=5004 ' /proc/net/nf_conntrack | head -1)
+		case "$ct" in *'src=192.168.3.2 '*'[OFFLOAD]'*) ok 'a TCP flow of the guest out of the uplink to a LAN-range address is offloaded' ;;
+			*) fail 'a TCP flow of the guest out of the uplink to a LAN-range address is offloaded' "$ct" ;; esac
+		deact
+		ct=$(grep 'dport=5004 ' /proc/net/nf_conntrack | head -1)
+		case "$ct" in *'[OFFLOAD]'*) ok 'the guard loaded: the flow stays offloaded, past it' ;;
+			*) fail 'the guard loaded: the flow stays offloaded' "$ct" ;; esac
+		R=$(FWINIT="$W/fw4-up-reload" act)
+		case "$R" in *'"activated": true'*)
+			[ -e "$W/reloaded" ] &&
+				ok 'the flow to an address of the LAN'"'"'s prefix routed out of the uplink: drained (fw4 reloaded), then committed' ||
+				fail 'the flow routed out of the uplink: drained before the commit' "reloaded=no: $R" ;;
+			*) fail 'the flow routed out of the uplink: committed after the drain' "$R" ;; esac
+		s1=$(wc -c < "$W/up.bin"); sleep 2; s2=$(wc -c < "$W/up.bin")
+		[ "$s1" = "$s2" ] && ok "and nothing more of it reaches the far end ($s1 bytes, then $s2)" ||
+			fail 'nothing more of it reaches the far end' "$s1 -> $s2 bytes"
+		kill "$UPFLOW" 2>/dev/null
+		wait "$UPFLOW" 2>/dev/null
+		ip route del 192.168.1.128/25 via 192.168.100.1 dev eth1
+		ip route del 192.168.1.128/25 via 192.168.100.1 dev eth1 table 100
+		nsx wan ip route del 192.168.3.0/24 via 192.168.100.5
+		nsx wan ip addr del 192.168.1.200/32 dev w0
+		"$W/fw4-lan-reload"
+
 		# A flow of the guest into its own tunnel, offloaded while its claims
 		# were committed, then the claims not committed any more (as after a
 		# reboot, or a changed claim set): the entry stays in the fast path,

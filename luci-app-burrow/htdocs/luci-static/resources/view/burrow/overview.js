@@ -5896,6 +5896,10 @@ return view.extend({
 				facts.push(this.fact(_('Engine'), this.engineFact(st.engine, !pnote, st.enabled === false)));
 			if (st.protection && typeof st.protection === 'object')
 				facts.push(this.fact(_('Protection'), this.protectionFact(st)));
+			// A Connect that stopped at the protection, which the router
+			// finishes by itself: said after a reload of the page as well.
+			if (st.connect_owed === true && st.enabled !== false)
+				facts.push(this.fact(_('Connect'), _('not finished yet: burrow finishes connecting by itself once its networks are protected')));
 			var dnsLines = this.dnsPathFacts(st.dns);
 			dnsLines.forEach(L.bind(function (d) {
 				facts.push(this.fact(dnsLines.length > 1 ? _('DNS (%s)').format(d[0]) : _('DNS'), d[1]));

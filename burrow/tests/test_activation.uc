@@ -141,7 +141,7 @@ let fake_nft = function(args) {
 };
 A.io.nft = fake_nft;
 PUB.io.nft = fake_nft;
-A.io.ip_json = function(args) {
+const ip_json = function(args) {
 	if (args[1] == 'route') {
 		route_dumps++;
 		if (join(' ', slice(args, 1)) != 'route show table all' || !routes_readable[args[0]])
@@ -152,6 +152,7 @@ A.io.ip_json = function(args) {
 		return null;
 	return (args[0] == '-4') ? rules4 : rules6;
 };
+A.io.ip_json = ip_json;
 A.io.proxy_ndp = (dev) => proxy_ndp;
 A.io.wall = () => wall;
 A.io.firewall_reload = function() {
@@ -553,6 +554,17 @@ function with_lan() {
 	table = replace(table, 'elements = { "br-guest" . 192.168.3.0/24 }', LAN_SET);
 	if (index(table, LAN_SET) < 0)
 		die('the local set cannot be edited: ' + table);
+	push(routes4, { dst: '192.168.1.0/24', dev: 'br-lan', protocol: 'kernel', scope: 'link', prefsrc: '192.168.1.1' },
+		{ type: 'local', dst: '192.168.1.1', dev: 'br-lan', table: 'local', scope: 'host' },
+		{ dst: '192.168.7.9', gateway: '192.168.1.2', dev: 'br-lan', protocol: 'static' });
+}
+// The set as `elements` lists it, and the routes besides the guest's.
+function set_of(elements, routes) {
+	table = replace(table, 'elements = { "br-guest" . 192.168.3.0/24 }', 'elements = { ' +
+		join(',\n\t\t\t     ', elements) + ' }');
+	if (index(table, elements[0]) < 0)
+		die('the local set cannot be edited: ' + table);
+	push(routes4, ...routes);
 }
 // A conntrack entry: the original tuple, then the reply's.
 function ct(osrc, odst, rsrc, rdst) {
@@ -632,6 +644,157 @@ on_reload = () => { conntrack = ''; };
 r = A.activate('main');
 ok('the LAN\'s prefix in another set than the guard\'s: the flow is drained first', r.activated === true && reloads == 1,
 	[ r, reloads ]);
+// The guard admits by device and address together; conntrack names no
+// device. An address inside a local prefix that the routing sends through
+// another device (a more specific route, in any table, or a main table
+// that leads it elsewhere) is not admitted, and its flow is drained.
+const LAN8 = [ '"br-guest" . 192.168.3.0/24', '"br-lan" . 10.0.0.0/8', '"br-lan" . 192.168.1.0/24' ];
+const LAN8_ROUTES = [ { dst: '192.168.1.0/24', dev: 'br-lan', protocol: 'kernel', scope: 'link' },
+	{ dst: '10.0.0.0/8', gateway: '192.168.1.254', dev: 'br-lan', protocol: 'static' } ];
+healthy();
+set_of(LAN8, [ ...LAN8_ROUTES, { dst: '10.20.0.0/16', dev: 'wg0', protocol: 'static', scope: 'link' } ]);
+conntrack = ct('192.168.3.20', '10.20.0.5', '10.20.0.5', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a flow of the guest to a peer\'s site inside the LAN\'s 10.0.0.0/8, routed by wg0: drained first (fw4 reloaded ' +
+	'once)', r.activated === true && reloads == 1, [ r, reloads ]);
+healthy();
+set_of(LAN8, LAN8_ROUTES);
+conntrack = ct('192.168.3.20', '10.20.0.5', '10.20.0.5', '192.168.3.20');
+r = A.activate('main');
+ok('the same flow, the site routed by the LAN\'s 10.0.0.0/8: activated with no reload', r.activated === true &&
+	reloads == 0, [ r, reloads ]);
+healthy();
+set_of(LAN8, [ ...LAN8_ROUTES, { dst: '10.20.0.0/16', dev: 'wg0', table: '102', protocol: 'static', scope: 'link' } ]);
+conntrack = ct('192.168.3.20', '10.20.0.5', '10.20.0.5', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('the site routed by wg0 in another table only: drained first', r.activated === true && reloads == 1, [ r, reloads ]);
+healthy();
+set_of(LAN8, [ ...LAN8_ROUTES, { dst: '10.0.0.0/8', dev: 'wg0', table: '102', protocol: 'static' } ]);
+conntrack = ct('192.168.3.20', '10.20.0.5', '10.20.0.5', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a route as long as the element through another device, in another table: drained first', r.activated === true &&
+	reloads == 1, [ r, reloads ]);
+healthy();
+set_of(LAN8, [ ...LAN8_ROUTES, { dst: '10.20.0.0/16', nexthops: [ { gateway: '192.168.1.254', dev: 'br-lan' },
+	{ dev: 'wg0' } ] } ]);
+conntrack = ct('192.168.3.20', '10.20.0.5', '10.20.0.5', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a more specific route with one of its nexthops through another device: drained first', r.activated === true &&
+	reloads == 1, [ r, reloads ]);
+healthy();
+set_of(LAN8, [ ...LAN8_ROUTES, { type: 'blackhole', dst: '10.20.0.0/16', table: '102' } ]);
+conntrack = ct('192.168.3.20', '10.20.0.5', '10.20.0.5', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a more specific route that sends nowhere: drained first', r.activated === true && reloads == 1, [ r, reloads ]);
+healthy();
+set_of(LAN8, [ ...LAN8_ROUTES, { dst: '10.20.0.0/16', gateway: '192.168.1.253', dev: 'br-lan', table: '101' } ]);
+conntrack = ct('192.168.3.20', '10.20.0.5', '10.20.0.5', '192.168.3.20');
+r = A.activate('main');
+ok('a more specific route through the same device (another gateway): activated with no reload', r.activated === true &&
+	reloads == 0, [ r, reloads ]);
+healthy();
+set_of(LAN8, [ ...LAN8_ROUTES, { type: 'local', dst: '10.20.0.1', dev: 'wg0', table: 'local', scope: 'host' } ]);
+conntrack = ct('192.168.3.20', '10.20.0.5', '10.20.0.5', '192.168.3.20');
+r = A.activate('main');
+ok('a local route of the router\'s inside the prefix: takes nothing away, activated with no reload',
+	r.activated === true && reloads == 0, [ r, reloads ]);
+// The LAN a /16; a /24 inside it routed by the uplink's gateway, and the
+// main table with no route of the LAN at all.
+healthy();
+set_of([ '"br-guest" . 192.168.3.0/24', '"br-lan" . 192.168.0.0/16', '"eth1" . 10.0.0.0/24' ],
+	[ { dst: '192.168.0.0/16', dev: 'br-lan', protocol: 'kernel', scope: 'link' },
+		{ dst: '192.168.50.0/24', gateway: '10.0.0.1', dev: 'eth1', protocol: 'static' } ]);
+conntrack = ct('192.168.3.20', '192.168.50.9', '192.168.50.9', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a flow of the guest to 192.168.50.9, inside the LAN\'s /16 but routed by the uplink: drained first',
+	r.activated === true && reloads == 1, [ r, reloads ]);
+healthy();
+set_of([ '"br-guest" . 192.168.3.0/24', '"br-lan" . 192.168.0.0/16', '"eth1" . 10.0.0.0/24' ], []);
+conntrack = ct('192.168.3.20', '192.168.50.9', '192.168.50.9', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('the same flow with no route of the LAN in the main table (its default leaves by the uplink): drained first',
+	r.activated === true && reloads == 1, [ r, reloads ]);
+healthy();
+set_of([ '"br-guest" . 192.168.3.0/24', '"br-lan" . 192.168.1.0/24' ], []);
+conntrack = ct('192.168.1.77', '192.168.3.20', '192.168.3.20', '192.168.1.77');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a flow to the guest from a LAN address the main table routes by the uplink: drained first', r.activated === true &&
+	reloads == 1, [ r, reloads ]);
+healthy();
+set_of([ '"br-guest" . 192.168.3.0/24', '"br-lan" . 192.168.1.0/24' ],
+	[ { dst: '192.168.1.0/24', dev: 'br-lan', protocol: 'kernel', scope: 'link' },
+		{ dst: '192.168.1.0/24', dev: 'eth1', metric: 10 } ]);
+conntrack = ct('192.168.1.77', '192.168.3.20', '192.168.3.20', '192.168.1.77');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('two longest matches in the main table, one through the uplink: drained first', r.activated === true &&
+	reloads == 1, [ r, reloads ]);
+healthy();
+routes4 = filter(routes4, (x) => x.dst != 'default');
+set_of([ '"br-guest" . 192.168.3.0/24', '"br-lan" . 192.168.1.0/24' ], []);
+conntrack = TO_LAN;
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('no route of the main table leads to the LAN host at all: drained first', r.activated === true && reloads == 1,
+	[ r, reloads ]);
+// Two longest matches shorter than the element (no route of the LAN's
+// /24 itself): one through the uplink is enough to drain.
+healthy();
+set_of([ '"br-guest" . 192.168.3.0/24', '"br-lan" . 192.168.1.0/24' ],
+	[ { dst: '192.168.0.0/16', dev: 'br-lan', protocol: 'static' },
+		{ dst: '192.168.0.0/16', gateway: '10.0.0.1', dev: 'eth1', metric: 10 } ]);
+conntrack = TO_LAN;
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('two longest matches of the main table, shorter than the element, one through the uplink: drained first',
+	r.activated === true && reloads == 1, [ r, reloads ]);
+healthy();
+set_of([ '"br-guest" . 192.168.3.0/24', '"br-lan" . 192.168.1.0/24' ],
+	[ { dst: '192.168.0.0/16', dev: 'br-lan', protocol: 'static' } ]);
+conntrack = TO_LAN;
+r = A.activate('main');
+ok('one longest match shorter than the element, through its device: activated with no reload', r.activated === true &&
+	reloads == 0, [ r, reloads ]);
+// The claimed host's own end: its route must lead to its device too.
+healthy();
+set_of([ '"br-guest" . 192.168.3.0/24', '"br-lan" . 192.168.1.0/24' ],
+	[ { dst: '192.168.1.0/24', dev: 'br-lan', protocol: 'kernel', scope: 'link' },
+		{ dst: '192.168.3.16/28', dev: 'eth1', table: '7', protocol: 'static' } ]);
+conntrack = TO_LAN;
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('the guest host itself routed elsewhere by a more specific route: drained first', r.activated === true &&
+	reloads == 1, [ r, reloads ]);
+// A route that cannot be read: nothing is left out.
+healthy();
+set_of([ '"br-guest" . 192.168.3.0/24', '"br-lan" . 192.168.1.0/24' ],
+	[ { dst: '192.168.1.0/24', dev: 'br-lan', protocol: 'kernel', scope: 'link' }, { dst: 'nonsense', dev: 'x' } ]);
+conntrack = TO_LAN;
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a route that cannot be read: the LAN flow is drained first', r.activated === true && reloads == 1, [ r, reloads ]);
+// The routes unreadable when the set is read: a refusal, nothing reloaded.
+healthy();
+with_lan();
+conntrack = TO_LAN;
+let dumps4 = 0;
+A.io.ip_json = function(args) {
+	if (join(' ', args) == '-4 route show table all' && ++dumps4 > 1)
+		return null;
+	return ip_json(args);
+};
+r = A.activate('main');
+A.io.ip_json = ip_json;
+ok('the routes unreadable when the set is read: not activated, nothing reloaded, and said', r.activated === false &&
+	reloads == 0 && index(r.why, 'the IPv4 routes cannot be read, so the flows the guard admits') >= 0, r);
 // IPv6: the guard admits no local network, so every flow is waited for.
 healthy();
 push(routes6, { dst: '2001:db8:1::/64', dev: 'br-lan' });
