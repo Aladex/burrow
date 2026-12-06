@@ -981,8 +981,17 @@ function find_managed_rules(uci, sectype, role, iface) {
 }
 
 // Reconcile stamped netifd rules with the desired source-network list:
-// delete stamped rules for nets no longer wanted, create missing ones.
-// `mkopts(net)` returns the option map for a new rule. Returns true on change.
+// delete stamped rules for nets no longer wanted, create missing ones, and
+// bring a kept one to what `mkopts(net)` wants now. `mkopts(net)` returns the
+// option map of the rule. Returns true on change.
+//
+// A kept rule is corrected in place. Its lookup names the instance's table,
+// and Apply moves the interface (and so the tunnel's routes) to a new table
+// when routing_table changes: a rule left on the old one sends its network
+// into an empty table, and from there to the main table and the WAN while
+// the tunnel is up. netifd keys rules by their content, so at the reload it
+// adds the corrected rule before it deletes the old one, both at the same
+// priority: no packet of the network ever finds neither.
 function reconcile_rules(uci, sectype, role, iface, want_nets, mkopts) {
 	let changed = false;
 	let have = find_managed_rules(uci, sectype, role, iface);
@@ -990,6 +999,14 @@ function reconcile_rules(uci, sectype, role, iface, want_nets, mkopts) {
 		if (index(want_nets, r.net) < 0) {
 			uci.delete('network', r.section);
 			changed = true;
+			continue;
+		}
+		let opts = mkopts(r.net);
+		for (let k in opts) {
+			if (uci.get('network', r.section, k) != opts[k]) {
+				uci.set('network', r.section, k, opts[k]);
+				changed = true;
+			}
 		}
 	}
 	for (let net in want_nets) {
