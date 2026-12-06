@@ -16,7 +16,6 @@
 			"preview": true,
 			"plan": {
 				"set": {
-					"vpn_dns": "plain",
 					"killswitch": "1",
 					"ipv6_mode": "block",
 					"routing_table": "wg9"
@@ -24,7 +23,7 @@
 				"unset": [
 				],
 				"notes": [
-					"the VPN DNS is now \"plain\": this provider's tunnel needs its own",
+					"the VPN DNS stays off: burrow does not touch the DNS of the instance's networks",
 					"the kill switch is now on: this provider's tunnel runs only with it",
 					"IPv6 is now blocked: this provider's tunnel does not carry it",
 					"the routing table is now \"wg9\", the interface's name: this provider's tunnel needs one of its own"
@@ -37,7 +36,7 @@
 		"change": {
 			"ok": true,
 			"notes": [
-				"the VPN DNS is now \"plain\": this provider's tunnel needs its own",
+				"the VPN DNS stays off: burrow does not touch the DNS of the instance's networks",
 				"the kill switch is now on: this provider's tunnel runs only with it",
 				"IPv6 is now blocked: this provider's tunnel does not carry it",
 				"the routing table is now \"wg9\", the interface's name: this provider's tunnel needs one of its own"
@@ -51,7 +50,7 @@
 			"source_network": [
 				"guest"
 			],
-			"vpn_dns": "plain",
+			"vpn_dns": "off",
 			"enabled": "1",
 			"routing_table": "wg9",
 			"tunnel": "process"
@@ -73,12 +72,11 @@
 			"preview": true,
 			"plan": {
 				"set": {
-					"vpn_dns": "plain"
 				},
 				"unset": [
 				],
 				"notes": [
-					"the VPN DNS is now \"plain\": this provider's tunnel needs its own"
+					"the VPN DNS stays off: burrow does not touch the DNS of the instance's networks"
 				],
 				"needs": [
 				],
@@ -88,7 +86,7 @@
 		"change": {
 			"ok": true,
 			"notes": [
-				"the VPN DNS is now \"plain\": this provider's tunnel needs its own"
+				"the VPN DNS stays off: burrow does not touch the DNS of the instance's networks"
 			]
 		},
 		"after": {
@@ -99,7 +97,57 @@
 				"guest"
 			],
 			"routing_table": "pv_wgs",
+			"vpn_dns": "off",
+			"tunnel": "process"
+		}
+	},
+	"wg-to-process-variant": {
+		"before": {
+			"interface": "wg5",
+			"account": "wgacct2",
+			"killswitch": "1",
+			"ipv6_mode": "block",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "pv_wgv",
+			"vpn_dns": "standard",
+			"enabled": "1"
+		},
+		"preview": {
+			"ok": true,
+			"preview": true,
+			"plan": {
+				"set": {
+					"vpn_dns": "plain"
+				},
+				"unset": [
+				],
+				"notes": [
+					"the VPN DNS is now \"plain\""
+				],
+				"needs": [
+				],
+				"devices": null
+			}
+		},
+		"change": {
+			"ok": true,
+			"notes": [
+				"the VPN DNS is now \"plain\""
+			]
+		},
+		"after": {
+			"interface": "wg5",
+			"account": "acc1",
+			"killswitch": "1",
+			"ipv6_mode": "block",
+			"source_network": [
+				"guest"
+			],
+			"routing_table": "pv_wgv",
 			"vpn_dns": "plain",
+			"enabled": "1",
 			"tunnel": "process"
 		}
 	},
@@ -242,7 +290,6 @@
 			],
 			"plan": {
 				"set": {
-					"vpn_dns": "plain",
 					"killswitch": "1",
 					"ipv6_mode": "block",
 					"routing_table": "wg9"
@@ -250,7 +297,7 @@
 				"unset": [
 				],
 				"notes": [
-					"the VPN DNS is now \"plain\": this provider's tunnel needs its own",
+					"the VPN DNS stays off: burrow does not touch the DNS of the instance's networks",
 					"the kill switch is now on: this provider's tunnel runs only with it",
 					"IPv6 is now blocked: this provider's tunnel does not carry it",
 					"the routing table is now \"wg9\", the interface's name: this provider's tunnel needs one of its own"
@@ -269,7 +316,7 @@
 			"ok": true,
 			"notes": [
 				"the connection type \"double\" is not offered there; it is now \"standard\"",
-				"the VPN DNS is now \"plain\": this provider's tunnel needs its own",
+				"the VPN DNS stays off: burrow does not touch the DNS of the instance's networks",
 				"the kill switch is now on: this provider's tunnel runs only with it",
 				"IPv6 is now blocked: this provider's tunnel does not carry it",
 				"the routing table is now \"wg9\", the interface's name: this provider's tunnel needs one of its own"
@@ -284,7 +331,7 @@
 			"source_network": [
 				"guest"
 			],
-			"vpn_dns": "plain",
+			"vpn_dns": "off",
 			"enabled": "1",
 			"routing_table": "wg9",
 			"tunnel": "process"

@@ -104,7 +104,7 @@ einer Zeile im Log.
 | `killswitch` | `0` | Den geleiteten Netzen das WAN sperren, solange der Tunnel unten ist. Bei einer AdGuard-VPN-Instanz immer an, egal was gespeichert ist; ein Umzug zu oder von AdGuard VPN speichert `1` |
 | `ipv6_mode` | `block` | `block` (IPv6 verbieten), `auto` (durch den Tunnel auf Servern, die es weiterleiten, auf den übrigen verboten) oder `off` (IPv6 nicht anfassen). `auto` hängt an den netzspezifischen Regeln des gelenkten Routings und wirkt darum bei `auto_routing`, ohne `source_network` oder ohne `routing_table` wie `block`; was ein Anbieter anbietet, hängt von seinen Servern ab ([Traffic-Routing](routing.de.md)). Bei einer AdGuard-VPN-Instanz immer `block`, egal was gespeichert ist; ein Umzug zu oder von AdGuard VPN speichert `block` |
 | `require_ipv6` | `0` | Nur Server berücksichtigen, die IPv6 weiterleiten, beim Verbinden, bei der Rotation und beim Watchdog gleichermaßen. Gilt nur mit `ipv6_mode` `auto`, einem Hop-Modus, der IPv6 tragen kann, und gelenktem Routing; anderswo bleibt der Wert gespeichert, ist aber wirkungslos. Enthält die gewählten Standorte keinen solchen Server, verbindet die Instanz nicht |
-| `vpn_dns` | `off` | Resolver, solange der Tunnel oben ist: `off` (der System-Resolver) oder eine Variante, die der Anbieter erklärt. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, die Resolver der importierten Datei. AdGuard VPN: `adguard` (AdGuard DNS, blockiert Werbung und Tracker) oder `adguard_unfiltered` (AdGuard DNS ohne Filter), erreicht durch den Tunnel. Die Seite listet sie mit ihren Adressen; eine Variante, die der Anbieter nicht kennt, gilt als `off`. <!-- pending: dns-precedence --> Bei einer AdGuard-VPN-Instanz bedeutet `off` dasselbe wie bei WireGuard: burrow fasst das DNS ihrer Netze nicht an. Mit einer Variante geht ihr DNS zum Resolver des Anbieters durch den Tunnel, außer eine eigene DNS-Umleitung von dir (eine fw4-Regel DNAT oder redirect von Port 53 zu deinem Resolver: dnsmasq, AdGuard Home, Pi-hole) nimmt es vorher; deine gewinnt, und der Status nennt den Weg des DNS jedes Netzes. Namen, die nur der Router kennt (seine Hosts, Leases, lokalen Domains), lösen nur über eine solche Umleitung zu einem lokalen Resolver auf |
+| `vpn_dns` | `off` | Resolver, solange der Tunnel oben ist: `off` (der System-Resolver) oder eine Variante, die der Anbieter erklärt. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, die Resolver der importierten Datei. AdGuard VPN: `adguard` (AdGuard DNS, blockiert Werbung und Tracker) oder `adguard_unfiltered` (AdGuard DNS ohne Filter), erreicht durch den Tunnel. Die Seite listet sie mit ihren Adressen; eine Variante, die der Anbieter nicht kennt, gilt bei WireGuard als `off` und wird bei AdGuard VPN abgelehnt, dessen Tunnel dann nicht startet. Bei einer AdGuard-VPN-Instanz bedeutet `off` dasselbe wie bei WireGuard: burrow fasst das DNS ihrer Netze nicht an. Mit einer Variante geht ihr DNS zum Resolver des Anbieters durch den Tunnel, außer eine eigene DNS-Umleitung von dir (ein fw4-Redirect, Ziel DNAT, von UDP-Port 53 aus der Zone des Netzes zu deinem Resolver: dnsmasq, AdGuard Home, Pi-hole) nimmt es vorher; deine gewinnt, und der Status nennt den Weg des DNS jedes Netzes. Mit einer Variante lösen Namen, die nur der Router kennt (seine Hosts, Leases, lokalen Domains), nur über eine solche Umleitung zu einem lokalen Resolver auf |
 
 Ein Wert außerhalb seines Bereichs oder nicht von seiner Art fällt auf den
 Standard zurück; ein Interface-Name, der kein gültiger Interface-Name ist, auf
@@ -192,15 +192,19 @@ Eine WireGuard-Instanz (Proton VPN, NordVPN, Mullvad, importierte Dateien):
 
 Eine AdGuard-VPN-Instanz:
 
-<!-- pending: the shape of a process instance's interface (the core makes the TUN itself) -->
-- Das Interface auf dem TUN-Gerät der Instanz, mit der Adresse, die burrow
-  der Instanz gegeben hat, ihrer `ip4table`, IPv6 aus und burrows Stempeln des
-  Servers. Die Adresse ist ein eigenes `/32` aus `172.16.219.0/24` (`.2` bis
+- Das Interface, `proto none` auf dem TUN-Gerät der Instanz (`device`,
+  derselbe Name), markiert mit `burrow_tunnel 'process'`, mit
+  `vpn_type 'burrow'`, der Adresse, die burrow der Instanz gegeben hat, ihrer
+  `ip4table`, IPv6 aus (`ipv6 '0'`) und burrows Stempeln des Servers. netifd
+  setzt nichts auf das Gerät: burrow legt das TUN selbst an und setzt die
+  Adresse, die Regel zur Tabelle der Instanz und die Standardroute darin.
+  Die Adresse ist ein eigenes `/32` aus `172.16.219.0/24` (`.2` bis
   `.254`): die niedrigste, die keine andere Instanz hat und die keine
   Adresse, kein verbundenes Netz und keine Route des Routers abdeckt; ist
   keine mehr frei, wird das Verbinden abgelehnt. Es trägt keinen Schlüssel
-  und kein `dns`: Das DNS der gelenkten Netze überlässt es burrows
-  Firewall-Tabelle.
+  und kein `dns`: Mit einer Variante des VPN-DNS leitet burrows
+  Firewall-Tabelle das DNS der gelenkten Netze um, mit `off` bleibt es
+  unberührt.
 - Ein Abschnitt `burrowtun_<interface>`, das Gegenstück zum WireGuard-Peer:
   der Endpoint (das Gateway der Stadt) und die Stempel des Standorts. Die
   Zugangsdaten des Kontos werden hier nie geschrieben.

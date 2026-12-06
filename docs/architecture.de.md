@@ -73,10 +73,11 @@ oder abstürzt:
 - die Schutzregeln (die Lenkungsregel, dahinter eine `prohibit`-Regel für IPv4
   und IPv6, ein Blackhole als Boden der Tabelle, eine Forward-Kette, die ein
   geschütztes Netz in seinen Tunnel und zu den anderen lokalen Netzen des
-  Routers weiterleiten lässt, aber nie über einen Uplink hinaus, und, mit
+  Routers weiterleiten lässt, darunter das eigene Link-Netz eines
+  Ethernet-Uplinks, aber sonst nichts über einen Uplink hinaus, und, mit
   einer DNS-Variante, sein DNS, in den Tunnel umgeleitet, außer eine
   Umleitung von dir nimmt es vorher, siehe
-  [Traffic-Routing](routing.de.md#adguard-vpn-der-prozesstunnel)) <!-- pending: guard-local --> <!-- pending: dns-precedence -->
+  [Traffic-Routing](routing.de.md#adguard-vpn-der-prozesstunnel))
   werden geladen und bestätigt, bevor sich irgendetwas verbindet, und bleiben, bis die
   Instanz deaktiviert oder gelöscht wird.
 
@@ -305,13 +306,12 @@ eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
   - kein IPv6 im Tunnel: Es ist für die Netze, die er trägt, blockiert;
   - mit einer DNS-Variante und ohne eine DNS-Umleitung von dir lösen die
     lokalen Namen des Routers (`*.lan`) für die gelenkten Netze nicht auf:
-    Ihr DNS geht in den Tunnel; <!-- pending: dns-precedence -->
+    Ihr DNS geht in den Tunnel;
   - Uplinks: Ethernet (auch unter VLANs, Bridges und Bonds), PPPoE,
     LTE-Modems, DS-Lite, MAP-E und IPIP funktionieren; 6in4/6rd, 464XLAT, L2TP,
     PPTP und ein anderer Tunnel als Uplink (keine Verkettung über eine
     WireGuard-Instanz) nicht, und der Status nennt den Uplink; bei einem
-    reinen IPv6-Uplink sagt der Status, dass kein Uplink die Adresse des
-    Servers abdeckt;
+    reinen IPv6-Uplink sagt der Status, dass es keine Route zum Server gibt;
   - mwan3 wird nicht erkannt und ist nicht getestet: Schickt seine Richtlinie
     die Verbindung der Engine über ein anderes WAN als das, auf dem sie
     gestartet wurde, verwirft der Egress-Filter sie, und der Tunnel verbindet

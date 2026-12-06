@@ -220,6 +220,93 @@ const process_io = {
 // A tagged success at most this old (seconds) is connected; older, degraded.
 const CONNECTED_S = 90;
 
+// Whether IPv4 address `a` is one no internet route reaches: a private,
+// shared, link-local or loopback address, which a resolver on the router's
+// own networks has.
+function private4(a) {
+	let x = iptoarr(a);
+	if (type(x) != 'array' || length(x) != 4)
+		return false;
+	return x[0] == 10 || x[0] == 127 || (x[0] == 172 && x[1] >= 16 && x[1] < 32) || (x[0] == 192 && x[1] == 168) ||
+		(x[0] == 100 && x[1] >= 64 && x[1] < 128) || (x[0] == 169 && x[1] == 254);
+}
+
+// Whether the destination ports `spec` of a firewall redirect take in port
+// 53: unset (every port), or a port or a range (a-b, a:b) that holds it.
+function covers_dns(spec) {
+	if (spec == null || spec == '')
+		return true;
+	for (let w in split('' + spec, /[ ,]+/)) {
+		let m = match(w, /^([0-9]+)([-:]([0-9]+))?$/);
+		if (m && int(m[1]) <= 53 && int((m[3] != null) ? m[3] : m[1]) >= 53)
+			return true;
+	}
+	return false;
+}
+
+// The first enabled firewall redirect (fw4 DNAT) that takes the UDP DNS of
+// network `net`: its zone's, IPv4, port 53. { rule, target } or null;
+// target null means the router itself.
+function user_dns_redirect(uci, net) {
+	let zones = {};
+	uci.foreach('firewall', 'zone', function(z) {
+		let nets = (type(z.network) == 'array') ? z.network : split('' + (z.network || ''), /[ ]+/);
+		if (z.name != null && index(nets, net) >= 0)
+			zones[z.name] = true;
+	});
+	let found = null;
+	uci.foreach('firewall', 'redirect', function(r) {
+		if (found != null || r.enabled == '0' || (r.target != null && r.target != 'DNAT') || !zones[r.src] ||
+		    r.family == 'ipv6' || !covers_dns(r.src_dport))
+			return;
+		let proto = lc(join(' ', (type(r.proto) == 'array') ? r.proto : [ r.proto || 'tcp udp' ]));
+		if (!match(proto, /(^| )(udp|tcpudp|all)( |$)/))
+			return;
+		found = { rule: r.name || r['.name'], target: (r.dest_ip != null && r.dest_ip != '') ? r.dest_ip : null };
+	});
+	return found;
+}
+
+// Which way each source network's DNS goes, one entry per network:
+// { net, path, line, ... }, path 'provider' (the provider's resolver,
+// through the tunnel; with resolver), 'refused' (a variant whose resolver
+// is not known yet: refused at the router), 'redirect' (a firewall
+// redirect of the user's, which comes first, VPN DNS off or not; with
+// rule, target and target_local) or 'off' (burrow does not touch it).
+function dns_paths(uci, s, intent) {
+	let out = [];
+	let off = ((s.vpn_dns || 'off') == 'off');
+	for (let net in (s.source_networks || [])) {
+		let e = { net: net };
+		let red = user_dns_redirect(uci, net);
+		if (red != null) {
+			e.path = 'redirect';
+			e.rule = red.rule;
+			e.target = red.target;
+			e.target_local = (red.target == null) || private4(red.target);
+			let to = (red.target == null) ? 'the router' : red.target;
+			e.line = e.target_local
+				? sprintf('DNS of %s: your firewall rule "%s" sends it to %s; names it does not know itself go wherever ' +
+					'it forwards them, not necessarily through the tunnel', net, red.rule, to)
+				: sprintf('DNS of %s: your firewall rule "%s" sends it to %s, through the tunnel', net, red.rule, to);
+		} else if (off) {
+			e.path = 'off';
+			e.line = sprintf('DNS of %s: not touched by burrow (VPN DNS off): lookups go wherever the network\'s own ' +
+				'settings send them, not necessarily through the tunnel', net);
+		} else if (type(intent.dns4) == 'string') {
+			e.path = 'provider';
+			e.resolver = intent.dns4;
+			e.line = sprintf('DNS of %s: the provider\'s resolver %s, through the tunnel; names only the router knows ' +
+				'(its hosts, leases, local domains) do not resolve', net, intent.dns4);
+		} else {
+			e.path = 'refused';
+			e.line = sprintf('DNS of %s: refused at the router until the provider\'s resolver is known', net);
+		}
+		push(out, e);
+	}
+	return out;
+}
+
 // The state of process instance `s` on top of `result` (the fields every
 // instance has): tunnel_kind, protection { confirmed, missing, activation },
 // engine { running, pid, since, restarts, gave_up, backoff_until,
@@ -277,6 +364,7 @@ function process_sample(uci, s, result) {
 			next_reload: act.drain_wall };
 	}
 	result.protection = { confirmed: !length(missing), missing: missing, activation: activation };
+	result.dns = dns_paths(uci, s, intent);
 
 	// The engine.
 	let tag = P.tag_of(inst.engine);
@@ -299,6 +387,8 @@ function process_sample(uci, s, result) {
 		reason = 'backed off';
 	else if (type(inst.refused) == 'object' && inst.refused.gen == intent.gen)
 		reason = 'refused after its start: ' + inst.refused.why;
+	else if (!running && type(inst.unjudged) == 'object' && inst.unjudged.gen == intent.gen)
+		reason = 'started, not judged yet: ' + inst.unjudged.why + '; looked at again at the next check';
 	else if (!running)
 		reason = 'not running yet';
 	else if (tag.gen != intent.gen)

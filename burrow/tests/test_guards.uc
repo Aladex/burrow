@@ -124,19 +124,22 @@ const MODEL = {
 		'oifname @protected_devs jump protect_back' ]);
 	eq_chain('protect_out', t, [
 		'iifname . oifname @protect_pairs accept',
+		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
 		'reject with icmpx type admin-prohibited' ]);
 	eq_chain('protect_back', t, [
 		'iifname . oifname @protect_rpairs accept',
+		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
 		'drop' ]);
 	eq_chain('protect_pre', t, [
-		'type nat hook prerouting priority dstnat - 5; policy accept;',
-		'iifname @protected_devs jump protect_dns' ]);
+		'type nat hook prerouting priority dstnat + 5; policy accept;',
+		'iifname @protect_dns_devs jump protect_dns' ]);
 	eq_chain('protect_dns', t, [
 		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4' ]);
 	eq_chain('protect_in', t, [
 		'type filter hook input priority filter - 5; policy accept;',
-		'iifname @protected_devs jump protect_in_check' ]);
+		'iifname @protect_dns_devs jump protect_in_check' ]);
 	eq_chain('protect_in_check', t, [
+		'ct status dnat accept',
 		'tcp dport 53 reject with tcp reset',
 		'udp dport 53 reject' ]);
 	eq_chain('engine_out', t, [
@@ -203,7 +206,7 @@ const MODEL = {
 		'oifname @protected_devs jump protect_back' ]);
 	eq_chain('protect_out', t, [ 'reject with icmpx type admin-prohibited' ]);
 	eq_chain('protect_back', t, [ 'drop' ]);
-	eq_chain('protect_in_check', t, [ 'tcp dport 53 reject with tcp reset', 'udp dport 53 reject' ]);
+	eq_chain('protect_in_check', t, [ 'ct status dnat accept', 'tcp dport 53 reject with tcp reset', 'udp dport 53 reject' ]);
 	ok('the fallback passes the check', length(G.check(t, MODEL)) == 0, G.check(t, MODEL));
 	let nou = G.render_fallback({ ...MODEL, uid: null });
 	ok('a fallback without an engine user has no engine chain', !has(nou, 'skuid'), nou);
@@ -220,7 +223,7 @@ const MODEL = {
 			'oifname @protected_devs jump protect_back\n\t\tdrop' ],
 		[ 'a base chain with policy drop', 'type filter hook forward priority filter - 20; policy accept;',
 			'type filter hook forward priority filter - 20; policy drop;' ],
-		[ 'a base chain matching something other than an owned identity', 'iifname @protected_devs jump protect_dns',
+		[ 'a base chain matching something other than an owned identity', 'iifname @protect_dns_devs jump protect_dns',
 			'ip daddr 0.0.0.0/0 jump protect_dns' ],
 		[ 'a loopback exemption in the engine egress', 'oifname @engine_if ip daddr . tcp dport @engine_ep4 accept',
 			'oifname "lo" accept\n\t\toifname @engine_if ip daddr . tcp dport @engine_ep4 accept' ],
@@ -278,6 +281,124 @@ const MODEL = {
 	ok('the check refuses an endpoint the model does not admit', length(G.check(G.render({ ...MODEL, engines: [
 		{ instance: 'main', bound_if: 'eth9', endpoints: [ { addr: '203.0.113.1', port: 443 } ], envelope: [] } ] }),
 		MODEL)) > 0);
+}
+
+// ── the router's local networks, as a WireGuard instance's table has them ──
+// A protected network forwards into its tunnel and to the router's local
+// networks (the destinations a WireGuard instance's table routes locally),
+// keyed on the device and the address together; fw4 still decides what is
+// allowed among them. Everything else is refused, an uplink first.
+const LMODEL = { ...MODEL, locals: [
+	{ dev: 'br-lan', net: '192.168.1.0/24' },
+	{ dev: 'wg0', net: '10.28.0.0/24' },
+	{ dev: 'eth1', net: '192.168.100.0/24' }
+] };
+{
+	let t = G.render(LMODEL);
+	ok('the local networks are one interval set of device and network',
+		has(t, 'set protect_local4 {\n\t\ttype ifname . ipv4_addr\n\t\tflags interval\n\t\telements = { ' +
+			'"br-lan" . 192.168.1.0/24, "eth1" . 192.168.100.0/24, "wg0" . 10.28.0.0/24 }\n\t}'), t);
+	eq_chain('protect_out', t, [
+		'iifname . oifname @protect_pairs accept',
+		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
+		'reject with icmpx type admin-prohibited' ]);
+	eq_chain('protect_back', t, [
+		'iifname . oifname @protect_rpairs accept',
+		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
+		'drop' ]);
+	let p = G.check(t, LMODEL);
+	ok('and the batch passes the check against its model', length(p) == 0, p);
+	ok('the check refuses a local network the model does not have',
+		length(G.check(replace(t, '"wg0" . 10.28.0.0/24', '"wg0" . 10.28.0.0/24, "ds-wan" . 0.0.0.0/1'), LMODEL)) > 0);
+	ok('and one on another device than the model\'s',
+		length(G.check(replace(t, '"eth1" . 192.168.100.0/24', '"eth2" . 192.168.100.0/24'), LMODEL)) > 0);
+	ok('and the set without its interval flag',
+		length(G.check(replace(t, '\t\tflags interval\n', ''), LMODEL)) > 0);
+	ok('and a local accept keyed on the address alone',
+		length(G.check(replace(t, 'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept', 'ip daddr 192.168.1.0/24 accept'),
+			LMODEL)) > 0);
+	ok('and one that asks only where a flow goes, not where it comes from',
+		length(G.check(replace(t, 'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept', 'oifname . ip daddr @protect_local4 accept'),
+			LMODEL)) > 0);
+	let none = G.render(MODEL);
+	ok('no local networks: the set is declared empty, the rules stay, and it passes',
+		has(none, 'set protect_local4 {\n\t\ttype ifname . ipv4_addr\n\t\tflags interval\n\t}') &&
+		has(none, 'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept') && !length(G.check(none, MODEL)), none);
+	let f = G.render_fallback(LMODEL);
+	ok('the minimal table has no local networks: cut off, as before',
+		!has(f, 'protect_local4') && sprintf('%J', chain_lines(f, 'protect_out')) ==
+			sprintf('%J', [ 'reject with icmpx type admin-prohibited' ]), f);
+	ok('and the minimal table passes the check', !length(G.check(f, LMODEL)), G.check(f, LMODEL));
+}
+{
+	let t = G.render({ ...MODEL, locals: [
+		{ dev: 'br-lan', net: '192.168.1.0/24' },
+		{ dev: 'br-lan', net: '192.168.1.0/24' },
+		{ dev: 'br-lan', net: '192.168.1.128/25' },
+		{ dev: 'wg0', net: '10.0.0.0/8' },
+		{ dev: 'wg0', net: '10.1.0.0/16' },
+		{ dev: 'br-iot', net: '10.1.0.0/16' },
+		{ dev: 'br-x', net: '10.9.9.9/24' },
+		{ dev: 'ds-wan', net: '0.0.0.0/0' },
+		{ dev: 'br-y', net: '1.2.3.4/33' },
+		{ dev: 'br-y', net: '1.2.3.4' },
+		{ dev: 'bad"dev', net: '10.5.0.0/16' },
+		{ dev: 'br-z', net: '10.6.0.0/16 } drop {' },
+		'br-lan . 10.7.0.0/16',
+		{ dev: 'br-h', net: '198.51.100.7/32' }
+	] });
+	ok('the local networks: one element each, a network inside another of the same device left out, ' +
+		'host bits cleared, nothing that is no network, no /0',
+		has(t, 'elements = { "br-h" . 198.51.100.7/32, "br-iot" . 10.1.0.0/16, "br-lan" . 192.168.1.0/24, ' +
+			'"br-x" . 10.9.9.0/24, "wg0" . 10.0.0.0/8 }'), t);
+	ok('and it passes the check', !length(G.check(t)), G.check(t));
+}
+
+// ── DNS: only the networks whose instance has one of the provider's
+// variants are touched; burrow's redirect comes after fw4's ──────────────
+{
+	let m = { ...MODEL, claims: [
+		{ instance: 'main', dev: 'br-guest', tun: 'pv_main', dns4: '94.140.14.14', committed: true },
+		{ instance: 'main', dev: 'br-iot', tun: 'pv_main', dns4: '94.140.14.14', committed: true },
+		{ instance: 'kids', dev: 'br-kids', tun: 'pv_kids', dns4: null, committed: true },
+		{ instance: 'off', dev: 'br-media', tun: 'pv_off', dns4: null, dns_off: true, committed: true },
+		{ instance: 'odd', dev: 'br-odd', tun: 'pv_odd', dns4: '94.140.14.14', dns_off: 'yes', committed: true }
+	] };
+	let t = G.render(m);
+	ok('the devices whose DNS burrow guards: all but those whose VPN DNS is off (dns_off is true, nothing else)',
+		has(t, 'set protect_dns_devs {\n\t\ttype ifname\n\t\telements = { "br-guest", "br-iot", "br-kids", "br-odd" }'), t);
+	ok('a network whose VPN DNS is off is still guarded for forwarding',
+		has(t, 'set protected_devs {\n\t\ttype ifname\n\t\telements = { "br-guest", "br-iot", "br-kids", "br-media", "br-odd" }'), t);
+	ok('and has no resolver in the map', !match(t, /"br-media" : /), t);
+	eq_chain('protect_pre', t, [
+		'type nat hook prerouting priority dstnat + 5; policy accept;',
+		'iifname @protect_dns_devs jump protect_dns' ]);
+	eq_chain('protect_in', t, [
+		'type filter hook input priority filter - 5; policy accept;',
+		'iifname @protect_dns_devs jump protect_in_check' ]);
+	eq_chain('protect_in_check', t, [
+		'ct status dnat accept',
+		'tcp dport 53 reject with tcp reset',
+		'udp dport 53 reject' ]);
+	ok('it passes the check against its model', !length(G.check(t, m)), G.check(t, m));
+	ok('the check refuses a device in protect_dns_devs whose DNS is off',
+		length(G.check(replace(t, '{ "br-guest", "br-iot", "br-kids", "br-odd" }',
+			'{ "br-guest", "br-iot", "br-kids", "br-media", "br-odd" }'), m)) > 0);
+	ok('and burrow\'s redirect before fw4\'s',
+		length(G.check(replace(t, 'priority dstnat + 5;', 'priority dstnat - 5;'), m)) > 0);
+	ok('and an accept of every DNS flow to the router',
+		length(G.check(replace(t, 'ct status dnat accept', 'ct state new accept'), m)) > 0);
+	let f = G.render_fallback(m);
+	eq_chain('protect_in', f, [
+		'type filter hook input priority filter - 5; policy accept;',
+		'iifname @protected_devs jump protect_in_check' ]);
+	eq_chain('protect_in_check', f, [
+		'ct status dnat accept',
+		'tcp dport 53 reject with tcp reset',
+		'udp dport 53 reject' ]);
+	ok('the minimal table passes the check', !length(G.check(f, m)), G.check(f, m));
+	ok('only VPN DNS off everywhere: the DNS chains are there and jump on an empty set',
+		has(G.render({ ...MODEL, claims: [ m.claims[3] ] }), 'set protect_dns_devs {\n\t\ttype ifname\n\t}'));
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL GUARD RENDER TESTS PASSED');

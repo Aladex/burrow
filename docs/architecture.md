@@ -68,10 +68,11 @@ way, not even while the engine starts, stops, reconnects or crashes:
   the stored options say;
 - the guards (the steering rule, a `prohibit` rule behind it for IPv4 and
   IPv6, a blackhole floor in the table, a forward chain that lets a guarded
-  network forward into its tunnel and to the router's other local networks
-  but never out through an uplink, and, with a DNS variant, its DNS
+  network forward into its tunnel and to the router's other local networks,
+  an Ethernet uplink's own link network among them, but nothing else out
+  through an uplink, and, with a DNS variant, its DNS
   redirected into the tunnel unless a redirect of yours takes it first, see
-  [Traffic routing](routing.md#adguard-vpn-the-process-tunnel)) <!-- pending: guard-local --> <!-- pending: dns-precedence -->
+  [Traffic routing](routing.md#adguard-vpn-the-process-tunnel))
   are loaded and confirmed before anything connects, and stay until the
   instance is disabled or deleted.
 
@@ -277,12 +278,12 @@ the status.
   - no IPv6 inside the tunnel: it is blocked for the networks it carries;
   - with a DNS variant and no DNS redirect of yours, the router's local
     names (`*.lan`) do not resolve for the steered networks: their DNS goes
-    into the tunnel; <!-- pending: dns-precedence -->
+    into the tunnel;
   - uplinks: Ethernet (also under VLANs, bridges and bonds), PPPoE, LTE
     modems, DS-Lite, MAP-E and IPIP work; 6in4/6rd, 464XLAT, L2TP, PPTP and
     another tunnel as the uplink (no chaining through a WireGuard instance)
     do not, and the status names the uplink; with an IPv6-only uplink the
-    status says that no uplink covers the server's address;
+    status says there is no route to the server;
   - mwan3 is not detected and not tested: when its policy sends the engine's
     connection out through another WAN than the one it was started on, the
     egress filter drops it and the tunnel does not connect, with no reason

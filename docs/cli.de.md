@@ -113,7 +113,7 @@ speichert auch, womit dieser Tunnel läuft, jeweils mit einem Hinweis: den
 Kill-Switch an, IPv6 blockiert und den Namen des Interfaces als
 Routing-Tabelle, wenn keine gesetzt ist. Ein VPN-DNS `off` bleibt `off`, ob
 der Tunnel des neuen Kontos WireGuard ist oder ein Prozess: In beiden Fällen
-lässt burrow das DNS der Netze der Instanz dann in Ruhe. <!-- pending: dns-precedence -->
+lässt burrow das DNS der Netze der Instanz dann in Ruhe.
 Ein Wechsel von einem solchen Konto
 zurück zu WireGuard speichert den Kill-Switch an und IPv6 blockiert, jeweils
 mit einem Hinweis, wo der Abschnitt der Instanz etwas anderes speichert: Der

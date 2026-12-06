@@ -525,7 +525,8 @@ function needs_repair(message) {
 // ── A process tunnel's interface ─────────────────────────────────────────
 
 // The interface options a process tunnel's registration writes.
-const PROCESS_IFACE_OPTS = [ 'proto', 'vpn_type', 'private_key', 'addresses', 'auto', IFACE_TAG ];
+const PROCESS_IFACE_OPTS = [ 'proto', 'device', 'burrow_tunnel', 'ipv6', 'vpn_type', 'private_key', 'addresses',
+	'auto', IFACE_TAG ];
 
 function snapshot_process_iface(uci, iface) {
 	let snap = { exists: uci.get('network', iface) != null, values: {} };
@@ -554,25 +555,38 @@ function process_addresses(a) {
 	return [ a.v4 + '/32' ];
 }
 
-// Whether interface `iface` is written for the active allocation `a`.
+// Whether interface `iface` is written for the active allocation `a`, in
+// the shape this version writes (an interface an older build wrote, `proto
+// burrowtun`, is not: it is written again).
 function process_iface_written(uci, iface, a) {
-	return uci.get('network', iface, 'proto') == 'burrowtun' &&
+	const T = require('burrow.tunnel');
+	return uci.get('network', iface, 'proto') == T.proto_of('process') &&
+		uci.get('network', iface, T.PROCESS_MARK) == T.PROCESS_MARK_VALUE &&
+		uci.get('network', iface, 'device') == iface && uci.get('network', iface, 'ipv6') == '0' &&
 		sprintf('%J', uci.get('network', iface, 'addresses')) == sprintf('%J', process_addresses(a)) &&
 		uci.get('network', iface, 'private_key') == null;
 }
 
 // Writes interface `iface` for allocation `a`, tagged `tag`, and commits
-// it. An interface that was not a process tunnel's (new, or a WireGuard
-// one) is written with auto 0: it comes up only when the apply brings it
-// up, after its guards are confirmed (burrow.process). Bool; on failure
-// the interface is put back as it was.
+// it: `proto none` on the TUN of its name, which the core makes
+// (burrow.tun), marked as a process tunnel's, its address for the core to
+// put on that TUN, and `ipv6 '0'`, a device option netifd applies to the
+// TUN each time it brings the interface up (it turns IPv6 back on when it
+// takes a device over). An interface that was not a process tunnel's (new, or a
+// WireGuard one) is written with auto 0: it comes up only when the apply
+// brings it up, after its guards are confirmed (burrow.process). Bool; on
+// failure the interface is put back as it was.
 function write_process_iface(uci, iface, a, tag) {
+	const T = require('burrow.tunnel');
 	let snap = snapshot_process_iface(uci, iface);
 	if (!snap.exists)
 		uci.set('network', iface, 'interface');
-	if (uci.get('network', iface, 'proto') != 'burrowtun')
+	if (!T.is_process_iface(uci, iface))
 		uci.set('network', iface, 'auto', '0');
-	uci.set('network', iface, 'proto', 'burrowtun');
+	uci.set('network', iface, 'proto', T.proto_of('process'));
+	uci.set('network', iface, 'device', iface);
+	uci.set('network', iface, T.PROCESS_MARK, T.PROCESS_MARK_VALUE);
+	uci.set('network', iface, 'ipv6', '0');
 	uci.set('network', iface, 'vpn_type', 'burrow');
 	uci.set('network', iface, 'addresses', process_addresses(a));
 	if (uci.get('network', iface, 'private_key') != null)
@@ -682,7 +696,7 @@ function store_readable() {
 //   1. reserve the address (under the store's lock, nothing else held);
 //   2. register with the provider (inside the instance lock only);
 //   3. record the registration with the reservation active, in one write;
-//   4. write the interface: proto burrowtun, the address as a /32, the
+//   4. write the interface: proto none on its TUN, the address as a /32, the
 //      record's tag, no private key; and commit it.
 // A failure at 2 or 3 releases the reservation (by its token); one that
 // cannot be released stays reserved, taken up again by the same instance's

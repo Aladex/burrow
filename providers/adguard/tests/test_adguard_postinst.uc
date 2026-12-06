@@ -97,6 +97,28 @@ for (let c in [
 		r.rc == 0 && r.err == '' && r.rec == '', r);
 	unlink(c[1]);
 }
+// A mark that is a dangling symlink is still there: warned.
+for (let c in [
+	[ 'opkg', W + '/opkg/trusttunnel.control' ],
+	[ 'apk', W + '/apk/trusttunnel.list' ],
+	[ 'its init script', W + '/init.d/trusttunnel' ]
+]) {
+	system(sprintf('ln -sf %s/nonexistent %s', W, c[1]));
+	r = run();
+	ok(sprintf('trusttunnel\'s mark a dangling symlink (%s): warned', c[0]), r.rc == 0 && index(r.err, WARN) >= 0 &&
+		index(r.rec, WARN) >= 0, r);
+	unlink(c[1]);
+}
+// All three marks at once: one warning, not one per mark.
+{
+	for (let f in [ W + '/opkg/trusttunnel.control', W + '/apk/trusttunnel.list', W + '/init.d/trusttunnel' ])
+		writefile(f, '');
+	r = run();
+	ok('all three marks there: warned once on stderr and once in the log', r.rc == 0 &&
+		length(split(r.err, WARN)) == 2 && length(split(r.rec, WARN)) == 2, r);
+	for (let f in [ W + '/opkg/trusttunnel.control', W + '/apk/trusttunnel.list', W + '/init.d/trusttunnel' ])
+		unlink(f);
+}
 // The marks are the ones the core's check reads (burrow.engine).
 {
 	let eng = readfile(HERE + '/../../../burrow/files/usr/share/ucode/burrow/engine.uc') || '';

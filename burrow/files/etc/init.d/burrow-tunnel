@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: MIT
 # The guards of burrow's process tunnels, loaded at boot before any network
 # comes up (START=19: before the firewall and netifd), rendered from the
-# committed configuration by the publisher. On a router without process
-# tunnels it does nothing. It starts no process of its own, and stopping it
-# leaves the guards in place: they are taken back only by the package's
-# removal (burrow-uplink --uninstall).
+# committed configuration by the publisher; then, once they are loaded, the
+# TUNs of the enabled process instances, which the core makes itself
+# (burrow-tun), so that netifd finds each device when it brings its `proto
+# none` interface up. On a router without process tunnels it does nothing.
+# It starts no process of its own, and stopping it leaves the guards and the
+# TUNs in place: they are taken back only by the package's removal
+# (burrow-uplink --uninstall) or by the instance's disable or deletion.
 
 START=19
 USE_PROCD=1
@@ -55,7 +58,11 @@ start_service() {
 		chgrp burrowtun /dev/net/tun
 		chmod 0660 /dev/net/tun
 	fi
-	/usr/libexec/burrow-publish boot || logger -t burrow "guard publication failed at boot"
+	if /usr/libexec/burrow-publish boot; then
+		/usr/libexec/burrow-tun boot || logger -t burrow "a TUN of a process tunnel could not be made at boot; the service makes it"
+	else
+		logger -t burrow "guard publication failed at boot"
+	fi
 }
 
 stop_service() {

@@ -505,6 +505,37 @@ function account_with_state(uci, label) {
 	eq('a VPN DNS the new provider has none of: a confirmation', p.needs[0].what, 'vpn_dns');
 	p = A.switch_plan({ hop_mode: 'standard', vpn_dns: 'custom' }, auth, local, codes, 'rpcauth', 'local');
 	eq('one it has others of: its first, with a note', p.set.vpn_dns, 'standard');
+	// The VPN DNS of an instance moved to a process tunnel or to a WireGuard
+	// one: off (unset, empty) means the same on both, burrow does not touch
+	// DNS, and stays so; neither gets a DNS it did not have. Another
+	// provider's variant becomes the new provider's first, never another.
+	let proc = { ...auth, tunnel: { kind: 'process' }, dns: [ { id: 'filtering', v4: [ '94.140.14.14' ] },
+		{ id: 'unfiltered', v4: [ '94.140.14.140' ] } ] };
+	for (let v in [ null, '', 'off' ]) {
+		let raw = { hop_mode: 'standard' };
+		if (v != null)
+			raw.vpn_dns = v;
+		let what = (v == null) ? 'unset' : sprintf('%J', v);
+		p = A.switch_plan(raw, local, proc, codes, 'local', 'rpcauth');
+		ok('to a process tunnel, the VPN DNS ' + what + ': stays off, nothing set, nothing asked, said once',
+			p.set.vpn_dns == null && !length(filter(p.needs, (x) => x.what == 'vpn_dns')) &&
+			length(filter(p.notes, (n) => index(n, 'VPN DNS stays off') >= 0)) == 1 &&
+			length(filter(p.notes, (n) => index(n, 'VPN DNS') >= 0)) == 1, p);
+		p = A.switch_plan(raw, proc, proc, codes, 'rpcauth', 'rpcauth');
+		ok('between two process tunnels, the VPN DNS ' + what + ': nothing set, nothing said',
+			p.set.vpn_dns == null && !length(filter(p.notes, (n) => index(n, 'VPN DNS') >= 0)), p);
+		p = A.switch_plan(raw, local, auth, codes, 'local', 'rpcauth');
+		ok('to a WireGuard tunnel, the VPN DNS ' + what + ': none is set, nothing asked, nothing said',
+			p.set.vpn_dns == null && !length(filter(p.needs, (x) => x.what == 'vpn_dns')) &&
+			!length(filter(p.notes, (n) => index(n, 'VPN DNS') >= 0)), p);
+		p = A.switch_plan(raw, auth, local, codes, 'rpcauth', 'local');
+		ok('nor from one WireGuard provider to another, the VPN DNS ' + what, p.set.vpn_dns == null, p);
+	}
+	p = A.switch_plan({ hop_mode: 'standard', vpn_dns: 'standard' }, local, proc, codes, 'local', 'rpcauth');
+	ok('to a process tunnel with another provider\'s variant: the first variant, not the last', p.set.vpn_dns == 'filtering',
+		p);
+	p = A.switch_plan({ hop_mode: 'standard', vpn_dns: 'unfiltered' }, local, proc, codes, 'local', 'rpcauth');
+	ok('to a process tunnel with one of its own variants, the second: kept', p.set.vpn_dns == null && !length(p.needs), p);
 }
 
 // ── 4. an instance moves to another account ──────────────────────────────

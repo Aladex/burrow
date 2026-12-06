@@ -1168,7 +1168,7 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	const resp = RUN + '/curl-response';
 	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir }, main: { '.type': 'instance',
 		interface: 'pv_main', tunnel: 'process', provider: 'local' } },
-		network: { pv_main: { '.type': 'interface', proto: 'burrowtun', addresses: [ '172.16.219.2/32' ] } } };
+		network: { pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', addresses: [ '172.16.219.2/32' ] } } };
 	let trace = function(code, body) {
 		let f = open(resp, 'w');
 		f.write(code + '\n' + body);

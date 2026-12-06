@@ -50,12 +50,12 @@ take a network that runs over Wi-Fi and says why
 
 Log out of LuCI and back in after installing, then open **VPN → burrow**.
 
-<!-- pending: no network restart after install (the core makes the TUN itself) -->
-After installing `burrow-adguard` for the first time, restart the network
-once (`/etc/init.d/network restart`) or reboot the router before connecting an
-AdGuard VPN instance: until then its interface has no device, and its status
-says the tunnel's network device is not there yet. WireGuard instances do not
-need this.
+An AdGuard VPN instance can connect right after the install, with no network
+restart and no reboot: burrow makes the tunnel's device itself and puts its
+address and routes on it. Upgrading from an earlier build, whose AdGuard VPN
+interfaces used a protocol of their own (`proto burrowtun`), converts those
+interfaces and reloads the network configuration (`network reload`, not a
+restart).
 
 ## AdGuard VPN: the TrustTunnel client feed
 
@@ -126,10 +126,11 @@ routing and a firewall of its own, which conflict with burrow's: remove it
   router with burrow, whether it runs such a tunnel or not);
   `/usr/libexec/burrow-publish`, which loads their guards and tells procd
   which engines to run; `/etc/init.d/burrow-tunnel`, which loads the
-  guards at boot before the network comes up; and
-  `/lib/netifd/proto/burrowtun.sh`, netifd's handler for the interfaces of
-  those tunnels (`proto burrowtun`), which brings up the tunnel's device. On a router without process
-  tunnels they do nothing: no firewall table, no process.
+  guards at boot before the network comes up and then makes the tunnels'
+  devices; and `/usr/libexec/burrow-tun`, which makes a tunnel's device and
+  puts its address and routes on it (netifd only brings the interface up on
+  it, as `proto none`). On a router without process tunnels they do
+  nothing: no firewall table, no device, no process.
 - `luci-app-burrow` — the page under **VPN → burrow**, its menu entry and its
   access control.
 - Each provider package — its module under
@@ -209,6 +210,14 @@ yourself are never touched, and a `tunlink` you set yourself stays.
 clean slate), while `/etc/burrow` goes with the package, so a reinstall means
 signing in again.
 
+Reinstalling the same version is not a removal. `opkg install
+--force-reinstall burrow` runs the package's removal scripts before it installs
+the package again; burrow recognises that and treats it as an upgrade, so
+nothing is taken back and nothing is lost. It recognises the option only on
+the command line, not when it is set in `opkg.conf` (`option force_reinstall`):
+there it would be a full removal. apk's `apk fix --reinstall burrow` runs the
+upgrade scripts and keeps everything as well.
+
 If the removal fails, it says why — which file could not be saved, which
 daemon did not accept the reload — and it can be run again while the package
 is still there. A failure does not undo what the removal already saved or
@@ -233,14 +242,6 @@ internet until the removal is run again and the refused reload goes through.
 An `rt_tables` entry that could not be removed fails the removal the same
 way: everything else was saved and reloaded, and the retry takes the entry
 out.
-
-<!-- pending: whether burrow tells a forced reinstall from a removal -->
-**A forced reinstall is a removal on opkg.** `opkg install --force-reinstall
-burrow` runs the package's removal before it installs it again, and the
-removal does what is described above: the WireGuard interfaces with their
-keys, the firewall zone and the routing go, and `/etc/burrow` with the
-sign-ins. To update burrow, install a newer version with `opkg upgrade` or
-`opkg install` of the new package instead.
 
 ## A root filesystem not owned by root
 

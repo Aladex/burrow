@@ -4417,6 +4417,34 @@ return view.extend({
 
 	// A labelled fact. Label and value are separate elements, so the value
 	// can ellipsise on its own.
+	// Which way each protected network's DNS goes (status dns): [ net,
+	// line ] for every entry the page knows how to say.
+	dnsPathFacts: function (list) {
+		var out = [];
+		(Array.isArray(list) ? list : []).forEach(function (d) {
+			if (!d || typeof d !== 'object' || typeof d.net !== 'string')
+				return;
+			var line = null;
+			if (d.path === 'provider')
+				line = _('the provider\'s resolver %s, through the tunnel; names only the router knows do not resolve')
+					.format(String(d.resolver || ''));
+			else if (d.path === 'refused')
+				line = _('refused until the provider\'s resolver is known');
+			else if (d.path === 'off')
+				line = _('not touched (VPN DNS off): lookups go wherever the network\'s own settings send them, not necessarily through the tunnel');
+			else if (d.path === 'redirect') {
+				var to = d.target ? String(d.target) : _('the router');
+				line = (d.target_local === false)
+					? _('your firewall rule "%s" sends it to %s, through the tunnel').format(String(d.rule || ''), to)
+					: _('your firewall rule "%s" sends it to %s; names it does not know itself go wherever it forwards them, not necessarily through the tunnel')
+						.format(String(d.rule || ''), to);
+			}
+			if (line)
+				out.push([ d.net, line ]);
+		});
+		return out;
+	},
+
 	fact: function (label, value) {
 		return E('div', { class: 'bw-fact' }, nodes([
 			E('b', {}, nodes(label)), E('span', {}, nodes(value))
@@ -5834,6 +5862,10 @@ return view.extend({
 				facts.push(this.fact(_('Engine'), this.engineFact(st.engine, !pnote, st.enabled === false)));
 			if (st.protection && typeof st.protection === 'object')
 				facts.push(this.fact(_('Protection'), this.protectionFact(st)));
+			var dnsLines = this.dnsPathFacts(st.dns);
+			dnsLines.forEach(L.bind(function (d) {
+				facts.push(this.fact(dnsLines.length > 1 ? _('DNS (%s)').format(d[0]) : _('DNS'), d[1]));
+			}, this));
 		} else if (!proc) {
 			var hs = this.fmtHandshake(st.latest_handshake_seconds);
 			if (hs)
@@ -6492,15 +6524,17 @@ return view.extend({
 			out.changes.push(_('The country and city chosen in an older version of the settings are cleared.'));
 		if (set.hop_mode && !needs.some(function (n) { return n.what === 'hop_mode'; }))
 			out.changes.push(_('The connection type becomes %s.').format(hopName(set.hop_mode)));
-		// A move to or from a process tunnel names the resolver: it is part of
-		// what that tunnel runs with, and the core picked it.
+		// A move to or from a process tunnel names the resolver the core
+		// picked; off stays off, and a move to a process tunnel says so, as
+		// one might expect it to resolve through its provider.
 		var toProc = this.processTunnel(pid || '', null);
 		var wasProc = this.processTunnel(oldPid, inst);
 		if (set.vpn_dns && set.vpn_dns !== 'off' && (toProc || wasProc))
-			out.changes.push((toProc ? _('The VPN DNS becomes %s: the tunnel of %s needs a resolver of its own.')
-				: _('The VPN DNS becomes %s, a resolver %s offers.')).format(this.dnsName(pid, set.vpn_dns), title));
+			out.changes.push(_('The VPN DNS becomes %s, a resolver %s offers.').format(this.dnsName(pid, set.vpn_dns), title));
 		else if (set.vpn_dns && set.vpn_dns !== 'off')
 			out.changes.push(_('The VPN DNS becomes the resolver %s offers.').format(title));
+		else if (!set.vpn_dns && toProc && !wasProc && (uci.get('burrow', inst, 'vpn_dns') || 'off') === 'off')
+			out.changes.push(_('The VPN DNS stays off: burrow does not touch the DNS of this instance\'s networks, as on WireGuard.'));
 		// What a process tunnel runs with, stored by the change.
 		if (set.killswitch === '1')
 			out.changes.push(wasProc ? _('The kill switch stays on, as the tunnel ran with it.')
@@ -7927,13 +7961,13 @@ return view.extend({
 	},
 
 	// The DNS variants the provider declares, with their addresses: the
-	// page shows what will actually be pushed. A process instance always
-	// resolves through one of them: no Off, and no key registration to
-	// hand one out.
+	// page shows what will actually be pushed. Off means the same for a
+	// process instance as for WireGuard (burrow does not touch DNS); a
+	// process instance has no key registration to hand a resolver out.
 	dnsOptions: function () {
 		var pl = this.plugin();
 		var proc = this.processTunnel();
-		var out = proc ? [] : [ [ 'off', _('Off: use the system resolver') ] ];
+		var out = [ [ 'off', _('Off: use the system resolver') ] ];
 		(this.caps().dns || []).forEach(function (d) {
 			if (!d || !d.id || d.id === 'off')
 				return;
@@ -7996,7 +8030,8 @@ return view.extend({
 		var dnsList = gone ? (g('vpn_dns', '') ? [ [ g('vpn_dns', ''), g('vpn_dns', '') ] ] : []) : this.dnsOptions();
 		// A process instance not given one yet (a draft) proposes the
 		// provider's first.
-		var dnsFirst = (proc && dnsList.length) ? dnsList[0][0] : 'off';
+		var dnsVariants = dnsList.filter(function (o) { return o[0] !== 'off'; });
+		var dnsFirst = (proc && dnsVariants.length) ? dnsVariants[0][0] : 'off';
 		var dnsMode = g('vpn_dns', dnsFirst);
 		if (!dnsList.some(function (o) { return o[0] === dnsMode; }))
 			dnsMode = dnsFirst;
@@ -8049,7 +8084,8 @@ return view.extend({
 				]))
 			], listed ? _('The server list of %s.').format(this.accountTitle(aid)) : ''),
 			this.row(_('DNS'), [ this.dnsSel, this.dnsAddrs ], proc
-				? _('Which of the provider\'s resolvers to use. Clients on these networks resolve through the tunnel; names of the local network are not available to them.')
+				? _('Which resolver to use while connected. The provider\'s resolvers only work through the tunnel.') + ' ' +
+					_('With one of them, names only the router knows do not resolve, unless a firewall rule of yours sends DNS to a local resolver; with Off, burrow does not touch DNS.')
 				: _('Which resolver to use while connected. The provider\'s resolvers only work through the tunnel.'))
 		]));
 

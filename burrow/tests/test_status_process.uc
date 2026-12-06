@@ -82,7 +82,7 @@ function config(extra) {
 			provider: 'fakeproc', source_network: [ 'guest' ], ...(extra || {}) } },
 		network: {
 			guest: { '.type': 'interface', proto: 'static', device: 'br-guest' },
-			pv_main: { '.type': 'interface', proto: 'burrowtun', addresses: [ '172.16.219.2/32' ] }
+			pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', addresses: [ '172.16.219.2/32' ] }
 		}
 	};
 	return cursor();
@@ -181,6 +181,21 @@ ok('procd gave up, backed off: disconnected, gave_up and backoff_until', s.state
 edit((ps, i) => { i.backoff_until = wall - 1; });
 s = st();
 ok('the backoff over: no longer reported', s.engine.gave_up === false && s.engine.backoff_until == null, s.engine);
+// Refused after its start, and started but not judged yet.
+healthy();
+edit((ps, i) => { delete i.engine; i.refused = { gen: T1.gen, why: 'process 4100 runs with Uid 0/0/0/0' }; });
+s = st();
+ok('refused after its start: disconnected, with the refusal', s.state == 'disconnected' &&
+	s.engine.reason == 'refused after its start: process 4100 runs with Uid 0/0/0/0', s.engine);
+healthy();
+edit((ps, i) => { delete i.engine; i.unjudged = { gen: T1.gen, pid: 4100, waits: 1,
+	why: 'process 4100 did not become the engine within 3000 ms: it still runs /sbin/procd, not /x' }; });
+s = st();
+ok('started, not judged yet: not connected, and the reason says it is looked at again', s.state != 'connected' &&
+	s.engine.reason == 'started, not judged yet: process 4100 did not become the engine within 3000 ms: it still runs ' +
+	'/sbin/procd, not /x; looked at again at the next check', s.engine);
+edit((ps, i) => { i.unjudged.gen = G2; });
+ok('not judged yet, of another generation: not said', index(st().engine.reason || '', 'not judged') < 0, st().engine);
 // A stop owed.
 healthy();
 edit((ps, i) => { i.stop_debt = 'process 4100 did not exit'; });
@@ -316,6 +331,89 @@ P.note('pv_main', T1, { ok: true }, mono - 10000);
 	ok('two samples, neither coherent: the engine block does not say that process runs (no pid, no since), and says why',
 		n == 4 && s.engine.running !== true && s.engine.pid == null && s.engine.since == null &&
 		index(s.engine.reason || '', 'changed while it was read') >= 0, { n: n, state: s.state, engine: s.engine });
+}
+
+// ── which way each protected network's DNS goes ─────────────────────────
+// One entry per source network: the provider's resolver through the tunnel,
+// a redirect of the user's own (named, with its target), or off; plain
+// lines, with what each means for names only the router knows and for
+// lookups that leave through a local resolver.
+function with_fw(redirects, extra) {
+	config(extra);
+	global.MOCK_UCI.firewall = {
+		zl: { '.type': 'zone', name: 'lan', network: [ 'lan' ] },
+		zg: { '.type': 'zone', name: 'guest', network: [ 'guest' ] },
+		...(redirects || {})
+	};
+	global.MOCK_UCI.network.lan = { '.type': 'interface', proto: 'static', device: 'br-lan' };
+}
+function dns_of(st_) {
+	return (type(st_.dns) == 'array') ? st_.dns : [];
+}
+{
+	healthy();
+	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready', dns4: '94.140.14.14' });
+	with_fw({}, { vpn_dns: 'adguard' });
+	let d = dns_of(st());
+	ok('a provider variant, no redirect of the user\'s: the provider\'s resolver through the tunnel, local names do not resolve',
+		length(d) == 1 && d[0].net == 'guest' && d[0].path == 'provider' && d[0].resolver == '94.140.14.14' &&
+		index(d[0].line, 'through the tunnel') >= 0 && index(d[0].line, 'only the router knows') >= 0, d);
+	with_fw({ fd: { '.type': 'redirect', name: 'Force-DNS-guest', src: 'guest', src_dport: '53', proto: 'tcp udp',
+		target: 'DNAT', dest_ip: '192.168.1.1', dest_port: '53' } }, { vpn_dns: 'adguard' });
+	d = dns_of(st());
+	ok('a redirect of the user\'s to a local resolver wins: named, its target, and where internet names then go',
+		length(d) == 1 && d[0].path == 'redirect' && d[0].rule == 'Force-DNS-guest' && d[0].target == '192.168.1.1' &&
+		d[0].target_local === true && index(d[0].line, '"Force-DNS-guest"') >= 0 &&
+		index(d[0].line, 'wherever it forwards them') >= 0, d);
+	with_fw({ fd: { '.type': 'redirect', name: 'To the router', src: 'guest', src_dport: '53', target: 'DNAT' } },
+		{ vpn_dns: 'adguard' });
+	d = dns_of(st());
+	ok('one without a destination address sends it to the router itself', d[0].path == 'redirect' &&
+		d[0].target == null && d[0].target_local === true && index(d[0].line, 'the router') >= 0, d);
+	with_fw({ fd: { '.type': 'redirect', name: 'Public', src: 'guest', src_dport: '53', dest_ip: '9.9.9.9' } },
+		{ vpn_dns: 'adguard' });
+	d = dns_of(st());
+	ok('one to a resolver on the internet: through the tunnel', d[0].path == 'redirect' && d[0].target_local === false &&
+		index(d[0].line, 'through the tunnel') >= 0, d);
+	for (let c in [
+		[ 'a redirect switched off', { enabled: '0' } ],
+		[ 'one of another zone', { src: 'lan' } ],
+		[ 'one of another port', { src_dport: '853' } ],
+		[ 'one for TCP only', { proto: 'tcp' } ],
+		[ 'one for IPv6 only', { family: 'ipv6' } ],
+		[ 'a source NAT', { target: 'SNAT' } ]
+	]) {
+		with_fw({ fd: { '.type': 'redirect', name: 'X', src: 'guest', src_dport: '53', dest_ip: '192.168.1.1', ...c[1] } },
+			{ vpn_dns: 'adguard' });
+		d = dns_of(st());
+		ok(c[0] + ' is not the network\'s DNS path: the provider\'s', d[0].path == 'provider', d);
+	}
+	for (let port in [ '53', '53-53', '1-1024', '53:53' ]) {
+		with_fw({ fd: { '.type': 'redirect', name: 'P', src: 'guest', src_dport: port, dest_ip: '192.168.1.1' } },
+			{ vpn_dns: 'adguard' });
+		ok('a redirect of port ' + port + ' covers DNS', dns_of(st())[0].path == 'redirect', dns_of(st()));
+	}
+	with_fw({ fd: { '.type': 'redirect', src: 'guest', src_dport: '53', dest_ip: '192.168.1.1' } }, { vpn_dns: 'adguard' });
+	d = dns_of(st());
+	ok('a redirect with no name is named by its section', d[0].rule == 'fd', d);
+	with_fw({}, { vpn_dns: 'off' });
+	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready', dns: 'off' });
+	d = dns_of(st());
+	ok('VPN DNS off: not touched, and lookups may not go through the tunnel', d[0].path == 'off' &&
+		index(d[0].line, 'not touched') >= 0 && index(d[0].line, 'not necessarily through the tunnel') >= 0, d);
+	with_fw({ fd: { '.type': 'redirect', name: 'Force-DNS-guest', src: 'guest', src_dport: '53', dest_ip: '192.168.1.1' } },
+		{ vpn_dns: 'off' });
+	d = dns_of(st());
+	ok('VPN DNS off with a redirect of the user\'s: the redirect is the way it goes, said so', d[0].path == 'redirect' &&
+		d[0].rule == 'Force-DNS-guest', d);
+	with_fw({}, { vpn_dns: 'adguard' });
+	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready' });
+	d = dns_of(st());
+	ok('a variant whose resolver is not known yet: refused at the router', d[0].path == 'refused', d);
+	with_fw({}, { vpn_dns: 'adguard', source_network: [ 'guest', 'lan' ] });
+	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready', dns4: '94.140.14.14' });
+	d = dns_of(st());
+	ok('one entry per source network', length(d) == 2 && d[0].net == 'guest' && d[1].net == 'lan', d);
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL PROCESS STATUS TESTS PASSED');

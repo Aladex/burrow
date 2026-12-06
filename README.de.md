@@ -80,6 +80,8 @@ Instanz, und die Statuskarte sagt das. Drücke **Save and reconnect**.
 Ohne LuCI installiere nur `burrow` und das
 Anbieterpaket und arbeite über die [Konfiguration](docs/configuration.de.md)
 und die [Befehlszeile](docs/cli.de.md).
+`opkg install --force-reinstall burrow` behält Konfiguration, Schlüssel und
+Zustand wie ein Upgrade; siehe [Upgrade und Entfernen](docs/installation.de.md#upgrade-und-entfernen).
 
 Für einen eigenen Build siehe [Installation](docs/installation.de.md).
 
@@ -140,7 +142,7 @@ ein. Diese beiden Dateien darfst du löschen.
   (eine AdGuard-VPN-Instanz lenkt die Netze, die du anhakst), die lokalen
   Namen des Routers (`*.lan`) für die gelenkten Netze, solange ihr DNS ohne
   eine DNS-Umleitung von dir zu AdGuard geht, und ein bestimmter Server
-  innerhalb einer Stadt. <!-- pending: dns-precedence --> [Wie es funktioniert](docs/architecture.de.md#grenzen)
+  innerhalb einer Stadt. [Wie es funktioniert](docs/architecture.de.md#grenzen)
   nennt den Rest.
 
 ## Dokumentation

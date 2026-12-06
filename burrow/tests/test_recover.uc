@@ -73,7 +73,8 @@ E.io.chown = (p, u, g) => true;
 
 const G1 = E.sha256('generation one'), G2 = E.sha256('generation two');
 const MONTHS = [ 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec' ];
-// localtime().wday counts Monday as 1 and Sunday as 7.
+// ucode's localtime() counts weekdays 1 (Monday) to 7 (Sunday): Sunday is
+// read as 7 % 7.
 const DAYS = [ 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat' ];
 // A logread line written at wall time `t` by `prog[pid]`.
 function log_line(t, prog, pid, text) {
@@ -87,7 +88,7 @@ let mono, wall, ps, procs, calls, log, world, backing, reg_rec, intent, boot_wal
 function config(extra) {
 	global.MOCK_UCI = { burrow: { main: { '.type': 'instance', interface: 'pv_main', enabled: '1', tunnel: 'process',
 		provider: 'fakeproc', ...(extra || {}) }, wgo: { '.type': 'instance', interface: 'wg0', enabled: '1' } },
-		network: { pv_main: { '.type': 'interface', proto: 'burrowtun' }, wg0: { '.type': 'interface',
+		network: { pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process' }, wg0: { '.type': 'interface',
 		proto: 'wireguard' } } };
 	return cursor();
 }

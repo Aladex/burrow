@@ -106,7 +106,7 @@ what that tunnel runs with, each with a note: the kill switch on, IPv6
 blocked, and the interface's name as the routing table when none is set.
 A VPN DNS of `off` stays `off`, whether the new account's tunnel is
 WireGuard or a process tunnel: on both, burrow then leaves the DNS of the
-instance's networks alone. <!-- pending: dns-precedence -->
+instance's networks alone.
 A move from such an account back to WireGuard stores the kill switch on
 and IPv6 blocked, each with a note, wherever the instance's section says
 otherwise: the tunnel ran with both whatever was stored, and an instance

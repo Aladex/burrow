@@ -52,12 +52,12 @@ kein Netz an, das über WLAN läuft, und sagt warum
 Melde dich nach der Installation bei LuCI ab und wieder an, dann öffne
 **VPN → burrow**.
 
-<!-- pending: no network restart after install (the core makes the TUN itself) -->
-Starte nach der ersten Installation von `burrow-adguard` das Netzwerk einmal
-neu (`/etc/init.d/network restart`) oder starte den Router neu, bevor du eine
-AdGuard-VPN-Instanz verbindest: Bis dahin hat ihr Interface kein Gerät, und
-ihr Status sagt, dass das Netzwerkgerät des Tunnels noch nicht da ist.
-WireGuard-Instanzen brauchen das nicht.
+Eine AdGuard-VPN-Instanz kann gleich nach der Installation verbinden, ohne
+Neustart des Netzwerks und ohne Neustart des Routers: burrow legt das Gerät
+des Tunnels selbst an und setzt seine Adresse und Routen darauf. Ein Upgrade
+von einem früheren Build, dessen AdGuard-VPN-Interfaces ein eigenes Protokoll
+verwendeten (`proto burrowtun`), wandelt diese Interfaces um und lädt die
+Netzwerkkonfiguration neu (`network reload`, kein Neustart).
 
 ## AdGuard VPN: der Feed für den TrustTunnel-Client
 
@@ -131,11 +131,11 @@ Durchlauf.
   mit burrow, ob er einen solchen Tunnel betreibt oder nicht);
   `/usr/libexec/burrow-publish`, das ihre Schutzregeln lädt und procd sagt,
   welche Engines laufen sollen; `/etc/init.d/burrow-tunnel`, das die
-  Schutzregeln beim Booten lädt, bevor das Netzwerk hochkommt; und
-  `/lib/netifd/proto/burrowtun.sh`, der Handler von netifd für die
-  Interfaces dieser Tunnel (`proto burrowtun`), der das Gerät des Tunnels
-  hochbringt. Auf einem
-  Router ohne Prozesstunnel tun sie nichts: keine Firewall-Tabelle, kein
+  Schutzregeln beim Booten lädt, bevor das Netzwerk hochkommt, und danach
+  die Geräte der Tunnel anlegt; und `/usr/libexec/burrow-tun`, das das Gerät
+  eines Tunnels anlegt und Adresse und Routen darauf setzt (netifd bringt
+  darauf nur das Interface hoch, als `proto none`). Auf einem Router ohne
+  Prozesstunnel tun sie nichts: keine Firewall-Tabelle, kein Gerät, kein
   Prozess.
 - `luci-app-burrow` — die Seite unter **VPN → burrow**, ihr Menüeintrag und
   ihre Zugriffskontrolle.
@@ -217,6 +217,15 @@ werden nie berührt, und ein selbst gesetzter `tunlink` bleibt.
 du mit einem leeren Blatt anfangen willst), während `/etc/burrow` mit dem
 Paket geht, sodass eine Neuinstallation eine neue Anmeldung bedeutet.
 
+Dieselbe Version neu zu installieren ist kein Entfernen. `opkg install
+--force-reinstall burrow` führt erst die Entfernungsskripte des Pakets aus und
+installiert es dann neu; burrow erkennt das und verhält sich wie bei einem
+Upgrade, sodass nichts zurückgenommen wird und nichts verloren geht. Erkannt
+wird nur die Option auf der Befehlszeile, nicht eine in `opkg.conf` gesetzte
+(`option force_reinstall`): dann wäre es ein vollständiges Entfernen. `apk fix
+--reinstall burrow` führt bei apk die Upgrade-Skripte aus und behält ebenso
+alles.
+
 Schlägt das Entfernen fehl, sagt es warum — welche Datei sich nicht speichern
 ließ, welcher Daemon das Reload nicht angenommen hat —, und es lässt sich
 wiederholen, solange das Paket noch da ist. Ein Fehlschlag macht nicht
@@ -245,15 +254,6 @@ und das verweigerte Reload durchgeht. Ein Eintrag in `rt_tables`, der sich
 nicht entfernen ließ, lässt das Entfernen genauso fehlschlagen: Alles andere
 wurde gespeichert und neu geladen, und das Wiederholen nimmt auch ihn
 heraus.
-
-<!-- pending: whether burrow tells a forced reinstall from a removal -->
-**Eine erzwungene Neuinstallation ist unter opkg ein Entfernen.**
-`opkg install --force-reinstall burrow` führt das Entfernen des Pakets aus,
-bevor es das Paket wieder installiert, und dieses Entfernen tut, was oben
-beschrieben ist: Die WireGuard-Schnittstellen mit ihren Schlüsseln, die Firewall-Zone und
-das Routing verschwinden, und `/etc/burrow` mit den Anmeldungen. Um burrow zu
-aktualisieren, installiere stattdessen eine neuere Version mit `opkg upgrade`
-oder mit `opkg install` des neuen Pakets.
 
 ## Ein Root-Dateisystem, das nicht root gehört
 

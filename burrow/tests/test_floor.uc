@@ -39,7 +39,7 @@ function floors(uci) {
 
 global.MOCK_UCI = { network: {
 	loopback: { '.type': 'interface', proto: 'static', device: 'lo' },
-	pv_main: { '.type': 'interface', proto: 'burrowtun' },
+	pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process' },
 	user_rt: { '.type': 'route', interface: 'lan', target: '10.9.0.0/16', table: 'pv_main' }
 }, firewall: {}, dhcp: {} };
 let uci = cursor();

@@ -127,7 +127,7 @@ function alloc_rec(v4, state, owner, token) {
 	reset();
 	writefile(RT_TABLES, '100\tpv_a # burrow_managed\n101\tpv_b # burrow_managed\n');
 	let uci = config({ a: INST.a, b: { ...INST.b, routing_table: 'pv_b' } },
-		{ pv_b: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ],
+		{ pv_b: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ],
 			ip4table: 'pv_b' } });
 	KERNEL.addrs = [ ...KERNEL.addrs, addr('pv_b', '172.16.219.2', 32) ];
 	KERNEL.routes = [ ...KERNEL.routes,
@@ -218,8 +218,8 @@ function alloc_rec(v4, state, owner, token) {
 	reset();
 	writefile(RT_TABLES, '100\tpv_a # burrow_managed\n');
 	let uci = config({ a: { ...INST.a, routing_table: 'pv_a' }, b: { ...INST.b, routing_table: 'main' } },
-		{ pv_a: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', ip4table: 'pv_a' },
-		  pv_b: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', ip4table: 'main' } });
+		{ pv_a: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', ip4table: 'pv_a' },
+		  pv_b: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', ip4table: 'main' } });
 	KERNEL.routes = [ ...KERNEL.routes,
 		route('default', { type: 'blackhole', table: 'pv_a', metric: 4096 }),
 		route('default', { dev: 'pv_a', table: 'pv_a' }),
@@ -260,7 +260,7 @@ for (let c in [
 // the instance's own device and interface.
 {
 	reset();
-	let uci = config({ a: INST.a }, { pv_a: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow',
+	let uci = config({ a: INST.a }, { pv_a: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow',
 		addresses: [ '172.16.219.5/32' ] } });
 	KERNEL.addrs = [ ...KERNEL.addrs, addr('pv_a', '172.16.219.5', 32) ];
 	KERNEL.routes = [ ...KERNEL.routes, route('172.16.219.5', { dev: 'pv_a', table: 'local', type: 'local' }) ];

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 // /etc/init.d/burrow-tunnel at boot: the engine user's group gets the TUN
 // device (it is 0600 root:root on devtmpfs after every boot, and the engine
-// runs unprivileged), and the publisher runs. Only when the device is there
+// runs unprivileged), the publisher runs, then the core makes the TUNs of
+// the process tunnels (burrow-tun boot). Only when the device is there
 // and the group exists; nothing else changes. The script runs in a shell
 // with its paths moved into a scratch directory and chgrp, chmod, logger,
-// the publisher and OpenWrt's add_group_and_user recorded (what the script
+// the publisher, the TUN helper and OpenWrt's add_group_and_user recorded (what the script
 // does when the user is missing: test_lifecycle.uc, with the real helper).
 // The passwd file has the engine user whenever the group file has its
 // group.
@@ -43,6 +44,8 @@ for (let c in [ 'chgrp', 'chmod', 'logger' ]) {
 }
 writefile(T + '/publish', '#!/bin/sh\necho "publish $*" >> "' + T + '/log"\n');
 chmod(T + '/publish', 0o755);
+writefile(T + '/tun-helper', '#!/bin/sh\necho "tun $*" >> "' + T + '/log"\n');
+chmod(T + '/tun-helper', 0o755);
 let script = readfile(INIT);
 script = replace(script, '/dev/net/tun', T + '/tun');
 script = replace(script, '/etc/group', T + '/group');
@@ -50,6 +53,7 @@ script = replace(script, '/etc/passwd', T + '/passwd');
 script = replace(script, '/usr/lib/opkg/info/', T + '/opkg/');
 script = replace(script, '/lib/apk/packages/', T + '/apk/');
 script = replace(script, '/usr/libexec/burrow-publish', T + '/publish');
+script = replace(script, '/usr/libexec/burrow-tun', T + '/tun-helper');
 writefile(T + '/burrow-tunnel', script);
 ok('the init script names the device, the group file and the publisher', index(script, T + '/tun') >= 0 &&
 	index(script, T + '/group') >= 0 && index(script, T + '/publish') >= 0);
@@ -87,6 +91,7 @@ for (let c in [
 	else
 		ok(c[0] + ': the device is left alone', index(log, 'chgrp') < 0 && index(log, 'chmod') < 0, log);
 	ok(c[0] + ': the publisher runs at boot', index(log, 'publish boot\n') >= 0, log);
+	ok(c[0] + ': then the core makes the TUNs', index(log, 'tun boot\n') > index(log, 'publish boot\n'), log);
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL TUN GRANT TESTS PASSED');

@@ -62,7 +62,7 @@ also über das WAN. Der Resolver, den `vpn_dns` hinzufügt, kommt in die Liste
 der Upstream-Server von dnsmasq, statt diesen Weg zu übernehmen; solche
 Anfragen können also über deinen ISP hinausgehen. AdGuard-VPN-Netze mit einer
 DNS-Variante sind nicht betroffen: Ihr DNS wird in den Tunnel umgeleitet,
-außer eine Umleitung von dir nimmt es vorher (unten). <!-- pending: dns-precedence -->
+außer eine Umleitung von dir nimmt es vorher (unten).
 
 Ein Forwarding aus der LAN-Zone, das bereits besteht und nicht gestempelt ist,
 bleibt, wie es ist, und wird nicht dupliziert.
@@ -257,28 +257,35 @@ bevor die Engine startet, und bleiben, solange sie unten ist:
   Kill Switch, und er lässt sich nicht ausschalten.
 - **Weiterleitung.** burrows Firewall-Tabelle `inet burrow` lässt ein
   geschütztes Netz in seinen Tunnel und zurück weiterleiten, außerdem zu den
-  anderen lokalen Netzen des Routers und von ihnen, denen, die die Tabelle
-  einer WireGuard-Instanz lokal routet: Dort entscheidet deine Firewall, wie
-  bei jedem LAN. Was über einen Uplink oder in einen anderen Tunnel von
-  burrow hinausginge, wird auf dem Hinweg abgewiesen und auf dem Rückweg
-  verworfen, egal mit welcher Adresse: Es zählt das Gerät, über das das Paket
-  hinausgeht. <!-- pending: guard-local -->
+  anderen lokalen Netzen des Routers und von ihnen (IPv4), denen, die die
+  Tabelle einer WireGuard-Instanz lokal routet. Dazu gehört das eigene, direkt
+  verbundene Link-Netz eines Uplinks an einem Ethernet-WAN, etwa das
+  Verwaltungsnetz eines Modems am WAN-Port, erreicht wie bei WireGuard. Dort
+  entscheidet deine Firewall, wie bei jedem LAN. Nichts anderes, was über
+  einen Uplink (Ethernet, ein DS-Lite- oder PPPoE-Tunnel) oder in einen
+  anderen Tunnel von burrow hinausginge, wird durchgelassen, egal mit welcher
+  Adresse: Es wird auf dem Hinweg abgewiesen und auf dem Rückweg verworfen.
+  Ein Ziel gilt nur auf dem Gerät als lokal, auf dem es lokal ist.
 - **DNS.** Mit einer DNS-Variante (`vpn_dns`) werden neue DNS-Anfragen aus
   dem Netz, an den Router oder an jede andere Adresse auf Port 53, durch den
   Tunnel zu diesem AdGuard-Resolver umgeleitet. Eine eigene DNS-Umleitung von
-  dir (eine fw4-Regel DNAT oder redirect von Port 53 zu deinem Resolver:
-  dnsmasq, AdGuard Home, Pi-hole) kommt zuerst und gewinnt: burrows
-  Umleitung ist der Rückfall für das, was deine nicht nimmt. Anfragen, die den
+  dir (ein fw4-Redirect, Ziel DNAT, von UDP-Port 53 aus der Zone des Netzes zu
+  deinem Resolver: dnsmasq, AdGuard Home, Pi-hole) kommt zuerst und gewinnt:
+  burrows Umleitung ist der Rückfall für das, was deine nicht nimmt. Was
+  deine nimmt, geht dorthin, wohin dein Resolver es schickt: Ein öffentlicher
+  Resolver wird durch den Tunnel erreicht, ein lokaler (etwa das dnsmasq des
+  Routers) leitet, was er selbst nicht kennt, an seinen eigenen Upstream
+  weiter, nicht unbedingt durch den Tunnel. Anfragen, die den
   Router ohne eine Umleitung von dir erreichen, werden abgewiesen, sodass ein
   Client es erneut versucht und seine nächste Anfrage umgeleitet wird.
   Solange der Resolver nicht bekannt ist, wird DNS aus dem Netz abgelehnt,
-  statt an den Router zu gehen. Ohne eine Umleitung von dir lösen die lokalen
-  Namen des Routers (`*.lan`) für diese Netze nicht auf. Mit `vpn_dns` `off`
+  statt an den Router zu gehen. Mit einer Variante und ohne eine Umleitung von dir
+  lösen die lokalen Namen des Routers (`*.lan`) für diese Netze nicht auf. Mit `vpn_dns` `off`
   fasst burrow das DNS des Netzes nicht an, wie bei WireGuard. Der Status
   nennt den Weg des DNS jedes Netzes: der Resolver des Anbieters durch den
   Tunnel, deine Regel und wohin sie es schickt, oder unberührt.
   Verschlüsseltes DNS (DoH, DoT) ist gewöhnlicher Traffic und geht durch den
-  Tunnel. <!-- pending: dns-precedence -->
+  Tunnel.
 - **IPv6** ist für das Netz verboten; die Engine trägt nur IPv4.
 - **Die Engine selbst** läuft als Benutzer `burrowtun`; `inet burrow` lässt
   die Pakete dieses Benutzers nur zu seinem Server hinaus, über den Uplink,

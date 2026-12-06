@@ -124,6 +124,16 @@ for (let c in [
 	ok('no bound_if: refused (the engine must not pick its way out)', D.render(T2, CRED, { ...H2, bound_if: null }).problems != null);
 	ok('an empty bound_if: refused', D.render(T2, CRED, { ...H2, bound_if: '' }).problems != null);
 	ok('a bound_if that is not an interface name: refused', D.render(T2, CRED, { ...H2, bound_if: 'a b' }).problems != null);
+	// A pattern ends the text at a NUL byte: such a name would match by its
+	// first part alone.
+	for (let bad in [ 'eth1\u0000x', 'a\u0000b', 'eth1\u0000/../x' ]) {
+		ok('a bound_if with a NUL byte: refused (' + sprintf('%J', bad) + ')',
+			D.render(T2, CRED, { ...H2, bound_if: bad }).problems != null);
+		ok('a device with a NUL byte: refused (' + sprintf('%J', bad) + ')',
+			D.render(T2, CRED, { ...H2, device: bad }).problems != null);
+		ok('and the host check alone refuses it too (' + sprintf('%J', bad) + ')',
+			length(D.validate_host({ ...H2, bound_if: bad })) == 1 && length(D.validate_host({ ...H2, device: bad })) == 1);
+	}
 	let r = D.render(T2, CRED, { ...H2, bound_if: 'pppoe-wan' });
 	ok('bound_if is the host\'s, as given', parse(r.files['engine.toml'])['listener.tun'].bound_if == '"pppoe-wan"', r.files);
 	ok('device_name is the host\'s TUN', parse(r.files['engine.toml'])['listener.tun'].device_name == '"pv_main"');

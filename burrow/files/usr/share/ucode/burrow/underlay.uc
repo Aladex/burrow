@@ -80,7 +80,8 @@ const TUNLINK_STAMP = 'burrow_tunlink';
 // reboot — until this package writes a real one.
 const NO_UPLINK = 'burrow-no-uplink';
 const WG_REFUSAL = 'it is a WireGuard tunnel';
-// The same refusal for a process tunnel's interface (proto burrowtun).
+// The same refusal for a process tunnel's interface (burrow.tunnel
+// is_process_iface).
 const TUN_REFUSAL = 'it is a burrow process tunnel';
 // What to tell someone who does route the endpoint by other means.
 const ESCAPE = 'set nohostroute=1 on the interface if you route the endpoint yourself';
@@ -199,7 +200,7 @@ function leak_backoff(st) {
 // Why netifd interface `ifc` (a dump entry) must not carry an endpoint, or
 // null when it may.
 function refusal(ifc) {
-	if (_tunnel.is_tunnel_proto(ifc.proto))
+	if (_tunnel.is_tunnel_ifc(ifc))
 		return (ifc.proto == 'wireguard') ? WG_REFUSAL : TUN_REFUSAL;
 	if (!ifc.l3_device)
 		return 'it has no device';
@@ -345,7 +346,7 @@ function leak(data, addr) {
 	if (dev == null)
 		return null;
 	for (let ifc in ((type(data) == 'object' && type(data.interface) == 'array') ? data.interface : []))
-		if (type(ifc) == 'object' && ifc.l3_device == dev && _tunnel.is_tunnel_proto(ifc.proto))
+		if (type(ifc) == 'object' && ifc.l3_device == dev && _tunnel.is_tunnel_ifc(ifc))
 			return addr + ' is routed through ' + ((ifc.proto == 'wireguard') ? 'WireGuard' : 'tunnel') +
 				' interface ' + ifc.interface;
 	let why = _routing.stack_refusal(dev);

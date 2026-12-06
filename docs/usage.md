@@ -255,7 +255,7 @@ that shape needs, and the preview names each change:
   and trackers*, with its addresses) when the instance had one AdGuard does
   not offer; *Off* stays off, and burrow then leaves the networks' DNS alone,
   as on WireGuard; a move back to WireGuard names the resolver it becomes
-  there; <!-- pending: dns-precedence -->
+  there;
 - the kill switch is switched on and IPv6 blocked, and both are stored, so a
   later move back to WireGuard keeps the protection the tunnel ran with;
 - the instance gets a routing table of its own, named after its interface,

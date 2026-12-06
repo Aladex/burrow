@@ -113,7 +113,7 @@ async function page(key, opts) {
 }
 // The instance a scene is about: its name in the core's run.
 function sceneInstance(key) {
-	return ({ 'wg-to-process': 'wgk', 'wg-to-process-as-it-runs': 'wgs', 'refused-all-lan': 'wga',
+	return ({ 'wg-to-process': 'wgk', 'wg-to-process-as-it-runs': 'wgs', 'wg-to-process-variant': 'wgv', 'refused-all-lan': 'wga',
 		'refused-no-network': 'wgn', 'refused-system-table': 'wgt', 'refused-shared-table': 'wgu',
 		'refused-nohostroute': 'wgh', 'refused-manual-routes': 'wgr', 'process-to-wg': 'main',
 		'wg-to-process-confirm': 'wgc', 'refused-system-table-local': 'wgl', 'refused-shared-table-proposed': 'wgp' })[key];
@@ -122,13 +122,14 @@ const target = (key) => key === 'process-to-wg' ? 'wgacct2' : 'acc1';
 
 // ── 1. WireGuard → process ───────────────────────────────────────────────
 
-test('to a process account: the preview says what the plan sets, the resolver by its name', async () => {
+test('to a process account: the preview says what the plan sets, the VPN DNS off staying off', async () => {
 	const { L, ctx, inst } = await page('wg-to-process');
 	await ctx.changeAccount(inst, 'acc1');
 	const m = lastModal(L);
 	assert.equal(m.title, 'Move wgk to Home (Pool VPN)?');
 	const t = text(m.children);
-	assert.match(t, /The VPN DNS becomes Pool resolver \(198\.51\.100\.53\): the tunnel of Home \(Pool VPN\) needs a resolver of its own\./);
+	assert.match(t, /The VPN DNS stays off: burrow does not touch the DNS of this instance's networks, as on WireGuard\./);
+	assert.doesNotMatch(t, /The VPN DNS becomes|needs a resolver/);
 	assert.match(t, /The kill switch is switched on: the tunnel of Home \(Pool VPN\) runs only with it\./);
 	assert.match(t, /IPv6 is blocked: the tunnel of Home \(Pool VPN\) does not carry it\./);
 	assert.match(t, /Routing table wg9, the interface's name, is used: the tunnel of Home \(Pool VPN\) needs a table of its own\./);
@@ -141,30 +142,42 @@ test('to a process account: the preview says what the plan sets, the resolver by
 	assert.deepEqual(htmlAssignments(m.children), []);
 });
 
-test('after the change the form shows what the core wrote: the resolver among it', async () => {
+test('after the change the form shows what the core wrote: the VPN DNS off among it', async () => {
 	const { L, ctx, uci, inst } = await page('wg-to-process');
 	await ctx.changeAccount(inst, 'acc1');
 	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
 	await tick();
 	await tick();
-	assert.equal(uci.burrow[inst].vpn_dns, 'plain');
+	assert.equal(uci.burrow[inst].vpn_dns, 'off');
 	assert.equal(ctx.accountSel.value, 'acc1');
-	assert.equal(ctx.dnsSel.value, 'plain');
-	assert.equal(text(ctx.dnsAddrs), 'Addresses: 198.51.100.53');
-	assert.deepEqual(ctx.dnsSel.children.filter((o) => o && o.tag === 'option').map((o) => o.attrs.value), [ 'plain' ],
-		'a process tunnel offers no Off');
+	assert.equal(ctx.dnsSel.value, 'off');
+	assert.deepEqual(ctx.dnsSel.children.filter((o) => o && o.tag === 'option').map((o) => o.attrs.value), [ 'off', 'plain' ],
+		'a process tunnel offers Off and its variants');
 	assert.equal(ctx.refs.routing_table.value, 'wg9');
 	assert.ok(!ctx._notes.some((n) => /, but: /.test(n.text)), 'what the preview said was said again: ' +
 		JSON.stringify(ctx._notes));
 	assert.ok(ctx._notes.some((n) => /^wgk now uses Home \(Pool VPN\)\. Connecting…$/.test(n.text)), JSON.stringify(ctx._notes));
 });
 
-test('an instance already in the shape the tunnel runs in: only the resolver is said', async () => {
+test('an instance already in the shape the tunnel runs in: only the VPN DNS staying off is said', async () => {
 	const { L, ctx, inst } = await page('wg-to-process-as-it-runs');
 	await ctx.changeAccount(inst, 'acc1');
 	const t = text(lastModal(L).children);
-	assert.match(t, /The VPN DNS becomes Pool resolver \(198\.51\.100\.53\)/);
-	assert.doesNotMatch(t, /kill switch is switched on|IPv6 is blocked|Routing table .* is used/);
+	assert.match(t, /The VPN DNS stays off: burrow does not touch the DNS of this instance's networks, as on WireGuard\./);
+	assert.doesNotMatch(t, /kill switch is switched on|IPv6 is blocked|Routing table .* is used|The VPN DNS becomes/);
+});
+
+test('another provider\'s variant becomes the first of the process provider, by its name', async () => {
+	const { L, ctx, uci, inst } = await page('wg-to-process-variant');
+	await ctx.changeAccount(inst, 'acc1');
+	const t = text(lastModal(L).children);
+	assert.match(t, /The VPN DNS becomes Pool resolver \(198\.51\.100\.53\), a resolver Home \(Pool VPN\) offers\./);
+	assert.doesNotMatch(t, /stays off|needs a resolver/);
+	await byKey(lastModal(L).children, 'change-go').attrs.click(EV);
+	await tick();
+	await tick();
+	assert.equal(uci.burrow[inst].vpn_dns, 'plain');
+	assert.equal(ctx.dnsSel.value, 'plain');
 });
 
 // ── 2. refusals ──────────────────────────────────────────────────────────
@@ -747,3 +760,19 @@ for (const name of [ 'local', 'default', 'unspec' ]) {
 		assert.match(text(items[0]), /^Routing table 200 is also used by instance other: enter a table of its own under Advanced settings\.routing/);
 	});
 }
+
+test('"stays off" only for an instance whose VPN DNS is off, moving to a process tunnel from WireGuard', async () => {
+	// A variant the process provider offers is kept: nothing said of it.
+	let r = await page('wg-to-process', { rpc: { set_instance_account: { ok: true, preview: true,
+		plan: { set: {}, unset: [], notes: [], needs: [] } } },
+	uci: { wgk: Object.assign({ '.type': 'instance' }, CORE['wg-to-process'].before, { vpn_dns: 'plain' }) } });
+	await r.ctx.changeAccount(r.inst, 'acc1');
+	assert.doesNotMatch(text(lastModal(r.L).children), /VPN DNS/);
+	// Between two process accounts off was off already.
+	r = await page('process-to-wg', { rpc: { set_instance_account: { ok: true, preview: true,
+		plan: { set: {}, unset: [], notes: [], needs: [] } } },
+	uci: { main: Object.assign({ '.type': 'instance' }, CORE['process-to-wg'].before, { vpn_dns: 'off' }),
+		acc9: { '.type': 'account', provider: 'pool', label: 'Office' } } });
+	await r.ctx.changeAccount(r.inst, 'acc9');
+	assert.doesNotMatch(text(lastModal(r.L).children), /VPN DNS/);
+});

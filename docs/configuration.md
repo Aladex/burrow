@@ -100,7 +100,7 @@ number is ignored and rebuilt from the numbers in use, with a log line.
 | `killswitch` | `0` | Block the routed networks from the WAN while the tunnel is down. Always on for an AdGuard VPN instance, whatever is stored; a move to or from AdGuard VPN stores `1` |
 | `ipv6_mode` | `block` | `block` (prohibit IPv6), `auto` (through the tunnel on servers that forward it, prohibited on the others) or `off` (leave IPv6 alone). `auto` rides on the per-network rules of steered routing, so it acts as `block` under `auto_routing`, with no `source_network` or with no `routing_table`; what a provider offers depends on its servers ([Traffic routing](routing.md)). Always `block` for an AdGuard VPN instance, whatever is stored; a move to or from AdGuard VPN stores `block` |
 | `require_ipv6` | `0` | Only consider servers that forward IPv6, for the connect, the rotation and the watchdog alike. Applies only with `ipv6_mode` `auto`, a hop mode that can carry IPv6 and steered routing; elsewhere the stored value is kept but inert. When the selected locations hold no such server the instance does not connect |
-| `vpn_dns` | `off` | Resolver while the tunnel is up: `off` (the system resolver) or a variant the provider declares. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, the resolvers of the imported file. AdGuard VPN: `adguard` (AdGuard DNS, blocking ads and trackers) or `adguard_unfiltered` (AdGuard DNS without filtering), reached through the tunnel. The page lists them with their addresses; a variant the provider does not know is treated as `off`. <!-- pending: dns-precedence --> On an AdGuard VPN instance `off` means what it means on WireGuard: burrow does not touch the DNS of its networks. With a variant, their DNS goes to the provider's resolver through the tunnel unless a DNS redirect of your own (an fw4 DNAT or redirect rule of port 53 to your resolver: dnsmasq, AdGuard Home, Pi-hole) takes it first; yours wins, and the status names the path each network's DNS takes. Names only the router knows (its hosts, leases, local domains) resolve only through such a redirect to a local resolver |
+| `vpn_dns` | `off` | Resolver while the tunnel is up: `off` (the system resolver) or a variant the provider declares. Proton: `standard`. NordVPN: `standard`, `threat`. Mullvad: `standard`, `block_ads`, `block_trackers`, `block_malware`, `block_ads_trackers`, `block_ads_trackers_malware`, `block_adult`, `block_gambling`, `block_social`, `block_all`. WireGuard: `config`, the resolvers of the imported file. AdGuard VPN: `adguard` (AdGuard DNS, blocking ads and trackers) or `adguard_unfiltered` (AdGuard DNS without filtering), reached through the tunnel. The page lists them with their addresses; a variant the provider does not know is treated as `off` on WireGuard and refused on AdGuard VPN, whose tunnel then does not start. On an AdGuard VPN instance `off` means what it means on WireGuard: burrow does not touch the DNS of its networks. With a variant, their DNS goes to the provider's resolver through the tunnel unless a DNS redirect of your own (an fw4 redirect, target DNAT, of UDP port 53 from the network's zone to your resolver: dnsmasq, AdGuard Home, Pi-hole) takes it first; yours wins, and the status names the path each network's DNS takes. With a variant, names only the router knows (its hosts, leases, local domains) resolve only through such a redirect to a local resolver |
 
 A value outside its range or not of its kind falls back to the default; the
 interface name falls back to `pv_<name>` when it is not a valid interface
@@ -184,14 +184,17 @@ A WireGuard instance (Proton VPN, NordVPN, Mullvad, imported files):
 
 An AdGuard VPN instance:
 
-<!-- pending: the shape of a process instance's interface (the core makes the TUN itself) -->
-- The interface on the instance's TUN device, with the address burrow gave
-  the instance, its `ip4table`, IPv6 off and burrow's stamps of the
-  server. The address is a `/32` of its own from `172.16.219.0/24` (`.2` to
-  `.254`): the lowest one that no other instance has and that no address,
+- The interface, `proto none` on the instance's TUN device (`device`, the
+  same name), marked `burrow_tunnel 'process'`, with `vpn_type 'burrow'`,
+  the address burrow gave the instance, its `ip4table`, IPv6 off
+  (`ipv6 '0'`) and burrow's stamps of the server. netifd puts nothing on the
+  device: burrow makes the TUN and puts the address, the rule to the
+  instance's table and the default route in it itself. The address is a
+  `/32` of its own from `172.16.219.0/24` (`.2` to `.254`): the lowest one that no other instance has and that no address,
   connected network or route of the router covers; with none left the
-  connect is refused. It carries no key and no `dns`: the steered networks'
-  DNS is left to burrow's firewall table.
+  connect is refused. It carries no key and no `dns`: with a VPN DNS
+  variant, the steered networks' DNS is redirected by burrow's firewall
+  table; with `off`, it is not touched.
 - One `burrowtun_<interface>` section, the counterpart of the WireGuard peer:
   the endpoint (the city's gateway) and the stamps of the location. The
   account's credentials are never written here.

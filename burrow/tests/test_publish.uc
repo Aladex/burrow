@@ -153,6 +153,8 @@ function proc_write(pid, cmd, uid) {
 function proc_gone(pid) {
 	popen('rm -rf ' + PROC + '/' + pid).close();
 }
+// procd itself is pid 1, the parent each started process names.
+proc_write(1, [ '/sbin/procd' ], 0);
 function procd_reset() {
 	for (let k, v in procd)
 		proc_gone(v.pid);
@@ -215,6 +217,14 @@ let dump = { interface: [
 	{ interface: 'wan', up: true, proto: 'dhcp', l3_device: 'eth1', device: 'eth1' }
 ] };
 PUB.io.netifd_dump = function() { return dump; };
+// The router's local networks (routing.forward_locals over the kernel),
+// as the publisher asks for them: what was asked, and what is answered.
+let locals_asked = [];
+let locals_answer = [];
+PUB.io.locals = function(uci, data, extra) {
+	push(locals_asked, { data: data, extra: extra });
+	return locals_answer;
+};
 PUB.io.service_list = function() {
 	push(svc_calls, 'list');
 	if (procd_down)
@@ -315,8 +325,8 @@ function network(extra) {
 		kids: { '.type': 'interface', proto: 'static', device: 'br-kids' },
 		iot: { '.type': 'interface', proto: 'static', device: 'br-iot' },
 		wan: { '.type': 'interface', proto: 'dhcp', device: 'eth1' },
-		pv_main: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ] },
-		pv_two: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow', addresses: [ '172.16.219.3/32' ] },
+		pv_main: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', addresses: [ '172.16.219.2/32' ] },
+		pv_two: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow', addresses: [ '172.16.219.3/32' ] },
 		wg0: { '.type': 'interface', proto: 'wireguard', vpn_type: 'burrow' }
 	};
 	for (let k, v in (extra || {}))
@@ -667,6 +677,65 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	writefile(ROOT + '/etc/passwd', PASSWD);
 }
 
+// ── the router's local networks, and the networks whose DNS is off ───────
+// A protected network forwards to and from the router's local networks
+// (routing.forward_locals): they are published with the claims, read with
+// netifd's answer, the engines' bound devices counted as uplinks; a change
+// of them is a new table. A network whose instance's VPN DNS is off (the
+// intent says dns 'off') is not in protect_dns_devs.
+{
+	reset();
+	locals_asked = [];
+	locals_answer = [ { dev: 'br-lan', net: '192.168.1.0/24' }, { dev: 'eth1', net: '192.168.100.0/24' } ];
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main', { dns4: '94.140.14.14' }));
+	PUB.publish('update');
+	commit('main');
+	let r = PUB.publish('update');
+	ok('the local networks are published in protect_local4', r.loaded == 'full' &&
+		has(kernel, 'set protect_local4 {\n\t\ttype ifname . ipv4_addr\n\t\tflags interval\n\t\telements = { ' +
+			'"br-lan" . 192.168.1.0/24, "eth1" . 192.168.100.0/24 }'), kernel);
+	ok('asked with netifd\'s answer and the engine\'s bound device as an uplink',
+		length(locals_asked) > 0 && locals_asked[-1].data === dump &&
+		index(locals_asked[-1].extra || [], 'eth1') >= 0, locals_asked[-1]);
+	ok('and the batch passes the check against its model', length(G.check(loads[-1])) == 0, G.check(loads[-1]));
+	let n = nft_loads();
+	PUB.publish('update');
+	ok('unchanged local networks: nothing loaded', nft_loads() == n);
+	locals_answer = [ { dev: 'br-lan', net: '192.168.1.0/24' }, { dev: 'br-new', net: '10.9.0.0/24' },
+		{ dev: 'eth1', net: '192.168.100.0/24' } ];
+	r = PUB.publish('update');
+	ok('a local network that appears (a new bridge): a new table with it', nft_loads() == n + 1 &&
+		has(kernel, '"br-new" . 10.9.0.0/24'), kernel);
+	locals_answer = [ { dev: 'br-lan', net: '192.168.1.0/24' } ];
+	PUB.publish('update');
+	ok('one that goes: a new table without it', nft_loads() == n + 2 && !has(kernel, 'br-new') &&
+		!has(kernel, '"eth1" . 192.168.100.0/24'), kernel);
+	ok('the DNS of a network whose instance has a provider variant is guarded',
+		has(kernel, 'set protect_dns_devs {\n\t\ttype ifname\n\t\telements = { "br-guest" }'), kernel);
+	put_intent('pv_main', ready_intent('pv_main', { dns: 'off' }));
+	PUB.publish('update');
+	ok('VPN DNS off (the intent says dns off): the network stays guarded, its DNS is not touched',
+		guarded(kernel, 'br-guest') && has(kernel, 'set protect_dns_devs {\n\t\ttype ifname\n\t}') &&
+		!has(kernel, '"br-guest" : '), kernel);
+	put_intent('pv_main', ready_intent('pv_main', { dns: 'on' }));
+	PUB.publish('update');
+	ok('anything but off, and no resolver known: its DNS is guarded (refused at the router)',
+		has(kernel, 'set protect_dns_devs {\n\t\ttype ifname\n\t\telements = { "br-guest" }'), kernel);
+	// netifd has not answered at boot: the claims are cut off, no local
+	// network is asked for.
+	reset();
+	locals_asked = [];
+	config({ main: MAIN });
+	let saved = dump;
+	dump = null;
+	r = PUB.publish('boot');
+	ok('at boot before netifd answers: the minimal table, no local network asked for',
+		r.loaded == 'boot' && !has(kernel, 'protect_local4') && length(locals_asked) == 0, [ r, locals_asked ]);
+	dump = saved;
+	locals_answer = [];
+}
+
 // ── the engines service ──────────────────────────────────────────────────
 // procd is made to run exactly the admitted engines; what runs is checked
 // once procd names it; an engine is stopped through the stop protocol.
@@ -792,13 +861,42 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	ok('and it is recorded with the pid procd named, its start unchanged by the exec',
 		type(x.inst.engine) == 'object' && procd.pv_main != null &&
 		x.inst.engine.start == E.identity(procd.pv_main.pid).start, x.inst.engine);
+	// A wait that does not end with the engine or with something else
+	// (procd's child has not exec'd yet) is not a judgement: nothing is
+	// recorded as the engine, the process is left to procd, and the next
+	// publication looks at it again. Only so many full waits, then refused.
 	x = started({ after: null });
-	let ms = x.inst.refused ? match(x.inst.refused.why, /within ([0-9]+) ms/) : null;
-	ok('never exec\'d: refused once the wait is over, saying it did not become the engine, and stopped',
-		x.inst.refused != null && x.inst.refused.gen == x.i.gen && index(x.inst.refused.why, 'did not become the engine') >= 0 &&
-		index(x.inst.refused.why, '/sbin/procd') >= 0 && procd.pv_main == null && x.inst.engine == null, [ x.inst, procd ]);
+	let uj = x.inst.unjudged;
+	let ms = uj ? match(uj.why, /within ([0-9]+) ms/) : null;
+	ok('not exec\'d when the wait runs out: not judged yet, not refused, left running, not the engine',
+		x.inst.refused == null && type(uj) == 'object' && uj.gen == x.i.gen && uj.waits == 1 &&
+		index(uj.why, 'did not become the engine') >= 0 && procd.pv_main != null && uj.pid == procd.pv_main.pid &&
+		x.inst.engine == null, [ x.inst, procd ]);
 	ok('and the wait is bounded: 3 s on the monotonic clock, in small steps', ms != null && int(ms[1]) >= 3000 &&
-		int(ms[1]) <= 3100 && x.waited >= 3000, [ ms, x.waited, x.inst.refused ]);
+		int(ms[1]) <= 3100 && x.waited >= 3000 && x.waited <= 3100, [ ms, x.waited, uj ]);
+	ok('and the publication says it is not judged yet', type(x.r.engines) == 'string' &&
+		index(x.r.engines, 'pv_main: the engine is not judged yet') >= 0, x.r);
+	let first_pid = procd.pv_main ? procd.pv_main.pid : null;
+	let n = 1;
+	while (n < 20 && pubstate().instances.main.refused == null) {
+		PUB.publish('update');
+		n++;
+	}
+	let inst2 = pubstate().instances.main;
+	ok('looked at again by each publication, the same process, then refused after ' + PUB.UNJUDGED_MOST +
+		' full waits, and stopped', n == PUB.UNJUDGED_MOST && inst2.refused != null && inst2.refused.gen == x.i.gen &&
+		index(inst2.refused.why, 'did not become the engine') >= 0 && index(inst2.refused.why, '/sbin/procd') >= 0 &&
+		inst2.unjudged == null && procd.pv_main == null && inst2.engine == null, [ n, inst2, first_pid ]);
+	// A slow router: procd's exec comes after the first wait ran out.
+	x = started({ after: 70 });
+	ok('exec\'d 3.5 s after the fork: not judged by the first publication, left running', x.inst.refused == null &&
+		type(x.inst.unjudged) == 'object' && x.inst.engine == null && procd.pv_main != null, x.inst);
+	let pid_then = procd.pv_main.pid;
+	r = PUB.publish('update');
+	inst2 = pubstate().instances.main;
+	ok('and admitted by the next one, the same process, with nothing left of the wait',
+		inst2.refused == null && inst2.unjudged == null && type(inst2.engine) == 'object' &&
+		inst2.engine.pid == pid_then && inst2.engine.gen == x.i.gen && r.ok === true && r.engines == null, [ inst2, r ]);
 	x = started({ after: 2, uid: 0 });
 	ok('exec\'d as root: still refused after the wait, by its uids', x.inst.refused != null &&
 		index(x.inst.refused.why, 'Uid 0/0/0/0') >= 0 && procd.pv_main == null && x.inst.engine == null, x.inst);
@@ -815,10 +913,36 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 		let real_now = C.clock.now;
 		C.clock.now = () => clock_ms / 1000.0;
 		x = started({ after: null }, (fn) => C.with_deadline(clock_ms / 1000.0 + 1, fn));
-		C.clock.now = real_now;
-		ms = x.inst.refused ? match(x.inst.refused.why, /within ([0-9]+) ms/) : null;
+		ms = x.inst.unjudged ? match(x.inst.unjudged.why, /within ([0-9]+) ms/) : null;
 		ok('never past the deadline in force: 1 s left, the wait ends at 1 s', ms != null && int(ms[1]) >= 1000 &&
-			int(ms[1]) < 1100, [ ms, x.inst.refused ]);
+			int(ms[1]) < 1100, [ ms, x.inst ]);
+		ok('and a wait the deadline cut short is no full wait: not counted toward a refusal',
+			x.inst.refused == null && x.inst.unjudged.waits == 0, x.inst);
+		// A healthy engine that procd execs 150 ms after the fork, the
+		// caller's deadline 100 ms away: not judged, then admitted by the
+		// next publication without a deadline.
+		x = started({ after: 3 }, (fn) => C.with_deadline(clock_ms / 1000.0 + 0.1, fn));
+		ok('a healthy engine, the deadline 100 ms away: not refused, left running', x.inst.refused == null &&
+			type(x.inst.unjudged) == 'object' && procd.pv_main != null && x.inst.engine == null, x.inst);
+		r = PUB.publish('update');
+		inst2 = pubstate().instances.main;
+		ok('and the next publication admits it', inst2.refused == null && inst2.unjudged == null &&
+			type(inst2.engine) == 'object' && inst2.engine.gen == x.i.gen, [ inst2, r ]);
+		x = started({ after: 3 }, (fn) => C.with_deadline(clock_ms / 1000.0 - 1, fn));
+		ok('the deadline already past: looked at once, not refused', x.inst.refused == null &&
+			type(x.inst.unjudged) == 'object' && x.waited == 0, [ x.inst, x.waited ]);
+		C.clock.now = real_now;
+		r = PUB.publish('update');
+		ok('and the next publication admits it', pubstate().instances.main.refused == null &&
+			type(pubstate().instances.main.engine) == 'object', pubstate().instances.main);
+		// Many publications cut short never add up to a refusal.
+		x = started({ after: null }, (fn) => C.with_deadline(clock_ms / 1000.0 - 1, fn));
+		C.clock.now = () => clock_ms / 1000.0;
+		for (let k = 0; k < 10; k++)
+			C.with_deadline(clock_ms / 1000.0 - 1, () => PUB.publish('update'));
+		C.clock.now = real_now;
+		ok('ten publications cut short by their deadline: still not refused', pubstate().instances.main.refused == null &&
+			procd.pv_main != null, pubstate().instances.main);
 	}
 
 	// procd that cannot be asked: nothing is started or stopped, the table
@@ -1232,8 +1356,8 @@ reset();
 {
 	dev('br-new', { linkinfo: { info_kind: 'bridge' } });
 	ports('br-new', [ 'lan4' ]);
-	const TUNS = { pv_three: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow' },
-		pv_alt: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow' } };
+	const TUNS = { pv_three: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow' },
+		pv_alt: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', vpn_type: 'burrow' } };
 	let inst = (iface, nets, extra) => ({ '.type': 'instance', interface: iface, enabled: '1', source_network: nets,
 		routing_table: iface, ...(extra || {}) });
 	const A1 = { A: inst('pv_main', [ 'guest' ]) };

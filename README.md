@@ -77,6 +77,8 @@ the status card says so. Press **Save and reconnect**.
 Without LuCI, install `burrow` and the provider package alone and work through
 [Configuration](docs/configuration.md) and the
 [Command line](docs/cli.md).
+`opkg install --force-reinstall burrow` keeps the configuration, keys and
+state, as an upgrade does; see [Upgrading and removing](docs/installation.md#upgrading-and-removing).
 
 For a build of your own, see [Installation](docs/installation.md).
 
@@ -135,7 +137,7 @@ routing afresh. You can delete those two files.
   (an AdGuard VPN instance steers the networks you tick), the router's own
   local names (`*.lan`) for the steered networks while their DNS goes to
   AdGuard with no DNS redirect of yours, and a specific server inside a
-  city. <!-- pending: dns-precedence --> [How it works](docs/architecture.md#limits) lists the rest.
+  city. [How it works](docs/architecture.md#limits) lists the rest.
 
 ## Documentation
 

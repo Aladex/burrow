@@ -272,7 +272,7 @@ AdGuard-VPN-Konto auch, was diese Form braucht, und die Vorschau nennt jede
   ads and trackers*, mit seinen Adressen), wenn die Instanz eines hatte, das
   AdGuard nicht anbietet; *Off* bleibt aus, und burrow lässt das DNS der
   Netze dann in Ruhe, wie bei WireGuard; ein Umzug zurück zu WireGuard nennt
-  den Resolver, der es dort wird; <!-- pending: dns-precedence -->
+  den Resolver, der es dort wird;
 - der Kill Switch wird eingeschaltet und IPv6 blockiert, und beides wird
   gespeichert, sodass ein späterer Umzug zurück zu WireGuard den Schutz
   behält, mit dem der Tunnel lief;

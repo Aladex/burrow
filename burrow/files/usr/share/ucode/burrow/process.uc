@@ -132,6 +132,17 @@ const io = {
 		try { return json(r.stdout || ''); } catch (e) { return null; }
 	},
 	ifup: function(iface) { return _common.bounded([ 'ifup', iface ], _common.run).code == 0; },
+	withdraw_tun_rules: function() { return require('burrow.tun').withdraw_all(); },
+	// The TUN of `iface` made ready by the core (burrow.tun ensure), as the
+	// configuration says: { ok } or { ok: false, why }.
+	ensure_tun: function(uci, iface) {
+		let uid = this.engine_uid();
+		if (uid == null)
+			return { ok: false, why: 'the engine user fails its check' };
+		let TUN = require('burrow.tun');
+		let w = TUN.want_of(uci, iface, uid);
+		return (w.why != null) ? { ok: false, why: w.why } : TUN.ensure(iface, w);
+	},
 	ifdown: function(iface) { return _common.bounded([ 'ifdown', iface ], _common.run).code == 0; },
 	attach_why: function(iface, uid, mtu) { return require('burrow.reconcile').attach_why(iface, uid, mtu); },
 	engine_uid: function() { let p = E.preflight(E.ENGINE_USER); return (p.why == null) ? p.uid : null; },
@@ -474,7 +485,8 @@ function engine_why(rc, queued) {
 	return null;
 }
 
-// One candidate: write, gate, ifup, ready to attach, reconcile, verify.
+// One candidate: write, gate, the TUN, ifup, ready to attach, reconcile,
+// verify.
 // The engine of the server before is stopped first (try_candidates).
 // { ok, identity } or { why }.
 function attach(uci, name, s, iface, t, server) {
@@ -489,6 +501,15 @@ function attach(uci, name, s, iface, t, server) {
 		if (!uci.commit('network'))
 			return { why: 'the interface could not be set to come up' };
 	}
+	// The TUN is the core's (burrow.tun): made before netifd is asked to
+	// bring the interface up on it. `ifup` is a reload, then the interface
+	// down and up: netifd may clear the device and the link goes down, which
+	// takes the address and the route with it. The reconcile below (rule 6)
+	// puts them back before an engine is let attach.
+	let tw = io.ensure_tun(uci, iface);
+	if (type(tw) != 'object' || tw.ok !== true)
+		return { why: 'the TUN could not be made ready: ' + ((type(tw) == 'object' && tw.why != null) ? tw.why :
+			'no answer') };
 	if (!io.ifup(iface))
 		return { why: iface + ' did not come up' };
 	let mtu = int(uci.get('network', iface, 'mtu') || DEFAULT_MTU);
@@ -1005,12 +1026,17 @@ function account_stop(uci, name, to_process) {
 	if (sec)
 		uci.delete('network', sec);
 	if (uci.get('network', iface) != null) {
+		let was_process = _tunnel.is_process_iface(uci, iface);
 		for (let o in [ 'addresses', R.IFACE_TAG ])
 			if (uci.get('network', iface, o) != null)
 				uci.delete('network', iface, o);
 		uci.set('network', iface, 'auto', '0');
-		if (!to_process && uci.get('network', iface, 'proto') == 'burrowtun')
+		if (!to_process && was_process) {
 			uci.set('network', iface, 'proto', 'wireguard');
+			for (let o in [ 'device', 'ipv6', _tunnel.PROCESS_MARK ])
+				if (uci.get('network', iface, o) != null)
+					uci.delete('network', iface, o);
+		}
 	}
 	if (!uci.commit('network'))
 		return { ok: false, error: 'could not commit the network configuration' };
@@ -1123,6 +1149,13 @@ function uninstall(uci) {
 		return { ok: false, error: 'the guard table could not be taken back: ' + (p.error || 'the publication failed') };
 	if (p.engines != null)
 		return { ok: false, error: 'the engines could not be stopped: ' + p.engines };
+	// The TUNs went with the stops; the rules the core made for their
+	// addresses with them (burrow.tun remove). Any left (a TUN someone else
+	// deleted first) are taken out here. One that stays routes only an
+	// address no device has any more: said, not a reason to keep the
+	// package.
+	if (!io.withdraw_tun_rules())
+		io.log('a routing rule of a process tunnel could not be taken out');
 	return { ok: true };
 }
 

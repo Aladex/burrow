@@ -392,10 +392,10 @@ for (let c in [
 	link(ROOT + '/sys/devices/usb5/5-1/5-1:1.0/ttyUSB7', ROOT + '/sys/class/tty/ttyUSB7/device');
 	// ModemManager: the USB device itself.
 	mk(ROOT + '/sys/devices/usb3/3-1/3-1:1.4/net/wwan3');
-	for (let d in [ 'wwan0', 'usb0', 'wwan3', 'wwan1', 'wwan4', 'wwan5' ])
+	for (let d in [ 'wwan0', 'usb0', 'wwan3', 'wwan1', 'wwan4', 'wwan5', 'wwan-5.1' ])
 		dev(d, {});
 	dev('3g-wwan', { linkinfo: { info_kind: 'ppp' } });
-	for (let b in [ 'br-q', 'br-s', 'br-a', 'br-m', 'br-u', 'br-n' ])
+	for (let b in [ 'br-q', 'br-s', 'br-a', 'br-m', 'br-u', 'br-n', 'br-d' ])
 		dev(b, { linkinfo: { info_kind: 'bridge' } });
 	ports('br-q', [ 'wwan0' ]);
 	ports('br-s', [ 'usb0' ]);
@@ -403,6 +403,7 @@ for (let c in [
 	ports('br-m', [ 'wwan3' ]);
 	ports('br-u', [ 'wwan1' ]);
 	ports('br-n', [ 'wwan5' ]);
+	ports('br-d', [ 'wwan-5.1' ]);
 	let modem = function(wwan, risk) {
 		let uci = config(network({ wwan: { '.type': 'interface', ...wwan },
 			risk: { '.type': 'interface', proto: 'static', device: risk, ipaddr: '10.67.0.1/24' } }));
@@ -416,6 +417,9 @@ for (let c in [
 		[ 'an NCM WAN on /dev/ttyUSB2', { proto: 'ncm', device: '/dev/ttyUSB2' }, 'br-s', 'usb0' ],
 		[ 'an NCM WAN on /dev/ttyACM0', { proto: 'ncm', device: '/dev/ttyACM0' }, 'br-a', 'wwan4' ],
 		[ 'an NCM WAN with its ifname set', { proto: 'ncm', device: '/dev/ttyUSB9', ifname: 'wwan5' }, 'br-n', 'wwan5' ],
+		// A kernel device name, not a netifd interface name: hyphens and dots.
+		[ 'an NCM WAN with its ifname set to a name with a hyphen and a dot',
+			{ proto: 'ncm', device: '/dev/ttyUSB9', ifname: 'wwan-5.1' }, 'br-d', 'wwan-5.1' ],
 		[ 'a DirectIP WAN on /dev/ttyUSB2', { proto: 'directip', device: '/dev/ttyUSB2' }, 'br-s', 'usb0' ],
 		[ 'a ModemManager WAN on its sysfs path', { proto: 'modemmanager', device: '/sys/devices/usb3/3-1' }, 'br-m',
 			'wwan3' ]
@@ -1177,6 +1181,16 @@ for (let c in [
 		[ 'a mesh point', { 'phy1-ap1': 7 }, 'mesh point' ],
 		[ 'an ad-hoc device', { 'phy1-ap1': 1 }, 'ad-hoc' ],
 		[ 'a P2P client', { 'phy1-ap1': 8 }, 'Wi-Fi station' ],
+		// Only an access point and its WDS per-station interface are
+		// admitted: every other type the kernel has is refused, by name.
+		[ 'a P2P group owner', { 'phy1-ap1': 9 }, 'P2P group owner' ],
+		[ 'a monitor interface', { 'phy1-ap1': 6 }, 'monitor' ],
+		[ 'an interface of no type (0)', { 'phy1-ap1': 0 }, 'type 0' ],
+		[ 'an interface of the old WDS type', { 'phy1-ap1': 5 }, 'WDS' ],
+		[ 'a P2P device', { 'phy1-ap1': 10 }, 'P2P device' ],
+		[ 'an OCB interface', { 'phy1-ap1': 11 }, 'OCB' ],
+		[ 'a NAN interface', { 'phy1-ap1': 12 }, 'NAN' ],
+		[ 'a type the kernel may add later', { 'phy1-ap1': 13 }, 'type 13' ],
 		[ 'a device the kernel reports no mode for', { 'phy1-ap1': null }, 'mode' ]
 	]) {
 		res = wifi('mode', { modes: c[1], nets: [ 'guest', 'media' ] });
@@ -1204,6 +1218,26 @@ for (let c in [
 	ok('Wi-Fi without sysfs: a bridged port with no kind and no Wi-Fi name refuses the bridge',
 		index(refused(res, 'guest') || '', 'guestwifi: device kind could not be determined') >= 0 &&
 		admitted(res, 'media') == 'br-media', res);
+	// The older name form, wlanN, is one of OpenWrt's too: asked of the
+	// kernel like phyN-apM, an access point admitted and a station refused.
+	res = wifi('nosysfs_wlan', { no_sysfs: true, devs: { 'wlan1': { linkinfo: PORT } },
+		ports: { 'br-guest': [ ...BASE_PORTS['br-guest'], 'wlan1' ] }, modes: { wlan1: 3 }, nets: [ 'guest' ] });
+	ok('Wi-Fi without sysfs: an access point named wlan1 is recognised by name, the bridge admitted',
+		admitted(res, 'guest') == 'br-guest', res);
+	res = wifi('nosysfs_wlan_sta', { no_sysfs: true, devs: { 'wlan1': { linkinfo: PORT } },
+		ports: { 'br-guest': [ ...BASE_PORTS['br-guest'], 'wlan1' ] }, modes: { wlan1: 2 }, nets: [ 'guest' ] });
+	ok('Wi-Fi without sysfs: a station named wlan1 refuses the bridge, as a station',
+		index(refused(res, 'guest') || '', 'wlan1, which is a Wi-Fi station') >= 0, res);
+	// linkinfo the kernel would not give: no kind and no port kind, or a kind
+	// that is not a string. Not established: the bridge is refused.
+	for (let c in [ [ 'neither a kind nor a port kind', {} ], [ 'a kind that is not a string', { info_kind: 5 } ],
+		[ 'a port kind that is not a string', { info_slave_kind: 5 } ], [ 'a linkinfo that is a list', [ 'bridge' ] ] ]) {
+		res = wifi('oddli', { devs: { 'eth2': { linkinfo: c[1] } },
+			ports: { 'br-guest': [ ...BASE_PORTS['br-guest'], 'eth2' ] }, nets: [ 'guest', 'media' ] });
+		ok('a bridged port whose linkinfo has ' + c[0] + ': the bridge is refused, the port not established',
+			index(refused(res, 'guest') || '', 'eth2: device kind could not be determined') >= 0 &&
+			admitted(res, 'media') == 'br-media', res);
+	}
 	// With sysfs, a Wi-Fi device under any name is one, and a bridged port
 	// with no kind that sysfs reports not wireless is a plain device.
 	res = wifi('named', { devs: { 'guestwifi': { linkinfo: PORT }, 'eth2': { linkinfo: PORT } },

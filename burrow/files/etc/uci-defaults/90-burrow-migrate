@@ -290,6 +290,37 @@ if [ "$cv" = 3 ]; then
 	cv=4
 fi
 
+# A process tunnel's interface: older builds wrote it `proto burrowtun`, a
+# protocol handler of the package's own, which netifd loads only when it
+# starts, so on a router it was installed on it worked only after a restart
+# of netifd. Now it is `proto none` on the TUN of its name, which the core
+# makes and puts the address, rule and route on (burrow.tun); netifd has
+# `none` built in, and turns IPv6 off on the TUN itself (`ipv6 0`, a device
+# option it applies when it brings the interface up). Its other options (addresses, mtu, ip4table, auto, the
+# far-end section) stay as they are. Not gated on the stamp: it matches only
+# an interface still written the old way (a configuration restored from
+# before included), so running it again changes nothing.
+migrated=''
+for sec in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)=interface\$/\1/p"); do
+	[ "$(uci -q get "network.$sec.proto")" = burrowtun ] || continue
+	put "network.$sec.proto=none"
+	put "network.$sec.device=$sec"
+	put "network.$sec.burrow_tunnel=process"
+	put "network.$sec.ipv6=0"
+	migrated="$migrated $sec"
+done
+
 save
+
+# On a running router (an upgrade), netifd takes the new protocol at once:
+# a reload re-reads the configuration and sets up only the interfaces that
+# changed, it is no restart. Then the core puts the address, rule and route
+# back on the TUNs, which the reload took off with the old protocol (the
+# daemon's reconcile does the same on its next tick). At boot this runs
+# before netifd: no reload is asked, and burrow-tunnel makes the TUNs once
+# the guards are loaded.
+if [ -n "$migrated" ] && ubus -t 10 call network reload >/dev/null 2>&1; then
+	[ -x /usr/libexec/burrow-tun ] && /usr/libexec/burrow-tun boot >/dev/null 2>&1
+fi
 
 exit 0

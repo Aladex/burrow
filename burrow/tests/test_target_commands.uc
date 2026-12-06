@@ -58,13 +58,12 @@ const SRC = [
 	...tree('/../files/usr/bin'),
 	...tree('/../files/usr/libexec')
 ];
-// Its shell: the init scripts, the hotplug hook, the migration, the
-// netifd protocol handler, and the maintainer scripts in the Makefile.
+// Its shell: the init scripts, the hotplug hook, the migration, and the
+// maintainer scripts in the Makefile.
 const SH_SRC = [
 	...tree('/../files/etc/init.d'),
 	...tree('/../files/etc/hotplug.d'),
-	...tree('/../files/etc/uci-defaults'),
-	...tree('/../files/lib/netifd/proto')
+	...tree('/../files/etc/uci-defaults')
 ];
 const MK_SCRIPTS = [ 'postinst', 'prerm', 'postrm' ];
 const FLOOR = [
@@ -72,11 +71,12 @@ const FLOOR = [
 	'/../files/usr/share/ucode/burrow/publish.uc', '/../files/usr/share/ucode/burrow/activation.uc',
 	'/../files/usr/share/ucode/burrow/alloc.uc', '/../files/usr/share/ucode/burrow/engine.uc',
 	'/../files/usr/share/ucode/burrow/engine/trusttunnel.uc', '/../files/usr/share/ucode/burrow/status.uc',
-	'/../files/usr/share/rpcd/ucode/burrow.uc', '/../files/usr/bin/burrow-service', '/../files/usr/libexec/burrow-publish'
+	'/../files/usr/share/rpcd/ucode/burrow.uc', '/../files/usr/bin/burrow-service', '/../files/usr/libexec/burrow-publish',
+	'/../files/usr/share/ucode/burrow/tun.uc', '/../files/usr/libexec/burrow-tun'
 ];
 const SH_FLOOR = [
 	'/../files/etc/init.d/burrow', '/../files/etc/init.d/burrow-tunnel', '/../files/etc/hotplug.d/iface/95-burrow',
-	'/../files/etc/uci-defaults/90-burrow-migrate', '/../files/lib/netifd/proto/burrowtun.sh'
+	'/../files/etc/uci-defaults/90-burrow-migrate'
 ];
 {
 	let gone = filter([ ...FLOOR, ...SH_FLOOR ], (f) => index([ ...SRC, ...SH_SRC ], f) < 0);
@@ -114,10 +114,10 @@ const ALLOWED = {
 	// carries it anyway. PROVIDER_ONLY below holds it to that.
 	nft: { by: 'provider', pkg: 'nftables', why: 'process tunnels only: declared by a process provider ' +
 		'package (+nftables); firewall4 images carry it' },
-	// The handler of a process tunnel's interface creates its TUN owned by
-	// the engine user: `ip tuntap ... user` is ip-full's, not ip-tiny's.
+	// The core makes a process tunnel's TUN owned by the engine user
+	// (burrow.tun): `ip tuntap ... user` is ip-full's, not ip-tiny's.
 	// Declared by a process provider package (+ip-full).
-	'ip tuntap': { by: 'provider', pkg: 'ip-full', why: 'process tunnels only: the handler\'s TUN, owned ' +
+	'ip tuntap': { by: 'provider', pkg: 'ip-full', why: 'process tunnels only: the core\'s TUN, owned ' +
 		'by the engine user; declared by a process provider package (+ip-full)' },
 	echo: { by: 'builtin', why: 'shell builtin' },
 	// Packages this package must declare, or it can land on a router that
@@ -138,6 +138,7 @@ const ALLOWED = {
 	'/usr/bin/burrow-service': { by: 'self', why: 'shipped by this package' },
 	'/usr/bin/burrow-uplink': { by: 'self', why: 'shipped by this package' },
 	'/usr/libexec/burrow-publish': { by: 'self', why: 'shipped by this package' },
+	'/usr/libexec/burrow-tun': { by: 'self', why: 'shipped by this package' },
 	'/etc/init.d/burrow': { by: 'self', why: 'shipped by this package' },
 	// The guards' init script: the postinst enables and starts it on an
 	// upgrade that brought it.
@@ -219,6 +220,17 @@ function commands_in(src) {
 	// starts with `exec <program>`.
 	for (let m in match(src, /'exec ([a-z][a-z0-9_-]*) /g))
 		found[m[1]] = true;
+	// `ip` through burrow.common run_ip, or a module's own wrapper of it
+	// (burrow.tun ip_ok, ip_json): `ip` with its object, the first word
+	// that is not an option.
+	for (let m in match(src, /(run_ip|ip_ok|ip_json)\(\s*\[([^\]]*)\]/g)) {
+		found.ip = true;
+		for (let w in match(m[2], /'([^']*)'/g))
+			if (substr(w[1], 0, 1) != '-') {
+				found['ip ' + w[1]] = true;
+				break;
+			}
+	}
 	for (let m in match(src, /'sh',\s*'-c',\s*'([^']*)'/g)) {
 		let lit = m[1];
 		let head = match(lit, /^\s*([a-z][a-z0-9_-]*)\s/);
@@ -497,8 +509,8 @@ for (let k in MK_SCRIPTS) {
 if (getenv('PVT_SHOW_COMMANDS'))
 	printf('%J\n', where);
 
-// The scan finds what it is here to find: the handler's TUN, the guard
-// table, and the guards' init script the postinst starts.
+// The scan finds what it is here to find: the core's TUN, the guard table,
+// and the guards' init script the postinst starts.
 for (let c in [ 'ip tuntap', 'nft', '/etc/init.d/burrow-tunnel', 'chgrp', 'logger' ])
 	ok('scan: finds ' + c, exists(used, c));
 
@@ -553,7 +565,7 @@ ok('depends: every command from a package is declared in the Makefile' +
 const PROVIDER_ONLY = {
 	nft: [ '/../files/usr/share/ucode/burrow/activation.uc', '/../files/usr/share/ucode/burrow/publish.uc',
 	       '/../files/usr/share/ucode/burrow/status.uc' ],
-	'ip tuntap': [ '/../files/lib/netifd/proto/burrowtun.sh' ]
+	'ip tuntap': [ '/../files/usr/share/ucode/burrow/tun.uc' ]
 };
 for (let c in ALLOWED) {
 	let e = ALLOWED[c];

@@ -103,6 +103,12 @@ const io = {
 	netifd_dump: function() {
 		return _routing.netifd_dump();
 	},
+	// The router's local networks a protected network may forward to and
+	// from (burrow.routing forward_locals): netifd's dump `data`, the
+	// kernel's routes, and `extra`, more devices that are uplinks.
+	locals: function(uci, data, extra) {
+		return _routing.forward_locals(uci, data, _routing.forward_kernel(extra));
+	},
 	// The engine user's uid, or null when it does not exist (or is root).
 	uid: function() {
 		let raw = readfile((getenv('BURROW_TEST_ROOT') || '') + '/etc/passwd') || '';
@@ -149,9 +155,9 @@ const io = {
 	kill: function(pid, sig) {
 		return _common.run([ 'kill', '-s', sig, '' + pid ]).code == 0;
 	},
-	delete_tun: function(dev) {
-		return _common.run_ip([ 'link', 'del', 'dev', dev ]).code == 0;
-	},
+	// Deletes the TUN `dev` and the rules the core made for its address
+	// (burrow.tun remove).
+	delete_tun: function(dev) { return require('burrow.tun').remove(dev); },
 	// What device `dev` is to the engine user `uid` (burrow.engine tun_state).
 	tun_state: function(dev, uid) { return E.tun_state(dev, uid); },
 	// How long an engine gets to exit before TERM, in ms.
@@ -180,8 +186,9 @@ function pubstate_shape_why(ps) {
 			return 'the entry of ' + n + ' is not a record';
 		if (inst.tun != null && type(inst.tun) != 'string')
 			return 'the tunnel of ' + n + ' is not a name';
-		if (inst.engine != null && type(inst.engine) != 'object')
-			return 'the engine of ' + n + ' is not a record';
+		for (let k in [ 'engine', 'refused', 'unjudged' ])
+			if (inst[k] != null && type(inst[k]) != 'object')
+				return 'the ' + k + ' entry of ' + n + ' is not a record';
 		for (let k in [ 'activated_epoch', 'backoff_until', 'gave_up_at', 'gave_ups' ])
 			if (inst[k] != null && type(inst[k]) != 'int')
 				return k + ' of ' + n + ' is not a number';
@@ -262,7 +269,7 @@ function read_intent(iface) {
 	else if ((it.env != null && type(it.env) != 'object') || (it.endpoint != null && type(it.endpoint) != 'object'))
 		bad = 'env or endpoint is not a record';
 	else
-		for (let k in [ 'teardown', 'reason', 'gen', 'config_sha', 'bound_if', 'dns4' ])
+		for (let k in [ 'teardown', 'reason', 'gen', 'config_sha', 'bound_if', 'dns4', 'dns' ])
 			if (it[k] != null && type(it[k]) != 'string') {
 				bad = k + ' is not a string';
 				break;
@@ -459,10 +466,18 @@ function gave_up_wait(n) {
 //   * Then each admitted engine's process is checked once procd names its
 //     pid and it has become the engine (await_exec: procd execs only after
 //     it forked and dropped to the user): post_start (its uids, gids, groups
-//     and capabilities); one that fails, or does not become the engine in
-//     time, is stopped at once and its generation refused. One procd gave
+//     and capabilities); one that fails, or that exec'd something else, is
+//     stopped at once and its generation refused. One that has not exec'd
+//     when the wait ends (its bound, or the caller's deadline) is not
+//     judged: it is left to procd, not recorded as the engine (nothing
+//     admits it meanwhile), and the next publication looks at it again;
+//     after UNJUDGED_MOST whole waits it is refused as well. One procd gave
 //     up on (not running, no respawn) is backed off.
 //
+// How many whole waits a process that has not exec'd gets, one per
+// publication, before its generation is refused.
+const UNJUDGED_MOST = 4;
+
 // Nothing is asked of procd on a router without process instances and
 // without anything of an engine recorded. Returns { ok, why?, released }:
 // `pre` is what procd was asked before the claims: { asked, list, own_bad }.
@@ -573,8 +588,8 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 	// account), with something of it left that no engine record names: a
 	// configuration, or (disable, delete) the TUN of its interface, the
 	// engine user's. Its engine may never have run: a Connect that failed
-	// after the interface came up. That TUN is its own (the tunnel's
-	// handler made it, for this interface): deleted as an owned one.
+	// after the interface came up. That TUN is its own (the core made it,
+	// for this interface: burrow.tun): deleted as an owned one.
 	for (let n, s in procs) {
 		let iface = (type(s) == 'object') ? _common.validate_interface(s.interface) : null;
 		if (!iface || iface == '.' || iface == '..' || starts[iface] != null)
@@ -670,7 +685,21 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 		if (type(inst.engine) == 'object' && inst.engine.pid == i.pid && inst.engine.gen == want.gen)
 			continue;
 		// Judged once it is the engine: until procd's exec /proc shows procd.
-		let why = (user.why != null) ? user.why : E.await_exec(i.pid, want.argv, { now: io.mono_ms, sleep: io.sleep });
+		let ew = (user.why != null) ? { why: user.why } :
+			E.exec_wait(i.pid, want.argv, { now: io.mono_ms, sleep: io.sleep });
+		let why = ew.why;
+		if (why != null && ew.unfinished === true) {
+			let u = inst.unjudged;
+			let waits = ((type(u) == 'object' && u.gen == want.gen && type(u.waits) == 'int') ? u.waits : 0) +
+				((ew.full === true) ? 1 : 0);
+			if (waits < UNJUDGED_MOST) {
+				inst.unjudged = { gen: want.gen, pid: i.pid, why: why, waits: waits };
+				_common.log(sprintf('%s: the engine is not judged yet: %s', n, why));
+				push(trouble, iface + ': the engine is not judged yet (' + why + '); it is looked at again');
+				continue;
+			}
+		}
+		delete inst.unjudged;
 		if (why == null)
 			why = E.post_start(i.pid, { uid: user.uid, gid: user.gid });
 		let id = (why == null) ? E.identity(i.pid) : null;
@@ -1036,7 +1065,7 @@ function publish_locked(mode, opts) {
 	// configuration ready (the intent's generation, written as write_config
 	// leaves it, with the intent's hash), and not a generation refused after
 	// an earlier start.
-	let claims = [], engines = [], starts = {};
+	let claims = [], engines = [], starts = {}, uplink_devs = [];
 	for (let n in sort(keys(instances))) {
 		let inst = instances[n];
 		let iface = _common.validate_interface(inst.tun);
@@ -1050,8 +1079,16 @@ function publish_locked(mode, opts) {
 		// Committed: the network may forward into its tunnel.
 		let committed = mode != 'uninstall' && s != null && s.enabled === true &&
 			type(inst.activated_epoch) == 'int';
+		// The instance's VPN DNS is off: its networks' DNS is not touched.
+		let dns_off = (intent.dns === 'off');
 		for (let c in (inst.last_safe_claims || []))
-			push(claims, { instance: n, dev: c.dev, tun: iface, dns4: intent.dns4, committed: committed });
+			push(claims, dns_off ? { instance: n, dev: c.dev, tun: iface, dns4: null, dns_off: true, committed: committed }
+				: { instance: n, dev: c.dev, tun: iface, dns4: intent.dns4, committed: committed });
+		if (_common.validate_device(intent.bound_if))
+			push(uplink_devs, intent.bound_if);
+		for (let x in ((type(intent.envelope) == 'array') ? intent.envelope : []))
+			if (type(x) == 'object' && _common.validate_device(x.dev))
+				push(uplink_devs, x.dev);
 		let admit = mode != 'uninstall' && s && s.enabled && intent.run === true && !inst.stop_debt && !ol.bad &&
 			!(type(inst.backoff_until) == 'int' && inst.backoff_until > now) && uid != null &&
 			length(inst.last_safe_claims || []) && type(inst.activated_epoch) == 'int' &&
@@ -1068,7 +1105,13 @@ function publish_locked(mode, opts) {
 	}
 
 	ps.instances = instances;
-	let model = { uid: uid, claims: claims, engines: engines };
+	// The router's local networks, with netifd's answer: a protected network
+	// forwards to and from them as a WireGuard instance's network does.
+	// Without it (boot, before netifd answers) there are none, and the
+	// claims are cut off anyway.
+	let locals = (length(claims) && data != null && !cold) ? io.locals(uci, data, uplink_devs) : [];
+	let model = { uid: uid, claims: claims, engines: engines,
+		locals: (type(locals) == 'array') ? locals : [] };
 	let snapshot = sprintf('%J', model);
 
 	// 4. Nothing to publish.
@@ -1305,6 +1348,6 @@ function engines_recorded() {
 	return engine_traces(ps, ol.own, ol.bad);
 }
 
-return { io, publish, commit_activation, lift_backoff, under_lock, LOCK, engines_recorded, gave_up_wait, PUBSTATE, TUNNELS, NFT_COPY,
+return { io, UNJUDGED_MOST, publish, commit_activation, lift_backoff, under_lock, LOCK, engines_recorded, gave_up_wait, PUBSTATE, TUNNELS, NFT_COPY,
 	read_pubstate, pub_instance, PUB_UNKNOWN, read_intent,
 	TUNNEL_DIR, OWN_BAD_SLOW_S, GAVE_UP_FIRST_S, GAVE_UP_MOST_S, GAVE_UP_SPAN_S };

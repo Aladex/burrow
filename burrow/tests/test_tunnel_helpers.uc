@@ -1,8 +1,8 @@
 #!/usr/bin/ucode -S
 // SPDX-License-Identifier: MIT
 // burrow.tunnel, the one module that knows both tunnel kinds (a WireGuard
-// interface and peer, or a process tunnel: proto burrowtun and its
-// burrowtun_<iface> section), and routing.uplink_stack(), the device stack
+// interface and peer, or a process tunnel: proto none on its TUN, marked
+// burrow_tunnel process, and its burrowtun_<iface> section), and routing.uplink_stack(), the device stack
 // under an uplink that stack_refusal() is built on. Run via tests/run.sh.
 
 'use strict';
@@ -30,9 +30,9 @@ const KEY = 'ob440AM9nH/BuSfHlw1oYERHCrwyquxBL4LFwEI6RGk=';
 eq('a provider without a tunnel capability is WireGuard', T.kind({ login: 'token' }), 'wireguard');
 eq('a process capability is a process tunnel', T.kind({ tunnel: { kind: 'process', engine: 'trusttunnel' } }), 'process');
 eq('the WireGuard interface protocol', T.proto_of('wireguard'), 'wireguard');
-eq('the process interface protocol', T.proto_of('process'), 'burrowtun');
+eq('the process interface protocol: one netifd has built in', T.proto_of('process'), 'none');
 ok('wireguard is a tunnel protocol', T.is_tunnel_proto('wireguard'));
-ok('burrowtun is a tunnel protocol', T.is_tunnel_proto('burrowtun'));
+ok('burrowtun (an interface an older build wrote) is a tunnel protocol', T.is_tunnel_proto('burrowtun'));
 for (let p in [ 'static', 'dhcp', 'pppoe', 'dslite', 'none', '', null ])
 	ok(sprintf('%J is not a tunnel protocol', p), !T.is_tunnel_proto(p));
 eq('the WireGuard peer section type', T.section_type('wireguard', 'pv_main'), 'wireguard_pv_main');
@@ -50,10 +50,16 @@ ok('but not another interface\'s', !T.is_own_section('wireguard_pv_other', 'pv_m
 global.MOCK_UCI = { network: {
 	pv_main: { '.type': 'interface', proto: 'wireguard', private_key: KEY },
 	peer_a: { '.type': 'wireguard_pv_main', interface: 'pv_main', public_key: KEY },
-	pv_proc: { '.type': 'interface', proto: 'burrowtun', addresses: [ '172.16.219.2/32' ] },
+	pv_proc: { '.type': 'interface', proto: 'none', device: 'pv_proc', burrow_tunnel: 'process',
+		addresses: [ '172.16.219.2/32' ] },
 	tun_b: { '.type': 'burrowtun_pv_proc', interface: 'pv_proc', endpoint_host: '192.0.2.10' },
+	pv_old: { '.type': 'interface', proto: 'burrowtun', addresses: [ '172.16.219.3/32' ] },
 	pv_bare: { '.type': 'interface', proto: 'wireguard' },
-	pv_noaddr: { '.type': 'interface', proto: 'burrowtun' },
+	pv_noaddr: { '.type': 'interface', proto: 'none', burrow_tunnel: 'process' },
+	lan_none: { '.type': 'interface', proto: 'none', device: 'eth0' },
+	lan_marked: { '.type': 'interface', proto: 'static', burrow_tunnel: 'process' },
+	odd_mark: { '.type': 'interface', proto: 'none', burrow_tunnel: 'yes' },
+	not_iface: { '.type': 'route', proto: 'none', burrow_tunnel: 'process' },
 	stray: { '.type': 'wireguard_pv_main', interface: 'pv_other' }
 } };
 {
@@ -66,6 +72,27 @@ global.MOCK_UCI = { network: {
 	ok('a process interface with its address is configured', T.configured(uci, 'pv_proc'));
 	ok('one without an address is not', !T.configured(uci, 'pv_noaddr'));
 	ok('an interface that does not exist is not', !T.configured(uci, 'pv_nothere'));
+	ok('an interface an older build wrote (proto burrowtun) with its address is configured', T.configured(uci, 'pv_old'));
+
+	ok('proto none marked burrow_tunnel process is a process interface', T.is_process_iface(uci, 'pv_proc'));
+	ok('proto burrowtun (not migrated yet) is one', T.is_process_iface(uci, 'pv_old'));
+	for (let n in [ 'lan_none', 'lan_marked', 'odd_mark', 'not_iface', 'pv_main', 'pv_nothere', '', null ])
+		ok(sprintf('%J is not a process interface', n), !T.is_process_iface(uci, n));
+	ok('is_tunnel_net: a process interface, whatever protocol is reported', T.is_tunnel_net(uci, 'pv_proc', 'none') &&
+		T.is_tunnel_net(uci, 'pv_proc', null));
+	ok('is_tunnel_net: a WireGuard one by its protocol', T.is_tunnel_net(uci, 'pv_main', 'wireguard') &&
+		T.is_tunnel_net(uci, 'wg_any', 'wireguard'));
+	ok('is_tunnel_net: proto none that is not burrow\'s is no tunnel', !T.is_tunnel_net(uci, 'lan_none', 'none'));
+	ok('is_tunnel_ifc: a netifd entry of a process interface', T.is_tunnel_ifc({ interface: 'pv_proc', proto: 'none' }, uci));
+	ok('is_tunnel_ifc: of a WireGuard one, or one an older build wrote', T.is_tunnel_ifc({ interface: 'x', proto: 'wireguard' }, uci) &&
+		T.is_tunnel_ifc({ interface: 'pv_old', proto: 'burrowtun' }, uci));
+	ok('is_tunnel_ifc: proto none that is not burrow\'s, or with no name, is not',
+		!T.is_tunnel_ifc({ interface: 'lan_none', proto: 'none' }, uci) && !T.is_tunnel_ifc({ proto: 'none' }, uci) &&
+		!T.is_tunnel_ifc(null, uci));
+	ok('is_tunnel_ifc: a process interface reported up under another protocol is still the configuration\'s',
+		!T.is_tunnel_ifc({ interface: 'pv_proc', proto: 'static' }, uci));
+	ok('is_tunnel_ifc: with no cursor given it reads the configuration itself',
+		T.is_tunnel_ifc({ interface: 'pv_proc', proto: 'none' }));
 }
 
 // Two far-end sections for one interface (a hand edit, a half-finished
@@ -210,7 +237,7 @@ dev('port9', { linkinfo: { info_slave_kind: 'bridge' } });
 	global.MOCK_UCI = { network: {
 		wg0: { '.type': 'interface', proto: 'wireguard' },
 		keep_peer: { '.type': 'wireguard_wg0', interface: 'wg0', burrow_managed: '1' },
-		pv_proc: { '.type': 'interface', proto: 'burrowtun', vpn_type: 'burrow' },
+		pv_proc: { '.type': 'interface', proto: 'none', device: 'pv_proc', burrow_tunnel: 'process', vpn_type: 'burrow' },
 		proc_end: { '.type': 'burrowtun_pv_proc', interface: 'pv_proc', endpoint_host: '192.0.2.10' }
 	}, firewall: {}, dhcp: {} };
 	let uci = cursor();
@@ -226,7 +253,15 @@ dev('port9', { linkinfo: { info_slave_kind: 'bridge' } });
 // does not send the user to nohostroute for it.
 {
 	const UL = require('burrow.underlay');
-	let why = UL.refusal({ interface: 'pv_proc', proto: 'burrowtun', l3_device: 'pv_proc' });
+	global.MOCK_UCI = { network: {
+		pv_proc: { '.type': 'interface', proto: 'none', device: 'pv_proc', burrow_tunnel: 'process' },
+		pv_old: { '.type': 'interface', proto: 'burrowtun' },
+		lan_none: { '.type': 'interface', proto: 'none', device: 'eth0' } } };
+	let why = UL.refusal({ interface: 'pv_proc', proto: 'none', l3_device: 'pv_proc' });
+	eq('an interface an older build wrote is refused the same way',
+		UL.refusal({ interface: 'pv_old', proto: 'burrowtun', l3_device: 'pv_old' }), 'it is a burrow process tunnel');
+	ok('proto none that is not burrow\'s is not refused as a process tunnel',
+		UL.refusal({ interface: 'lan_none', proto: 'none', l3_device: 'eth0' }) != 'it is a burrow process tunnel');
 	eq('a process tunnel is refused as an uplink', why, 'it is a burrow process tunnel');
 	let reason = UL.no_uplink_reason('192.0.2.10', { refused: [ { iface: 'pv_proc', why: why } ] });
 	ok('and is not reported as an uplink the user may route by hand', index(reason, 'nohostroute') < 0, reason);
