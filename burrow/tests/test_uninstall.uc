@@ -31,7 +31,7 @@
 // provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
 global.MOCK_UCI_ADOPT = true;
 
-import { readfile, writefile, unlink, stat, popen } from 'fs';
+import { readfile, writefile, unlink, stat, popen, chmod } from 'fs';
 import { cursor } from 'uci';
 
 const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
@@ -1207,6 +1207,13 @@ $action "$@"
 	let cfgfile = RUN + '/prerm-uci.json';
 	let uplink = (getenv('UCODE') || 'ucode') + ' ' + (getenv('PVT_UCODE_L') || '') + ' -- ' +
 		getenv('PVT_TESTS') + '/../files/usr/bin/burrow-uplink';
+	// rpcd-refresh, asked for once the cleanup went through, records that.
+	let refresh = STATE + '/prerm-refresh';
+	writefile(refresh, '#!/bin/sh\necho refresh >> ' + rec + '\n');
+	chmod(refresh, 0o755);
+	body = replace(body, '/usr/libexec/burrow-rpcd-refresh', refresh);
+	body = replace(body, '/var/run/burrow-rpcd', STATE + '/prerm-pending');
+	body = replace(body, '/etc/init.d/rpcd', STATE + '/no-such-rpcd');
 	writefile(script, replace(replace(body, '/usr/bin/burrow-uplink', uplink),
 		'/etc/init.d/burrow', 'echo init >> ' + rec + ' #'));
 	// As opkg runs it, with the configuration on disk as `populate` left it:
@@ -1227,7 +1234,7 @@ $action "$@"
 	writefile(UBUS_OK, '');
 	let out = prerm('');
 	eq('a removal that succeeds says nothing', out, 'rc=0');
-	eq('having stopped the service first', lines(rec), [ 'init' ]);
+	eq('having stopped the service first, and then asked for rpcd to be refreshed', lines(rec), [ 'init', 'refresh' ]);
 	eq('and taken everything back, in its own process', readfile(RT_TABLES), '100\tmytable\n');
 	ok('the hold stays for the package manager to go on with', C.uninstall_held());
 
@@ -1241,6 +1248,7 @@ $action "$@"
 	ok('a change through the page still running fails the removal, and the script says so',
 		match(out, /rc=1$/) && index(out, 'a change made through the web interface is still running after 1 s') >= 0, out);
 	eq('with nothing taken back or reloaded', lines(FW_LOG), []);
+	eq('and no refresh of rpcd asked for', lines(rec), [ 'init' ]);
 	ok('and the hold stays for the retry', C.uninstall_held());
 
 	// A hold that cannot be written: its state directory is a file.
@@ -1267,6 +1275,7 @@ $action "$@"
 
 	unlink(rec);
 	unlink(script);
+	unlink(refresh);
 	unlink(cfgfile);
 	unlink(UBUS_OK);
 	unlink(ROT.UNINSTALL_MARK);

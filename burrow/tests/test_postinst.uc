@@ -10,12 +10,16 @@
 // use. After an install, an upgrade or a removal both would go on with the
 // code they loaded before.
 //
-// - rpcd is reloaded by every package once it is installed, on opkg
-//   (postinst, install and upgrade alike) and on apk (post-install and
-//   post-upgrade run the same script), and by every package once it is
-//   removed (postrm: opkg remove, apk del), never on an upgrade there (opkg
-//   passes "upgrade", apk exports PKG_UPGRADE), where the new version's
-//   postinst reloads it.
+// - rpcd is refreshed (the core's rpcd-refresh, which reloads it once per
+//   transaction, after it: test_rpcd_refresh.uc) by every package once it is
+//   installed, on opkg (postinst, install and upgrade alike) and on apk
+//   (post-install and post-upgrade run the same script), and by every
+//   package once it is removed (postrm: opkg remove, apk del), never on an
+//   upgrade there (opkg passes "upgrade", apk exports PKG_UPGRADE), where the
+//   new version's postinst refreshes it. Without rpcd-refresh (the core's
+//   own postrm, once its files are gone) rpcd is reloaded directly, unless a
+//   refresh is already pending. luci-app-burrow does the same in place of
+//   luci.mk's postinst, which reloads rpcd itself, and clears LuCI's caches.
 // - The service: the core package's own install starts and stops it (OpenWrt
 //   default_postinst and the prerm), but a provider package carries no init
 //   script, so a provider's install, upgrade or removal restarts a running
@@ -74,6 +78,11 @@ const HOLD = STATE + '/uninstalling';
 // The pids the drain must have ended before rpcd is reloaded: the stand-in
 // rpcd records each one still running then.
 const WATCH = RUN + '/pkg-watch';
+// Stand in for rpcd-refresh: records that it was asked. PENDING is the
+// state of a refresh still to come.
+const REFRESH = RUN + '/pkg-refresh';
+const PENDING = RUN + '/pkg-pending';
+const LUCI = RUN + '/pkg-luci';
 writefile(RPCD, '#!/bin/sh\necho "rpcd $*" >> ' + REC + '\n' +
 	'[ -f ' + WATCH + ' ] && for p in $(cat ' + WATCH + '); do ' +
 	'[ -e /proc/$p ] && ! grep -q "^[0-9]* (.*) Z " /proc/$p/stat 2>/dev/null && echo "alive $p" >> ' + REC +
@@ -85,8 +94,10 @@ writefile(SERVICE, '#!/bin/sh\necho "burrow $*" >> ' + REC + '\n' +
 	'start) : > ' + RUNNING + ' ;;\n' +
 	'stop) rm -f ' + RUNNING + ' ;;\n' +
 	'esac\nexit 0\n');
+writefile(REFRESH, '#!/bin/sh\necho refresh >> ' + REC + '\nexit 0\n');
 chmod(RPCD, 0o755);
 chmod(SERVICE, 0o755);
+chmod(REFRESH, 0o755);
 
 const PACKAGES = [ [ 'burrow', 'burrow' ], [ 'burrow-proton', 'providers/proton' ], [ 'burrow-nord', 'providers/nord' ],
 	[ 'burrow-mullvad', 'providers/mullvad' ], [ 'burrow-wireguard', 'providers/wireguard' ] ];
@@ -111,13 +122,16 @@ const TMPDIR = RUN + '/pkg-tmp';
 const LOCK = RUN + '/pkg-lock';
 writefile(LOCK, '#!/bin/sh\nexit 0\n');
 chmod(LOCK, 0o755);
-function relocated(body, rpcd, service) {
+function relocated(body, rpcd, service, refresh) {
 	// First: the run directory itself may be under /tmp/burrow-*.
 	// Twice: two such paths may share the blank between them.
 	let s = body;
 	for (let i = 0; i < 2; i++)
 		s = replace(s, /([ \t])\/tmp\/burrow(-tunnel)?([ \t\n;]|$)/g,
 			(m, a, t, b) => a + TMPDIR + '/burrow' + (t || '') + b);
+	s = replace(s, /\/usr\/libexec\/burrow-rpcd-refresh/g, refresh || REFRESH);
+	s = replace(s, /\/var\/run\/burrow-rpcd/g, PENDING);
+	s = replace(s, /\/tmp\/luci-/g, LUCI + '-');
 	s = replace(s, /\/etc\/init\.d\/rpcd/g, rpcd || RPCD);
 	s = replace(s, /\/etc\/init\.d\/burrow/g, service || SERVICE);
 	s = replace(s, /\/etc\/burrow/g, STATE);
@@ -388,21 +402,21 @@ for (let pkg in PACKAGES) {
 		let script = RUN + '/postinst-' + name + '.sh';
 		writefile(script, text);
 		let r = run(script, LIVE, '', true, false);
-		ok(sprintf('%s: an install reloads rpcd once, quietly', name),
-			same(r.calls, [ 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
+		ok(sprintf('%s: an install asks for rpcd to be refreshed once, quietly', name),
+			same(r.calls, [ 'refresh', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
 		// The core package stops the service on an upgrade first, and starts it
 		// again at the end when it is enabled.
 		let stop = provider ? [] : [ 'burrow stop', 'uplink ' ];
 		let start = provider ? [] : [ 'burrow enabled', 'burrow start' ];
 		r = run(script, LIVE + ' PKG_UPGRADE=1', 'configure', true, false);
 		ok(sprintf('%s: so does an opkg upgrade', name),
-			same(r.calls, [ ...stop, 'rpcd reload', ...start, ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
+			same(r.calls, [ ...stop, 'refresh', ...start, ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
 		r = run(script, LIVE + ' PKG_UPGRADE=1', '', true, false);
 		ok(sprintf('%s: and an apk upgrade', name),
-			same(r.calls, [ ...stop, 'rpcd reload', ...start, ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
+			same(r.calls, [ ...stop, 'refresh', ...start, ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
 		if (!provider) {
 			r = run(script, LIVE, 'upgrade 0.1.0-r1', true, false);
-			ok('burrow: an "upgrade" argument counts as one too', same(r.calls, [ ...stop, 'rpcd reload', ...start ]),
+			ok('burrow: an "upgrade" argument counts as one too', same(r.calls, [ ...stop, 'refresh', ...start ]),
 				sprintf('%J', r));
 			// A pass that fails does not fail the upgrade: rpcd is reloaded and
 			// the service started all the same.
@@ -410,12 +424,12 @@ for (let pkg in PACKAGES) {
 			r = run(script, LIVE + ' PKG_UPGRADE=1', '', true, false);
 			unlink(UPLINK_FAILS);
 			ok('burrow: a reconcile pass that fails does not fail the upgrade',
-				same(r.calls, [ ...stop, 'rpcd reload', ...start ]) && r.out == 'rc=0', sprintf('%J', r));
+				same(r.calls, [ ...stop, 'refresh', ...start ]) && r.out == 'rc=0', sprintf('%J', r));
 			writefile(DISABLED, '');
 			r = run(script, LIVE + ' PKG_UPGRADE=1', '', true, false);
 			unlink(DISABLED);
 			ok('burrow: an upgrade does not start a service that is not enabled',
-				same(r.calls, [ 'burrow stop', 'uplink ', 'rpcd reload', 'burrow enabled' ]) && r.out == 'rc=0', sprintf('%J', r));
+				same(r.calls, [ 'burrow stop', 'uplink ', 'refresh', 'burrow enabled' ]) && r.out == 'rc=0', sprintf('%J', r));
 			// An upgrade with 0.1.x still running: opkg, then apk.
 			for (let how in [ [ 'opkg', LIVE + ' PKG_UPGRADE=1', 'configure' ], [ 'apk', LIVE + ' PKG_UPGRADE=1', '' ] ]) {
 				let f = fakes();
@@ -427,7 +441,7 @@ for (let pkg in PACKAGES) {
 				let terms = split(trim(readfile(TERMS) || ''), '\n');
 				ok(sprintf('burrow: an %s upgrade stops the service, ends every process of the old version ' +
 					'before one reconcile pass of the new one and the reload of rpcd, then starts the service', how[0]), started &&
-					same(r.calls, [ 'burrow stop', 'uplink ', 'rpcd reload', 'burrow enabled', 'burrow start' ]) && length(left) == 0,
+					same(r.calls, [ 'burrow stop', 'uplink ', 'refresh', 'burrow enabled', 'burrow start' ]) && length(left) == 0,
 					sprintf("%J", { started: started, down: map(down, (x) => index([ ...f.burrow, ...f.others ], x)), calls: r.calls,
 						left: map(left, (x) => [ x, split(readfile('/proc/' + x + '/stat') || '', ' ')[2], cmdline(x) ]) }));
 				ok('SIGTERM first: the worker ends on it, and the daemon that ignores it gets SIGKILL after it',
@@ -445,7 +459,7 @@ for (let pkg in PACKAGES) {
 			// An install is not an upgrade: nothing is stopped or ended.
 			let f = fakes();
 			r = run(script, LIVE, '', true, false);
-			ok('burrow: an install stops nothing and ends nothing', same(r.calls, [ 'rpcd reload' ]) &&
+			ok('burrow: an install stops nothing and ends nothing', same(r.calls, [ 'refresh' ]) &&
 				length(filter(f.burrow, alive)) == 5, sprintf('%J', r));
 			end_all(f);
 			// Inside each release's own wrapper: the service runs at the end.
@@ -467,10 +481,10 @@ for (let pkg in PACKAGES) {
 		if (provider) {
 			r = run(script, LIVE, '', false, false);
 			ok(sprintf('%s: a stopped service stays stopped', name),
-				same(r.calls, [ 'rpcd reload', 'burrow running' ]) && r.out == 'rc=0', sprintf('%J', r));
+				same(r.calls, [ 'refresh', 'burrow running' ]) && r.out == 'rc=0', sprintf('%J', r));
 			r = run(script, LIVE, '', true, true);
 			ok(sprintf('%s: a service held for removal is left alone', name),
-				same(r.calls, [ 'rpcd reload' ]) && r.out == 'rc=0' && stat(HOLD) != null, sprintf('%J', r));
+				same(r.calls, [ 'refresh' ]) && r.out == 'rc=0' && stat(HOLD) != null, sprintf('%J', r));
 		}
 		r = run(script, STAGING, '', true, false);
 		ok(sprintf('%s: a staging root asks nothing', name), same(r.calls, []) && r.out == 'rc=0', sprintf('%J', r));
@@ -481,6 +495,15 @@ for (let pkg in PACKAGES) {
 		writefile(script, relocated(body, '/bin/false', '/bin/true'));
 		r = run(script, LIVE, '', true, false);
 		ok(sprintf('%s: and with an rpcd that refuses the reload', name), r.out == 'rc=0', sprintf('%J', r));
+		writefile(script, relocated(body, null, null, RUN + '/no-such-refresh'));
+		r = run(script, LIVE, '', true, false);
+		ok(sprintf('%s: without rpcd-refresh, rpcd is reloaded directly', name),
+			same(r.calls, [ 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
+		mkdir(PENDING, 0o755);
+		r = run(script, LIVE, '', true, false);
+		system('rm -rf ' + PENDING);
+		ok(sprintf('%s: but not while a refresh is pending', name), same(r.calls, refresh) && r.out == 'rc=0',
+			sprintf('%J', r));
 		unlink(script);
 	} else if (body != null) {
 		ok(sprintf('%s: the postinst names no path the test cannot relocate', name), false);
@@ -497,20 +520,20 @@ for (let pkg in PACKAGES) {
 	let script = RUN + '/postrm-' + name + '.sh';
 	writefile(script, text);
 	let r = run(script, LIVE, 'remove', true, false);
-	ok(sprintf('%s: opkg remove reloads rpcd once, quietly', name),
-		same(r.calls, [ 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
+	ok(sprintf('%s: opkg remove asks for rpcd to be refreshed once, quietly', name),
+		same(r.calls, [ 'refresh', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
 	if (!provider)
 		ok('burrow: after the state directory is gone', stat(STATE) == null);
 	r = run(script, LIVE + ' PKG_UPGRADE=0', '', true, false);
 	ok(sprintf('%s: so does apk del', name),
-		same(r.calls, [ 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
+		same(r.calls, [ 'refresh', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
 	if (provider) {
 		r = run(script, LIVE, 'remove', false, false);
 		ok(sprintf('%s: a removal leaves a stopped service stopped', name),
-			same(r.calls, [ 'rpcd reload', 'burrow running' ]) && r.out == 'rc=0', sprintf('%J', r));
+			same(r.calls, [ 'refresh', 'burrow running' ]) && r.out == 'rc=0', sprintf('%J', r));
 		r = run(script, LIVE, 'remove', true, true);
 		ok(sprintf('%s: and one held for removal alone', name),
-			same(r.calls, [ 'rpcd reload' ]) && r.out == 'rc=0' && stat(HOLD) != null, sprintf('%J', r));
+			same(r.calls, [ 'refresh' ]) && r.out == 'rc=0' && stat(HOLD) != null, sprintf('%J', r));
 	}
 	r = run(script, LIVE, 'upgrade 0.1.0-r1', true, false);
 	ok(sprintf('%s: an opkg upgrade asks nothing here (the new postinst does)', name),
@@ -528,7 +551,58 @@ for (let pkg in PACKAGES) {
 	writefile(script, relocated(body, '/bin/false', '/bin/true'));
 	r = run(script, LIVE, 'remove', true, false);
 	ok(sprintf('%s: and with an rpcd that refuses the reload', name), r.out == 'rc=0', sprintf('%J', r));
+	// The core's own postrm runs with its rpcd-refresh gone: its prerm has
+	// asked for the refresh, so rpcd is reloaded only when none is pending.
+	writefile(script, relocated(body, null, null, RUN + '/no-such-refresh'));
+	r = run(script, LIVE, 'remove', true, false);
+	ok(sprintf('%s: without rpcd-refresh, the removal reloads rpcd directly', name),
+		same(r.calls, [ 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
+	mkdir(PENDING, 0o755);
+	r = run(script, LIVE, 'remove', true, false);
+	system('rm -rf ' + PENDING);
+	ok(sprintf('%s: but not while a refresh is pending', name), same(r.calls, refresh) && r.out == 'rc=0',
+		sprintf('%J', r));
 	unlink(script);
+}
+
+// ── luci-app-burrow ──
+// Its own postinst in place of luci.mk's: LuCI's menu and module caches
+// cleared, rpcd refreshed through the core's script, never reloaded here.
+{
+	let body = script_of(ROOT + '/luci-app-burrow/Makefile', 'luci-app-burrow', 'postinst');
+	ok('luci-app-burrow has its own postinst', body != null);
+	let text = body ? relocated(body) : null;
+	ok('luci-app-burrow: the postinst names no path the test cannot relocate', body == null || text != null);
+	if (text != null) {
+		let script = RUN + '/postinst-luci.sh';
+		writefile(script, text);
+		let caches = function() {
+			writefile(LUCI + '-indexcache.abc', '');
+			mkdir(LUCI + '-modulecache', 0o755);
+			writefile(LUCI + '-modulecache/x', '');
+		};
+		caches();
+		let r = run(script, LIVE, 'configure', true, false);
+		ok('luci-app-burrow: an install asks for rpcd to be refreshed once, and reloads nothing itself',
+			same(r.calls, [ 'refresh' ]) && r.out == 'rc=0', sprintf('%J', r));
+		ok('and clears LuCI\'s menu and module caches', stat(LUCI + '-indexcache.abc') == null &&
+			stat(LUCI + '-modulecache') == null);
+		writefile(script, relocated(body, null, null, RUN + '/no-such-refresh'));
+		r = run(script, LIVE, '', true, false);
+		ok('luci-app-burrow: without rpcd-refresh, rpcd is reloaded directly', same(r.calls, [ 'rpcd reload' ]) &&
+			r.out == 'rc=0', sprintf('%J', r));
+		mkdir(PENDING, 0o755);
+		r = run(script, LIVE, '', true, false);
+		system('rm -rf ' + PENDING);
+		ok('luci-app-burrow: but not while a refresh is pending', same(r.calls, []) && r.out == 'rc=0', sprintf('%J', r));
+		writefile(script, text);
+		caches();
+		r = run(script, STAGING, '', true, false);
+		ok('luci-app-burrow: a staging root asks nothing and clears nothing', same(r.calls, []) && r.out == 'rc=0' &&
+			stat(LUCI + '-indexcache.abc') != null, sprintf('%J', r));
+		system('rm -rf ' + LUCI + '-indexcache.abc ' + LUCI + '-modulecache');
+		unlink(script);
+	}
 }
 
 if (fails) {

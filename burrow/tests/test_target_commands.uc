@@ -56,14 +56,16 @@ const SRC = [
 	...filter(tree('/../files/usr/share/ucode/burrow'), (p) => match(p, /\.uc$/)),
 	...tree('/../files/usr/share/rpcd/ucode'),
 	...tree('/../files/usr/bin'),
-	...tree('/../files/usr/libexec')
+	...filter(tree('/../files/usr/libexec'), (p) => p != '/../files/usr/libexec/burrow-rpcd-refresh')
 ];
-// Its shell: the init scripts, the hotplug hook, the migration, and the
-// maintainer scripts in the Makefile.
+// Its shell: the init scripts, the hotplug hook, the migration, the script
+// the maintainer scripts refresh rpcd with, and the maintainer scripts in
+// the Makefile.
 const SH_SRC = [
 	...tree('/../files/etc/init.d'),
 	...tree('/../files/etc/hotplug.d'),
-	...tree('/../files/etc/uci-defaults')
+	...tree('/../files/etc/uci-defaults'),
+	'/../files/usr/libexec/burrow-rpcd-refresh'
 ];
 const MK_SCRIPTS = [ 'postinst', 'prerm', 'postrm' ];
 const FLOOR = [
@@ -76,7 +78,7 @@ const FLOOR = [
 ];
 const SH_FLOOR = [
 	'/../files/etc/init.d/burrow', '/../files/etc/init.d/burrow-tunnel', '/../files/etc/hotplug.d/iface/95-burrow',
-	'/../files/etc/uci-defaults/90-burrow-migrate'
+	'/../files/etc/uci-defaults/90-burrow-migrate', '/../files/usr/libexec/burrow-rpcd-refresh'
 ];
 {
 	let gone = filter([ ...FLOOR, ...SH_FLOOR ], (f) => index([ ...SRC, ...SH_SRC ], f) < 0);
@@ -139,6 +141,8 @@ const ALLOWED = {
 	'/usr/bin/burrow-uplink': { by: 'self', why: 'shipped by this package' },
 	'/usr/libexec/burrow-publish': { by: 'self', why: 'shipped by this package' },
 	'/usr/libexec/burrow-tun': { by: 'self', why: 'shipped by this package' },
+	// The maintainer scripts refresh rpcd through it.
+	'/usr/libexec/burrow-rpcd-refresh': { by: 'self', why: 'shipped by this package' },
 	'/etc/init.d/burrow': { by: 'self', why: 'shipped by this package' },
 	// The guards' init script: the postinst enables and starts it on an
 	// upgrade that brought it.
@@ -152,14 +156,18 @@ const ALLOWED = {
 	chgrp: { by: 'busybox', why: 'busybox' },
 	chmod: { by: 'busybox', why: 'busybox' },
 	cut: { by: 'busybox', why: 'busybox' },
+	find: { by: 'busybox', why: 'busybox' },
 	grep: { by: 'busybox', why: 'busybox' },
 	ln: { by: 'busybox', why: 'busybox' },
 	lock: { by: 'busybox', why: 'busybox lock applet (OpenWrt)' },
 	'/bin/lock': { by: 'busybox', why: 'busybox lock applet (OpenWrt)' },
 	logger: { by: 'busybox', why: 'busybox' },
+	ls: { by: 'busybox', why: 'busybox' },
+	md5sum: { by: 'busybox', why: 'busybox' },
 	mkdir: { by: 'busybox', why: 'busybox' },
 	mv: { by: 'busybox', why: 'busybox' },
 	rm: { by: 'busybox', why: 'busybox' },
+	rmdir: { by: 'busybox', why: 'busybox' },
 	sed: { by: 'busybox', why: 'busybox' },
 	sync: { by: 'busybox', why: 'busybox' },
 	tr: { by: 'busybox', why: 'busybox' },

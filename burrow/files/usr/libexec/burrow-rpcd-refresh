@@ -1,0 +1,161 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Bring rpcd onto burrow's installed code, once, after the package transaction
+# that runs this. Called by the install and removal scripts of every burrow
+# package instead of reloading rpcd themselves.
+#
+# rpcd loads the burrow object, the core modules and every provider module it
+# uses once and keeps them, so after an install, an upgrade or a removal it
+# would go on answering with the code it loaded before. A reload (SIGHUP)
+# makes rpcd execute itself again in place, and with the ucode of OpenWrt
+# 24.10 and 25.12 every module file it had open stays open across that: each
+# reload leaves one open file per loaded module behind, for rpcd's whole life.
+# One upgrade of all of burrow's packages used to reload it six times; after a
+# handful of upgrades rpcd reaches its limit of open files and can load no
+# ucode object any more, LuCI's own included, until it is restarted. So:
+#
+# - One refresh per transaction. The first script that asks starts a detached
+#   job; every later one hands that job what it has to wait for, and returns.
+# - The job waits until the package manager (opkg, apk) has exited, and, when
+#   it was run from LuCI through rpcd, until the rpcd call that ran it has
+#   ended, so that its answer is not lost. Run without a package manager, it
+#   refreshes at once.
+# - It refreshes only when burrow's code differs from what rpcd was last
+#   refreshed onto by this script (its files, and the LuCI access list).
+# - When rpcd has half of its limit of open files or more in use, it is
+#   restarted instead of reloaded: that frees what earlier reloads left behind,
+#   and ends every LuCI session (users sign in again). It is noted in the
+#   system log. If the package manager is still running after wait_s
+#   seconds, the job gives up waiting and reloads, never restarts.
+#
+# Never into a staging root, and without rpcd nothing is done. Prints nothing
+# and always succeeds.
+
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+[ -x /etc/init.d/rpcd ] || exit 0
+
+state=/var/run/burrow-rpcd
+stamp=/var/run/burrow-rpcd.stamp
+rpcd=rpcd
+wait_s=1800
+
+ppid_of() { sed -n 's/^PPid:[[:space:]]*//p' "/proc/$1/status" 2>/dev/null; }
+comm_of() { cat "/proc/$1/comm" 2>/dev/null; }
+up() { cut -d. -f1 /proc/uptime; }
+# There, and not a zombie.
+alive() { [ -r "/proc/$1/stat" ] && ! grep -q '^[0-9]* (.*) Z ' "/proc/$1/stat" 2>/dev/null; }
+
+# The running rpcd: the first process of that name found. (A child it forks
+# to run a plugin's program bears its name too, only until that program
+# starts.)
+rpcd_pid() {
+	for d in /proc/[0-9]*; do
+		[ "$(comm_of "${d#/proc/}")" = "$rpcd" ] || continue
+		echo "${d#/proc/}"
+		return 0
+	done
+	return 1
+}
+
+# What rpcd would load of burrow: every file with its checksum.
+code_sig() {
+	for f in /usr/share/rpcd/ucode/burrow.uc /usr/share/rpcd/acl.d/luci-app-burrow.json \
+	         $(find /usr/share/ucode/burrow -type f 2>/dev/null | sort); do
+		[ -f "$f" ] && echo "$f $(md5sum < "$f")"
+	done | md5sum
+}
+
+# Reload rpcd, or restart it when it has half its open files in use and
+# `$1` (the wait ran out) is not 1; then remember what it was brought onto.
+refresh() {
+	pid=$(rpcd_pid) || return 0
+	sig=$(code_sig)
+	[ "$(cat "$stamp" 2>/dev/null)" = "$pid $sig" ] && return 0
+	n=$(ls "/proc/$pid/fd" 2>/dev/null | wc -l)
+	lim=$(sed -n 's/^Max open files[[:space:]]*\([0-9][0-9]*\).*/\1/p' "/proc/$pid/limits" 2>/dev/null)
+	if [ "$1" != 1 ] && [ -n "$lim" ] && [ $((n * 2)) -ge "$lim" ]; then
+		logger -t burrow "rpcd has $n of $lim files open: restarted instead of reloaded; LuCI sessions end"
+		/etc/init.d/rpcd restart
+		pid=''
+		for i in 1 2 3 4 5 6 7 8 9 10; do
+			pid=$(rpcd_pid) && break
+			sleep 1
+		done
+	else
+		/etc/init.d/rpcd reload
+	fi
+	[ -n "$pid" ] && echo "$pid $sig" > "$stamp"
+}
+
+job() {
+	trap '' HUP INT
+	self=$(exec sh -c 'echo $PPID')
+	w=$1
+	end=$(( $(up) + wait_s ))
+	late=0
+	while :; do
+		if mv "$state/again" "$state/taken" 2>/dev/null; then
+			w="$w $(cat "$state/taken")"
+			rm -f "$state/taken"
+			end=$(( $(up) + wait_s ))
+			late=0
+		fi
+		left=''
+		for p in $w; do
+			alive "$p" && left="$left $p"
+		done
+		w=$left
+		if [ -n "$w" ]; then
+			if [ "$(up)" -ge "$end" ]; then
+				late=1
+				w=''
+			else
+				sleep 1
+			fi
+			continue
+		fi
+		[ -e "$state/again" ] && continue
+		refresh "$late"
+		[ -e "$state/again" ] && continue
+		# Gone only when nothing was handed over meanwhile: a script that
+		# finds no pid file takes the job for running and leaves its pids.
+		rm -f "$state/pid"
+		rmdir "$state" 2>/dev/null && break
+		echo "$self" > "$state/pid"
+	done
+}
+
+# What to wait for: the processes this runs from, up to the outermost package
+# manager; up to rpcd (not included) when that is above, the program it runs
+# for a LuCI call included; nothing when neither is.
+waits=''
+chain=''
+p=$$
+while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+	c=$(comm_of "$p")
+	if [ "$c" = "$rpcd" ]; then
+		waits=$chain
+		break
+	fi
+	chain="$chain $p"
+	case "$c" in
+	opkg|apk) waits=$chain ;;
+	esac
+	p=$(ppid_of "$p")
+done
+
+mkdir -p "${state%/*}" 2>/dev/null
+for try in 1 2 3 4 5; do
+	if mkdir "$state" 2>/dev/null; then
+		job "$waits" </dev/null >/dev/null 2>&1 &
+		echo "$!" > "$state/pid"
+		break
+	fi
+	j=$(cat "$state/pid" 2>/dev/null)
+	if [ -n "$j" ] && ! alive "$j"; then
+		rm -rf "$state"
+		continue
+	fi
+	echo "$waits" >> "$state/again" 2>/dev/null && break
+done
+exit 0

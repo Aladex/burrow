@@ -95,7 +95,10 @@ endef
 # running), which file it could not save, which daemon did not accept the
 # reload — is logged on stderr, which is all this script keeps and passes on;
 # nothing is printed when it succeeds. A forced reinstall of opkg's is no
-# removal: kept as an upgrade (reinstalling, below), and said.
+# removal: kept as an upgrade (reinstalling, below), and said. Once the
+# cleanup has succeeded, rpcd is asked to be refreshed after the transaction
+# (rpcd-refresh, see the postinst), while this package's copy of the script
+# is still there.
 define Package/burrow/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
@@ -152,6 +155,11 @@ if reinstalling; then
 fi
 /etc/init.d/burrow stop >/dev/null 2>&1
 out=$$(/usr/bin/burrow-uplink --uninstall 2>&1 >/dev/null) || { echo "$$out" >&2; exit 1; }
+if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
+	/usr/libexec/burrow-rpcd-refresh
+elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+	/etc/init.d/rpcd reload
+fi >/dev/null 2>&1
 exit 0
 endef
 
@@ -297,10 +305,16 @@ else
 fi
 release
 trap - HUP INT TERM
-# rpcd keeps the burrow object it loaded: reloaded now that its files are gone,
-# so the page is no longer answered by the removed package. A reload rpcd
-# refuses does not fail the removal.
-[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+# rpcd keeps the burrow object it loaded: refreshed once its files are gone,
+# so the page is no longer answered by the removed package. The prerm has
+# asked for that (rpcd-refresh, which waits for the end of the transaction);
+# this package's copy of it is gone now, so only when nothing is pending is
+# rpcd reloaded here. A reload rpcd refuses does not fail the removal.
+if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
+	/usr/libexec/burrow-rpcd-refresh
+elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+	/etc/init.d/rpcd reload
+fi >/dev/null 2>&1
 exit "$$rc"
 endef
 
@@ -325,10 +339,15 @@ endef
 #
 # rpcd loads the burrow object, the core modules and every provider module it
 # uses once and keeps them, so after an install or an upgrade it would go on
-# answering with the code it loaded before. Reloaded here, on opkg (install
-# and upgrade) and on apk (post-install and post-upgrade run this same
-# script); never into a staging root, where no rpcd runs. A reload rpcd
-# refuses does not fail the install.
+# answering with the code it loaded before. Refreshed through rpcd-refresh,
+# on opkg (install and upgrade) and on apk (post-install and post-upgrade run
+# this same script); never into a staging root, where no rpcd runs. That
+# script reloads rpcd once for the whole transaction, after the package
+# manager has exited, and restarts it instead when earlier reloads have left
+# it with half its open files in use (/usr/libexec/burrow-rpcd-refresh says
+# why). Without it (never the case for this package), rpcd is reloaded here,
+# unless a refresh is already pending. A reload rpcd refuses does not fail
+# the install.
 #
 # The guards' init script (burrow-tunnel) is not optional: it is what
 # protects a process tunnel's networks from boot on. A fresh install has it
@@ -430,7 +449,11 @@ if [ "$$upgrade" = 1 ]; then
 	fi
 	[ -x "$${bin}uplink" ] && "$${bin}uplink" >/dev/null 2>&1
 fi
-[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
+	/usr/libexec/burrow-rpcd-refresh
+elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+	/etc/init.d/rpcd reload
+fi >/dev/null 2>&1
 if [ "$$upgrade" = 1 ] && [ -x /etc/init.d/burrow-tunnel ] && ! /etc/init.d/burrow-tunnel enabled; then
 	/etc/init.d/burrow-tunnel enable
 	/etc/init.d/burrow-tunnel start >/dev/null 2>&1
@@ -485,6 +508,7 @@ define Package/burrow/install
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) ./files/usr/libexec/burrow-publish $(1)/usr/libexec/burrow-publish
 	$(INSTALL_BIN) ./files/usr/libexec/burrow-tun $(1)/usr/libexec/burrow-tun
+	$(INSTALL_BIN) ./files/usr/libexec/burrow-rpcd-refresh $(1)/usr/libexec/burrow-rpcd-refresh
 
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) ./files/usr/bin/burrow-apply $(1)/usr/bin/burrow-apply

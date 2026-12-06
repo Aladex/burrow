@@ -16,6 +16,26 @@ LUCI_DESCRIPTION:=Web interface for burrow, the multi-provider VPN client: \
 LUCI_DEPENDS:=+luci-base +burrow
 LUCI_PKGARCH:=all
 
+# In place of luci.mk's own postinst, which reloads rpcd once for every LuCI
+# package installed: each reload leaves rpcd with every ucode module file it
+# had open (burrow/files/usr/libexec/burrow-rpcd-refresh says why). The same
+# menu and module caches are cleared; rpcd is refreshed through the core's
+# rpcd-refresh, once for the whole transaction and only when this package's
+# access list (or burrow's code) changed, and reloaded here only without it,
+# unless a refresh is already pending. Never into a staging root.
+define Package/luci-app-burrow/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+rm -f /tmp/luci-indexcache.*
+rm -rf /tmp/luci-modulecache/
+if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
+	/usr/libexec/burrow-rpcd-refresh
+elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+	/etc/init.d/rpcd reload
+fi >/dev/null 2>&1
+exit 0
+endef
+
 include ../../luci.mk
 
 # call BuildPackage - OpenWrt buildroot signature

@@ -36,9 +36,11 @@
 #            etc/hotplug.d, plus every *.sh in the tree. OpenWrt executes (or,
 #            for hotplug.d, sources) the contents of those directories with sh,
 #            so membership IS the claim "this is a shell script"; .sh is the
-#            extension this repository gives its tooling.
+#            extension this repository gives its tooling. And by name
+#            usr/libexec/burrow-rpcd-refresh, which the package scripts run.
 #
-#   ucode  — everything shipped under usr/bin or usr/libexec, or ending in .uc.
+#   ucode  — everything shipped under usr/bin or usr/libexec (but that one
+#            shell script), or ending in .uc.
 #
 # Both read the PAYLOAD TREES — burrow/files, luci-app-burrow/root,
 # luci-app-burrow/htdocs, and each provider's files/ and htdocs/ — and not
@@ -139,6 +141,7 @@ floor_shell() {
 	payload | while read -r f; do
 		case "$f" in
 			*/etc/init.d/*|*/etc/uci-defaults/*|*/etc/hotplug.d/*) echo "$f" ;;
+			*/usr/libexec/burrow-rpcd-refresh) echo "$f" ;;
 		esac
 	done
 	find $roots -type f -name '*.sh' -not -path '*/.git/*'
@@ -147,6 +150,7 @@ floor_shell() {
 floor_ucode() {
 	payload | while read -r f; do
 		case "$f" in
+			*/usr/libexec/burrow-rpcd-refresh) ;;
 			*/usr/bin/*|*/usr/libexec/*|*.uc) echo "$f" ;;
 		esac
 	done
@@ -164,6 +168,7 @@ classify() {
 			*/etc/uci-defaults/*) continue ;;   # floor_shell, `sh -n`
 			*/etc/hotplug.d/*)    continue ;;   # floor_shell, `sh -n`
 			*/lib/netifd/proto/*.sh) continue ;; # floor_shell (*.sh), `sh -n`
+			*/usr/libexec/burrow-rpcd-refresh) continue ;; # floor_shell, `sh -n`
 			*/usr/bin/*|*/usr/libexec/*|*.uc) continue ;; # floor_ucode, `ucode -c`
 			*.json)               continue ;;   # the "Validate all JSON" step
 			*.js)                 continue ;;   # eslint (app and provider plugins)

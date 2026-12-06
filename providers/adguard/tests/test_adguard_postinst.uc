@@ -5,8 +5,8 @@
 // package is already installed, in the shape either package manager leaves
 // (opkg's info/trusttunnel.control, OpenWrt's apk packages/trusttunnel.list)
 // or with its init script there, and says nothing otherwise; the warning
-// changes nothing else the script does (rpcd is reloaded, the install does
-// not fail), and nothing runs into a staging root.
+// changes nothing else the script does (rpcd is asked to be refreshed, the
+// install does not fail), and nothing runs into a staging root.
 //
 // Run: part of burrow/tests/run.sh.
 
@@ -48,7 +48,9 @@ function script_of(kind) {
 writefile(W + '/init.d/rpcd', '#!/bin/sh\necho "rpcd $*" >> ' + REC + '\nexit 0\n');
 writefile(W + '/init.d/burrow', '#!/bin/sh\necho "burrow $*" >> ' + REC + '\nexit 1\n');
 writefile(W + '/bin/logger', '#!/bin/sh\necho "logger $*" >> ' + REC + '\nexit 0\n');
-for (let f in [ '/init.d/rpcd', '/init.d/burrow', '/bin/logger' ])
+// The core's rpcd-refresh: records that it was asked.
+writefile(W + '/bin/rpcd-refresh', '#!/bin/sh\necho "rpcd-refresh" >> ' + REC + '\nexit 0\n');
+for (let f in [ '/init.d/rpcd', '/init.d/burrow', '/bin/logger', '/bin/rpcd-refresh' ])
 	chmod(W + f, 0o755);
 
 let raw = script_of('postinst');
@@ -58,10 +60,12 @@ if (s != null) {
 	s = replace(s, /\/lib\/apk\/packages\//g, W + '/apk/');
 	s = replace(s, /\/etc\/init\.d\//g, W + '/init.d/');
 	s = replace(s, /\/etc\/burrow/g, W + '/state');
+	s = replace(s, /\/usr\/libexec\/burrow-rpcd-refresh/g, W + '/bin/rpcd-refresh');
+	s = replace(s, /\/var\/run\/burrow-rpcd/g, W + '/pending');
 }
 let rest = (s != null) ? join('', split(s, W + '/')) : '';
 ok('the postinst is there, and every system path in it is relocated', s != null && index(rest, '/etc/') < 0 &&
-	index(rest, '/lib/') < 0, rest);
+	index(rest, '/lib/') < 0 && index(rest, '/var/') < 0 && index(rest, '/usr/libexec/') < 0, rest);
 writefile(W + '/postinst', s || 'exit 9\n');
 
 // Run it: { rc, err (stderr), rec (what the stand-ins were asked) }.
@@ -77,8 +81,8 @@ function run(env) {
 const WARN = 'the trusttunnel package is installed and conflicts with it';
 
 let r = run();
-ok('trusttunnel not installed: no warning, rpcd reloaded, success', r.rc == 0 && r.err == '' &&
-	index(r.rec, 'logger') < 0 && index(r.rec, 'rpcd reload') >= 0, r);
+ok('trusttunnel not installed: no warning, rpcd asked to be refreshed, success', r.rc == 0 && r.err == '' &&
+	index(r.rec, 'logger') < 0 && r.rec == 'rpcd-refresh\nburrow running\n', r);
 for (let c in [
 	[ 'opkg', W + '/opkg/trusttunnel.control' ],
 	[ 'apk', W + '/apk/trusttunnel.list' ],
@@ -91,7 +95,7 @@ for (let c in [
 		index(r.err, 'apk del trusttunnel') >= 0 && index(r.rec, 'logger -t burrow-adguard') >= 0 &&
 		index(r.rec, WARN) >= 0, r);
 	ok(sprintf('trusttunnel installed (%s): the rest of the postinst runs, and the install does not fail', c[0]),
-		r.rc == 0 && index(r.rec, 'rpcd reload') >= 0, r);
+		r.rc == 0 && index(r.rec, 'rpcd-refresh\n') >= 0 && index(r.rec, 'rpcd reload') < 0, r);
 	r = run('IPKG_INSTROOT=' + W + '/stage');
 	ok(sprintf('trusttunnel installed (%s), into a staging root: nothing runs, nothing said', c[0]),
 		r.rc == 0 && r.err == '' && r.rec == '', r);
