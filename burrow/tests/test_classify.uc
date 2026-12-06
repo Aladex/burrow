@@ -260,5 +260,23 @@ for (let c in [
 		fs.unlink(RTT);
 }
 
+// A process tunnel's interface (proto none, marked) is a tunnel run on top
+// of the uplinks: no uplink, never offered as a network to protect; a
+// plain proto none network on a device is neither.
+{
+	let uci = config({ proto: 'none', device: 'pv_p', burrow_tunnel: 'process', addresses: [ '172.16.219.2/32' ] });
+	let r = RT.classify_net(uci, 'x', { interface: 'x', up: true, proto: 'none', l3_device: 'pv_p' });
+	ok('classify_net: a process tunnel\'s network is a tunnel run on top of the uplinks', r.state == 'not_uplink' &&
+		index(r.why, 'tunnel') >= 0, r);
+	// The networks the page offers to steer (detect's `networks`).
+	let offered = (u) => RT.detect(u, { interface: 'pv_main', source_networks: [] }, false).networks;
+	ok('the networks offered to protect: not a process tunnel\'s', index(offered(uci), 'x') < 0 &&
+		index(offered(uci), 'lan') >= 0, offered(uci));
+	uci = config({ proto: 'none', device: 'eth3' });
+	r = RT.classify_net(uci, 'x', null);
+	ok('classify_net: proto none that is not burrow\'s is not taken for a tunnel', r.state == 'unknown', r);
+	ok('the networks offered to protect: and that one is', index(offered(uci), 'x') >= 0, offered(uci));
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL CLASSIFIER TESTS PASSED');
 exit(fails ? 1 : 0);

@@ -1035,6 +1035,17 @@ for (let rel in RELEASES) {
 	c = calls(R);
 	ok(rel + ': boot: guards that could not be published: no TUN is made, and it is logged',
 		first(c, 'tun ') < 0 && first(c, 'ip ') < 0 && first(c, 'logger') >= 0, c);
+	// A TUN that cannot be made (no address written): burrow-tun says so by
+	// its exit, and the init script logs it.
+	writefile(R + '/bin/publish', '#!/bin/sh\necho "publish $* rc=0" >> "' + R + '/calls"\nexit 0\n');
+	let noaddr = json(sprintf('%J', PROC_UCI));
+	delete noaddr.network.pv_main.addresses;
+	writefile(R + '/uci.json', sprintf('%J', noaddr));
+	r = boot_guards(R);
+	c = calls(R);
+	ok(rel + ': boot: a TUN that cannot be made: burrow-tun fails, and it is logged',
+		index(c, 'tun boot rc=1') >= 0 && first(c, 'logger') > index(c, 'tun boot rc=1'), [ c, readfile(R + '/tun.out') ]);
+	writefile(R + '/uci.json', sprintf('%J', PROC_UCI));
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL LIFECYCLE TESTS PASSED');

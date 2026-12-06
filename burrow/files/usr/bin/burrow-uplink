@@ -64,7 +64,14 @@ if (length(ARGV) > 0 && ARGV[0] == '--uninstall') {
 		fail(pr.error);
 	}
 	let res = _apply.uninstall(cursor());
+	// Last, the guard table once more (burrow.process uninstall_last): an
+	// interface event of the steps above (the engine's TUN gone, netifd's
+	// reload) runs a publication of its own, and none may leave the table
+	// loaded behind the removal.
+	let last = require('burrow.process').uninstall_last();
 	q.release();
+	if (!last.ok)
+		fail(last.error);
 	printf('%J\n', { uninstalled: true, reloaded: res.ok, failed: res.failed, removed: res.removed });
 	exit(res.ok ? 0 : 1);
 }

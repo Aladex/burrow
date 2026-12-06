@@ -25,7 +25,8 @@ const W = RUN + '/tun-test';
 if (getenv('PVT_TUN_CHILD') != '1') {
 	popen('rm -rf ' + W).close();
 	mkdir(W);
-	let p = popen('PVT_TUN_CHILD=1 BURROW_TEST_ROOT=' + W + '/root BURROW_PROC_ROOT=' + W + '/proc BURROW_SYS_ROOT=' +
+	let p = popen('PVT_TUN_CHILD=1 BURROW_TUNNEL_DIR=' + W + '/tunnel BURROW_TEST_ROOT=' + W + '/root BURROW_PROC_ROOT=' +
+		W + '/proc BURROW_SYS_ROOT=' +
 		W + '/sys BURROW_RT_TABLES=' + W + '/rt_tables ' + getenv('UCODE') + ' ' + getenv('PVT_UCODE_L') + ' -S ' +
 		sourcepath() + ' 2>&1; echo "rc=$?"', 'r');
 	let out = p.read('all');
@@ -71,8 +72,8 @@ writefile(W + '/rt_tables', '255\tlocal\n254\tmain\n253\tdefault\n0\tunspec\n101
 // user's uid by default); K.fail: an argument string that fails.
 let K;
 function reset() {
-	sh('rm -rf ' + SYS + '/* ' + V6 + '/conf/*');
-	K = { log: [], addrs: {}, rules: [], routes: [], fail: null, flags: '0x1801', owner_of_new: null };
+	sh('rm -rf ' + SYS + '/* ' + V6 + '/conf/* ' + W + '/tunnel');
+	K = { log: [], addrs: {}, rules: [], routes: [], tables: {}, fail: null, flags: '0x1801', owner_of_new: null };
 }
 function dev_put(name, o) {
 	let d = SYS + '/' + name;
@@ -148,16 +149,26 @@ T.io.ip = function(argv) {
 		let same = (x) => x.src == r.src && x.priority == r.priority && x.table == r.table && x.protocol == r.protocol;
 		if (m[1] == 'add')
 			push(K.rules, r);
+		else if (!length(filter(K.rules, same)))
+			return { code: 2, stdout: '' };	// RTNETLINK answers: No such file or directory
 		else
 			K.rules = filter(K.rules, (x) => !same(x));
 		return { code: 0, stdout: '' };
 	}
+	// A table the kernel never had a route in does not exist: ip prints an
+	// empty list, says "FIB table does not exist" on stderr and exits 2.
+	// The kernel makes it with its first route and keeps it.
 	if ((m = match(a, /^-j -4 route show table ([0-9]+)$/)))
-		return { code: 0, stdout: sprintf('%J', map(filter(K.routes, (r) => r.table == m[1]), (r) => r.json)) };
+		return { code: K.tables[m[1]] ? 0 : 2,
+			stdout: sprintf('%J', map(filter(K.routes, (r) => r.table == m[1]), (r) => r.json)) };
+	if (a == '-j -4 route show table all')
+		return { code: 0, stdout: sprintf('%J', map(K.routes, (r) => ({ ...r.json, table: r.table }))) };
 	if ((m = match(a, /^-4 route (replace|del) default dev (\S+) table ([0-9]+)$/))) {
 		K.routes = filter(K.routes, (r) => !(r.dev == m[2] && r.table == m[3]));
-		if (m[1] == 'replace')
+		if (m[1] == 'replace') {
 			push(K.routes, { dev: m[2], table: m[3], json: { dst: 'default', dev: m[2], scope: 'link', flags: [] } });
+			K.tables[m[3]] = true;
+		}
 		return { code: 0, stdout: '' };
 	}
 	return { code: 1, stdout: '' };
@@ -246,6 +257,34 @@ for (let c in [ [ 'a TAP', '0x1802', UID ], [ 'another user\'s TUN', '0x1801', 4
 	ok('ensure: a TUN made that is not persistent: refused there', r.ok === false && r.code == 'DEVICE_FAILED', r);
 }
 
+// ── a kernel that never had the instance's table (every real boot) ─────────
+{
+	reset();
+	let r = T.ensure('pv_main', WANT);
+	ok('ensure: the table does not exist yet (its routes cannot be listed): no failure, the route makes it',
+		r.ok === true && length(filter(K.routes, (x) => x.table == '101' && x.dev == 'pv_main')) == 1, [ r, K.log ]);
+	reset();
+	r = T.ensure('pv_main', { ...WANT, route: false });
+	ok('ensure: no table yet and no route asked for: nothing to take out, ready', r.ok === true &&
+		!length(filter(K.log, (l) => index(l, '-4 route ') == 0)), [ r, K.log ]);
+	// The default route of the TUN, seen in the listing of every table when
+	// its own table cannot be listed.
+	reset();
+	push(K.routes, { dev: 'pv_main', table: '101', json: { dst: 'default', dev: 'pv_main', scope: 'link', flags: [] } });
+	dev_put('pv_main', { tun_flags: '0x1801', owner: UID });
+	r = T.ensure('pv_main', { ...WANT, route: false });
+	ok('ensure: its own table not listed, every table is: the route found there is taken out', r.ok === true &&
+		!length(K.routes) && length(filter(K.log, (l) => l == '-4 route del default dev pv_main table 101')) == 1,
+		[ r, K.log ]);
+	// A default route of the TUN in another table is not one in its own.
+	reset();
+	push(K.routes, { dev: 'pv_main', table: '102', json: { dst: 'default', dev: 'pv_main', scope: 'link', flags: [] } });
+	K.tables['102'] = true;
+	r = T.ensure('pv_main', WANT);
+	ok('ensure: no table of its own yet, a default route of the TUN in another one: its own is still put', r.ok === true &&
+		length(filter(K.routes, (x) => x.table == '101' && x.dev == 'pv_main')) == 1, [ r, K.routes, K.log ]);
+}
+
 // ── a step that fails stops there ────────────────────────────────────────
 for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev pv_main mtu', 'MTU_FAILED', 'link set dev pv_main up' ],
                 [ 'link set dev pv_main up', 'LINK_FAILED', '-4 addr add' ], [ '-4 addr add', 'ADDRESS_FAILED', '-4 rule add' ],
@@ -286,6 +325,20 @@ for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev
 	reset();
 	let r = T.ensure('pv_main', { ...WANT, v4: '300.1.1.1' });
 	ok('ensure: no usable address: refused before anything', r.ok === false && r.code == 'NO_ADDRESS' && !length(K.log));
+	// A dotted quad that is no host's unicast address (a hand edit of
+	// `addresses`): this network, loopback, multicast and above, a leading
+	// zero (read as octal by some tools).
+	for (let a in [ '0.0.0.0', '0.1.2.3', '127.0.0.1', '224.0.0.1', '239.1.1.1', '240.0.0.1', '255.255.255.255',
+	                '172.016.219.2' ]) {
+		reset();
+		r = T.ensure('pv_main', { ...WANT, v4: a });
+		ok('ensure: ' + a + ' is no tunnel address: refused before anything', r.ok === false && r.code == 'NO_ADDRESS' &&
+			!length(K.log), [ r, K.log ]);
+	}
+	reset();
+	r = T.ensure('pv_main', { ...WANT, v4: '10.0.0.1' });
+	ok('ensure: 10.0.0.1 is one', r.ok === true, [ r, K.log ]);
+	reset();
 	r = T.ensure('pv_main', { ...WANT, uid: 0 });
 	ok('ensure: the engine user root: refused before anything', r.ok === false && r.code == 'NO_ENGINE_USER' &&
 		!length(K.log));
@@ -365,10 +418,86 @@ for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev
 	K.fail = 'link del';
 	ok('remove: a deletion `ip` refuses is said', T.remove('pv_two') === false);
 	K.fail = null;
+	// Another tool's rule of the same protocol number, which nothing here
+	// recorded: it is not burrow's to take.
 	push(K.rules, { priority: 10000, src: '172.16.219.9', table: '103', protocol: '' + T.RULE_PROTO });
-	ok('withdraw_all: every rule of ours goes, none of anyone else\'s', T.withdraw_all() === true &&
-		!length(filter(K.rules, (x) => x.protocol != null)) && length(filter(K.rules, (x) => x.protocol == null)) == 1,
-		K.rules);
+	ok('withdraw_all: every rule recorded as made here goes; one of the same protocol nobody here made stays',
+		T.withdraw_all() === true && !length(filter(K.rules, (x) => x.src == '172.16.219.3')) &&
+		length(filter(K.rules, (x) => x.src == '172.16.219.9')) == 1 &&
+		length(filter(K.rules, (x) => x.protocol == null)) == 1, K.rules);
+	ok('withdraw_all: and nothing is left recorded', T.withdraw_all() === true &&
+		length(filter(K.rules, (x) => x.src == '172.16.219.9')) == 1, K.rules);
+}
+
+// ── what was made, kept as recorded ──────────────────────────────────────
+// The rule of a TUN's address is keyed on what ensure recorded for the
+// interface: a change of the table or the address on a live TUN takes the
+// old rule out (and the TUN's default route in the old table), and a stop
+// that leaves the device (not the core's) still takes its rule.
+{
+	reset();
+	T.ensure('pv_main', WANT);
+	let r = T.ensure('pv_main', { ...WANT, table: '102' });
+	ok('a table change on a live TUN: the rule into the old table goes, the new one is put', r.ok === true &&
+		length(filter(K.rules, (x) => x.src == '172.16.219.2')) == 1 && length(rules_of('102')) == 1 &&
+		!length(rules_of('101')), [ r, K.rules ]);
+	ok('and its default route in the old table goes', !length(filter(K.routes, (x) => x.table == '101')) &&
+		length(filter(K.routes, (x) => x.table == '102' && x.dev == 'pv_main')) == 1, K.routes);
+	r = T.ensure('pv_main', { ...WANT, table: '102', v4: '172.16.219.7' });
+	ok('then an address change: the old address\'s rule goes too, one rule is left', r.ok === true &&
+		length(filter(K.rules, (x) => x.protocol != null)) == 1 && length(filter(K.rules, (x) => x.src == '172.16.219.7')) == 1,
+		[ r, K.rules ]);
+	// A stop that leaves the device under the name (not the core's): its
+	// rule still goes, the device stays.
+	dev_put('pv_main', { tun_flags: '0x1901', owner: UID });
+	ok('forget: the rule recorded for the interface goes, the device under the name is left',
+		T.forget('pv_main') === true && !length(filter(K.rules, (x) => x.protocol != null)) && stat(SYS + '/pv_main') != null,
+		[ K.rules, K.log ]);
+	// The recorded rule already gone (netifd's start flushed it), another
+	// rule of the same protocol into the same table from another address:
+	// that one is not the recorded one, and stays.
+	reset();
+	T.ensure('pv_main', WANT);
+	K.rules = [ { priority: 10000, src: '172.16.219.9', table: '101', protocol: '' + T.RULE_PROTO } ];
+	ok('forget: the recorded rule gone already: done, and a rule from another address into its table stays',
+		T.forget('pv_main') === true && length(K.rules) == 1 && K.rules[0].src == '172.16.219.9', [ K.rules, K.log ]);
+	// A rule of the core's from before anything was recorded (an upgrade):
+	// found in place by ensure, it is recorded from then on.
+	reset();
+	dev_put('pv_main', { tun_flags: '0x1801', owner: UID });
+	push(K.rules, { priority: 10000, src: '172.16.219.2', table: '101', protocol: '' + T.RULE_PROTO });
+	T.ensure('pv_main', WANT);
+	ok('a rule of ours found in place is recorded: the removal takes it', T.withdraw_all() === true &&
+		!length(filter(K.rules, (x) => x.protocol != null)), K.rules);
+}
+
+// ── the address, exactly ─────────────────────────────────────────────────
+// The tunnel's address with another prefix length is not the tunnel's: it
+// is taken off and the /32 put.
+{
+	reset();
+	T.ensure('pv_main', WANT);
+	K.addrs.pv_main = [ [ '172.16.219.2', 24 ] ];
+	let r = T.ensure('pv_main', WANT);
+	ok('the address with another prefix length is replaced by the /32', r.ok === true &&
+		sprintf('%J', K.addrs.pv_main) == sprintf('%J', [ [ '172.16.219.2', 32 ] ]), [ r, K.addrs.pv_main, K.log ]);
+}
+
+// ── only a process tunnel's interface ────────────────────────────────────
+// An instance of the process kind whose interface is not a process
+// tunnel's (a hand edit, another network under its name): nothing is made
+// on it.
+{
+	reset();
+	global.MOCK_UCI = {
+		burrow: { a: { '.type': 'instance', enabled: '1', interface: 'pv_a', tunnel: 'process' } },
+		network: {
+			pv_a: { '.type': 'interface', proto: 'static', device: 'pv_a', addresses: [ '172.16.219.2/32' ],
+				ip4table: '101' },
+			fa: { '.type': 'burrowtun_pv_a', interface: 'pv_a', endpoint_host: '192.0.2.10' } } };
+	let r = T.ensure_instance(cursor(), 'a', { uid: UID });
+	ok('ensure_instance: an interface that is not a process tunnel\'s: skipped, nothing made', r.ok === true &&
+		r.skipped === true && !length(K.log) && stat(SYS + '/pv_a') == null, [ r, K.log ]);
 }
 
 // ── at boot ──────────────────────────────────────────────────────────────
@@ -401,6 +530,21 @@ for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev
 		stat(SYS + '/pv_b') == null && stat(SYS + '/pv_c') == null && stat(SYS + '/wg0') == null, K.log);
 	ok('boot: one that cannot be made is said', length(failed) == 1 && failed[0].name == 'd' && failed[0].why != null,
 		failed);
+	// An operation of the instance holds its lock (the postinst's boot
+	// beside the tick): that operation puts the TUN; nothing is made here,
+	// and it is no failure.
+	reset();
+	failed = require('burrow.registration').with_instance('a', () => T.boot(cursor()), 0);
+	ok('boot: an instance whose lock an operation holds: nothing made for it, and no failure',
+		type(failed) == 'array' && !length(filter(failed, (f) => f.name == 'a')) && stat(SYS + '/pv_a') == null,
+		[ failed, K.log ]);
+	// The package is being removed: nothing is made.
+	reset();
+	T.io.uninstalling = () => true;
+	failed = T.boot(cursor());
+	T.io.uninstalling = () => false;
+	ok('boot during the package\'s removal: nothing is made, nothing failed', type(failed) == 'array' &&
+		!length(failed) && !length(K.log), [ failed, K.log ]);
 }
 
 // ── put back once netifd brought the interface up (its hotplug event) ────

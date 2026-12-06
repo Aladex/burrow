@@ -926,7 +926,7 @@ function spec(extra) {
 	let tun = function(dev, owner) {
 		sh('rm -rf ' + W + '/sys/class/net/' + dev);
 		mkdir(W + '/sys/class/net/' + dev);
-		writefile(W + '/sys/class/net/' + dev + '/tun_flags', '0x1001\n');
+		writefile(W + '/sys/class/net/' + dev + '/tun_flags', '0x1801\n');
 		writefile(W + '/sys/class/net/' + dev + '/owner', owner + '\n');
 	};
 	for (let c in [ [ 'clear', false ], [ 'disable', true ], [ 'delete', true ] ]) {
@@ -1021,7 +1021,7 @@ function spec(extra) {
 
 	// /proc that cannot be listed.
 	reset_stop();
-	tunf('0x1001', 427);
+	tunf('0x1801', 427);
 	chmod(PROC, 0);
 	r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true } }), sio());
 	chmod(PROC, 0o755);
@@ -1075,14 +1075,18 @@ function spec(extra) {
 	sh('rm -rf ' + PROC + '/804');
 	E.write_config('pv_main', G1, PARTS.toml_text);
 
-	// Which devices are the engine user's TUN.
-	for (let c in [ [ 'a TUN (0x1001)', '0x1001', 427, true ], [ 'a TUN without flags beyond IFF_TUN', '0x0001', 427, true ],
+	// Which devices are the engine user's TUN: the core's own shape (burrow.tun
+	// state): a TUN, not a TAP, persistent, single-queue, the engine user's.
+	for (let c in [ [ 'a persistent TUN (0x1801)', '0x1801', 427, true ],
+	                [ 'a TUN that is not persistent (0x1001)', '0x1001', 427, false ],
+	                [ 'a TUN without flags beyond IFF_TUN', '0x0001', 427, false ],
+	                [ 'a multi-queue TUN (0x1901)', '0x1901', 427, false ],
 	                [ 'a TAP (0x1002)', '0x1002', 427, false ], [ 'both TUN and TAP bits', '0x0003', 427, false ],
-	                [ 'a TUN of another owner', '0x1001', 1000, false ], [ 'a TUN owned by 4270', '0x1001', 4270, false ],
-	                [ 'a TUN of no owner (-1)', '0x1001', -1, false ],
+	                [ 'a TUN of another owner', '0x1801', 1000, false ], [ 'a TUN owned by 4270', '0x1801', 4270, false ],
+	                [ 'a TUN of no owner (-1)', '0x1801', -1, false ],
 	                [ 'malformed flags', 'tun', 427, 'debt' ], [ 'empty flags', '', 427, 'debt' ],
-	                [ 'flags that only read as hex after two characters', 'zz1001', 427, 'debt' ],
-	                [ 'an owner that is not a number', '0x1001', 'burrowtun', 'debt' ] ]) {
+	                [ 'flags that only read as hex after two characters', 'zz1801', 427, 'debt' ],
+	                [ 'an owner that is not a number', '0x1801', 'burrowtun', 'debt' ] ]) {
 		reset_stop();
 		tunf(c[1], c[2]);
 		r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true } }), sio());
@@ -1118,7 +1122,7 @@ function spec(extra) {
 		W + '/store ' + W + '/optlink');
 	let via = W + '/optlink/trusttunnel_client/trusttunnel_client';
 	reset_stop();
-	tunf('0x1001', 427);
+	tunf('0x1801', 427);
 	fake_proc(901, { exe: W + '/store/trusttunnel_client/trusttunnel_client', argv: [ via, '-c', config_of(G1) ] });
 	r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true } }), sio());
 	ok('stop: an engine whose binary sits under a symlinked directory is found and stopped', r.done === true &&
@@ -1130,7 +1134,7 @@ function spec(extra) {
 	for (let c in [ [ 'a binary that reads as no file', W + '/nowhere/trusttunnel_client' ],
 	                [ 'a binary renamed aside', BINARY + '.old' ] ]) {
 		reset_stop();
-		tunf('0x1001', 427);
+		tunf('0x1801', 427);
 		fake_proc(902, { exe: c[1], argv: [ D.binary, '-c', config_of(G1) ] });
 		r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true }, deadline_ms: 200 }), sio());
 		ok('stop: the engine user\'s process naming the configuration, with ' + c[0] + ', is the engine: stopped',
@@ -1144,7 +1148,7 @@ function spec(extra) {
 	                [ 'effective uid the engine user\'s, real another', { uid: [ 1000, 427, 427, 427 ] } ],
 	                [ 'no Uid line', { uidline: false } ] ]) {
 		reset_stop();
-		tunf('0x1001', 427);
+		tunf('0x1801', 427);
 		fake_proc(907, { argv: [ D.binary, '-c', config_of(G1) ], ...c[1] });
 		if (c[1].uidline === false)
 			writefile(PROC + '/907/status', 'Name:\tx\nGid:\t427\t427\t427\t427\n');
@@ -1181,7 +1185,7 @@ function spec(extra) {
 		sh('rm -rf ' + PROC + '/903');
 	}
 	reset_stop();
-	tunf('0x1001', 427);
+	tunf('0x1801', 427);
 	r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true } }), sio({ delete_tun: () => 1 }));
 	ok('stop when the TUN deletion answer is not true: a stop debt', r.debt != null, r);
 	E.write_config('pv_main', G1, PARTS.toml_text);
@@ -1262,9 +1266,9 @@ function spec(extra) {
 	// engine user's, left when it is positively another's, a debt when it
 	// cannot be told.
 	for (let c in [
-		[ 'tun_flags cannot be read', () => { tunf('0x1001', 427); chmod(W + '/sys/class/net/pv_main/tun_flags', 0); }, 'debt' ],
-		[ 'owner cannot be read', () => { tunf('0x1001', 427); chmod(W + '/sys/class/net/pv_main/owner', 0); }, 'debt' ],
-		[ 'the engine user gone from passwd', () => { tunf('0x1001', 427);
+		[ 'tun_flags cannot be read', () => { tunf('0x1801', 427); chmod(W + '/sys/class/net/pv_main/tun_flags', 0); }, 'debt' ],
+		[ 'owner cannot be read', () => { tunf('0x1801', 427); chmod(W + '/sys/class/net/pv_main/owner', 0); }, 'debt' ],
+		[ 'the engine user gone from passwd', () => { tunf('0x1801', 427);
 			writefile(W + '/root/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\n'); }, 'debt' ],
 		[ 'a device that is not a TUN (no tun_flags)', () => tunf(null, 427), 'kept' ],
 		[ 'no such device', () => sh('rm -rf ' + W + '/sys/class/net/pv_main'), 'kept' ]
@@ -1366,7 +1370,7 @@ function spec(extra) {
 	let zls = trim(sh('ls /proc/' + zpid + '/net 2>&1 >/dev/null; echo " (ls rc=$?)"'));
 	ok('a directory that opens and fails to list is at hand', zstate == 'Z' && index(zls, 'rc=0') < 0, [ zpid, zstate, zls ]);
 	reset_stop();
-	tunf('0x1001', 427);
+	tunf('0x1801', 427);
 	sh('mv ' + PROC + ' ' + PROC + '.real && ln -s /proc/' + zpid + '/net ' + PROC);
 	r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true }, deadline_ms: 200 }), sio());
 	let still = split(readfile('/proc/' + zpid + '/stat') || '', ' ')[2];
@@ -1395,7 +1399,7 @@ function spec(extra) {
 
 	// The engine user defined as root: no TUN of root's is taken as ours.
 	reset_stop();
-	tunf('0x1001', 0);
+	tunf('0x1801', 0);
 	writefile(W + '/root/etc/passwd', sprintf('burrowtun:x:0:%d::/:/bin/false\n', MYGID));
 	r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true } }), sio());
 	writefile(W + '/root/etc/passwd', 'root:x:0:0:root:/root:/bin/ash\n' +
@@ -1427,7 +1431,7 @@ function spec(extra) {
 	// root reading the file): never signalled, never done while it lives.
 	reset_stop();
 	E.write_config('pv_main', G1, PARTS.toml_text);
-	tunf('0x1001', 427);
+	tunf('0x1801', 427);
 	fake_proc(921, { uid: 0, gid: 0, argv: [ D.binary, '-c', config_of(G1) ] });
 	r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true }, deadline_ms: 200 }), sio());
 	ok('stop when a root process names the configuration: a stop debt while it lives, nothing deleted', r.debt != null &&
@@ -1497,7 +1501,7 @@ function spec(extra) {
 	unlink(odd);
 	E.write_config('pv_main', G1, PARTS.toml_text);
 	// A TUN owner or flags with a line break are not read as a number.
-	for (let c in [ [ 'an owner with a line break', '0x1001', '427\n5' ], [ 'flags with a line break', '0x1001\n0x1002', 427 ] ]) {
+	for (let c in [ [ 'an owner with a line break', '0x1801', '427\n5' ], [ 'flags with a line break', '0x1801\n0x1002', 427 ] ]) {
 		reset_stop();
 		tunf(c[1], c[2]);
 		r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true } }), sio());

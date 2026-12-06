@@ -138,15 +138,24 @@ function uid_of_pid(pid) {
 //     it; a device that exists then is cleared (link down, its IPv4
 //     addresses and routes removed, IPv6 back on);
 //   * `ifup` is a reload, then the interface down and up (/sbin/ifup);
-//   * an interface comes up when it is asked (ifup, or `auto` when the
-//     configuration first names it) and its device is present: the
-//     interface's device options applied (`mtu`, `ipv6`), the link up, then
-//     its hotplug event; it goes down (ifdown, its device gone, a change of
-//     its configuration) with the link down and IPv6 as it found it. Up
-//     again after a change of configuration, or when the device appears;
-//   * the hotplug event of an interface runs the hook's part for the core's
-//     TUN (burrow.tun ensure_iface; the hook itself is tests/
-//     test_hotplug_publish.uc's).
+//   * an interface asked up (ifup, or `auto` when the configuration first
+//     names it) whose device is present has that device claimed: the
+//     interface's device options applied (`mtu`, `ipv6`), the link up. It
+//     comes up (its hotplug event) only once the device has a carrier
+//     (interface.c interface_check_state; `none` is PROTO_FLAG_IMMEDIATE
+//     alone): a persistent TUN has one only while a process holds it, so
+//     the interface is down until the engine attaches, and it goes down
+//     (its ifdown event) whenever the engine lets go of the TUN (a stop, a
+//     rotation, a crash). After a boot or a restart of netifd with no
+//     engine there is no ifup event: the TUN's address, rule and route come
+//     back by the tick, not by the event. Released (ifdown, its device gone,
+//     a change of its configuration): the link down, IPv6 as it was found;
+//   * the hotplug event of an interface runs the hook's two parts for the
+//     core (the hook itself is tests/test_hotplug_publish.uc's): the
+//     publication (burrow-publish update) at ifup and ifdown, detached
+//     there, so it runs here once the event's caller is done (settle); and
+//     at ifup, for a process tunnel's interface, the core's TUN
+//     (burrow.tun ensure_iface).
 //
 // It puts no address, rule or route on a `proto none` interface's device.
 const BASE_IFS = { loopback: true, lan: true, guest: true, wan: true };
@@ -154,8 +163,9 @@ const KNOWN = { static: true, dhcp: true, none: true };
 const TUNC = require('burrow.tun');
 // What the kernel showed whenever netifd was asked to bring an interface up.
 let at_ifup = [];
-let NM = { rules: [], routes: [], up: {}, asked: {}, devs: {}, conf: {}, orig_v6: {}, ifindex: {}, restarts: 0,
-	cleared: [], hotplug: [] };
+let NM = { rules: [], routes: [], up: {}, claimed: {}, asked: {}, devs: {}, conf: {}, orig_v6: {}, ifindex: {},
+	restarts: 0, cleared: [], hotplug: [], pub_owed: false, pubs: [] };
+const PUBM = require('burrow.publish');
 function dev_of(c, net) {
 	return c.get('network', net, 'device');
 }
@@ -211,6 +221,7 @@ function table_id(t) {
 // The hotplug event of an interface.
 function hotplug(action, iface) {
 	push(NM.hotplug, [ action, iface ]);
+	NM.pub_owed = true;
 	if (action == 'ifup' && cursor().get('network', iface, 'burrow_tunnel') == 'process')
 		push(NM.hotplug, [ 'ensure', iface, TUNC.ensure_iface(iface, () => cursor(), 0) ]);
 }
@@ -222,6 +233,10 @@ function nm_clear(dev) {
 	q('ip -4 route flush dev ' + dev + ' table all');
 	writefile(v6_file(dev), '0');
 }
+// Whether the device has a carrier (a TUN: a process holds it).
+function carrier(dev) {
+	return trim(readfile('/sys/class/net/' + dev + '/carrier') || '') == '1';
+}
 // The device claimed: its options from the interface, the link up.
 function nm_claim(c, iface) {
 	NM.orig_v6[iface] = trim(readfile(v6_file(iface)) || '');
@@ -232,9 +247,13 @@ function nm_claim(c, iface) {
 	if (v6 != null)
 		writefile(v6_file(iface), (v6 == '0') ? '1' : '0');
 	q('ip link set dev ' + iface + ' up');
-	NM.up[iface] = true;
+	NM.claimed[iface] = true;
 	NM.ifindex[iface] = ifindex_of(iface);
-	hotplug('ifup', iface);
+}
+// The interface down (its carrier lost), the device still claimed.
+function nm_down(iface) {
+	delete NM.up[iface];
+	hotplug('ifdown', iface);
 }
 // Released: the link down, IPv6 as it was found. A device that is gone has
 // nothing to release.
@@ -244,9 +263,10 @@ function nm_release(iface) {
 		if (NM.orig_v6[iface] != null && NM.orig_v6[iface] != '')
 			writefile(v6_file(iface), NM.orig_v6[iface]);
 	}
-	delete NM.up[iface];
+	delete NM.claimed[iface];
 	delete NM.ifindex[iface];
-	hotplug('ifdown', iface);
+	if (NM.up[iface])
+		nm_down(iface);
 }
 function nm_try_up(c, iface) {
 	if (NM.up[iface] || !NM.asked[iface] || !KNOWN[c.get('network', iface, 'proto')])
@@ -254,14 +274,22 @@ function nm_try_up(c, iface) {
 	let dev = dev_of(c, iface);
 	if (dev == null || dev != iface || !NM.devs[dev] || stat('/sys/class/net/' + dev) == null)
 		return;
-	nm_claim(c, iface);
+	if (!NM.claimed[iface])
+		nm_claim(c, iface);
+	if (carrier(dev)) {
+		NM.up[iface] = true;
+		hotplug('ifup', iface);
+	}
 }
-// Devices that appeared, went away or were replaced (netlink, here read).
+// Devices that appeared, went away or were replaced, carriers gained or
+// lost (netlink, here read).
 function netifd_events() {
 	let c = cursor();
-	for (let iface in keys(NM.up))
+	for (let iface in keys(NM.claimed))
 		if (stat('/sys/class/net/' + iface) == null || ifindex_of(iface) != NM.ifindex[iface])
 			nm_release(iface);
+		else if (NM.up[iface] && !carrier(iface))
+			nm_down(iface);
 	for (let iface in own_ifaces(c))
 		nm_try_up(c, iface);
 	write_dump();
@@ -307,7 +335,7 @@ function netifd_reload() {
 	let now = own_ifaces(c);
 	for (let iface in keys(NM.conf))
 		if (index(now, iface) < 0) {
-			if (NM.up[iface])
+			if (NM.claimed[iface])
 				nm_release(iface);
 			delete NM.conf[iface];
 			delete NM.asked[iface];
@@ -325,7 +353,7 @@ function netifd_reload() {
 		}
 		if (NM.conf[iface] == null)
 			NM.asked[iface] = (c.get('network', iface, 'auto') != '0');
-		else if (NM.conf[iface] != conf && NM.up[iface])
+		else if (NM.conf[iface] != conf && NM.claimed[iface])
 			nm_release(iface);
 		NM.conf[iface] = conf;
 	}
@@ -340,7 +368,7 @@ function netifd_reload() {
 // nothing here asks for. Its start flushes every policy rule.
 function netifd_restart() {
 	NM.restarts++;
-	for (let iface in keys(NM.up))
+	for (let iface in keys(NM.claimed))
 		nm_release(iface);
 	for (let f in [ '-4', '-6' ]) {
 		q('ip ' + f + ' rule flush');
@@ -359,7 +387,7 @@ function netifd_restart() {
 function netifd_ifup(iface) {
 	netifd_reload();
 	push(at_ifup, { iface: iface, guarded: guarded_in_kernel(), rules: steer_in_kernel(), engines: engine_pids() });
-	if (NM.up[iface])
+	if (NM.claimed[iface])
 		nm_release(iface);
 	NM.asked[iface] = true;
 	nm_try_up(cursor(), iface);
@@ -368,18 +396,38 @@ function netifd_ifup(iface) {
 }
 function netifd_ifdown(iface) {
 	NM.asked[iface] = false;
-	if (NM.up[iface])
+	if (NM.claimed[iface])
 		nm_release(iface);
 	write_dump();
 	return true;
 }
-// A reload some module asked of netifd through ubus (the stub records it).
+// A claimed device with no carrier while an engine runs: the engine is
+// still attaching (it runs on its own, as under procd).
+function attaching() {
+	if (!length(engine_pids()))
+		return false;
+	for (let iface in keys(NM.claimed))
+		if (!NM.up[iface] && !carrier(iface))
+			return true;
+	return false;
+}
+// A reload some module asked of netifd through ubus (the stub records it),
+// the events since, then what the hook's detached publications did.
 function settle_asked() {
 	if (stat(E2E + '/reload-asked') != null) {
 		sh('rm -f ' + E2E + '/reload-asked');
 		netifd_reload();
 	}
 	netifd_events();
+	for (let i = 0; i < 20 && attaching(); i++) {
+		sleep(100);
+		netifd_events();
+	}
+	for (let i = 0; i < 5 && NM.pub_owed; i++) {
+		NM.pub_owed = false;
+		push(NM.pubs, PUBM.publish('update'));
+		netifd_events();
+	}
 }
 // A method of rpcd, called as the page calls it.
 function rpc(method, args) {
@@ -579,10 +627,14 @@ function tun_l3(dev, table) {
 	let guest_route = () => sh('ip -4 route get 198.51.100.7 from 192.168.2.2 iif br-guest');
 	let before = tx();
 	let l3 = tun_l3(iface, 'pv_main');
-	ok('someone else\'s device by that name: netifd brings the interface up on it, the core puts nothing on it',
-		NM.up[iface] === true && l3.addr == null && !l3.route &&
-		length(filter(NM.hotplug, (h) => h[0] == 'ensure' && h[1] == iface && h[2].ok === false &&
-			h[2].code == 'FOREIGN_DEVICE')) >= 1, [ l3, NM.hotplug ]);
+	ok('someone else\'s device by that name, which no process holds: netifd claims it, the interface stays down ' +
+		'(no carrier), and the core puts nothing on it', NM.claimed[iface] === true && NM.up[iface] !== true &&
+		l3.addr == null && !l3.route, [ l3, NM.up, NM.claimed ]);
+	// What the hook's ensure answers for it, were the interface to come up
+	// on it (a process of root's holding it).
+	let fe = TUNC.ensure_iface(iface, () => cursor(), 0);
+	ok('and the hook\'s ensure on it refuses it as foreign, nothing put', fe.ok === false && fe.code == 'FOREIGN_DEVICE' &&
+		tun_l3(iface, 'pv_main').addr == null, fe);
 	ok('and the guest\'s traffic does not leave through it: only the floor of its table',
 		!guest_ping('198.51.100.7') && tx() == before && index(guest_route(), 'dev ' + iface) < 0 &&
 		index(sh('ip -4 route show table pv_main'), 'blackhole default') >= 0,
@@ -736,16 +788,39 @@ function one_candidate(on) {
 	c.commit('burrow');
 	r = rpc('apply', { instance: 'last' });
 	ok('one more connected, for the removal', r.state == 'success' && guest_ping('198.51.100.7'), r);
-	// What burrow-uplink --uninstall does after it quiesced the daemon: the
-	// process tunnels first, then the rest of the package's configuration.
+	// What burrow-uplink --uninstall does: the removal hold set, the daemon
+	// quiesced, the process tunnels first, then the rest of the package's
+	// configuration.
+	COM.hold_for_uninstall();
+	NM.pubs = [];
 	let pu = P.uninstall(cursor());
 	ok('the removal of the process tunnels succeeds', pu.ok === true, pu);
+	// The engine let go of the TUN: netifd's ifdown event, and the hook's
+	// publication behind the removal's (its lock). Under the hold it
+	// publishes the removal's: nothing is claimed again, no table loaded.
+	settle_asked();
+	ok('the engine gone, netifd sent ifdown, and the hook\'s publication ran',
+		!length(engine_pids()) && length(filter(NM.hotplug, (h) => h[0] == 'ifdown' && h[1] == li)) >= 1 &&
+		length(NM.pubs) >= 1, [ NM.hotplug, NM.pubs ]);
+	ok('the hook\'s publication during the removal loads no guard table', !table_loaded(),
+		[ NM.pubs, sh('nft list table inet burrow') ]);
+	// Until the configuration is taken back, the guest's steering rule
+	// still sends it into the instance's table, where only the floor is:
+	// nothing of it reaches the WAN.
+	let eth1_tx = () => int(trim(readfile('/sys/class/net/eth1/statistics/tx_packets') || '-1'));
+	let tx0 = eth1_tx();
+	ok('between the engine\'s stop and the configuration taken back the guest reaches nothing, nothing of it on the WAN',
+		!guest_ping('198.51.100.7') && !guest_ping('198.51.100.7') && eth1_tx() == tx0,
+		[ tx0, eth1_tx(), sh('ip -4 rule show'), sh('ip -4 route show table pv_last') ]);
 	let au = require('burrow.apply').uninstall(cursor());
 	settle_asked();
 	netifd_reload();
+	settle_asked();
 	ok('and the package\'s configuration is taken back', au.ok === true, au);
+	let ul = P.uninstall_last();
+	ok('the removal\'s last step, one more publication, goes through', ul.ok === true, ul);
 	ok('the removal leaves no engine, no TUN', !length(engine_pids()) && !tun_exists(li));
-	ok('no guard table', !table_loaded(), sh('nft list tables'));
+	ok('no guard table, after every event of the removal', !table_loaded(), sh('nft list tables'));
 	let rules = sh('ip -4 rule show') + sh('ip -6 rule show');
 	ok('no rule of the package', index(rules, 'br-guest') < 0 && index(rules, 'pv_') < 0, rules);
 	ok('no route of the package', index(sh('ip -4 route show table all'), 'pv_') < 0 &&
@@ -766,6 +841,7 @@ function one_candidate(on) {
 		index(sh('grep -rl pw-e2e-31c7a0 ' + TD + ' 2>/dev/null'), TD) < 0, files);
 	printf('       (left in the run directory: %s)\n', join(' ', map(files, (f) => replace(f, TD + '/', ''))));
 	ok('the WAN still reaches its default route', index(sh('ip -4 route show default'), 'dev eth1') >= 0);
+	sh('rm -f ' + COM.UNINSTALL_MARK);
 }
 
 printf('\n%d passed, %d failed\n', passes, fails);

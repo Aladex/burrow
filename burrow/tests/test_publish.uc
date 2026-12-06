@@ -272,6 +272,9 @@ PUB.io.sleep = function(ms) {
 	});
 };
 PUB.io.delete_tun = function(dev) { push(svc_calls, 'deltun ' + dev); return true; };
+PUB.io.forget_tun = function(iface) { push(svc_calls, 'forget ' + iface); return true; };
+let removal_held = false;    // the package's removal hold (burrow.common uninstall_held)
+PUB.io.uninstalling = () => removal_held;
 PUB.io.stop_deadline_ms = 300;
 
 const TUNNEL_DIR = getenv('BURROW_TUNNEL_DIR');
@@ -1034,6 +1037,8 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	ok('disabled: the engine is stopped, every configuration deleted, the ownership record gone',
 		procd.pv_main == null && stat(i5.argv[2]) == null && own().pv_main == null, [ procd, own() ]);
 	ok('and the claims are released in the same publication', !has(kernel, '"br-guest"'), [ r, kernel ]);
+	ok('and the rule the core made for its address is taken out, whatever sits under the name',
+		has_call('forget pv_main'), svc_calls);
 
 	// A full table that does not load: the minimal one admits no engine.
 	reset();
@@ -1057,6 +1062,62 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	put_intent('pv_main', { run: false, teardown: 'delete' });
 	PUB.publish('uninstall');
 	ok('uninstall: the engine is stopped and the service deleted', procd.pv_main == null && has_call('delete'), svc_calls);
+
+	// The removal is final. Once the package is being removed, a
+	// publication asked for afterwards (the hotplug hook's update when
+	// netifd sends the tunnel's ifdown, a boot) claims nothing again, the
+	// instance still enabled and listing its network.
+	removal_held = true;
+	for (let m in [ 'update', 'boot' ]) {
+		r = PUB.publish(m);
+		ok('after the removal, a publication asked as ' + m + ' claims nothing again: no table, no engine',
+			r.ok && r.mode == 'uninstall' && kernel == null && procd.pv_main == null && !pubstate().published,
+			[ r, kernel, procd ]);
+	}
+	removal_held = false;
+
+	// The hold set while the engine runs, and the hook's update first
+	// (before the removal's own publication): it is a removal's publication.
+	// The engine is stopped while the guest is still guarded (the table procd
+	// was set under holds its claim), and the claim stays, the guest cut off,
+	// until the removal has asked for the engine's teardown; its publication
+	// then releases it and deletes the table. No moment where the guest is
+	// unguarded and the engine runs.
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	PUB.publish('update');
+	ok('before the removal: the engine runs and the guest is guarded', procd.pv_main != null && pub('br-guest', 'pv_main'),
+		[ procd, kernel ]);
+	removal_held = true;
+	svc_calls = [];
+	r = PUB.publish('update');
+	ok('the removal held, the hook\'s update first: the engine is stopped while the guest is guarded',
+		r.mode == 'uninstall' && procd.pv_main == null && kernel_at_set != null && has(kernel_at_set, '"br-guest"'),
+		[ r, svc_calls, kernel_at_set ]);
+	ok('and the guest stays guarded, forwarding nowhere, until the removal asks for the teardown',
+		r.ok && guarded(kernel, 'br-guest') && !has(kernel, '"br-guest" . "pv_main"'), [ r, kernel ]);
+	put_intent('pv_main', { run: false, teardown: 'delete' });
+	r = PUB.publish('uninstall');
+	ok('the removal\'s publication then releases it and deletes the table', r.ok && kernel == null, [ r, kernel ]);
+	r = PUB.publish('update');
+	ok('and a hook\'s update after it changes nothing: nothing claimed, no engine',
+		r.ok && kernel == null && procd.pv_main == null && !pubstate().published, [ r, kernel ]);
+
+	// No activation is committed during the removal.
+	reset();
+	removal_held = false;
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	let ps0 = pubstate();
+	removal_held = true;
+	r = PUB.commit_activation('main', ps0.instances.main.last_safe_claims, 'pv_main', ps0.epoch);
+	ok('an activation asked for during the removal is refused, and commits nothing',
+		r.ok === false && index(r.why, 'removed') >= 0 && pubstate().instances.main.activated_epoch == null, [ r, pubstate() ]);
+	removal_held = false;
 }
 
 // ── a cold boot, before netifd ───────────────────────────────────────────

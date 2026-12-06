@@ -645,6 +645,47 @@ function nothing_owed() {
 	unlink(ROT.UNINSTALL_MARK);
 }
 
+// ── 7a. its last step: the guard table once more ─────────────────────────
+// After the configuration is taken back the program publishes once more in
+// uninstall mode (burrow.process uninstall_last), and a failure there fails
+// the removal. burrow.process is a stand-in here that records what it is
+// asked, ahead of the real module on the search path.
+{
+	let fake = STATE + '/fakemods';
+	let rec = STATE + '/process-calls';
+	system('mkdir -p ' + fake + '/burrow');
+	writefile(fake + '/burrow/process.uc', "'use strict';\nimport { readfile, writefile } from 'fs';\n" +
+		"const REC = '" + rec + "';\n" +
+		"function note(w) { writefile(REC, (readfile(REC) || '') + w + '\\n'); }\n" +
+		"return { io: {}, uninstall: function() { note('uninstall'); return { ok: true }; },\n" +
+		"\tuninstall_last: function() { note('last'); return (getenv('FAKE_LAST_FAILS') == '1') ?\n" +
+		"\t\t{ ok: false, error: 'the guard table could not be taken back: nft refused' } : { ok: true }; } };\n");
+	let run = function(fails) {
+		populate();
+		writefile(UBUS_OK, '');
+		unlink(rec);
+		let cfgfile = STATE + '/uninstall-uci.json';
+		writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
+		let p = popen('FAKE_LAST_FAILS=' + (fails ? '1' : '0') + ' BURROW_MOCK_UCI=' + cfgfile + ' ' +
+			(getenv('UCODE') || 'ucode') + " -L '" + fake + "/*.uc' " + (getenv('PVT_UCODE_L') || '') + ' -- ' +
+			getenv('PVT_TESTS') + '/../files/usr/bin/burrow-uplink --uninstall 2>/dev/null; echo "rc=$?"', 'r');
+		let out = p ? trim(p.read('all') || '') : '';
+		if (p)
+			p.close();
+		unlink(cfgfile);
+		unlink(UBUS_OK);
+		unlink(ROT.UNINSTALL_MARK);
+		return { out: out, calls: split(trim(readfile(rec) || ''), '\n') };
+	};
+	let r = run(false);
+	ok('the removal publishes once more last, after the process tunnels and the configuration',
+		join(' ', r.calls) == 'uninstall last' && match(r.out, /"uninstalled": true/) && match(r.out, /rc=0$/), r);
+	r = run(true);
+	ok('a last publication that fails fails the removal, saying why', match(r.out, /"uninstalled": false/) &&
+		index(r.out, 'nft refused') >= 0 && match(r.out, /rc=1$/), r);
+	system('rm -rf ' + fake + ' ' + rec);
+}
+
 // ── 7b. the program with no instance, and with only `main` ────────────────
 // No instance is special and none ships, so the removal may meet a config
 // with none at all (the objects of instances deleted by hand still out

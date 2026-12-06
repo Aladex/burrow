@@ -5,7 +5,9 @@
 //
 // publish(mode), mode 'boot', 'update' or 'uninstall', under one lock that
 // nothing else is taken inside of (no provider call, no network, no other
-// lock), in this order:
+// lock). While the package is being removed (burrow.common uninstall_held)
+// every publication is an uninstall one, whatever mode is asked: the
+// removal is final. In this order:
 //
 //   1. Inputs: the committed configuration, every process instance's
 //      intent.json, pubstate.json and the ownership record tunnels.json.
@@ -122,6 +124,10 @@ const io = {
 		return null;
 	},
 	now: time,
+	// Whether the package is being removed (burrow.common uninstall_held).
+	uninstalling: function() {
+		return _common.uninstall_held();
+	},
 	// procd's view of the engines service: { <iface>: { running, pid,
 	// command, respawn } }, an empty object when the service has none, or
 	// null when procd could not be asked.
@@ -158,6 +164,10 @@ const io = {
 	// Deletes the TUN `dev` and the rules the core made for its address
 	// (burrow.tun remove).
 	delete_tun: function(dev) { return require('burrow.tun').remove(dev); },
+	// The rule the core made for interface `iface`'s address taken out (a
+	// disable or a delete that leaves the device under the name: not the
+	// core's to delete). Bool.
+	forget_tun: function(iface) { return require('burrow.tun').forget(iface); },
 	// What device `dev` is to the engine user `uid` (burrow.engine tun_state).
 	tun_state: function(dev, uid) { return E.tun_state(dev, uid); },
 	// How long an engine gets to exit before TERM, in ms.
@@ -563,6 +573,8 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 			delete inst.engine;
 		}
 		if (spec.teardown == 'disable' || spec.teardown == 'delete') {
+			if (io.forget_tun(iface) !== true)
+				_common.log(sprintf('%s: the rule of its address could not be taken out', iface));
 			delete own[iface];
 			released = true;
 		} else if (type(own[iface]) == 'object') {
@@ -586,8 +598,9 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 	// A process instance that is not admitted and whose intent asks for a
 	// teardown (disabled, deleted, cleared, signed out, or changing its
 	// account), with something of it left that no engine record names: a
-	// configuration, or (disable, delete) the TUN of its interface, the
-	// engine user's. Its engine may never have run: a Connect that failed
+	// configuration, its ownership record (an engine stopped earlier without
+	// a teardown, its TUN already gone), or (disable, delete) the TUN of its
+	// interface, the engine user's. Its engine may never have run: a Connect that failed
 	// after the interface came up. That TUN is its own (the core made it,
 	// for this interface: burrow.tun): deleted as an owned one.
 	for (let n, s in procs) {
@@ -606,7 +619,7 @@ function engines_phase(ps, procs, starts, own, mode, now, pre) {
 		let tun = (gone_tun && user.why == null) ? io.tun_state(iface, user.uid) : 'absent';
 		if (gone_tun)
 			adopt[iface] = true;
-		if (!candidates[iface] && (E.has_configs(iface) !== false || tun == null || tun == 'ours'))
+		if (!candidates[iface] && (E.has_configs(iface) !== false || owned(own, iface) || tun == null || tun == 'ours'))
 			candidates[iface] = true;
 	}
 	let stops = [];
@@ -850,6 +863,13 @@ let finish;
 // log only: the publication is the same whoever asks). Returns { ok, mode,
 // loaded: 'full'|'fallback'|'noop'|'deleted'|'none', epoch, error? }.
 function publish_locked(mode, opts) {
+	// The package is being removed: whoever asks (the hotplug hook's update
+	// when netifd sends a stopped tunnel's ifdown, a boot before a removal
+	// is retried), the publication is the removal's. Nothing is claimed
+	// again and no engine admitted; what is still claimed is released once
+	// its engine is gone, as on uninstall, and the table goes with it.
+	if (mode != 'uninstall' && io.uninstalling())
+		mode = 'uninstall';
 	let uci = cursor();
 	// Unknown state is repaired below (repair_pubstate), never read as none.
 	let rd = read_pubstate();
@@ -1254,6 +1274,8 @@ function commit_activation(name, claims, tun, epoch) {
 	if (!lock)
 		return { ok: false, why: 'another publication holds the lock' };
 	return _common.holding(lock, function() {
+		if (io.uninstalling())
+			return { ok: false, why: 'the package is being removed' };
 		let rd = read_pubstate();
 		if (rd.state == 'unknown')
 			return { ok: false, why: rd.why };

@@ -1628,6 +1628,17 @@ for (let v in [ null, '', 'custom', 'nosuch' ]) {
 	P.io.withdraw_tun_rules = () => { withdrawn++; return false; };
 	ok('a rule that cannot be taken out is said, not a reason to keep the package', P.uninstall(u()).ok === true);
 	P.io.withdraw_tun_rules = function() { withdrawn++; return true; };
+	// The removal's last step: one more publication in uninstall mode, its
+	// failure the removal's.
+	let asked = 0;
+	let real_pu = P.io.publish_uninstall;
+	P.io.publish_uninstall = () => { asked++; return real_pu(); };
+	r = P.uninstall_last();
+	ok('the removal\'s last step publishes once more in uninstall mode', r.ok === true && asked == 1, [ r, asked ]);
+	P.io.publish_uninstall = () => ({ ok: false, error: 'nft refused' });
+	r = P.uninstall_last();
+	ok('and a publication that fails fails the removal, saying why', r.ok === false && index(r.error, 'nft refused') >= 0, r);
+	P.io.publish_uninstall = real_pu;
 }
 
 // ── the TUN the core cannot make ─────────────────────────────────────────
@@ -2203,6 +2214,9 @@ function resume(commit) {
 		'written, and the removal\'s part goes through', !length(publish_jobs()) && !P.claims_owed(u()) &&
 		counts.nft == 0 && counts.service_list == 0 && counts.service_set == 0 && stat(PUB.PUBSTATE) == null &&
 		un.ok === true, [ counts, un ]);
+	un = P.uninstall_last();
+	ok('and its last step asks nothing of nft or procd either', un.ok === true && counts.nft == 0 &&
+		counts.service_list == 0 && counts.service_set == 0 && stat(PUB.PUBSTATE) == null, [ counts, un ]);
 
 	// The same router with a state left that cannot be read: one
 	// publication repairs it, then nothing more is owed.
@@ -2783,6 +2797,30 @@ function resume(commit) {
 // answer the files after this one; the records here are this file's.
 no_api();
 sh('rm -rf ' + STATE + '/registrations.json ' + STATE + '/accounts/acc1.* ' + RUN + '/burrow_servers_fakeproc*');
+
+// ── what counts as the interface written for the allocation ─────────────
+// Every option this version writes is part of it: an interface that lacks
+// one (its device, IPv6 off) is written again, not taken as it is.
+{
+	const A = { v4: '172.16.219.2' };
+	const FULL = { '.type': 'interface', proto: 'none', burrow_tunnel: 'process', device: 'pv_w', ipv6: '0',
+		addresses: [ '172.16.219.2/32' ] };
+	for (let c in [ [ 'everything this version writes', {}, true ], [ 'no device', { device: null }, false ],
+	                [ 'another device', { device: 'eth0' }, false ], [ 'no ipv6 0', { ipv6: null }, false ],
+	                [ 'ipv6 1', { ipv6: '1' }, false ], [ 'another address', { addresses: [ '172.16.219.3/32' ] }, false ],
+	                [ 'no mark', { burrow_tunnel: null }, false ], [ 'a private key', { private_key: 'k' }, false ] ]) {
+		let sec = { ...FULL };
+		for (let k, v in c[1]) {
+			if (v == null)
+				delete sec[k];
+			else
+				sec[k] = v;
+		}
+		global.MOCK_UCI = { network: { pv_w: sec } };
+		ok('process_iface_written: ' + c[0] + ': ' + (c[2] ? 'written' : 'not written'),
+			R.process_iface_written(cursor(), 'pv_w', A) === c[2], sec);
+	}
+}
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL PROCESS APPLY TESTS PASSED');
 exit(fails ? 1 : 0);

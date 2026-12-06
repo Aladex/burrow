@@ -49,9 +49,13 @@
 // that is not ours: one that replaces the TUN gets nothing, and the table
 // holds only its floor.
 //
-// remove() deletes the TUN (the publisher's stop has established it is
-// ours) and the rules made for its addresses; withdraw_all() every rule of RULE_PROTO (the package's
-// removal). The address and the route go with the device.
+// What ensure made for an interface's address (its source and table) is
+// recorded, and only that is taken out again: by ensure when the table or
+// the address changed, by forget() at a stop that leaves the device, by
+// remove() with the TUN (the publisher's stop has established it is ours),
+// by withdraw_all() at the package's removal. A rule of the same protocol
+// number nothing here recorded is someone else's. The address and the
+// route go with the device.
 //
 // BURROW_SYS_ROOT and BURROW_PROC_ROOT relocate /sys and /proc for the
 // tests; io.ip is what runs `ip`.
@@ -60,7 +64,7 @@
 
 'use strict';
 
-import { readfile, writefile, lstat, stat, error } from 'fs';
+import { readfile, writefile, lstat, stat, error, mkdir, unlink, lsdir } from 'fs';
 
 const _common = require('burrow.common');
 
@@ -78,8 +82,34 @@ const IFF_UP = 0x1;
 const io = {
 	// { code, stdout } of `ip` with these arguments.
 	ip: function(argv) { return _common.run_ip(argv); },
-	log: function(msg) { _common.log(msg); }
+	log: function(msg) { _common.log(msg); },
+	// Whether the package is being removed (burrow.common uninstall_held).
+	uninstalling: function() { return _common.uninstall_held(); }
 };
+
+// What the core made for each interface's address, so that what it takes
+// out is what it made and nothing else of the same protocol number: one
+// file per interface, { src, table }, in the guards' run directory (tmpfs:
+// gone at a reboot, like the rules themselves).
+function rec_dir() {
+	return (getenv('BURROW_TUNNEL_DIR') || '/tmp/burrow-tunnel') + '/tun-rules';
+}
+
+function rec_read(iface) {
+	let raw = readfile(rec_dir() + '/' + iface + '.json');
+	let v = null;
+	try { v = (raw != null) ? json(raw) : null; } catch (e) { v = null; }
+	return (type(v) == 'object' && type(v.src) == 'string' && type(v.table) == 'int') ? v : null;
+}
+
+function rec_write(iface, src, table) {
+	let d = rec_dir();
+	if (stat(d) == null) {
+		mkdir(getenv('BURROW_TUNNEL_DIR') || '/tmp/burrow-tunnel', 0o710);
+		mkdir(d, 0o700);
+	}
+	return _common.atomic_write(d + '/' + iface + '.json', sprintf('%J\n', { src: src, table: table }), 0o600);
+}
 
 function sys_root() {
 	return getenv('BURROW_SYS_ROOT') || '/sys';
@@ -149,13 +179,17 @@ function ip_json(argv) {
 	}
 }
 
+// A host's unicast IPv4 address, written plainly: four octets without a
+// leading zero (read as octal by some tools), not this network (0/8), not
+// loopback (127/8), not multicast or above (224/3).
 function valid_v4(a) {
-	if (type(a) != 'string' || !match(a, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/))
+	if (type(a) != 'string' || !match(a, /^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$/))
 		return false;
-	for (let o in split(a, '.'))
-		if (int(o) > 255)
+	let o = map(split(a, '.'), (x) => int(x));
+	for (let x in o)
+		if (x > 255)
 			return false;
-	return true;
+	return o[0] != 0 && o[0] != 127 && o[0] < 224;
 }
 
 // The number of routing table `t` (a number, or a name rt_tables lists), or
@@ -173,6 +207,17 @@ function same_table(t, id) {
 
 function is_ours_rule(r) {
 	return type(r) == 'object' && ('' + r.protocol) === ('' + RULE_PROTO);
+}
+
+// The rule of address `src` into table `tid` made here, taken out if it is
+// in `rules` (the kernel's listing). Bool: false when `ip` refused.
+function rule_out(rules, src, tid) {
+	for (let r in rules)
+		if (is_ours_rule(r) && r.priority === ADDR_PRIORITY && r.src == src && (r.srclen == null || r.srclen === 32) &&
+		    same_table(r.table, tid))
+			return ip_ok([ '-4', 'rule', 'del', 'from', src + '/32', 'lookup', '' + tid, 'priority', '' + ADDR_PRIORITY,
+				'protocol', '' + RULE_PROTO ]);
+	return true;
 }
 
 function fail(code, why) {
@@ -271,6 +316,25 @@ function ensure(iface, want) {
 	let rules = ip_json([ '-4', 'rule', 'show' ]);
 	if (rules == null)
 		return fail('RULE_FAILED', 'the routing rules cannot be read');
+	// What was recorded for this interface and is not what is wanted now (a
+	// table or an address changed on a live TUN): its rule, and its default
+	// route in a table that is no longer its own, taken out.
+	let rec = rec_read(iface);
+	if (rec != null && (rec.src != want.v4 || rec.table !== tid)) {
+		if (!rule_out(rules, rec.src, rec.table))
+			return fail('RULE_FAILED', 'the rule of an old address (' + rec.src + ') could not be taken out');
+		if (rec.table !== tid && index([ 253, 254, 255 ], rec.table) < 0) {
+			for (let r in (ip_json([ '-4', 'route', 'show', 'table', '' + rec.table ]) || []))
+				if (type(r) == 'object' && r.dst == 'default' && r.dev == iface &&
+				    !ip_ok([ '-4', 'route', 'del', 'default', 'dev', iface, 'table', '' + rec.table ]))
+					return fail('ROUTE_FAILED', 'the default route into the old table ' + rec.table + ' could not be taken out');
+		}
+		rules = ip_json([ '-4', 'rule', 'show' ]);
+		if (rules == null)
+			return fail('RULE_FAILED', 'the routing rules cannot be read');
+	}
+	// Stale rules of this table (the table is this instance's alone): one of
+	// another address taken out.
 	let rule = false;
 	for (let r in rules) {
 		if (!is_ours_rule(r) || r.priority !== ADDR_PRIORITY || !same_table(r.table, tid))
@@ -286,8 +350,20 @@ function ensure(iface, want) {
 	if (!rule && !ip_ok([ '-4', 'rule', 'add', 'from', want.v4 + '/32', 'lookup', '' + tid, 'priority',
 	    '' + ADDR_PRIORITY, 'protocol', '' + RULE_PROTO ]))
 		return fail('RULE_FAILED', 'the rule from ' + want.v4 + ' into table ' + want.table + ' could not be put');
-	// 6. The default route into its table.
+	// Recorded once it is there (also one found in place, made before
+	// anything was recorded).
+	let r0 = rec_read(iface);
+	if ((r0 == null || r0.src != want.v4 || r0.table !== tid) && !rec_write(iface, want.v4, tid))
+		return fail('RULE_FAILED', 'what was made for ' + iface + ' could not be recorded');
+	// 6. The default route into its table. A table the kernel never had a
+	// route in does not exist, and ip refuses to list it (every boot, before
+	// netifd puts the floor route): its routes are then read from the
+	// listing of every table, where it has none.
 	let routes = ip_json([ '-4', 'route', 'show', 'table', '' + tid ]);
+	if (routes == null) {
+		let all = ip_json([ '-4', 'route', 'show', 'table', 'all' ]);
+		routes = (all == null) ? null : filter(all, (r) => type(r) == 'object' && same_table(r.table, tid));
+	}
 	if (routes == null)
 		return fail('ROUTE_FAILED', 'the routes of table ' + want.table + ' cannot be read');
 	let route = false;
@@ -302,45 +378,45 @@ function ensure(iface, want) {
 	return { ok: true, created: created };
 }
 
-// The rules of RULE_PROTO whose source is one of `addrs` (all of them when
-// `addrs` is null) taken out. Bool.
-function drop_rules(addrs) {
-	let rules = ip_json([ '-4', 'rule', 'show' ]);
-	if (rules == null)
+// The rule recorded for interface `iface` taken out, and the record. Bool.
+function forget(iface) {
+	if (!dev_ok(iface))
 		return false;
-	let ok = true;
-	for (let r in rules) {
-		if (!is_ours_rule(r) || type(r.src) != 'string' || (addrs != null && index(addrs, r.src) < 0))
-			continue;
-		let argv = [ '-4', 'rule', 'del', 'from', r.src + '/' + (r.srclen ?? 32), 'priority', '' + r.priority,
-			'protocol', '' + RULE_PROTO ];
-		if (r.table != null)
-			push(argv, 'lookup', '' + r.table);
-		if (!ip_ok(argv))
-			ok = false;
+	let rec = rec_read(iface);
+	let path = rec_dir() + '/' + iface + '.json';
+	if (rec == null) {
+		unlink(path);
+		return true;
 	}
-	return ok;
+	let rules = ip_json([ '-4', 'rule', 'show' ]);
+	if (rules == null || !rule_out(rules, rec.src, rec.table))
+		return false;
+	unlink(path);
+	return true;
 }
 
-// Deletes device `dev` and the rules made here for its addresses. The
-// caller has established that it is the engine user's TUN (the engine's
-// stop, through tun_state). True when `ip` deleted it.
+// Deletes device `dev` and the rule made here for its address. The caller
+// has established that it is the engine user's TUN (the engine's stop,
+// through tun_state). True when `ip` deleted it.
 function remove(dev) {
 	if (!dev_ok(dev))
 		return false;
-	let addrs = [];
-	for (let l in (ip_json([ '-4', 'addr', 'show', 'dev', dev ]) || []))
-		for (let a in ((type(l) == 'object' && type(l.addr_info) == 'array') ? l.addr_info : []))
-			if (type(a) == 'object' && a.family == 'inet' && valid_v4(a.local))
-				push(addrs, a.local);
-	if (length(addrs) && !drop_rules(addrs))
-		io.log(sprintf('%s: a rule of its address could not be taken out', dev));
+	if (!forget(dev))
+		io.log(sprintf('%s: the rule of its address could not be taken out', dev));
 	return ip_ok([ 'link', 'del', 'dev', dev ]);
 }
 
-// Every rule made here taken out (the package's removal). Bool.
+// Every rule recorded as made here taken out (the package's removal); a
+// rule of the same protocol number that nothing here recorded is someone
+// else's and stays. Bool.
 function withdraw_all() {
-	return drop_rules(null);
+	let ok = true;
+	for (let f in (lsdir(rec_dir()) || [])) {
+		let m = match(f, /^(.+)\.json$/);
+		if (m && !forget(m[1]))
+			ok = false;
+	}
+	return ok;
 }
 
 // The TUN of instance `name` made ready, as the configuration says, when
@@ -401,21 +477,31 @@ function ensure_iface(iface, uci_of, wait_ms) {
 // every enabled process instance whose tunnel is written, so that netifd
 // finds the device when it brings the interface up. What is put on it,
 // netifd's start clears; the hotplug event of the interface puts it back.
-// The ones that could not be made: [ { name, why } ] (the reconcile's next
-// tick makes them).
+// Each under the instance's lock, as the hotplug's ensure (the postinst
+// and the migration run this beside the tick): an operation that holds it
+// puts the TUN itself, and that is no failure. Nothing while the package is
+// being removed. The ones that could not be made: [ { name, why } ] (the
+// reconcile's next tick makes them).
 function boot(uci) {
 	let failed = [];
+	if (io.uninstalling())
+		return failed;
 	let user = null;
 	for (let name in _common.list_instances(uci)) {
 		if (!require('burrow.tunnel').is_process(uci, name))
 			continue;
 		user = user || require('burrow.engine').preflight(ENGINE_USER);
-		let r = ensure_instance(uci, name, user);
+		let r = require('burrow.registration').with_instance(name, () => ensure_instance(uci, name, user), 2000);
+		if (type(r) == 'object' && r.ok === false && type(r.error) == 'object') {
+			if (r.error.code != 'busy')
+				push(failed, { name: name, why: r.error.message });
+			continue;
+		}
 		if (!r.ok)
 			push(failed, { name: name, why: r.why });
 	}
 	return failed;
 }
 
-return { io, ENGINE_USER, ADDR_PRIORITY, RULE_PROTO, state, want_of, ensure, remove, withdraw_all, ensure_instance,
+return { io, ENGINE_USER, ADDR_PRIORITY, RULE_PROTO, state, want_of, ensure, remove, forget, withdraw_all, ensure_instance,
 	ensure_iface, boot };

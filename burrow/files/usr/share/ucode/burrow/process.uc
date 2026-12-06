@@ -1159,5 +1159,20 @@ function uninstall(uci) {
 	return { ok: true };
 }
 
+// The removal's last step, once the package's configuration is taken back
+// (burrow-uplink --uninstall): one more publication in uninstall mode, so
+// the guard table is gone whatever loaded it since the first. Under the
+// removal hold every publication is the removal's (burrow.publish), so
+// nothing loads it after this; the hotplug hook goes with the package's
+// files. On a router without process tunnels it asks nothing. { ok } or
+// { ok: false, error }.
+function uninstall_last() {
+	let p = io.publish_uninstall();
+	if (type(p) != 'object' || p.ok !== true)
+		return { ok: false, error: 'the guard table could not be taken back: ' +
+			((type(p) == 'object' && p.error) ? p.error : 'the publication failed') };
+	return { ok: true };
+}
+
 return { io, DEFAULT_MTU, connect, rotate, disable, remove, clear, stop_keep_guards, logout_stop, account_stop,
-	teardowns_owed, claims_owed, finish_teardowns, uninstall, guards_why, write_teardown, current_tunnel, write_tunnel };
+	teardowns_owed, claims_owed, finish_teardowns, uninstall, uninstall_last, guards_why, write_teardown, current_tunnel, write_tunnel };

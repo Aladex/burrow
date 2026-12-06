@@ -789,32 +789,13 @@ function named_why() {
 	return null;
 }
 
-// What device `dev` is: 'absent' (no such device), 'ours' (a TUN, IFF_TUN
-// set and IFF_TAP not, owned by `uid`, the engine user's as preflight
-// established it, never root), 'foreign' (positively anything else: not a
-// TUN device, a TAP, or a TUN of another owner or of none), or null when
-// that cannot be established.
+// What device `dev` is to the engine user `uid`: 'absent', 'ours', 'foreign'
+// or null (cannot be told). One definition with the core's, the one that
+// makes the TUN and puts nothing on any other (burrow.tun state): a TUN, not
+// a TAP, persistent, single-queue, the engine user's. A stop deletes only
+// such a device.
 function tun_state(dev, uid) {
-	if (!_common.validate_interface(dev) || dev == '.' || dev == '..')
-		return null;
-	let base = sys_root() + '/class/net/' + dev;
-	if (absent(base))
-		return 'absent';
-	if (lstat(base) == null)
-		return null;
-	let raw = readfile(base + '/tun_flags');
-	if (raw == null)
-		return absent(base + '/tun_flags') ? 'foreign' : null;
-	let flags = trim(raw);
-	if (!_common.one_line(flags) || !match(flags, /^0x[0-9a-fA-F]{1,8}$/))
-		return null;
-	let f = hex(substr(flags, 2));
-	if ((f & 0x0001) == 0 || (f & 0x0002) != 0)
-		return 'foreign';
-	let owner = trim(readfile(base + '/owner') || '');
-	if (!_common.one_line(owner) || !match(owner, /^-?[0-9]+$/))
-		return null;
-	return (int(owner) == uid) ? 'ours' : 'foreign';
+	return require('burrow.tun').state(dev, uid);
 }
 
 // Why the run directory and instance `iface`'s directory are not safe to
