@@ -210,16 +210,26 @@ EOF
 export CURL_CA_BUNDLE="$W/ca.pem"
 
 # One HTTP request on stdin, answered on stdout: the API, the resolver
-# (application/dns-json, as 1.1.1.1 answers it), or the block page.
+# (application/dns-json, as 1.1.1.1 answers it), or the block page. A POST
+# to the API's /v1/lost is read whole, logged with its body, and never
+# answered: the connection closes before any header, as when an answer is
+# lost on its way back.
 cat > "$W/respond.sh" <<'EOF'
 read -r line
+line=$(printf '%s' "$line" | tr -d '\r')
+len=0
 while read -r h; do
 	h=$(printf '%s' "$h" | tr -d '\r')
 	[ -z "$h" ] && break
+	case "$h" in [Cc]ontent-[Ll]ength:*) len=$(echo "${h#*:}" | tr -d ' ') ;; esac
 done
-echo "$SOCAT_PEERADDR $line" >> "$LOG"
+body=''
+[ "$len" -gt 0 ] && body=$(head -c "$len")
+echo "$SOCAT_PEERADDR $line $body" >> "$LOG"
 path=$(echo "$line" | cut -d' ' -f2)
 case "$ROLE:$path" in
+api:/v1/lost)
+	exit 0 ;;
 doh:/dns-query\?name=api.example.test\&type=A)
 	body='{"Status":0,"Answer":[{"name":"api.example.test","type":1,"TTL":300,"data":"203.0.113.10"}]}' ;;
 api:/v1/thing)
@@ -339,6 +349,8 @@ table inet apit {
 	}
 	counter wan_doh {
 	}
+	counter wan_block {
+	}
 	counter tun_api {
 	}
 	counter tun_doh {
@@ -355,6 +367,7 @@ table inet apit {
 		oifname "wan0" udp dport 53 counter name wan_dns
 		oifname "wan0" tcp dport 53 counter name wan_dns
 		oifname "wan0" ip daddr 1.1.1.1 counter name wan_doh
+		oifname "wan0" ip daddr 192.0.2.66 tcp dport 443 counter name wan_block
 		oifname "pv_home" ip saddr 10.9.0.2 ip daddr 203.0.113.10 counter name tun_api
 		oifname "pv_home" ip saddr 10.9.0.2 ip daddr 1.1.1.1 counter name tun_doh
 		oifname "pv_proc" ip saddr 10.8.0.2 ip daddr 203.0.113.10 counter name proc_api
@@ -507,7 +520,8 @@ api() {
 	set -- env BURROW_MOCK_UCI="$W/uci.json" BURROW_STATE_DIR="$W/state" BURROW_RUN_DIR="$W/run" \
 		BURROW_TUNNEL_DIR="$W/tunnel" APIT_PROC_DEV="${PROC_DEV:-}" \
 		timeout 120 "$UCODE" -L "$MOCKS/*.uc" -L "$LIB/*.uc" ${UCODE_EXTRA_L:+-L "$UCODE_EXTRA_L"} \
-		-D url=https://api.example.test/v1/thing "$@" -S "$here/api.uc"
+		-D url="${API_URL:-https://api.example.test/v1/thing}" ${API_METHOD:+-D method="$API_METHOD"} \
+		"$@" -S "$here/api.uc"
 	"$@" 2>&1
 }
 forget() {
@@ -556,13 +570,13 @@ check 'no DNS query and no resolver traffic through the uplink' [ "$(cnt wan_dns
 # does not verify, and the call goes through the tunnel.
 forget
 printf '127.0.0.1 localhost\n192.0.2.66 api.example.test\n' > "$W/hosts"
-t0=$(cnt tun_api)
+t0=$(cnt tun_api); b0=$(cnt wan_block)
 out=$(api)
 case "$out" in '{ "status": 200,'*'"ok": true'*'the server certificate did not verify'*)
 	ok 'the name answered with a block page: the call goes through the tunnel' ;;
 	*) fail 'the name answered with a block page: the call goes through the tunnel' "$out" ;; esac
 check 'the block page was reached through the uplink, the call through the tunnel' \
-	[ -s "$W/block.log" -a "$(cnt tun_api)" -gt "$t0" ]
+	[ "$(cnt wan_block)" -gt "$b0" -a "$(cnt tun_api)" -gt "$t0" ]
 printf '127.0.0.1 localhost\n' > "$W/hosts"
 
 check 'never through the other provider'"'"'s tunnel (its table comes first)' \
@@ -579,6 +593,24 @@ case "$out" in '{ "status": 200,'*'through the tunnel of proc (pv_proc)'*)
 check 'through its TUN, from its address' [ "$(cnt proc_api)" -gt "$p0" -a "$(cnt tun_api)" = "$t0" ]
 check 'and out of its engine at the provider'"'"'s side' [ "$(srv from_proc)" -gt 0 ]
 
+# A POST whose answer is lost on its way back through the tunnel (the
+# server read it whole and closed the connection before any header) may
+# have taken effect: it is made once, never again through the provider's
+# other tunnel or the uplink.
+forget
+uci_conf 1 1
+out=$(PROC_DEV=pv_proc api)
+case "$out" in '{ "status": 200,'*'through the tunnel of home (pv_home)'*)
+	ok 'both tunnels of the provider up, the call goes through the first, remembered' ;;
+	*) fail 'both tunnels of the provider up, the call goes through the first, remembered' "$out" ;; esac
+out=$(PROC_DEV=pv_proc API_URL=https://api.example.test/v1/lost API_METHOD=POST api)
+posts=$(grep -c ' POST /v1/lost HTTP/1.1 { "op": "make" }$' "$W/api.log")
+echo "complete POSTs the server received for one call whose answer was lost: $posts"
+check 'a POST whose answer was lost through the tunnel reached the server once' [ "$posts" = 1 ]
+case "$out" in *'{ "status": 0, "error": "the server sent nothing"'*'may have reached the server through the tunnel of home'*)
+	ok 'and the call fails with that, saying it may have reached the server' ;;
+	*) fail 'and the call fails with that, saying it may have reached the server' "$out" ;; esac
+
 # No tunnel of the provider up: as before.
 forget
 uci_conf 1 0
@@ -591,6 +623,60 @@ case "$out" in *'{ "status": 0, "error": "could not resolve the host after 3 att
 	*) fail 'no tunnel of the provider up (no handshake): the call fails as before' "$out" ;; esac
 check 'and nothing goes into the tunnel' [ "$(cnt tun_api)" = "$t0" -a "$(cnt tun_doh)" = "$td0" ]
 check 'the other provider'"'"'s tunnel still carries none of it' [ "$(cnt other_any)" = "$o0" ]
+
+# ── the device gone between its check and the call ──────────────────────
+# The tunnel is up when the call picks it; its device is deleted just as
+# curl starts. The name of a device that is not there must fail the bound
+# attempt, never be looked up as a host: here the router's own hosts file
+# answers that name with the uplink's address, which curl would bind to and
+# send the call from, out of the uplink.
+"$WGBIN" set pv_home peer "$(cat "$W/s_home.pub")" endpoint 198.51.100.2:51820 allowed-ips 0.0.0.0/0 \
+	persistent-keepalive 1
+n=0
+while [ $n -lt 50 ]; do
+	[ "$(hs pv_home)" != 0 ] && break
+	sleep 0.1
+	n=$((n + 1))
+done
+forget
+out=$(api)
+case "$out" in '{ "status": 200,'*'through the tunnel of home (pv_home)'*)
+	ok 'the tunnel carries the call again, its path remembered' ;;
+	*) fail 'the tunnel carries the call again, its path remembered' "$out" ;; esac
+printf '127.0.0.1 localhost\n192.0.2.2 pv_home\n' > "$W/hosts"
+real_curl=$(command -v curl)
+mkdir -p "$W/race-bin"
+cat > "$W/race-bin/curl" <<EOF
+#!/bin/sh
+# The first call bound to pv_home deletes the device just before curl
+# starts, and counts what leaves the uplink while that curl runs.
+bound=''
+prev=''
+for a in "\$@"; do
+	[ "\$prev" = --interface ] && bound="\$a"
+	prev="\$a"
+done
+case "\$bound" in pv_home|if!pv_home) ;; *) exec "$real_curl" "\$@" ;; esac
+[ -e "$W/race-done" ] && exec "$real_curl" "\$@"
+: > "$W/race-done"
+ip link del pv_home
+c() { nft list counter inet apit "\$1" | sed -n 's/.*packets \([0-9]*\).*/\1/p'; }
+d0=\$(c wan_dns); a0=\$(c wan_api)
+"$real_curl" "\$@"
+rc=\$?
+echo "\$rc \$((\$(c wan_dns) - d0)) \$((\$(c wan_api) - a0))" > "$W/race-result"
+exit \$rc
+EOF
+chmod 755 "$W/race-bin/curl"
+out=$(PATH="$W/race-bin:$PATH" api)
+race=$(cat "$W/race-result" 2>/dev/null)
+echo "the device gone as curl starts: curl status, uplink DNS packets, uplink API packets: ${race:-none}"
+check 'a device gone as curl starts fails the bound attempt (curl 45)' [ "${race%% *}" = 45 ]
+check 'and nothing of it leaves the uplink: no DNS query, no packet for the API' [ "${race#* }" = '0 0' ]
+case "$out" in *'went through the tunnel of home'*)
+	fail 'nothing says the call went through the tunnel that was gone' "$out" ;;
+	*) ok 'nothing says the call went through the tunnel that was gone' ;; esac
+printf '127.0.0.1 localhost\n' > "$W/hosts"
 
 echo
 echo "$passes passed, $fails failed"

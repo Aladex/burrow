@@ -157,13 +157,32 @@ function ipv4(a) {
 	return (w != null && !w.v6) ? a : null;
 }
 
+// The content of the record file `f` when open_own takes it and it is no
+// longer than MAX_FILE, or null. Never more than MAX_FILE + 1 bytes are
+// read: a larger file is refused at that point, not after a read of it all.
+function read_bounded(f) {
+	let fh = _common.open_own(f);
+	if (!fh)
+		return null;
+	let chunks = [], total = 0;
+	while (total <= MAX_FILE) {
+		let c = fh.read(MAX_FILE + 1 - total);
+		if (c == null || c == '')
+			break;
+		push(chunks, c);
+		total += length(c);
+	}
+	fh.close();
+	return (total > MAX_FILE) ? null : join('', chunks);
+}
+
 // The record, checked and cut to its bounds: { path, via, at, probe_at,
 // since, hosts }. A missing, unreadable or malformed file is an empty one.
 function load(provider) {
 	let empty = { path: null, via: null, at: null, probe_at: null, since: null, hosts: {} };
 	let f = file_of(provider);
-	let raw = f ? _common.read_own(f) : null;
-	if (raw == null || length(raw) > MAX_FILE)
+	let raw = f ? read_bounded(f) : null;
+	if (raw == null)
 		return empty;
 	let r = null;
 	try {

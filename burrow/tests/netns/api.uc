@@ -2,8 +2,9 @@
 // One provider API call through the production context (burrow.ctx), with
 // the real curl, for tests/netns/api-tunnel.sh.
 //
-//   -D url=<https URL> [-D prov=<provider id>] [-D timeout=<s>]
-//       makes the call as provider `prov` (default fakeprov); prints
+//   -D url=<https URL> [-D prov=<provider id>] [-D timeout=<s>] [-D method=POST]
+//       makes the call as provider `prov` (default fakeprov), a GET or a
+//       POST of { "op": "make" }; prints
 //       { status, error, json } and then, one per line, what the context
 //       logged.
 //
@@ -36,7 +37,12 @@ let ctx = CTX.make({
 	sink: function(l) { push(lines, l); },
 	info_sink: function(l) { push(lines, l); }
 });
-let r = ctx.http({ url: global.url, timeout: (global.timeout != null) ? int(global.timeout) : 30 });
+let req = { url: global.url, timeout: (global.timeout != null) ? int(global.timeout) : 30 };
+if (global.method == 'POST') {
+	req.method = 'POST';
+	req.body = { op: 'make' };
+}
+let r = ctx.http(req);
 printf('%J\n', { status: r.status, error: r.error, json: r.json });
 for (let l in lines)
 	printf('%s\n', l);

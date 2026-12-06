@@ -87,6 +87,14 @@ rm -f "${BURROW_RUN_DIR:-/tmp}/curl-body"
 # one fails at once with the status in $BURROW_RUN_DIR/curl-uplink-fail. The
 # second line of either file, when there is one, is what curl says on its
 # standard error (--stderr).
+#
+# A device listed in $BURROW_RUN_DIR/curl-gone (one name a line) is not
+# there, as when a tunnel went down between its check and the call. Named
+# as `if!<device>`, curl fails with 45 (recorded in curl-bound all the
+# same); named bare, curl takes the name for a host, resolves it through the
+# system resolver and binds to the uplink address it gets: the stub records
+# "<device> <url>" in $BURROW_RUN_DIR/curl-leaked and goes on as a call not
+# bound to a device.
 dev=''
 errf=''
 prev=''
@@ -95,6 +103,20 @@ for a in "$@"; do
 	[ "$prev" = "--stderr" ] && errf="$a"
 	prev="$a"
 done
+explicit=''
+case "$dev" in
+	'if!'*) dev=${dev#if!}; explicit=1 ;;
+esac
+gone="${BURROW_RUN_DIR:-/tmp}/curl-gone"
+if [ -n "$dev" ] && [ -f "$gone" ] && grep -qxF "$dev" "$gone"; then
+	if [ -n "$explicit" ]; then
+		echo "$dev $url" >> "${BURROW_RUN_DIR:-/tmp}/curl-bound"
+		[ -n "$errf" ] && echo "curl: (45) Couldn't bind to '$dev'" > "$errf"
+		exit 45
+	fi
+	echo "$dev $url" >> "${BURROW_RUN_DIR:-/tmp}/curl-leaked"
+	dev=''
+fi
 if [ -n "$dev" ]; then
 	echo "$dev $url" >> "${BURROW_RUN_DIR:-/tmp}/curl-bound"
 	blocked="${BURROW_RUN_DIR:-/tmp}/curl-tunnel-fail"

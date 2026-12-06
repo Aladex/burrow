@@ -280,9 +280,14 @@ fake provider does, so the suite has to get this right).
     that provably sent nothing (the cases above, a certificate that did not
     verify, and for a GET also those that may have) is made once through an
     up tunnel of the **same provider** before it is tried again as above —
-    curl bound to the tunnel's device, the API's name resolved through that
-    tunnel (DNS over HTTPS to 1.1.1.1 or 8.8.8.8 by address), so neither the
-    call nor its lookup leaves through the uplink. The request, its headers
+    curl bound to the tunnel's device (named as an interface only, so a
+    device gone by then fails the attempt rather than being looked up as a
+    host), the API's name resolved through that tunnel (DNS over HTTPS to
+    1.1.1.1 or 8.8.8.8 by address), so neither the call nor its lookup
+    leaves through the uplink. The same rule holds after each attempt
+    through a tunnel: one that may have reached the server without an
+    answer ends the call with its failure, unless the call is a GET, so a
+    POST is never made a second time by another path. The request, its headers
     and TLS verification are the same; one information line says the call
     went through the tunnel. Once a call had to, the provider's next calls
     try the tunnel first and the uplink again after an hour. With no tunnel

@@ -535,15 +535,20 @@ function parse_headers(text) {
 // given at run_tool(): a pipe would have to be filled before curl starts,
 // and a full one blocks forever. They are 0600 on tmpfs and deleted once
 // curl has exited, on every path. curl's own complaint goes to a file too,
-// handed back as `stderr`. Returns { res, code, answered }: the result as
-// the provider sees it, curl's exit status (null when curl never ran), and
-// whether a status line had arrived.
+// handed back as `stderr`. Returns { res, code, answered, ran }: the result
+// as the provider sees it, curl's exit status (null when curl never ran or
+// its output was refused here), whether a status line had arrived, and
+// whether curl was started at all (when it was not, nothing was sent).
 //
 // `via`, for an attempt through a tunnel (see "The way around a blocked
-// uplink"): { dev, resolve }. curl binds its socket to `dev`
-// (SO_BINDTODEVICE, as root), over IPv4, with no proxy; `resolve`
-// ('host:port:address') is the only address it may use for the URL's host,
-// so it asks no resolver at all. Neither is a secret, so both are in argv.
+// uplink"): { dev, resolve }. curl binds its socket to the interface named
+// `dev` (SO_BINDTODEVICE, as root), over IPv4, with no proxy. The name is
+// given as `if!<dev>`: an interface and nothing else, so a device that is
+// gone by the time curl starts fails the attempt (curl 45) instead of being
+// looked up as a host name, through the uplink's resolver, whose answer
+// curl would then bind to. `resolve` ('host:port:address') is the only
+// address curl may use for the URL's host, so it asks no resolver at all.
+// Neither is a secret, so both are in argv.
 function http_attempt(opts, req, method, timeout, via) {
 	let large = req.large ? true : false;
 	let cap = MAX_LARGE;
@@ -552,7 +557,8 @@ function http_attempt(opts, req, method, timeout, via) {
 
 	let payload = request_body(req);
 	let body = payload ? payload.text : null;
-	let done = function(res) { return { res: res, code: null, answered: false }; };
+	let ran = false, answered = false;
+	let done = function(res) { return { res: res, code: null, answered: answered, ran: ran }; };
 
 	let rd = files_dir(opts);
 	let temps = [];
@@ -614,7 +620,7 @@ function http_attempt(opts, req, method, timeout, via) {
 	if (large)
 		push(argv, '--max-filesize', '' + cap, '-o', ofile);
 	if (via) {
-		push(argv, '--interface', via.dev, '-4', '--noproxy', '*');
+		push(argv, '--interface', 'if!' + via.dev, '-4', '--noproxy', '*');
 		if (via.resolve)
 			push(argv, '--resolve', via.resolve);
 	}
@@ -624,6 +630,7 @@ function http_attempt(opts, req, method, timeout, via) {
 		cleanup();
 		return done(fail('http: could not start curl'));
 	}
+	ran = true;
 	// Chunks joined once: repeated concatenation is quadratic. Bounded, so a
 	// body that keeps coming cannot exhaust the router's memory.
 	let limit = large ? 64 : MAX_RESPONSE + 16;
@@ -641,7 +648,7 @@ function http_attempt(opts, req, method, timeout, via) {
 
 	let htext = readfile(hfile, MAX_HEADERS) || '';
 	let headers = parse_headers(htext);
-	let answered = match(htext, /(^|\n)HTTP\//) != null;
+	answered = match(htext, /(^|\n)HTTP\//) != null;
 	let stderr = trim(readfile(efile, MAX_CURL_STDERR) || '');
 
 	if (out == null) {
@@ -655,7 +662,7 @@ function http_attempt(opts, req, method, timeout, via) {
 	if (code != 0) {
 		cleanup();
 		return { res: fail(CURL_ERRORS['' + code] || sprintf('the transfer failed (curl exit %d)', code)),
-			code: code, answered: answered, stderr: stderr };
+			code: code, answered: answered, stderr: stderr, ran: true };
 	}
 
 	let status = 0, text = '';
@@ -721,14 +728,24 @@ function http_attempt(opts, req, method, timeout, via) {
 //     operator's block page); for a GET also a timeout or a connection that
 //     broke off (28, 52, 56), as for a retry. An answer the server sent,
 //     whatever its status, is never asked again another way;
-//   * the route: curl is bound to the tunnel's device (--interface, which
-//     for root is SO_BINDTODEVICE). A socket bound so leaves through that
-//     device whatever the policy rules say: the route lookup takes only
-//     routes through it, and when no table has one (or a rule answers
-//     unreachable) the kernel sends it on the device all the same. Its
-//     source is the tunnel's address. The kill switch (rules on the input
-//     interface of the household's networks) and the endpoint guard (a rule
-//     on the endpoint's address) never see it;
+//   * once through a tunnel, the same rule after every attempt: a bound
+//     attempt that failed before anything was sent (the above, or the
+//     device gone by the time curl started: curl 45) lets the call go on to
+//     the next tunnel and to the uplink. One that may have reached the
+//     server ends the call there with its own failure, unless the call is a
+//     GET: a POST whose answer was lost is never made a second time, by any
+//     path, for it may already have taken effect (a certificate made, a
+//     device registered, a single-use token spent). A transfer curl
+//     finished but whose answer was refused here (too large, no status)
+//     ends the call too, whatever its method: curl ran, so it went out;
+//   * the route: curl is bound to the tunnel's device (--interface
+//     if!<dev>, which for root is SO_BINDTODEVICE). A socket bound so
+//     leaves through that device whatever the policy rules say: the route
+//     lookup takes only routes through it, and when no table has one (or a
+//     rule answers unreachable) the kernel sends it on the device all the
+//     same. Its source is the tunnel's address. The kill switch (rules on
+//     the input interface of the household's networks) and the endpoint
+//     guard (a rule on the endpoint's address) never see it;
 //   * the name: resolved through the same tunnel, never through the
 //     uplink's resolver (which an operator that blocks by name poisons or
 //     drops): DNS over HTTPS to resolvers addressed by IP, whose
@@ -750,6 +767,9 @@ function http_attempt(opts, req, method, timeout, via) {
 // No tunnel of the provider up, or no clock to bound the extra attempt by:
 // the call goes exactly as it did before.
 const TUNNEL_NOT_SENT = { '6': true, '7': true, '35': true, '60': true };
+// curl 45: the interface it was to bind to is not there (or could not be
+// bound): no connection was made.
+const BIND_FAILED = 45;
 const DOH = [ 'https://1.1.1.1/dns-query', 'https://8.8.8.8/resolve' ];
 const DOH_TIMEOUT = 5;
 
@@ -764,16 +784,27 @@ function host_port(url) {
 	return { host: lc(hm[1]), port: (hm[3] != null) ? int(hm[3]) : 443 };
 }
 
+// Whether failed attempt `a` provably sent nothing of the request: curl
+// never ran, or it failed before a connection carried a byte of it (above).
+// Anything else counts as sent.
+function nothing_sent(a) {
+	if (a.ran === false)
+		return true;
+	if (a.answered || a.code == null || a.code == 0)
+		return false;
+	let key = '' + a.code;
+	if (TUNNEL_NOT_SENT[key] || a.code == BIND_FAILED)
+		return true;
+	return (key == '28' && match(a.stderr || '', /(Connection|Resolving) timed out|Failed to connect/)) ? true : false;
+}
+
 // Whether failed attempt `a` is one a tunnel may make again (above).
 function tunnel_worth(a, method) {
 	if (a.answered || a.code == null || a.code == 0)
 		return false;
-	let key = '' + a.code;
-	if (TUNNEL_NOT_SENT[key])
+	if (nothing_sent(a))
 		return true;
-	if (key == '28' && match(a.stderr || '', /(Connection|Resolving) timed out|Failed to connect/))
-		return true;
-	return (method == 'GET' && MAYBE_SENT[key]) ? true : false;
+	return (method == 'GET' && MAYBE_SENT['' + a.code]) ? true : false;
 }
 
 function mono_now() {
@@ -822,9 +853,11 @@ function tunnel_addresses(opts, AP, pid, host, dev, left) {
 	return AP.addresses(pid, host, true);
 }
 
-// The call through the provider's up tunnels, each tried once: { res, via,
-// instance } when one carried it to the server (whatever status came back,
-// or a transfer broken off after it), else { res: null }.
+// The call through the provider's up tunnels, each tried once: { res, via }
+// when one carried it to the server (whatever status came back, or a
+// transfer broken off after it); { res, sent: true } when an attempt may
+// have reached the server without an answer and the call must not be made
+// again (above); else { res: null }: nothing was sent.
 function through_tunnel(opts, req, method, end, pid, say, why) {
 	let hp = host_port(req.url);
 	if (hp == null)
@@ -862,8 +895,15 @@ function through_tunnel(opts, req, method, end, pid, say, why) {
 			note(sprintf('%s: the request went through the tunnel of %s (%s): %s', hp.host, t.instance, t.dev, why));
 			return { res: a.res, via: t.instance };
 		}
-		if (a.code == null)
+		if (!a.ran)
 			break;
+		if (!nothing_sent(a) && (a.code == null || method != 'GET' || !MAYBE_SENT['' + a.code])) {
+			if (a.stderr)
+				_common.log_write(a.stderr + '\n');
+			note(sprintf('%s: the request may have reached the server through the tunnel of %s and is not made again: %s',
+				hp.host, t.instance, a.res.error));
+			return { res: a.res, sent: true };
+		}
 		if (!literal)
 			AP.expire(pid, hp.host);
 		note(sprintf('%s: not through the tunnel of %s either: %s', hp.host, t.instance, a.res.error));
@@ -932,7 +972,7 @@ function http_request(opts, req, say) {
 	let tunnel = function(probed, why) {
 		tunneled = true;
 		let t = through_tunnel(opts, req, method, end, pid, say, why);
-		if (t.res != null)
+		if (t.via != null)
 			AP.went(pid, 'tunnel', t.via, probed);
 		return t.res;
 	};

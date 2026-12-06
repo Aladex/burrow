@@ -5940,6 +5940,14 @@ return view.extend({
 			else
 				this.maybeFetchExternalIp(ipKey);
 		}
+		// The provider's API last answered only through a tunnel, the
+		// uplink not reaching it: said in one line, as a sign-in or a
+		// renewal then depends on that tunnel being up.
+		var ap = st.api_path;
+		if (ap && ap.path === 'tunnel' && ap.via)
+			facts.push(this.fact(_('Provider API'), ap.via === (st.instance || this.instance)
+				? _('through this tunnel; the uplink did not reach it')
+				: _('through the tunnel of %s; the uplink did not reach it').format(ap.via)));
 		var acct = aid ? this.accountFact(aid) : null;
 		if (acct)
 			facts.push(this.fact(_('Plan'), acct));

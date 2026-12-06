@@ -8,7 +8,9 @@
 // always did.
 //
 // curl is tests/stubs/curl: curl-uplink-fail fails every call not bound to a
-// device, curl-tunnel-fail every bound one, curl-bound lists the bound ones.
+// device, curl-tunnel-fail every bound one, curl-bound lists the bound ones,
+// curl-gone names devices that are not there and curl-leaked the calls that
+// took such a name for a host and left through the uplink.
 // The tunnels' state (handshake ages, a process tunnel's published engine
 // and probe record) and the clocks are fakes; the process tunnel's files are
 // real ones in a relocated tunnel directory. Run via tests/run.sh, in a child
@@ -73,6 +75,7 @@ E.io.root_uid = int(trim(sh('id -u')));
 E.io.chown = (p, u, g) => true;
 const API = 'https://api.example.test/v1/thing';
 const API_IP = '203.0.113.10';
+const CTX_ERR = { '52': 'the server sent nothing', '56': 'the connection broke off' };
 
 // ── the fakes ────────────────────────────────────────────────────────────
 let clock = function() { return int(trim(readfile(STATE + '/clock') || '0')); };
@@ -141,11 +144,17 @@ function uplink(code, said) {
 	else
 		writefile(RUN + '/curl-uplink-fail', code + '\n' + (said || '') + '\n');
 }
-function tunnel_fails(code) {
+function tunnel_fails(code, said) {
 	if (code == null)
 		unlink(RUN + '/curl-tunnel-fail');
 	else
-		writefile(RUN + '/curl-tunnel-fail', code + '\n');
+		writefile(RUN + '/curl-tunnel-fail', code + '\n' + (said || '') + '\n');
+}
+function gone(devs) {
+	if (devs == null)
+		unlink(RUN + '/curl-gone');
+	else
+		writefile(RUN + '/curl-gone', join('\n', devs) + '\n');
 }
 function memory() {
 	let f = RUN + '/burrow/burrow_api_testprov.json';
@@ -162,10 +171,20 @@ function call(req, extra, at) {
 	set_clock(at || 1000);
 	unlink(RUN + '/curl-calls');
 	unlink(RUN + '/curl-bound');
+	unlink(RUN + '/curl-leaked');
+	unlink(RUN + '/curl-body');
 	infos = [];
 	let r = make(extra).http(req || { url: API });
-	return { r: r, calls: length(lines('curl-calls')), bound: lines('curl-bound'), paused: clock() - (at || 1000),
+	return { r: r, calls: length(lines('curl-calls')), bound: lines('curl-bound'), leaked: lines('curl-leaked'),
+		paused: clock() - (at || 1000),
 		infos: infos, argv: readfile(RUN + '/curl-argv') || '', config: readfile(RUN + '/curl-config') || '' };
+}
+// The provider's calls go through the tunnel of home first, its address
+// at hand.
+function remember_tunnel() {
+	set_clock(1000);
+	AP.went('testprov', 'tunnel', 'home', true);
+	AP.keep('testprov', 'api.example.test', [ API_IP ], 300);
 }
 function reset() {
 	forget();
@@ -175,6 +194,7 @@ function reset() {
 	doh([ API_IP ]);
 	uplink(null);
 	tunnel_fails(null);
+	gone(null);
 	ages = {};
 	config();
 }
@@ -208,7 +228,7 @@ check('the name is asked of the resolver through the tunnel, by its address', le
 check('the call itself is bound to the tunnel\'s device', a.bound[1] == 'pv_home ' + API, a.bound);
 check('to the address resolved through it, so curl asks no resolver',
 	index(a.argv, '--resolve\napi.example.test:443:' + API_IP + '\n') >= 0 &&
-	index(a.argv, '--interface\npv_home\n') >= 0 && index(a.argv, '-4\n') >= 0 &&
+	index(a.argv, '--interface\nif!pv_home\n') >= 0 && index(a.argv, '-4\n') >= 0 &&
 	index(a.argv, '--noproxy\n*\n') >= 0, a.argv);
 check('with the call\'s own credentials, in the config as always, not in argv',
 	index(a.config, 'header = "Authorization: Bearer tok-Zx81Qw33"') >= 0 && index(a.argv, 'tok-Zx81Qw33') < 0, a);
@@ -327,6 +347,100 @@ check('and the failure through the tunnel is said', length(filter(a.infos, (l) =
 check('nothing remembers a path that did not work; the address that did not answer is asked for again next time',
 	(memory() || {}).path == null && memory().hosts['api.example.test'].until == 0, memory());
 
+// ── a device gone between its check and the call ─────────────────────────
+// The tunnel was up when it was picked and its device is gone when curl
+// starts. Named as an interface and nothing else, the device that is not
+// there fails the attempt (curl 45): it is never looked up as a host name
+// through the uplink's resolver, whose answer curl would bind to.
+reset();
+ages = { pv_home: 20 };
+remember_tunnel();
+gone([ 'pv_home' ]);
+a = call({ method: 'POST', url: API, headers: { Authorization: 'Bearer tok-Zx81Qw33' }, body: { op: 'make' } });
+check('a device gone by the time curl starts: the call is not made through the uplink in its name',
+	length(a.leaked) == 0, a.leaked);
+check('the bound attempt named the device as an interface only, and failed for it',
+	length(a.bound) == 1 && a.bound[0] == 'pv_home ' + API, a);
+check('it sent nothing (curl 45), so the POST goes on to the uplink, once', a.r.status == 200 && a.calls == 2,
+	a);
+check('and nothing says it went through the tunnel', length(filter(a.infos, (l) =>
+	index(l, 'went through the tunnel') >= 0)) == 0 && memory().path == 'direct', { infos: a.infos, m: memory() });
+// The lookup through the tunnel, too.
+reset();
+ages = { pv_home: 20 };
+uplink(6);
+gone([ 'pv_home' ]);
+a = call();
+check('nor are its resolvers asked through the uplink in its name', length(a.leaked) == 0 &&
+	length(a.bound) == 2 && length(filter(a.bound, (b) => index(b, API) >= 0)) == 0, a);
+check('and the uplink is tried as before', a.r.status == 0 && a.r.error == 'could not resolve the host after 3 attempts',
+	a);
+
+// ── a request that may have reached the server is not made again ─────────
+// The tunnel first; the bound POST loses its answer before the headers.
+let before = null;
+for (let c in [ 52, 56 ]) {
+	reset();
+	ages = { pv_home: 20, pv_third: 15 };
+	remember_tunnel();
+	tunnel_fails(c);
+	before = sprintf('%J', memory());
+	a = call({ method: 'POST', url: API, body: { op: 'make' } });
+	check(sprintf('a POST through the tunnel without an answer (curl %d) is made once, by no other path', c),
+		a.calls == 1 && length(a.bound) == 1 && a.r.status == 0 && a.r.error == CTX_ERR['' + c], a);
+}
+check('and one line says it may have reached the server', length(filter(a.infos, (l) =>
+	index(l, 'may have reached the server through the tunnel of home') >= 0)) == 1, a.infos);
+check('nothing is remembered of it', sprintf('%J', memory()) == before, { before: before, after: memory() });
+// The uplink could not resolve the name; the POST through the tunnel then
+// breaks off: its own failure, no second tunnel, no retry on the uplink.
+reset();
+ages = { pv_home: 20, pv_third: 15 };
+AP.keep('testprov', 'api.example.test', [ API_IP ], 300);
+uplink(6);
+tunnel_fails(52);
+a = call({ method: 'POST', url: API, body: { op: 'make' } });
+check('a POST the uplink could not send, then sent through a tunnel without an answer: that is the call',
+	a.calls == 2 && length(a.bound) == 1 && a.r.status == 0 && a.r.error == 'the server sent nothing' && a.paused == 0,
+	a);
+// A transfer timed out after the connection: as sent. While connecting: not.
+reset();
+ages = { pv_home: 20, pv_third: 15 };
+remember_tunnel();
+tunnel_fails(28, 'curl: (28) Operation timed out after 9000 milliseconds with 0 bytes received');
+a = call({ method: 'POST', url: API, body: { op: 'make' } });
+check('a bound POST that timed out after connecting is not made again', a.calls == 1 && a.r.status == 0, a);
+tunnel_fails(28, 'curl: (28) Connection timed out after 9001 milliseconds');
+a = call({ method: 'POST', url: API, body: { op: 'make' } });
+check('one that timed out while connecting goes on to the next tunnel and the uplink',
+	length(filter(a.bound, (b) => index(b, ' ' + API) > 0)) == 2 && a.r.status == 200, a);
+// curl finished, but its answer was refused here (no status line, no
+// headers): curl ran, so the request went out.
+reset();
+ages = { pv_home: 20 };
+remember_tunnel();
+writefile(RESPS + '/thing', '000\n\n');
+writefile(RESPS + '/thing.headers', '');
+a = call({ method: 'POST', url: API, body: { op: 'make' } });
+check('a bound POST curl finished without a status is not made again on the uplink', a.calls == 1 &&
+	a.r.status == 0 && a.r.error == 'no response', a);
+unlink(RESPS + '/thing.headers');
+// An answer too large to hand over arrived through the tunnel: it was sent,
+// and it went through the tunnel.
+writefile(RESPS + '/thing', '200\n"' + sprintf('%1100000s', '') + '"\n');
+a = call({ method: 'POST', url: API, body: { op: 'make' } });
+check('a bound POST whose answer is too large is not made again', a.calls == 1 && a.r.status == 0 &&
+	index(a.r.error, 'exceeds 1 MiB') >= 0, a);
+respond_api(200, { ok: true });
+// A GET may be: it is the same retry the uplink already makes.
+reset();
+ages = { pv_home: 20, pv_third: 15 };
+remember_tunnel();
+tunnel_fails(56);
+a = call();
+check('a GET through the tunnel without an answer goes on, as a retry would',
+	length(filter(a.bound, (b) => index(b, ' ' + API) > 0)) == 2 && a.r.status == 200, a);
+
 // ── which tunnels ────────────────────────────────────────────────────────
 reset();
 ages = { pv_home: 20, pv_work: 10 };
@@ -437,6 +551,30 @@ check('nor is one that does not parse', AP.state('testprov') == null, AP.load('t
 writefile(RUN + '/burrow/burrow_api_testprov.json', sprintf('{"path":"tunnel","probe_at":1,"pad":"%s"}',
 	join('', map([ 1, 2, 3, 4, 5, 6, 7, 8, 9 ], () => sprintf('%1024s', '')))));
 check('nor one larger than it can be', AP.state('testprov') == null, AP.load('testprov'));
+// A large file is refused after MAX_FILE + 1 bytes, not after a read of all
+// of it.
+writefile(RUN + '/burrow/burrow_api_testprov.json', sprintf('{"path":"tunnel","pad":"%s"}',
+	sprintf('%2097152s', '')));
+let read_bytes = 0;
+let real_open = _common.opener.open;
+_common.opener.open = function(path, mode) {
+	let fh = real_open(path, mode);
+	if (!fh)
+		return fh;
+	return {
+		read: function(n) {
+			let c = fh.read(n);
+			read_bytes += length(c || '');
+			return c;
+		},
+		fileno: () => fh.fileno(),
+		close: () => fh.close()
+	};
+};
+let st2 = AP.state('testprov');
+_common.opener.open = real_open;
+check('a 2 MiB record is refused after MAX_FILE + 1 bytes read', st2 == null && read_bytes > 0 &&
+	read_bytes <= 8193, read_bytes);
 forget();
 
 popen('rm -rf ' + RESPS).close();
