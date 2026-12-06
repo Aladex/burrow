@@ -2802,6 +2802,18 @@ msgstr ""
 msgid "refused until the provider's resolver is known"
 msgstr ""
 
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4436
+msgid "not guarded by burrow right now: lookups go wherever the network's own settings send them, not necessarily through the tunnel"
+msgstr ""
+
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4438
+msgid "cannot be told: the firewall's rules could not be read"
+msgstr ""
+
+#: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4447
+msgid "for some of its hosts: %s"
+msgstr ""
+
 #: applications/luci-app-burrow/htdocs/luci-static/resources/view/burrow/overview.js:4608
 msgid "removal did not finish"
 msgstr ""

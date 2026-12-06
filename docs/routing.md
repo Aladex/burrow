@@ -237,11 +237,18 @@ are in place before the engine starts and stay while it is down:
   bottom of the table keeps it from falling through to `main`. This is the
   kill switch, and it cannot be turned off.
 - **Forwarding.** burrow's firewall table `inet burrow` lets a guarded network
-  forward into its tunnel and back, and to and from the router's other local
-  networks (IPv4), the ones a WireGuard instance's table routes locally. They
-  include an uplink's own directly connected link on an Ethernet WAN, such as
-  a modem's management network on the WAN port, reached as on WireGuard.
-  There your firewall decides, as for any LAN. Nothing else that would leave
+  forward into its tunnel and back, and to and from the router's own
+  LAN-side networks (IPv4): the networks of the interfaces in your LAN-side
+  firewall zones (a WireGuard server's own network among them, not what its
+  peers route), and other networks in private address space (10/8,
+  172.16/12, 192.168/16) reached through the router, none wider than /8. An
+  uplink's own directly connected link on an Ethernet WAN counts only when it
+  is private, such as a modem's management network on the WAN port; a
+  provider's public or shared (100.64/10) access segment does not. A route
+  of the internet's address space through some other device (a second VPN
+  client, a split tunnel) never makes it local. The instance's table routes
+  exactly these networks around the tunnel and follows them when one comes
+  or goes. There your firewall decides, as for any LAN. Nothing else that would leave
   through an uplink (Ethernet, a DS-Lite or PPPoE tunnel) or into
   another of burrow's tunnels is let through, whatever its address: it is
   rejected on the way out and dropped on the way back. A destination counts
@@ -250,8 +257,10 @@ are in place before the engine starts and stay while it is down:
   to the router or to any other address on port 53, are redirected to that
   AdGuard resolver through the tunnel. A DNS redirect of your own (an fw4
   redirect, target DNAT, of UDP port 53 from the network's zone to your
-  resolver: dnsmasq, AdGuard Home, Pi-hole) comes first and wins: burrow's
-  redirect is the fallback for what yours does not take. What yours takes
+  resolver: dnsmasq, AdGuard Home, Pi-hole) comes first and wins, over UDP
+  and TCP, also for a query that already asks the address your redirect
+  sends it to (the router's own, as DHCP hands it out): burrow's redirect is
+  the fallback for what yours does not take. What yours takes
   goes wherever that resolver sends it: a public resolver is reached through
   the tunnel, while a local one (the router's dnsmasq, say) forwards what it
   does not know itself through its own upstream, not necessarily the
@@ -260,9 +269,11 @@ are in place before the engine starts and stay while it is down:
   While the resolver is unknown, DNS from the network is refused rather than
   sent to the router. With a variant and no redirect of yours the router's
   local names (`*.lan`) do not resolve for these networks. With `vpn_dns` `off` burrow
-  does not touch the network's DNS, as on WireGuard. The status names the
-  path each network's DNS takes: the provider's resolver through the tunnel,
-  your rule and where it sends it, or untouched. Encrypted DNS (DoH, DoT) is
+  does not touch the network's DNS, as on WireGuard, whether the instance is
+  connected or stopped. The status names the path each network's DNS takes,
+  read from the firewall's rules as they are loaded: the provider's resolver
+  through the tunnel, your rule (or the first of them) and where it sends it,
+  refused, or untouched. Encrypted DNS (DoH, DoT) is
   ordinary traffic and goes through the tunnel.
 - **IPv6** is prohibited for the network; the engine carries IPv4 only.
 - **The engine itself** runs as the user `burrowtun`; `inet burrow` lets that

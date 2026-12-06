@@ -654,9 +654,15 @@ function nothing_owed() {
 	let fake = STATE + '/fakemods';
 	let rec = STATE + '/process-calls';
 	system('mkdir -p ' + fake + '/burrow');
+	// Each step notes how many of the package's stamped network sections it
+	// finds: the last publication must come after the configuration is
+	// taken back (then it finds none), not before it.
 	writefile(fake + '/burrow/process.uc', "'use strict';\nimport { readfile, writefile } from 'fs';\n" +
+		"import { cursor } from 'uci';\n" +
 		"const REC = '" + rec + "';\n" +
-		"function note(w) { writefile(REC, (readfile(REC) || '') + w + '\\n'); }\n" +
+		"function stamped() { let n = 0; cursor().foreach('network', null, (s) => { if (s." + RT.MARK + " == '1') n++; });" +
+		" return n; }\n" +
+		"function note(w) { writefile(REC, (readfile(REC) || '') + w + ':' + (stamped() ? 'configured' : 'clean') + '\\n'); }\n" +
 		"return { io: {}, uninstall: function() { note('uninstall'); return { ok: true }; },\n" +
 		"\tuninstall_last: function() { note('last'); return (getenv('FAKE_LAST_FAILS') == '1') ?\n" +
 		"\t\t{ ok: false, error: 'the guard table could not be taken back: nft refused' } : { ok: true }; } };\n");
@@ -679,7 +685,8 @@ function nothing_owed() {
 	};
 	let r = run(false);
 	ok('the removal publishes once more last, after the process tunnels and the configuration',
-		join(' ', r.calls) == 'uninstall last' && match(r.out, /"uninstalled": true/) && match(r.out, /rc=0$/), r);
+		join(' ', r.calls) == 'uninstall:configured last:clean' && match(r.out, /"uninstalled": true/) &&
+		match(r.out, /rc=0$/), r);
 	r = run(true);
 	ok('a last publication that fails fails the removal, saying why', match(r.out, /"uninstalled": false/) &&
 		index(r.out, 'nft refused') >= 0 && match(r.out, /rc=1$/), r);
@@ -1242,6 +1249,25 @@ for (let each in [ 'firewall', 'network' ]) {
 	unlink(RT.FIREWALL_PENDING);
 	unlink(RT.PENDING_FILE);
 	unlink(RT.ODHCPD_PENDING);
+}
+
+// The removal hold names its removal: one that still runs is told from
+// one that failed or that a reboot cut short.
+{
+	ok('the hold set by this process: the removal is held and running', C.hold_for_uninstall() &&
+		C.uninstall_held() && C.removal_running(), readfile(ROT.UNINSTALL_MARK));
+	let m = json(readfile(ROT.UNINSTALL_MARK));
+	writefile(ROT.UNINSTALL_MARK, sprintf('%J\n', { at: m.at, owner: { ...m.owner, starttime: m.owner.starttime + 1 } }));
+	ok('a hold whose process is gone (its pid now another process\'s): held, not running',
+		C.uninstall_held() && !C.removal_running(), readfile(ROT.UNINSTALL_MARK));
+	writefile(ROT.UNINSTALL_MARK, sprintf('%J\n', { at: m.at, owner: { ...m.owner, boot_id: 'another-boot' } }));
+	ok('a hold of an earlier boot: held, not running', C.uninstall_held() && !C.removal_running());
+	writefile(ROT.UNINSTALL_MARK, sprintf('%d\n', m.at));
+	ok('a hold of an older version (a bare time): held, not running', C.uninstall_held() && !C.removal_running());
+	writefile(ROT.UNINSTALL_MARK, '{ broken');
+	ok('a hold that cannot be read: held, not running', C.uninstall_held() && !C.removal_running());
+	unlink(ROT.UNINSTALL_MARK);
+	ok('no hold: neither', !C.uninstall_held() && !C.removal_running());
 }
 
 unlink(FW_LOG);

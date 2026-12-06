@@ -5,9 +5,14 @@
 //
 // publish(mode), mode 'boot', 'update' or 'uninstall', under one lock that
 // nothing else is taken inside of (no provider call, no network, no other
-// lock). While the package is being removed (burrow.common uninstall_held)
-// every publication is an uninstall one, whatever mode is asked: the
-// removal is final. In this order:
+// lock). While the package is being removed (burrow.common uninstall_held
+// and removal_running) every publication is an uninstall one, whatever mode
+// is asked: the removal is final. While a removal is pending (the mark
+// set, its process gone: it failed, or a reboot cut it short) every
+// publication is a held one: the claims stay guarded as configured and no
+// engine is admitted, so the networks stay cut off and the router keeps
+// refusing their DNS until the removal is retried or the package kept. In
+// this order:
 //
 //   1. Inputs: the committed configuration, every process instance's
 //      intent.json, pubstate.json and the ownership record tunnels.json.
@@ -99,8 +104,10 @@ const LOCK_WAIT_MS = 30000;
 
 const io = {
 	// nft with `args`; { code, stdout }.
-	nft: function(args) {
-		return _common.run([ 'nft', ...args ]);
+	// `quiet`: a read whose failure is answered here (the table not loaded
+	// yet, at every boot), its standard error discarded.
+	nft: function(args, quiet) {
+		return quiet ? _common.run_quiet([ 'nft', ...args ]) : _common.run([ 'nft', ...args ]);
 	},
 	netifd_dump: function() {
 		return _routing.netifd_dump();
@@ -125,6 +132,10 @@ const io = {
 	},
 	now: time,
 	// Whether the package is being removed (burrow.common uninstall_held).
+	// Whether the removal that set the mark is still running.
+	removal_running: function() {
+		return _common.removal_running();
+	},
 	uninstalling: function() {
 		return _common.uninstall_held();
 	},
@@ -304,7 +315,7 @@ function ensure_dir(path, mode) {
 // The epoch and the engine drop count of the table in the kernel; zeros
 // when there is none.
 function kernel_state() {
-	let r = io.nft([ 'list', 'table', 'inet', 'burrow' ]);
+	let r = io.nft([ 'list', 'table', 'inet', 'burrow' ], true);
 	if (r.code != 0)
 		return { present: false, epoch: 0, drops: 0 };
 	let out = r.stdout || '';
@@ -328,7 +339,7 @@ function kernel_state() {
 }
 
 function epoch_in_kernel(epoch) {
-	return epoch > 0 && io.nft([ 'list', 'counter', 'inet', 'burrow', 'burrow_epoch_' + epoch ]).code == 0;
+	return epoch > 0 && io.nft([ 'list', 'counter', 'inet', 'burrow', 'burrow_epoch_' + epoch ], true).code == 0;
 }
 
 function load_batch(text) {
@@ -766,7 +777,7 @@ function kernel_bindings(uci, procs, mode) {
 	let out = {};
 	if (mode == 'uninstall')
 		return out;
-	let r = io.nft([ 'list', 'table', 'inet', 'burrow' ]);
+	let r = io.nft([ 'list', 'table', 'inet', 'burrow' ], true);
 	let text = (r.code == 0) ? (r.stdout || '') : '';
 	let at = index(text, 'set protected_devs {');
 	if (at < 0)
@@ -863,13 +874,23 @@ let finish;
 // log only: the publication is the same whoever asks). Returns { ok, mode,
 // loaded: 'full'|'fallback'|'noop'|'deleted'|'none', epoch, error? }.
 function publish_locked(mode, opts) {
-	// The package is being removed: whoever asks (the hotplug hook's update
-	// when netifd sends a stopped tunnel's ifdown, a boot before a removal
-	// is retried), the publication is the removal's. Nothing is claimed
-	// again and no engine admitted; what is still claimed is released once
-	// its engine is gone, as on uninstall, and the table goes with it.
-	if (mode != 'uninstall' && io.uninstalling())
-		mode = 'uninstall';
+	// The package is being removed: whoever asks while the removal runs
+	// (the hotplug hook's update when netifd sends a stopped tunnel's
+	// ifdown), the publication is the removal's. Nothing is claimed again
+	// and no engine admitted; what is still claimed is released once its
+	// engine is gone, as on uninstall, and the table goes with it.
+	// A removal that is pending and not running (it failed, or the router
+	// rebooted before it was retried) holds instead: what is configured
+	// stays guarded, at boot as at an interface event, and no engine is
+	// admitted (one still running is stopped). Its last step, once the
+	// configuration is taken back, is the removal's own (uninstall_last).
+	let pending_removal = false;
+	if (mode != 'uninstall' && io.uninstalling()) {
+		if (io.removal_running())
+			mode = 'uninstall';
+		else
+			pending_removal = true;
+	}
 	let uci = cursor();
 	// Unknown state is repaired below (repair_pubstate), never read as none.
 	let rd = read_pubstate();
@@ -1097,10 +1118,14 @@ function publish_locked(mode, opts) {
 		let intent = (ri.state == 'valid') ? ri.intent : { run: null };
 		let s = procs[n];
 		// Committed: the network may forward into its tunnel.
-		let committed = mode != 'uninstall' && s != null && s.enabled === true &&
+		let committed = mode != 'uninstall' && !pending_removal && s != null && s.enabled === true &&
 			type(inst.activated_epoch) == 'int';
-		// The instance's VPN DNS is off: its networks' DNS is not touched.
-		let dns_off = (intent.dns === 'off');
+		// The instance's VPN DNS is off: its networks' DNS is not touched,
+		// in every state: running, stopped with its claims held, or with no
+		// intent at all. Read from the setting while the instance is
+		// configured (an intent to stop does not carry it), from the intent
+		// once it is not.
+		let dns_off = (s != null) ? _tunnel.dns_off(s) : (intent.dns === 'off');
 		for (let c in (inst.last_safe_claims || []))
 			push(claims, dns_off ? { instance: n, dev: c.dev, tun: iface, dns4: null, dns_off: true, committed: committed }
 				: { instance: n, dev: c.dev, tun: iface, dns4: intent.dns4, committed: committed });
@@ -1109,7 +1134,7 @@ function publish_locked(mode, opts) {
 		for (let x in ((type(intent.envelope) == 'array') ? intent.envelope : []))
 			if (type(x) == 'object' && _common.validate_device(x.dev))
 				push(uplink_devs, x.dev);
-		let admit = mode != 'uninstall' && s && s.enabled && intent.run === true && !inst.stop_debt && !ol.bad &&
+		let admit = mode != 'uninstall' && !pending_removal && s && s.enabled && intent.run === true && !inst.stop_debt && !ol.bad &&
 			!(type(inst.backoff_until) == 'int' && inst.backoff_until > now) && uid != null &&
 			length(inst.last_safe_claims || []) && type(inst.activated_epoch) == 'int' &&
 			type(intent.endpoint) == 'object' && type(intent.envelope) == 'array' &&

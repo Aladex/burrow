@@ -84,8 +84,13 @@ endef
 # upgrade word is looked for in every argument. If netifd or the firewall does
 # not accept the reload, or a configuration file cannot be saved, the removal
 # fails (opkg: "prerm script failed") and can be retried: the modules are
-# still there, what was saved is still owed, the service stays stopped and
-# the hotplug hook inert meanwhile. What the cleanup then has to say — why it
+# still there, what was saved is still owed, and the service stays stopped
+# meanwhile, at boot too. The guards stay: the hotplug hook's and the boot's
+# publications keep the configured networks guarded, their DNS refused at
+# the router, and start no engine (one still running is stopped at the next
+# interface event), so a network of a process tunnel stays cut off until the
+# removal is retried or the service is started to keep the package. What the
+# cleanup then has to say — why it
 # could not even start (the hold unwritable, a change through the page still
 # running), which file it could not save, which daemon did not accept the
 # reload — is logged on stderr, which is all this script keeps and passes on;

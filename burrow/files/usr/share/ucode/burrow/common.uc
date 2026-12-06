@@ -1765,6 +1765,18 @@ function run(argv) {
 	return { code: code, stdout: out };
 }
 
+// run(), with the command's standard error discarded: for a read whose
+// failure is expected and answered by the caller (a table not there yet),
+// so that the command's complaint does not reach the boot log.
+function run_quiet(argv) {
+	let proc = popen(join(' ', map(argv, sh_quote)) + ' 2>/dev/null', 'r');
+	if (!proc)
+		return { code: -1, stdout: '' };
+	let out = proc.read('all') || '';
+	let code = proc.close();
+	return { code: code, stdout: out };
+}
+
 // run(), with the command's standard error in `stdout` as well, for a command
 // whose complaints the caller decides about rather than the terminal.
 function run_merged(argv) {
@@ -2094,6 +2106,13 @@ function run_ip(argv) {
 	return r;
 }
 
+// run_ip(), with ip's standard error discarded: for a call whose failure
+// is expected and answered by the caller (a table the kernel never had),
+// so that ip's complaint does not reach the boot log.
+function run_ip_quiet(argv) {
+	return run_quiet([ 'ip', ...argv ]);
+}
+
 // CommonJS export (ucode on OpenWrt 24.10 does not support ES `export`).
 // ── Removal of the package ───────────────────────────────────────────────
 //
@@ -2123,10 +2142,27 @@ function uninstall_held() {
 	return stat(UNINSTALL_MARK) != null;
 }
 
+// The mark names the process of the removal that set it (owner_self), so
+// that a removal still running can be told from one that failed or that a
+// reboot cut short (removal_running).
 function hold_for_uninstall() {
 	if (!stat(STATE_DIR))
 		mkdir(STATE_DIR, 0700);
-	return atomic_write(UNINSTALL_MARK, sprintf('%d\n', time()));
+	return atomic_write(UNINSTALL_MARK, sprintf('%J\n', { at: time(), owner: owner_self() }));
+}
+
+// Whether the removal that set the mark is still running: its process,
+// in this boot. A mark that cannot be read, or one of an older version
+// (a bare time), names none: the removal is pending, not running.
+function removal_running() {
+	let raw = readfile(UNINSTALL_MARK);
+	let m = null;
+	try {
+		m = raw ? json(raw) : null;
+	} catch (e) {
+		m = null;
+	}
+	return type(m) == 'object' && owner_alive(m.owner);
 }
 
 // ── Accounts on disk ─────────────────────────────────────────────────────
@@ -2548,12 +2584,12 @@ return {
 	write_landed, atomic_write, acquire_lock, release_lock, acquire_owned_lock, release_owned_lock, lock_owner,
 	held_lock_paths, drop_inherited_locks, lock_busy, lock_file, holding, process_running,
 	process_identity, proc_io, owner_self, owner_alive, entropy, random_bytes,
-	sh_quote, open_cmd, run, run_merged, run_ip,
+	sh_quote, open_cmd, run, run_quiet, run_merged, run_ip, run_ip_quiet,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, shell_bounded, run_bounded, private_dir,
 	uid_holder, uid_scan, UID_SCANS, owner_why, chown_remedy,
 	private_path, PRIVATE_DIR, private_quiet, private_found, private_heard, private_check, lock_refused, own_plain,
 	norm_path, in_private, dir_refusal, dir_usable, opener, open_own, read_own, drop_old_run_files, pause, ubus_timeout,
-	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,
+	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall, removal_running, self_uid,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
 	account_write_allowed, open_removal_pass, close_removal_pass,
 	account_provider, provider_accounts, account_tier_path, account_tier, write_account_tier, forget_account_tier,

@@ -185,8 +185,11 @@ let calls = [];             // every nft invocation: [ args... ]
 let loads = [];             // every batch loaded
 let fail_loads = 0;         // the next n loads fail
 let fail_full_only = false; // loads of a full batch fail, the fallback loads
-PUB.io.nft = function(args) {
+let quiet_reads = [];       // the nft reads asked with their complaints discarded
+PUB.io.nft = function(args, quiet) {
 	push(calls, args);
+	if (quiet)
+		push(quiet_reads, join(' ', args));
 	if (args[0] == '-f') {
 		let batch = readfile(args[1]);
 		if (fail_loads > 0) {
@@ -275,6 +278,8 @@ PUB.io.delete_tun = function(dev) { push(svc_calls, 'deltun ' + dev); return tru
 PUB.io.forget_tun = function(iface) { push(svc_calls, 'forget ' + iface); return true; };
 let removal_held = false;    // the package's removal hold (burrow.common uninstall_held)
 PUB.io.uninstalling = () => removal_held;
+let removal_alive = true;    // the removal that set the hold still runs (burrow.common removal_running)
+PUB.io.removal_running = () => removal_alive;
 PUB.io.stop_deadline_ms = 300;
 
 const TUNNEL_DIR = getenv('BURROW_TUNNEL_DIR');
@@ -282,6 +287,7 @@ const STATE = getenv('BURROW_STATE_DIR');
 function reset() {
 	kernel = null;
 	calls = [];
+	quiet_reads = [];
 	loads = [];
 	fail_loads = 0;
 	fail_full_only = false;
@@ -352,9 +358,9 @@ function config(burrow, net) {
 	return cursor();
 }
 const MAIN = { '.type': 'instance', interface: 'pv_main', enabled: '1', source_network: [ 'guest' ],
-	routing_table: 'pv_main' };
+	routing_table: 'pv_main', vpn_dns: 'filtering' };
 const TWO = { '.type': 'instance', interface: 'pv_two', enabled: '1', source_network: [ 'kids' ],
-	routing_table: 'pv_two' };
+	routing_table: 'pv_two', vpn_dns: 'filtering' };
 const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network: [ 'iot' ], routing_table: 'wgt' };
 
 // ── the run directory, as the publisher makes it ─────────────────────────
@@ -685,7 +691,8 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 // (routing.forward_locals): they are published with the claims, read with
 // netifd's answer, the engines' bound devices counted as uplinks; a change
 // of them is a new table. A network whose instance's VPN DNS is off (the
-// intent says dns 'off') is not in protect_dns_devs.
+// setting: off, unset or empty) is not in protect_dns_devs, whatever the
+// intent: one to run, one to stop with the claims held, none at all.
 {
 	reset();
 	locals_asked = [];
@@ -716,14 +723,47 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 		!has(kernel, '"eth1" . 192.168.100.0/24'), kernel);
 	ok('the DNS of a network whose instance has a provider variant is guarded',
 		has(kernel, 'set protect_dns_devs {\n\t\ttype ifname\n\t\telements = { "br-guest" }'), kernel);
+	let dns_set = function(v) {
+		let c = cursor();
+		if (v == null)
+			c.delete('burrow', 'main', 'vpn_dns');
+		else
+			c.set('burrow', 'main', 'vpn_dns', v);
+		c.commit('burrow');
+	};
+	let dns_none = (k) => guarded(k, 'br-guest') && has(k, 'set protect_dns_devs {\n\t\ttype ifname\n\t}') &&
+		!has(k, '"br-guest" : ');
+	let T = require('burrow.tunnel');
+	ok('VPN DNS off is off, unset or empty, and nothing else', T.dns_off({ vpn_dns: 'off' }) && T.dns_off({}) &&
+		T.dns_off({ vpn_dns: '' }) && T.dns_off(null) && !T.dns_off({ vpn_dns: 'filtering' }) && !T.dns_off({ vpn_dns: 'Off' }));
+	dns_set('off');
 	put_intent('pv_main', ready_intent('pv_main', { dns: 'off' }));
 	PUB.publish('update');
-	ok('VPN DNS off (the intent says dns off): the network stays guarded, its DNS is not touched',
-		guarded(kernel, 'br-guest') && has(kernel, 'set protect_dns_devs {\n\t\ttype ifname\n\t}') &&
-		!has(kernel, '"br-guest" : '), kernel);
-	put_intent('pv_main', ready_intent('pv_main', { dns: 'on' }));
+	ok('VPN DNS off, running: the network stays guarded, its DNS is not touched', dns_none(kernel), kernel);
+	put_intent('pv_main', { run: false, reason: 'preflight: the engine user fails its check' });
 	PUB.publish('update');
-	ok('anything but off, and no resolver known: its DNS is guarded (refused at the router)',
+	ok('VPN DNS off, stopped with the claims held: its DNS is still not touched', dns_none(kernel), kernel);
+	unlink(TUNNEL_DIR + '/pv_main/intent.json');
+	PUB.publish('update');
+	ok('VPN DNS off, no intent at all: still not touched', dns_none(kernel), kernel);
+	put_intent('pv_main', ready_intent('pv_main', { dns4: '94.140.14.14' }));
+	PUB.publish('update');
+	ok('VPN DNS off while an older intent still names a resolver: not touched (the setting decides)',
+		dns_none(kernel), kernel);
+	dns_set(null);
+	put_intent('pv_main', { run: false, reason: 'preflight: the engine user fails its check' });
+	PUB.publish('update');
+	ok('VPN DNS unset, stopped: off as well', dns_none(kernel), kernel);
+	dns_set('');
+	PUB.publish('update');
+	ok('VPN DNS empty, stopped: off as well', dns_none(kernel), kernel);
+	dns_set('filtering');
+	PUB.publish('update');
+	ok('a variant, stopped with the claims held: its DNS is guarded (refused at the router)',
+		has(kernel, 'set protect_dns_devs {\n\t\ttype ifname\n\t\telements = { "br-guest" }'), kernel);
+	put_intent('pv_main', ready_intent('pv_main', { dns: 'off' }));
+	PUB.publish('update');
+	ok('a variant while an older intent still says off, no resolver known: guarded (refused at the router)',
 		has(kernel, 'set protect_dns_devs {\n\t\ttype ifname\n\t\telements = { "br-guest" }'), kernel);
 	// netifd has not answered at boot: the claims are cut off, no local
 	// network is asked for.
@@ -1118,6 +1158,43 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	ok('an activation asked for during the removal is refused, and commits nothing',
 		r.ok === false && index(r.why, 'removed') >= 0 && pubstate().instances.main.activated_epoch == null, [ r, pubstate() ]);
 	removal_held = false;
+
+	// A removal that failed (its process gone, the hold left): pending, not
+	// running. The hook's update then holds: the engine is stopped, the
+	// guest stays guarded and its DNS refused at the router, and nothing is
+	// released while the instance is configured.
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	PUB.publish('update');
+	ok('pending removal: before it the engine runs', procd.pv_main != null && pub('br-guest', 'pv_main'), procd);
+	removal_held = true;
+	removal_alive = false;
+	r = PUB.publish('update');
+	let dns_guard = (k) => has(k, 'set protect_dns_devs {\n\t\ttype ifname\n\t\telements = { "br-guest" }');
+	ok('pending removal, the hook\'s update: held, not the removal\'s: the engine stopped, the guest guarded',
+		r.ok && r.mode == 'update' && procd.pv_main == null && pub('br-guest', 'pv_main') &&
+		!has(kernel, '"br-guest" . "pv_main"'), [ r, procd, kernel ]);
+	ok('pending removal: the guest\'s DNS stays guarded at the router', dns_guard(kernel), kernel);
+	r = PUB.publish('update');
+	ok('pending removal: a second update keeps it so, no engine admitted', r.ok && procd.pv_main == null &&
+		pub('br-guest', 'pv_main'), [ r, procd ]);
+	// A reboot in that state: tmpfs empty, the boot publication holds the
+	// configured networks guarded, DNS included, and starts nothing.
+	reset();
+	r = PUB.publish('boot');
+	ok('pending removal, after a reboot: the boot publication guards the guest and starts no engine',
+		r.ok && r.mode == 'boot' && guarded(kernel, 'br-guest') && procd.pv_main == null, [ r, kernel, procd ]);
+	ok('pending removal, after a reboot: the guest\'s DNS is refused at the router (guarded, no resolver yet)',
+		dns_guard(kernel), kernel);
+	// The removal retried: its process runs; its own publication releases.
+	removal_alive = true;
+	put_intent('pv_main', { run: false, teardown: 'delete' });
+	r = PUB.publish('uninstall');
+	ok('the removal retried: its publication releases and deletes the table', r.ok && kernel == null, [ r, kernel ]);
+	removal_held = false;
 }
 
 // ── a cold boot, before netifd ───────────────────────────────────────────
@@ -1136,6 +1213,9 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 		!has(kernel, 'protect_pairs') && has(kernel, 'reject with icmpx type admin-prohibited'), r);
 	ok('and the engine uid is confined', has(kernel, 'meta skuid 427 jump engine_egress'), kernel);
 	ok('and the publication says it is the boot form', r.loaded == 'boot', r);
+	ok('and nft\'s complaint about the table not loaded yet is not passed on: its reads are quiet',
+		length(filter(calls, (c) => c[0] == 'list')) >= 1 && length(filter(calls, (c) => c[0] == 'list')) ==
+		length(filter(quiet_reads, (q) => index(q, 'list ') == 0)), [ calls, quiet_reads ]);
 	config({ main: { ...MAIN, source_network: [ 'guest', 'wan' ] } });
 	reset();
 	r = PUB.publish('boot');

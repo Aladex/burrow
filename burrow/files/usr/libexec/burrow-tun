@@ -23,7 +23,7 @@ import { cursor } from 'uci';
 const TUN = require('burrow.tun');
 
 if (ARGV[0] == 'boot' && length(ARGV) == 1) {
-	let failed = TUN.boot(cursor());
+	let failed = TUN.boot(() => cursor());
 	for (let f in failed)
 		warn(sprintf('burrow-tun boot: %s: %s\n', f.name, f.why));
 	exit(length(failed) ? 1 : 0);

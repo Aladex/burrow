@@ -134,12 +134,16 @@ const MODEL = {
 		'type nat hook prerouting priority dstnat + 5; policy accept;',
 		'iifname @protect_dns_devs jump protect_dns' ]);
 	eq_chain('protect_dns', t, [
-		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4' ]);
+		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4',
+		'fib daddr type != unicast tcp dport 53 reject with tcp reset',
+		'fib daddr type != unicast udp dport 53 reject' ]);
 	eq_chain('protect_in', t, [
 		'type filter hook input priority filter - 5; policy accept;',
 		'iifname @protect_dns_devs jump protect_in_check' ]);
 	eq_chain('protect_in_check', t, [
 		'ct status dnat accept',
+		'meta l4proto { tcp, udp } th dport 53 ct mark & 0x00004000 == 0x00004000 accept',
+		'meta l4proto { tcp, udp } th dport 53 ct state new ct mark set ct mark | 0x00004000 accept',
 		'tcp dport 53 reject with tcp reset',
 		'udp dport 53 reject' ]);
 	eq_chain('engine_out', t, [
@@ -378,6 +382,8 @@ const LMODEL = { ...MODEL, locals: [
 		'iifname @protect_dns_devs jump protect_in_check' ]);
 	eq_chain('protect_in_check', t, [
 		'ct status dnat accept',
+		'meta l4proto { tcp, udp } th dport 53 ct mark & 0x00004000 == 0x00004000 accept',
+		'meta l4proto { tcp, udp } th dport 53 ct state new ct mark set ct mark | 0x00004000 accept',
 		'tcp dport 53 reject with tcp reset',
 		'udp dport 53 reject' ]);
 	ok('it passes the check against its model', !length(G.check(t, m)), G.check(t, m));
@@ -388,6 +394,34 @@ const LMODEL = { ...MODEL, locals: [
 		length(G.check(replace(t, 'priority dstnat + 5;', 'priority dstnat - 5;'), m)) > 0);
 	ok('and an accept of every DNS flow to the router',
 		length(G.check(replace(t, 'ct status dnat accept', 'ct state new accept'), m)) > 0);
+	// A new DNS flow to the router passes protect_in_check only because
+	// protect_pre refused every one nobody redirected.
+	ok('and a NAT chain that no longer refuses an unredirected query for the router',
+		length(G.check(replace(t, '\t\tfib daddr type != unicast udp dport 53 reject\n', ''), m)) > 0 &&
+		length(G.check(replace(t, 'fib daddr type != unicast tcp', 'fib daddr type != local tcp'), m)) > 0);
+	ok('and the refusal after the redirect to the resolver, never before it',
+		length(G.check(replace(t, 'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map ' +
+			'@protect_dns4\n\t\tfib daddr type != unicast tcp dport 53 reject with tcp reset',
+			'fib daddr type != unicast tcp dport 53 reject with tcp reset\n\t\tmeta nfproto ipv4 meta l4proto { tcp, udp } ' +
+			'th dport 53 dnat ip to iifname map @protect_dns4'), m)) > 0);
+	ok('and a mark of another bit, or one set over the whole mark',
+		length(G.check(replace(t, 'ct mark | 0x00004000', 'ct mark | 0x00008000'), m)) > 0 &&
+		length(G.check(replace(t, 'ct mark set ct mark | 0x00004000', 'ct mark set 0x00004000'), m)) > 0);
+	ok('and the new-flow accept for every port, not DNS only',
+		length(G.check(replace(t, 'meta l4proto { tcp, udp } th dport 53 ct state new', 'ct state new'), m)) > 0);
+	// The two NAT chains cut out of the batch, by their text.
+	let cut = function(text, name) {
+		let i = index(text, '\tchain ' + name + ' {\n');
+		if (i < 0)
+			return text;
+		let j = index(substr(text, i), '\n\t}\n');
+		return substr(text, 0, i) + substr(text, i + j + 4);
+	};
+	let nonat = cut(cut(t, 'protect_pre'), 'protect_dns');
+	ok('and the marking check without burrow\'s NAT chain', nonat != t && length(G.check(nonat, m)) > 0, G.check(nonat, m));
+	let allin = replace(t, 'iifname @protect_dns_devs jump protect_in_check', 'iifname @protected_devs jump protect_in_check');
+	ok('and the marking check over every protected device (the NAT chain refuses only for the guarded ones)',
+		allin != t && length(G.check(allin, m)) > 0, G.check(allin, m));
 	let f = G.render_fallback(m);
 	eq_chain('protect_in', f, [
 		'type filter hook input priority filter - 5; policy accept;',
@@ -397,6 +431,11 @@ const LMODEL = { ...MODEL, locals: [
 		'tcp dport 53 reject with tcp reset',
 		'udp dport 53 reject' ]);
 	ok('the minimal table passes the check', !length(G.check(f, m)), G.check(f, m));
+	let fm = replace(f, '\t\tct status dnat accept\n', '\t\tct status dnat accept\n' +
+		'\t\tmeta l4proto { tcp, udp } th dport 53 ct mark & 0x00004000 == 0x00004000 accept\n' +
+		'\t\tmeta l4proto { tcp, udp } th dport 53 ct state new ct mark set ct mark | 0x00004000 accept\n');
+	ok('the minimal table may not let new DNS flows to the router through: it has no NAT chain to refuse the rest',
+		fm != f && length(G.check(fm, m)) > 0, G.check(fm, m));
 	ok('only VPN DNS off everywhere: the DNS chains are there and jump on an empty set',
 		has(G.render({ ...MODEL, claims: [ m.claims[3] ] }), 'set protect_dns_devs {\n\t\ttype ifname\n\t}'));
 }

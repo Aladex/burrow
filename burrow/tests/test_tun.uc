@@ -73,7 +73,7 @@ writefile(W + '/rt_tables', '255\tlocal\n254\tmain\n253\tdefault\n0\tunspec\n101
 let K;
 function reset() {
 	sh('rm -rf ' + SYS + '/* ' + V6 + '/conf/* ' + W + '/tunnel');
-	K = { log: [], addrs: {}, rules: [], routes: [], tables: {}, fail: null, flags: '0x1801', owner_of_new: null };
+	K = { log: [], quiet: [], addrs: {}, rules: [], routes: [], tables: {}, fail: null, flags: '0x1801', owner_of_new: null };
 }
 function dev_put(name, o) {
 	let d = SYS + '/' + name;
@@ -91,9 +91,11 @@ function dev_put(name, o) {
 function writes() {
 	return filter(K.log, (l) => index(l, '-j ') != 0);
 }
-T.io.ip = function(argv) {
+T.io.ip = function(argv, quiet) {
 	let a = join(' ', argv);
 	push(K.log, a);
+	if (quiet)
+		push(K.quiet, a);
 	if (K.fail != null && index(a, K.fail) == 0)
 		return { code: 1, stdout: '' };
 	let m;
@@ -175,6 +177,7 @@ T.io.ip = function(argv) {
 };
 let logs = [];
 T.io.log = (msg) => push(logs, msg);
+const real_uid = T.io.uid;
 
 const WANT = { uid: UID, mtu: 1280, v4: '172.16.219.2', table: 'pv_main', route: true };
 function rules_of(table) {
@@ -263,6 +266,8 @@ for (let c in [ [ 'a TAP', '0x1802', UID ], [ 'another user\'s TUN', '0x1801', 4
 	let r = T.ensure('pv_main', WANT);
 	ok('ensure: the table does not exist yet (its routes cannot be listed): no failure, the route makes it',
 		r.ok === true && length(filter(K.routes, (x) => x.table == '101' && x.dev == 'pv_main')) == 1, [ r, K.log ]);
+	ok('ensure: and ip\'s complaint about the missing table is not passed on (that listing, and only it, quiet)',
+		length(K.quiet) >= 1 && !length(filter(K.quiet, (l) => l != '-j -4 route show table 101')), [ K.quiet, K.log ]);
 	reset();
 	r = T.ensure('pv_main', { ...WANT, route: false });
 	ok('ensure: no table yet and no route asked for: nothing to take out, ready', r.ok === true &&
@@ -471,6 +476,65 @@ for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev
 		!length(filter(K.rules, (x) => x.protocol != null)), K.rules);
 }
 
+// ── the record kept while its rule stays ───────────────────────────────────
+// A rule ip refuses to take out keeps its record: the removal's
+// withdraw_all goes by the records, and a record dropped would leave the
+// rule nobody's.
+{
+	reset();
+	T.ensure('pv_main', WANT);
+	K.fail = '-4 rule del';
+	ok('forget: ip refuses to take the rule out: not done, and the record stays', T.forget('pv_main') === false &&
+		readfile(W + '/tunnel/tun-rules/pv_main.json') != null && length(filter(K.rules, (x) => x.protocol != null)) == 1,
+		[ K.rules, K.log ]);
+	ok('withdraw_all: the same: not done', T.withdraw_all() === false, K.log);
+	K.fail = null;
+	ok('once ip takes it out, the record goes with it', T.withdraw_all() === true &&
+		readfile(W + '/tunnel/tun-rules/pv_main.json') == null && !length(filter(K.rules, (x) => x.protocol != null)),
+		[ K.rules, K.log ]);
+}
+
+// ── the records' directory is checked before it is used ────────────────────
+// As the rest of the run directory: one that is not the core's (a symlink,
+// another user's, another mode) is neither read, written nor cleaned.
+{
+	let RD = W + '/tunnel/tun-rules';
+	let forged = function() {
+		writefile(W + '/elsewhere/pv_main.json', sprintf('%J', { src: '172.16.219.5', table: 102 }));
+	};
+	for (let c in [
+		[ 'a symlink', function() { sh('mkdir -p ' + W + '/tunnel ' + W + '/elsewhere && ln -s ' + W + '/elsewhere ' + RD); } ],
+		[ 'mode 0755', function() { sh('mkdir -p ' + RD + ' && chmod 0755 ' + RD); } ],
+		[ 'under a symlinked run directory', function() {
+			sh('mkdir -p ' + W + '/elsewhere-top/tun-rules && chmod 0700 ' + W + '/elsewhere-top/tun-rules && ln -s ' +
+				W + '/elsewhere-top ' + W + '/tunnel');
+		} ],
+		[ 'another user\'s', function() { sh('mkdir -p ' + RD + ' && chmod 0700 ' + RD); T.io.uid = () => UID + 4242; } ]
+	]) {
+		reset();
+		sh('rm -rf ' + W + '/elsewhere');
+		c[1]();
+		sh('mkdir -p ' + W + '/elsewhere');
+		forged();
+		writefile(RD + '/pv_two.json', sprintf('%J', { src: '172.16.219.5', table: 102 }));
+		logs = [];
+		// A rule of the protocol in another table: what a forged record
+		// would have taken out.
+		push(K.rules, { priority: 10000, src: '172.16.219.5', table: '102', protocol: '' + T.RULE_PROTO });
+		let r = T.ensure('pv_main', WANT);
+		ok('records\' directory ' + c[0] + ': ensure refuses to record (RULE_FAILED) and says why',
+			r.ok === false && r.code == 'RULE_FAILED' && length(filter(logs, (l) => index(l, 'records of the TUN rules') >= 0)) == 1,
+			[ r, logs ]);
+		let before = length(K.rules);
+		ok('records\' directory ' + c[0] + ': nothing recorded there is taken out, nothing in it deleted',
+			T.forget('pv_main') === true && T.forget('pv_two') === true && T.withdraw_all() === true &&
+			length(filter(K.rules, (x) => x.src == '172.16.219.5')) == 1 && length(K.rules) == before &&
+			readfile(RD + '/pv_two.json') != null, [ K.rules, K.log ]);
+		T.io.uid = real_uid;
+		sh('rm -rf ' + RD + ' ' + W + '/elsewhere ' + W + '/elsewhere-top ' + W + '/tunnel');
+	}
+}
+
 // ── the address, exactly ─────────────────────────────────────────────────
 // The tunnel's address with another prefix length is not the tunnel's: it
 // is taken off and the /32 put.
@@ -522,7 +586,7 @@ for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev
 			wg0: { '.type': 'interface', proto: 'wireguard' },
 			pv_d: { '.type': 'interface', proto: 'none', device: 'pv_d', burrow_tunnel: 'process', ip4table: '104' },
 			fd: { '.type': 'burrowtun_pv_d', interface: 'pv_d', endpoint_host: '192.0.2.10' } } };
-	let failed = T.boot(cursor());
+	let failed = T.boot(() => cursor());
 	ok('boot: the TUN of an enabled process instance whose tunnel is written is made, with its address and route',
 		T.state('pv_a', UID) == 'ours' && length(K.addrs.pv_a) == 1 && length(filter(K.routes, (x) => x.dev == 'pv_a')) == 1,
 		K.log);
@@ -534,17 +598,43 @@ for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev
 	// beside the tick): that operation puts the TUN; nothing is made here,
 	// and it is no failure.
 	reset();
-	failed = require('burrow.registration').with_instance('a', () => T.boot(cursor()), 0);
+	failed = require('burrow.registration').with_instance('a', () => T.boot(() => cursor()), 0);
 	ok('boot: an instance whose lock an operation holds: nothing made for it, and no failure',
 		type(failed) == 'array' && !length(filter(failed, (f) => f.name == 'a')) && stat(SYS + '/pv_a') == null,
 		[ failed, K.log ]);
 	// The package is being removed: nothing is made.
 	reset();
 	T.io.uninstalling = () => true;
-	failed = T.boot(cursor());
+	failed = T.boot(() => cursor());
 	T.io.uninstalling = () => false;
 	ok('boot during the package\'s removal: nothing is made, nothing failed', type(failed) == 'array' &&
 		!length(failed) && !length(K.log), [ failed, K.log ]);
+	// The lock fails for another reason than an operation holding it: that
+	// is said, not taken for busy.
+	reset();
+	let REG = require('burrow.registration');
+	let real_with = REG.with_instance;
+	REG.with_instance = (n, fn, w) => ({ ok: false, error: { code: 'lock_failed', message: 'the lock cannot be taken' } });
+	failed = T.boot(() => cursor());
+	REG.with_instance = real_with;
+	ok('boot: a lock that fails for another reason than busy is said, for that instance',
+		length(filter(failed, (f) => f.name == 'a' && index(f.why, 'the lock cannot be taken') >= 0)) == 1 &&
+		stat(SYS + '/pv_a') == null, failed);
+	// The configuration is read again once the lock is held: an instance
+	// disabled by the operation that held it gets no TUN.
+	reset();
+	let first = json(sprintf('%J', global.MOCK_UCI));
+	let later = json(sprintf('%J', global.MOCK_UCI));
+	later.burrow.a.enabled = '0';
+	let reads = 0;
+	failed = T.boot(function() {
+		reads++;
+		global.MOCK_UCI = json(sprintf('%J', (reads == 1) ? first : later));
+		return cursor();
+	});
+	global.MOCK_UCI = first;
+	ok('boot: the configuration is read again under the lock: an instance disabled meanwhile gets no TUN',
+		reads > 1 && stat(SYS + '/pv_a') == null && !length(filter(failed, (f) => f.name == 'a')), [ reads, failed, K.log ]);
 }
 
 // ── put back once netifd brought the interface up (its hotplug event) ────

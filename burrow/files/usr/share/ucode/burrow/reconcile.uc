@@ -84,6 +84,16 @@ const io = {
 	},
 	route_device: function(addr) { return _routing.route_device('-4', addr); },
 	netifd_dump: function() { return _routing.netifd_dump(); },
+	// The instance's table brought in step with its local destinations
+	// (burrow.routing follow_local_routes), committed and loaded when that
+	// changed something: { changed, why? }.
+	follow_locals: function(uci, s) {
+		if (!_routing.follow_local_routes(uci, s))
+			return { changed: false };
+		if (!uci.commit('network'))
+			return { changed: true, why: 'the network configuration could not be committed' };
+		return _routing.settle_network() ? { changed: true } : { changed: true, why: 'netifd did not reload' };
+	},
 	uplink_envelope: function(dev, proto) { return _routing.uplink_envelope(dev, proto); },
 	// The TUN of `iface` made ready by the core (burrow.tun ensure), as the
 	// configuration says: { ok } or { ok: false, why }.
@@ -276,6 +286,14 @@ function decide(uci, name) {
 	if (act.activated !== true)
 		return stop('protection_not_activated: ' + act.why);
 	committed = (act.publication != null);
+	// The table's routes to the local networks follow them: a network that
+	// came up since Connect is reached around the tunnel, as the guard lets
+	// it be. Not a condition to run: a table behind its guard only fails
+	// closed.
+	let fl = io.follow_locals(uci, s);
+	if (fl.changed)
+		io.log(sprintf('%s: the routes to the local networks follow them%s', name,
+			(fl.why != null) ? ': ' + fl.why : ''));
 	// 3.
 	// Without the provider, what of the profile depends on it (its DNS
 	// variants) cannot be checked here: rule 8 decides on the provider.
@@ -363,7 +381,7 @@ function decide(uci, name) {
 	let argv = E.resolve_argv(r.argv, { [drv.CONFIG]: w.path });
 	// VPN DNS off: burrow does not touch the networks' DNS (no redirect, no
 	// refusal at the router), as on WireGuard; the publisher reads it here.
-	let dns_off = ((s.vpn_dns || 'off') == 'off');
+	let dns_off = _tunnel.dns_off(s);
 	let dns = dns_off ? null : io.dns4(uci, name);
 	let intent = { run: true, gen: g, revision: cr.credentials.revision, endpoint: endpoint, bound_if: up.bound_if,
 		envelope: up.envelope, binary_id: bid, reason: 'ready', argv: argv, env: r.env, config_sha: E.sha256(text) };

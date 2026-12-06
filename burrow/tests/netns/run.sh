@@ -264,6 +264,15 @@ udp_bound() {
 	done
 	return 1
 }
+# udp_port NS ADDR SPORT: udp_from from a fixed source port, so that two
+# calls are one conntrack flow.
+udp_port() {
+	echo q | nsx "$1" timeout 4 socat -T 2 - "UDP4:$2:53,sourceport=$3,reuseaddr" 2>/dev/null
+}
+# tcp_dns NS ADDR: a DNS-sized TCP exchange to ADDR:53; prints the answer.
+tcp_dns() {
+	nsx "$1" timeout 6 socat -T 3 - "TCP:$2:53,connect-timeout=3" </dev/null 2>/dev/null
+}
 # tcp_from NS ADDR PORT: a TCP exchange from namespace NS; prints the answer.
 tcp_from() {
 	nsx "$1" timeout 6 socat -T 3 - "TCP:$2:$3,connect-timeout=3" </dev/null 2>/dev/null
@@ -356,6 +365,10 @@ socat UDP4-LISTEN:53,bind=192.168.3.1,fork,reuseaddr SYSTEM:'echo router-dns' >/
 PIDS="$PIDS $!"
 socat UDP4-LISTEN:53,bind=192.168.1.1,fork,reuseaddr SYSTEM:'echo router-dns' >/dev/null 2>&1 &
 PIDS="$PIDS $!"
+socat TCP4-LISTEN:53,bind=192.168.3.1,fork,reuseaddr SYSTEM:'echo router-tcp' >/dev/null 2>&1 &
+PIDS="$PIDS $!"
+socat TCP4-LISTEN:53,bind=192.168.1.1,fork,reuseaddr SYSTEM:'echo router-tcp' >/dev/null 2>&1 &
+PIDS="$PIDS $!"
 # The UDP listeners name their family (UDP4-): socat 1.8.0.0, Ubuntu 24.04's,
 # cannot bind UDP-LISTEN or UDP-RECV to an address without it ("unknown
 # address family 0") and exits. The DNS rows below measure answers against
@@ -395,7 +408,7 @@ sleep 0.3
 cat > "$W/uci.json" <<'EOF'
 {
  "burrow": {
-  "main": { ".type": "instance", "interface": "pv_main", "enabled": "1", "tunnel": "process",
+  "main": { ".type": "instance", "interface": "pv_main", "enabled": "1", "tunnel": "process", "vpn_dns": "filtering",
    "source_network": [ "guest" ], "routing_table": "100" },
   "wgo": { ".type": "instance", "interface": "wg0", "enabled": "1", "source_network": [ "lan" ] }
  },
@@ -981,10 +994,76 @@ nft delete table inet owner
 probe53_off tun
 a=$(udp_from guest 192.168.3.1)
 [ "$a" = tunnel-dns ] && ok 'the owner'"'"'s redirect gone: burrow'"'"'s is back' || fail 'burrow'"'"'s redirect back' "answer: $a"
+# A redirect of the owner's to the router that leaves a query already for
+# the router as it was: fw4's `redirect`, `redirect to :53` and a dnat to
+# the router's own address on that network. The kernel sets no dnat status
+# for such a flow, and burrow's NAT chain never sees it: the client that
+# asks the router's address DHCP gave it must be answered by the router,
+# over UDP and TCP, as must one asking any other address.
+probe53_on tun
+for shape in 'redirect' 'redirect to :53' 'dnat ip to 192.168.3.1:53'; do
+	nft add table inet owner
+	nft add chain inet owner dstnat '{ type nat hook prerouting priority dstnat; policy accept; }'
+	nft add rule inet owner dstnat iifname br-guest meta l4proto '{ tcp, udp }' th dport 53 $shape
+	a=$(udp_from guest 192.168.3.1)
+	[ "$a" = router-dns ] && ok "the owner's $shape: a query to the router's own address is answered by it" || \
+		fail "the owner's $shape: a query to the router's own address is answered by it" "answer: $a"
+	a=$(tcp_dns guest 192.168.3.1)
+	[ "$a" = router-tcp ] && ok "the owner's $shape: and over TCP" || fail "the owner's $shape: over TCP" "answer: $a"
+	a=$(udp_from guest 8.8.8.8)
+	[ "$a" = router-dns ] && ok "the owner's $shape: a query to another address is answered by the router" || \
+		fail "the owner's $shape: a query to another address is answered by the router" "answer: $a"
+	nft delete table inet owner
+done
+# The owner's Force-DNS as it is on the house's router: from the zone of the
+# protected network to the router's address on the LAN. Clients that ask
+# their own network's router address (DHCP's) are changed; clients that ask
+# the LAN address are not.
+nft add table inet owner
+nft add chain inet owner dstnat '{ type nat hook prerouting priority dstnat; policy accept; }'
+nft add rule inet owner dstnat iifname br-guest meta l4proto '{ tcp, udp }' th dport 53 dnat ip to 192.168.1.1:53
+for to in 192.168.3.1 192.168.1.1; do
+	a=$(udp_from guest $to)
+	[ "$a" = router-dns ] && ok "Force-DNS to the router's LAN address: a client asking $to is answered by the router" || \
+		fail "Force-DNS to the router's LAN address: a client asking $to is answered by the router" "answer: $a"
+	a=$(tcp_dns guest $to)
+	[ "$a" = router-tcp ] && ok "Force-DNS: and over TCP ($to)" || fail "Force-DNS: over TCP ($to)" "answer: $a"
+done
+# The same flow again (one source port, one conntrack entry): its later
+# packets pass by the mark its first one got.
+a1=$(udp_port guest 192.168.1.1 40053)
+a2=$(udp_port guest 192.168.1.1 40053)
+[ "$a1" = router-dns ] && [ "$a2" = router-dns ] && ok 'Force-DNS: the second query of one flow is answered too' || \
+	fail 'Force-DNS: the second query of one flow is answered too' "answers: $a1 $a2"
+nft delete table inet owner
+[ "$(udp53_seen tun)" = 0 ] && ok 'none of the owner'"'"'s redirected queries reached the provider' || \
+	fail 'none of the owner'"'"'s redirected queries reached the provider' "$(udp53_seen tun) seen"
+probe53_off tun
+a=$(udp_from guest 192.168.1.1)
+[ "$a" = tunnel-dns ] && ok 'no rule of the owner'"'"'s: a query to the router'"'"'s LAN address goes to the provider' || \
+	fail 'no rule of the owner'"'"'s: to the provider' "answer: $a"
+a=$(tcp_dns guest 192.168.3.1)
+[ "$a" != router-tcp ] && ok 'and no TCP query reaches the router'"'"'s resolver' || \
+	fail 'no TCP query reaches the router'"'"'s resolver' "answer: $a"
+# A flow to the router's resolver that began while burrow guarded nothing of
+# the guest's DNS is not one a rule of the owner's handled: once the guard
+# is there, its next packet is refused.
+sed -i 's/"dns4": "94.140.14.14"/"dns": "off"/' "$W/tunnel/pv_main/intent.json"
+sed -i 's/"vpn_dns": "filtering"/"vpn_dns": "off"/' "$W/uci.json"
+pub update >/dev/null
+a1=$(udp_port guest 192.168.3.1 40054)
+sed -i 's/"dns": "off"/"dns4": "94.140.14.14"/' "$W/tunnel/pv_main/intent.json"
+sed -i 's/"vpn_dns": "off"/"vpn_dns": "filtering"/' "$W/uci.json"
+pub update >/dev/null
+a2=$(udp_port guest 192.168.3.1 40054)
+[ "$a1" = router-dns ] && [ "$a2" != router-dns ] && \
+	ok 'a flow to the router older than the guard: answered before it, not after' || \
+	fail 'a flow to the router older than the guard: answered before it, not after' "answers: '$a1' '$a2'"
 # VPN DNS off: burrow touches nothing. The router's resolver answers the
 # guest, and a query to the provider's address goes where the routing
 # sends it, through the tunnel.
 sed -i 's/"dns4": "94.140.14.14"/"dns": "off"/' "$W/tunnel/pv_main/intent.json"
+sed -i 's/"vpn_dns": "filtering"/"vpn_dns": "off"/' "$W/uci.json"
 pub update >/dev/null
 check 'VPN DNS off: the guest is still guarded' table_has '"br-guest" . "pv_main"'
 refuse 'and its DNS is not' sh -c "nft list set inet burrow protect_dns_devs | grep -q br-guest"
@@ -995,6 +1074,7 @@ a=$(udp_from guest 94.140.14.14)
 [ "$a" = tunnel-dns ] && ok 'VPN DNS off: a query to an address on the internet goes through the tunnel, as routed' || \
 	fail 'VPN DNS off: through the tunnel, as routed' "answer: $a"
 sed -i 's/"dns": "off"/"dns4": "94.140.14.14"/' "$W/tunnel/pv_main/intent.json"
+sed -i 's/"vpn_dns": "off"/"vpn_dns": "filtering"/' "$W/uci.json"
 pub update >/dev/null
 check 'a variant again: the guest'"'"'s DNS is guarded' sh -c "nft list set inet burrow protect_dns_devs | grep -q br-guest"
 # The provider's resolver down (it answers nothing): the query fails
@@ -1081,6 +1161,19 @@ pub update >/dev/null
 a=$(udp_from guest 192.168.3.1)
 if [ -z "$a" ]; then ok 'no resolver known: the guest'"'"'s DNS to the router is refused'
 else fail 'no resolver known: the guest'"'"'s DNS to the router is refused' "answer: $a"; fi
+a=$(tcp_dns guest 192.168.3.1)
+[ -z "$a" ] && ok 'no resolver known: over TCP too' || fail 'no resolver known: over TCP too' "answer: $a"
+a=$(udp_from guest 192.168.1.1)
+[ -z "$a" ] && ok 'no resolver known: and to the router'"'"'s LAN address' || \
+	fail 'no resolver known: to the router'"'"'s LAN address' "answer: $a"
+# The owner's rule still wins with no resolver known.
+nft add table inet owner
+nft add chain inet owner dstnat '{ type nat hook prerouting priority dstnat; policy accept; }'
+nft add rule inet owner dstnat iifname br-guest meta l4proto '{ tcp, udp }' th dport 53 redirect
+a=$(udp_from guest 192.168.3.1)
+[ "$a" = router-dns ] && ok 'no resolver known: the owner'"'"'s redirect to the router is answered by it' || \
+	fail 'no resolver known: the owner'"'"'s redirect answered' "answer: $a"
+nft delete table inet owner
 a=$(udp_from lan 192.168.1.1)
 [ "$a" = router-dns ] && ok 'no resolver known: the LAN'"'"'s DNS to the router is still answered' || \
 	fail 'no resolver known: the LAN'"'"'s DNS still answered' "answer: $a"
@@ -1404,9 +1497,9 @@ uci2() {
 	cat > "$W/uci.json" <<EOF
 {
  "burrow": {
-  "main": { ".type": "instance", "interface": "pv_main", "enabled": "1", "tunnel": "process",
+  "main": { ".type": "instance", "interface": "pv_main", "enabled": "1", "tunnel": "process", "vpn_dns": "filtering",
    "source_network": [ "guest" ], "routing_table": "100" },
-  "two": { ".type": "instance", "interface": "pv_two", "enabled": "1", "tunnel": "process",
+  "two": { ".type": "instance", "interface": "pv_two", "enabled": "1", "tunnel": "process", "vpn_dns": "filtering",
    "source_network": [ $1 ], "routing_table": "101" }
  },
  "network": {

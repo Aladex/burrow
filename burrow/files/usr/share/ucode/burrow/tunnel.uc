@@ -214,6 +214,14 @@ function table_id(t) {
 // burrow does not touch the networks' DNS. Whether each source network
 // may be claimed is claim admission's to say (burrow.routing
 // claim_admission), not this.
+// Whether VPN DNS is off for settings `s`: off, unset or empty. The one
+// reading of the setting, for the intent, the publisher, the profile check
+// and the status alike.
+function dns_off(s) {
+	let v = (type(s) == 'object') ? s.vpn_dns : null;
+	return v == null || v == '' || v == 'off';
+}
+
 function validate_profile(uci, s, caps) {
 	let out = [];
 	if (s.auto_routing)
@@ -251,7 +259,7 @@ function validate_profile(uci, s, caps) {
 	for (let d in ((type(caps) == 'object' && type(caps.dns) == 'array') ? caps.dns : []))
 		if (type(d) == 'object' && d.id == s.vpn_dns)
 			known = true;
-	if (s.vpn_dns != null && s.vpn_dns != '' && s.vpn_dns != 'off' && !known)
+	if (!dns_off(s) && !known)
 		push(out, 'the VPN DNS "' + s.vpn_dns + '" is not one of the provider\'s: choose one of its variants, or off');
 	return out;
 }
@@ -261,5 +269,5 @@ return {
 	PROCESS_MARK, PROCESS_MARK_VALUE, LEGACY_PROCESS_PROTO, is_process_iface, is_tunnel_net, is_tunnel_ifc,
 	kind, proto_of, is_tunnel_proto, section_type, is_section_type, is_own_section, section, configured,
 	alloc_of,
-	force, force_profile, validate_profile, table_id, is_process
+	force, force_profile, validate_profile, table_id, is_process, dns_off
 };

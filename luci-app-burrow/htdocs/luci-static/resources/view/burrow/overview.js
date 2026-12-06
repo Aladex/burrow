@@ -4432,12 +4432,19 @@ return view.extend({
 				line = _('refused until the provider\'s resolver is known');
 			else if (d.path === 'off')
 				line = _('not touched (VPN DNS off): lookups go wherever the network\'s own settings send them, not necessarily through the tunnel');
+			else if (d.path === 'unguarded')
+				line = _('not guarded by burrow right now: lookups go wherever the network\'s own settings send them, not necessarily through the tunnel');
+			else if (d.path === 'unknown')
+				line = _('cannot be told: the firewall\'s rules could not be read');
 			else if (d.path === 'redirect') {
 				var to = d.target ? String(d.target) : _('the router');
 				line = (d.target_local === false)
 					? _('your firewall rule "%s" sends it to %s, through the tunnel').format(String(d.rule || ''), to)
 					: _('your firewall rule "%s" sends it to %s; names it does not know itself go wherever it forwards them, not necessarily through the tunnel')
 						.format(String(d.rule || ''), to);
+				// A rule that takes the DNS of some of the network's hosts only.
+				if (d.scope === 'some')
+					line = _('for some of its hosts: %s').format(line);
 			}
 			if (line)
 				out.push([ d.net, line ]);

@@ -355,11 +355,12 @@ function tunnel_networks() {
 // local_subnets_from works from netifd's dump `data` (null: netifd did not
 // answer) and the main table's static, boot and kernel routes `pin_lines`;
 // local_subnets asks for both. An entry from an interface's own address is
-// marked connected; one from a route of the main table carries its device.
+// marked connected; one from a peer's allowed_ips is marked peer; one from a
+// route of the main table carries its device.
 function local_subnets_from(uci, skip, own, data, pin_lines) {
 	let out = [];
 	let seen = {};
-	let add = function(name, addr, len, connected) {
+	let add = function(name, addr, len, connected, peer) {
 		if (name == 'loopback' || skip[name] || addr == null || len == null || len < 1 || len > 30)
 			return;
 		let ip = ip4_to_int(addr);
@@ -370,7 +371,12 @@ function local_subnets_from(uci, skip, own, data, pin_lines) {
 		if ((own && own[target]) || seen[target])
 			return;
 		seen[target] = 1;
-		push(out, connected ? { target: target, iface: name, connected: true } : { target: target, iface: name });
+		let e = { target: target, iface: name };
+		if (connected)
+			e.connected = true;
+		if (peer)
+			e.peer = true;
+		push(out, e);
 	};
 
 	uci.foreach('network', 'interface', function(sec) {
@@ -414,7 +420,7 @@ function local_subnets_from(uci, skip, own, data, pin_lines) {
 		for (let a in ips) {
 			let m = match('' + a, /^([0-9.]+)\/([0-9]+)$/);
 			if (m)
-				add(sec.interface, m[1], int(m[2]));
+				add(sec.interface, m[1], int(m[2]), false, true);
 		}
 	});
 
@@ -1154,16 +1160,40 @@ function find_managed_rules(uci, sectype, role, iface) {
 	return out;
 }
 
+// The options of a netifd rule that say what it matches and does; a stamped
+// rule carries no other kind but burrow's own stamps.
+const RULE_KEYS = [ 'in', 'out', 'src', 'dest', 'tos', 'mark', 'uidrange', 'suppress_prefixlength', 'invert',
+	'priority', 'lookup', 'goto', 'action', 'disabled' ];
+
 // Reconcile stamped netifd rules with the desired source-network list:
-// delete stamped rules for nets no longer wanted, create missing ones.
-// `mkopts(net)` returns the option map for a new rule. Returns true on change.
+// delete stamped rules for nets no longer wanted, create missing ones, and
+// bring a rule that is there in step with what is wanted now (a routing
+// table changed: its lookup moves). `mkopts(net)` returns the option map of
+// the rule. A rule changed in place is one netifd replaces on its next
+// reload by adding the new rule before it deletes the old one, so the
+// network is never without its rule. Returns true on change.
 function reconcile_rules(uci, sectype, role, iface, want_nets, mkopts) {
 	let changed = false;
 	let have = find_managed_rules(uci, sectype, role, iface);
+	let kept = {};
 	for (let r in have) {
-		if (index(want_nets, r.net) < 0) {
+		if (index(want_nets, r.net) < 0 || kept[r.net]) {
 			uci.delete('network', r.section);
 			changed = true;
+			continue;
+		}
+		kept[r.net] = true;
+		let opts = mkopts(r.net);
+		for (let k in RULE_KEYS) {
+			let want = (opts[k] != null) ? '' + opts[k] : null;
+			let is = uci.get('network', r.section, k);
+			if (want == null && is != null) {
+				uci.delete('network', r.section, k);
+				changed = true;
+			} else if (want != null && is !== want) {
+				uci.set('network', r.section, k, want);
+				changed = true;
+			}
 		}
 	}
 	for (let net in want_nets) {
@@ -3263,6 +3293,187 @@ function dns_in_force(uci, s) {
 	return (want == '') ? (stamped == null || stamped == '') : stamped == want;
 }
 
+// Whether the IPv4 network `addr`/`len` lies wholly in private address
+// space (RFC 1918: 10/8, 172.16/12, 192.168/16). The shared space of
+// carrier-grade NAT (100.64/10) is not private here: it is the provider's.
+const PRIVATE4 = [ [ 0x0a000000, 8 ], [ 0xac100000, 12 ], [ 0xc0a80000, 16 ] ];
+function private4(addr, len) {
+	let ip = ip4_to_int(addr);
+	if (ip == null || type(len) != 'int' || len < 0 || len > 32)
+		return false;
+	for (let p in PRIVATE4) {
+		let mask = (0xffffffff << (32 - p[1])) & 0xffffffff;
+		if (len >= p[1] && (ip & mask) == p[0])
+			return true;
+	}
+	return false;
+}
+
+// The widest network that counts as local: anything wider is the internet's
+// space, whatever it is routed through.
+const LOCAL_MIN_LEN = 8;
+
+// What forward_locals needs of the kernel, from `ip -4 route show table
+// main`, `ip -6 route show table main` and the main table's routes of each
+// pinned protocol, `by_proto` ({ static, boot, kernel }, each as `ip -4
+// route show table main proto X` prints it): { pins, uplinks }. ip leaves
+// the protocol asked for out of what it prints, so the kernel's routes are
+// told by the query they came from and marked `proto kernel` here, as an
+// unfiltered listing shows them (local_subnets_from reads that mark).
+function forward_kernel_from(v4, v6, by_proto) {
+	let uplinks = {};
+	for (let line in [ ...(v4 || []), ...(v6 || []) ]) {
+		if (!match(line, /^default( |$)/))
+			continue;
+		let m = match(line, / dev ([^ ]+)/);
+		if (m && _common.validate_device(m[1]))
+			uplinks[m[1]] = true;
+	}
+	let pins = [];
+	by_proto = (type(by_proto) == 'object') ? by_proto : {};
+	for (let proto in [ 'static', 'boot', 'kernel' ])
+		for (let line in ((type(by_proto[proto]) == 'array') ? by_proto[proto] : [])) {
+			line = rtrim(line);
+			if (proto == 'kernel' && !match(line, / proto kernel( |$)/))
+				line += ' proto kernel';
+			push(pins, line);
+		}
+	return { pins: pins, uplinks: uplinks };
+}
+
+// forward_kernel_from, read from the kernel, with the Ethernet test of
+// sysfs (type 1, ARPHRD_ETHER). `extra` names more uplink devices (the
+// engines' bound devices).
+function forward_kernel(extra) {
+	let lines = function(fam, more) {
+		let r = run_ip([ fam, 'route', 'show', 'table', 'main', ...(more || []) ]);
+		return (r.code == 0) ? split(trim(r.stdout || ''), '\n') : [];
+	};
+	let by_proto = {};
+	for (let proto in [ 'static', 'boot', 'kernel' ])
+		by_proto[proto] = lines('-4', [ 'proto', proto ]);
+	let k = forward_kernel_from(lines('-4'), lines('-6'), by_proto);
+	for (let d in (extra || []))
+		if (_common.validate_device(d))
+			k.uplinks[d] = true;
+	k.ether = (dev) => trim(readfile(NET_SYSFS + dev + '/type') || '') == '1';
+	return k;
+}
+
+// The local networks a network protected by a process tunnel may forward to
+// and from (burrow.guards protect_local4), as a list of { dev, net }: the
+// router's own LAN-side networks, each with the device it is reached
+// through. Read from what a WireGuard instance's table routes locally
+// (local_subnets_from, with the same skips: burrow's own tunnels and their
+// address space), and bounded, since a route is not a reason to call
+// address space local (a second VPN client's 0.0.0.0/1, a provider's range
+// through a split tunnel):
+//   - never wider than /8;
+//   - on an uplink (a device a default route of the main table leaves
+//     through, k.uplinks, or an engine's bound or envelope device), only its
+//     own link network (connected), on an Ethernet link (k.ether), and only
+//     in private address space: the modem's management network on the WAN
+//     port is local, a provider's public or shared (100.64/10) access
+//     segment is not;
+//   - the connected network of an interface of a LAN-side zone (a firewall
+//     zone that is no uplink zone) as it is: the owner's LAN, a WireGuard
+//     server's own network (wg0), a public block on the LAN;
+//   - anything else (a route through a gateway on the LAN, a network of an
+//     interface in no zone or in an uplink zone) only in private address
+//     space;
+//   - never a peer's allowed_ips: of a user's WireGuard, its own network
+//     only.
+// `data` is netifd's dump (null: netifd has not answered, and nothing is
+// local); `k` is what forward_kernel() read: { pins, uplinks, ether }.
+function forward_locals(uci, data, k) {
+	if (type(data) != 'object')
+		return [];
+	k = k || {};
+	let uplinks = (type(k.uplinks) == 'object') ? k.uplinks : {};
+	let ether = (type(k.ether) == 'function') ? k.ether : () => false;
+	let skip = {};
+	for (let n in _common.list_instances(uci))
+		skip[_common.load_settings(uci, n).interface] = true;
+	let dev_of = {};
+	for (let ifc in ((type(data.interface) == 'array') ? data.interface : []))
+		if (type(ifc) == 'object' && type(ifc.interface) == 'string' && type(ifc.l3_device) == 'string')
+			dev_of[ifc.interface] = ifc.l3_device;
+	let lan_side = {};
+	let is_lan_side = function(iface) {
+		if (type(iface) != 'string')
+			return false;
+		if (lan_side[iface] == null) {
+			let zs = zones_of(uci, iface);
+			lan_side[iface] = length(zs) > 0 && !length(filter(zs, (z) => zone_is_uplink(uci, z)));
+		}
+		return lan_side[iface];
+	};
+	let out = [];
+	for (let l in local_subnets_from(uci, skip, tunnel_networks(), data, k.pins || [])) {
+		let dev = (l.dev != null) ? l.dev : dev_of[l.iface];
+		if (type(dev) != 'string' || !_common.validate_device(dev) || l.peer === true)
+			continue;
+		let m = match(l.target, /^([0-9.]+)\/([0-9]+)$/);
+		if (!m || int(m[2]) < LOCAL_MIN_LEN)
+			continue;
+		let priv = private4(m[1], int(m[2]));
+		// Connected is a link network: only an address's own, never a route
+		// through a gateway.
+		if (uplinks[dev]) {
+			if (!(l.connected === true && ether(dev) === true && priv))
+				continue;
+		} else if (!priv && !(l.connected === true && is_lan_side(l.iface))) {
+			continue;
+		}
+		let e = { dev: dev, net: l.target, iface: l.iface };
+		if (l.gateway != null)
+			e.gateway = l.gateway;
+		push(out, e);
+	}
+	return out;
+}
+
+// The local destinations instance `s` routes around its tunnel (the bypass
+// routes of its table), as local_subnets gives them ({ target, iface,
+// gateway? }): a WireGuard instance's from local_subnets; a process
+// tunnel's from forward_locals, so that its table routes no more and no
+// less than its guard lets through (a route the guard refuses would only
+// blackhole what the tunnel should carry). Null for a process tunnel while
+// netifd does not answer: nothing can be said, and nothing is changed.
+// `k`: what forward_kernel() read, read here when not given.
+function instance_locals(uci, s, k, data) {
+	let skip = {};
+	for (let n in _common.list_instances(uci))
+		skip[_common.load_settings(uci, n).interface] = true;
+	if (!_tunnel.is_process(uci, s.name))
+		return local_subnets(uci, skip, tunnel_networks());
+	if (data == null)
+		data = netifd_dump();
+	if (type(data) != 'object')
+		return null;
+	let out = [];
+	for (let l in forward_locals(uci, data, k || forward_kernel()))
+		push(out, (l.gateway != null) ? { target: l.net, iface: l.iface, gateway: l.gateway }
+			: { target: l.net, iface: l.iface });
+	return out;
+}
+
+// Keeps a steered instance's bypass routes (enforce, step 1c) in step with
+// its local destinations as they are now: a network that came up after
+// Connect gets its route, one that went loses it. Writes to `uci` only, and
+// only the instance's own stamped routes; true when something changed (the
+// caller commits and has netifd load it). An instance that is not steering
+// now is enforce's to release.
+function follow_local_routes(uci, s, k, data) {
+	let det = detect(uci, s, false);
+	if (!(steering_configured(s, det.mode) && is_active(s)))
+		return false;
+	let locals = instance_locals(uci, s, k, data);
+	if (locals == null)
+		return false;
+	return reconcile_local_routes(uci, s.interface, s.routing_table || '', locals);
+}
+
 function enforce(uci, s) {
 	let notes = [];
 	let cn = false, cf = false, cd = false;
@@ -3391,14 +3602,11 @@ function enforce(uci, s) {
 	//     swallow LAN↔VLAN or LAN↔local-tunnel traffic. The burrow
 	//     instances' own interfaces are excluded, and so is the address space
 	//     their registrations put on them, wherever it shows up.
-	let locals = [];
-	if (steer) {
-		let skip = {};
-		for (let n in _common.list_instances(uci))
-			skip[_common.load_settings(uci, n).interface] = true;
-		locals = local_subnets(uci, skip, tunnel_networks());
-	}
-	if (reconcile_local_routes(uci, iface, table || '', locals))
+	//     A process tunnel's table routes exactly what its guard lets the
+	//     protected networks reach (instance_locals); while netifd does not
+	//     answer, what is there is left as it is.
+	let locals = steer ? instance_locals(uci, s) : [];
+	if (locals != null && reconcile_local_routes(uci, iface, table || '', locals))
 		cn = true;
 
 	// 2. Firewall zone (named after the interface, one per instance) and
@@ -4395,93 +4603,8 @@ function claim_admission(uci, instance, nets, opts) {
 	return out;
 }
 
-// The local networks a network protected by a process tunnel may forward to
-// and from (burrow.guards protect_local4), as a list of { dev, net }: what
-// a WireGuard instance's table routes locally (local_subnets, with the same
-// skips: burrow's own tunnels and their address space), each with the
-// device it is reached through, less what lies beyond an uplink. An uplink
-// is a device a default route of the main table leaves through (k.uplinks);
-// of one, only its own link network counts, and only on an Ethernet link
-// (k.ether): the modem's management network on the WAN port is local, as it
-// is on WireGuard; a host route, a route through its gateway, anything
-// through a tunnel or PPP uplink is not. `data` is netifd's dump (null:
-// netifd has not answered, and nothing is local); `k` is what
-// forward_kernel() read: { pins, uplinks, ether }.
-function forward_locals(uci, data, k) {
-	if (type(data) != 'object')
-		return [];
-	k = k || {};
-	let uplinks = (type(k.uplinks) == 'object') ? k.uplinks : {};
-	let ether = (type(k.ether) == 'function') ? k.ether : () => false;
-	let skip = {};
-	for (let n in _common.list_instances(uci))
-		skip[_common.load_settings(uci, n).interface] = true;
-	let dev_of = {};
-	for (let ifc in ((type(data.interface) == 'array') ? data.interface : []))
-		if (type(ifc) == 'object' && type(ifc.interface) == 'string' && type(ifc.l3_device) == 'string')
-			dev_of[ifc.interface] = ifc.l3_device;
-	let out = [];
-	for (let l in local_subnets_from(uci, skip, tunnel_networks(), data, k.pins || [])) {
-		let dev = (l.dev != null) ? l.dev : dev_of[l.iface];
-		if (type(dev) != 'string' || !_common.validate_device(dev))
-			continue;
-		// Connected is a link network: only an address's own, never a route
-		// through a gateway.
-		if (uplinks[dev] && !(l.connected === true && ether(dev) === true))
-			continue;
-		push(out, { dev: dev, net: l.target });
-	}
-	return out;
-}
-
-// What forward_locals needs of the kernel, from `ip -4 route show table
-// main`, `ip -6 route show table main` and the main table's routes of each
-// pinned protocol, `by_proto` ({ static, boot, kernel }, each as `ip -4
-// route show table main proto X` prints it): { pins, uplinks }. ip leaves
-// the protocol asked for out of what it prints, so the kernel's routes are
-// told by the query they came from and marked `proto kernel` here, as an
-// unfiltered listing shows them (local_subnets_from reads that mark).
-function forward_kernel_from(v4, v6, by_proto) {
-	let uplinks = {};
-	for (let line in [ ...(v4 || []), ...(v6 || []) ]) {
-		if (!match(line, /^default( |$)/))
-			continue;
-		let m = match(line, / dev ([^ ]+)/);
-		if (m && _common.validate_device(m[1]))
-			uplinks[m[1]] = true;
-	}
-	let pins = [];
-	by_proto = (type(by_proto) == 'object') ? by_proto : {};
-	for (let proto in [ 'static', 'boot', 'kernel' ])
-		for (let line in ((type(by_proto[proto]) == 'array') ? by_proto[proto] : [])) {
-			line = rtrim(line);
-			if (proto == 'kernel' && !match(line, / proto kernel( |$)/))
-				line += ' proto kernel';
-			push(pins, line);
-		}
-	return { pins: pins, uplinks: uplinks };
-}
-
-// forward_kernel_from, read from the kernel, with the Ethernet test of
-// sysfs (type 1, ARPHRD_ETHER). `extra` names more uplink devices (the
-// engines' bound devices).
-function forward_kernel(extra) {
-	let lines = function(fam, more) {
-		let r = run_ip([ fam, 'route', 'show', 'table', 'main', ...(more || []) ]);
-		return (r.code == 0) ? split(trim(r.stdout || ''), '\n') : [];
-	};
-	let by_proto = {};
-	for (let proto in [ 'static', 'boot', 'kernel' ])
-		by_proto[proto] = lines('-4', [ 'proto', proto ]);
-	let k = forward_kernel_from(lines('-4'), lines('-6'), by_proto);
-	for (let d in (extra || []))
-		if (_common.validate_device(d))
-			k.uplinks[d] = true;
-	k.ether = (dev) => trim(readfile(NET_SYSFS + dev + '/type') || '') == '1';
-	return k;
-}
-
-return { forward_locals, forward_kernel, forward_kernel_from, local_subnets_from,
+return { forward_locals, forward_kernel, forward_kernel_from, local_subnets_from, private4, instance_locals,
+	follow_local_routes,
 	MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
 	ra_budget_ms,
 	is_lan_side, v6_decline_reason, net_is_way_out, way_out_reason,

@@ -255,6 +255,14 @@ nicht entfernen ließ, lässt das Entfernen genauso fehlschlagen: Alles andere
 wurde gespeichert und neu geladen, und das Wiederholen nimmt auch ihn
 heraus.
 
+Bis das Entfernen wiederholt wird, bleibt burrow selbst angehalten, auch nach
+einem Neustart des Routers. Die Netze, die eine AdGuard-VPN-Instanz schützt,
+bleiben so lange abgeschnitten: Ihre Engine läuft nicht (eine noch laufende
+hält beim nächsten Netzwerkereignis an), aus diesen Netzen wird nichts
+weitergeleitet, und der Router beantwortet ihre DNS-Anfragen nicht. Den Dienst
+zu starten (`/etc/init.d/burrow start`) ist die Entscheidung, das Paket zu
+behalten: Die Tunnel kommen von selbst zurück.
+
 ## Ein Root-Dateisystem, das nicht root gehört
 
 burrow legt die Dateien der AdGuard-VPN-Engine und seinen eigenen privaten

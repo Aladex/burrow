@@ -243,6 +243,13 @@ An `rt_tables` entry that could not be removed fails the removal the same
 way: everything else was saved and reloaded, and the retry takes the entry
 out.
 
+Until the removal is retried, burrow itself stays stopped, after a restart of
+the router too. The networks an AdGuard VPN instance protects stay cut off
+meanwhile: its engine does not run (one still running stops at the next
+network event), nothing of those networks is forwarded, and the router
+refuses their DNS queries. Starting the service (`/etc/init.d/burrow start`)
+is the decision to keep the package: the tunnels come back by themselves.
+
 ## A root filesystem not owned by root
 
 burrow keeps the AdGuard VPN engine's files and its own private state in

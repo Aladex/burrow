@@ -72,8 +72,8 @@ oder abstürzt:
   den gespeicherten Optionen steht;
 - die Schutzregeln (die Lenkungsregel, dahinter eine `prohibit`-Regel für IPv4
   und IPv6, ein Blackhole als Boden der Tabelle, eine Forward-Kette, die ein
-  geschütztes Netz in seinen Tunnel und zu den anderen lokalen Netzen des
-  Routers weiterleiten lässt, darunter das eigene Link-Netz eines
+  geschütztes Netz in seinen Tunnel und zu den eigenen LAN-seitigen Netzen
+  des Routers weiterleiten lässt, darunter das eigene private Link-Netz eines
   Ethernet-Uplinks, aber sonst nichts über einen Uplink hinaus, und, mit
   einer DNS-Variante, sein DNS, in den Tunnel umgeleitet, außer eine
   Umleitung von dir nimmt es vorher, siehe

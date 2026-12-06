@@ -257,11 +257,19 @@ bevor die Engine startet, und bleiben, solange sie unten ist:
   Kill Switch, und er lässt sich nicht ausschalten.
 - **Weiterleitung.** burrows Firewall-Tabelle `inet burrow` lässt ein
   geschütztes Netz in seinen Tunnel und zurück weiterleiten, außerdem zu den
-  anderen lokalen Netzen des Routers und von ihnen (IPv4), denen, die die
-  Tabelle einer WireGuard-Instanz lokal routet. Dazu gehört das eigene, direkt
-  verbundene Link-Netz eines Uplinks an einem Ethernet-WAN, etwa das
-  Verwaltungsnetz eines Modems am WAN-Port, erreicht wie bei WireGuard. Dort
-  entscheidet deine Firewall, wie bei jedem LAN. Nichts anderes, was über
+  eigenen LAN-seitigen Netzen des Routers und von ihnen (IPv4): den Netzen
+  der Interfaces in deinen LAN-seitigen Firewall-Zonen (darunter das eigene
+  Netz eines WireGuard-Servers, nicht das, was seine Peers routen) und
+  anderen Netzen im privaten Adressraum (10/8, 172.16/12, 192.168/16), die
+  über den Router erreicht werden, keines breiter als /8. Das eigene, direkt
+  verbundene Link-Netz eines Uplinks an einem Ethernet-WAN zählt nur, wenn es
+  privat ist, etwa das Verwaltungsnetz eines Modems am WAN-Port; ein
+  öffentliches oder geteiltes (100.64/10) Zugangssegment des Anbieters nicht.
+  Eine Route von Adressraum des Internets über ein anderes Gerät (ein zweiter
+  VPN-Client, ein Split-Tunnel) macht ihn nie lokal. Die Tabelle der Instanz
+  routet genau diese Netze am Tunnel vorbei und folgt ihnen, wenn eines
+  hinzukommt oder wegfällt. Dort entscheidet deine Firewall, wie bei jedem
+  LAN. Nichts anderes, was über
   einen Uplink (Ethernet, ein DS-Lite- oder PPPoE-Tunnel) oder in einen
   anderen Tunnel von burrow hinausginge, wird durchgelassen, egal mit welcher
   Adresse: Es wird auf dem Hinweg abgewiesen und auf dem Rückweg verworfen.
@@ -270,8 +278,11 @@ bevor die Engine startet, und bleiben, solange sie unten ist:
   dem Netz, an den Router oder an jede andere Adresse auf Port 53, durch den
   Tunnel zu diesem AdGuard-Resolver umgeleitet. Eine eigene DNS-Umleitung von
   dir (ein fw4-Redirect, Ziel DNAT, von UDP-Port 53 aus der Zone des Netzes zu
-  deinem Resolver: dnsmasq, AdGuard Home, Pi-hole) kommt zuerst und gewinnt:
-  burrows Umleitung ist der Rückfall für das, was deine nicht nimmt. Was
+  deinem Resolver: dnsmasq, AdGuard Home, Pi-hole) kommt zuerst und gewinnt,
+  über UDP und TCP, auch für eine Anfrage, die schon an die Adresse geht,
+  zu der deine Umleitung sie schickt (die eigene des Routers, wie DHCP sie
+  verteilt): burrows Umleitung ist der Rückfall für das, was deine nicht
+  nimmt. Was
   deine nimmt, geht dorthin, wohin dein Resolver es schickt: Ein öffentlicher
   Resolver wird durch den Tunnel erreicht, ein lokaler (etwa das dnsmasq des
   Routers) leitet, was er selbst nicht kennt, an seinen eigenen Upstream
@@ -281,9 +292,11 @@ bevor die Engine startet, und bleiben, solange sie unten ist:
   Solange der Resolver nicht bekannt ist, wird DNS aus dem Netz abgelehnt,
   statt an den Router zu gehen. Mit einer Variante und ohne eine Umleitung von dir
   lösen die lokalen Namen des Routers (`*.lan`) für diese Netze nicht auf. Mit `vpn_dns` `off`
-  fasst burrow das DNS des Netzes nicht an, wie bei WireGuard. Der Status
-  nennt den Weg des DNS jedes Netzes: der Resolver des Anbieters durch den
-  Tunnel, deine Regel und wohin sie es schickt, oder unberührt.
+  fasst burrow das DNS des Netzes nicht an, wie bei WireGuard, ob die Instanz
+  verbunden oder gestoppt ist. Der Status nennt den Weg des DNS jedes Netzes,
+  gelesen aus den Firewall-Regeln, wie sie geladen sind: der Resolver des
+  Anbieters durch den Tunnel, deine Regel (oder die erste davon) und wohin
+  sie es schickt, abgewiesen oder unberührt.
   Verschlüsseltes DNS (DoH, DoT) ist gewöhnlicher Traffic und geht durch den
   Tunnel.
 - **IPv6** ist für das Netz verboten; die Engine trägt nur IPv4.

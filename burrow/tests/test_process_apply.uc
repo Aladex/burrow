@@ -610,6 +610,44 @@ if (global.DAEMON != null) {
 	ok('and Connect, asked again, goes through', r.state == 'success', r);
 }
 
+// ── a routing table changed on an enabled instance ──────────────────────
+// The steering rule follows the table (it is changed in place, so netifd
+// swaps it on the reload with no moment without a rule), the interface's
+// table with it, and Apply and the guards' confirmation go through.
+{
+	fresh();
+	draft();
+	let r = rpc('apply', { instance: 'main' });
+	ok('table change: connected on pv_main first', r.state == 'success', r);
+	let iface = iface_of('main');
+	let lookups = function() {
+		let out = [];
+		u().foreach('network', 'rule', function(s) {
+			if (s[RT.MARK] == '1' && s.burrow_iface == iface && s.lookup != null)
+				push(out, s.burrow_role + ':' + s.lookup);
+		});
+		return out;
+	};
+	let c = u();
+	c.set('burrow', 'main', 'routing_table', 'pv_other');
+	c.commit('burrow');
+	let steer_before = filter(lookups(), (x) => index(x, 'steer_lookup:') == 0);
+	r = rpc('apply', { instance: 'main' });
+	let steer = filter(lookups(), (x) => index(x, 'steer_lookup:') == 0);
+	ok('table change: Apply succeeds', r.state == 'success', [ r, lookups() ]);
+	ok('table change: one steering rule, into the new table (it was one into the old)',
+		length(steer_before) == 1 && steer_before[0] == 'steer_lookup:pv_main' &&
+		length(steer) == 1 && steer[0] == 'steer_lookup:pv_other', [ steer_before, steer ]);
+	ok('table change: no stamped rule names the old table', length(filter(lookups(), (x) => index(x, ':pv_main') > 0)) == 0,
+		lookups());
+	ok('table change: the interface takes the new table', u().get('network', iface, 'ip4table') == 'pv_other',
+		u().get('network', iface, 'ip4table'));
+	ok('table change: the kernel has the rule into the new table', length(filter(K.rules, (x) => x.table == 'pv_other')) >= 1 &&
+		length(filter(K.rules, (x) => x.table == 'pv_main')) == 0, K.rules);
+	let ro = P.rotate(u(), 'main');
+	ok('table change: the guards are confirmed for a rotation', index(ro.error || '', 'protection_not_confirmed') < 0, ro);
+}
+
 // ── the gate: nothing comes up before the guards are confirmed ──────────
 {
 	fresh();

@@ -80,22 +80,68 @@ const IFF_TUN = 0x1, IFF_TAP = 0x2, IFF_MULTI_QUEUE = 0x100, IFF_PERSIST = 0x800
 const IFF_UP = 0x1;
 
 const io = {
-	// { code, stdout } of `ip` with these arguments.
-	ip: function(argv) { return _common.run_ip(argv); },
+	// { code, stdout } of `ip` with these arguments; `quiet`: its standard
+	// error discarded.
+	ip: function(argv, quiet) { return quiet ? _common.run_ip_quiet(argv) : _common.run_ip(argv); },
 	log: function(msg) { _common.log(msg); },
 	// Whether the package is being removed (burrow.common uninstall_held).
-	uninstalling: function() { return _common.uninstall_held(); }
+	uninstalling: function() { return _common.uninstall_held(); },
+	// This process's user (root on a router).
+	uid: function() { return _common.self_uid(); }
 };
 
 // What the core made for each interface's address, so that what it takes
 // out is what it made and nothing else of the same protocol number: one
 // file per interface, { src, table }, in the guards' run directory (tmpfs:
 // gone at a reboot, like the rules themselves).
+function rec_top() {
+	return getenv('BURROW_TUNNEL_DIR') || '/tmp/burrow-tunnel';
+}
+
 function rec_dir() {
-	return (getenv('BURROW_TUNNEL_DIR') || '/tmp/burrow-tunnel') + '/tun-rules';
+	return rec_top() + '/tun-rules';
+}
+
+// Why the records cannot be trusted, or null: the run directory and the
+// records' own directory are checked as the rest of the run directory is
+// (burrow.engine own_dir): real directories, no symlink, this process's
+// user's (root's on a router), the records' own 0700. One made or replaced
+// by anyone else is never used: nothing is read from it, written to it or
+// deleted in it. `make`: made first when missing.
+function rec_dir_why(make) {
+	let top = rec_top(), d = rec_dir();
+	if (make && lstat(d) == null) {
+		if (lstat(top) == null)
+			mkdir(top, 0o710);
+		mkdir(d, 0o700);
+	}
+	let me = io.uid();
+	for (let p in [ top, d ]) {
+		let s = lstat(p);
+		if (s == null)
+			return p + ' is not there';
+		if (s.type != 'directory')
+			return p + ' is not a directory';
+		if (me == null || s.uid != me)
+			return p + ' is not this process\'s user\'s';
+	}
+	let m = lstat(d).mode & 0o7777;
+	return (m != 0o700) ? sprintf('%s is %o, not 0700', d, m) : null;
+}
+
+// The records' directory refused: said once per cause in this process.
+let rec_said = null;
+function rec_usable(make) {
+	let why = rec_dir_why(make);
+	if (why != null && why != rec_said && !(why == rec_top() + ' is not there' || why == rec_dir() + ' is not there'))
+		io.log('the records of the TUN rules are not used: ' + why);
+	rec_said = why;
+	return why == null;
 }
 
 function rec_read(iface) {
+	if (!rec_usable(false))
+		return null;
 	let raw = readfile(rec_dir() + '/' + iface + '.json');
 	let v = null;
 	try { v = (raw != null) ? json(raw) : null; } catch (e) { v = null; }
@@ -103,12 +149,9 @@ function rec_read(iface) {
 }
 
 function rec_write(iface, src, table) {
-	let d = rec_dir();
-	if (stat(d) == null) {
-		mkdir(getenv('BURROW_TUNNEL_DIR') || '/tmp/burrow-tunnel', 0o710);
-		mkdir(d, 0o700);
-	}
-	return _common.atomic_write(d + '/' + iface + '.json', sprintf('%J\n', { src: src, table: table }), 0o600);
+	if (!rec_usable(true))
+		return false;
+	return _common.atomic_write(rec_dir() + '/' + iface + '.json', sprintf('%J\n', { src: src, table: table }), 0o600);
 }
 
 function sys_root() {
@@ -167,8 +210,8 @@ function ip_ok(argv) {
 	return type(r) == 'object' && r.code == 0;
 }
 
-function ip_json(argv) {
-	let r = io.ip([ '-j', ...argv ]);
+function ip_json(argv, quiet) {
+	let r = io.ip([ '-j', ...argv ], quiet);
 	if (type(r) != 'object' || r.code != 0)
 		return null;
 	try {
@@ -358,8 +401,9 @@ function ensure(iface, want) {
 	// 6. The default route into its table. A table the kernel never had a
 	// route in does not exist, and ip refuses to list it (every boot, before
 	// netifd puts the floor route): its routes are then read from the
-	// listing of every table, where it has none.
-	let routes = ip_json([ '-4', 'route', 'show', 'table', '' + tid ]);
+	// listing of every table, where it has none. ip's complaint about it is
+	// not passed on.
+	let routes = ip_json([ '-4', 'route', 'show', 'table', '' + tid ], true);
 	if (routes == null) {
 		let all = ip_json([ '-4', 'route', 'show', 'table', 'all' ]);
 		routes = (all == null) ? null : filter(all, (r) => type(r) == 'object' && same_table(r.table, tid));
@@ -385,7 +429,8 @@ function forget(iface) {
 	let rec = rec_read(iface);
 	let path = rec_dir() + '/' + iface + '.json';
 	if (rec == null) {
-		unlink(path);
+		if (rec_usable(false))
+			unlink(path);
 		return true;
 	}
 	let rules = ip_json([ '-4', 'rule', 'show' ]);
@@ -411,7 +456,7 @@ function remove(dev) {
 // else's and stays. Bool.
 function withdraw_all() {
 	let ok = true;
-	for (let f in (lsdir(rec_dir()) || [])) {
+	for (let f in (rec_usable(false) ? (lsdir(rec_dir()) || []) : [])) {
 		let m = match(f, /^(.+)\.json$/);
 		if (m && !forget(m[1]))
 			ok = false;
@@ -479,19 +524,22 @@ function ensure_iface(iface, uci_of, wait_ms) {
 // netifd's start clears; the hotplug event of the interface puts it back.
 // Each under the instance's lock, as the hotplug's ensure (the postinst
 // and the migration run this beside the tick): an operation that holds it
-// puts the TUN itself, and that is no failure. Nothing while the package is
-// being removed. The ones that could not be made: [ { name, why } ] (the
-// reconcile's next tick makes them).
-function boot(uci) {
+// puts the TUN itself, and that is no failure; once the lock is held the
+// configuration is read again (`uci_of()`, a fresh cursor), so what an
+// operation that held it committed (a Disable, a Delete) is what is acted
+// on. Nothing while the package is being removed. The ones that could not
+// be made: [ { name, why } ] (the reconcile's next tick makes them).
+function boot(uci_of) {
 	let failed = [];
 	if (io.uninstalling())
 		return failed;
 	let user = null;
+	let uci = uci_of();
 	for (let name in _common.list_instances(uci)) {
 		if (!require('burrow.tunnel').is_process(uci, name))
 			continue;
 		user = user || require('burrow.engine').preflight(ENGINE_USER);
-		let r = require('burrow.registration').with_instance(name, () => ensure_instance(uci, name, user), 2000);
+		let r = require('burrow.registration').with_instance(name, () => ensure_instance(uci_of(), name, user), 2000);
 		if (type(r) == 'object' && r.ok === false && type(r.error) == 'object') {
 			if (r.error.code != 'busy')
 				push(failed, { name: name, why: r.error.message });

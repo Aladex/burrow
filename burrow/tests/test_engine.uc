@@ -1184,6 +1184,48 @@ function spec(extra) {
 		ok('stop when ' + c[0] + ': nothing is signalled', !length(signals) && lstat(PROC + '/903') != null, signals);
 		sh('rm -rf ' + PROC + '/903');
 	}
+	// procd drops an instance only once its process has exited: a listing
+	// that lags the service change is waited for, within a bound.
+	{
+		let asked = 0;
+		let late = function(n) {
+			return function() { asked++; return asked <= n; };
+		};
+		reset_stop();
+		r = E.stop(spec({ deadline_ms: 200 }), sio({ procd_lists: late(3) }));
+		ok('stop: procd still lists the engine for three looks, then not: stopped, not a debt',
+			r.done === true && asked == 4 && clock == 3 * E.LISTING_STEP_MS, [ r, asked, clock ]);
+		reset_stop();
+		asked = 0;
+		r = E.stop(spec({ deadline_ms: 200 }), sio({ procd_lists: function() { asked++; return (asked <= 2) ? null : false; } }));
+		ok('stop: procd does not answer twice, then answers without the engine: stopped',
+			r.done === true && asked == 3, [ r, asked ]);
+		reset_stop();
+		asked = 0;
+		fake_proc(905, { argv: [ D.binary, '-c', config_of(G1) ] });
+		r = E.stop(spec({ deadline_ms: 200 }), sio({ procd_lists: function() { asked++; return true; } }));
+		ok('stop: procd lists it past the bound: a debt, said as before, nothing signalled',
+			r.debt == 'procd did not answer that it no longer lists the engine' && !length(signals) &&
+			lstat(PROC + '/905') != null, [ r, signals ]);
+		ok('and the wait is bounded by the clock: LISTING_WAIT_MS, no more',
+			clock >= E.LISTING_WAIT_MS && clock <= E.LISTING_WAIT_MS + E.LISTING_STEP_MS &&
+			asked == int(E.LISTING_WAIT_MS / E.LISTING_STEP_MS) + 1, [ clock, asked ]);
+		ok('a bound that outlasts procd\'s own term timeout and the KILL after it',
+			E.LISTING_WAIT_MS > E.TERM_TIMEOUT * 1000);
+		reset_stop();
+		asked = 0;
+		r = E.stop(spec({ deadline_ms: 200 }), sio({ procd_lists: function() { asked++; return true; },
+			now: () => 7, sleep: function(ms) {} }));
+		ok('a clock that stands still while procd lists it: a debt, after a bounded number of looks',
+			r.debt != null && asked <= int(E.LISTING_WAIT_MS / E.LISTING_STEP_MS) + 3, [ r, asked ]);
+		reset_stop();
+		asked = 0;
+		r = E.stop(spec({ deadline_ms: 200 }), sio({ procd_lists: function() { asked++; return true; },
+			now: function() { return (asked > 1) ? null : clock; } }));
+		ok('a clock that stops answering while procd lists it: a debt, and procd is not asked again',
+			r.debt == 'the clock did not answer' && asked == 2, [ r, asked ]);
+		sh('rm -rf ' + PROC + '/905');
+	}
 	reset_stop();
 	tunf('0x1801', 427);
 	r = E.stop(spec({ teardown: 'delete', tun: { dev: 'pv_main', owned: true } }), sio({ delete_tun: () => 1 }));

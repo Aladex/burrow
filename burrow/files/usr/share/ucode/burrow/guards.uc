@@ -43,9 +43,17 @@
 //                VPN DNS is off), are sent to the instance's resolver, at a
 //                priority after fw4's dstnat: a flow a rule of the user's
 //                already redirected is NATed once, by that rule, and is left
-//                to it;
-//   protect_in   DNS that reaches the router itself from such a D is
-//                refused, unless a redirect of the user's sent it there;
+//                to it, and never reaches this chain. One that does reach it
+//                and has no resolver to go to is refused here when it is for
+//                the router itself (any address type but unicast: local,
+//                broadcast, multicast), since nothing redirected it;
+//   protect_in   DNS that reaches the router itself from such a D: a new
+//                flow got there only by a rule of the user's (protect_pre
+//                refused every other one), even one that left its
+//                destination as it was (no dnat status), so it passes and
+//                its conntrack entry is marked (DNS_CT_MARK); the later
+//                packets of a marked flow pass; anything else (a flow older
+//                than the guard) is refused;
 //   engine_out   the engine uid may send only to its endpoints through its
 //                bound device, and the outer packets of the uplink's own
 //                tunnel (the envelope); everything else of it is dropped and
@@ -183,13 +191,36 @@ const PROTECT_IN_ALL = [
 	'type filter hook input priority filter - 5; policy accept;',
 	'iifname @protected_devs jump protect_in_check'
 ];
+// The conntrack mark bit of a DNS flow to the router that a rule of the
+// user's handled: set and read under its mask, every other bit left as it
+// is (outside the masks mwan3, pbr and the usual DSCP-in-ctmark recipes take
+// by default). Another package that overwrites the whole mark clears it, and
+// the flow is then refused: closed, never open.
+const DNS_CT_MARK = '0x00004000';
 // A flow a DNAT of the user's sent to the router (fw4's dstnat runs before
 // protect_pre, and a flow is NATed once) is the user's choice and passes;
-// burrow's own redirect never sends DNS to the router.
+// burrow's own redirect never sends DNS to the router. So does a new flow
+// the user's rule took without changing its destination: protect_pre
+// refuses every other new one for the router.
 const PROTECT_IN_CHECK = [
+	'ct status dnat accept',
+	'meta l4proto { tcp, udp } th dport 53 ct mark & ' + DNS_CT_MARK + ' == ' + DNS_CT_MARK + ' accept',
+	'meta l4proto { tcp, udp } th dport 53 ct state new ct mark set ct mark | ' + DNS_CT_MARK + ' accept',
+	'tcp dport 53 reject with tcp reset',
+	'udp dport 53 reject'
+];
+// The minimal table has no NAT chain of its own to tell a flow nobody
+// redirected from one the user's rule left as it was: only a changed
+// destination passes there.
+const PROTECT_IN_CHECK_ALL = [
 	'ct status dnat accept',
 	'tcp dport 53 reject with tcp reset',
 	'udp dport 53 reject'
+];
+const PROTECT_DNS = [
+	'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4',
+	'fib daddr type != unicast tcp dport 53 reject with tcp reset',
+	'fib daddr type != unicast udp dport 53 reject'
 ];
 
 // The full batch for `model` ({ epoch, uid, claims, engines }), or null when
@@ -249,9 +280,7 @@ function render(model) {
 		'type nat hook prerouting priority dstnat + 5; policy accept;',
 		'iifname @protect_dns_devs jump protect_dns'
 	]);
-	t += chain_block('protect_dns', [
-		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4'
-	]);
+	t += chain_block('protect_dns', PROTECT_DNS);
 	t += chain_block('protect_in', PROTECT_IN);
 	t += chain_block('protect_in_check', PROTECT_IN_CHECK);
 
@@ -300,7 +329,7 @@ function render_fallback(model) {
 	t += chain_block('protect_out', [ 'reject with icmpx type admin-prohibited' ]);
 	t += chain_block('protect_back', [ 'drop' ]);
 	t += chain_block('protect_in', PROTECT_IN_ALL);
-	t += chain_block('protect_in_check', PROTECT_IN_CHECK);
+	t += chain_block('protect_in_check', PROTECT_IN_CHECK_ALL);
 	// An engine may still be running: its uid stays confined, to nothing.
 	if (m.uid != null) {
 		t += chain_block('engine_out', [
@@ -342,13 +371,20 @@ const ALLOWED_CHAINS = {
 		'type nat hook prerouting priority dstnat + 5; policy accept;',
 		'iifname @protect_dns_devs jump protect_dns' ] ],
 	protect_dns: [ [
-		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4' ] ],
+		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4',
+		'fib daddr type != unicast tcp dport 53 reject with tcp reset',
+		'fib daddr type != unicast udp dport 53 reject' ] ],
 	protect_in: [ [
 		'type filter hook input priority filter - 5; policy accept;',
 		'iifname @protect_dns_devs jump protect_in_check' ], [
 		'type filter hook input priority filter - 5; policy accept;',
 		'iifname @protected_devs jump protect_in_check' ] ],
 	protect_in_check: [ [
+		'ct status dnat accept',
+		'meta l4proto { tcp, udp } th dport 53 ct mark & 0x00004000 == 0x00004000 accept',
+		'meta l4proto { tcp, udp } th dport 53 ct state new ct mark set ct mark | 0x00004000 accept',
+		'tcp dport 53 reject with tcp reset',
+		'udp dport 53 reject' ], [
 		'ct status dnat accept',
 		'tcp dport 53 reject with tcp reset',
 		'udp dport 53 reject' ] ],
@@ -468,6 +504,7 @@ function check(text, model) {
 	if (lines[0] != 'table inet burrow {}' || lines[1] != 'delete table inet burrow' || lines[2] != 'table inet burrow {')
 		return [ 'the batch does not replace table inet burrow as one transaction' ];
 	let declared = {}, needs = [], epoch = null, counter_epoch = null;
+	let in_all = false, in_marks = false;
 	let i = 3, closed = false;
 	let n = length(lines) - 1;
 	while (i < n && !closed) {
@@ -584,6 +621,15 @@ function check(text, model) {
 			if (length(body) == 5 && name == 'engine_egress')
 				for (let x in [ 'engine_if', 'engine_ep4', 'engine_env6', 'engine_env4' ])
 					push(needs, [ name, x ]);
+			// A new DNS flow to the router passes protect_in_check only
+			// because protect_pre refused every one nobody redirected: that
+			// check needs burrow's NAT chain, over the same devices.
+			if (name == 'protect_in_check' && index(body, '\t\t' + PROTECT_IN_CHECK[2]) >= 0) {
+				in_marks = true;
+				push(needs, [ name, 'protect_pre' ], [ name, 'protect_dns' ]);
+			}
+			if (name == 'protect_in' && index(body, '\t\t' + PROTECT_IN_ALL[1]) >= 0)
+				in_all = true;
 			continue;
 		}
 		push(out, 'a line the grammar does not know: ' + l);
@@ -598,6 +644,9 @@ function check(text, model) {
 	for (let x in needs)
 		if (!declared[x[1]])
 			push(out, 'chain ' + x[0] + ' needs ' + x[1] + ', which is not declared');
+	if (in_marks && in_all)
+		push(out, 'chain protect_in_check lets new DNS flows of every protected device through, ' +
+			'but protect_pre refuses them only for the devices with a resolver variant');
 	return out;
 }
 

@@ -68,8 +68,8 @@ way, not even while the engine starts, stops, reconnects or crashes:
   the stored options say;
 - the guards (the steering rule, a `prohibit` rule behind it for IPv4 and
   IPv6, a blackhole floor in the table, a forward chain that lets a guarded
-  network forward into its tunnel and to the router's other local networks,
-  an Ethernet uplink's own link network among them, but nothing else out
+  network forward into its tunnel and to the router's own LAN-side networks,
+  an Ethernet uplink's own private link network among them, but nothing else out
   through an uplink, and, with a DNS variant, its DNS
   redirected into the tunnel unless a redirect of yours takes it first, see
   [Traffic routing](routing.md#adguard-vpn-the-process-tunnel))

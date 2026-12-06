@@ -334,86 +334,184 @@ P.note('pv_main', T1, { ok: true }, mono - 10000);
 }
 
 // ── which way each protected network's DNS goes ─────────────────────────
-// One entry per source network: the provider's resolver through the tunnel,
-// a redirect of the user's own (named, with its target), or off; plain
-// lines, with what each means for names only the router knows and for
-// lookups that leave through a local resolver.
-function with_fw(redirects, extra) {
-	config(extra);
-	global.MOCK_UCI.firewall = {
-		zl: { '.type': 'zone', name: 'lan', network: [ 'lan' ] },
-		zg: { '.type': 'zone', name: 'guest', network: [ 'guest' ] },
-		...(redirects || {})
-	};
-	global.MOCK_UCI.network.lan = { '.type': 'interface', proto: 'static', device: 'br-lan' };
-}
+// One entry per source network, read from the kernel's rules (`nft -j list
+// ruleset`), not from the configuration: a NAT rule of the user's that
+// comes before burrow's (named, with its target), the provider's resolver
+// through the tunnel, refused at the router, or not touched; plain lines,
+// with what each means for names only the router knows and for lookups
+// that leave through a local resolver.
 function dns_of(st_) {
 	return (type(st_.dns) == 'array') ? st_.dns : [];
+}
+let RS = null;
+ST.process_io.ruleset = () => RS;
+// burrow's table as the kernel lists it: the devices whose DNS it guards,
+// their resolvers; `fallback`: the minimal table (no protect_dns_devs).
+function burrow_t(guarded, resolver, fallback) {
+	let out = [ { table: { family: 'inet', name: 'burrow', handle: 1 } },
+		{ set: { family: 'inet', name: 'protected_devs', table: 'burrow', type: 'ifname', handle: 2,
+			elem: [ 'br-guest', 'br-lan' ] } } ];
+	if (!fallback) {
+		let d = { family: 'inet', name: 'protect_dns_devs', table: 'burrow', type: 'ifname', handle: 3 };
+		if (length(guarded))
+			d.elem = guarded;
+		push(out, { set: d });
+		let m = { family: 'inet', name: 'protect_dns4', table: 'burrow', type: 'ifname', handle: 4, map: 'ipv4_addr' };
+		if (length(keys(resolver || {})))
+			m.elem = map(keys(resolver), (k) => [ k, resolver[k] ]);
+		push(out, { map: m });
+	}
+	return out;
+}
+function iif(dev) {
+	return { match: { op: '==', left: { meta: { key: 'iifname' } }, right: dev } };
+}
+function dport(right, proto) {
+	return { match: { op: '==', left: { payload: { protocol: proto || 'th', field: 'dport' } }, right: right } };
+}
+function dnat(addr) {
+	return { dnat: { family: 'ip', addr: addr, port: 53 } };
+}
+// fw4's NAT as the kernel lists it: its dstnat chain at priority dstnat
+// jumping to the guest zone's chain, whose rules are `rules` (each a list
+// of expressions, with an optional comment); `extra`: more objects.
+function fw4(rules, extra, prio) {
+	let out = [ { table: { family: 'inet', name: 'fw4', handle: 9 } },
+		{ chain: { family: 'inet', table: 'fw4', name: 'dstnat', handle: 1, type: 'nat', hook: 'prerouting',
+			prio: (prio != null) ? prio : -100, policy: 'accept' } },
+		{ chain: { family: 'inet', table: 'fw4', name: 'dstnat_guest', handle: 2 } },
+		{ rule: { family: 'inet', table: 'fw4', chain: 'dstnat', handle: 3,
+			comment: '!fw4: Handle guest IPv4/IPv6 dstnat traffic', expr: [ iif('br-guest'), { jump: { target: 'dstnat_guest' } } ] } } ];
+	let h = 10;
+	for (let r in (rules || []))
+		push(out, { rule: { family: 'inet', table: 'fw4', chain: 'dstnat_guest', handle: h++,
+			...((type(r) == 'object') ? { comment: r.comment, expr: r.expr } : { expr: r }) } });
+	return [ ...out, ...(extra || []) ];
+}
+function rs_of(guarded, resolver, rules, extra) {
+	return [ { metainfo: { version: '1.1.1', json_schema_version: 1 } }, ...burrow_t(guarded, resolver), ...fw4(rules, extra) ];
 }
 {
 	healthy();
 	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready', dns4: '94.140.14.14' });
-	with_fw({}, { vpn_dns: 'adguard' });
+	config({ vpn_dns: 'adguard' });
+	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.15.15' });
 	let d = dns_of(st());
-	ok('a provider variant, no redirect of the user\'s: the provider\'s resolver through the tunnel, local names do not resolve',
-		length(d) == 1 && d[0].net == 'guest' && d[0].path == 'provider' && d[0].resolver == '94.140.14.14' &&
+	ok('a provider variant, no rule of the user\'s: the provider\'s resolver the kernel has, through the tunnel',
+		length(d) == 1 && d[0].net == 'guest' && d[0].path == 'provider' && d[0].resolver == '94.140.15.15' &&
 		index(d[0].line, 'through the tunnel') >= 0 && index(d[0].line, 'only the router knows') >= 0, d);
-	with_fw({ fd: { '.type': 'redirect', name: 'Force-DNS-guest', src: 'guest', src_dport: '53', proto: 'tcp udp',
-		target: 'DNAT', dest_ip: '192.168.1.1', dest_port: '53' } }, { vpn_dns: 'adguard' });
+	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.15.15' }, [ { comment: '!fw4: Force-DNS-guest',
+		expr: [ { match: { op: '==', left: { meta: { key: 'nfproto' } }, right: 'ipv4' } }, dport(53, 'udp'),
+			{ counter: { packets: 0, bytes: 0 } }, dnat('192.168.1.1') ] } ]);
 	d = dns_of(st());
-	ok('a redirect of the user\'s to a local resolver wins: named, its target, and where internet names then go',
+	ok('fw4\'s Force-DNS to a local resolver comes first: named, its target, and where internet names then go',
 		length(d) == 1 && d[0].path == 'redirect' && d[0].rule == 'Force-DNS-guest' && d[0].target == '192.168.1.1' &&
-		d[0].target_local === true && index(d[0].line, '"Force-DNS-guest"') >= 0 &&
+		d[0].target_local === true && d[0].scope == null && index(d[0].line, '"Force-DNS-guest"') >= 0 &&
 		index(d[0].line, 'wherever it forwards them') >= 0, d);
-	with_fw({ fd: { '.type': 'redirect', name: 'To the router', src: 'guest', src_dport: '53', target: 'DNAT' } },
-		{ vpn_dns: 'adguard' });
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: To the router', expr: [ dport(53), { redirect: null } ] } ]);
 	d = dns_of(st());
-	ok('one without a destination address sends it to the router itself', d[0].path == 'redirect' &&
-		d[0].target == null && d[0].target_local === true && index(d[0].line, 'the router') >= 0, d);
-	with_fw({ fd: { '.type': 'redirect', name: 'Public', src: 'guest', src_dport: '53', dest_ip: '9.9.9.9' } },
-		{ vpn_dns: 'adguard' });
+	ok('a redirect sends it to the router itself', d[0].path == 'redirect' && d[0].target == null &&
+		d[0].target_local === true && index(d[0].line, 'the router') >= 0, d);
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: Public', expr: [ dport(53), dnat('9.9.9.9') ] } ]);
 	d = dns_of(st());
 	ok('one to a resolver on the internet: through the tunnel', d[0].path == 'redirect' && d[0].target_local === false &&
 		index(d[0].line, 'through the tunnel') >= 0, d);
+	for (let c in [ [ '172.31.0.1', true ], [ '172.32.0.1', false ], [ '100.127.0.1', true ], [ '100.128.0.1', false ],
+	                [ '10.0.0.1', true ], [ '192.169.0.1', false ] ]) {
+		RS = rs_of([ 'br-guest' ], {}, [ [ dport(53), dnat(c[0]) ] ]);
+		d = dns_of(st());
+		ok(sprintf('a rule to %s: %s', c[0], c[1] ? 'a resolver no internet route reaches' : 'one on the internet'),
+			d[0].target_local === c[1], d);
+	}
+	RS = [ ...burrow_t([ 'br-guest' ], {}), { table: { family: 'inet', name: 'owner', handle: 5 } },
+		{ chain: { family: 'inet', table: 'owner', name: 'pre', handle: 1, type: 'nat', hook: 'prerouting', prio: -100,
+			policy: 'accept' } },
+		{ rule: { family: 'inet', table: 'owner', chain: 'pre', handle: 2,
+			expr: [ iif('br-guest'), dport(53), dnat('192.168.1.2') ] } } ];
+	d = dns_of(st());
+	ok('a rule of another table (an include of the user\'s), not in the configuration: found, named by its table',
+		d[0].path == 'redirect' && d[0].rule == 'owner pre' && d[0].target == '192.168.1.2', d);
 	for (let c in [
-		[ 'a redirect switched off', { enabled: '0' } ],
-		[ 'one of another zone', { src: 'lan' } ],
-		[ 'one of another port', { src_dport: '853' } ],
-		[ 'one for TCP only', { proto: 'tcp' } ],
-		[ 'one for IPv6 only', { family: 'ipv6' } ],
-		[ 'a source NAT', { target: 'SNAT' } ]
+		[ 'a rule for another device', [ iif('br-lan'), dport(53), dnat('192.168.1.1') ] ],
+		[ 'a rule for another port', [ dport(853), dnat('192.168.1.1') ] ],
+		[ 'a rule for a range of ports below DNS', [ dport({ range: [ 1, 52 ] }), dnat('192.168.1.1') ] ],
+		[ 'a rule for a set of other ports', [ dport({ set: [ 853, { range: [ 54, 60 ] } ] }), dnat('192.168.1.1') ] ],
+		[ 'a rule for IPv6 only', [ { match: { op: '==', left: { meta: { key: 'nfproto' } }, right: 'ipv6' } }, dport(53),
+			{ redirect: null } ] ],
+		[ 'a rule that excludes the device', [ { match: { op: '!=', left: { meta: { key: 'iifname' } }, right: 'br-guest' } },
+			dport(53), dnat('192.168.1.1') ] ],
+		[ 'a rule after a return', [ { return: null } ], [ dport(53), dnat('192.168.1.1') ] ]
 	]) {
-		with_fw({ fd: { '.type': 'redirect', name: 'X', src: 'guest', src_dport: '53', dest_ip: '192.168.1.1', ...c[1] } },
-			{ vpn_dns: 'adguard' });
+		RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.14.14' }, slice(c, 1));
 		d = dns_of(st());
 		ok(c[0] + ' is not the network\'s DNS path: the provider\'s', d[0].path == 'provider', d);
 	}
-	for (let port in [ '53', '53-53', '1-1024', '53:53' ]) {
-		with_fw({ fd: { '.type': 'redirect', name: 'P', src: 'guest', src_dport: port, dest_ip: '192.168.1.1' } },
-			{ vpn_dns: 'adguard' });
-		ok('a redirect of port ' + port + ' covers DNS', dns_of(st())[0].path == 'redirect', dns_of(st()));
+	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.14.14' }, [ [ dport(53), dnat('192.168.1.1') ] ], null);
+	RS = [ ...burrow_t([ 'br-guest' ], { 'br-guest': '94.140.14.14' }), ...fw4([ [ dport(53), dnat('192.168.1.1') ] ], null, -90) ];
+	ok('a NAT chain after burrow\'s (priority -90): burrow\'s comes first, the provider\'s',
+		dns_of(st())[0].path == 'provider', dns_of(st()));
+	for (let port in [ 53, { range: [ 53, 53 ] }, { range: [ 1, 1024 ] }, { set: [ 853, 53 ] }, { set: [ { range: [ 50, 60 ] } ] } ]) {
+		RS = rs_of([ 'br-guest' ], {}, [ [ dport(port), dnat('192.168.1.1') ] ]);
+		ok(sprintf('a rule of port %J covers DNS', port), dns_of(st())[0].path == 'redirect', dns_of(st()));
 	}
-	with_fw({ fd: { '.type': 'redirect', src: 'guest', src_dport: '53', dest_ip: '192.168.1.1' } }, { vpn_dns: 'adguard' });
+	RS = rs_of([ 'br-guest' ], {}, [ [ dnat('192.168.1.1') ] ]);
+	ok('a rule of every port covers DNS', dns_of(st())[0].path == 'redirect', dns_of(st()));
+	RS = rs_of([ 'br-guest' ], {}, [ [ dport(53), dnat('192.168.1.1') ] ]);
+	ok('a rule with no comment is named by its table and chain', dns_of(st())[0].rule == 'fw4 dstnat_guest', dns_of(st()));
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: first', expr: [ dport(53), dnat('192.168.1.1') ] },
+		{ comment: '!fw4: second', expr: [ dport(53), dnat('192.168.1.2') ] } ]);
+	ok('of two rules, the one the kernel runs first is named', dns_of(st())[0].rule == 'first', dns_of(st()));
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: one host', expr: [
+		{ match: { op: '==', left: { payload: { protocol: 'ip', field: 'saddr' } }, right: '192.168.3.5' } },
+		dport(53), dnat('192.168.1.5') ] }, { comment: '!fw4: the rest', expr: [ dport(53), dnat('192.168.1.1') ] } ]);
+	ok('a rule for one host before one for all: the first is named, and said as some of it',
+		dns_of(st())[0].rule == 'one host' && dns_of(st())[0].scope == 'some', dns_of(st()));
+	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.14.14' }, [ { comment: '!fw4: one host',
+		expr: [ { match: { op: '==', left: { payload: { protocol: 'ip', field: 'saddr' } }, right: '192.168.3.5' } },
+			dport(53), dnat('192.168.1.1') ] } ]);
 	d = dns_of(st());
-	ok('a redirect with no name is named by its section', d[0].rule == 'fd', d);
-	with_fw({}, { vpn_dns: 'off' });
+	ok('a rule for one host: said as taking some of it, and where the rest goes', d[0].path == 'redirect' &&
+		d[0].scope == 'some' && index(d[0].line, 'for some of its hosts') >= 0 && index(d[0].line, '94.140.14.14') >= 0, d);
+
+	// burrow's own part, as the kernel has it.
+	config({ vpn_dns: 'off' });
 	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready', dns: 'off' });
+	RS = rs_of([], {});
 	d = dns_of(st());
 	ok('VPN DNS off: not touched, and lookups may not go through the tunnel', d[0].path == 'off' &&
 		index(d[0].line, 'not touched') >= 0 && index(d[0].line, 'not necessarily through the tunnel') >= 0, d);
-	with_fw({ fd: { '.type': 'redirect', name: 'Force-DNS-guest', src: 'guest', src_dport: '53', dest_ip: '192.168.1.1' } },
-		{ vpn_dns: 'off' });
+	put('pv_main/intent.json', { run: false, reason: 'preflight: the engine user fails its check' });
+	RS = rs_of([ 'br-guest' ], {});
 	d = dns_of(st());
-	ok('VPN DNS off with a redirect of the user\'s: the redirect is the way it goes, said so', d[0].path == 'redirect' &&
+	ok('VPN DNS off, yet the kernel still refuses it: the status says refused, as the rules do', d[0].path == 'refused', d);
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: Force-DNS-guest', expr: [ dport(53), dnat('192.168.1.1') ] } ]);
+	d = dns_of(st());
+	ok('VPN DNS off with a rule of the user\'s: the rule is the way it goes, said so', d[0].path == 'redirect' &&
 		d[0].rule == 'Force-DNS-guest', d);
-	with_fw({}, { vpn_dns: 'adguard' });
+	config({ vpn_dns: 'adguard' });
 	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready' });
+	RS = rs_of([ 'br-guest' ], {});
 	d = dns_of(st());
 	ok('a variant whose resolver is not known yet: refused at the router', d[0].path == 'refused', d);
-	with_fw({}, { vpn_dns: 'adguard', source_network: [ 'guest', 'lan' ] });
+	RS = [ ...burrow_t([], {}, true) ];
+	d = dns_of(st());
+	ok('the minimal table: refused at the router', d[0].path == 'refused', d);
+	RS = rs_of([], {});
+	d = dns_of(st());
+	ok('a variant, the kernel not guarding it: not said as the provider\'s, said as not guarded', d[0].path == 'unguarded' &&
+		index(d[0].line, 'not guarded by burrow right now') >= 0, d);
+	RS = [ { metainfo: {} } ];
+	ok('no table of burrow\'s at all: not guarded', dns_of(st())[0].path == 'unguarded', dns_of(st()));
+	RS = null;
+	d = dns_of(st());
+	ok('the rules cannot be read: said so, nothing claimed', d[0].path == 'unknown' && index(d[0].line, 'cannot be told') >= 0,
+		d);
+	config({ vpn_dns: 'adguard', source_network: [ 'guest', 'lan' ] });
 	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready', dns4: '94.140.14.14' });
+	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.14.14' });
 	d = dns_of(st());
 	ok('one entry per source network', length(d) == 2 && d[0].net == 'guest' && d[1].net == 'lan', d);
+	RS = null;
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL PROCESS STATUS TESTS PASSED');

@@ -177,6 +177,10 @@ R.io.activate = function(name, opts) {
 	return { activated: true, epoch: 1, publication: fake_publish() };
 };
 R.io.uninstalling = () => uninstalling;
+// The table's local routes (burrow.routing follow_local_routes): who was
+// asked, and what it answers.
+let followed = [], follow_r = null;
+R.io.follow_locals = function(uci, s) { push(followed, s.name); return follow_r || { changed: false }; };
 R.io.with_instance = (name, fn, wait, held) => fn();
 R.io.binary_id = (path) => bin_ok ? { dev: '8:1', inode: 7, size: 9, mtime: 1 } : null;
 R.io.now = () => 1000;
@@ -229,6 +233,27 @@ ok('the intent carries what the publisher needs: the command line, the environme
 	type(it.binary_id) == 'object', it);
 ok('the generation\'s configuration is written and ready', E.config_ready('pv_main', it.gen, it.config_sha) == null);
 ok('a provider variant: the intent does not say the DNS is off', it.dns == null, it);
+{
+	// The instance's table follows the local networks on every reconcile
+	// (the tick's too), once its protection is activated; a failure of it
+	// does not stop the instance (a table behind its guard fails closed).
+	healthy();
+	followed = [];
+	R.reconcile('main', { wait_ms: 0 });
+	ok('each reconcile brings the instance\'s table in step with the local networks', length(followed) == 1 &&
+		followed[0] == 'main', followed);
+	healthy();
+	followed = [];
+	activated = false;
+	R.reconcile('main', { wait_ms: 0 });
+	ok('not before its protection is activated', !length(followed), followed);
+	healthy();
+	follow_r = { changed: true, why: 'netifd did not reload' };
+	let rf = R.reconcile('main', { wait_ms: 5000 });
+	ok('a table that could not be loaded does not stop the instance', rf.ok === true && rf.run === true, rf);
+	follow_r = null;
+	healthy();
+}
 {
 	// VPN DNS off, as on WireGuard: burrow does not touch the networks' DNS,
 	// and the intent says so to the publisher, with no resolver.

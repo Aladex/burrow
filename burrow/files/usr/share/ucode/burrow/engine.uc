@@ -52,6 +52,12 @@ const TOP_MODE = 0o710, DIR_MODE = 0o750, FILE_MODE = 0o640;
 const PROBE_FILE = 'probe.json';
 const STEP_MS = 100;
 const GRACE_MS = 2000;
+// How long a stop waits for procd to stop listing the engine once it is
+// off the service: procd removes an instance only after its process has
+// exited, which takes up to its term_timeout and the KILL after it. Looked
+// at every LISTING_STEP_MS.
+const LISTING_WAIT_MS = TERM_TIMEOUT * 1000 + GRACE_MS;
+const LISTING_STEP_MS = 250;
 
 // What a test may replace: the uid that owns what burrow creates (only root
 // may give a file away), and the chown that gives it.
@@ -902,7 +908,9 @@ function config_ready(iface, g, sha) {
 //
 //   1. The ownership record says stopping, and the engine leaves the
 //      service.
-//   2. procd answers that it no longer lists it.
+//   2. procd answers that it no longer lists it, asked again until it does
+//      for at most LISTING_WAIT_MS (procd drops an instance only once its
+//      process has exited), by the same clock rules as the waits below.
 //   3. Every process of the engine user whose command line holds the
 //      stopped generation's configuration (any of the instance's, on a
 //      teardown) is found in /proc, whatever was observed of it before and
@@ -944,8 +952,42 @@ function stop(spec, sio) {
 		return { debt: 'the ownership record could not be marked stopping' };
 	if (sio.drop_service() !== true)
 		return { debt: 'the engine could not be taken off the ' + SERVICE + ' service' };
-	if (sio.procd_lists() !== false)
-		return { debt: 'procd did not answer that it no longer lists the engine' };
+	let clock_bad = false;
+	let now = function() {
+		let t = sio.now();
+		if (type(t) != 'int') {
+			clock_bad = true;
+			return null;
+		}
+		return t;
+	};
+	// Asked once, then again every LISTING_STEP_MS while procd still lists
+	// the engine or does not answer, for at most LISTING_WAIT_MS of the
+	// clock's forward steps; a look during which the clock did not go
+	// forward counts against a bound of its own, and the process-wide
+	// deadline ends the wait.
+	let unlisted = (sio.procd_lists() === false);
+	{
+		let t0 = unlisted ? null : now();
+		let left = LISTING_WAIT_MS, still = 0, most = int(LISTING_WAIT_MS / LISTING_STEP_MS) + 2, last = t0;
+		while (!unlisted && t0 != null && still < most && !_common.expired()) {
+			let t = now();
+			if (t == null)
+				break;
+			if (t > last)
+				left -= t - last;
+			else
+				still++;
+			last = t;
+			if (left <= 0)
+				break;
+			sio.sleep(LISTING_STEP_MS);
+			unlisted = (sio.procd_lists() === false);
+		}
+	}
+	if (!unlisted)
+		return { debt: clock_bad ? 'the clock did not answer'
+			: 'procd did not answer that it no longer lists the engine' };
 	// Taking the engine off the service needs no uid: it is done whatever
 	// passwd says. Telling its processes apart needs the engine user.
 	let engine = preflight(ENGINE_USER);
@@ -958,15 +1000,7 @@ function stop(spec, sio) {
 		: (a) => a == config_path(spec.iface, spec.gen);
 	let boot = boot_id();
 	let signalled = [];
-	let look, clock_bad = false;
-	let now = function() {
-		let t = sio.now();
-		if (type(t) != 'int') {
-			clock_bad = true;
-			return null;
-		}
-		return t;
-	};
+	let look;
 	let wait_gone = function(span) {
 		let t0 = now();
 		look = scan(engine.uid, mine);
@@ -1052,7 +1086,7 @@ function stop(spec, sio) {
 }
 
 return {
-	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, io,
+	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, LISTING_WAIT_MS, LISTING_STEP_MS, io,
 	driver, sha256, canonical, gen, binary_id, conflict_why, account, group_gid, preflight, post_start, await_exec, exec_wait,
 	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
 	alive_why, named_why, instance_dir_state, has_configs, tun_state,

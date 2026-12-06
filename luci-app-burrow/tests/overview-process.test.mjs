@@ -199,6 +199,11 @@ test('the card says which way each protected network\'s DNS goes', () => {
 	assert.equal(one([ { net: 'guest', path: 'off' } ]).DNS,
 		'not touched (VPN DNS off): lookups go wherever the network\'s own settings send them, not necessarily through the tunnel');
 	assert.equal(one([ { net: 'guest', path: 'refused' } ]).DNS, 'refused until the provider\'s resolver is known');
+	assert.equal(one([ { net: 'guest', path: 'unguarded' } ]).DNS,
+		'not guarded by burrow right now: lookups go wherever the network\'s own settings send them, not necessarily through the tunnel');
+	assert.equal(one([ { net: 'guest', path: 'unknown' } ]).DNS, 'cannot be told: the firewall\'s rules could not be read');
+	assert.equal(one([ { net: 'guest', path: 'redirect', rule: 'One host', target: '192.168.1.1', target_local: true, scope: 'some' } ]).DNS,
+		'for some of its hosts: your firewall rule "One host" sends it to 192.168.1.1; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
 	const two = one([ { net: 'guest', path: 'off' }, { net: 'iot', path: 'refused' } ]);
 	assert.equal(two.DNS, undefined);
 	assert.match(two['DNS (guest)'], /^not touched/);
