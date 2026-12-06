@@ -1,0 +1,132 @@
+Package: burrow-mullvad
+Version: 0.2.3-r1
+Depends: libc, burrow
+Source: feeds/base/burrow-mullvad
+SourceName: burrow-mullvad
+License: MIT
+Section: net
+SourceDateEpoch: 1784877710
+URL: https://github.com/Aladex/burrow
+Maintainer: Andrey Aleksandrov <aladex@gmail.com>
+Architecture: all
+Installed-Size: 61440
+Filename: burrow-mullvad_0.2.3-r1_all.ipk
+Size: 17345
+SHA256sum: 4350d97778da07021bfc810b5c5b0cfc789498fc32560c5dedd25c47604b5a82
+Description:  The Mullvad VPN provider for burrow, the multi-provider WireGuard client for
+ OpenWrt: sign-in with the account number, one device of the account per
+ instance (five per account), the public relay list with standard and
+ multihop connections, Mullvad's in-tunnel and content-blocking resolvers.
+ DAITA, quantum-resistant tunnels and the obfuscation modes (Shadowsocks,
+ QUIC, LWO) need Mullvad's own client and are not supported. The device key
+ is kept for the life of an instance: unlike Mullvad's app, burrow does not
+ rotate it. Ships the LuCI
+ plugin for luci-app-burrow (sign-in, devices, labels); it is unused without
+ LuCI.
+ Unofficial; not affiliated with Mullvad VPN AB.
+
+Package: burrow-nord
+Version: 0.2.3-r1
+Depends: libc, burrow
+Source: feeds/base/burrow-nord
+SourceName: burrow-nord
+License: MIT
+Section: net
+SourceDateEpoch: 1784877710
+URL: https://github.com/Aladex/burrow
+Maintainer: Andrey Aleksandrov <aladex@gmail.com>
+Architecture: all
+Installed-Size: 40960
+Filename: burrow-nord_0.2.3-r1_all.ipk
+Size: 9924
+SHA256sum: d95de5ca7ce96f89013d48ed7855af78f7feade8a67b119e9cde0bed7abce943
+Description:  The NordVPN provider for burrow, the multi-provider WireGuard client for
+ OpenWrt: sign-in with the access token from the NordVPN dashboard, the
+ account's assigned NordLynx key, and the public server list with its
+ single-hop, Double VPN and Onion over VPN servers. Ships the LuCI plugin for
+ luci-app-burrow (token sign-in, labels); it is unused without LuCI.
+ Unofficial; not affiliated with Nord Security.
+
+Package: burrow-proton
+Version: 0.2.3-r1
+Depends: libc, burrow
+Source: feeds/base/burrow-proton
+SourceName: burrow-proton
+License: MIT
+Section: net
+SourceDateEpoch: 1784877710
+URL: https://github.com/Aladex/burrow
+Maintainer: Andrey Aleksandrov <aladex@gmail.com>
+Architecture: all
+Installed-Size: 163840
+Filename: burrow-proton_0.2.3-r1_all.ipk
+Size: 50124
+SHA256sum: 1f69f076076057df74ef97eb27adcecd4baeaea863e8f6b707e78cc93c78c728
+Description:  The Proton VPN provider for burrow, the multi-provider WireGuard client for
+ OpenWrt: SRP sign-in relayed from the LuCI page, Ed25519 certificate
+ registration with the WireGuard key derived from it, the logical server list
+ with its location filters, and the official client version picker. Ships the
+ LuCI plugin for luci-app-burrow (sign-in form, labels, settings); it is unused
+ without LuCI.
+ Unofficial; not affiliated with Proton AG.
+
+Package: burrow-wireguard
+Version: 0.2.3-r1
+Depends: libc, burrow
+Source: feeds/base/burrow-wireguard
+SourceName: burrow-wireguard
+License: MIT
+Section: net
+SourceDateEpoch: 1784877710
+URL: https://github.com/Aladex/burrow
+Maintainer: Andrey Aleksandrov <aladex@gmail.com>
+Architecture: all
+Installed-Size: 51200
+Filename: burrow-wireguard_0.2.3-r1_all.ipk
+Size: 14732
+SHA256sum: 95e7895250c401ff061aeb90d4cb85644507b402ed4eaf1dbad29a22732d0563
+Description:  The generic WireGuard provider for burrow, the multi-provider WireGuard
+ client for OpenWrt: import the standard WireGuard configuration files a VPN
+ service or your own server hands out, and burrow's routing, kill switch,
+ rotation across their peers, watchdog and handshake check work with them.
+ No sign-in. The files are kept in a root-only file, never in UCI. Ships the
+ LuCI plugin for luci-app-burrow (import, list, remove); it is unused without
+ LuCI.
+
+Package: burrow
+Version: 0.2.3-r1
+Depends: libc, ca-bundle, curl, ip, kmod-wireguard, openssl-util, rpcd, rpcd-mod-ucode, ucode, ucode-mod-fs, ucode-mod-math, ucode-mod-ubus, ucode-mod-uci, ucode-mod-uloop, wireguard-tools
+Source: feeds/base/burrow
+SourceName: burrow
+License: MIT
+Section: net
+SourceDateEpoch: 1784877710
+URL: https://github.com/Aladex/burrow
+Maintainer: Andrey Aleksandrov <aladex@gmail.com>
+Architecture: all
+Installed-Size: 747520
+Filename: burrow_0.2.3-r1_all.ipk
+Size: 227503
+SHA256sum: f87779f6c60aa6c6096a6f4c5a7825bda992b3b9ef7e2b70bd3dedb77c4c75fe
+Description:  The provider-independent core of burrow, a multi-provider WireGuard client
+ for OpenWrt: instances, interface generation, routing, kill switch, IPv6,
+ server rotation and the server cache. Provider support arrives in separate
+ packages on a fixed contract.
+
+Package: luci-app-burrow
+Version: 0.2.3-r1
+Depends: libc, luci-base, burrow
+Source: feeds/luci/applications/luci-app-burrow
+SourceName: luci-app-burrow
+License: MIT
+Section: luci
+SourceDateEpoch: 1784877710
+URL: https://github.com/openwrt/luci
+Maintainer: OpenWrt LuCI community
+Architecture: all
+Installed-Size: 215040
+Filename: luci-app-burrow_0.2.3-r1_all.ipk
+Size: 52556
+SHA256sum: 39de5a2a03802f217921bc0c7b653d06708e6ffac0328c9553c938c134981505
+Description:  Web interface for burrow, the multi-provider WireGuard client: instance management, runtime status, server selection, rotation and cache management for every provider package.
+
