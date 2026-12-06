@@ -126,6 +126,15 @@ ebenfalls (eine Conffile; von Hand löschen, wenn du mit einem leeren Blatt
 anfangen willst), während `/etc/burrow` mit dem Paket geht, sodass eine
 Neuinstallation eine neue Anmeldung bedeutet.
 
+Dieselbe Version neu zu installieren ist kein Entfernen. `opkg install
+--force-reinstall burrow` führt erst die Entfernungsskripte des Pakets aus und
+installiert es dann neu; burrow erkennt das und verhält sich wie bei einem
+Upgrade, sodass nichts zurückgenommen wird und nichts verloren geht. Erkannt
+wird nur die Option auf der Befehlszeile, nicht eine in `opkg.conf` gesetzte
+(`option force_reinstall`): dann wäre es ein vollständiges Entfernen. `apk fix
+--reinstall burrow` führt bei apk die Upgrade-Skripte aus und behält ebenso
+alles.
+
 Schlägt das Entfernen fehl, sagt es warum — welche Datei sich nicht speichern
 ließ, welcher Daemon das Reload nicht angenommen hat —, und es lässt sich
 wiederholen, solange das Paket noch da ist. Ein Fehlschlag macht nicht

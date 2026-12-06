@@ -122,6 +122,14 @@ yourself are never touched, and a `tunlink` you set yourself stays.
 clean slate), while `/etc/burrow` goes with the package, so a reinstall means
 signing in again.
 
+Reinstalling the same version is not a removal. `opkg install
+--force-reinstall burrow` runs the package's removal scripts before it installs
+the package again; burrow recognises that and treats it as an upgrade, so
+nothing is taken back and nothing is lost. It recognises the option only on
+the command line, not when it is set in `opkg.conf` (`option force_reinstall`):
+there it would be a full removal. apk's `apk fix --reinstall burrow` runs the
+upgrade scripts and keeps everything as well.
+
 If the removal fails, it says why — which file could not be saved, which
 daemon did not accept the reload — and it can be run again while the package
 is still there. A failure does not undo what the removal already saved or

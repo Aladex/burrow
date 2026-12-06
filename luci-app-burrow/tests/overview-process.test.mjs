@@ -166,13 +166,45 @@ test('routing: a manual scheme detected on the interface is said to be unsupport
 	assert.ok(rowIn(root, 'Steered networks'), 'the steered networks are not offered');
 });
 
-test('DNS: the provider\'s resolvers only, no Off, with the note about local names', () => {
+test('DNS: Off is offered as on WireGuard, with its hint, and the note about local names', () => {
 	const { ctx } = view({ uci: { vpn_dns: 'plain' } });
 	const root = sections(ctx);
 	const sel = ctx.dnsSel;
-	assert.deepEqual(sel.children.map((o) => o.attrs.value), [ 'filtered', 'plain' ]);
+	assert.deepEqual(sel.children.map((o) => o.attrs.value), [ 'off', 'filtered', 'plain' ]);
+	assert.equal(text(sel.children[0]), 'Off: use the system resolver');
 	assert.equal(sel.value, 'plain');
-	assert.match(text(rowIn(root, 'DNS')), /Clients on these networks resolve through the tunnel; names of the local network are not available to them\./);
+	const hint = text(rowIn(root, 'DNS'));
+	assert.match(hint, /Which resolver to use while connected\. The provider's resolvers only work through the tunnel\./);
+	assert.match(hint, /With one of them, names only the router knows do not resolve, unless a firewall rule of yours sends DNS to a local resolver; with Off, burrow does not touch DNS\./);
+});
+
+test('DNS: Off kept and saved for a process instance', () => {
+	const { ctx, L } = view({ uci: { vpn_dns: 'off' } });
+	sections(ctx);
+	assert.equal(ctx.dnsSel.value, 'off');
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.vpn_dns, 'off');
+});
+
+test('the card says which way each protected network\'s DNS goes', () => {
+	const one = (dns) => facts(view({ status: procStatus({ dns: dns }) }).ctx);
+	assert.equal(one([ { net: 'guest', path: 'provider', resolver: '94.140.14.14' } ]).DNS,
+		'the provider\'s resolver 94.140.14.14, through the tunnel; names only the router knows do not resolve');
+	assert.equal(one([ { net: 'guest', path: 'redirect', rule: 'Force-DNS', target: '192.168.1.1', target_local: true } ]).DNS,
+		'your firewall rule "Force-DNS" sends it to 192.168.1.1; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
+	assert.equal(one([ { net: 'guest', path: 'redirect', rule: 'Force-DNS', target: null, target_local: true } ]).DNS,
+		'your firewall rule "Force-DNS" sends it to the router; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
+	assert.equal(one([ { net: 'guest', path: 'redirect', rule: 'Public', target: '9.9.9.9', target_local: false } ]).DNS,
+		'your firewall rule "Public" sends it to 9.9.9.9, through the tunnel');
+	assert.equal(one([ { net: 'guest', path: 'off' } ]).DNS,
+		'not touched (VPN DNS off): lookups go wherever the network\'s own settings send them, not necessarily through the tunnel');
+	assert.equal(one([ { net: 'guest', path: 'refused' } ]).DNS, 'refused until the provider\'s resolver is known');
+	const two = one([ { net: 'guest', path: 'off' }, { net: 'iot', path: 'refused' } ]);
+	assert.equal(two.DNS, undefined);
+	assert.match(two['DNS (guest)'], /^not touched/);
+	assert.match(two['DNS (iot)'], /^refused/);
+	assert.equal(one([]).DNS, undefined);
+	assert.equal(one([ { net: 'guest', path: 'nonsense' } ]).DNS, undefined);
 });
 
 test('DNS: a resolver handed out with the registration is not described so for a process instance', () => {

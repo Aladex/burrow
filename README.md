@@ -68,6 +68,8 @@ the status card says so. Press **Save and reconnect**.
 Without LuCI, install `burrow` and the provider package alone and work through
 [Configuration](docs/configuration.md) and the
 [Command line](docs/cli.md).
+`opkg install --force-reinstall burrow` keeps the configuration, keys and
+state, as an upgrade does; see [Upgrading and removing](docs/installation.md#upgrading-and-removing).
 
 For a build of your own, see [Installation](docs/installation.md).
 

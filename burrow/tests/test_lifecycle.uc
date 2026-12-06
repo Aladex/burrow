@@ -743,6 +743,77 @@ for (let rel in RELEASES) {
 		index(calls(R), 'lock -u /var/lock/passwd') >= 0 && first(calls(R), 'rpcd reload') >= 0, [ r, calls(R) ]);
 }
 
+// ── a forced reinstall ───────────────────────────────────────────────────
+// opkg's `install --force-reinstall burrow` removes the package as `opkg
+// remove` does (prerm and postrm "remove", PKG_UPGRADE=0) and installs it
+// again. Told by the opkg above the scripts, it is kept as an upgrade:
+// nothing taken back, no key, state or user lost, and said. Anything else
+// that runs the removal is the removal. Here a stand-in named opkg runs the
+// three scripts with the words it was given, as opkg does.
+{
+	let pm = function(R, words) {
+		mkdir(R + '/pm', 0o755);
+		writefile(R + '/pm/opkg', sprintf('#!/bin/sh
+sh %s remove || exit 1
+sh %s remove || exit 2
+' +
+			'PKG_UPGRADE=0 sh %s configure
+', q(R + '/opkg/burrow.prerm'), q(R + '/opkg/burrow.postrm'),
+			q(R + '/opkg/burrow.postinst')));
+		if (!package_db(R, '24.10', LIST_NOW))
+			return null;
+		return pm_step(R, '', R + '/pm/opkg', words);
+	};
+	let kept = function(R) {
+		return entry(R, 'passwd', 'burrowtun') != null && stat(R + '/cfg/burrow/tunnels.json') != null &&
+			stat(R + '/tmp/burrow-tunnel/pubstate.json') != null && index(calls(R), 'uplink --uninstall') < 0;
+	};
+	for (let c in [
+		[ 'install --force-reinstall burrow', true ],
+		[ '--force-reinstall install burrow', true ],
+		[ 'install --force-rei burrow', true ],
+		[ 'install --force-reinstall /tmp/pkgs/burrow_0.3.0-r1_all.ipk', true ],
+		[ 'install --force-re burrow', false ],
+		[ 'install --force-reinstall burrow-adguard', false ],
+		[ 'install --force-reinstall luci-app-burrow_0.3.0-r1_all.ipk', false ],
+		[ 'remove burrow', false ],
+		[ 'remove --force-reinstall burrow', false ]
+	]) {
+		let R = running_router('24.10');
+		let r = pm(R, c[0]);
+		if (c[1])
+			ok('opkg ' + c[0] + ': kept as an upgrade, nothing taken back, the engine user and the state stay, said',
+				r != null && r.rc == 0 && kept(R) && index(r.out, 'opkg reinstalls burrow (--force-reinstall)') >= 0,
+				[ r, calls(R) ]);
+		else
+			ok('opkg ' + c[0] + ': the removal it is, everything taken back', r != null && r.rc == 0 &&
+				index(calls(R), 'uplink --uninstall') >= 0 && entry(R, 'passwd', 'burrowtun') != null &&
+				lstat(R + '/cfg/burrow/tunnels.json') == null &&
+				index(r.out, 'reinstalls') < 0, [ r, calls(R) ]);
+	}
+	// The same scripts, run by something that is not opkg, are a removal.
+	{
+		let R = running_router('24.10');
+		package_db(R, '24.10', LIST_NOW);
+		mkdir(R + '/pm', 0o755);
+		writefile(R + '/pm/notopkg', sprintf('#!/bin/sh
+sh %s remove
+', q(R + '/opkg/burrow.prerm')));
+		let r = pm_step(R, '', R + '/pm/notopkg', 'install --force-reinstall burrow');
+		ok('the same words given to something that is not opkg: the removal it is', r.rc == 0 &&
+			index(calls(R), 'uplink --uninstall') >= 0, [ r, calls(R) ]);
+	}
+	// apk's reinstall (apk fix --reinstall) runs the upgrade scripts: only
+	// post-upgrade of the ones OpenWrt writes, which takes nothing back.
+	{
+		let R = running_router('25.12');
+		package_db(R, '25.12', LIST_NOW);
+		let r = pm_step(R, '', R + '/apk/burrow.post-upgrade', '');
+		ok('apk fix --reinstall (post-upgrade only): nothing taken back, the engine user and the state stay',
+			r.rc == 0 && kept(R), [ r, calls(R) ]);
+	}
+}
+
 // ── the user database: its locks, what else uses the group, read errors ──
 //
 // OpenWrt's user helpers add a user (and a group's member) under

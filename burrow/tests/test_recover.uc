@@ -73,11 +73,13 @@ E.io.chown = (p, u, g) => true;
 
 const G1 = E.sha256('generation one'), G2 = E.sha256('generation two');
 const MONTHS = [ 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec' ];
+// ucode's localtime() counts weekdays 1 (Monday) to 7 (Sunday): Sunday is
+// read as 7 % 7.
 const DAYS = [ 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat' ];
 // A logread line written at wall time `t` by `prog[pid]`.
 function log_line(t, prog, pid, text) {
 	let l = localtime(t);
-	return sprintf('%s %s %2d %02d:%02d:%02d %04d daemon.err %s[%d]: %s', DAYS[l.wday], MONTHS[l.mon - 1], l.mday, l.hour,
+	return sprintf('%s %s %2d %02d:%02d:%02d %04d daemon.err %s[%d]: %s', DAYS[l.wday % 7], MONTHS[l.mon - 1], l.mday, l.hour,
 		l.min, l.sec, l.year, prog, pid, text);
 }
 
@@ -1369,7 +1371,7 @@ ok('the system log could not be read (or was over its cap): said so, nothing dec
 	let at = wall - 10;
 	let e = [ { pid: 4100, prog: 'trusttunnel_client', first: wall - 100, last: wall } ];
 	let l = localtime(at);
-	let date = sprintf('%s %s %2d %02d:%02d:%02d %04d', DAYS[l.wday], MONTHS[l.mon - 1], l.mday, l.hour, l.min, l.sec, l.year);
+	let date = sprintf('%s %s %2d %02d:%02d:%02d %04d', DAYS[l.wday % 7], MONTHS[l.mon - 1], l.mday, l.hour, l.min, l.sec, l.year);
 	ok('the tag in its place: the engine\'s own line is evidence', RC.auth_evidence(date +
 		' daemon.err trusttunnel_client[4100]: Error: 5 Authorization Required\n', e, wall, []) === true);
 	ok('the engine\'s tag in the message of a logger with a pid of its own is no evidence', RC.auth_evidence(date +

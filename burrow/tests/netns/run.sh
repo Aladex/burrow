@@ -200,8 +200,13 @@ activate() {
 envelope() {
 	pub_env -D cmd=envelope -D dev="$1" -D proto="$2"
 }
+# table_has TEXT: the guard table holds TEXT outside its set of the
+# router's local networks (protect_local4), whose elements name the LAN's
+# and the guest's devices too; that set is looked at on its own.
 table_has() {
-	nft list table inet burrow 2>/dev/null | grep -q -- "$1"
+	nft list table inet burrow 2>/dev/null |
+		awk '/^\tset protect_local4 \{/ { skip = 1 } !skip { print } skip && /^\t\}/ { skip = 0 }' |
+		grep -q -- "$1"
 }
 # guards DEV TUN: DEV is guarded in the kernel, claimed for TUN's instance
 # by the publication the kernel holds (committed or not).
@@ -238,9 +243,27 @@ tcp6_as() {
 		socat -T 3 - "TCP6:[$3]:$4,so-bindtodevice=$2,connect-timeout=3" </dev/null 2>/dev/null)
 	[ "$out" = pong ]
 }
-# udp_from NS ADDR: a DNS-sized UDP exchange to ADDR:53; prints the answer.
+# udp_from NS ADDR [QUERY]: a DNS-sized UDP exchange to ADDR:53; prints the
+# answer.
 udp_from() {
-	echo q | nsx "$1" timeout 4 socat -T 2 - "UDP:$2:53" 2>/dev/null
+	echo "${3:-q}" | nsx "$1" timeout 4 socat -T 2 - "UDP:$2:53" 2>/dev/null
+}
+# tcp_from NS ADDR PORT: a TCP exchange from namespace NS; prints the answer.
+tcp_from() {
+	nsx "$1" timeout 6 socat -T 3 - "TCP:$2:$3,connect-timeout=3" </dev/null 2>/dev/null
+}
+# udp53_seen NS: how many UDP datagrams to port 53 namespace NS received
+# since the probe table was put there (probe53_on NS).
+probe53_on() {
+	nsx "$1" nft add table inet probe53
+	nsx "$1" nft add chain inet probe53 in '{ type filter hook prerouting priority -300; policy accept; }'
+	nsx "$1" nft add rule inet probe53 in udp dport 53 counter
+}
+udp53_seen() {
+	nsx "$1" nft list chain inet probe53 in 2>/dev/null | sed -n 's/.*counter packets \([0-9]*\).*/\1/p'
+}
+probe53_off() {
+	nsx "$1" nft delete table inet probe53 2>/dev/null
 }
 
 # ════════════════════════════════════════════════════════════════════════
@@ -324,6 +347,24 @@ ip route add default via 10.99.0.2 dev pv_main table 100
 # And the local subnets mirrored into that table, as the steering does, so
 # what the guest answers to the LAN goes back to the LAN.
 ip route add 192.168.1.0/24 dev br-lan table 100
+# The modem's management network on the WAN port: the uplink's own link
+# network, which a WireGuard instance's table routes locally too. eth1 is
+# an uplink: the IPv6 default leaves through it. The link types the
+# publisher reads from sysfs are written under the test root: this
+# namespace's devices are not in the host's /sys.
+ip addr add 192.168.100.5/24 dev eth1
+nsx wan ip addr add 192.168.100.1/24 dev w0
+ip -6 route add default via 2001:db8:1::1 dev eth1
+ip route add 192.168.100.0/24 dev eth1 table 100
+bg_in wan socat TCP-LISTEN:80,bind=192.168.100.1,fork,reuseaddr SYSTEM:'echo modem'
+mkdir -p "$W/root/sys/class/net/eth1" "$W/root/sys/class/net/ds-wan"
+echo 1 > "$W/root/sys/class/net/eth1/type"
+echo 769 > "$W/root/sys/class/net/ds-wan/type"
+# A service on the LAN and one on the guest network, and a resolver of the
+# owner's on the LAN (a NAS with its own DNS, say).
+bg_in lan socat TCP-LISTEN:8888,bind=192.168.1.2,fork,reuseaddr SYSTEM:'echo lan-svc'
+bg_in guest socat TCP-LISTEN:8888,bind=192.168.3.2,fork,reuseaddr SYSTEM:'echo guest-svc'
+bg_in lan socat UDP-LISTEN:53,bind=192.168.1.2,fork,reuseaddr SYSTEM:'echo lan-dns'
 sleep 0.3
 
 cat > "$W/uci.json" <<'EOF'
@@ -834,15 +875,41 @@ check '(d) the guest reaches the internet through its tunnel' pings guest 198.51
 ip rule del iif br-guest lookup 100 priority 20000
 refuse '(d) the guest without its steering does not reach the WAN' pings guest 198.51.100.10
 ip rule add iif br-guest lookup 100 priority 20000
-refuse '(d) the guest does not reach the LAN' pings guest 192.168.1.2
-nsx guest nft add table inet probe
-nsx guest nft add chain inet probe in '{ type filter hook input priority -300; policy accept; }'
-nsx guest nft add rule inet probe in icmp type echo-request counter
-for i in 1 2; do nsx lan ping -c 1 -W 1 192.168.3.2 >/dev/null 2>&1; done
-n=$(nsx guest nft list chain inet probe in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
-if [ "${n:-1}" = 0 ]; then ok '(d) the LAN'"'"'s packets never reach the guest (protect_back drops them on the way in)'
-else fail '(d) the LAN'"'"'s packets never reach the guest' "$n echo requests arrived"; fi
-nsx guest nft delete table inet probe
+# The router's local networks: the guest forwards to them and they to it,
+# as a WireGuard instance's network does; fw4 decides what may pass (below).
+check '(d) the local networks are published: the LAN, the guest itself, the modem on the uplink' sh -c \
+	"nft list set inet burrow protect_local4 | grep -q '\"br-lan\" . 192.168.1.0/24' &&
+	 nft list set inet burrow protect_local4 | grep -q '\"br-guest\" . 192.168.3.0/24' &&
+	 nft list set inet burrow protect_local4 | grep -q '\"eth1\" . 192.168.100.0/24'"
+refuse '(d) and nothing through the DS-Lite uplink' sh -c "nft list set inet burrow protect_local4 | grep -q ds-wan"
+a=$(tcp_from guest 192.168.1.2 8888)
+[ "$a" = lan-svc ] && ok '(d) the guest reaches a service on the LAN' || fail '(d) the guest reaches a service on the LAN' "answer: $a"
+a=$(tcp_from lan 192.168.3.2 8888)
+[ "$a" = guest-svc ] && ok '(d) and a client on the LAN reaches a service on the guest network' || \
+	fail '(d) a client on the LAN reaches a service on the guest network' "answer: $a"
+check '(d) the guest pings the LAN' pings guest 192.168.1.2
+# The modem's management network: the uplink's own link, local as on
+# WireGuard. Its answer comes back through eth1 for the test's sake.
+nsx wan ip route add 192.168.3.0/24 via 192.168.100.5 dev w0
+a=$(tcp_from guest 192.168.100.1 80)
+[ "$a" = modem ] && ok '(d) the guest reaches the modem on the uplink'"'"'s own link network, as on WireGuard' || \
+	fail '(d) the guest reaches the modem on the uplink'"'"'s link network' "answer: $a"
+nsx wan ip route del 192.168.3.0/24 via 192.168.100.5 dev w0
+# An address that looks local but leaves through the uplink: the guest's
+# table sends one LAN address out through DS-Lite. Keyed on the device, it
+# is no local network: refused, and nothing of it reaches the WAN.
+nsx wan ip addr add 192.168.1.77/32 dev inet0
+ip route add 192.168.1.77/32 dev ds-wan table 100
+nsx wan nft add table inet probe_l
+nsx wan nft add chain inet probe_l in '{ type filter hook input priority -300; policy accept; }'
+nsx wan nft add rule inet probe_l in ip saddr 192.168.3.2 icmp type echo-request counter
+refuse '(d) a LAN-looking address routed out through the uplink is refused' pings guest 192.168.1.77
+n=$(nsx wan nft list chain inet probe_l in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
+if [ "${n:-1}" = 0 ]; then ok '(d) and none of its packets reached the WAN'
+else fail '(d) none of its packets reached the WAN' "$n arrived"; fi
+nsx wan nft delete table inet probe_l
+ip route del 192.168.1.77/32 dev ds-wan table 100
+nsx wan ip addr del 192.168.1.77/32 dev inet0
 a=$(udp_from guest 1.1.1.1)
 if [ "$a" = tunnel-dns ]; then ok '(d) the guest'"'"'s DNS to anywhere goes to the resolver through the tunnel'
 else fail '(d) the guest'"'"'s DNS goes to the resolver through the tunnel' "answer: $a"; fi
@@ -852,6 +919,75 @@ else fail '(d) the guest'"'"'s DNS to the router is sent to the resolver' "answe
 a=$(udp_from lan 192.168.1.1)
 if [ "$a" = router-dns ]; then ok '(a) the LAN'"'"'s DNS to the router is answered by the router'
 else fail '(a) the LAN'"'"'s DNS to the router is answered by the router' "answer: $a"; fi
+
+echo "── [$(date +%s)] DNS: the owner's redirect first, then burrow's, or nothing"
+# No redirect of the owner's: every query of the guest goes to the
+# provider's resolver through the tunnel, and none reaches the uplink.
+probe53_on wan
+a=$(udp_from guest 8.8.8.8 example.com)
+[ "$a" = tunnel-dns ] && ok 'no redirect of the owner'"'"'s: an internet name goes to the provider through the tunnel' || \
+	fail 'no redirect of the owner'"'"'s: to the provider through the tunnel' "answer: $a"
+[ "$(udp53_seen wan)" = 0 ] && ok 'and nothing reaches the uplink on port 53' || \
+	fail 'nothing reaches the uplink on port 53' "$(udp53_seen wan) seen"
+# A redirect of the owner's (what fw4 renders for one: a DNAT in a chain at
+# priority dstnat) to a resolver on the LAN: it comes first, for a local
+# name and an internet name alike; nothing reaches the provider or the
+# uplink.
+nft add table inet owner
+nft add chain inet owner dstnat '{ type nat hook prerouting priority dstnat; policy accept; }'
+nft add rule inet owner dstnat iifname br-guest meta l4proto '{ tcp, udp }' th dport 53 dnat ip to 192.168.1.2:53
+probe53_on tun
+a=$(udp_from guest 192.168.3.1 iptv.home.lan)
+[ "$a" = lan-dns ] && ok 'the owner'"'"'s redirect to a resolver on the LAN wins: a local name is answered there' || \
+	fail 'the owner'"'"'s redirect wins for a local name' "answer: $a"
+a=$(udp_from guest 8.8.8.8 example.com)
+[ "$a" = lan-dns ] && ok 'and so is an internet name' || fail 'the owner'"'"'s redirect wins for an internet name' "answer: $a"
+[ "$(udp53_seen tun)" = 0 ] && ok 'nothing of it reaches the provider' || fail 'nothing reaches the provider' "$(udp53_seen tun) seen"
+[ "$(udp53_seen wan)" = 0 ] && ok 'nor the uplink' || fail 'nothing reaches the uplink' "$(udp53_seen wan) seen"
+# The same to the router's own resolver (dnsmasq on the LAN address): the
+# router's input takes it, because the owner's rule sent it there.
+nft flush chain inet owner dstnat
+nft add rule inet owner dstnat iifname br-guest meta l4proto '{ tcp, udp }' th dport 53 dnat ip to 192.168.1.1:53
+a=$(udp_from guest 8.8.8.8 example.com)
+[ "$a" = router-dns ] && ok 'the owner'"'"'s redirect to the router'"'"'s own resolver is answered by it' || \
+	fail 'the owner'"'"'s redirect to the router'"'"'s resolver' "answer: $a"
+nft delete table inet owner
+[ "$(udp53_seen tun)" = 0 ] && ok 'and nothing reaches the provider' || fail 'nothing reaches the provider' "$(udp53_seen tun) seen"
+probe53_off tun
+a=$(udp_from guest 192.168.3.1)
+[ "$a" = tunnel-dns ] && ok 'the owner'"'"'s redirect gone: burrow'"'"'s is back' || fail 'burrow'"'"'s redirect back' "answer: $a"
+# VPN DNS off: burrow touches nothing. The router's resolver answers the
+# guest, and a query to the provider's address goes where the routing
+# sends it, through the tunnel.
+sed -i 's/"dns4": "94.140.14.14"/"dns": "off"/' "$W/tunnel/pv_main/intent.json"
+pub update >/dev/null
+check 'VPN DNS off: the guest is still guarded' table_has '"br-guest" . "pv_main"'
+refuse 'and its DNS is not' sh -c "nft list set inet burrow protect_dns_devs | grep -q br-guest"
+a=$(udp_from guest 192.168.3.1)
+[ "$a" = router-dns ] && ok 'VPN DNS off: the router'"'"'s own resolver answers the guest, nothing redirected or refused' || \
+	fail 'VPN DNS off: the router'"'"'s resolver answers' "answer: $a"
+a=$(udp_from guest 94.140.14.14)
+[ "$a" = tunnel-dns ] && ok 'VPN DNS off: a query to an address on the internet goes through the tunnel, as routed' || \
+	fail 'VPN DNS off: through the tunnel, as routed' "answer: $a"
+sed -i 's/"dns": "off"/"dns4": "94.140.14.14"/' "$W/tunnel/pv_main/intent.json"
+pub update >/dev/null
+check 'a variant again: the guest'"'"'s DNS is guarded' sh -c "nft list set inet burrow protect_dns_devs | grep -q br-guest"
+# The provider's resolver down (it answers nothing): the query fails
+# closed, and still nothing reaches the uplink.
+nsx tun nft add table inet resolver_down
+nsx tun nft add chain inet resolver_down in '{ type filter hook input priority 0; policy accept; }'
+nsx tun nft add rule inet resolver_down in meta l4proto '{ tcp, udp }' th dport 53 drop
+a=$(udp_from guest 192.168.3.1)
+[ -z "$a" ] && ok 'the provider'"'"'s resolver down: the guest'"'"'s query gets no answer' || \
+	fail 'the provider'"'"'s resolver down: no answer' "answer: $a"
+a=$(udp_from guest 8.8.8.8)
+[ -z "$a" ] && ok 'to any address' || fail 'no answer to any address' "answer: $a"
+[ "$(udp53_seen wan)" = 0 ] && ok 'and nothing reaches the uplink on port 53' || \
+	fail 'resolver down: nothing reaches the uplink' "$(udp53_seen wan) seen"
+nsx tun nft delete table inet resolver_down
+probe53_off wan
+a=$(udp_from guest 192.168.3.1)
+[ "$a" = tunnel-dns ] && ok 'the resolver back: answered again' || fail 'the resolver back: answered again' "answer: $a"
 
 echo "── [$(date +%s)] the engine uid"
 need_table '185.199.0.10 . 443'
@@ -942,6 +1078,20 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
 	refuse 'with fw4: the guest without its steering still does not reach the WAN' pings guest 198.51.100.10
 	ip rule add iif br-guest lookup 100 priority 20000
 	refuse 'with fw4: the guest still does not reach the LAN' pings guest 192.168.1.2
+	a=$(tcp_from guest 192.168.1.2 8888)
+	[ -z "$a" ] && ok 'with fw4: a zone that rejects forwarding to the LAN still rejects it (fw4 decides among local networks)' || \
+		fail 'with fw4: the zone'"'"'s reject still rejects' "answer: $a"
+	a=$(tcp_from lan 192.168.3.2 8888)
+	[ -z "$a" ] && ok 'with fw4: and the LAN zone'"'"'s reject toward the guest still rejects' || \
+		fail 'with fw4: the LAN zone'"'"'s reject still rejects' "answer: $a"
+	# A rule of the owner's, as fw4 renders one: the guest may reach one LAN
+	# server, and nothing else of the LAN.
+	nft insert rule inet fw4 forward_guest oifname br-lan ip daddr 192.168.1.2 tcp dport 8888 counter accept
+	a=$(tcp_from guest 192.168.1.2 8888)
+	[ "$a" = lan-svc ] && ok 'with fw4: a rule of the owner'"'"'s lets the guest reach the LAN server' || \
+		fail 'with fw4: the owner'"'"'s rule lets the guest reach the LAN server' "answer: $a"
+	refuse 'with fw4: and nothing else of the LAN' pings guest 192.168.1.2
+	nft -f "$FW4"
 	# An ICMP flow the guest opened to the WAN before it was protected keeps
 	# being answered until the table is loaded; then it is cut off at once,
 	# established or not.

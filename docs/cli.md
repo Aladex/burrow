@@ -91,6 +91,9 @@ cannot keep, and a DNS variant when the new provider offers none (DNS
 becomes `off`). The move is refused with `code: 'confirm'` and `needs`
 (`[ { what, current, proposed } ]`) until the answer comes back as
 `confirm`, e.g. `{ "hop_mode": "standard", "vpn_dns": "off" }`.
+A VPN DNS of `off` stays `off`, whether the new account's tunnel is
+WireGuard or a process tunnel: on both, burrow then leaves the DNS of the
+instance's networks alone.
 
 A move that passes the plan is not one step. The instance is first marked
 with `account_pending`, the target's id, and runs nothing from then on;

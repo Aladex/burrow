@@ -343,27 +343,58 @@ function absent(path) {
 const EXEC_WAIT_MS = 3000;
 const EXEC_STEP_MS = 50;
 
-// What process `pid` runs: { state: 'engine' } when its command line is
-// exactly `argv`, { state: 'gone' }, { state: 'unread' } when it is there but
-// its command line cannot be read, or { state: 'other', shows } with the
-// first word of what it runs instead.
-function exec_state(pid, argv) {
-	let d = proc_root() + '/' + pid;
-	let cmd = readfile(d + '/cmdline');
+// The words of a command line as /proc gives it (NUL-separated, the last
+// one ended by a NUL), or null when `cmd` is null.
+function cmd_words(cmd) {
 	if (cmd == null)
-		return { state: absent(d) ? 'gone' : 'unread' };
+		return null;
 	let a = split(cmd, '\u0000');
 	if (length(a) && a[length(a) - 1] == '')
 		pop(a);
-	if (length(a) == length(argv)) {
-		let same = true;
-		for (let i = 0; i < length(a); i++)
-			if (a[i] !== argv[i])
-				same = false;
-		if (same)
-			return { state: 'engine' };
-	}
-	return { state: 'other', shows: length(a) ? a[0] : '' };
+	return a;
+}
+
+function same_words(a, b) {
+	if (length(a) != length(b))
+		return false;
+	for (let i = 0; i < length(a); i++)
+		if (a[i] !== b[i])
+			return false;
+	return true;
+}
+
+// The parent of process `pid` (field 4 of its stat), or null.
+function parent_of(pid) {
+	let st = readfile(proc_root() + '/' + pid + '/stat');
+	let i = (st != null) ? rindex(st, ')') : -1;
+	if (i < 0)
+		return null;
+	let f = split(trim(substr(st, i + 1)), ' ');
+	return (length(f) > 1 && match(f[1], /^[1-9][0-9]*$/)) ? int(f[1]) : null;
+}
+
+// What process `pid` runs: { state: 'engine' } when its command line is
+// exactly `argv`, { state: 'gone' }, { state: 'unread' } when it is there but
+// its command line cannot be read, or { state: 'other', shows, words } with
+// the first word of what it runs instead, and all of them.
+function exec_state(pid, argv) {
+	let d = proc_root() + '/' + pid;
+	let a = cmd_words(readfile(d + '/cmdline'));
+	if (a == null)
+		return { state: absent(d) ? 'gone' : 'unread' };
+	if (same_words(a, argv))
+		return { state: 'engine' };
+	return { state: 'other', shows: length(a) ? a[0] : '', words: a };
+}
+
+// Whether process `pid`, which runs `words`, has not exec'd since its fork:
+// it still runs what its parent runs (procd's child shows procd's command
+// line until its exec). Unknown (the parent, or what it runs, cannot be
+// read) counts as not exec'd: nothing is judged on it.
+function not_execd(pid, words) {
+	let pp = parent_of(pid);
+	let pw = (pp != null) ? cmd_words(readfile(proc_root() + '/' + pp + '/cmdline')) : null;
+	return pw == null || same_words(words, pw);
 }
 
 // Waits until process `pid`, which procd started for the engine `argv`, is
@@ -372,13 +403,18 @@ function exec_state(pid, argv) {
 // procd's own command line, and for a moment root's uids. Bounded by
 // EXEC_WAIT_MS as `t.now` (a monotonic clock in ms) measures it, and never
 // past the deadline in force; looked at every EXEC_STEP_MS (`t.sleep`).
-// Null once its command line is `argv`, or once it is gone (post_start then
-// says so); why it is not the engine otherwise.
-function await_exec(pid, argv, t) {
+// { why: null } once its command line is `argv`, or once it is gone
+// (post_start then says so). Otherwise { why, unfinished }: unfinished when
+// the wait ended (its bound, or the deadline) with the process still not
+// exec'd, or its command line unreadable: nothing about it is established,
+// and it is not judged; not unfinished when it exec'd something that is not
+// the engine, or the pid or the command line asked for is no such thing.
+// `full`: the wait ran its whole bound (not cut short by the deadline).
+function exec_wait(pid, argv, t) {
 	if (type(pid) != 'int' || pid <= 0)
-		return 'the engine\'s process is not known';
+		return { why: 'the engine\'s process is not known', unfinished: false };
 	if (type(argv) != 'array' || !length(argv))
-		return 'the engine\'s command line is not known';
+		return { why: 'the engine\'s command line is not known', unfinished: false };
 	let bound = EXEC_WAIT_MS;
 	let left = _common.time_left();
 	if (left != null && left * 1000 < bound)
@@ -387,7 +423,7 @@ function await_exec(pid, argv, t) {
 	for (;;) {
 		s = exec_state(pid, argv);
 		if (s.state == 'engine' || s.state == 'gone')
-			return null;
+			return { why: null, unfinished: false };
 		let now = t.now();
 		if (type(now) != 'int' || type(last) != 'int')
 			break;
@@ -400,9 +436,22 @@ function await_exec(pid, argv, t) {
 			break;
 		t.sleep(EXEC_STEP_MS);
 	}
-	return sprintf('process %d did not become the engine within %d ms: %s', pid, spent,
-		(s.state == 'unread') ? 'its command line cannot be read' : 'it still runs ' +
-		((s.shows != '') ? s.shows : 'nothing it names') + ', not ' + argv[0]);
+	// Cut short: the deadline in force left less than the whole wait.
+	let cut = bound < EXEC_WAIT_MS || _common.expired();
+	let what;
+	if (s.state == 'unread')
+		what = 'its command line cannot be read';
+	else if (s.shows == argv[0])
+		what = 'it runs ' + argv[0] + ' with other arguments';
+	else
+		what = 'it still runs ' + ((s.shows != '') ? s.shows : 'nothing it names') + ', not ' + argv[0];
+	return { why: sprintf('process %d did not become the engine within %d ms: %s', pid, spent, what),
+		unfinished: s.state == 'unread' || not_execd(pid, s.words), full: !cut };
+}
+
+// exec_wait's reason alone: null once the process is the engine (or gone).
+function await_exec(pid, argv, t) {
+	return exec_wait(pid, argv, t).why;
 }
 
 // Why `path` is not what ensure_dirs or write_config left there, looked at
@@ -1023,7 +1072,7 @@ function stop(spec, sio) {
 
 return {
 	DRIVERS, ENGINE_USER, SERVICE, RESPAWN, TERM_TIMEOUT, PROBE_FILE, io,
-	driver, sha256, canonical, gen, binary_id, conflict_why, account, group_gid, preflight, post_start, await_exec,
+	driver, sha256, canonical, gen, binary_id, conflict_why, account, group_gid, preflight, post_start, await_exec, exec_wait,
 	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
 	alive_why, named_why, instance_dir_state, has_configs, tun_state,
 	is_gen

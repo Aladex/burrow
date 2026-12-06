@@ -97,6 +97,9 @@ wenn der neue Anbieter keine anbietet (DNS wird `off`). Der Wechsel wird mit
 `code: 'confirm'` und `needs` (`[ { what, current, proposed } ]`)
 abgelehnt, bis die Antwort als `confirm` zurückkommt, z. B.
 `{ "hop_mode": "standard", "vpn_dns": "off" }`.
+Ein VPN-DNS `off` bleibt `off`, ob der Tunnel des neuen Kontos WireGuard oder
+ein Prozess-Tunnel ist: bei beiden lässt burrow das DNS der Netze der Instanz
+dann in Ruhe.
 
 Ein Wechsel, der den Plan besteht, ist nicht ein Schritt. Zuerst wird die
 Instanz mit `account_pending` markiert, der ID des Ziels, und burrow startet

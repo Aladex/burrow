@@ -69,6 +69,8 @@ apk add luci-app-burrow burrow-proton
 Без LuCI поставьте только `burrow` и
 пакет провайдера и работайте через [Конфигурацию](docs/configuration.ru.md) и
 [Командную строку](docs/cli.ru.md).
+`opkg install --force-reinstall burrow` сохраняет конфигурацию, ключи и
+состояние, как обновление; см. [Обновление и удаление](docs/installation.ru.md#обновление-и-удаление).
 
 Для собственной сборки см. [Установку](docs/installation.ru.md).
 

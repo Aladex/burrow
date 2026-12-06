@@ -1334,10 +1334,34 @@ if (global.DAEMON != null) {
 		u().get('burrow', 'wgi', 'account_pending') == null, r);
 }
 
+// A WireGuard instance set up as a process tunnel needs. Its VPN DNS off
+// (unset, empty) stays off: a process tunnel runs with it as WireGuard
+// does, burrow not touching DNS. Another provider's variant becomes the
+// new provider's first.
+for (let v in [ null, '', 'custom', 'nosuch' ]) {
+	fresh();
+	let c = u();
+	c.set('burrow', 'wgd', 'instance');
+	c.set('burrow', 'wgd', 'interface', 'wg8');
+	c.set('burrow', 'wgd', 'account', 'wgacct2');
+	c.set('burrow', 'wgd', 'enabled', '1');
+	c.set('burrow', 'wgd', 'killswitch', '1');
+	c.set('burrow', 'wgd', 'ipv6_mode', 'block');
+	c.set('burrow', 'wgd', 'source_network', [ 'guest' ]);
+	c.set('burrow', 'wgd', 'routing_table', 'pv_wgd');
+	if (v != null)
+		c.set('burrow', 'wgd', 'vpn_dns', v);
+	c.commit('burrow');
+	let first = I.provider('fakeproc').provider.capabilities.dns[0].id;
+	let r = ACC.set_instance_account(u(), 'wgd', 'acc1', { confirm: { all: true } });
+	let want = (v == null || v == '') ? v : first;
+	ok('a WireGuard instance with the VPN DNS ' + ((v == null) ? 'unset' : sprintf('%J', v)) +
+		' moves to a process account, ' + ((want == first) ? 'with the provider\'s first DNS variant' : 'its DNS left so'),
+		r.ok === true && (u().get('burrow', 'wgd', 'vpn_dns') || '') == (want || '') &&
+		u().get('burrow', 'wgd', 'account') == 'acc1', r);
+}
 {
-	// A WireGuard instance set up as a process tunnel needs, except for its
-	// DNS: off on WireGuard, which a process tunnel cannot run with. The
-	// change takes the new provider's first DNS variant, says so, and goes on.
+	// The same, off: it stays off, in the preview and in the change.
 	fresh();
 	let c = u();
 	c.set('burrow', 'wgd', 'instance');
@@ -1352,11 +1376,12 @@ if (global.DAEMON != null) {
 	c.commit('burrow');
 	let first = I.provider('fakeproc').provider.capabilities.dns[0].id;
 	let r = ACC.set_instance_account(u(), 'wgd', 'acc1', { confirm: { all: true }, preview: true });
-	ok('a WireGuard instance with its VPN DNS off may move to a process account: the new provider\'s first DNS variant',
-		r.ok === true && r.plan.set.vpn_dns == first &&
-		length(filter(r.plan.notes, (n) => index(n, first) >= 0)) == 1, r);
+	ok('a WireGuard instance with its VPN DNS off may move to a process account: it stays off',
+		r.ok === true && r.plan.set.vpn_dns == null &&
+		!length(filter(r.plan.notes, (n) => index(n, first) >= 0)), r);
 	r = ACC.set_instance_account(u(), 'wgd', 'acc1', { confirm: { all: true } });
-	ok('and the change is made with it', r.ok === true && u().get('burrow', 'wgd', 'vpn_dns') == first, r);
+	ok('and the change is made with it off', r.ok === true && u().get('burrow', 'wgd', 'vpn_dns') == 'off' &&
+		u().get('burrow', 'wgd', 'account') == 'acc1', r);
 }
 
 // ── the removal ──────────────────────────────────────────────────────────

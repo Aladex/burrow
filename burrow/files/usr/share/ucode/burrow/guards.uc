@@ -22,12 +22,30 @@
 //
 // The guards (protected network N on device D, its instance's tunnel T):
 //
-//   protect_fwd  forwarded from D only into T (protect_out), forwarded to D
-//                only from T (protect_back), at a priority before fw4's
+//   protect_fwd  forwarded from D only into T or to one of the router's
+//                local networks (protect_out), forwarded to D only from T or
+//                from one of them (protect_back), at a priority before fw4's
 //                forward chain, so neither its flow offload nor its
-//                established-accept sees anything else of D;
-//   protect_pre  new DNS flows from D are sent to the instance's resolver;
-//   protect_in   DNS that reaches the router itself from D is refused;
+//                established-accept sees anything else of D. A local
+//                network is a device and an IPv4 network together
+//                (protect_local4): the destinations a WireGuard instance's
+//                table routes locally (burrow.routing forward_locals),
+//                never an address alone, so an address that looks local
+//                but leaves through an uplink is not one. A flow passes
+//                only between two of them: its source local on the device
+//                it came in through, its destination local on the device it
+//                leaves through (so the LAN's internet traffic, routed into
+//                D when D becomes the way out, is not let through). These
+//                accepts end only this chain: fw4 still decides what may
+//                pass among the local networks;
+//   protect_pre  new DNS flows from D, when its instance has one of the
+//                provider's DNS variants (protect_dns_devs; not when its
+//                VPN DNS is off), are sent to the instance's resolver, at a
+//                priority after fw4's dstnat: a flow a rule of the user's
+//                already redirected is NATed once, by that rule, and is left
+//                to it;
+//   protect_in   DNS that reaches the router itself from such a D is
+//                refused, unless a redirect of the user's sent it there;
 //   engine_out   the engine uid may send only to its endpoints through its
 //                bound device, and the outer packets of the uplink's own
 //                tunnel (the envelope); everything else of it is dropped and
@@ -85,7 +103,25 @@ function clean(model) {
 	for (let c in ((type(model.claims) == 'array') ? model.claims : [])) {
 		if (type(c) != 'object' || !ifname(c.dev) || !ifname(c.tun))
 			continue;
-		push(claims, { dev: c.dev, tun: c.tun, dns4: addr(c.dns4, 4), committed: c.committed === true });
+		push(claims, { dev: c.dev, tun: c.tun, dns4: addr(c.dns4, 4), committed: c.committed === true,
+			dns_off: c.dns_off === true });
+	}
+	// A local network: a device and an IPv4 network (host bits cleared), never
+	// /0.
+	let locals = [];
+	for (let l in ((type(model.locals) == 'array') ? model.locals : [])) {
+		if (type(l) != 'object' || !ifname(l.dev) || type(l.net) != 'string')
+			continue;
+		let nm = match(l.net, /^([0-9.]+)\/([0-9]{1,2})$/);
+		let a = nm ? iptoarr(nm[1]) : null;
+		let len = nm ? int(nm[2]) : 0;
+		if (type(a) != 'array' || length(a) != 4 || len < 1 || len > 32)
+			continue;
+		let ip = (a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3];
+		let mask = (0xffffffff << (32 - len)) & 0xffffffff;
+		ip = ip & mask;
+		let net = sprintf('%d.%d.%d.%d/%d', (ip >> 24) & 255, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, len);
+		push(locals, { dev: l.dev, net: net, ip: ip, mask: mask, len: len });
 	}
 	let engines = [];
 	for (let e in ((type(model.engines) == 'array') ? model.engines : [])) {
@@ -107,11 +143,13 @@ function clean(model) {
 		push(engines, { bound_if: e.bound_if, endpoints: eps, envelope: env });
 	}
 	let uid = (type(model.uid) == 'int' && model.uid > 0) ? model.uid : null;
-	return { claims: claims, engines: engines, uid: uid };
+	return { claims: claims, engines: engines, uid: uid, locals: locals };
 }
 
-function set_block(name, typ, elements, kind) {
+function set_block(name, typ, elements, kind, flags) {
 	let s = '\t' + (kind || 'set') + ' ' + name + ' {\n\t\ttype ' + typ + '\n';
+	if (flags)
+		s += '\t\tflags ' + flags + '\n';
 	if (length(elements))
 		s += '\t\telements = { ' + join(', ', elements) + ' }\n';
 	return s + '\t}\n';
@@ -138,15 +176,45 @@ const PROTECT_FWD = [
 ];
 const PROTECT_IN = [
 	'type filter hook input priority filter - 5; policy accept;',
+	'iifname @protect_dns_devs jump protect_in_check'
+];
+// The minimal table guards the DNS of every protected device.
+const PROTECT_IN_ALL = [
+	'type filter hook input priority filter - 5; policy accept;',
 	'iifname @protected_devs jump protect_in_check'
 ];
+// A flow a DNAT of the user's sent to the router (fw4's dstnat runs before
+// protect_pre, and a flow is NATed once) is the user's choice and passes;
+// burrow's own redirect never sends DNS to the router.
 const PROTECT_IN_CHECK = [
+	'ct status dnat accept',
 	'tcp dport 53 reject with tcp reset',
 	'udp dport 53 reject'
 ];
 
 // The full batch for `model` ({ epoch, uid, claims, engines }), or null when
 // there is nothing to protect and no engine to filter: then no table at all.
+// The local networks of the model, as the set's elements: no element
+// inside another of the same device (an interval set refuses overlaps),
+// sorted.
+function local_elements(m) {
+	let out = [];
+	for (let l in m.locals) {
+		let inside = false;
+		for (let o in m.locals)
+			if (o !== l && o.dev == l.dev && o.len <= l.len && (o.len < l.len || o.net < l.net) &&
+			    (l.ip & o.mask) == o.ip)
+				inside = true;
+		if (!inside)
+			push(out, quoted(l.dev) + ' . ' + l.net);
+	}
+	return sort(uniq(out));
+}
+
+function dns_devs_of(m) {
+	return uniq(map(filter(m.claims, (c) => !c.dns_off), (c) => quoted(c.dev)));
+}
+
 function render(model) {
 	let m = clean(model);
 	if (!length(m.claims) && !length(m.engines))
@@ -156,6 +224,8 @@ function render(model) {
 	t += '\tcounter burrow_engine_drops {\n\t}\n';
 
 	t += set_block('protected_devs', 'ifname', devs_of(m));
+	t += set_block('protect_dns_devs', 'ifname', dns_devs_of(m));
+	t += set_block('protect_local4', 'ifname . ipv4_addr', local_elements(m), 'set', 'interval');
 	// The pairs of committed claims only: until its claims are committed a
 	// network forwards nothing, not even into its own tunnel.
 	let committed = filter(m.claims, (c) => c.committed);
@@ -167,15 +237,17 @@ function render(model) {
 	t += chain_block('protect_fwd', PROTECT_FWD);
 	t += chain_block('protect_out', [
 		'iifname . oifname @protect_pairs accept',
+		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
 		'reject with icmpx type admin-prohibited'
 	]);
 	t += chain_block('protect_back', [
 		'iifname . oifname @protect_rpairs accept',
+		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
 		'drop'
 	]);
 	t += chain_block('protect_pre', [
-		'type nat hook prerouting priority dstnat - 5; policy accept;',
-		'iifname @protected_devs jump protect_dns'
+		'type nat hook prerouting priority dstnat + 5; policy accept;',
+		'iifname @protect_dns_devs jump protect_dns'
 	]);
 	t += chain_block('protect_dns', [
 		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4'
@@ -227,7 +299,7 @@ function render_fallback(model) {
 	t += chain_block('protect_fwd', PROTECT_FWD);
 	t += chain_block('protect_out', [ 'reject with icmpx type admin-prohibited' ]);
 	t += chain_block('protect_back', [ 'drop' ]);
-	t += chain_block('protect_in', PROTECT_IN);
+	t += chain_block('protect_in', PROTECT_IN_ALL);
 	t += chain_block('protect_in_check', PROTECT_IN_CHECK);
 	// An engine may still be running: its uid stays confined, to nothing.
 	if (m.uid != null) {
@@ -258,20 +330,26 @@ const ALLOWED_CHAINS = {
 		'iifname @protected_devs jump protect_out',
 		'oifname @protected_devs jump protect_back' ] ],
 	protect_out: [
-		[ 'iifname . oifname @protect_pairs accept', 'reject with icmpx type admin-prohibited' ],
+		[ 'iifname . oifname @protect_pairs accept',
+			'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
+			'reject with icmpx type admin-prohibited' ],
 		[ 'reject with icmpx type admin-prohibited' ] ],
 	protect_back: [
-		[ 'iifname . oifname @protect_rpairs accept', 'drop' ],
+		[ 'iifname . oifname @protect_rpairs accept',
+			'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept', 'drop' ],
 		[ 'drop' ] ],
 	protect_pre: [ [
-		'type nat hook prerouting priority dstnat - 5; policy accept;',
-		'iifname @protected_devs jump protect_dns' ] ],
+		'type nat hook prerouting priority dstnat + 5; policy accept;',
+		'iifname @protect_dns_devs jump protect_dns' ] ],
 	protect_dns: [ [
 		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4' ] ],
 	protect_in: [ [
 		'type filter hook input priority filter - 5; policy accept;',
+		'iifname @protect_dns_devs jump protect_in_check' ], [
+		'type filter hook input priority filter - 5; policy accept;',
 		'iifname @protected_devs jump protect_in_check' ] ],
 	protect_in_check: [ [
+		'ct status dnat accept',
 		'tcp dport 53 reject with tcp reset',
 		'udp dport 53 reject' ] ],
 	// The uid line is checked apart (UID_RULE, and the model's uid).
@@ -289,14 +367,16 @@ const ALLOWED_CHAINS = {
 // What each chain needs declared before it may be loaded.
 const CHAIN_NEEDS = {
 	protect_fwd: [ 'protected_devs', 'protect_out', 'protect_back' ],
-	protect_pre: [ 'protected_devs', 'protect_dns' ],
+	protect_pre: [ 'protect_dns_devs', 'protect_dns' ],
 	protect_dns: [ 'protect_dns4' ],
-	protect_in: [ 'protected_devs', 'protect_in_check' ],
+	protect_in: [ 'protect_in_check' ],
 	engine_out: [ 'engine_egress' ],
 	engine_egress: [ 'burrow_engine_drops' ]
 };
 const ALLOWED_SETS = {
 	protected_devs: [ 'set', 'ifname' ],
+	protect_dns_devs: [ 'set', 'ifname' ],
+	protect_local4: [ 'set', 'ifname . ipv4_addr', 'interval' ],
 	protect_pairs: [ 'set', 'ifname . ifname' ],
 	protect_rpairs: [ 'set', 'ifname . ifname' ],
 	protect_dns4: [ 'map', 'ifname : ipv4_addr' ],
@@ -322,6 +402,11 @@ function element(typ, x) {
 		p = split(x, ' . ');
 		return (length(p) == 2 && q_ifname(p[0]) && q_ifname(p[1])) ? q_ifname(p[0]) + '>' + q_ifname(p[1]) : null;
 	}
+	if (typ == 'ifname . ipv4_addr') {
+		p = split(x, ' . ');
+		let nm = (length(p) == 2 && q_ifname(p[0])) ? match(p[1], /^([0-9.]+)\/([0-9]{1,2})$/) : null;
+		return (nm && addr(nm[1], 4) == nm[1] && int_in(nm[2], 1, 32)) ? q_ifname(p[0]) + '|' + p[1] : null;
+	}
 	if (typ == 'ifname : ipv4_addr') {
 		p = split(x, ' : ');
 		return (length(p) == 2 && q_ifname(p[0]) && addr(p[1], 4) == p[1]) ? q_ifname(p[0]) + ':' + p[1] : null;
@@ -342,10 +427,16 @@ function element(typ, x) {
 // The elements of every set the model admits, keyed like element().
 function admitted(model) {
 	let m = clean(model);
-	let out = { protected_devs: {}, protect_pairs: {}, protect_rpairs: {}, protect_dns4: {}, engine_ep4: {},
-		engine_if: {}, engine_env6: {}, engine_env4: {} };
+	let out = { protected_devs: {}, protect_dns_devs: {}, protect_local4: {}, protect_pairs: {}, protect_rpairs: {},
+		protect_dns4: {}, engine_ep4: {}, engine_if: {}, engine_env6: {}, engine_env4: {} };
+	for (let x in local_elements(m)) {
+		let p = split(x, ' . ');
+		out.protect_local4[q_ifname(p[0]) + '|' + p[1]] = true;
+	}
 	for (let c in m.claims) {
 		out.protected_devs[c.dev] = true;
+		if (!c.dns_off)
+			out.protect_dns_devs[c.dev] = true;
 		if (c.committed) {
 			out.protect_pairs[c.dev + '>' + c.tun] = true;
 			out.protect_rpairs[c.tun + '>' + c.dev] = true;
@@ -422,6 +513,12 @@ function check(text, model) {
 			if (lines[i + 1] != '\t\ttype ' + spec[1])
 				push(out, name + ': not of type ' + spec[1]);
 			i += 2;
+			if (spec[2] != null) {
+				if (lines[i] != '\t\tflags ' + spec[2])
+					push(out, name + ': not flagged ' + spec[2]);
+				else
+					i++;
+			}
 			if ((m = match(lines[i], /^\t\telements = \{ (.*) \}$/))) {
 				for (let x in split(m[1], ', ')) {
 					let e = element(spec[1], x);
@@ -476,6 +573,10 @@ function check(text, model) {
 				push(out, 'chain ' + name + ' is not one the grammar knows: ' + join(' | ', map(body, (x) => trim(x))));
 			for (let x in (CHAIN_NEEDS[name] || []))
 				push(needs, [ name, x ]);
+			// Every set a rule of the chain names must be declared too.
+			for (let bl in body)
+				for (let sm in match(bl, /@([a-z0-9_]+)/g))
+					push(needs, [ name, sm[1] ]);
 			if (index(body, '\t\tiifname . oifname @protect_pairs accept') >= 0)
 				push(needs, [ name, 'protect_pairs' ]);
 			if (index(body, '\t\tiifname . oifname @protect_rpairs accept') >= 0)

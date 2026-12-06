@@ -939,13 +939,11 @@ function switch_plan(raw, from_caps, to_caps, to_codes, old_provider, new_provid
 		}
 	}
 
+	// Off means the same on a process tunnel as on WireGuard (burrow does
+	// not touch DNS) and stays off; another provider's variant becomes this
+	// one's first.
 	let dns = raw.vpn_dns || 'off';
-	// A process tunnel always resolves through its provider: off is no
-	// choice there, so it takes the provider's first variant, said so.
-	if (dns == 'off' && C.tunnel_kind(to_caps) == 'process' && length(to_caps.dns || [])) {
-		out.set.vpn_dns = to_caps.dns[0].id;
-		push(out.notes, sprintf('the VPN DNS is now "%s": this provider\'s tunnel needs its own', to_caps.dns[0].id));
-	} else if (dns != 'off') {
+	if (dns != 'off') {
 		let ids = map(to_caps.dns || [], (d) => d.id);
 		if (index(ids, dns) < 0) {
 			if (length(ids)) {
@@ -1047,7 +1045,7 @@ function set_instance_account(uci, instance, target, opts) {
 		let from_process = _tunnel.is_process(uci, name);
 		let to_process = C.tunnel_kind(tp.provider.capabilities) == 'process';
 		if (to_process) {
-			// Checked as the change leaves it: with the DNS variant the plan sets.
+			// Checked as the change leaves it: with the DNS the plan sets.
 			let after = _tunnel.force({ ...settings });
 			if (plan.set.vpn_dns != null)
 				after.vpn_dns = plan.set.vpn_dns;

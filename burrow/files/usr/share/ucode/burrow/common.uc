@@ -9,7 +9,7 @@
 
 'use strict';
 
-import { open, stat, lstat, unlink, rename, popen, readfile, mkdir, lsdir, realpath } from 'fs';
+import { open, stat, lstat, unlink, rename, popen, readfile, mkdir, lsdir, realpath, readlink } from 'fs';
 
 // ── Constants ────────────────────────────────────────────────────────────
 
@@ -932,49 +932,165 @@ function proc_dir() {
 	return getenv('BURROW_PROC_ROOT') || '/proc';
 }
 
-// Who on this router can act as uid `uid`: { who } naming the first found
-// (an account of /etc/passwd with that uid, an account whose subordinate
-// uids in /etc/subuid cover it, a process running with it as its real,
-// effective, saved or filesystem uid), { unknown } saying what could not be
-// read to its end (nobody is never assumed), or null when nobody can.
-function uid_holder(uid) {
-	let pw = readfile(etc_path('passwd'));
-	if (pw == null)
-		return { unknown: etc_path('passwd') + ' cannot be read' };
-	for (let line in split(pw, '\n')) {
-		let f = split(line, ':');
-		if (length(f) > 2 && match(f[2], /^[0-9]+$/) && int(f[2]) == uid)
-			return { who: 'the account ' + f[0] };
+// Where the C library asks nscd about accounts that /etc/passwd lacks (musl
+// does, when this socket is there).
+function nscd_path() {
+	return (getenv('BURROW_TEST_ROOT') || '') + '/var/run/nscd/socket';
+}
+
+// A number past every uid: what larger numbers are read as here.
+const NUM_CAP = 1 << 40;
+
+// The uid field of a passwd line as musl reads it (atou): decimal digits,
+// none read as 0, wrapping at 2^32; null for a field musl skips the line
+// for (anything but digits).
+function passwd_uid(f) {
+	if (!match(f, /^[0-9]*$/))
+		return null;
+	let x = 0;
+	for (let i = 0; i < length(f); i++)
+		x = (x * 10 + ord(f, i) - 48) % 4294967296;
+	return x;
+}
+
+// A field of /etc/subuid as shadow reads it (strtoul with base 0, the whole
+// field): leading blanks, then decimal, 0x hexadecimal or 0 octal. A number
+// (very large ones read as NUM_CAP), null when shadow refuses the field
+// (so the line grants nothing), or 'negative' for a sign strtoul wraps.
+function subuid_num(f) {
+	if (match(f, /^[ \t\n\v\f\r]*-/))
+		return 'negative';
+	let m = match(f, /^[ \t\n\v\f\r]*\+?(0[xX][0-9A-Fa-f]+|0[0-7]*|[1-9][0-9]*)$/);
+	if (!m)
+		return null;
+	let t = m[1], base = 10, at = 0;
+	if (length(t) > 2 && (substr(t, 0, 2) == '0x' || substr(t, 0, 2) == '0X')) {
+		base = 16;
+		at = 2;
+	} else if (length(t) > 1 && substr(t, 0, 1) == '0') {
+		base = 8;
+		at = 1;
 	}
-	let sub = readfile(etc_path('subuid'));
-	if (sub == null && lstat(etc_path('subuid')) != null)
-		return { unknown: etc_path('subuid') + ' cannot be read' };
-	for (let line in split(sub || '', '\n')) {
-		let f = split(trim(line), ':');
-		if (length(f) == 3 && match(f[1], /^[0-9]+$/) && match(f[2], /^[0-9]+$/) &&
-		    uid >= int(f[1]) && uid < int(f[1]) + int(f[2]))
-			return { who: 'the subordinate uids of ' + f[0] + ' (' + etc_path('subuid') + ')' };
+	let x = 0;
+	for (let i = at; i < length(t); i++) {
+		let c = lc(substr(t, i, 1));
+		x = x * base + ((c >= 'a') ? ord(c) - 87 : ord(c) - 48);
+		if (x > NUM_CAP)
+			return NUM_CAP;
 	}
-	let names = lsdir(proc_dir());
+	return x;
+}
+
+// What /proc/<name>/uid_map of a process says about uid `uid`: { who } when
+// it is in a user namespace whose map covers it (whoever is that
+// namespace's root acts as it on its files), { unknown } when the map is
+// there and cannot be read, null otherwise. The initial namespace's map
+// (0 0 4294967295), which every process outside a container has, covers
+// every uid and says nothing. Nor does the map of a process in our own
+// user namespace (burrow run in a container): read from inside, its second
+// column counts the parent namespace's uids, not ours.
+function ns_holder(name, uid) {
+	let own = readlink(proc_dir() + '/self/ns/user');
+	if (own != null && readlink(proc_dir() + '/' + name + '/ns/user') === own)
+		return null;
+	let raw = readfile(proc_dir() + '/' + name + '/uid_map');
+	if (raw == null)
+		return null;
+	let lines = filter(split(raw, '\n'), (l) => trim(l) != '');
+	let rows = [];
+	for (let l in lines) {
+		let m = match(trim(l), /^([0-9]+)[ \t]+([0-9]+)[ \t]+([0-9]+)$/);
+		if (!m)
+			return { unknown: 'the user namespace of process ' + name + ' cannot be read' };
+		push(rows, [ int(m[1]), int(m[2]), int(m[3]) ]);
+	}
+	if (length(rows) == 1 && rows[0][0] == 0 && rows[0][1] == 0 && rows[0][2] == 4294967295)
+		return null;
+	for (let r in rows)
+		if (uid >= r[1] && uid < r[1] + r[2])
+			return { who: 'the user namespace of process ' + name + ' (its uid map)' };
+	return null;
+}
+
+// How /proc is listed; the tests replace `list`.
+const uid_scan = { list: lsdir };
+
+// How many times the processes are listed and read again when one listed
+// went away before it was read (a process that keeps forking and letting
+// its parent exit is always somewhere else): no answer then.
+const UID_SCANS = 4;
+
+// One pass over the processes: { who }, { unknown }, { moved } when one
+// listed was gone when read, or null.
+function proc_holder(uid) {
+	let names = uid_scan.list(proc_dir());
 	if (names == null)
 		return { unknown: proc_dir() + ' cannot be listed' };
+	let moved = false;
 	for (let name in names) {
 		if (!match(name, /^[0-9]+$/))
 			continue;
 		let st = readfile(proc_dir() + '/' + name + '/status');
 		if (st == null) {
-			if (lstat(proc_dir() + '/' + name) == null)
+			if (lstat(proc_dir() + '/' + name) == null) {
+				moved = true;
 				continue;
+			}
 			return { unknown: 'the uids of process ' + name + ' cannot be read' };
 		}
+		// At the start of a line: a process's name is printed as it is, and
+		// may itself read "Uid:".
 		let m = match(st, /(^|\n)Uid:[ \t]*([0-9]+)[ \t]+([0-9]+)[ \t]+([0-9]+)[ \t]+([0-9]+)/);
 		if (!m)
 			return { unknown: 'the uids of process ' + name + ' cannot be read' };
 		for (let i = 2; i <= 5; i++)
 			if (int(m[i]) == uid)
 				return { who: 'process ' + name };
+		let ns = ns_holder(name, uid);
+		if (ns != null)
+			return ns;
 	}
-	return null;
+	return moved ? { moved: true } : null;
+}
+
+// Who on this router can act as uid `uid`: { who } naming the first found
+// (an account of /etc/passwd with that uid, an account whose subordinate
+// uids in /etc/subuid cover it, a process running with it as its real,
+// effective, saved or filesystem uid, a user namespace whose map covers it),
+// { unknown } saying what could not be read to its end (nobody is never
+// assumed; an nscd that may know more accounts is such a case), or null
+// when nobody can. The numbers are read as the programs that grant the
+// identity read them: passwd as musl does, subuid as shadow does.
+function uid_holder(uid) {
+	let pw = readfile(etc_path('passwd'));
+	if (pw == null)
+		return { unknown: etc_path('passwd') + ' cannot be read' };
+	for (let line in split(pw, '\n')) {
+		let f = split(line, ':');
+		if (length(f) > 2 && passwd_uid(f[2]) === uid)
+			return { who: 'the account ' + f[0] };
+	}
+	if (lstat(nscd_path()) != null)
+		return { unknown: 'an nscd answers for accounts (' + nscd_path() + '), and whom it knows cannot be read' };
+	let sub = readfile(etc_path('subuid'));
+	if (sub == null && lstat(etc_path('subuid')) != null)
+		return { unknown: etc_path('subuid') + ' cannot be read' };
+	for (let line in split(sub || '', '\n')) {
+		let f = split(trim(line), ':');
+		if (length(f) != 3)
+			continue;
+		let a = subuid_num(f[1]), n = subuid_num(f[2]);
+		if (a === 'negative' || n === 'negative')
+			return { unknown: etc_path('subuid') + ' has a negative number, which shadow wraps' };
+		if (a != null && n != null && uid >= a && uid < a + n)
+			return { who: 'the subordinate uids of ' + f[0] + ' (' + etc_path('subuid') + ')', plural: true };
+	}
+	for (let i = 0; i < UID_SCANS; i++) {
+		let r = proc_holder(uid);
+		if (r == null || r.who != null || r.unknown != null)
+			return r;
+	}
+	return { unknown: sprintf('processes went away between being listed and being read, %d times over', UID_SCANS) };
 }
 
 // The upper directory of the overlay mounted at /, or null.
@@ -1009,7 +1125,9 @@ function chown_remedy(path) {
 // how to remedy it.
 function owner_why(path, s, root, forbid) {
 	if ((s.mode & 0o022) && !(s.mode & 0o1000))
-		return sprintf('%s is writable by others (mode %o): take that away: chmod go-w %s', path, s.mode & 0o7777, path);
+		return sprintf('%s is writable by %s (mode %o): take that away (chmod go-w %s), or, if others are meant ' +
+			'to write to it as to /tmp, make it sticky (chmod +t %s)', path, (s.mode & 0o002) ? 'others' : 'its group',
+			s.mode & 0o7777, path, path);
 	if (s.uid == 0 || s.uid == root)
 		return null;
 	let pre = sprintf('%s is not owned by root but by uid %d', path, s.uid);
@@ -1019,7 +1137,8 @@ function owner_why(path, s, root, forbid) {
 	if (h == null)
 		return null;
 	if (h.who != null)
-		return pre + ', which ' + h.who + ' has, and whoever acts as it can replace what is under it: ' +
+		return pre + ', which ' + h.who + (h.plural ? ' have' : ' has') +
+			', and whoever acts as it can replace what is under it: ' +
 			chown_remedy(path);
 	return pre + ', and whether anyone can act as it cannot be told (' + h.unknown + '): ' + chown_remedy(path);
 }
@@ -2431,7 +2550,7 @@ return {
 	process_identity, proc_io, owner_self, owner_alive, entropy, random_bytes,
 	sh_quote, open_cmd, run, run_merged, run_ip,
 	clock, exec, with_deadline, time_left, deadline_at, expired, bounded, shell_bounded, run_bounded, private_dir,
-	uid_holder, owner_why, chown_remedy,
+	uid_holder, uid_scan, UID_SCANS, owner_why, chown_remedy,
 	private_path, PRIVATE_DIR, private_quiet, private_found, private_heard, private_check, lock_refused, own_plain,
 	norm_path, in_private, dir_refusal, dir_usable, opener, open_own, read_own, drop_old_run_files, pause, ubus_timeout,
 	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall,

@@ -92,6 +92,8 @@ ubus call burrow set_provider_options '{"account":"proton1","values":{"app_versi
 становится `off`). Перенос отклоняется с `code: 'confirm'` и `needs`
 (`[ { what, current, proposed } ]`), пока ответ не вернётся как `confirm`,
 например `{ "hop_mode": "standard", "vpn_dns": "off" }`.
+VPN DNS `off` остаётся `off`, будь туннель нового аккаунта WireGuard или
+процессным: в обоих случаях burrow тогда не трогает DNS сетей инстанса.
 
 Перенос, прошедший план, делается не за один шаг. Сначала инстанс помечается
 `account_pending` (id цели) и с этого момента ничего не запускает; затем его

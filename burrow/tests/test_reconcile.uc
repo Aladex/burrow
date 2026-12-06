@@ -228,6 +228,24 @@ ok('the intent carries what the publisher needs: the command line, the environme
 	it.endpoint.addr == '192.0.2.10' && it.endpoint.port == 443 && it.revision == 'rev-1' && it.dns4 == '94.140.14.14' &&
 	type(it.binary_id) == 'object', it);
 ok('the generation\'s configuration is written and ready', E.config_ready('pv_main', it.gen, it.config_sha) == null);
+ok('a provider variant: the intent does not say the DNS is off', it.dns == null, it);
+{
+	// VPN DNS off, as on WireGuard: burrow does not touch the networks' DNS,
+	// and the intent says so to the publisher, with no resolver.
+	config({ vpn_dns: 'off' });
+	let ro = R.reconcile('main', { wait_ms: 5000 });
+	let io_ = intent();
+	ok('VPN DNS off: the instance runs', ro.ok === true && ro.run === true, ro);
+	ok('and its intent says dns off, with no resolver', io_.dns === 'off' && io_.dns4 == null, io_);
+	config({ vpn_dns: null });
+	ro = R.reconcile('main', { wait_ms: 5000 });
+	io_ = intent();
+	ok('VPN DNS unset is off as well', ro.run === true && io_.dns === 'off' && io_.dns4 == null, io_);
+	config();
+	R.reconcile('main', { wait_ms: 5000 });
+	ok('and a variant again: no longer off, its resolver back', intent().dns == null && intent().dns4 == '94.140.14.14',
+		intent());
+}
 ok('no credential in the intent', index(readfile(TD + '/pv_main/intent.json'), 'PASSWORD-PLACEHOLDER') < 0 &&
 	index(readfile(TD + '/pv_main/intent.json'), 'USERNAME-PLACEHOLDER') < 0);
 ok('the intent is 0600', (stat(TD + '/pv_main/intent.json').mode & 0o777) == 0o600);
@@ -248,7 +266,7 @@ for (let up in [ [ 'ds-dslite', 'dslite' ], [ 'pppoe-wan', 'pppoe' ], [ 'eth0.2'
 	ok('the engine is bound to uplink device ' + up[0], rr.ok === true && rr.run === true && ii.bound_if == up[0],
 		[ rr, ii.bound_if, ii.reason ]);
 }
-for (let bad in [ '', '.', '..', 'a/b', 'eth 1', 'eth1\nx', 'averyverylongname0' ]) {
+for (let bad in [ '', '.', '..', 'a/b', 'eth 1', 'eth1\nx', 'averyverylongname0', 'eth1\u0000x', 'eth1\u0000/../x' ]) {
 	healthy();
 	route_dev = bad; uplink_dev = bad;
 	let rr = R.reconcile('main');
@@ -263,6 +281,8 @@ for (let bad in [ '', '.', '..', 'a/b', 'eth 1', 'eth1\nx', 'averyverylongname0'
 		V(null) == null && V('') == null && V('.') == null && V('..') == null && V('a/b') == null && V('eth 1') == null &&
 		V('eth1\nx') == null && V('a:b') == null && V('a@b') == null && V('-x') == null && V('abcdefghijklmnop') == null &&
 		V(5) == null);
+	ok('nor a name with a NUL byte, which a pattern would read only up to it',
+		V('a\u0000b') == null && V('eth1\u0000/../x') == null && V('eth1\u0000') == null && V('\u0000') == null);
 }
 healthy();
 
@@ -493,6 +513,53 @@ for (let c in [
 	sh('rm -f ' + path);
 	r = R.reconcile('main');
 	ok(sprintf('trusttunnel removed (%s): the engine runs again', c[0]), r.run === true && intent().run === true, r);
+}
+// A mark that is a dangling symlink is still the package's mark: it was
+// put there by the package and is not proof of a removal.
+for (let c in [
+	[ 'opkg', '/usr/lib/opkg/info/trusttunnel.control' ],
+	[ 'apk', '/lib/apk/packages/trusttunnel.list' ],
+	[ 'its init script', '/etc/init.d/trusttunnel' ]
+]) {
+	healthy();
+	R.reconcile('main');
+	let path = W + '/root' + c[1];
+	sh('mkdir -p ' + replace(path, /\/[^\/]+$/, '') + ' && ln -sf /nonexistent/trusttunnel ' + path);
+	r = R.reconcile('main');
+	ok(sprintf('trusttunnel\'s mark a dangling symlink (%s): the engine is stopped, the package named', c[0]),
+		r.run === false && index(intent().reason || '', 'the trusttunnel package is installed') >= 0, [ r, intent() ]);
+	sh('rm -f ' + path);
+}
+// The engine's own package and burrow's page for it are no conflict: their
+// records, and what the feed's package left behind but its configuration,
+// do not stop the engine.
+{
+	healthy();
+	let marks = [ '/usr/lib/opkg/info/trusttunnel-client.control', '/usr/lib/opkg/info/trusttunnel-client.list',
+		'/lib/apk/packages/trusttunnel-client.list', '/usr/lib/opkg/info/luci-app-trusttunnel.control',
+		'/lib/apk/packages/luci-app-trusttunnel.list', '/usr/lib/opkg/info/trusttunnel.conffiles',
+		'/etc/init.d/trusttunnel-client' ];
+	for (let m in marks)
+		sh('mkdir -p ' + replace(W + '/root' + m, /\/[^\/]+$/, '') + ' && : > ' + W + '/root' + m);
+	r = R.reconcile('main');
+	ok('the engine\'s own package installed (trusttunnel-client, luci-app-trusttunnel): the engine runs',
+		r.run === true && intent().run === true, [ r, intent() ]);
+	for (let m in marks)
+		sh('rm -f ' + W + '/root' + m);
+}
+// With the credentials unavailable a running generation is kept
+// (render_unavailable), but not with the package installed.
+{
+	healthy();
+	r = R.reconcile('main');
+	let ran = r.run === true;
+	creds_ok = false;
+	sh('mkdir -p ' + W + '/root/etc/init.d && : > ' + W + '/root/etc/init.d/trusttunnel');
+	r = R.reconcile('main');
+	ok('credentials unavailable with trusttunnel installed: the generation that ran is not kept', ran &&
+		r.run === false && index(intent().reason || '', 'the trusttunnel package is installed') >= 0, [ r, intent() ]);
+	sh('rm -f ' + W + '/root/etc/init.d/trusttunnel');
+	creds_ok = true;
 }
 {
 	healthy();

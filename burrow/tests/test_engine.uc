@@ -425,6 +425,154 @@ function fake_proc(pid, o) {
 	ok('owner_why: an uid an account has is refused, with the remedy', index(C.owner_why('/tmp', dirst(427, 0o1777), ME) || '',
 		'chown 0:0 /tmp') >= 0);
 	ok('owner_why: others may write, not sticky: refused', C.owner_why('/tmp', dirst(0, 0o777), ME) != null);
+
+	// Each of the four uids of a process is looked at on its own.
+	fake['/'] = dirst(B, 0o755);
+	for (let c in [ [ 'real', [ B, 500, 500, 500 ] ], [ 'effective', [ 500, B, 500, 500 ] ] ]) {
+		fake_proc(531, { argv: [ '/bin/sh' ], uid: c[1] });
+		r = ensure();
+		ok('a process with that uid only as its ' + c[0] + ' uid: refused, naming it', r.why != null &&
+			index(r.why, 'process 531') >= 0, r);
+	}
+	// A process's name is printed as it is: a name that reads "Uid: 5 5 5 5"
+	// does not hide the real Uid line.
+	fake_proc(531, { argv: [ '/bin/sh' ], uid: [ B, B, B, B ] });
+	writefile(PROC + '/531/status', sprintf('Name:\tUid:\t5\t5\t5\t5\nUid:\t%d\t%d\t%d\t%d\nGid:\t0\t0\t0\t0\n', B, B, B, B));
+	r = ensure();
+	ok('a process named "Uid: 5 5 5 5" with that uid: refused, naming it', r.why != null &&
+		index(r.why, 'process 531') >= 0, r);
+	// A status without a whole Uid line: cannot be told.
+	for (let st in [ 'Name:\tx\nGid:\t0\t0\t0\t0\n', sprintf('Name:\tx\nUid:\t%d\t%d\n', 500, 500),
+		sprintf('Name:\tx\n Uid:\t%d\t%d\t%d\t%d\n', 500, 500, 500, 500) ]) {
+		writefile(PROC + '/531/status', st);
+		r = ensure();
+		ok('a process whose status has no whole Uid line: refused, it cannot be told (' + sprintf('%J', st) + ')',
+			r.why != null && index(r.why, 'cannot be told') >= 0 && index(r.why, 'process 531') >= 0, r);
+	}
+	sh('rm -rf ' + PROC + '/531');
+	// /proc that cannot be listed: cannot be told.
+	chmod(PROC, 0o311);
+	r = ensure();
+	chmod(PROC, 0o755);
+	ok('a /proc that cannot be listed: refused, it cannot be told', r.why != null && index(r.why, 'cannot be told') >= 0 &&
+		index(r.why, 'cannot be listed') >= 0, r);
+	// The first and the last uid of a subordinate range are in it; the one
+	// after is not.
+	for (let c in [ [ 'the first uid of a range', sprintf('builder:%d:1\n', B), true ],
+		[ 'the last uid of a range', sprintf('builder:%d:101\n', B - 100), true ],
+		[ 'the uid after a range', sprintf('builder:%d:100\n', B - 100), false ],
+		[ 'an empty range', sprintf('builder:%d:0\n', B), false ],
+		// The numbers as shadow's newuidmap reads them (strtoul, base 0).
+		[ 'a range in hexadecimal', sprintf('builder:0x%x:200\n', B - 100), true ],
+		[ 'a range in octal', sprintf('builder:0%o:200\n', B - 100), true ],
+		[ 'a count in hexadecimal', sprintf('builder:%d:0xc8\n', B - 100), true ],
+		[ 'a start after leading blanks', sprintf('builder: %d:200\n', B - 100), true ],
+		[ 'a number shadow refuses (08)', sprintf('builder:08:%d\n', B + 10), false ],
+		[ 'a decimal that reads as octal elsewhere (no range of it covers it)', sprintf('builder:0%d:200\n', B), false ] ]) {
+		writefile(SUBUID, c[1]);
+		r = ensure();
+		ok('/etc/subuid with ' + c[0] + (c[2] ? ': refused' : ': not covered, the run directory is made'),
+			c[2] ? (r.why != null && index(r.why, 'subordinate uids of builder (') >= 0 && index(r.why, ') have,') >= 0) :
+			r.why == null, [ c[1], r ]);
+	}
+	writefile(SUBUID, sprintf('builder:-%d:200\n', 5));
+	r = ensure();
+	ok('/etc/subuid with a negative number, which shadow wraps: refused, it cannot be told', r.why != null &&
+		index(r.why, 'cannot be told') >= 0, r);
+	unlink(SUBUID);
+	// The uid of a passwd line as musl reads it: wrapping at 2^32, leading
+	// zeros, and a field that is not a number skipped.
+	for (let c in [ [ 'a uid past 2^32 that wraps to it', sprintf('%d', B + 4294967296), true ],
+		[ 'leading zeros', sprintf('0%d', B), true ], [ 'a sign', sprintf('+%d', B), false ],
+		[ 'trailing letters', sprintf('%da', B), false ] ]) {
+		writefile(PASSWD, KEEP + sprintf('builder:x:%s:%d:builder:/home/builder:/bin/ash\n', c[1], B));
+		r = ensure();
+		ok('passwd with ' + c[0] + (c[2] ? ': the account has it, refused' : ': no account of it, made'),
+			c[2] ? (r.why != null && index(r.why, 'the account builder') >= 0) : r.why == null, [ c[1], r ]);
+	}
+	writefile(PASSWD, KEEP);
+	// An nscd that may know more accounts: cannot be told.
+	sh('mkdir -p ' + W + '/root/var/run/nscd && : > ' + W + '/root/var/run/nscd/socket');
+	r = ensure();
+	ok('an nscd serving accounts: refused, it cannot be told', r.why != null && index(r.why, 'cannot be told') >= 0 &&
+		index(r.why, 'nscd') >= 0, r);
+	sh('rm -rf ' + W + '/root/var/run/nscd');
+	// A user namespace whose uid map covers it: its root acts as it.
+	fake_proc(532, { argv: [ '/bin/sh' ], uid: [ 500, 500, 500, 500 ] });
+	writefile(PROC + '/532/uid_map', sprintf('         0        500          1\n         1   %d      65536\n', B - 10));
+	r = ensure();
+	ok('a user namespace whose uid map covers it: refused, naming the process', r.why != null &&
+		index(r.why, 'user namespace of process 532') >= 0, r);
+	// The same map seen from inside that namespace (a container burrow runs
+	// in): its second column counts the parent's uids, not ours, so a
+	// process of our own namespace says nothing; one of another still does.
+	writefile(PROC + '/532/uid_map', sprintf('         0        500          1\n         1   %d      65536\n', B - 10));
+	sh('mkdir -p ' + PROC + '/self/ns ' + PROC + '/532/ns && ln -sfn "user:[4026532001]" ' + PROC + '/self/ns/user' +
+		' && ln -sfn "user:[4026532001]" ' + PROC + '/532/ns/user');
+	r = ensure();
+	ok('a process of our own user namespace, whose map counts the parent\'s uids: says nothing, the run directory is made',
+		r.why == null, r);
+	sh('ln -sfn "user:[4026532002]" ' + PROC + '/532/ns/user');
+	r = ensure();
+	ok('one of another user namespace with the same map: refused, naming it', r.why != null &&
+		index(r.why, 'user namespace of process 532') >= 0, r);
+	sh('rm -rf ' + PROC + '/self ' + PROC + '/532/ns');
+	writefile(PROC + '/532/uid_map', '         0          0 4294967295\n');
+	r = ensure();
+	ok('the initial namespace\'s map: says nothing, the run directory is made', r.why == null, r);
+	writefile(PROC + '/532/uid_map', 'garbage\n');
+	r = ensure();
+	ok('a uid map that cannot be read: refused, it cannot be told', r.why != null && index(r.why, 'cannot be told') >= 0, r);
+	sh('rm -rf ' + PROC + '/532');
+	// A process listed that is gone when it is read: the processes are read
+	// again; one that keeps going away leaves it untold.
+	{
+		let real_list = C.uid_scan.list, n = 0;
+		C.uid_scan.list = function(d) { n++; let l = real_list(d); return (n == 1) ? [ ...l, '99991' ] : l; };
+		r = ensure();
+		ok('a process gone between the listing and the read, once: read again, the run directory is made',
+			r.why == null && n == 2, [ r, n ]);
+		n = 0;
+		C.uid_scan.list = function(d) { n++; return [ ...real_list(d), '' + (99990 + n) ]; };
+		r = ensure();
+		ok('processes that keep going away: refused after ' + C.UID_SCANS + ' readings, it cannot be told',
+			r.why != null && index(r.why, 'cannot be told') >= 0 && index(r.why, 'went away') >= 0 && n == C.UID_SCANS,
+			[ r, n ]);
+		fake_proc(533, { argv: [ '/bin/sh' ], uid: [ B, B, B, B ] });
+		n = 0;
+		r = ensure();
+		ok('and a process that has it found meanwhile is named', r.why != null && index(r.why, 'process 533') >= 0, r);
+		sh('rm -rf ' + PROC + '/533');
+		C.uid_scan.list = real_list;
+	}
+	// The remedy for a directory others may write to also says how to keep
+	// it theirs to write: the sticky bit, which the rule accepts.
+	fake['/'] = dirst(B, 0o777);
+	r = ensure();
+	ok('/ writable by others: the remedy names chmod go-w and the sticky bit', r.why != null &&
+		index(r.why, 'chmod go-w /') >= 0 && index(r.why, 'chmod +t /') >= 0, r);
+	fake['/'] = dirst(B, 0o1777);
+	r = ensure();
+	ok('the same / made sticky: accepted', r.why == null, r);
+	fake['/'] = dirst(B, 0o775);
+	r = ensure();
+	ok('writable by its group alone: said as such, not "by others"', r.why != null &&
+		index(r.why, 'writable by its group') >= 0, r);
+	delete fake['/'];
+	// The run directory burrow makes itself is root's, exactly: one that
+	// belongs to a uid nobody has is not taken over (here the test user
+	// stands in for an uid nobody has: root is another for a moment).
+	{
+		r = ensure();
+		let real_root = E.io.root_uid;
+		E.io.root_uid = B;
+		fake['/'] = dirst(B, 0o755);
+		r = ensure();
+		E.io.root_uid = real_root;
+		delete fake['/'];
+		ok('a run directory of a uid nobody has: refused, burrow makes it itself', r.why != null &&
+			index(r.why, 'burrow makes it itself') >= 0, r);
+	}
 	E.io.lstat = real_lstat;
 	r = ensure();
 	ok('and with / as it really is, the run directory is made again', r.why == null, r);
@@ -435,6 +583,7 @@ function fake_proc(pid, o) {
 // bounded, until the command line is the engine's; post_start judges it
 // only after.
 {
+	const C = require('burrow.common');
 	const ARGV = [ BINARY, '-c', W + '/run/pv_main/engine-' + E.sha256('x') + '.toml' ];
 	let ms = 0, sleeps = 0, then = null;
 	let t = {
@@ -488,7 +637,81 @@ function fake_proc(pid, o) {
 		sleeps == 0, sleeps);
 	ok('await_exec: no command line to wait for: refused', E.await_exec(520, [], t) != null &&
 		E.await_exec(520, null, t) != null);
-	for (let p in [ 520, 521, 522, 523, 524, 525, 526 ])
+	// Each word is compared, the command among them, and each on its own.
+	fake_proc(527, { argv: [ '/usr/bin/other', ...slice(ARGV, 1) ] });
+	reset();
+	why = E.await_exec(527, ARGV, t);
+	ok('await_exec: another command with the engine\'s arguments is not the engine', why != null &&
+		index(why, '/usr/bin/other') >= 0, why);
+	fake_proc(528, { argv: [ ARGV[0], ARGV[1] + ' ' + ARGV[2] ] });
+	reset();
+	ok('await_exec: two of the engine\'s arguments shown as one are not the engine', E.await_exec(528, ARGV, t) != null);
+	fake_proc(528, { argv: [ ARGV[0] + ' ' + ARGV[1], ARGV[2] ] });
+	reset();
+	ok('await_exec: the command and an argument shown as one are not the engine', E.await_exec(528, ARGV, t) != null);
+	fake_proc(528, { argv: [ ARGV[0], ARGV[1] + ARGV[2] ] });
+	reset();
+	ok('await_exec: two arguments run together are not the engine', E.await_exec(528, ARGV, t) != null);
+	// The same command with other arguments says so, not "X, not X".
+	why = E.await_exec(523, ARGV, t);
+	ok('await_exec: the engine\'s command with other arguments: said as such', why != null &&
+		index(why, 'with other arguments') >= 0 && index(why, ', not ' + ARGV[0]) < 0, why);
+	// A pid that is not a process id is never taken as a process that is gone.
+	for (let bad in [ 0, -5, 1.5, '520', null ]) {
+		reset();
+		why = E.await_exec(bad, ARGV, t);
+		ok('await_exec: a pid of ' + sprintf('%J', bad) + ' is refused, not taken as gone', why != null &&
+			index(why, 'not known') >= 0 && sleeps == 0, why);
+	}
+	// A clock that goes back and forth gives no time back to the wait.
+	let flip = 0;
+	let rocking = { now: () => ((flip++ % 2) ? 1000 : 0),
+		sleep: function(n) { if (++sleeps > 500) die('the wait does not end'); } };
+	sleeps = 0;
+	why = E.await_exec(522, ARGV, rocking);
+	ok('await_exec: a clock that goes back and forth: the wait still ends, bounded', why != null && sleeps <= 64, sleeps);
+
+	// What the wait ends with: the engine, a process that is something else
+	// (judged), or one that has not exec'd yet (not judged: looked at again).
+	fake_proc(1, { argv: [ '/sbin/procd' ], uid: 0, gid: 0 });
+	reset();
+	let w = E.exec_wait(522, ARGV, t);
+	ok('exec_wait: procd\'s child still running procd when the wait runs out: not judged yet', w.why != null &&
+		w.unfinished === true && ms >= 3000, [ w, ms ]);
+	reset();
+	w = E.exec_wait(527, ARGV, t);
+	ok('exec_wait: a process that exec\'d something else: judged, not the engine', w.why != null && w.unfinished === false,
+		w);
+	reset();
+	w = E.exec_wait(520, ARGV, t);
+	ok('exec_wait: the engine: no reason', w.why == null && w.unfinished === false, w);
+	reset();
+	w = E.exec_wait(525, ARGV, t);
+	ok('exec_wait: a command line that cannot be read: not judged yet', w.why != null && w.unfinished === true, w);
+	fake_proc(529, { argv: [ '/sbin/procd' ], uid: 0, gid: 0 });
+	writefile(PROC + '/529/stat', '529 (procd) S 777 529 529 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 0 0\n');
+	reset();
+	w = E.exec_wait(529, ARGV, t);
+	ok('exec_wait: a process whose parent cannot be read: not judged yet', w.why != null && w.unfinished === true, w);
+	fake_proc(529, { argv: [ '/bin/sh', '-c', 'x' ] });
+	reset();
+	w = E.exec_wait(529, ARGV, t);
+	ok('exec_wait: one that runs something its parent does not: judged', w.why != null && w.unfinished === false, w);
+	{
+		let real_now = C.clock.now;
+		let wall = 1000.0;
+		C.clock.now = () => wall + ms / 1000.0;
+		reset();
+		w = C.with_deadline(wall + 0.1, () => E.exec_wait(522, ARGV, t));
+		ok('exec_wait: cut short by the deadline in force: not judged yet', w.why != null && w.unfinished === true &&
+			ms <= 150, [ w, ms ]);
+		reset();
+		w = C.with_deadline(wall - 1, () => E.exec_wait(522, ARGV, t));
+		ok('exec_wait: with the deadline already past: looked at once, not judged yet', w.why != null &&
+			w.unfinished === true && sleeps == 0, [ w, sleeps ]);
+		C.clock.now = real_now;
+	}
+	for (let p in [ 1, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529 ])
 		sh('rm -rf ' + PROC + '/' + p);
 }
 

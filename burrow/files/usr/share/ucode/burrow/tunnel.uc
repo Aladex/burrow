@@ -208,10 +208,12 @@ function table_id(t) {
 // Why settings `s` are not the one shape a process instance is supported
 // in, as a list of sentences (empty when they are): managed steered routing
 // of at least one source network through a routing table of its own, with
-// the kill switch on, IPv6 blocked and one of the provider's DNS variants
-// (`caps`, its capabilities), and nothing of the user's own on the
-// interface. Whether each source network may be claimed is claim admission's
-// to say (burrow.routing claim_admission), not this.
+// the kill switch on, IPv6 blocked, the VPN DNS off or one of the
+// provider's DNS variants (`caps`, its capabilities), and nothing of the
+// user's own on the interface. Off means what it means on WireGuard:
+// burrow does not touch the networks' DNS. Whether each source network
+// may be claimed is claim admission's to say (burrow.routing
+// claim_admission), not this.
 function validate_profile(uci, s, caps) {
 	let out = [];
 	if (s.auto_routing)
@@ -249,8 +251,8 @@ function validate_profile(uci, s, caps) {
 	for (let d in ((type(caps) == 'object' && type(caps.dns) == 'array') ? caps.dns : []))
 		if (type(d) == 'object' && d.id == s.vpn_dns)
 			known = true;
-	if (s.vpn_dns == 'off' || !known)
-		push(out, 'a DNS variant of the provider is needed');
+	if (s.vpn_dns != null && s.vpn_dns != '' && s.vpn_dns != 'off' && !known)
+		push(out, 'the VPN DNS "' + s.vpn_dns + '" is not one of the provider\'s: choose one of its variants, or off');
 	return out;
 }
 

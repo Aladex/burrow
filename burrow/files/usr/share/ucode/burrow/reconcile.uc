@@ -361,10 +361,15 @@ function decide(uci, name) {
 	if (w.why != null)
 		return stop('the configuration cannot be written: ' + w.why);
 	let argv = E.resolve_argv(r.argv, { [drv.CONFIG]: w.path });
-	let dns = io.dns4(uci, name);
+	// VPN DNS off: burrow does not touch the networks' DNS (no redirect, no
+	// refusal at the router), as on WireGuard; the publisher reads it here.
+	let dns_off = ((s.vpn_dns || 'off') == 'off');
+	let dns = dns_off ? null : io.dns4(uci, name);
 	let intent = { run: true, gen: g, revision: cr.credentials.revision, endpoint: endpoint, bound_if: up.bound_if,
 		envelope: up.envelope, binary_id: bid, reason: 'ready', argv: argv, env: r.env, config_sha: E.sha256(text) };
-	if (dns != null)
+	if (dns_off)
+		intent.dns = 'off';
+	else if (dns != null)
 		intent.dns4 = dns;
 	why = write_intent(iface, intent);
 	return (why != null) ? { why: why } : { run: true, reason: 'ready', intent: intent, iface: iface,

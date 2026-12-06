@@ -67,12 +67,17 @@ function has(list, word) {
 	let uci = config(base_burrow());
 	let p = problems(uci);
 	ok('the supported shape has no problem', length(p) == 0, p);
+	// VPN DNS off means on a process tunnel what it means on WireGuard:
+	// burrow does not touch DNS.
+	for (let v in [ 'off', null ]) {
+		p = problems(config(base_burrow({ vpn_dns: v })));
+		ok('VPN DNS ' + (v || 'unset') + ': no problem either', length(p) == 0, p);
+	}
 }
 for (let c in [
 	[ 'automatic routing', { auto_routing: '1' }, 'automatic routing' ],
 	[ 'no source network', { source_network: null }, 'source network' ],
 	[ 'no routing table', { routing_table: null }, 'routing table' ],
-	[ 'DNS off', { vpn_dns: 'off' }, 'DNS' ],
 	[ 'a DNS variant the provider does not declare', { vpn_dns: 'nosuch' }, 'DNS' ]
 ]) {
 	let uci = config(base_burrow(c[1]));

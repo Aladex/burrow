@@ -70,6 +70,8 @@ Instanz, und die Statuskarte sagt das. Drücke **Save and reconnect**.
 Ohne LuCI installiere nur `burrow` und das
 Anbieterpaket und arbeite über die [Konfiguration](docs/configuration.de.md)
 und die [Befehlszeile](docs/cli.de.md).
+`opkg install --force-reinstall burrow` behält Konfiguration, Schlüssel und
+Zustand wie ein Upgrade; siehe [Upgrade und Entfernen](docs/installation.de.md#upgrade-und-entfernen).
 
 Für einen eigenen Build siehe [Installation](docs/installation.de.md).
 

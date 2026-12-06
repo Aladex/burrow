@@ -49,6 +49,12 @@ const MIN_MTU = 576;
 const MAX_MTU = 9000;
 const CAPS = { tunnel: { kind: 'process', engine: ID } };
 const IFNAME_RE = /^[A-Za-z0-9_.-]{1,15}$/;
+
+// A device name for the configuration: the pattern, and no NUL byte (a
+// pattern ends the text at one, so it would look only at what comes before).
+function ifname_ok(v) {
+	return type(v) == 'string' && index(v, '\u0000') < 0 && match(v, IFNAME_RE) != null;
+}
 // Packages that must not be installed while this engine runs. The feed's
 // own trusttunnel package runs the same client with routing, a firewall
 // table and a restart on WAN hotplug of its own; burrow-adguard declares the
@@ -81,9 +87,9 @@ function validate_host(host) {
 	let out = [];
 	if (type(host) != 'object')
 		return [ 'host must be an object { device, mtu, bound_if, endpoint_v4 }' ];
-	if (type(host.device) != 'string' || !match(host.device, IFNAME_RE))
+	if (!ifname_ok(host.device))
 		push(out, 'host.device must be the TUN\'s interface name');
-	if (type(host.bound_if) != 'string' || !match(host.bound_if, IFNAME_RE))
+	if (!ifname_ok(host.bound_if))
 		push(out, 'host.bound_if must be the uplink\'s device: the engine must not pick its own way out');
 	if (host.mtu != null && !(type(host.mtu) == 'int' && host.mtu >= MIN_MTU && host.mtu <= MAX_MTU))
 		push(out, sprintf('host.mtu must be an integer %d..%d', MIN_MTU, MAX_MTU));

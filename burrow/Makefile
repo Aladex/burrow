@@ -86,7 +86,8 @@ endef
 # could not even start (the hold unwritable, a change through the page still
 # running), which file it could not save, which daemon did not accept the
 # reload — is logged on stderr, which is all this script keeps and passes on;
-# nothing is printed when it succeeds.
+# nothing is printed when it succeeds. A forced reinstall of opkg's is no
+# removal: kept as an upgrade (reinstalling, below), and said.
 define Package/burrow/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
@@ -94,6 +95,53 @@ define Package/burrow/prerm
 for a in "$$@"; do
 	[ "$$a" = upgrade ] && exit 0
 done
+# A forced reinstall in progress: opkg's `install --force-reinstall` first
+# removes the package as `opkg remove` does (the prerm and the postrm get
+# "remove", PKG_UPGRADE=0), then installs it again, so the removal is told
+# apart only by the opkg above this script: an ancestor that runs `opkg ...
+# install` with --force-reinstall (or a shorter form getopt takes for it)
+# naming this package. The option set in opkg.conf is not seen. apk has no
+# such removal: `apk fix --reinstall` runs the upgrade scripts.
+reinstalling() {
+	nl='
+'
+	p=$$$$
+	n=0
+	set -f
+	while [ "$$n" -lt 32 ]; do
+		n=$$((n + 1))
+		st=$$(cat "/proc/$$p/stat" 2>/dev/null) || break
+		set -- $${st##*) }
+		p=$$2
+		case "$$p" in ''|0|1|*[!0-9]*) break ;; esac
+		cmd=$$(tr '\0' '\n' < "/proc/$$p/cmdline" 2>/dev/null) || continue
+		opkg='' inst='' force='' name=''
+		oifs=$$IFS
+		IFS=$$nl
+		for w in $$cmd; do
+			case "$$w" in
+			opkg|*/opkg) opkg=1 ;;
+			install) [ -n "$$opkg" ] && inst=1 ;;
+			--force-rei|--force-rein|--force-reins|--force-reinst|--force-reinsta|--force-reinstal|--force-reinstall)
+				force=1 ;;
+			burrow|burrow_*.ipk|*/burrow_*.ipk) name=1 ;;
+			esac
+		done
+		IFS=$$oifs
+		if [ -n "$$opkg" ] && [ -n "$$inst" ] && [ -n "$$force" ] && [ -n "$$name" ]; then
+			set +f
+			return 0
+		fi
+	done
+	set +f
+	return 1
+}
+# Then it is an upgrade: nothing is taken back, the install that follows
+# keeps every object. Said, since opkg called it a removal.
+if reinstalling; then
+	echo "burrow: opkg reinstalls burrow (--force-reinstall): its configuration, keys and state are kept, as on an upgrade" >&2
+	exit 0
+fi
 /etc/init.d/burrow stop >/dev/null 2>&1
 out=$$(/usr/bin/burrow-uplink --uninstall 2>&1 >/dev/null) || { echo "$$out" >&2; exit 1; }
 exit 0
@@ -118,6 +166,48 @@ define Package/burrow/postrm
 case "$$1" in
 	upgrade) exit 0 ;;
 esac
+# A forced reinstall in progress: opkg's `install --force-reinstall` first
+# removes the package as `opkg remove` does (the prerm and the postrm get
+# "remove", PKG_UPGRADE=0), then installs it again, so the removal is told
+# apart only by the opkg above this script: an ancestor that runs `opkg ...
+# install` with --force-reinstall (or a shorter form getopt takes for it)
+# naming this package. The option set in opkg.conf is not seen. apk has no
+# such removal: `apk fix --reinstall` runs the upgrade scripts.
+reinstalling() {
+	nl='
+'
+	p=$$$$
+	n=0
+	set -f
+	while [ "$$n" -lt 32 ]; do
+		n=$$((n + 1))
+		st=$$(cat "/proc/$$p/stat" 2>/dev/null) || break
+		set -- $${st##*) }
+		p=$$2
+		case "$$p" in ''|0|1|*[!0-9]*) break ;; esac
+		cmd=$$(tr '\0' '\n' < "/proc/$$p/cmdline" 2>/dev/null) || continue
+		opkg='' inst='' force='' name=''
+		oifs=$$IFS
+		IFS=$$nl
+		for w in $$cmd; do
+			case "$$w" in
+			opkg|*/opkg) opkg=1 ;;
+			install) [ -n "$$opkg" ] && inst=1 ;;
+			--force-rei|--force-rein|--force-reins|--force-reinst|--force-reinsta|--force-reinstal|--force-reinstall)
+				force=1 ;;
+			burrow|burrow_*.ipk|*/burrow_*.ipk) name=1 ;;
+			esac
+		done
+		IFS=$$oifs
+		if [ -n "$$opkg" ] && [ -n "$$inst" ] && [ -n "$$force" ] && [ -n "$$name" ]; then
+			set +f
+			return 0
+		fi
+	done
+	set +f
+	return 1
+}
+reinstalling && exit 0
 rm -rf /etc/burrow
 # The guards' run directory and the package's private directory in the run
 # directory: what the process tunnels left there (their state, the engines'
