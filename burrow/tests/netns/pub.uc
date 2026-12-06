@@ -17,6 +17,10 @@
 //       the activation commit itself, on this namespace's kernel.
 //   -D cmd=offloaded -D net=<prefix address> -D len=<length>
 //       whether conntrack holds an offloaded entry in that prefix.
+//   -D cmd=routes -D file=<path>
+//       the activation's route lookups (one `ip -batch`) for the lookups in
+//       the JSON file `path`: prints, for each, the device of the kernel's
+//       answer or null, or why the answers cannot be read.
 //   -D cmd=holds -D dev=<device> -D tun=<tunnel>
 //       whether the publication in pubstate claims `dev` for `tun`.
 //   -D cmd=envelope -D dev=<bound device> -D proto=<netifd proto>
@@ -87,6 +91,10 @@ if (global.cmd == 'publish') {
 	const A = require('burrow.activation');
 	let p = [ [ iptoarr(global.net), int(global.len) ] ];
 	printf('%J\n', A.offloaded((length(p[0][0]) == 4) ? { v4: p, v6: [] } : { v4: [], v6: p }));
+} else if (global.cmd == 'routes') {
+	const A = require('burrow.activation');
+	let a = A.route_answers(json(readfile(global.file)));
+	printf('%J\n', (type(a) == 'array') ? map(a, (x) => (x == null) ? null : x.dev) : a);
 } else if (global.cmd == 'holds') {
 	let ps = json(readfile(PUB.PUBSTATE) || '{}');
 	let m = (type(ps.snapshot) == 'string') ? json(ps.snapshot) : {};

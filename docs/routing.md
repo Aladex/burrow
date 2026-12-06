@@ -283,7 +283,7 @@ are in place before the engine starts and stay while it is down:
 
 The guards are loaded and confirmed before the engine is allowed to start; at boot they are in the kernel before the
 network comes up. With flow offloading on, the first activation of a network
-waits for flows offloaded earlier to be gone (see
+waits for flows offloaded earlier that leave the local networks to be gone (see
 [How it works](architecture.md#two-kinds-of-tunnel)). They stay until the
 instance is disabled or deleted: then the network is back on normal routing.
 

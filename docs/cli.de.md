@@ -226,7 +226,7 @@ geantwortet) oder `degraded` (älter). Dazu kommt:
 und `missing`, was fehlt (ein Netz, das bei der Zulassung abgewiesen wurde,
 mit dem Grund). `activation` ist `null`, sobald die Netze aktiviert sind;
 solange die erste Aktivierung darauf wartet, dass ausgelagerte Flows
-abfließen, ist es `{ reason, failures, reloads, next_attempt, next_reload }`.
+abfließen (die, die die lokalen Netze verlassen), ist es `{ reason, failures, reloads, next_attempt, next_reload }`.
 `engine.reason` sagt in den Worten des Kerns, warum die Engine nicht (oder
 noch nicht) läuft: das widersprechende Paket `trusttunnel`, ein Uplink, auf
 den burrow die Engine nicht beschränken kann, ein Besitzer des

@@ -639,9 +639,11 @@ function try_candidates(uci, res, iface, list, saved, what) {
 
 // ── Connect ──────────────────────────────────────────────────────────────
 
-// A Connect is owed from its admission until it answers, and after it when
-// it stopped at step 5 (the guards not confirmed): the record, in the
-// publisher's run directory, says it is to be done (again) once they are.
+// A Connect is owed from its enforcement (step 4: netifd's guards committed
+// and loaded) until it answers, and after it when it stopped at step 5 (the
+// guards not confirmed): the record, in the publisher's run directory, says
+// it is to be done (again) once they are. A Connect that ends before its
+// enforcement owes nothing.
 // Any other answer of a Connect forgets it; so do a Disable, Delete, Clear,
 // sign-out or change of account.
 function owed_path(name) {
@@ -656,7 +658,7 @@ function connect_owed(name) {
 	return st != null && st.type == 'file';
 }
 
-// The record, written before anything else of the Connect: the run
+// The record, written once the Connect's enforcement is done: the run
 // directory is created as the publisher creates it (mode 0710) when this is
 // the first thing there since the boot.
 function owe_connect(name) {

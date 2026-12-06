@@ -949,6 +949,14 @@ function tick_activates() {
 	ok('its section gone from the configuration: the record is stale, and forgotten', type(o) == 'object' &&
 		sprintf('%J', o.stale) == '[ "main" ]' && sprintf('%J', P.forget_stale(o.stale)) == '[ "main" ]' &&
 		P.connect_owed('main') === false, o);
+	o = owed_then(function(c) {
+		c.set('burrow', 'main', 'tunnel', 'wireguard');
+		c.delete('burrow', 'main', 'interface');
+		c.commit('burrow');
+	});
+	ok('enabled, but no process instance any more (another kind of tunnel): the record is stale, and forgotten',
+		type(o) == 'object' && sprintf('%J', o.stale) == '[ "main" ]' &&
+		sprintf('%J', P.forget_stale(o.stale)) == '[ "main" ]' && P.connect_owed('main') === false, o);
 	o = owed_then((c) => null);
 	ok('an enabled process instance\'s record is not stale', type(o) == 'object' && !length(o.stale), o);
 	writefile(TD + '/connect-owed-x..y', '{}\n');

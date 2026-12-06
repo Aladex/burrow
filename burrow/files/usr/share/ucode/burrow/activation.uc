@@ -33,12 +33,24 @@
 //      kernel admits is not counted: fw4 offloads such a flow again right
 //      after any reload while it sends, and it carries nothing out of the
 //      router. The guard admits by device and address (its protect_local4
-//      set), and the entry names no device, so an end is admitted only
-//      when an element holds it, the main table's longest match for it
-//      leaves through that element's device, and no route of any table as
-//      long as the element or longer takes it to another device. A flow
-//      to an address inside a local prefix that the routing sends
-//      elsewhere is drained.
+//      set), and the entry names no device, so the kernel is asked where
+//      it routes each direction of the entry (`ip route get`, with the
+//      entry's protocol, ports and mark, from the device the set puts its
+//      source behind; every lookup of a look in one `ip -batch`): the
+//      entry is left out only when both of its ends are in the set and
+//      every answer leaves through a device whose element holds the
+//      destination. The answer follows the kernel's own routing rules (a
+//      rule of the owner's, a table of its own, a mark), so a flow to an
+//      address inside a local prefix that the routing sends elsewhere is
+//      drained. It is the routing as it is now, though, and an entry
+//      offloaded before the guard keeps the path it was given before
+//      burrow's own routing of the claimed device was there: until fw4's
+//      flowtable has been re-created, a direction from a claimed device
+//      must also leave by the main table's choice through such a device.
+//      After that, the kernel's answer alone (an entry offloaded again was
+//      routed by it, through the guard). A lookup the kernel refuses
+//      counts the entry; answers or a main table that cannot be read are
+//      a refusal with nothing reloaded.
 //   3. The drain: fw4's flowtable must be there (flowtables that cannot be
 //      listed, or none of fw4's, is a refusal with nothing reloaded); fw4 is
 //      reloaded, which re-creates its flowtable (a different handle proves
@@ -74,7 +86,7 @@
 
 'use strict';
 
-import { readfile, unlink, access } from 'fs';
+import { readfile, unlink, access, open } from 'fs';
 import { cursor } from 'uci';
 
 const _common = require('burrow.common');
@@ -111,6 +123,26 @@ const io = {
 		if (r.code != 0)
 			return null;
 		try { return json(r.stdout || ''); } catch (e) { return null; }
+	},
+	// `ip -j -force -batch` over `text` (one command a line, written to a
+	// file of its own in the run directory): { stdout, stderr }, or null
+	// when it cannot be run. Its exit code says only that a command failed.
+	ip_batch: function(text) {
+		let base = null, fh = null;
+		for (let n = 0; n < 100 && !fh; n++) {
+			base = sprintf('%s/activation-routes.%d.%d', PUB.TUNNEL_DIR, time(), n);
+			fh = open(base, 'wx', 0600);
+		}
+		if (!fh)
+			return null;
+		let w = fh.write(text);
+		fh.close();
+		let r = (w === length(text)) ?
+			_common.run([ 'sh', '-c', 'ip -j -force -batch "$1" 2>"$1.err"', 'sh', base ]) : null;
+		let err = readfile(base + '.err');
+		unlink(base);
+		unlink(base + '.err');
+		return (r != null && err != null) ? { stdout: r.stdout, stderr: err } : null;
 	},
 	// The dhcp sections of the configuration (odhcpd's), or null when the
 	// configuration is there and cannot be read. No configuration at all is
@@ -387,110 +419,269 @@ function claim_prefixes(claims, data) {
 	return { v4: v4, v6: v6 };
 }
 
-// Whether route `q` may take an address it covers to a device other than
-// `dev`: a route of any type with a device or a nexthop other than `dev`
-// (or with neither), or one that sends nowhere or on (blackhole,
-// unreachable, prohibit, throw). Stricter than elsewhere(): a route only
-// partly through `dev` counts, and so does one of the router's own
-// addresses on another device (no forwarded flow ends there, so it costs
-// nothing).
-function off_dev(q, dev) {
-	if (index([ 'blackhole', 'unreachable', 'prohibit', 'throw' ], q.type) >= 0)
-		return true;
-	if (q.dev != null && q.dev !== dev)
-		return true;
-	let hops = (type(q.nexthops) == 'array') ? q.nexthops : [];
-	for (let n in hops)
-		if (type(n) != 'object' || n.dev !== dev)
-			return true;
-	return q.dev == null && !length(hops);
+// IPv4 address bytes `w` cut to their first `len` bits, as a key.
+function masked_key(w, len) {
+	let out = [], left = len;
+	for (let i = 0; i < 4; i++, left -= 8)
+		push(out, w[i] & ((left >= 8) ? 0xff : ((left > 0) ? ((0xff << (8 - left)) & 0xff) : 0)));
+	return len + ':' + join('.', out);
+}
+
+// The main table's IPv4 routes, read and indexed once for a look: { at,
+// seen }, `at` keyed by prefix (masked_key), each route { metric, devs,
+// unicast }; { bad: true } when one of them cannot be read (then it admits
+// nothing); null when the table cannot be read. `seen` keeps main_admits'
+// answers by address.
+function main_routes() {
+	let routes = io.ip_json([ '-4', 'route', 'show', 'table', 'main' ]);
+	if (type(routes) != 'array')
+		return null;
+	let at = {};
+	for (let q in routes) {
+		let e = (type(q) == 'object') ? route_dst(q.dst, 32) : null;
+		if (e == null)
+			return { bad: true };
+		let p = (e == 'default') ? [ [ 0, 0, 0, 0 ], 0 ] : e;
+		let devs = [];
+		if (q.dev != null)
+			push(devs, q.dev);
+		for (let n in ((type(q.nexthops) == 'array') ? q.nexthops : []))
+			push(devs, (type(n) == 'object') ? n.dev : null);
+		let k = masked_key(p[0], p[1]);
+		at[k] = at[k] || [];
+		push(at[k], { metric: (type(q.metric) == 'int') ? q.metric : 0, devs: devs,
+			unicast: q.type == null || q.type == 'unicast' });
+	}
+	return { at: at, seen: {} };
+}
+
+// Whether the main table's choice for IPv4 address `a` (its longest match,
+// the lowest metric among those; all of them when they tie) leaves only
+// through devices of `devs`, by `main` (main_routes). No match, a route
+// that sends nowhere or on, or a table that could not be read: not.
+function main_admits(a, devs, main) {
+	if (type(main) != 'object' || main.bad)
+		return false;
+	let key = a + '|' + join(',', devs);
+	if (main.seen[key] != null)
+		return main.seen[key];
+	let w = ip_bytes(a), best = null;
+	for (let len = 32; w && length(w) == 4 && len >= 0 && best == null; len--)
+		best = main.at[masked_key(w, len)];
+	let ok = best != null;
+	if (ok) {
+		let low = best[0].metric;
+		for (let r in best)
+			if (r.metric < low)
+				low = r.metric;
+		for (let r in best)
+			if (r.metric == low && (!r.unicast || !length(r.devs) || length(filter(r.devs, (d) => index(devs, d) < 0))))
+				ok = false;
+	}
+	main.seen[key] = ok;
+	return ok;
 }
 
 // The local networks the guard in the kernel lets a claimed device forward
 // to and from, as it admits them: by device and address together
 // (`iifname . ip saddr` and `oifname . ip daddr` in its set
-// protect_local4): { elements, routes }, IPv4 only, each element
-// [ bytes, len, dev, except ] where `except` are the routes as long as the
-// element or longer, in any table, that may take a part of it to another
-// device; routes, the kernel's IPv4 routes of every table. Null when the
-// table cannot be read, { why } when the routes cannot. A route that
-// cannot be read leaves no element: nothing is left out of the drain then.
-function guard_locals() {
+// protect_local4): { elements, claimed }, IPv4 only, each element
+// [ bytes, len, dev ]; `claimed`, the devices of `claims`. Null when the
+// table cannot be read. An element whose device name could not be handed
+// to `ip` as one word is left out: it admits nothing here.
+function guard_locals(claims) {
 	let t = io.nft([ 'list', 'table', 'inet', 'burrow' ]);
 	if (t.code != 0)
 		return null;
-	let routes = io.ip_json([ '-4', 'route', 'show', 'table', 'all' ]);
-	if (type(routes) != 'array')
-		return { why: 'the IPv4 routes cannot be read, so the flows the guard admits cannot be told apart' };
 	let text = set_text(t.stdout || '', 'protect_local4');
 	let out = [];
 	for (let m in ((text != null) ? (match(text, /"([^"]+)" \. ([0-9.]+)(\/([0-9]+))?/g) || []) : [])) {
 		let w = ip_bytes(m[2]);
 		let len = (m[4] != null) ? int(m[4]) : 32;
-		if (w && length(w) == 4 && len >= 0 && len <= 32)
-			push(out, [ w, len, m[1], [] ]);
+		if (w && length(w) == 4 && len >= 0 && len <= 32 && match(m[1], /^[A-Za-z0-9_.@:+-]+$/))
+			push(out, [ w, len, m[1] ]);
 	}
-	for (let q in routes) {
-		let e = (type(q) == 'object') ? route_dst(q.dst, 32) : null;
-		if (e == null)
-			return { elements: [], routes: [] };
-		if (e == 'default')
-			continue;
-		for (let p in out)
-			if (e[1] >= p[1] && in_prefix(arrtoip(e[0]), p) && off_dev(q, p[2]))
-				push(p[3], e);
-	}
-	return { elements: out, routes: routes };
+	return { elements: out, claimed: map(claims || [], (c) => c.dev) };
 }
 
-// Whether the guard admits IPv4 address `a` as a local host, by
-// `locals` (guard_locals): an element holds it, no route of any table as
-// long as the element or longer takes it to another device, and the
-// longest match of the main table leaves through the element's device
-// only. Anything else is not admitted (the entry is drained).
-function guard_admits(a, locals) {
-	if (type(locals) != 'object' || type(locals.elements) != 'array')
-		return false;
-	let best = -1, via = [];
-	for (let q in locals.routes) {
-		if ((q.table || 'main') != 'main')
+// The devices of the elements of `locals` (guard_locals) that hold IPv4
+// address `a`: of all of them, or of the longest only (`longest`), the
+// device the address lives behind as far as the set can tell.
+function holders(a, locals, longest) {
+	let best = -1, out = [];
+	for (let p in ((type(locals) == 'object' && type(locals.elements) == 'array') ? locals.elements : [])) {
+		if (!in_prefix(a, p))
 			continue;
-		if (q.type != null && index([ 'unicast', 'blackhole', 'unreachable', 'prohibit', 'throw' ], q.type) < 0)
-			continue;
-		let e = route_dst(q.dst, 32);
-		let len = (e == 'default') ? 0 : e[1];
-		if (e != 'default' && !in_prefix(a, e))
-			continue;
-		if (len > best) {
-			best = len;
-			via = [ q ];
+		if (longest && p[1] > best) {
+			best = p[1];
+			out = [];
 		}
-		else if (len == best)
-			push(via, q);
+		if ((!longest || p[1] == best) && index(out, p[2]) < 0)
+			push(out, p[2]);
 	}
-	if (best < 0)
-		return false;
-	for (let p in locals.elements) {
-		if (!in_prefix(a, p) || length(filter(p[3], (e) => in_prefix(a, e))))
+	return out;
+}
+
+// The kernel's answers to the route lookups `queries` (each { dst, from,
+// iif, mark, proto, sport, dport }), asked in one `ip -batch`: for each,
+// the answer of `ip -j route get` (an object), or null when the kernel
+// refused that lookup (no route, a route that sends nowhere, a prohibit
+// rule). A string says why the answers cannot be read; then none is. `ip`
+// prints one answer a line for each lookup that succeeds, in order, and
+// names each one that fails by its line in the batch; an answer that is
+// not of the lookup it stands for is not read either.
+function route_answers(queries) {
+	if (!length(queries))
+		return [];
+	let why = 'the kernel\'s routes for the offloaded flows cannot be read, so the flows the guard admits cannot be told ' +
+		'apart';
+	let lines = [];
+	for (let q in queries) {
+		let l = sprintf('route get %s from %s iif %s mark 0x%x', q.dst, q.from, q.iif, q.mark);
+		if (q.proto != null)
+			l += ' ipproto ' + q.proto + ((q.sport != null) ? sprintf(' sport %d dport %d', q.sport, q.dport) : '');
+		push(lines, l);
+	}
+	let r = io.ip_batch(join('\n', lines) + '\n');
+	if (type(r) != 'object' || type(r.stdout) != 'string' || type(r.stderr) != 'string')
+		return why;
+	let failed = {};
+	for (let l in split(r.stderr, '\n')) {
+		let m = match(l, /^Command failed .*:([0-9]+)$/);
+		if (m)
+			failed[m[1]] = true;
+	}
+	let said = filter(split(r.stdout, '\n'), (l) => length(trim(l)) > 0);
+	let out = [], k = 0;
+	for (let i = 0; i < length(queries); i++) {
+		if (failed['' + (i + 1)]) {
+			push(out, null);
 			continue;
-		if (!length(filter(via, (q) => off_dev(q, p[2]))))
-			return true;
+		}
+		if (k >= length(said))
+			return why;
+		let a = null;
+		try { a = json(said[k++]); } catch (e) { return why; }
+		let q = queries[i];
+		if (type(a) != 'array' || length(a) != 1 || type(a[0]) != 'object' || a[0].dst !== q.dst ||
+		    a[0].from !== q.from || a[0].iif !== q.iif)
+			return why;
+		push(out, a[0]);
 	}
-	return false;
+	return (k == length(said)) ? out : why;
+}
+
+// An offloaded IPv4 entry of conntrack line `line` that the guard may
+// admit, as the forward hook sees its two directions: { a, b, near, a_all,
+// b_all, proto, a_port, b_port, marks }, or null when it may not (an end
+// that no element holds). `a` is the original source and `b` the reply's
+// source (the original destination after the destination NAT); the reply
+// is routed to `a` (its destination NAT undone before routing). `near`,
+// the devices `a` lives behind (the longest elements that hold it): the
+// ingress its packets are routed from. The marks: none, and the entry's
+// when it has one (whether something restores it onto the packets cannot
+// be told). The ports, of TCP and UDP only, as the routing sees them.
+function exempt_entry(line, locals) {
+	let found = match(line, /(src|dst)=([0-9.]+)/g) || [];
+	let srcs = map(filter(found, (m) => m[1] == 'src'), (m) => m[2]);
+	if (length(srcs) != 2)
+		return null;
+	let a = ip_bytes(srcs[0]), b = ip_bytes(srcs[1]);
+	if (!a || !b || length(a) != 4 || length(b) != 4)
+		return null;
+	a = arrtoip(a);
+	b = arrtoip(b);
+	let e = { a: a, b: b, near: holders(a, locals, true), a_all: holders(a, locals, false),
+		b_all: holders(b, locals, false), proto: null, marks: [ 0 ] };
+	if (!length(e.near) || !length(e.b_all))
+		return null;
+	let p = match(line, /^ipv4[ \t]+[0-9]+[ \t]+([a-z]+)[ \t]/);
+	let sports = match(line, /sport=([0-9]+)/g) || [], dports = match(line, /dport=([0-9]+)/g) || [];
+	if (p && (p[1] == 'tcp' || p[1] == 'udp') && length(sports) == 2 && length(dports) == 2) {
+		e.proto = p[1];
+		e.a_port = int(sports[0][1]);
+		e.b_port = int(sports[1][1]);
+	}
+	let mk = match(line, /[ \t]mark=([0-9]+)([ \t]|$)/);
+	if (mk && int(mk[1]) != 0)
+		push(e.marks, int(mk[1]));
+	return e;
+}
+
+// The route lookups that tell whether the guard admits entry `e`
+// (exempt_entry), each { q, dir, dev } with dir 'out' (a's packets,
+// from each device of `near`) or 'back' (b's, from each device that
+// holds b).
+function entry_lookups(e) {
+	let out = [];
+	for (let mark in e.marks) {
+		for (let dev in e.near)
+			push(out, { dir: 'out', dev: dev, q: { dst: e.b, from: e.a, iif: dev, mark: mark, proto: e.proto,
+				sport: e.a_port, dport: e.b_port } });
+		for (let dev in e.b_all)
+			push(out, { dir: 'back', dev: dev, q: { dst: e.a, from: e.b, iif: dev, mark: mark, proto: e.proto,
+				sport: e.b_port, dport: e.a_port } });
+	}
+	return out;
+}
+
+// Whether the kernel's answers admit entry `e` as the guard does: every
+// answer for a's packets leaves through a device whose element holds b, and
+// every answer for b's packets, from the devices the first answers lead to,
+// leaves through a device whose element holds a. `answer(l)` is the
+// kernel's answer to lookup `l`, or null.
+//
+// The kernel answers for the routing as it is now, and an entry offloaded
+// before the guard keeps the path it was given then, before burrow's own
+// routing of the claimed device (its steering rule and table) was there.
+// Until fw4's flowtable has been re-created (`locals.before`; `locals.main`,
+// the main table's routes), a direction from a claimed device must also
+// leave by the main table's choice through such a device (main_admits):
+// the path the claimed network had without burrow. Once it has been, an
+// entry offloaded again was routed as the kernel answers, and passed the
+// guard.
+function entry_admitted(e, lookups, answer, locals) {
+	let before = type(locals) == 'object' && locals.before === true;
+	let claimed = (type(locals) == 'object' && type(locals.claimed) == 'array') ? locals.claimed : [];
+	let main_ok = (a, devs) => main_admits(a, devs, locals.main);
+	let unicast = (x) => type(x) == 'object' && (x.type == null || x.type == 'unicast') && type(x.dev) == 'string';
+	let far = [];
+	for (let l in lookups) {
+		if (l.dir != 'out')
+			continue;
+		let x = answer(l);
+		if (!unicast(x) || index(e.b_all, x.dev) < 0)
+			return false;
+		if (before && index(claimed, l.dev) >= 0 && !main_ok(e.b, e.b_all))
+			return false;
+		push(far, x.dev);
+	}
+	for (let l in lookups) {
+		if (l.dir != 'back' || index(far, l.dev) < 0)
+			continue;
+		let x = answer(l);
+		if (!unicast(x) || index(e.a_all, x.dev) < 0)
+			return false;
+		if (before && index(claimed, l.dev) >= 0 && !main_ok(e.a, e.a_all))
+			return false;
+	}
+	return true;
 }
 
 // Whether conntrack text `raw` holds an offloaded entry with an address in
-// `prefixes` (as claim_prefixes gives them): true, false, or null when
-// there is no text. An IPv4 entry whose two ends as the forward hook sees
-// them (the original source and the reply's source, that is after the
-// destination NAT) are both admitted by the guard (guard_admits) is left
-// out: the guard forwards it, so it is offloaded again after any reload,
-// and it carries nothing out of the router. An end inside a local prefix
-// that the routing sends through another device is not admitted, as the
-// guard does not admit it.
+// `prefixes` (as claim_prefixes gives them): true, false, null when there
+// is no text, or a string why the kernel's routes for its entries cannot
+// be read. An IPv4 entry whose two directions the guard admits (both ends
+// held by its set, and the kernel routes each direction through a device
+// whose element holds its destination: entry_admitted) is left out: the
+// guard forwards it, so it is offloaded again after any reload, and it
+// carries nothing out of the router. The kernel is asked once for the
+// whole text, and only when every other entry of the claims would be left
+// out.
 function flagged_in(raw, prefixes, locals) {
 	if (raw == null)
 		return null;
+	let asks = [];
 	for (let line in split(raw, '\n')) {
 		if (index(line, '[OFFLOAD]') < 0 && index(line, '[HW_OFFLOAD]') < 0)
 			continue;
@@ -504,16 +695,41 @@ function flagged_in(raw, prefixes, locals) {
 					claimed = true;
 		if (!claimed)
 			continue;
-		let srcs = map(filter(found, (m) => m[1] == 'src'), (m) => m[2]);
-		if (fam == 'v4' && length(srcs) == 2 && guard_admits(srcs[0], locals) && guard_admits(srcs[1], locals))
-			continue;
-		return true;
+		let e = (fam == 'v4') ? exempt_entry(line, locals) : null;
+		if (e == null)
+			return true;
+		push(asks, [ e, entry_lookups(e) ]);
 	}
+	if (!length(asks))
+		return false;
+	let queries = [], at = {};
+	for (let x in asks)
+		for (let l in x[1]) {
+			l.key = sprintf('%J', l.q);
+			if (at[l.key] == null) {
+				at[l.key] = length(queries);
+				push(queries, l.q);
+			}
+		}
+	let answers = route_answers(queries);
+	if (type(answers) == 'string')
+		return answers;
+	if (type(locals) == 'object' && locals.before === true && locals.main == null) {
+		locals.main = main_routes();
+		if (locals.main == null)
+			return 'the IPv4 routes of the main table cannot be read, so the paths of the offloaded flows cannot be ' +
+				'told apart';
+	}
+	let answer = (l) => answers[at[l.key]];
+	for (let x in asks)
+		if (!entry_admitted(x[0], x[1], answer, locals))
+			return true;
 	return false;
 }
 
 // Whether conntrack still holds an offloaded entry of the claimed networks
-// (flagged_in): true, false, or null when the table cannot be read.
+// (flagged_in): true, false, null when the table cannot be read, or why the
+// kernel's routes cannot be.
 function offloaded(prefixes, locals) {
 	return flagged_in(io.conntrack(), prefixes, locals);
 }
@@ -527,14 +743,14 @@ function drain(claims, reloads, held) {
 	let prefixes = claim_prefixes(claims, io.netifd_dump());
 	if (prefixes.why != null)
 		return prefixes.why;
-	let locals = guard_locals();
+	let locals = guard_locals(claims);
 	if (locals == null)
 		return 'the guard table cannot be read, so the flows it admits cannot be told apart';
-	if (locals.why != null)
-		return locals.why;
-	let o = offloaded(prefixes, locals);
+	let o = offloaded(prefixes, { ...locals, before: true });
 	if (o == null)
 		return 'conntrack cannot be read, so the offloaded flows cannot be told gone';
+	if (type(o) == 'string')
+		return o;
 	if (o === false)
 		return null;
 	if (held != null)
@@ -556,6 +772,8 @@ function drain(claims, reloads, held) {
 		o = offloaded(prefixes, locals);
 		if (o == null)
 			return 'conntrack cannot be read, so the offloaded flows cannot be told gone';
+		if (type(o) == 'string')
+			return o;
 		if (o === false)
 			return null;
 		let t = io.mono_ms();
@@ -739,5 +957,5 @@ function activate(name, opts) {
 	return { activated: false, why: sprintf('%s; next attempt at the next tick, %s', r.why, spent(rec)) };
 }
 
-return { io, activate, reset_backoff, pending, guards_why, flowtable_handle, offloaded, flagged_in, claim_prefixes, wall_text,
-	PROHIBIT_PRIORITY, NEXT_TICK_MS };
+return { io, activate, reset_backoff, pending, guards_why, flowtable_handle, offloaded, flagged_in, route_answers,
+	claim_prefixes, wall_text, PROHIBIT_PRIORITY, NEXT_TICK_MS };

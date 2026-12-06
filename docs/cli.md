@@ -212,7 +212,8 @@ runs, no probe has answered yet), `connected` (a probe answered in the last
 `protection` says whether the guards of its networks are loaded and
 confirmed, and `missing` what is not (a network refused at admission, with
 the reason). `activation` is `null` once the networks are activated, and
-while the first activation waits for offloaded flows to drain it is
+while the first activation waits for offloaded flows to drain (those that
+leave the local networks) it is
 `{ reason, failures, reloads, next_attempt, next_reload }`. `engine.reason` says why the engine does not run (or not yet),
 in the core's words: the conflicting `trusttunnel` package, an uplink burrow
 cannot confine the engine to, a root-filesystem owner it cannot trust, a

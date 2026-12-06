@@ -90,8 +90,17 @@ offloaded before a network was guarded keep their cached path until the
 flowtable is rebuilt. So when a network is activated, burrow reads the
 connection table: if a flow of that network is offloaded, it reloads the
 firewall once, which rebuilds the flowtable, and waits until no offloaded flow
-of that network is left; only then may it forward into its tunnel. At boot no
-flow is offloaded yet, and nothing is reloaded. During that reload, normally
+of that network is left; only then may it forward into its tunnel. A flow
+between the network and another local network that the guard lets it reach
+(a stream to a LAN host, say) is not waited for, and needs no reload: burrow
+asks the kernel where each direction of such a flow is routed, and leaves it
+alone only when both stay on the local networks, as the guard admits them.
+Such a flow was offloaded before burrow's own routing of the network was
+there, so the main table must route the network's side the same way too;
+when it does not (the LAN's route in a table of its own, say), fw4 is
+reloaded once and the flow, offloaded again through the guard, is not
+waited for after that.
+At boot no flow is offloaded yet, and nothing is reloaded. During that reload, normally
 under two seconds, packets of flows offloaded before it keep their old path:
 that is the remaining window. When the reload is refused or an offloaded flow
 stays, the window stays open for those flows: the network forwards nothing

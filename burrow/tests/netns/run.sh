@@ -1299,6 +1299,28 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
 			fail 'without the IPv4 prohibit rule: fw4 not reloaded' "$R" ;;
 		*) fail 'without the IPv4 prohibit rule: not activated' "$R" ;; esac
 	ip rule add iif br-guest prohibit priority 21000
+	# The drain's route lookups, all in one `ip -batch`, against this
+	# kernel: the guest looked up through its steering table, by mark and
+	# by port as rules say; a lookup the kernel refuses read as refused (by
+	# its line), the ones after it still read.
+	ip route add default via 192.168.100.1 dev eth1 table 1235
+	ip rule add iif br-guest fwmark 0x77 lookup 1235 priority 100
+	ip rule add iif br-guest ipproto tcp dport 5009 lookup 1235 priority 101
+	cat > "$W/lookups.json" <<'EOF'
+[ { "dst": "192.168.1.2", "from": "192.168.3.2", "iif": "br-guest", "mark": 0, "proto": "tcp", "sport": 40000, "dport": 5008 },
+  { "dst": "192.168.1.2", "from": "192.168.3.2", "iif": "br-guest", "mark": 0, "proto": "tcp", "sport": 40000, "dport": 5009 },
+  { "dst": "192.168.1.2", "from": "192.168.3.2", "iif": "nosuchdev", "mark": 0 },
+  { "dst": "192.168.1.2", "from": "192.168.3.2", "iif": "br-guest", "mark": 119, "proto": "udp", "sport": 40000, "dport": 53 },
+  { "dst": "192.168.3.2", "from": "192.168.1.2", "iif": "br-lan", "mark": 0, "proto": "tcp", "sport": 5008, "dport": 40000 } ]
+EOF
+	R=$(pub_env -D cmd=routes -D file="$W/lookups.json")
+	one=$(ip -j route get 192.168.1.2 from 192.168.3.2 iif br-guest ipproto tcp sport 40000 dport 5009 | sed -n 's/.*"dev":"\([^"]*\)".*/\1/p')
+	[ "$R" = '[ "br-lan", "eth1", null, "eth1", "br-guest" ]' ] && [ "$one" = eth1 ] &&
+		ok "the drain's route lookups in one batch: the kernel's answers, by rule, mark and port, a refused one read as refused ($R)" ||
+		fail "the drain's route lookups in one batch read as the kernel answers" "$R (alone: $one)"
+	ip rule del iif br-guest fwmark 0x77 lookup 1235 priority 100
+	ip rule del iif br-guest ipproto tcp dport 5009 lookup 1235 priority 101
+	ip route del default via 192.168.100.1 dev eth1 table 1235
 	if [ $CT = 0 ]; then
 		# Conntrack this user cannot read: refused before anything is
 		# reloaded, and the next attempt is backed off.
@@ -1442,6 +1464,77 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
 		nsx wan ip route del 192.168.3.0/24 via 192.168.100.5
 		nsx wan ip addr del 192.168.1.200/32 dev w0
 		"$W/fw4-lan-reload"
+
+		# A rule of the owner's sends the guest into a table of its own,
+		# holding only a default through the uplink; behind the uplink an
+		# address of the LAN's own prefix answers. The guard refuses the
+		# guest's packets to it (eth1 . 192.168.1.77 is not in its set), and
+		# the kernel routes them there whatever the main table says: drained
+		# before the commit, and nothing more of the flow leaves.
+		ip route add default via 192.168.100.1 dev eth1 table 1235
+		ip rule add iif br-guest lookup 1235 priority 100
+		nsx wan ip addr add 192.168.1.77/32 dev w0
+		nsx wan ip route add 192.168.3.0/24 via 192.168.100.5
+		: > "$W/up.bin"
+		bg_in wan socat -u TCP4-LISTEN:5005,bind=192.168.1.77,reuseaddr OPEN:"$W/up.bin",append
+		"$W/fw4-up-reload"
+		nft delete table inet burrow
+		sleep 0.3
+		nsenter -t "$NS_guest" -n -- socat -u /dev/zero TCP4:192.168.1.77:5005 >/dev/null 2>&1 &
+		RULEFLOW=$!
+		sleep 2
+		ct=$(grep 'dport=5005 ' /proc/net/nf_conntrack | head -1)
+		case "$ct" in *'src=192.168.3.2 '*'[OFFLOAD]'*) ok 'a TCP flow of the guest that a rule of the owner'"'"'s sends out of the uplink, to a LAN-range address, is offloaded' ;;
+			*) fail 'a TCP flow of the guest sent out of the uplink by a rule is offloaded' "$ct" ;; esac
+		deact
+		R=$(FWINIT="$W/fw4-up-reload" act)
+		case "$R" in *'"activated": true'*)
+			[ -e "$W/reloaded" ] &&
+				ok 'the flow a rule of the owner'"'"'s sends out of the uplink: drained (fw4 reloaded), then committed' ||
+				fail 'the flow a rule sends out of the uplink: drained before the commit' "reloaded=no: $R" ;;
+			*) fail 'the flow a rule sends out of the uplink: committed after the drain' "$R" ;; esac
+		s1=$(wc -c < "$W/up.bin"); sleep 2; s2=$(wc -c < "$W/up.bin")
+		[ "$s1" = "$s2" ] && ok "and nothing more of it reaches the far end ($s1 bytes, then $s2)" ||
+			fail 'nothing more of the flow a rule sends out reaches the far end' "$s1 -> $s2 bytes"
+		kill "$RULEFLOW" 2>/dev/null
+		wait "$RULEFLOW" 2>/dev/null
+		ip rule del iif br-guest lookup 1235 priority 100
+		ip route del default via 192.168.100.1 dev eth1 table 1235
+		nsx wan ip route del 192.168.3.0/24 via 192.168.100.5
+		nsx wan ip addr del 192.168.1.77/32 dev w0
+		"$W/fw4-lan-reload"
+
+		# The LAN's connected route in a table of its own (ip4table), with
+		# the rule netifd writes for it, and none in the main table: the
+		# guest's stream to a LAN host is one the guard admits, and the
+		# kernel's answer says so. The main table has no route of the LAN,
+		# so the path the flow was given before the guard cannot be told:
+		# one reload, then the flow, offloaded again through the guard, is
+		# not waited for. Committed, the flow kept.
+		ip route del 192.168.1.0/24 dev br-lan
+		ip route add 192.168.1.0/24 dev br-lan table 10
+		ip rule add to 192.168.1.0/24 lookup 10 priority 10000
+		bg_in lan socat -u TCP4-LISTEN:5006,bind=192.168.1.2,reuseaddr,fork /dev/null
+		sleep 0.3
+		nsenter -t "$NS_guest" -n -- socat -u /dev/zero TCP4:192.168.1.2:5006 >/dev/null 2>&1 &
+		LANFLOW=$!
+		sleep 2
+		ct=$(grep 'dport=5006 ' /proc/net/nf_conntrack | head -1)
+		case "$ct" in *'src=192.168.3.2 '*'[OFFLOAD]'*) ok 'the LAN routed by a table of its own: the guest'"'"'s TCP flow to a LAN host is offloaded' ;;
+			*) fail 'the LAN routed by a table of its own: the guest'"'"'s flow is offloaded' "$ct" ;; esac
+		deact
+		R=$(FWINIT="$W/fw4-lan-reload" act)
+		if kill -0 "$LANFLOW" 2>/dev/null; then alive=sending; else alive=stopped; fi
+		case "$R" in *'"activated": true'*)
+			[ -e "$W/reloaded" ] && [ "$alive" = sending ] &&
+				ok 'the guest sending to a host of a LAN routed by its own table: committed after the one reload, the flow kept' ||
+				fail 'the guest sending to a LAN of its own table: committed after the one reload' "reloaded=$([ -e "$W/reloaded" ] && echo yes || echo no) sender $alive: $R" ;;
+			*) fail 'the guest sending to a LAN of its own table: committed' "$R" ;; esac
+		kill "$LANFLOW" 2>/dev/null
+		wait "$LANFLOW" 2>/dev/null
+		ip rule del to 192.168.1.0/24 lookup 10 priority 10000
+		ip route del 192.168.1.0/24 dev br-lan table 10
+		ip route add 192.168.1.0/24 dev br-lan proto kernel scope link src 192.168.1.1
 
 		# A flow of the guest into its own tunnel, offloaded while its claims
 		# were committed, then the claims not committed any more (as after a

@@ -309,7 +309,7 @@ bevor die Engine startet, und bleiben, solange sie unten ist:
 Die Schutzregeln werden geladen und bestätigt, bevor die Engine starten darf;
 beim Booten sind sie im Kernel, bevor das Netzwerk hochkommt. Ist Flow
 Offloading an, wartet die erste Aktivierung eines Netzes, bis früher
-ausgelagerte Flows verschwunden sind (siehe
+ausgelagerte Flows, die die lokalen Netze verlassen, verschwunden sind (siehe
 [Wie es funktioniert](architecture.de.md#zwei-arten-von-tunneln)). Sie
 bleiben, bis die Instanz deaktiviert oder gelöscht wird: Dann läuft das Netz
 wieder über das normale Routing.

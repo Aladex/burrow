@@ -96,8 +96,18 @@ zwischengespeicherten Weg, bis die Flowtable neu aufgebaut wird. Deshalb
 liest burrow bei der Aktivierung eines Netzes die Verbindungstabelle: Ist ein
 Flow dieses Netzes ausgelagert, lädt es die Firewall einmal neu, was die
 Flowtable neu aufbaut, und wartet, bis kein ausgelagerter Flow dieses Netzes
-mehr übrig ist; erst dann darf es in seinen Tunnel weiterleiten. Beim Booten
-ist noch nichts ausgelagert, und nichts wird neu geladen. Während dieses
+mehr übrig ist; erst dann darf es in seinen Tunnel weiterleiten. Auf einen
+Flow zwischen dem Netz und einem anderen lokalen Netz, das der Schutz ihm
+erlaubt (etwa ein Stream zu einem Host im LAN), wird nicht gewartet, und er
+braucht kein Neuladen: burrow fragt den Kernel, wohin jede Richtung eines
+solchen Flows geroutet wird, und lässt ihn nur dann in Ruhe, wenn beide in
+den lokalen Netzen bleiben, so wie der Schutz sie zulässt. Ein solcher Flow
+wurde ausgelagert, bevor burrows eigenes Routing des Netzes bestand, also muss
+auch die Tabelle main die Seite des Netzes so routen; tut sie es nicht (etwa
+mit der Route des LAN in einer eigenen Tabelle), wird fw4 einmal neu geladen,
+und auf den Flow, der danach über den Schutz wieder ausgelagert ist, wird
+nicht mehr gewartet. Beim Booten ist
+noch nichts ausgelagert, und nichts wird neu geladen. Während dieses
 Neuladens, normalerweise unter zwei Sekunden, behalten Pakete von Flows, die
 vorher ausgelagert wurden, ihren alten Weg: Das ist das verbleibende Fenster.
 Wird das Neuladen abgelehnt oder bleibt ein ausgelagerter Flow, bleibt das
