@@ -272,6 +272,84 @@ for (let ks in [ '0', '1' ]) {
 		readfile(getenv('BURROW_RT_TABLES')));
 }
 
+// An interface without a table of its own (never connected, or connected
+// after the routing table was cleared): the pass leaves its rules and routes
+// where they are. Reading such an interface as `main` would put a lookup into
+// the main table ahead of the kill switch's prohibit, and the steered network
+// would leave by the WAN.
+{
+	let uci = device('1');
+	_apply.apply(uci, 'main');
+	delete global.MOCK_UCI.network.burrow.ip4table;
+	delete global.MOCK_UCI.network.burrow.ip6table;
+	let before = sprintf('%J', global.MOCK_UCI.network);
+	_rotate.uplink_reconcile(cursor());
+	let p = picture();
+	ok('an interface without a table: the pass leaves the lookup rule on 101', length(p.lookups) == 1 &&
+		p.lookups[0] == '101', sprintf('%J', p));
+	ok('and writes nothing at all', sprintf('%J', global.MOCK_UCI.network) == before);
+}
+
+// Another instance's stamped lookup rules, IPv4 and IPv6, keep their table
+// while this instance's are brought to its interface's.
+{
+	let uci = device('0');
+	_apply.apply(uci, 'main');
+	global.MOCK_UCI.network.burrow.ip4table = '102';
+	global.MOCK_UCI.network.burrow.ip6table = '102';
+	global.MOCK_UCI.network.other_lookup = { '.type': 'rule', 'in': 'lan', lookup: '103', priority: '20000',
+		burrow_managed: '1', burrow_role: 'steer_lookup', burrow_iface: 'other' };
+	global.MOCK_UCI.network.other_lookup6 = { '.type': 'rule6', 'in': 'lan', lookup: '103', priority: '20000',
+		burrow_managed: '1', burrow_role: 'steer_v6_lookup', burrow_iface: 'other' };
+	_rotate.uplink_reconcile(cursor());
+	let p = picture();
+	ok('two instances: this one\'s rule is brought to 102', together(p) && p.ip4table == '102', sprintf('%J', p));
+	ok('and the other one\'s lookup rules keep 103', global.MOCK_UCI.network.other_lookup.lookup == '103' &&
+		global.MOCK_UCI.network.other_lookup6.lookup == '103',
+		sprintf('%J %J', global.MOCK_UCI.network.other_lookup, global.MOCK_UCI.network.other_lookup6));
+}
+
+// A named table on an interface whose instance has no steering rule: the
+// pass registers nothing. A name the enforcement dropped stays dropped.
+{
+	let uci = device('0');
+	_apply.apply(uci, 'main');
+	let gone = [];
+	for (let k, sec in global.MOCK_UCI.network)
+		if (sec.burrow_managed == '1' && sec.burrow_iface == 'burrow' &&
+		    index([ 'rule', 'rule6', 'route' ], sec['.type']) >= 0)
+			push(gone, k);
+	for (let k in gone)
+		delete global.MOCK_UCI.network[k];
+	global.MOCK_UCI.network.burrow.ip4table = 'pvq';
+	global.MOCK_UCI.network.burrow.ip6table = 'pvq';
+	_rotate.uplink_reconcile(cursor());
+	ok('no steering rule: the pass does not register the interface\'s table name',
+		match(readfile(getenv('BURROW_RT_TABLES')) || '', /\tpvq /) == null, readfile(getenv('BURROW_RT_TABLES')));
+}
+
+// The upgrade's broken state on a router whose endpoint guard is missing
+// too: one pass writes the guard and brings the rule to the interface's
+// table, both.
+{
+	let uci = device('0');
+	_apply.apply(uci, 'main');
+	let guards = [];
+	for (let k, sec in global.MOCK_UCI.network)
+		if (sec.burrow_managed == '1' && sec.burrow_role == 'endpoint_guard')
+			push(guards, k);
+	for (let k in guards)
+		delete global.MOCK_UCI.network[k];
+	global.MOCK_UCI.network.burrow.ip4table = '102';
+	global.MOCK_UCI.network.burrow.ip6table = '102';
+	_rotate.uplink_reconcile(cursor());
+	let p = picture();
+	let back = length(filter(values(global.MOCK_UCI.network), (sec) => sec.burrow_role == 'endpoint_guard'));
+	ok('a guard and a rule both owed: one pass writes the guard again', length(guards) > 0 && back == length(guards),
+		sprintf('%J %J', guards, back));
+	ok('and in the same pass brings the rule to 102', together(p) && p.ip4table == '102', sprintf('%J', p));
+}
+
 _registration.forget('main');
 unlink(STATE + '/ifup-ok');
 unlink(STATE + '/ubus-reload-ok');

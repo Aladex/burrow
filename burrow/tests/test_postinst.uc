@@ -184,6 +184,7 @@ function alive(pid) {
 // without that record, SIGKILL ended it, once the grace had run out. TERMS
 // shows SIGTERM came first.
 const TERMS = TAG + '/terms';
+const UPLINK_FAILS = TAG + '/uplink-fails';
 const DAEMON_EXIT_S = 7;
 const UCODE = getenv('UCODE') || 'ucode';
 const FIFO = TAG + '/fifo';
@@ -211,11 +212,12 @@ function make_programs() {
 	writefile(TAG + '/usr/share/ucode/burrow/common.uc', '// burrow\n');
 	writefile(TAG + '/usr/bin/burrow-parent', '#!/bin/sh\nsh "$@"\necho "rc=$?"\n');
 	// The reconcile pass records that it ran, and every pid of the old
-	// version still running then, as the stand-in rpcd does.
+	// version still running then, as the stand-in rpcd does. It fails while
+	// UPLINK_FAILS exists.
 	writefile(TAG + '/usr/bin/burrow-uplink', '#!/bin/sh\necho "uplink $*" >> ' + REC + '\n' +
 		'[ -f ' + WATCH + ' ] && for p in $(cat ' + WATCH + '); do ' +
 		'[ -e /proc/$p ] && ! grep -q "^[0-9]* (.*) Z " /proc/$p/stat 2>/dev/null && echo "alive $p" >> ' + REC +
-		'; done\nexit 0\n');
+		'; done\n[ -f ' + UPLINK_FAILS + ' ] && exit 1\nexit 0\n');
 	for (let f in [ 'usr/bin/burrow-apply', 'usr/bin/burrow-parent', 'usr/bin/burrow-uplink' ])
 		chmod(TAG + '/' + f, 0o755);
 	system('rm -f ' + FIFO + '; mkfifo ' + FIFO);
@@ -382,6 +384,13 @@ for (let pkg in PACKAGES) {
 			r = run(script, LIVE, 'upgrade 0.1.0-r1', true, false);
 			ok('burrow: an "upgrade" argument counts as one too', same(r.calls, [ ...stop, 'rpcd reload', ...start ]),
 				sprintf('%J', r));
+			// A pass that fails does not fail the upgrade: rpcd is reloaded and
+			// the service started all the same.
+			writefile(UPLINK_FAILS, '');
+			r = run(script, LIVE + ' PKG_UPGRADE=1', '', true, false);
+			unlink(UPLINK_FAILS);
+			ok('burrow: a reconcile pass that fails does not fail the upgrade',
+				same(r.calls, [ ...stop, 'rpcd reload', ...start ]) && r.out == 'rc=0', sprintf('%J', r));
 			writefile(DISABLED, '');
 			r = run(script, LIVE + ' PKG_UPGRADE=1', '', true, false);
 			unlink(DISABLED);
