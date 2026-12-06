@@ -204,6 +204,13 @@ test('the card says which way each protected network\'s DNS goes', () => {
 	assert.equal(one([ { net: 'guest', path: 'unknown' } ]).DNS, 'cannot be told: the firewall\'s rules could not be read');
 	assert.equal(one([ { net: 'guest', path: 'redirect', rule: 'One host', target: '192.168.1.1', target_local: true, scope: 'some' } ]).DNS,
 		'for some of its hosts: your firewall rule "One host" sends it to 192.168.1.1; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
+	// A rule for one protocol: said as such, not as one for some hosts.
+	assert.equal(one([ { net: 'guest', path: 'redirect', rule: 'TCP', target: null, target_local: true, scope: 'some',
+		protocols: [ 'tcp' ] } ]).DNS,
+		'over TCP only: your firewall rule "TCP" sends it to the router; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
+	assert.equal(one([ { net: 'guest', path: 'redirect', rule: 'U', target: null, target_local: true, scope: 'some',
+		protocols: [ 'udp', 'nonsense' ] } ]).DNS,
+		'for some of its hosts: your firewall rule "U" sends it to the router; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
 	const two = one([ { net: 'guest', path: 'off' }, { net: 'iot', path: 'refused' } ]);
 	assert.equal(two.DNS, undefined);
 	assert.match(two['DNS (guest)'], /^not touched/);

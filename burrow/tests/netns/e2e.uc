@@ -834,6 +834,17 @@ function one_candidate(on) {
 	ok('the removal\'s last step, one more publication, goes through', ul.ok === true, ul);
 	ok('the removal leaves no engine, no TUN', !length(engine_pids()) && !tun_exists(li));
 	ok('no guard table, after every event of the removal', !table_loaded(), sh('nft list tables'));
+	// What burrow-uplink does last: the end recorded on the mark. Then its
+	// process is gone (the mark names another boot here) while the package's
+	// files and /etc/config/burrow are still there: an interface event's
+	// publication and a boot's load nothing.
+	let ended = COM.end_removal();
+	let mk = json(readfile(COM.UNINSTALL_MARK));
+	writefile(COM.UNINSTALL_MARK, sprintf('%J\n', { ...mk, owner: { ...mk.owner, boot_id: 'an-earlier-boot' } }));
+	let after = [ PUBM.publish('update'), PUBM.publish('boot') ];
+	ok('after the removal ended well, its process gone: an update and a boot load no guard table',
+		ended && COM.removal_state() == 'ended' && !table_loaded() &&
+		!length(filter(after, (p) => p.ok !== true || p.mode != 'uninstall')), [ after, sh('nft list tables') ]);
 	let rules = sh('ip -4 rule show') + sh('ip -6 rule show');
 	ok('no rule of the package', index(rules, 'br-guest') < 0 && index(rules, 'pv_') < 0, rules);
 	ok('no route of the package', index(sh('ip -4 route show table all'), 'pv_') < 0 &&

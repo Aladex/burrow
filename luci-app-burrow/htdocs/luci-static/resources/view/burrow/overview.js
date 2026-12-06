@@ -4442,8 +4442,12 @@ return view.extend({
 					? _('your firewall rule "%s" sends it to %s, through the tunnel').format(String(d.rule || ''), to)
 					: _('your firewall rule "%s" sends it to %s; names it does not know itself go wherever it forwards them, not necessarily through the tunnel')
 						.format(String(d.rule || ''), to);
-				// A rule that takes the DNS of some of the network's hosts only.
-				if (d.scope === 'some')
+				// A rule that takes the DNS of one protocol only, or of some of
+				// the network's hosts only.
+				if (d.scope === 'some' && Array.isArray(d.protocols) && d.protocols.length === 1 &&
+				    (d.protocols[0] === 'tcp' || d.protocols[0] === 'udp'))
+					line = _('over %s only: %s').format(d.protocols[0].toUpperCase(), line);
+				else if (d.scope === 'some')
 					line = _('for some of its hosts: %s').format(line);
 			}
 			if (line)

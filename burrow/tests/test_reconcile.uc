@@ -180,6 +180,7 @@ R.io.uninstalling = () => uninstalling;
 // The table's local routes (burrow.routing follow_local_routes): who was
 // asked, and what it answers.
 let followed = [], follow_r = null;
+const real_follow_locals = R.io.follow_locals;
 R.io.follow_locals = function(uci, s) { push(followed, s.name); return follow_r || { changed: false }; };
 R.io.with_instance = (name, fn, wait, held) => fn();
 R.io.binary_id = (path) => bin_ok ? { dev: '8:1', inode: 7, size: 9, mtime: 1 } : null;
@@ -998,6 +999,39 @@ ok('the old generation still recorded: the wait ends without an identity', r.run
 	let lines = filter(split(readfile(logf) || '', '\n'), (l) => index(l, 'the private directory cannot be used') >= 0);
 	ok(sprintf('taken for three ticks, free for one, taken for two: said twice in the daemon\'s log (%d lines), the free ' +
 		'tick\'s job having used the directory', length(lines)), length(lines) == 2 && found[3] === '', [ lines, found ]);
+}
+
+// ── the follow step itself ───────────────────────────────────────────────
+// What the tick runs when the instance's local routes changed: the network
+// configuration committed, then netifd told, in that order; a commit that
+// fails is said and netifd is not told; nothing changed, nothing done.
+{
+	const ROUT = require('burrow.routing');
+	let keep_follow = ROUT.follow_local_routes, keep_settle = ROUT.settle_network;
+	let steps = [], changed = true, commit_ok = true, settle_ok = true;
+	ROUT.follow_local_routes = function(uci, s) { push(steps, 'follow ' + s.name); return changed; };
+	ROUT.settle_network = function() { push(steps, 'settle'); return settle_ok; };
+	let uci = { commit: function(pkg) { push(steps, 'commit ' + pkg); return commit_ok; } };
+	let r = call(real_follow_locals, R.io, null, uci, { name: 'main' });
+	ok('the follow step: committed, then netifd told', r.changed === true && r.why == null &&
+		join(',', steps) == 'follow main,commit network,settle', [ r, steps ]);
+	steps = [];
+	commit_ok = false;
+	r = call(real_follow_locals, R.io, null, uci, { name: 'main' });
+	ok('a commit that fails is said, and netifd is not told', r.changed === true &&
+		index(r.why || '', 'could not be committed') >= 0 && join(',', steps) == 'follow main,commit network', [ r, steps ]);
+	steps = [];
+	commit_ok = true;
+	settle_ok = false;
+	r = call(real_follow_locals, R.io, null, uci, { name: 'main' });
+	ok('netifd that does not reload is said', r.changed === true && index(r.why || '', 'did not reload') >= 0, r);
+	steps = [];
+	changed = false;
+	r = call(real_follow_locals, R.io, null, uci, { name: 'main' });
+	ok('nothing changed: nothing committed, netifd not told', r.changed === false && join(',', steps) == 'follow main',
+		[ r, steps ]);
+	ROUT.follow_local_routes = keep_follow;
+	ROUT.settle_network = keep_settle;
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL RECONCILE TESTS PASSED');

@@ -415,8 +415,13 @@ function put_tunnel(uci, iface, vals, ivals) {
 // `from <address> lookup <table>` rule, which the router's own probe
 // through the TUN depends on under a strict rp_filter) and its MTU.
 function put_iface_options(uci, iface, s) {
-	if (s.routing_table && s.routing_table != '')
+	if (s.routing_table && s.routing_table != '') {
 		uci.set('network', iface, 'ip4table', s.routing_table);
+		// The steering rules name the table the TUN's route goes into
+		// (burrow.tun ensure reads it from here): they go with it in the
+		// same commit, a rotation's included.
+		_routing.align_steer_tables(uci, iface);
+	}
 	if (uci.get('network', iface, 'mtu') == null)
 		uci.set('network', iface, 'mtu', '' + (s.mtu || DEFAULT_MTU));
 }
@@ -1161,10 +1166,11 @@ function uninstall(uci) {
 
 // The removal's last step, once the package's configuration is taken back
 // (burrow-uplink --uninstall): one more publication in uninstall mode, so
-// the guard table is gone whatever loaded it since the first. Under the
-// removal hold every publication is the removal's (burrow.publish), so
-// nothing loads it after this; the hotplug hook goes with the package's
-// files. On a router without process tunnels it asks nothing. { ok } or
+// the guard table is gone whatever loaded it since the first. While the
+// removal runs, and once it has recorded that it ended well
+// (burrow.common end_removal, burrow-uplink), every publication is the
+// removal's (burrow.publish), so nothing loads it after this; the hotplug
+// hook goes with the package's files. On a router without process tunnels it asks nothing. { ok } or
 // { ok: false, error }.
 function uninstall_last() {
 	let p = io.publish_uninstall();

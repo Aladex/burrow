@@ -360,7 +360,7 @@ function tunnel_networks() {
 function local_subnets_from(uci, skip, own, data, pin_lines) {
 	let out = [];
 	let seen = {};
-	let add = function(name, addr, len, connected, peer) {
+	let add = function(name, addr, len, connected, peer, gateway) {
 		if (name == 'loopback' || skip[name] || addr == null || len == null || len < 1 || len > 30)
 			return;
 		let ip = ip4_to_int(addr);
@@ -376,6 +376,8 @@ function local_subnets_from(uci, skip, own, data, pin_lines) {
 			e.connected = true;
 		if (peer)
 			e.peer = true;
+		if (gateway != null)
+			e.gateway = gateway;
 		push(out, e);
 	};
 
@@ -395,15 +397,19 @@ function local_subnets_from(uci, skip, own, data, pin_lines) {
 	});
 
 	// User static routes in the main table (e.g. a subnet behind their own
-	// WireGuard link, where the interface address is a /32) are local
-	// destinations too — mirror them.
+	// WireGuard link, where the interface address is a /32, or a network
+	// behind a router on the LAN) are local destinations too — mirror them,
+	// through the same gateway: without it the mirrored route would hold
+	// the network as on-link, where nothing answers for it.
 	uci.foreach('network', 'route', function(sec) {
 		if (sec[MARK] == '1' || (sec.table != null && sec.table != ''))
 			return;
 		let c = route_cidr(sec);
 		if (c) {
 			let m = match(c, /^([0-9.]+)\/([0-9]+)$/);
-			add(sec.interface, m[1], int(m[2]));
+			let gw = (type(sec.gateway) == 'string' && ip4_to_int(sec.gateway) != null && sec.gateway != '0.0.0.0')
+				? sec.gateway : null;
+			add(sec.interface, m[1], int(m[2]), false, false, gw);
 		}
 	});
 
@@ -1165,13 +1171,58 @@ function find_managed_rules(uci, sectype, role, iface) {
 const RULE_KEYS = [ 'in', 'out', 'src', 'dest', 'tos', 'mark', 'uidrange', 'suppress_prefixlength', 'invert',
 	'priority', 'lookup', 'goto', 'action', 'disabled' ];
 
+// A steered network's lookup rule names the table its tunnel's routes are in,
+// and those are in the interface's ip4table (ip6table for IPv6): a rule that
+// names any other table sends the network past the tunnel. Bring every
+// stamped lookup rule of `iface` to the interface's table, and its stamped
+// bypass routes with it, registering a named table netifd has to resolve.
+// Nothing else is touched, and an interface without a table of its own is
+// left alone. Called where the interface's table is written without the
+// routing enforcement (a connect, a rotation), so the two are committed
+// together, and by the daemon's reconcile pass, which repairs a router an
+// earlier version left with them apart. Returns true on change.
+function align_steer_tables(uci, iface) {
+	let changed = false;
+	for (let x in [ [ 'rule', 'steer_lookup', 'ip4table' ], [ 'rule6', 'steer_v6_lookup', 'ip6table' ] ]) {
+		let t = uci.get('network', iface, x[2]);
+		if (t == null)
+			continue;
+		let rs = find_managed_rules(uci, x[0], x[1], iface);
+		if (length(rs))
+			ensure_rt_table(t);
+		for (let r in rs)
+			if (uci.get('network', r.section, 'lookup') != t) {
+				uci.set('network', r.section, 'lookup', t);
+				changed = true;
+			}
+	}
+	let t4 = uci.get('network', iface, 'ip4table');
+	if (t4 != null) {
+		let stale = [];
+		uci.foreach('network', 'route', function(sec) {
+			if (sec[MARK] == '1' && sec[ROLE] == 'steer_local' && sec.burrow_iface == iface && sec.table != t4)
+				push(stale, sec['.name']);
+		});
+		for (let n in stale) {
+			uci.set('network', n, 'table', t4);
+			changed = true;
+		}
+	}
+	return changed;
+}
+
 // Reconcile stamped netifd rules with the desired source-network list:
-// delete stamped rules for nets no longer wanted, create missing ones, and
-// bring a rule that is there in step with what is wanted now (a routing
-// table changed: its lookup moves). `mkopts(net)` returns the option map of
-// the rule. A rule changed in place is one netifd replaces on its next
-// reload by adding the new rule before it deletes the old one, so the
-// network is never without its rule. Returns true on change.
+// delete stamped rules for nets no longer wanted (and a second stamped rule
+// of one network), create missing ones, and bring a kept one to what
+// `mkopts(net)` wants now, over every option a rule has (RULE_KEYS): one
+// that differs is set, one `mkopts` does not give is taken off. Returns true
+// on change.
+//
+// Its lookup names the instance's table, which is where the tunnel's routes
+// are: a rule left on an old table sends its network into an empty one, and
+// from there to the main table and the WAN while the tunnel is up. netifd
+// keys rules by their content, so at the reload it adds the corrected rule
+// before it deletes the stale one, at the same priority.
 function reconcile_rules(uci, sectype, role, iface, want_nets, mkopts) {
 	let changed = false;
 	let have = find_managed_rules(uci, sectype, role, iface);
@@ -3374,7 +3425,8 @@ function forward_kernel(extra) {
 //     own link network (connected), on an Ethernet link (k.ether), and only
 //     in private address space: the modem's management network on the WAN
 //     port is local, a provider's public or shared (100.64/10) access
-//     segment is not;
+//     segment is not (one in private space cannot be told from the modem's,
+//     nor from an upstream router's LAN, and counts as local);
 //   - the connected network of an interface of a LAN-side zone (a firewall
 //     zone that is no uplink zone) as it is: the owner's LAN, a WireGuard
 //     server's own network (wg0), a public block on the LAN;
@@ -3385,9 +3437,42 @@ function forward_kernel(extra) {
 //     only.
 // `data` is netifd's dump (null: netifd has not answered, and nothing is
 // local); `k` is what forward_kernel() read: { pins, uplinks, ether }.
+// The networks a user's WireGuard peer routes (its allowed_ips), by the
+// interface they are routed through: { iface: { target: true } }. The
+// interface is the peer section's `interface` option or, as OpenWrt and
+// LuCI write it, the one its type names (wireguard_<iface>). Targets as
+// local_subnets_from normalises them (the network's own address).
+function peer_targets(uci) {
+	let out = {};
+	uci.foreach('network', null, function(sec) {
+		let t = sec['.type'];
+		if (type(t) != 'string' || index(t, 'wireguard_') != 0)
+			return;
+		let iface = (type(sec.interface) == 'string' && sec.interface != '') ? sec.interface : substr(t, 10);
+		let ips = sec.allowed_ips;
+		if (type(ips) != 'array')
+			ips = (ips != null) ? [ ips ] : [];
+		for (let a in ips) {
+			let m = match('' + a, /^([0-9.]+)(\/([0-9]+))?$/);
+			let ip = m ? ip4_to_int(m[1]) : null;
+			let len = m ? ((m[3] != null) ? int(m[3]) : 32) : null;
+			if (ip == null || len < 0 || len > 32)
+				continue;
+			let mask = (len == 0) ? 0 : ((0xffffffff << (32 - len)) & 0xffffffff);
+			out[iface] = out[iface] || {};
+			out[iface][sprintf('%s/%d', int_to_ip4(ip & mask), len)] = true;
+		}
+	});
+	return out;
+}
+
 function forward_locals(uci, data, k) {
 	if (type(data) != 'object')
 		return [];
+	// A peer's allowed_ips are the peer's networks, not the router's: never
+	// local, whichever way they come in (the peer section, or the routes
+	// netifd puts in the main table for them with route_allowed_ips).
+	let peers = peer_targets(uci);
 	k = k || {};
 	let uplinks = (type(k.uplinks) == 'object') ? k.uplinks : {};
 	let ether = (type(k.ether) == 'function') ? k.ether : () => false;
@@ -3411,7 +3496,8 @@ function forward_locals(uci, data, k) {
 	let out = [];
 	for (let l in local_subnets_from(uci, skip, tunnel_networks(), data, k.pins || [])) {
 		let dev = (l.dev != null) ? l.dev : dev_of[l.iface];
-		if (type(dev) != 'string' || !_common.validate_device(dev) || l.peer === true)
+		if (type(dev) != 'string' || !_common.validate_device(dev) || l.peer === true ||
+		    (peers[l.iface] && peers[l.iface][l.target]))
 			continue;
 		let m = match(l.target, /^([0-9.]+)\/([0-9]+)$/);
 		if (!m || int(m[2]) < LOCAL_MIN_LEN)
@@ -3579,6 +3665,26 @@ function enforce(uci, s) {
 	} else {
 		drop_rt_table(s.routing_table);
 	}
+	// The interface's own tables in the same commit as the rules that name
+	// them. netifd takes a table change of an interface as a reload of its IP
+	// settings, not a restart: one reload moves the tunnel's routes and the
+	// rules together, and an Apply that ends before its connect, or a
+	// catch-up that has none, cannot leave them apart. An interface without
+	// a table has not been connected yet; its first connect writes it.
+	// Not on a process tunnel's interface: its tunnel's route is not
+	// netifd's but the core's (burrow.tun ensure, into the table it reads
+	// from ip4table), and the interface's table is written with its tunnel
+	// (burrow.process put_iface_options), which brings the rules along
+	// (align_steer_tables). Until then a moved rule looks into the new
+	// table, where only the instance's floor is: cut off, never the WAN.
+	if (steer && table && !_tunnel.is_process(uci, s.name))
+		for (let k in [ 'ip4table', 'ip6table' ]) {
+			let cur = uci.get('network', iface, k);
+			if (cur != null && cur != table) {
+				uci.set('network', iface, k, table);
+				cn = true;
+			}
+		}
 	if (reconcile_rules(uci, 'rule', 'steer_lookup', iface, steer_nets, function(net) {
 		return { 'in': net, lookup: table, priority: '20000' };
 	}))
@@ -4613,7 +4719,7 @@ return { forward_locals, forward_kernel, forward_kernel_from, local_subnets_from
 	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu,
 	ensure_rt_table, drop_rt_table, drop_all_rt_tables, netifd_dump, wan_verdicts, wan_uplinks,
 	stack_refusal, uplink_stack, uplink_envelope, route_device, claim_admission, reconcile_floor,
-	kernel_way_out, config_layers, classify_net, reconcile_endpoint_guard, endpoint_literal,
+	kernel_way_out, config_layers, classify_net, reconcile_endpoint_guard, align_steer_tables, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
 	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, firewall_owed, firewall_paid, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,

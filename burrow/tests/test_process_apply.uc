@@ -648,6 +648,66 @@ if (global.DAEMON != null) {
 	ok('table change: the guards are confirmed for a rotation', index(ro.error || '', 'protection_not_confirmed') < 0, ro);
 }
 
+// ── a table change that stops before the tunnel is written ──────────────
+// A process tunnel's route is the core's, into the table its interface
+// names: the routing enforcement moves the steering rule and the floor, not
+// the interface's table. An Apply that ends there leaves the network looking
+// into the new table, where only the floor is: cut off, never into main. The
+// tunnel's next write (a Connect, a rotation) brings the interface's table
+// and the rules together.
+{
+	fresh();
+	draft();
+	let r = rpc('apply', { instance: 'main' });
+	ok('failed Apply after a table change: connected on pv_main first', r.state == 'success', r);
+	let iface = iface_of('main');
+	let c = u();
+	c.set('burrow', 'main', 'routing_table', 'pv_other');
+	c.commit('burrow');
+	let uc = u();
+	RT.enforce(uc, COM.load_settings(uc, 'main'));
+	uc.commit('network');
+	netifd_reload();
+	let steer = () => {
+		let out = [];
+		u().foreach('network', 'rule', function(s) {
+			if (s[RT.MARK] == '1' && s.burrow_iface == iface && s.burrow_role == 'steer_lookup')
+				push(out, s.lookup);
+		});
+		return out;
+	};
+	let floor_in = (t) => {
+		let n = 0;
+		u().foreach('network', 'route', function(s) {
+			if (s[RT.MARK] == '1' && s.burrow_role == 'floor' && s.burrow_iface == iface && s.table == t)
+				n++;
+		});
+		return n;
+	};
+	ok('failed Apply after a table change: the steering rule looks into the new table, where the floor is',
+		join(',', steer()) == 'pv_other' && floor_in('pv_other') == 1, [ steer(), K.floor ]);
+	ok('failed Apply after a table change: the interface keeps its table until its tunnel is written',
+		u().get('network', iface, 'ip4table') == 'pv_main', u().get('network', iface, 'ip4table'));
+	ok('failed Apply after a table change: no steering rule looks into main',
+		!length(filter(steer(), (t) => t == 'main' || t == '254' || t == null)), steer());
+	// The rotation writes the tunnel, and with it the interface's table and
+	// the rules, in one commit.
+	let ro = P.rotate(u(), 'main');
+	ok('a rotation then: the interface\'s table and the steering rule both on the new table',
+		u().get('network', iface, 'ip4table') == 'pv_other' && join(',', steer()) == 'pv_other',
+		[ ro, u().get('network', iface, 'ip4table'), steer() ]);
+	// The tunnel's write itself carries the rules to the table it writes on
+	// the interface, whatever enforced them before.
+	let uw = u();
+	let st = COM.load_settings(uw, 'main');
+	st.routing_table = 'pv_third';
+	P.write_tunnel(uw, iface, { endpoint_host: '192.0.2.10', endpoint_port: 443, server_name: 's1', options: {} },
+		{ id: 'g1' }, st);
+	ok('the tunnel\'s write brings the steering rule to the table it writes on the interface',
+		u().get('network', iface, 'ip4table') == 'pv_third' && join(',', steer()) == 'pv_third',
+		[ u().get('network', iface, 'ip4table'), steer() ]);
+}
+
 // ── the gate: nothing comes up before the guards are confirmed ──────────
 {
 	fresh();

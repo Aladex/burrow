@@ -189,6 +189,58 @@ function nets(list) {
 	check('a user WireGuard\'s allowed_ips are not local, the halves nor a private site; its own network is',
 		length(filter(got, (x) => match(x, /\/1$/))) == 0 && index(got, 'wg0 192.168.77.0/24') < 0 &&
 		index(got, 'wg0 10.28.0.0/24') >= 0, got);
+	// The shape OpenWrt and LuCI write: no `interface` option, the type names
+	// the interface. With route_allowed_ips netifd puts the peer's networks in
+	// the main table (proto static), so they come in by the kernel's side
+	// too; neither way makes them local.
+	house();
+	c = cursor();
+	c.set('network', 'peer2', 'wireguard_wg0');
+	c.set('network', 'peer2', 'route_allowed_ips', '1');
+	c.set('network', 'peer2', 'allowed_ips', [ '192.168.77.0/24', '198.51.100.128/25', '10.64.0.1/32', '10.65.0.9' ]);
+	c.commit('network');
+	let pby = json(sprintf('%J', BY_PROTO));
+	push(pby.static, '192.168.77.0/24 dev wg0 scope link', '10.64.0.1 dev wg0 scope link', '10.65.0.9 dev wg0 scope link',
+		'198.51.100.128/25 dev wg0 scope link');
+	let kp = { ...RT.forward_kernel_from([ 'default via 192.0.0.1 dev ds-dslite proto static' ],
+		[ 'default from 2001:db8::/64 via fe80::1 dev eth1 proto static metric 512 pref medium' ], pby), ether: K.ether };
+	got = nets(RT.forward_locals(cursor(), DATA, kp));
+	check('a peer section as OpenWrt writes it (the interface by its type): its private allowed_ips are not local',
+		index(got, 'wg0 192.168.77.0/24') < 0 && index(got, 'wg0 10.64.0.1/32') < 0 && index(got, 'wg0 10.65.0.9/32') < 0 &&
+		index(got, 'wg0 198.51.100.128/25') < 0, got);
+	check('and the WireGuard server\'s own network still is', index(got, 'wg0 10.28.0.0/24') >= 0, got);
+	// A private route of the main table through wg0 that no peer lists is
+	// another matter (a route of the owner's): local as before.
+	push(pby.static, '192.168.78.0/24 dev wg0 scope link');
+	kp = { ...RT.forward_kernel_from([ 'default via 192.0.0.1 dev ds-dslite proto static' ],
+		[ 'default from 2001:db8::/64 via fe80::1 dev eth1 proto static metric 512 pref medium' ], pby), ether: K.ether };
+	got = nets(RT.forward_locals(cursor(), DATA, kp));
+	check('a private route through wg0 that no peer lists stays local', index(got, 'wg0 192.168.78.0/24') >= 0, got);
+}
+
+// ── routes through a gateway: never a link network ───────────────────────
+// A private network the provider routes through the Ethernet uplink's
+// gateway (DHCP option 121, say) is no link network of the uplink's; a
+// public network routed through a router on the LAN is not local either,
+// with the LAN in a LAN-side zone as on a real router.
+{
+	house();
+	let c = cursor();
+	c.set('firewall', 'zl', 'zone');
+	c.set('firewall', 'zl', 'name', 'lan');
+	c.set('firewall', 'zl', 'network', [ 'lan' ]);
+	c.commit('firewall');
+	let gby = json(sprintf('%J', BY_PROTO));
+	push(gby.static, '10.99.0.0/16 via 192.168.100.1 dev eth1', '198.51.100.0/24 via 10.207.83.2 dev br-lan.1',
+		'203.0.113.64/26 via 10.207.83.2 dev br-lan.1');
+	let gk = { ...RT.forward_kernel_from([ 'default via 192.0.0.1 dev ds-dslite proto static' ],
+		[ 'default from 2001:db8::/64 via fe80::1 dev eth1 proto static metric 512 pref medium' ], gby), ether: K.ether };
+	let got = nets(RT.forward_locals(cursor(), DATA, gk));
+	check('a private network through the Ethernet uplink\'s gateway: not local', index(got, 'eth1 10.99.0.0/16') < 0, got);
+	check('a public network through a router on a LAN in the lan zone: not local',
+		index(got, 'br-lan.1 198.51.100.0/24') < 0 && index(got, 'br-lan.1 203.0.113.64/26') < 0, got);
+	check('the LAN\'s own link network in that zone: local', index(got, 'br-lan.1 10.207.83.0/24') >= 0, got);
+	check('a private network through a router on the LAN: local, by its gateway', index(got, 'br-lan.1 10.50.0.0/16') >= 0, got);
 }
 
 // ── the uplink's own link network: local only in private space ──────────
@@ -279,8 +331,70 @@ function nets(list) {
 	};
 	check('a connected network wider than /8, even in a LAN-side zone: not local',
 		index(wide(), 'br-big 64.0.0.0/2') < 0, wide());
+	// The bound itself: a /8 is the widest that may be local, a /7 is not.
+	let at = function(len) {
+		house();
+		let c = cursor();
+		c.set('network', 'big', 'interface');
+		c.set('network', 'big', 'proto', 'static');
+		c.set('network', 'big', 'device', 'br-big');
+		c.set('network', 'big', 'ipaddr', '64.0.0.1/' + len);
+		c.commit('network');
+		c.set('firewall', 'zb', 'zone');
+		c.set('firewall', 'zb', 'name', 'lan');
+		c.set('firewall', 'zb', 'network', [ 'big' ]);
+		c.commit('firewall');
+		let data = json(sprintf('%J', DATA));
+		push(data.interface, { interface: 'big', up: true, l3_device: 'br-big',
+			'ipv4-address': [ { address: '64.0.0.1', mask: len } ] });
+		return nets(RT.forward_locals(cursor(), data, K));
+	};
+	check('the width bound: a connected /8 in a LAN-side zone is local, a /7 is not',
+		index(at(8), 'br-big 64.0.0.0/8') >= 0 && index(at(7), 'br-big 64.0.0.0/7') < 0, [ at(8), at(7) ]);
 	check('the same in a zone that masquerades (an uplink zone): not local',
 		index(with_zone({ name: 'dmz', masq: true }), 'br-pub 198.51.100.0/29') < 0, with_zone({ name: 'dmz', masq: true }));
+	// In a LAN-side zone and an uplink zone at once: not LAN-side.
+	let both = function() {
+		with_zone({ name: 'lan' });
+		let c = cursor();
+		c.set('firewall', 'zw', 'zone');
+		c.set('firewall', 'zw', 'name', 'wan');
+		c.set('firewall', 'zw', 'network', [ 'pub' ]);
+		c.set('firewall', 'zw', 'masq', '1');
+		c.commit('firewall');
+		let data = json(sprintf('%J', DATA));
+		push(data.interface, { interface: 'pub', up: true, l3_device: 'br-pub',
+			'ipv4-address': [ { address: '198.51.100.1', mask: 29 } ] });
+		return nets(RT.forward_locals(cursor(), data, K));
+	};
+	check('a public block on an interface in a LAN-side zone and an uplink zone at once: not local',
+		index(both(), 'br-pub 198.51.100.0/29') < 0, both());
+}
+
+// ── the engines' devices are uplinks ─────────────────────────────────────
+// The kernel view the publisher builds (forward_kernel) takes the engines'
+// bound and envelope devices as uplinks, whether or not a default route of
+// the main table leaves by them (the kill switch on, a dedicated uplink):
+// on such a device not even a private network of its own is local unless
+// it is an Ethernet link.
+{
+	house();
+	let data = json(sprintf('%J', DATA));
+	push(data.interface, { interface: 'lte', up: true, l3_device: 'wwan9',
+		'ipv4-address': [ { address: '192.168.42.2', mask: 24 } ] });
+	let c = cursor();
+	c.set('network', 'lte', 'interface');
+	c.set('network', 'lte', 'proto', 'dhcp');
+	c.set('network', 'lte', 'device', 'wwan9');
+	c.commit('network');
+	let k = RT.forward_kernel([ 'wwan9', 'bad dev' ]);
+	check('the engines\' devices given are uplinks (a name that is no device is not)',
+		k.uplinks.wwan9 === true && k.uplinks['bad dev'] == null, k.uplinks);
+	k.ether = K.ether;
+	let got = nets(RT.forward_locals(cursor(), data, k));
+	check('a private network on an engine\'s device that is no Ethernet link: not local', index(got, 'wwan9 192.168.42.0/24') < 0, got);
+	got = nets(RT.forward_locals(cursor(), data, K));
+	check('the same device when no engine uses it: its private network is local', index(got, 'wwan9 192.168.42.0/24') >= 0, got);
 }
 
 // ── private address space ─────────────────────────────────────────────────
@@ -344,6 +458,17 @@ function nets(list) {
 		index(got, '192.168.100.0/24 modem 101') >= 0 && index(got, '10.28.0.0/24 wg0 101') >= 0, got);
 	check('and the same networks its guard admits, no more', length(got) == length(RT.forward_locals(u, DATA, K)),
 		[ got, RT.forward_locals(u, DATA, K) ]);
+	let gw_of = function(c, target) {
+		let g = null;
+		c.foreach('network', 'route', function(r) {
+			if (r.burrow_iface == 'pv_media' && r.target == target)
+				g = r.gateway;
+		});
+		return g;
+	};
+	check('a network behind a router on the LAN: its route in the table goes through that router',
+		gw_of(u, '10.50.0.0/16') == '10.207.83.254' && gw_of(u, '10.207.83.0/24') == null,
+		[ gw_of(u, '10.50.0.0/16'), gw_of(u, '10.207.83.0/24') ]);
 	check('a second look with nothing changed changes nothing', RT.follow_local_routes(u, s, K, DATA) === false);
 	let data = json(sprintf('%J', DATA));
 	push(data.interface, { interface: 'iot2', up: true, l3_device: 'br-iot2',
@@ -377,6 +502,22 @@ function nets(list) {
 		why = e.message;
 	}
 	check('enforce runs for a steered process tunnel', type(en) == 'object' && why == null, why);
+	// An Apply while netifd does not answer (the suite's ubus fails): the
+	// local destinations cannot be told, and the table's routes stay as
+	// they are, not taken out.
+	u = house();
+	RT.follow_local_routes(u, C.load_settings(u, 'media'), K, DATA);
+	let kept = routes(u);
+	RT.enforce(u, C.load_settings(u, 'media'));
+	let no_floor = (l) => filter(l, (x) => index(x, '0.0.0.0/0 ') != 0);
+	check('an Apply while netifd does not answer leaves the local routes as they are',
+		length(kept) > 3 && join(',', no_floor(routes(u))) == join(',', no_floor(kept)), [ kept, routes(u) ]);
+	// A WireGuard instance's table mirrors the owner's route the same way:
+	// through its gateway.
+	house();
+	let wl = filter(RT.local_subnets(cursor(), {}, {}), (l) => l.target == '10.50.0.0/16');
+	check('a WireGuard table\'s route for a network behind a router on the LAN keeps the router as its gateway',
+		length(wl) == 1 && wl[0].gateway == '10.207.83.254' && wl[0].iface == 'lan', wl);
 	c = cursor();
 	c.set('burrow', 'media', 'enabled', '0');
 	c.commit('burrow');

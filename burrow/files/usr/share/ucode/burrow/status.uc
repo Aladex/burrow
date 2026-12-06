@@ -200,7 +200,7 @@ function entry_pin_info(uci, s, iface, peer) {
 // ── a process instance ───────────────────────────────────────────────────
 // How long the read of the drop counter may take.
 const DROPS_MOST_MS = 2000;
-// How long the read of the ruleset may take, and how much of it is read.
+// How long each read of the ruleset may take, and how much of it is read.
 const RULESET_MOST_MS = 2000;
 const RULESET_MOST_BYTES = 4194304;
 
@@ -214,10 +214,10 @@ const process_io = {
 		let m = (r.code == 0) ? match(r.stdout || '', /packets ([0-9]+)/) : null;
 		return m ? int(m[1]) : null;
 	},
-	// The kernel's ruleset, as `nft -j list ruleset` prints it (its
-	// nftables list), or null; nft gets at most RULESET_MOST_MS.
-	ruleset: function() {
-		let r = _common.run_bounded([ 'nft', '-j', 'list', 'ruleset' ], RULESET_MOST_MS, RULESET_MOST_BYTES);
+	// What `nft -j <args>` prints (its nftables list), or null; nft gets
+	// at most RULESET_MOST_MS and RULESET_MOST_BYTES.
+	nft_json: function(args) {
+		let r = _common.run_bounded([ 'nft', '-j', ...args ], RULESET_MOST_MS, RULESET_MOST_BYTES);
 		if (r.code != 0)
 			return null;
 		let j = null;
@@ -227,6 +227,26 @@ const process_io = {
 			return null;
 		}
 		return (type(j) == 'object' && type(j.nftables) == 'array') ? j.nftables : null;
+	},
+	// The kernel's ruleset as the status needs it (an nftables list), or
+	// null. Every table's chains and rules, without the elements of named
+	// sets (`-t`): another package's set (a block list of 100 000
+	// addresses) would make the listing megabytes long. A NAT rule's own
+	// anonymous sets are part of the rule and stay. burrow's table, the
+	// elements of its sets included, is read by name and put in place of
+	// its terse listing. Null when either read fails.
+	ruleset: function() {
+		let all = this.nft_json([ '-t', 'list', 'ruleset' ]);
+		if (all == null)
+			return null;
+		let mine = (o) => type(o) == 'object' && length(filter(values(o), (v) => type(v) == 'object' &&
+			v.family == 'inet' && (v.table == 'burrow' || (v.table == null && v.name == 'burrow')))) > 0;
+		if (!length(filter(all, (o) => type(o) == 'object' && type(o.table) == 'object' && mine(o))))
+			return all;
+		let own = this.nft_json([ 'list', 'table', 'inet', 'burrow' ]);
+		if (own == null)
+			return null;
+		return [ ...filter(all, (o) => !mine(o)), ...filter(own, (o) => type(o) == 'object' && o.metainfo == null) ];
 	},
 	guards_why: function(claims, tun, epoch) { return require('burrow.activation').guards_why(claims, tun, epoch); },
 	identity: function(pid) { return require('burrow.engine').identity(pid); },
@@ -324,30 +344,81 @@ function nat_index(rs) {
 	return { rules: rules, bases: sort(bases, (a, b) => (a.prio != b.prio) ? a.prio - b.prio : a.n - b.n) };
 }
 
+// The DNS protocols (of 'tcp', 'udp') a meta l4proto match's right-hand
+// side names: a name, a number, a set of them; null when it cannot be told.
+function l4_names(right) {
+	if (type(right) == 'string')
+		return (right == 'tcp' || right == 'udp') ? [ right ] : [];
+	if (type(right) == 'int')
+		return (right == 6) ? [ 'tcp' ] : ((right == 17) ? [ 'udp' ] : []);
+	if (type(right) == 'object' && type(right.set) == 'array') {
+		let out = [];
+		for (let x in right.set) {
+			let n = l4_names(x);
+			if (n == null)
+				return null;
+			push(out, ...n);
+		}
+		return out;
+	}
+	return null;
+}
+
 // The NAT rules that take IPv4 DNS entering by device `dev` before
 // burrow's chain sees it, from the kernel's ruleset `rs`: a list of
-// { rule, target, scoped }, in the order the kernel tries them, ending
-// with the first that takes all of it. `rule` names it (its comment, fw4's
-// prefix left out, or its table and chain); `target` is the address it
-// sends DNS to, null for the router itself (a redirect); `scoped` is true
-// when it takes only some of the network's DNS (it also matches a source
-// address, a MAC, a mark, or something that cannot be told). A rule's
-// matches are followed through jumps and gotos; a port match without 53 or
-// a device match without `dev` leaves the rule out.
+// { rule, target, scoped, hosts, protos, rest }, in the order the kernel
+// tries them, ending with the one that takes the last of it. `rule` names
+// it (its comment, fw4's prefix left out, or its table and chain);
+// `target` is the address it sends DNS to, null for the router itself (a
+// redirect); `scoped` is true when it takes only some of the network's
+// DNS: `hosts` when it also
+// matches a source address, a MAC, a mark, or something that cannot be
+// told, or `protos` (of 'tcp', 'udp') names one protocol only; `rest`
+// when it takes all that the rules before it left. A rule's matches are
+// followed through jumps and gotos; a port match without 53 or a device
+// match without `dev` leaves the rule out.
 function live_redirects(rs, dev) {
 	let ix = nat_index(rs);
 	let out = [];
 	let done = false;
 	let walk;
-	walk = function(family, table, chain, scoped, depth, seen) {
+	// The DNS protocols ({ tcp, udp }) whose flows no rule has NATed yet.
+	// A rule that matches one of them (tcp dport, meta l4proto udp) takes
+	// only part of the network's DNS: the other protocol goes on past it,
+	// as a rule for one host leaves the others, and the walk ends once
+	// both are taken.
+	let left = { tcp: true, udp: true };
+	let drop_from = function(set, pr) {
+		for (let p in [ 'tcp', 'udp' ])
+			if (pr[p])
+				delete set[p];
+		return !set.tcp && !set.udp;
+	};
+	// `entry`: the protocols of the flows that come into this chain; `open`:
+	// those still in the base chain (a verdict takes them out of it).
+	walk = function(family, table, chain, scoped, entry, open, depth, seen) {
 		let key = family + ' ' + table + ' ' + chain;
 		if (depth > 16 || seen[key])
-			return false;
+			return;
 		seen = { ...seen, [key]: true };
+		let here = { ...entry };
 		for (let r in (ix.rules[key] || [])) {
 			if (done)
-				return true;
+				return;
+			let pr = {};
+			for (let p in [ 'tcp', 'udp' ])
+				if (here[p] && open[p] && left[p])
+					pr[p] = true;
+			if (!pr.tcp && !pr.udp)
+				return;
 			let sc = scoped, applies = true;
+			let only = function(names, neg) {
+				for (let p in [ 'tcp', 'udp' ])
+					if ((index(names, p) >= 0) == neg)
+						delete pr[p];
+				if (!pr.tcp && !pr.udp)
+					applies = false;
+			};
 			for (let e in r.expr) {
 				if (!applies || done || type(e) != 'object')
 					break;
@@ -371,40 +442,60 @@ function live_redirects(rs, dev) {
 							sc = true;
 						else if (h == neg)
 							applies = false;
+						// A port of TCP's header or UDP's: that protocol's flows only.
+						if (applies && l.payload.protocol != 'th')
+							only([ l.payload.protocol ], false);
 					} else if (type(l) == 'object' && type(l.meta) == 'object' && l.meta.key == 'nfproto') {
 						if ((m.right == 'ipv6') != neg)
 							applies = false;
 					} else if (type(l) == 'object' && type(l.meta) == 'object' && l.meta.key == 'l4proto') {
-						// TCP or UDP or both: DNS either way.
+						let n = l4_names(m.right);
+						if (n == null)
+							sc = true;
+						else
+							only(n, neg);
 					} else {
 						sc = true;
 					}
 				} else if (type(e.jump) == 'object' || type(e.goto) == 'object') {
 					let t = (type(e.jump) == 'object') ? e.jump.target : e.goto.target;
-					if (type(t) == 'string' && walk(family, table, t, sc, depth + 1, seen))
-						return true;
-					if (type(e.goto) == 'object' && !sc)
-						return false;
+					if (type(t) == 'string')
+						walk(family, table, t, sc, pr, open, depth + 1, seen);
+					// A goto does not come back: what it took leaves this chain.
+					if (type(e.goto) == 'object' && !sc && drop_from(here, pr))
+						return;
 				} else if ('dnat' in e || 'redirect' in e) {
 					let to = null;
 					if ('dnat' in e)
 						to = (type(e.dnat) == 'object' && type(e.dnat.addr) == 'string') ? e.dnat.addr : '?';
 					let name = (type(r.comment) == 'string' && length(r.comment))
 						? replace(r.comment, /^!fw4: /, '') : (table + ' ' + chain);
-					push(out, { rule: name, target: to, scoped: sc });
+					let protos = filter([ 'tcp', 'udp' ], (p) => pr[p]);
+					push(out, { rule: name, target: to, scoped: sc || length(protos) < 2, hosts: sc, protos: protos,
+						rest: !sc && !length(filter([ 'tcp', 'udp' ], (p) => left[p] && !pr[p])) });
 					if (!sc) {
-						done = true;
-						return true;
+						drop_from(open, pr);
+						drop_from(here, pr);
+						if (drop_from(left, pr)) {
+							done = true;
+							return;
+						}
 					}
 					break;
-				} else if ('accept' in e || 'drop' in e || 'return' in e) {
+				} else if ('accept' in e || 'drop' in e) {
+					// The base chain's verdict: those flows leave it un-NATed.
+					if (!sc && drop_from(open, pr))
+						return;
 					if (!sc)
-						return 'return' in e ? false : true;
+						drop_from(here, pr);
+					break;
+				} else if ('return' in e) {
+					if (!sc && drop_from(here, pr))
+						return;
 					break;
 				}
 			}
 		}
-		return false;
 	};
 	for (let b in ix.bases) {
 		if (done)
@@ -412,7 +503,7 @@ function live_redirects(rs, dev) {
 		// A NAT chain that accepted a flow without NATing it leaves it to
 		// the next one: each base chain is tried.
 		let parts = split(b.key, ' ');
-		walk(b.family, b.table, parts[2], false, 0, {});
+		walk(b.family, b.table, parts[2], false, { tcp: true, udp: true }, { tcp: true, udp: true }, 0, {});
 	}
 	return out;
 }
@@ -459,7 +550,8 @@ function live_guard(rs) {
 // path, line, ... }, path
 //   'redirect'   a NAT rule of the user's takes it before burrow's (with
 //                rule, target, target_local, and scope 'some' when it
-//                takes only some of it);
+//                takes only some of it, with protocols ['tcp'] or
+//                ['udp'] when that is one protocol's);
 //   'provider'   burrow sends it to the provider's resolver, through the
 //                tunnel (with resolver);
 //   'refused'    burrow refuses it at the router (a variant whose
@@ -509,14 +601,27 @@ function dns_paths(uci, s, rs, claims) {
 			e.target_local = (red.target == null) || private4(red.target);
 			if (red.scoped)
 				e.scope = 'some';
-			let to = (red.target == null) ? 'the router' : red.target;
-			let what = e.target_local
-				? sprintf('your firewall rule "%s" sends it to %s; names it does not know itself go wherever it ' +
-					'forwards them, not necessarily through the tunnel', red.rule, to)
-				: sprintf('your firewall rule "%s" sends it to %s, through the tunnel', red.rule, to);
+			if (red.scoped && !red.hosts)
+				e.protocols = red.protos;
+			let says = function(rd) {
+				let to = (rd.target == null) ? 'the router' : rd.target;
+				let local = (rd.target == null) || private4(rd.target);
+				return local
+					? sprintf('your firewall rule "%s" sends it to %s; names it does not know itself go wherever it ' +
+						'forwards them, not necessarily through the tunnel', rd.rule, to)
+					: sprintf('your firewall rule "%s" sends it to %s, through the tunnel', rd.rule, to);
+			};
+			// What the rest goes to: a later rule that takes all that is
+			// left (a TCP rule after a UDP one), else burrow's own way.
+			let rest = null;
+			for (let i = 1; i < length(reds); i++)
+				if (reds[i].rest === true)
+					rest = reds[i];
+			let which = red.hosts ? 'for some of its hosts' :
+				sprintf('over %s only', join(' and ', map(red.protos, uc)));
 			e.line = red.scoped
-				? sprintf('DNS of %s: for some of its hosts, %s; for the rest, %s', net, what, own_line)
-				: sprintf('DNS of %s: %s', net, what);
+				? sprintf('DNS of %s: %s, %s; for the rest, %s', net, which, says(red), rest ? says(rest) : own_line)
+				: sprintf('DNS of %s: %s', net, says(red));
 		} else {
 			e.path = own;
 			if (own == 'provider')

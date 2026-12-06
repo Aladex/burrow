@@ -6,9 +6,10 @@
 // publish(mode), mode 'boot', 'update' or 'uninstall', under one lock that
 // nothing else is taken inside of (no provider call, no network, no other
 // lock). While the package is being removed (burrow.common uninstall_held
-// and removal_running) every publication is an uninstall one, whatever mode
-// is asked: the removal is final. While a removal is pending (the mark
-// set, its process gone: it failed, or a reboot cut it short) every
+// and removal_state: running) and once its removal has ended well (ended),
+// every publication is an uninstall one, whatever mode is asked: the
+// removal is final. While a removal is pending (the mark set, its process
+// gone and no end recorded: it failed, or a reboot cut it short) every
 // publication is a held one: the claims stay guarded as configured and no
 // engine is admitted, so the networks stay cut off and the router keeps
 // refusing their DNS until the removal is retried or the package kept. In
@@ -132,9 +133,10 @@ const io = {
 	},
 	now: time,
 	// Whether the package is being removed (burrow.common uninstall_held).
-	// Whether the removal that set the mark is still running.
-	removal_running: function() {
-		return _common.removal_running();
+	// Where the removal that set the mark is (burrow.common removal_state):
+	// null, 'running', 'ended' or 'pending'.
+	removal_state: function() {
+		return _common.removal_state();
 	},
 	uninstalling: function() {
 		return _common.uninstall_held();
@@ -876,20 +878,23 @@ let finish;
 function publish_locked(mode, opts) {
 	// The package is being removed: whoever asks while the removal runs
 	// (the hotplug hook's update when netifd sends a stopped tunnel's
-	// ifdown), the publication is the removal's. Nothing is claimed again
-	// and no engine admitted; what is still claimed is released once its
-	// engine is gone, as on uninstall, and the table goes with it.
-	// A removal that is pending and not running (it failed, or the router
-	// rebooted before it was retried) holds instead: what is configured
+	// ifdown), or after it has ended well and before the package manager
+	// has deleted the hook (an interface event in between, or the removal's
+	// own event when the hotplug scripts ahead of the hook are slow), the
+	// publication is the removal's. Nothing is claimed again and no engine
+	// admitted; what is still claimed is released once its engine is gone,
+	// as on uninstall, and the table goes with it.
+	// A removal that is pending (it failed, or the router rebooted before
+	// it was retried: no end recorded, its process gone) holds instead: what is configured
 	// stays guarded, at boot as at an interface event, and no engine is
 	// admitted (one still running is stopped). Its last step, once the
 	// configuration is taken back, is the removal's own (uninstall_last).
 	let pending_removal = false;
 	if (mode != 'uninstall' && io.uninstalling()) {
-		if (io.removal_running())
-			mode = 'uninstall';
-		else
+		if (io.removal_state() == 'pending')
 			pending_removal = true;
+		else
+			mode = 'uninstall';
 	}
 	let uci = cursor();
 	// Unknown state is repaired below (repair_pubstate), never read as none.

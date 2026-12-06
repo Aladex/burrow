@@ -28,7 +28,11 @@
 //   reloaded; then it starts the service again when it is enabled. The old
 //   version's locks and this one's do not see each other. Nothing else is
 //   touched: not a process that only names burrow's files, not the
-//   processes the postinst runs from, and nothing on an install. What a
+//   processes the postinst runs from, and nothing on an install. Once the
+//   old version's processes are gone, before rpcd is reloaded, it runs one
+//   reconcile pass of the new version (burrow-uplink), whether or not the
+//   service is enabled: that pass repairs what an earlier version left
+//   behind (the steering rules on another table than their interface's). What a
 //   process is known by is tagged here, so that the test can only ever find
 //   its own processes, and the waits are shortened.
 // - Run inside the package manager's own wrapper (OpenWrt's default_postinst
@@ -200,6 +204,7 @@ function alive(pid) {
 // without that record, SIGKILL ended it, once the grace had run out. TERMS
 // shows SIGTERM came first.
 const TERMS = TAG + '/terms';
+const UPLINK_FAILS = TAG + '/uplink-fails';
 const DAEMON_EXIT_S = 7;
 const UCODE = getenv('UCODE') || 'ucode';
 const FIFO = TAG + '/fifo';
@@ -226,7 +231,14 @@ function make_programs() {
 	writefile(TAG + '/usr/share/ucode/burrow/job.uc', 'sleep(60000);\n');
 	writefile(TAG + '/usr/share/ucode/burrow/common.uc', '// burrow\n');
 	writefile(TAG + '/usr/bin/burrow-parent', '#!/bin/sh\nsh "$@"\necho "rc=$?"\n');
-	for (let f in [ 'usr/bin/burrow-apply', 'usr/bin/burrow-parent' ])
+	// The reconcile pass records that it ran, and every pid of the old
+	// version still running then, as the stand-in rpcd does. It fails while
+	// UPLINK_FAILS exists.
+	writefile(TAG + '/usr/bin/burrow-uplink', '#!/bin/sh\necho "uplink $*" >> ' + REC + '\n' +
+		'[ -f ' + WATCH + ' ] && for p in $(cat ' + WATCH + '); do ' +
+		'[ -e /proc/$p ] && ! grep -q "^[0-9]* (.*) Z " /proc/$p/stat 2>/dev/null && echo "alive $p" >> ' + REC +
+		'; done\n[ -f ' + UPLINK_FAILS + ' ] && exit 1\nexit 0\n');
+	for (let f in [ 'usr/bin/burrow-apply', 'usr/bin/burrow-parent', 'usr/bin/burrow-uplink' ])
 		chmod(TAG + '/' + f, 0o755);
 	system('rm -f ' + FIFO + '; mkfifo ' + FIFO);
 }
@@ -380,7 +392,7 @@ for (let pkg in PACKAGES) {
 			same(r.calls, [ 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
 		// The core package stops the service on an upgrade first, and starts it
 		// again at the end when it is enabled.
-		let stop = provider ? [] : [ 'burrow stop' ];
+		let stop = provider ? [] : [ 'burrow stop', 'uplink ' ];
 		let start = provider ? [] : [ 'burrow enabled', 'burrow start' ];
 		r = run(script, LIVE + ' PKG_UPGRADE=1', 'configure', true, false);
 		ok(sprintf('%s: so does an opkg upgrade', name),
@@ -392,11 +404,18 @@ for (let pkg in PACKAGES) {
 			r = run(script, LIVE, 'upgrade 0.1.0-r1', true, false);
 			ok('burrow: an "upgrade" argument counts as one too', same(r.calls, [ ...stop, 'rpcd reload', ...start ]),
 				sprintf('%J', r));
+			// A pass that fails does not fail the upgrade: rpcd is reloaded and
+			// the service started all the same.
+			writefile(UPLINK_FAILS, '');
+			r = run(script, LIVE + ' PKG_UPGRADE=1', '', true, false);
+			unlink(UPLINK_FAILS);
+			ok('burrow: a reconcile pass that fails does not fail the upgrade',
+				same(r.calls, [ ...stop, 'rpcd reload', ...start ]) && r.out == 'rc=0', sprintf('%J', r));
 			writefile(DISABLED, '');
 			r = run(script, LIVE + ' PKG_UPGRADE=1', '', true, false);
 			unlink(DISABLED);
 			ok('burrow: an upgrade does not start a service that is not enabled',
-				same(r.calls, [ 'burrow stop', 'rpcd reload', 'burrow enabled' ]) && r.out == 'rc=0', sprintf('%J', r));
+				same(r.calls, [ 'burrow stop', 'uplink ', 'rpcd reload', 'burrow enabled' ]) && r.out == 'rc=0', sprintf('%J', r));
 			// An upgrade with 0.1.x still running: opkg, then apk.
 			for (let how in [ [ 'opkg', LIVE + ' PKG_UPGRADE=1', 'configure' ], [ 'apk', LIVE + ' PKG_UPGRADE=1', '' ] ]) {
 				let f = fakes();
@@ -407,8 +426,8 @@ for (let pkg in PACKAGES) {
 				let left = filter(f.burrow, alive), spared = filter(f.others, alive);
 				let terms = split(trim(readfile(TERMS) || ''), '\n');
 				ok(sprintf('burrow: an %s upgrade stops the service, ends every process of the old version ' +
-					'before rpcd is reloaded, then starts the service', how[0]), started &&
-					same(r.calls, [ 'burrow stop', 'rpcd reload', 'burrow enabled', 'burrow start' ]) && length(left) == 0,
+					'before one reconcile pass of the new one and the reload of rpcd, then starts the service', how[0]), started &&
+					same(r.calls, [ 'burrow stop', 'uplink ', 'rpcd reload', 'burrow enabled', 'burrow start' ]) && length(left) == 0,
 					sprintf("%J", { started: started, down: map(down, (x) => index([ ...f.burrow, ...f.others ], x)), calls: r.calls,
 						left: map(left, (x) => [ x, split(readfile('/proc/' + x + '/stat') || '', ' ')[2], cmdline(x) ]) }));
 				ok('SIGTERM first: the worker ends on it, and the daemon that ignores it gets SIGKILL after it',

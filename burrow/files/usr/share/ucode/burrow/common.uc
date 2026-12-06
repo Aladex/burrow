@@ -2151,10 +2151,7 @@ function hold_for_uninstall() {
 	return atomic_write(UNINSTALL_MARK, sprintf('%J\n', { at: time(), owner: owner_self() }));
 }
 
-// Whether the removal that set the mark is still running: its process,
-// in this boot. A mark that cannot be read, or one of an older version
-// (a bare time), names none: the removal is pending, not running.
-function removal_running() {
+function read_mark() {
 	let raw = readfile(UNINSTALL_MARK);
 	let m = null;
 	try {
@@ -2162,7 +2159,38 @@ function removal_running() {
 	} catch (e) {
 		m = null;
 	}
-	return type(m) == 'object' && owner_alive(m.owner);
+	return (type(m) == 'object') ? m : null;
+}
+
+// The removal's last step, once everything is taken back: the mark says
+// the removal ended well, so that a publication after it (an interface
+// event before the package manager deletes the hook, the removal's own
+// event when the hotplug scripts ahead of the hook are slow) is the
+// removal's again and loads nothing. Bool.
+function end_removal() {
+	let m = read_mark();
+	if (m == null)
+		return false;
+	return atomic_write(UNINSTALL_MARK, sprintf('%J\n', { ...m, ended: time() }));
+}
+
+// Where the removal that set the mark is: null (no mark), 'ended' (its
+// last step recorded that it went through), 'running' (its process, in
+// this boot), or 'pending': it failed, or a reboot cut it short. A mark
+// that cannot be read, or one of an older version (a bare time), is
+// pending.
+function removal_state() {
+	if (!uninstall_held())
+		return null;
+	let m = read_mark();
+	if (m != null && m.ended != null)
+		return 'ended';
+	return (m != null && owner_alive(m.owner)) ? 'running' : 'pending';
+}
+
+// Whether the removal that set the mark is still running.
+function removal_running() {
+	return removal_state() == 'running';
 }
 
 // ── Accounts on disk ─────────────────────────────────────────────────────
@@ -2589,7 +2617,7 @@ return {
 	uid_holder, uid_scan, UID_SCANS, owner_why, chown_remedy,
 	private_path, PRIVATE_DIR, private_quiet, private_found, private_heard, private_check, lock_refused, own_plain,
 	norm_path, in_private, dir_refusal, dir_usable, opener, open_own, read_own, drop_old_run_files, pause, ubus_timeout,
-	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall, removal_running, self_uid,
+	UNINSTALL_MARK, RPC_WRITE_LOCK, uninstall_held, hold_for_uninstall, removal_running, removal_state, end_removal, self_uid,
 	ACCOUNTS_DIR, ACCOUNTS_DELETED, account_hold_path, deleted_accounts, account_dead, account_hold_token,
 	account_write_allowed, open_removal_pass, close_removal_pass,
 	account_provider, provider_accounts, account_tier_path, account_tier, write_account_tier, forget_account_tier,

@@ -67,8 +67,18 @@ if (length(ARGV) > 0 && ARGV[0] == '--uninstall') {
 	// Last, the guard table once more (burrow.process uninstall_last): an
 	// interface event of the steps above (the engine's TUN gone, netifd's
 	// reload) runs a publication of its own, and none may leave the table
-	// loaded behind the removal.
+	// loaded behind the removal; one after it neither (end_removal below).
 	let last = require('burrow.process').uninstall_last();
+	// The removal went through (every step, the configuration's reloads
+	// included): the mark says so before this process exits, so that a
+	// publication after it (an interface event before the package manager
+	// deletes the hook) is the removal's and loads nothing. A removal that
+	// failed anywhere leaves the mark as it is: pending once this process
+	// is gone, and its publications hold. A mark that cannot say it fails
+	// the removal: it would read as pending, and its publications would
+	// guard again what the configuration still names.
+	if (last.ok && res.ok && !_common.end_removal())
+		last = { ok: false, error: 'the end of the removal could not be recorded in ' + _common.UNINSTALL_MARK };
 	q.release();
 	if (!last.ok)
 		fail(last.error);

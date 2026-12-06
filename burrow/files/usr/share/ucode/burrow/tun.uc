@@ -116,13 +116,15 @@ function rec_dir_why(make) {
 		mkdir(d, 0o700);
 	}
 	let me = io.uid();
+	if (me == null)
+		return 'this process\'s user cannot be told';
 	for (let p in [ top, d ]) {
 		let s = lstat(p);
 		if (s == null)
 			return p + ' is not there';
 		if (s.type != 'directory')
 			return p + ' is not a directory';
-		if (me == null || s.uid != me)
+		if (s.uid != me)
 			return p + ' is not this process\'s user\'s';
 	}
 	let m = lstat(d).mode & 0o7777;

@@ -278,8 +278,11 @@ PUB.io.delete_tun = function(dev) { push(svc_calls, 'deltun ' + dev); return tru
 PUB.io.forget_tun = function(iface) { push(svc_calls, 'forget ' + iface); return true; };
 let removal_held = false;    // the package's removal hold (burrow.common uninstall_held)
 PUB.io.uninstalling = () => removal_held;
-let removal_alive = true;    // the removal that set the hold still runs (burrow.common removal_running)
-PUB.io.removal_running = () => removal_alive;
+// Where the removal that set the hold is (burrow.common removal_state):
+// 'running', 'ended' (its last step recorded that it went through) or
+// 'pending' (failed, or cut short by a reboot).
+let removal_now = 'running';
+PUB.io.removal_state = () => removal_held ? removal_now : null;
 PUB.io.stop_deadline_ms = 300;
 
 const TUNNEL_DIR = getenv('BURROW_TUNNEL_DIR');
@@ -709,6 +712,16 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 		length(locals_asked) > 0 && locals_asked[-1].data === dump &&
 		index(locals_asked[-1].extra || [], 'eth1') >= 0, locals_asked[-1]);
 	ok('and the batch passes the check against its model', length(G.check(loads[-1])) == 0, G.check(loads[-1]));
+	// The devices of the engine's envelope (what its own packets leave by,
+	// besides the bound device) are uplinks as well.
+	put_intent('pv_main', ready_intent('pv_main', { dns4: '94.140.14.14',
+		envelope: [ { dev: 'wwan0', addr: '185.199.0.10', port: 443 } ] }));
+	PUB.publish('update');
+	ok('an engine\'s envelope devices are uplinks too', length(locals_asked) > 0 &&
+		index(locals_asked[-1].extra || [], 'wwan0') >= 0 && index(locals_asked[-1].extra || [], 'eth1') >= 0,
+		locals_asked[-1]);
+	put_intent('pv_main', ready_intent('pv_main', { dns4: '94.140.14.14' }));
+	PUB.publish('update');
 	let n = nft_loads();
 	PUB.publish('update');
 	ok('unchanged local networks: nothing loaded', nft_loads() == n);
@@ -1103,11 +1116,14 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	PUB.publish('uninstall');
 	ok('uninstall: the engine is stopped and the service deleted', procd.pv_main == null && has_call('delete'), svc_calls);
 
-	// The removal is final. Once the package is being removed, a
-	// publication asked for afterwards (the hotplug hook's update when
-	// netifd sends the tunnel's ifdown, a boot) claims nothing again, the
-	// instance still enabled and listing its network.
+	// The removal is final. Once the package's removal has ended well (its
+	// process gone, the end recorded on the mark), a publication asked for
+	// afterwards (the hotplug hook's update when netifd sends the tunnel's
+	// ifdown, an interface event before the package manager deletes the
+	// hook, a boot) claims nothing again, the instance still enabled and
+	// listing its network.
 	removal_held = true;
+	removal_now = 'ended';
 	for (let m in [ 'update', 'boot' ]) {
 		r = PUB.publish(m);
 		ok('after the removal, a publication asked as ' + m + ' claims nothing again: no table, no engine',
@@ -1115,6 +1131,7 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 			[ r, kernel, procd ]);
 	}
 	removal_held = false;
+	removal_now = 'running';
 
 	// The hold set while the engine runs, and the hook's update first
 	// (before the removal's own publication): it is a removal's publication.
@@ -1145,6 +1162,17 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	r = PUB.publish('update');
 	ok('and a hook\'s update after it changes nothing: nothing claimed, no engine',
 		r.ok && kernel == null && procd.pv_main == null && !pubstate().published, [ r, kernel ]);
+	// The removal has ended well and its process is gone, the package's
+	// files still there: an interface event's update and a boot load
+	// nothing, every time.
+	removal_now = 'ended';
+	for (let m in [ 'update', 'boot', 'update' ]) {
+		r = PUB.publish(m);
+		ok('after a removal that ended well, a publication asked as ' + m + ' loads no table and starts no engine',
+			r.ok && r.mode == 'uninstall' && kernel == null && procd.pv_main == null && !pubstate().published,
+			[ r, kernel, procd ]);
+	}
+	removal_now = 'running';
 
 	// No activation is committed during the removal.
 	reset();
@@ -1171,7 +1199,7 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	PUB.publish('update');
 	ok('pending removal: before it the engine runs', procd.pv_main != null && pub('br-guest', 'pv_main'), procd);
 	removal_held = true;
-	removal_alive = false;
+	removal_now = 'pending';
 	r = PUB.publish('update');
 	let dns_guard = (k) => has(k, 'set protect_dns_devs {\n\t\ttype ifname\n\t\telements = { "br-guest" }');
 	ok('pending removal, the hook\'s update: held, not the removal\'s: the engine stopped, the guest guarded',
@@ -1190,7 +1218,7 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	ok('pending removal, after a reboot: the guest\'s DNS is refused at the router (guarded, no resolver yet)',
 		dns_guard(kernel), kernel);
 	// The removal retried: its process runs; its own publication releases.
-	removal_alive = true;
+	removal_now = 'running';
 	put_intent('pv_main', { run: false, teardown: 'delete' });
 	r = PUB.publish('uninstall');
 	ok('the removal retried: its publication releases and deletes the table', r.ok && kernel == null, [ r, kernel ]);
@@ -1216,6 +1244,35 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	ok('and nft\'s complaint about the table not loaded yet is not passed on: its reads are quiet',
 		length(filter(calls, (c) => c[0] == 'list')) >= 1 && length(filter(calls, (c) => c[0] == 'list')) ==
 		length(filter(quiet_reads, (q) => index(q, 'list ') == 0)), [ calls, quiet_reads ]);
+	// The activation's look for the epoch's counter in the kernel is a
+	// quiet read too: a counter not there yet is an answer, not an error.
+	dump = saved;
+	reset();
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	let ps0 = pubstate();
+	calls = [];
+	quiet_reads = [];
+	PUB.commit_activation('main', ps0.instances.main.last_safe_claims, 'pv_main', ps0.epoch);
+	let counter_reads = filter(calls, (c) => c[0] == 'list' && c[1] == 'counter');
+	ok('the activation\'s read of the epoch counter is quiet', length(counter_reads) >= 1 &&
+		length(counter_reads) == length(filter(quiet_reads, (q) => index(q, 'list counter ') == 0)), [ calls, quiet_reads ]);
+	// A quiet run discards what the command says on its standard error,
+	// as the boot step's `ip` and the publisher's `nft` are run.
+	let qf = STATE + '/quiet-probe.uc';
+	writefile(qf, "let C = require('burrow.common');\n" +
+		"let r = C.run_quiet([ 'sh', '-c', 'echo complaint-q >&2; echo out; exit 3' ]);\n" +
+		"let i = C.run_ip_quiet([ 'route', 'show', 'table', '4242424' ]);\n" +
+		"print(r.code, ' ', trim(r.stdout), ' ', i.code != 0, '\\n');\n");
+	let qp = popen((getenv('UCODE') || 'ucode') + ' ' + (getenv('PVT_UCODE_L') || '') + ' -- ' + qf + ' 2>&1', 'r');
+	let qout = qp ? trim(qp.read('all') || '') : '';
+	if (qp)
+		qp.close();
+	unlink(qf);
+	ok('a quiet run: its standard error discarded, its output and its status kept',
+		qout == '3 out true', qout);
+	dump = null;
 	config({ main: { ...MAIN, source_network: [ 'guest', 'wan' ] } });
 	reset();
 	r = PUB.publish('boot');

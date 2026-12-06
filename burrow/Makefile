@@ -428,6 +428,7 @@ if [ "$$upgrade" = 1 ]; then
 		[ -n "$$pids" ] && kill -KILL $$pids 2>/dev/null
 		drain 2
 	fi
+	[ -x "$${bin}uplink" ] && "$${bin}uplink" >/dev/null 2>&1
 fi
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
 if [ "$$upgrade" = 1 ] && [ -x /etc/init.d/burrow-tunnel ] && ! /etc/init.d/burrow-tunnel enabled; then

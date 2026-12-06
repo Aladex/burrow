@@ -509,7 +509,10 @@ for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev
 			sh('mkdir -p ' + W + '/elsewhere-top/tun-rules && chmod 0700 ' + W + '/elsewhere-top/tun-rules && ln -s ' +
 				W + '/elsewhere-top ' + W + '/tunnel');
 		} ],
-		[ 'another user\'s', function() { sh('mkdir -p ' + RD + ' && chmod 0700 ' + RD); T.io.uid = () => UID + 4242; } ]
+		[ 'another user\'s', function() { sh('mkdir -p ' + RD + ' && chmod 0700 ' + RD); T.io.uid = () => UID + 4242; } ],
+		[ 'of a user this process cannot tell', function() { sh('mkdir -p ' + RD + ' && chmod 0700 ' + RD); T.io.uid = () => null; } ],
+		[ 'mode 0500 (less than the owner\'s 0700)', function() { sh('mkdir -p ' + RD + ' && chmod 0700 ' + RD); },
+			function() { sh('chmod 0500 ' + RD); } ]
 	]) {
 		reset();
 		sh('rm -rf ' + W + '/elsewhere');
@@ -517,6 +520,8 @@ for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev
 		sh('mkdir -p ' + W + '/elsewhere');
 		forged();
 		writefile(RD + '/pv_two.json', sprintf('%J', { src: '172.16.219.5', table: 102 }));
+		if (c[2])
+			c[2]();
 		logs = [];
 		// A rule of the protocol in another table: what a forged record
 		// would have taken out.
@@ -531,7 +536,7 @@ for (let c in [ [ 'tuntap add', 'DEVICE_FAILED', 'tuntap add' ], [ 'link set dev
 			length(filter(K.rules, (x) => x.src == '172.16.219.5')) == 1 && length(K.rules) == before &&
 			readfile(RD + '/pv_two.json') != null, [ K.rules, K.log ]);
 		T.io.uid = real_uid;
-		sh('rm -rf ' + RD + ' ' + W + '/elsewhere ' + W + '/elsewhere-top ' + W + '/tunnel');
+		sh('chmod 0700 ' + RD + ' 2>/dev/null; rm -rf ' + RD + ' ' + W + '/elsewhere ' + W + '/elsewhere-top ' + W + '/tunnel');
 	}
 }
 

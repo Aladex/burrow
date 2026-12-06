@@ -344,6 +344,7 @@ function dns_of(st_) {
 	return (type(st_.dns) == 'array') ? st_.dns : [];
 }
 let RS = null;
+const real_ruleset = ST.process_io.ruleset;
 ST.process_io.ruleset = () => RS;
 // burrow's table as the kernel lists it: the devices whose DNS it guards,
 // their resolvers; `fallback`: the minimal table (no protect_dns_devs).
@@ -401,7 +402,8 @@ function rs_of(guarded, resolver, rules, extra) {
 		length(d) == 1 && d[0].net == 'guest' && d[0].path == 'provider' && d[0].resolver == '94.140.15.15' &&
 		index(d[0].line, 'through the tunnel') >= 0 && index(d[0].line, 'only the router knows') >= 0, d);
 	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.15.15' }, [ { comment: '!fw4: Force-DNS-guest',
-		expr: [ { match: { op: '==', left: { meta: { key: 'nfproto' } }, right: 'ipv4' } }, dport(53, 'udp'),
+		expr: [ { match: { op: '==', left: { meta: { key: 'nfproto' } }, right: 'ipv4' } },
+			{ match: { op: '==', left: { meta: { key: 'l4proto' } }, right: { set: [ 'tcp', 'udp' ] } } }, dport(53),
 			{ counter: { packets: 0, bytes: 0 } }, dnat('192.168.1.1') ] } ]);
 	d = dns_of(st());
 	ok('fw4\'s Force-DNS to a local resolver comes first: named, its target, and where internet names then go',
@@ -471,7 +473,114 @@ function rs_of(guarded, resolver, rules, extra) {
 			dport(53), dnat('192.168.1.1') ] } ]);
 	d = dns_of(st());
 	ok('a rule for one host: said as taking some of it, and where the rest goes', d[0].path == 'redirect' &&
-		d[0].scope == 'some' && index(d[0].line, 'for some of its hosts') >= 0 && index(d[0].line, '94.140.14.14') >= 0, d);
+		d[0].scope == 'some' && d[0].protocols == null && index(d[0].line, 'for some of its hosts') >= 0 && index(d[0].line, '94.140.14.14') >= 0, d);
+
+	// A rule for one protocol takes some of the network's DNS: the other
+	// protocol's lookups go on, to the provider or refused. Whichever way the
+	// protocol is matched: by the port's header, by meta l4proto (a name, a
+	// number, a set, a negation), or by the rule that jumps to the redirect.
+	let l4 = (op, right) => ({ match: { op: op, left: { meta: { key: 'l4proto' } }, right: right } });
+	let one_proto = [
+		[ 'tcp dport 53 alone', [ dport(53, 'tcp'), { redirect: null } ], 'tcp' ],
+		[ 'udp dport 53 alone', [ dport(53, 'udp'), dnat('192.168.1.1') ], 'udp' ],
+		[ 'meta l4proto tcp, th dport 53', [ l4('==', 'tcp'), dport(53), dnat('192.168.1.1') ], 'tcp' ],
+		[ 'meta l4proto 17, th dport 53', [ l4('==', 17), dport(53), dnat('192.168.1.1') ], 'udp' ],
+		[ 'meta l4proto { udp }, th dport 53', [ l4('==', { set: [ 'udp' ] }), dport(53), dnat('192.168.1.1') ], 'udp' ],
+		[ 'meta l4proto != udp, th dport 53', [ l4('!=', 'udp'), dport(53), dnat('192.168.1.1') ], 'tcp' ]
+	];
+	for (let c in one_proto) {
+		RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.14.14' }, [ { comment: '!fw4: ' + c[0], expr: c[1] } ]);
+		d = dns_of(st());
+		ok('a rule for one protocol (' + c[0] + '): named, and said as taking some of it, by its protocol',
+			d[0].path == 'redirect' && d[0].rule == c[0] && d[0].scope == 'some' && length(d[0].protocols) == 1 &&
+			d[0].protocols[0] == c[2] && index(d[0].line, 'over ' + uc(c[2]) + ' only') >= 0 &&
+			index(d[0].line, 'for some of its hosts') < 0, d);
+	}
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: both', expr: [ l4('==', { set: [ 'tcp', 'udp' ] }), dport(53),
+		dnat('192.168.1.1') ] } ]);
+	d = dns_of(st());
+	ok('a rule for both protocols takes all of it', d[0].rule == 'both' && d[0].scope == null, d);
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: udp', expr: [ dport(53, 'udp'), dnat('192.168.1.1') ] },
+		{ comment: '!fw4: tcp', expr: [ dport(53, 'tcp'), dnat('192.168.1.1') ] } ]);
+	d = dns_of(st());
+	ok('a rule for UDP and one for TCP: the first named, over UDP only, and the TCP one for the rest',
+		length(d) == 1 && d[0].rule == 'udp' && d[0].scope == 'some' && index(d[0].line, 'over UDP only') >= 0 &&
+		index(d[0].line, 'for the rest, your firewall rule "tcp"') >= 0 && index(d[0].line, 'refused') < 0, d);
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: tcp only', expr: [ dport(53, 'tcp'), { redirect: null } ] } ]);
+	d = dns_of(st());
+	ok('a rule for TCP alone: over TCP only, and UDP the way burrow sends it (refused, no resolver)',
+		index(d[0].line, 'over TCP only') >= 0 && index(d[0].line, 'for the rest, refused at the router') >= 0, d);
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: tcp only', expr: [ dport(53, 'tcp'), { accept: null } ] },
+		{ comment: '!fw4: the rest', expr: [ dport(53), dnat('192.168.1.1') ] } ]);
+	d = dns_of(st());
+	ok('an accept for TCP alone leaves UDP to the next rule', d[0].rule == 'the rest' && d[0].scope == 'some', d);
+	RS = [ { metainfo: { version: '1.1.1', json_schema_version: 1 } }, ...burrow_t([ 'br-guest' ], {}),
+		{ table: { family: 'inet', name: 'fw4', handle: 9 } },
+		{ chain: { family: 'inet', table: 'fw4', name: 'dstnat', handle: 1, type: 'nat', hook: 'prerouting', prio: -100,
+			policy: 'accept' } },
+		{ chain: { family: 'inet', table: 'fw4', name: 'dns_tcp', handle: 2 } },
+		{ rule: { family: 'inet', table: 'fw4', chain: 'dstnat', handle: 3, expr: [ iif('br-guest'), dport(53, 'tcp'),
+			{ jump: { target: 'dns_tcp' } } ] } },
+		{ rule: { family: 'inet', table: 'fw4', chain: 'dns_tcp', handle: 4, comment: '!fw4: by a jump',
+			expr: [ dnat('192.168.1.1') ] } } ];
+	d = dns_of(st());
+	ok('a jump for TCP alone into a chain that redirects: said as taking some of it',
+		d[0].rule == 'by a jump' && d[0].scope == 'some', d);
+
+	// Shapes of the kernel's NAT rules the status follows as the kernel does.
+	let nat_t = (fam, tname, rules) => {
+		let out = [ { table: { family: fam, name: tname, handle: 20 } },
+			{ chain: { family: fam, table: tname, name: 'pre', handle: 1, type: 'nat', hook: 'prerouting', prio: -100,
+				policy: 'accept' } } ];
+		let h = 30;
+		for (let c in rules[0])
+			push(out, { chain: { family: fam, table: tname, name: c, handle: h++ } });
+		for (let r in rules[1])
+			push(out, { rule: { family: fam, table: tname, chain: r[0], handle: h++, comment: r[1], expr: r[2] } });
+		return out;
+	};
+	let with_nat = (extra) => [ { metainfo: { version: '1.1.1', json_schema_version: 1 } },
+		...burrow_t([ 'br-guest' ], { 'br-guest': '94.140.14.14' }), ...extra ];
+	// A goto does not come back: the rules after it in the calling chain
+	// are not read for what the chain it went to let through.
+	RS = with_nat(nat_t('inet', 'mine', [ [ 'nothing' ], [
+		[ 'pre', null, [ dport(53), { goto: { target: 'nothing' } } ] ],
+		[ 'pre', '!fw4: after the goto', [ dport(53), dnat('192.168.1.1') ] ] ] ]));
+	d = dns_of(st());
+	ok('a goto into a chain that redirects nothing: the rule after it is never reached, the provider has it',
+		d[0].path == 'provider', d);
+	// A jump comes back, unless the chain it went to accepts.
+	RS = with_nat(nat_t('inet', 'mine', [ [ 'acc' ], [
+		[ 'pre', null, [ dport(53), { jump: { target: 'acc' } } ] ],
+		[ 'acc', null, [ { accept: null } ] ],
+		[ 'pre', '!fw4: after the jump', [ dport(53), dnat('192.168.1.1') ] ] ] ]));
+	d = dns_of(st());
+	ok('a jump into a chain that accepts: the rule after the jump is never reached', d[0].path == 'provider', d);
+	RS = with_nat(nat_t('inet', 'mine', [ [ 'ret' ], [
+		[ 'pre', null, [ dport(53), { jump: { target: 'ret' } } ] ],
+		[ 'ret', null, [ { return: null } ] ],
+		[ 'pre', '!fw4: after the return', [ dport(53), dnat('192.168.1.1') ] ] ] ]));
+	d = dns_of(st());
+	ok('a jump into a chain that returns: the rule after the jump takes it', d[0].rule == 'after the return', d);
+	// iptables-nft writes its NAT chains into an ip table.
+	RS = with_nat(nat_t('ip', 'nat', [ [], [ [ 'pre', null, [ dport(53, 'udp'), { redirect: null } ] ],
+		[ 'pre', null, [ dport(53, 'tcp'), { redirect: null } ] ] ] ]));
+	d = dns_of(st());
+	ok('a redirect in an ip table (iptables-nft), named by its table and chain', d[0].path == 'redirect' &&
+		d[0].rule == 'nat pre' && index(d[0].line, 'for the rest, your firewall rule "nat pre"') >= 0, d);
+	// A device match with a wildcard holds the device.
+	RS = with_nat(nat_t('inet', 'mine', [ [], [ [ 'pre', '!fw4: bridges', [ iif('br-*'), dport(53), dnat('192.168.1.1') ] ],
+		[ 'pre', '!fw4: none', [ iif('eth*'), dport(53), dnat('192.168.1.2') ] ] ] ]));
+	d = dns_of(st());
+	ok('a device match br-* holds br-guest; eth* does not', d[0].rule == 'bridges' && d[0].scope == null, d);
+	// The device the guard has (the published claim's), not the one the
+	// configuration gives for the network.
+	edit((ps, i) => { i.last_safe_claims = [ { net: 'guest', dev: 'br-guest2' } ]; });
+	RS = with_nat(nat_t('inet', 'mine', [ [], [ [ 'pre', '!fw4: the old bridge', [ iif('br-guest'), dport(53), dnat('192.168.1.1') ] ],
+		[ 'pre', '!fw4: the claimed bridge', [ iif('br-guest2'), dport(53), dnat('192.168.1.2') ] ] ] ]));
+	d = dns_of(st());
+	ok('the status asks about the device the network is claimed on', d[0].rule == 'the claimed bridge', d);
+	edit((ps, i) => { i.last_safe_claims = CLAIMS; });
 
 	// burrow's own part, as the kernel has it.
 	config({ vpn_dns: 'off' });
@@ -511,6 +620,57 @@ function rs_of(guarded, resolver, rules, extra) {
 	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.14.14' });
 	d = dns_of(st());
 	ok('one entry per source network', length(d) == 2 && d[0].net == 'guest' && d[1].net == 'lan', d);
+	RS = null;
+}
+
+// ── how the ruleset is read ───────────────────────────────────────────────
+// Beside another package's large set the listing must stay small: every
+// table tersely (no elements of named sets), burrow's own by name in full.
+{
+	let asked = [];
+	let terse = null, own = null;
+	ST.process_io.nft_json = function(args) {
+		push(asked, join(' ', args));
+		return (args[0] == '-t') ? terse : own;
+	};
+	let meta = { metainfo: { version: '1.1.1', json_schema_version: 1 } };
+	let full = burrow_t([ 'br-guest' ], { 'br-guest': '94.140.14.14' });
+	let bare = map(full, (o) => {
+		let k = keys(o)[0];
+		let v = { ...o[k] };
+		delete v.elem;
+		return { [k]: v };
+	});
+	let foreign = [ { table: { family: 'inet', name: 'adblock', handle: 7 } },
+		{ set: { family: 'inet', table: 'adblock', name: 'blocked', type: 'ipv4_addr', handle: 1 } } ];
+	terse = [ meta, ...foreign, ...bare, ...fw4([ [ dport(53, 'tcp'), { redirect: null } ] ]) ];
+	own = [ meta, ...full ];
+	let rs = call(real_ruleset, ST.process_io);
+	ok('the ruleset is read tersely, then burrow\'s table by name, and nothing else',
+		join('|', asked) == '-t list ruleset|list table inet burrow', asked);
+	ok('burrow\'s sets come with their elements, once each, and the other tables stay as listed',
+		type(rs) == 'array' && length(filter(rs, (o) => o.metainfo != null)) == 1 &&
+		length(filter(rs, (o) => o.table && o.table.name == 'burrow')) == 1 &&
+		length(filter(rs, (o) => o.set && o.set.table == 'burrow' && o.set.elem == null)) == 0 &&
+		length(filter(rs, (o) => o.set && o.set.name == 'blocked')) == 1 &&
+		length(filter(rs, (o) => o.rule && o.rule.table == 'fw4')) == 2, rs);
+	RS = rs;
+	healthy();
+	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready', dns4: '94.140.14.14' });
+	config({ vpn_dns: 'adguard' });
+	let d = dns_of(st());
+	ok('so read, the status still knows burrow\'s resolver and the user\'s rule',
+		d[0].path == 'redirect' && index(d[0].line, 'the provider\'s resolver 94.140.14.14') >= 0, d);
+	asked = [];
+	terse = [ meta, ...foreign ];
+	rs = call(real_ruleset, ST.process_io);
+	ok('no burrow table: one read only', length(asked) == 1 && length(rs) == 3, [ asked, rs ]);
+	terse = [ meta, ...foreign, ...bare ];
+	own = null;
+	ok('burrow\'s table listed but not readable by name: cannot be told', call(real_ruleset, ST.process_io) == null);
+	terse = null;
+	asked = [];
+	ok('the terse listing fails: cannot be told, and nothing more is asked', call(real_ruleset, ST.process_io) == null && length(asked) == 1, asked);
 	RS = null;
 }
 

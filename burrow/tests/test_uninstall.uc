@@ -678,18 +678,23 @@ function nothing_owed() {
 		let out = p ? trim(p.read('all') || '') : '';
 		if (p)
 			p.close();
+		let mark = readfile(ROT.UNINSTALL_MARK);
+		let state = C.removal_state();
 		unlink(cfgfile);
 		unlink(UBUS_OK);
 		unlink(ROT.UNINSTALL_MARK);
-		return { out: out, calls: split(trim(readfile(rec) || ''), '\n') };
+		return { out: out, calls: split(trim(readfile(rec) || ''), '\n'), mark: mark, state: state };
 	};
 	let r = run(false);
+	ok('a removal that went through records its end on the mark: what publishes after it is the removal\'s',
+		r.state == 'ended', r);
 	ok('the removal publishes once more last, after the process tunnels and the configuration',
 		join(' ', r.calls) == 'uninstall:configured last:clean' && match(r.out, /"uninstalled": true/) &&
 		match(r.out, /rc=0$/), r);
 	r = run(true);
 	ok('a last publication that fails fails the removal, saying why', match(r.out, /"uninstalled": false/) &&
 		index(r.out, 'nft refused') >= 0 && match(r.out, /rc=1$/), r);
+	ok('a removal that failed records no end: pending once its process is gone', r.state == 'pending', r);
 	system('rm -rf ' + fake + ' ' + rec);
 }
 
@@ -1267,7 +1272,20 @@ for (let each in [ 'firewall', 'network' ]) {
 	writefile(ROT.UNINSTALL_MARK, '{ broken');
 	ok('a hold that cannot be read: held, not running', C.uninstall_held() && !C.removal_running());
 	unlink(ROT.UNINSTALL_MARK);
-	ok('no hold: neither', !C.uninstall_held() && !C.removal_running());
+	ok('no hold: neither', !C.uninstall_held() && !C.removal_running() && C.removal_state() == null);
+	// The removal's last step records that it went through: from then on
+	// the mark reads as ended, its process gone or not.
+	C.hold_for_uninstall();
+	ok('a hold set by this process reads as running', C.removal_state() == 'running');
+	ok('the end recorded', C.end_removal() === true && C.removal_state() == 'ended', readfile(ROT.UNINSTALL_MARK));
+	let e = json(readfile(ROT.UNINSTALL_MARK));
+	writefile(ROT.UNINSTALL_MARK, sprintf('%J\n', { ...e, owner: { ...e.owner, boot_id: 'another-boot' } }));
+	ok('an ended removal whose process is gone (a reboot even) reads as ended, not pending',
+		C.removal_state() == 'ended' && !C.removal_running());
+	writefile(ROT.UNINSTALL_MARK, sprintf('%J\n', { at: e.at, owner: { ...e.owner, boot_id: 'another-boot' } }));
+	ok('with no end recorded and its process gone: pending', C.removal_state() == 'pending');
+	unlink(ROT.UNINSTALL_MARK);
+	ok('no mark: no end can be recorded', C.end_removal() === false && !C.uninstall_held());
 }
 
 unlink(FW_LOG);

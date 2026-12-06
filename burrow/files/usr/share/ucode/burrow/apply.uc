@@ -154,6 +154,10 @@ function write_relay(uci, iface, server, peer, s, entry, basis, zone) {
 		uci.delete('network', iface, 'ip4table');
 		uci.delete('network', iface, 'ip6table');
 	}
+	// The steering rules name the table the interface's routes are in: they
+	// go with it in the same commit. A rotation writes the table from the
+	// saved settings and runs no routing enforcement.
+	_routing.align_steer_tables(uci, iface);
 
 	if (s.mtu)
 		uci.set('network', iface, 'mtu', '' + s.mtu);

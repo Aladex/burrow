@@ -703,6 +703,11 @@ function uplink_reconcile(uci) {
 			// and disabled ones (which lose theirs) included. Bring_up keeps
 			// them current for every package ifup; this covers the instances
 			// no package ifup has touched since this version was installed.
+			// With them the steering rules are brought to the table their
+			// interface's routes are in (routing align_steer_tables): a router
+			// an earlier version left with the two apart is repaired by the
+			// first pass after the upgrade, with one netifd reload and no
+			// restart of the interface.
 			// Each under that instance's lock, committed before it is let
 			// go: a deletion of the instance can then not land between
 			// reading its settings and writing its guard, which would leave
@@ -714,9 +719,15 @@ function uplink_reconcile(uci) {
 			for (let n in _common.list_instances(uci))
 				_registration.with_instance(n, function() {
 					_apply.reread(uci);
-					if (uci.get('burrow', n) != null && !_tunnel.is_process(uci, n) &&
-					    _routing.reconcile_endpoint_guard(uci, load_settings(uci, n)))
-						commit_pending(uci);
+					if (uci.get('burrow', n) != null && !_tunnel.is_process(uci, n)) {
+						let s = load_settings(uci, n);
+						let c = _routing.reconcile_endpoint_guard(uci, s);
+						let ifn = _common.validate_interface(s.interface);
+						if (ifn && _routing.align_steer_tables(uci, ifn))
+							c = true;
+						if (c)
+							commit_pending(uci);
+					}
 					return null;
 				}, _registration.io.tick_wait_ms);
 			for (let n in _common.list_instances(uci))
