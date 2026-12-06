@@ -980,18 +980,58 @@ function find_managed_rules(uci, sectype, role, iface) {
 	return out;
 }
 
+// A steered network's lookup rule names the table its tunnel's routes are in,
+// and those are in the interface's ip4table (ip6table for IPv6): a rule that
+// names any other table sends the network past the tunnel. Bring every
+// stamped lookup rule of `iface` to the interface's table, and its stamped
+// bypass routes with it, registering a named table netifd has to resolve.
+// Nothing else is touched, and an interface without a table of its own is
+// left alone. Called where the interface's table is written without the
+// routing enforcement (a connect, a rotation), so the two are committed
+// together, and by the daemon's reconcile pass, which repairs a router an
+// earlier version left with them apart. Returns true on change.
+function align_steer_tables(uci, iface) {
+	let changed = false;
+	for (let x in [ [ 'rule', 'steer_lookup', 'ip4table' ], [ 'rule6', 'steer_v6_lookup', 'ip6table' ] ]) {
+		let t = uci.get('network', iface, x[2]);
+		if (t == null)
+			continue;
+		let rs = find_managed_rules(uci, x[0], x[1], iface);
+		if (length(rs))
+			ensure_rt_table(t);
+		for (let r in rs)
+			if (uci.get('network', r.section, 'lookup') != t) {
+				uci.set('network', r.section, 'lookup', t);
+				changed = true;
+			}
+	}
+	let t4 = uci.get('network', iface, 'ip4table');
+	if (t4 != null) {
+		let stale = [];
+		uci.foreach('network', 'route', function(sec) {
+			if (sec[MARK] == '1' && sec[ROLE] == 'steer_local' && sec.burrow_iface == iface && sec.table != t4)
+				push(stale, sec['.name']);
+		});
+		for (let n in stale) {
+			uci.set('network', n, 'table', t4);
+			changed = true;
+		}
+	}
+	return changed;
+}
+
 // Reconcile stamped netifd rules with the desired source-network list:
 // delete stamped rules for nets no longer wanted, create missing ones, and
 // bring a kept one to what `mkopts(net)` wants now. `mkopts(net)` returns the
 // option map of the rule. Returns true on change.
 //
-// A kept rule is corrected in place. Its lookup names the instance's table,
-// and Apply moves the interface (and so the tunnel's routes) to a new table
-// when routing_table changes: a rule left on the old one sends its network
-// into an empty table, and from there to the main table and the WAN while
-// the tunnel is up. netifd keys rules by their content, so at the reload it
-// adds the corrected rule before it deletes the old one, both at the same
-// priority: no packet of the network ever finds neither.
+// A kept rule is corrected in place, to the options `mkopts` gives (an option
+// added to it by hand and not among those stays). Its lookup names the
+// instance's table, which is where the tunnel's routes are: a rule left on an
+// old table sends its network into an empty one, and from there to the main
+// table and the WAN while the tunnel is up. netifd keys rules by their
+// content, so at the reload it adds the corrected rule before it deletes the
+// stale one, at the same priority.
 function reconcile_rules(uci, sectype, role, iface, want_nets, mkopts) {
 	let changed = false;
 	let have = find_managed_rules(uci, sectype, role, iface);
@@ -2911,6 +2951,20 @@ function enforce(uci, s) {
 	} else {
 		drop_rt_table(s.routing_table);
 	}
+	// The interface's own tables in the same commit as the rules that name
+	// them. netifd takes a table change of an interface as a reload of its IP
+	// settings, not a restart: one reload moves the tunnel's routes and the
+	// rules together, and an Apply that ends before its connect, or a
+	// catch-up that has none, cannot leave them apart. An interface without
+	// a table has not been connected yet; its first connect writes it.
+	if (steer && table)
+		for (let k in [ 'ip4table', 'ip6table' ]) {
+			let cur = uci.get('network', iface, k);
+			if (cur != null && cur != table) {
+				uci.set('network', iface, k, table);
+				cn = true;
+			}
+		}
 	if (reconcile_rules(uci, 'rule', 'steer_lookup', iface, steer_nets, function(net) {
 		return { 'in': net, lookup: table, priority: '20000' };
 	}))
@@ -3243,7 +3297,7 @@ return { MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force,
 	has_default_route, zones_of, zone_is_uplink, net_device, device_path,
 	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu,
 	ensure_rt_table, drop_rt_table, drop_all_rt_tables, netifd_dump, wan_verdicts, wan_uplinks,
-	stack_refusal, route_device, reconcile_endpoint_guard, endpoint_literal,
+	stack_refusal, route_device, reconcile_endpoint_guard, align_steer_tables, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,
 	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,

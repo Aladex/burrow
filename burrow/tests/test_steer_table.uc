@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: MIT
 // A steered instance whose routing table changes: its steering rules follow.
 //
-// Apply writes the new table on the interface (ip4table, ip6table), so netifd
-// moves the tunnel's routes there. A steering rule left on the old table then
-// sends the steered networks into a table with no route: with the kill switch
-// off they fall through to the main table and leave by the WAN while the
-// tunnel shows connected; with it on they are cut off. So after the change
-// each steered network has exactly one stamped lookup rule, into the new table,
-// and nothing stamped names the old one; the kill switch and the IPv6 rules
-// stay as they were.
+// The tunnel's routes are in the interface's table (ip4table, ip6table). A
+// steering rule left on another table sends the steered networks into a table
+// with no route: with the kill switch off they fall through to the main table
+// and leave by the WAN while the tunnel shows connected; with it on they are
+// cut off. So after the change each steered network has exactly one stamped
+// lookup rule, into the new table, nothing stamped names the old one, the
+// interface's tables move in the same enforcement, and the kill switch and
+// the IPv6 rules stay as they were. (The paths around the enforcement, Apply,
+// the catch-up, a rotation and the daemon's pass: test_steer_apply.uc.)
 
 'use strict';
 
@@ -125,8 +126,9 @@ ok('a rule burrow did not stamp is left as it was', global.MOCK_UCI.network.own_
 	sprintf('%J', global.MOCK_UCI.network.own_rule));
 
 // A stamped rule edited by hand, with the table unchanged: put back as the
-// instance wants it (every option, not only the lookup), and the change is
-// reported, so netifd loads it.
+// instance wants it (every option the instance gives, not only the lookup; an
+// option added by hand beyond those stays), and the change is reported, so
+// netifd loads it.
 router('0', false);
 enforce();
 let sec1 = sec_of();
@@ -153,6 +155,66 @@ ok('IPv6 through the tunnel: after the change one IPv6 lookup rule, into tc', le
 	index(lookups(a6, 'guest', 'rule6')[0], 'lookup tc ') >= 0, sprintf('%J', a6));
 ok('IPv6 through the tunnel: after the change one IPv4 lookup rule, into tc', length(lookups(a6, 'guest')) == 1 &&
 	index(lookups(a6, 'guest')[0], 'lookup tc ') >= 0, sprintf('%J', a6));
+
+// The interface's own tables move with the rules, in the same enforcement:
+// netifd then moves the tunnel's routes and the rules in one reload, and
+// nothing that ends the Apply before its connect can leave them apart.
+router('0', false, true);
+global.MOCK_UCI.network.wgb.ip4table = 'tb';
+global.MOCK_UCI.network.wgb.ip6table = 'tb';
+enforce();
+global.MOCK_UCI.burrow.media.routing_table = 'tc';
+let rt = enforce();
+ok('the interface\'s ip4table and ip6table move to tc with the rules', global.MOCK_UCI.network.wgb.ip4table == 'tc' &&
+	global.MOCK_UCI.network.wgb.ip6table == 'tc' && rt.changed_network == true, sprintf('%J', global.MOCK_UCI.network.wgb));
+ok('and the rules are there too', length(filter(rules(), (x) => index(x, ' lookup tc ') >= 0)) == 2, sprintf('%J', rules()));
+// The interface's table alone on another one (the rules already right): put
+// back and reported, so it is committed whatever the Apply does next.
+router('0', false);
+global.MOCK_UCI.network.wgb.ip4table = 'tb';
+global.MOCK_UCI.network.wgb.ip6table = 'tb';
+enforce();
+global.MOCK_UCI.network.wgb.ip4table = 'td';
+let ri = enforce();
+ok('the interface\'s table alone on another one is put back and reported', global.MOCK_UCI.network.wgb.ip4table == 'tb' &&
+	ri.changed_network == true, sprintf('%J %J', global.MOCK_UCI.network.wgb, ri));
+// An interface never connected has no table yet; its first connect writes it.
+router('0', false);
+enforce();
+ok('an interface without a table of its own is left without one', global.MOCK_UCI.network.wgb.ip4table == null &&
+	global.MOCK_UCI.network.wgb.ip6table == null, sprintf('%J', global.MOCK_UCI.network.wgb));
+
+// The prohibit rules edited by hand are put back as well: the kill switch's
+// and the IPv6 stop, each its action and its priority.
+router('1', false);
+enforce();
+for (let n, sec in global.MOCK_UCI.network)
+	if (sec.burrow_iface == 'wgb' && (sec.burrow_role == 'steer_ks' || sec.burrow_role == 'steer_v6')) {
+		sec.action = 'unreachable';
+		sec.priority = '30000';
+	}
+let rp = enforce();
+let prohibits = (role) => filter(values(global.MOCK_UCI.network), (sec) => sec.burrow_iface == 'wgb' && sec.burrow_role == role);
+for (let role in [ 'steer_ks', 'steer_v6' ]) {
+	let p = prohibits(role);
+	ok(sprintf('a hand-edited %s rule is put back: prohibit at 21000', role), length(p) == 1 &&
+		p[0].action == 'prohibit' && p[0].priority == '21000', sprintf('%J', p));
+}
+ok('the prohibit corrections are reported', rp.changed_network == true, sprintf('%J', rp));
+
+// Another instance's stamped rules for the same network are its own, and stay
+// as they are through this one's table change.
+router('1', false);
+global.MOCK_UCI.network.other_lookup = { '.type': 'rule', 'in': 'guest', lookup: 'td', priority: '20000',
+	burrow_managed: '1', burrow_role: 'steer_lookup', burrow_iface: 'wgc' };
+global.MOCK_UCI.network.other_ks = { '.type': 'rule', 'in': 'guest', action: 'prohibit', priority: '21000',
+	burrow_managed: '1', burrow_role: 'steer_ks', burrow_iface: 'wgc' };
+let others = () => sprintf('%J', [ global.MOCK_UCI.network.other_lookup, global.MOCK_UCI.network.other_ks ]);
+let o0 = others();
+enforce();
+global.MOCK_UCI.burrow.media.routing_table = 'tc';
+enforce();
+ok('another instance\'s stamped rules for the same network are left as they were', others() == o0, others());
 
 if (fails) {
 	printf('\n%d FAILED\n', fails);
