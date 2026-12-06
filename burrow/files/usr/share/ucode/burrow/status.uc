@@ -827,6 +827,9 @@ function status(uci, instance) {
 		account: s.account,
 		account_label: s.account ? uci.get('burrow', s.account, 'label') : null,
 		account_pending: s.account_pending,
+		// The way the provider's API calls last went when the uplink could
+		// not reach it (burrow.apipath state): { path, via, since } or null.
+		api_path: require('burrow.apipath').state(s.provider),
 		plan: plan_info(s),
 		runnable: res.ok,
 		hop_mode: s.hop_mode,

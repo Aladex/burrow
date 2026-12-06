@@ -275,6 +275,18 @@ fake provider does, so the suite has to get this right).
     attempt starts and the call says it timed out. Should the router offer
     no monotonic clock at all (neither ucode's nor the kernel's uptime), a
     call is made once and never tried again.
+  - An uplink that cannot reach the API (an operator blocking its name or
+    its addresses) is gone around: a call whose connection failed in a way
+    that provably sent nothing (the cases above, a certificate that did not
+    verify, and for a GET also those that may have) is made once through an
+    up tunnel of the **same provider** before it is tried again as above —
+    curl bound to the tunnel's device, the API's name resolved through that
+    tunnel (DNS over HTTPS to 1.1.1.1 or 8.8.8.8 by address), so neither the
+    call nor its lookup leaves through the uplink. The request, its headers
+    and TLS verification are the same; one information line says the call
+    went through the tunnel. Once a call had to, the provider's next calls
+    try the tunnel first and the uplink again after an hour. With no tunnel
+    of the provider up, nothing changes. The provider does nothing for it.
   - `headers` names are lower-case.
   - `body` is the response text.
   - `json`: see the two modes.

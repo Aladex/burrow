@@ -41,6 +41,9 @@
 #
 # Then a process tunnel end to end, from its draft to the package's removal
 # (tests/netns/e2e.sh, which says what it measures), its rows counted here.
+# Then a provider's API reached through the provider's own tunnel when the
+# uplink cannot reach it (tests/netns/api-tunnel.sh), its rows counted here
+# too; it needs curl and openssl as well, and socat built with OpenSSL.
 #
 # Needs nft, ip, ss, ping, socat, setpriv, nsenter, unshare (util-linux 2.38 or
 # later for --map-users=auto when not root), and wg for the WireGuard case
@@ -2073,6 +2076,20 @@ passes=$((passes + e2e_p))
 fails=$((fails + e2e_f))
 if [ $e2e_rc -ne 0 ] && [ $e2e_f -eq 0 ]; then
 	fail 'the end-to-end run of a process tunnel ended' "rc $e2e_rc: $(printf '%s\n' "$e2e_out" | tail -5)"
+fi
+
+# A provider's API through the provider's tunnel when the uplink cannot
+# reach it (tests/netns/api-tunnel.sh, which says what it measures), in
+# namespaces of its own.
+apit_out=$(UCODE="$UCODE" UCODE_EXTRA_L="${UCODE_EXTRA_L:-}" WG="$WGBIN" sh "$here/api-tunnel.sh" 2>&1)
+apit_rc=$?
+printf '%s\n' "$apit_out" | grep -E '^(ok   |FAIL |       )'
+apit_p=$(printf '%s\n' "$apit_out" | grep -c '^ok   ')
+apit_f=$(printf '%s\n' "$apit_out" | grep -c '^FAIL ')
+passes=$((passes + apit_p))
+fails=$((fails + apit_f))
+if [ $apit_rc -ne 0 ] && [ $apit_f -eq 0 ]; then
+	fail 'the run of the API through a tunnel ended' "rc $apit_rc: $(printf '%s\n' "$apit_out" | tail -5)"
 fi
 
 echo

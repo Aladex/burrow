@@ -80,6 +80,32 @@ body=$(sed -n 's/^data-binary = "@\(.*\)"$/\1/p' "$conf" 2>/dev/null | head -1)
 rm -f "${BURROW_RUN_DIR:-/tmp}/curl-body"
 [ -n "$cfg" ] && [ -n "$body" ] && cat "$body" > "${BURROW_RUN_DIR:-/tmp}/curl-body" 2>/dev/null
 
+# An uplink that cannot reach the API, and the tunnels that can: a call bound
+# to a device (--interface) appends "<device> <url>" to
+# $BURROW_RUN_DIR/curl-bound and fails at once when
+# $BURROW_RUN_DIR/curl-tunnel-fail holds an exit status; a call not bound to
+# one fails at once with the status in $BURROW_RUN_DIR/curl-uplink-fail. The
+# second line of either file, when there is one, is what curl says on its
+# standard error (--stderr).
+dev=''
+errf=''
+prev=''
+for a in "$@"; do
+	[ "$prev" = "--interface" ] && dev="$a"
+	[ "$prev" = "--stderr" ] && errf="$a"
+	prev="$a"
+done
+if [ -n "$dev" ]; then
+	echo "$dev $url" >> "${BURROW_RUN_DIR:-/tmp}/curl-bound"
+	blocked="${BURROW_RUN_DIR:-/tmp}/curl-tunnel-fail"
+else
+	blocked="${BURROW_RUN_DIR:-/tmp}/curl-uplink-fail"
+fi
+if [ -s "$blocked" ]; then
+	[ -n "$errf" ] && sed -n '2p' "$blocked" > "$errf"
+	exit "$(sed -n '1p' "$blocked")"
+fi
+
 seq="${BURROW_RUN_DIR:-/tmp}/curl-fail-sequence"
 if [ -s "$seq" ]; then
 	first=$(sed -n '1p' "$seq")

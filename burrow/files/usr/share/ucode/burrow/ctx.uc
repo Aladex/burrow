@@ -538,7 +538,13 @@ function parse_headers(text) {
 // handed back as `stderr`. Returns { res, code, answered }: the result as
 // the provider sees it, curl's exit status (null when curl never ran), and
 // whether a status line had arrived.
-function http_attempt(opts, req, method, timeout) {
+//
+// `via`, for an attempt through a tunnel (see "The way around a blocked
+// uplink"): { dev, resolve }. curl binds its socket to `dev`
+// (SO_BINDTODEVICE, as root), over IPv4, with no proxy; `resolve`
+// ('host:port:address') is the only address it may use for the URL's host,
+// so it asks no resolver at all. Neither is a secret, so both are in argv.
+function http_attempt(opts, req, method, timeout, via) {
 	let large = req.large ? true : false;
 	let cap = MAX_LARGE;
 	if (type(req.max_size) == 'int' && req.max_size > 0 && req.max_size < MAX_LARGE)
@@ -607,6 +613,11 @@ function http_attempt(opts, req, method, timeout) {
 	];
 	if (large)
 		push(argv, '--max-filesize', '' + cap, '-o', ofile);
+	if (via) {
+		push(argv, '--interface', via.dev, '-4', '--noproxy', '*');
+		if (via.resolve)
+			push(argv, '--resolve', via.resolve);
+	}
 
 	let proc = _common.open_cmd(argv, 'r');
 	if (!proc) {
@@ -695,11 +706,177 @@ function http_attempt(opts, req, method, timeout) {
 	return done({ status: status, headers: headers, body: text, json: parsed });
 }
 
+// ── The way around a blocked uplink ──────────────────────────────────────
+//
+// An uplink that cannot reach a provider's API (an operator that blocks its
+// name or its addresses) fails every call on transport, while the
+// provider's own tunnels are up. A call that failed so is made once through
+// an up tunnel of the same provider (burrow.apipath tunnels), and only then
+// tried again as before:
+//
+//   * which failures: no status arrived and nothing of the request can have
+//     reached the server: the name did not resolve (6), no connection (7, or
+//     28 while resolving or connecting, as curl's complaint says), the TLS
+//     handshake failed or the certificate did not verify (35, 60: an
+//     operator's block page); for a GET also a timeout or a connection that
+//     broke off (28, 52, 56), as for a retry. An answer the server sent,
+//     whatever its status, is never asked again another way;
+//   * the route: curl is bound to the tunnel's device (--interface, which
+//     for root is SO_BINDTODEVICE). A socket bound so leaves through that
+//     device whatever the policy rules say: the route lookup takes only
+//     routes through it, and when no table has one (or a rule answers
+//     unreachable) the kernel sends it on the device all the same. Its
+//     source is the tunnel's address. The kill switch (rules on the input
+//     interface of the household's networks) and the endpoint guard (a rule
+//     on the endpoint's address) never see it;
+//   * the name: resolved through the same tunnel, never through the
+//     uplink's resolver (which an operator that blocks by name poisons or
+//     drops): DNS over HTTPS to resolvers addressed by IP, whose
+//     certificates name that IP (DOH), bound to the device, and the answer
+//     handed to curl with --resolve, so curl itself asks no resolver.
+//     Answers are kept for their TTL, the last good ones beyond it for when
+//     no resolver answers (burrow.apipath keep). No address, no attempt.
+//     curl's own --doh-url is no substitute: its lookups do not take
+//     --interface and leave through the uplink; nor are --dns-interface and
+//     --dns-servers, which OpenWrt's curl (built without c-ares) lacks;
+//   * the credentials are the call's own, sent the same way, and TLS is
+//     verified against the API's name as on the uplink;
+//   * memory: once a call had to go through a tunnel, the provider's next
+//     calls try the tunnel first and the uplink again after an hour
+//     (burrow.apipath first), so a blocked router does not pay a failed
+//     attempt on every call. A tunnel that fails sends the call on to the
+//     uplink, as before.
+//
+// No tunnel of the provider up, or no clock to bound the extra attempt by:
+// the call goes exactly as it did before.
+const TUNNEL_NOT_SENT = { '6': true, '7': true, '35': true, '60': true };
+const DOH = [ 'https://1.1.1.1/dns-query', 'https://8.8.8.8/resolve' ];
+const DOH_TIMEOUT = 5;
+
+// { host, port } of an https URL, or null.
+function host_port(url) {
+	let m = match(url, /^https:\/\/([^\/?#]+)/);
+	if (!m || substr(m[1], 0, 1) == '[')
+		return null;
+	let hm = match(m[1], /^([^:]+)(:([0-9]{1,5}))?$/);
+	if (!hm || _common.validate_hostname(hm[1]) == null)
+		return null;
+	return { host: lc(hm[1]), port: (hm[3] != null) ? int(hm[3]) : 443 };
+}
+
+// Whether failed attempt `a` is one a tunnel may make again (above).
+function tunnel_worth(a, method) {
+	if (a.answered || a.code == null || a.code == 0)
+		return false;
+	let key = '' + a.code;
+	if (TUNNEL_NOT_SENT[key])
+		return true;
+	if (key == '28' && match(a.stderr || '', /(Connection|Resolving) timed out|Failed to connect/))
+		return true;
+	return (method == 'GET' && MAYBE_SENT[key]) ? true : false;
+}
+
+function mono_now() {
+	return _common.clock.mono();
+}
+
+// The IPv4 addresses and the shortest TTL of a DNS JSON answer, or null.
+function doh_answer(res) {
+	let j = res.json;
+	if (res.status != 200 || type(j) != 'object' || j.Status !== 0 || type(j.Answer) != 'array')
+		return null;
+	let a = [], ttl = null;
+	for (let r in j.Answer) {
+		if (type(r) != 'object' || r.type !== 1 || type(r.data) != 'string')
+			continue;
+		let w = _common.ip_words(r.data);
+		if (w == null || w.v6)
+			continue;
+		push(a, r.data);
+		if (type(r.TTL) == 'int' && (ttl == null || r.TTL < ttl))
+			ttl = r.TTL;
+	}
+	return length(a) ? { a: a, ttl: ttl } : null;
+}
+
+// The addresses of `host` for a call through device `dev`: kept ones still
+// fresh, else asked of the resolvers through `dev`, else the last good ones;
+// null when there are none. `left()` is what is left of the call; a lookup
+// leaves MIN_ATTEMPT of it for the call itself.
+function tunnel_addresses(opts, AP, pid, host, dev, left) {
+	let have = AP.addresses(pid, host, false);
+	if (have)
+		return have;
+	for (let u in DOH) {
+		let secs = int(left()) - MIN_ATTEMPT;
+		if (secs < 1 || _common.stop_requested())
+			break;
+		let a = http_attempt(opts, { url: u + '?name=' + host + '&type=A',
+			headers: { Accept: 'application/dns-json' } }, 'GET', (secs < DOH_TIMEOUT) ? secs : DOH_TIMEOUT, { dev: dev });
+		let got = (a.code == null && a.res.status > 0) ? doh_answer(a.res) : null;
+		if (got) {
+			AP.keep(pid, host, got.a, got.ttl);
+			return got.a;
+		}
+	}
+	return AP.addresses(pid, host, true);
+}
+
+// The call through the provider's up tunnels, each tried once: { res, via,
+// instance } when one carried it to the server (whatever status came back,
+// or a transfer broken off after it), else { res: null }.
+function through_tunnel(opts, req, method, end, pid, say, why) {
+	let hp = host_port(req.url);
+	if (hp == null)
+		return { res: null };
+	let AP = require('burrow.apipath');
+	let w = _common.ip_words(hp.host);
+	if (w != null && w.v6)
+		return { res: null };
+	let literal = (w != null);
+	let left = function() {
+		let n = mono_now();
+		return (n == null) ? 0 : end - n;
+	};
+	let note = function(m) {
+		if (say)
+			say(m);
+	};
+	for (let t in AP.tunnels(pid, opts.instance)) {
+		if (_common.stop_requested())
+			break;
+		let addrs = literal ? [ hp.host ] : tunnel_addresses(opts, AP, pid, hp.host, t.dev, left);
+		if (!addrs) {
+			note(sprintf('%s: could not be resolved through the tunnel of %s', hp.host, t.instance));
+			continue;
+		}
+		let l = left();
+		if (l < MIN_ATTEMPT)
+			break;
+		let secs = int(l);
+		if (secs < l)
+			secs++;
+		let a = http_attempt(opts, req, method, secs,
+			{ dev: t.dev, resolve: literal ? null : sprintf('%s:%d:%s', hp.host, hp.port, addrs[0]) });
+		if ((a.code == null && a.res.status > 0) || a.answered) {
+			note(sprintf('%s: the request went through the tunnel of %s (%s): %s', hp.host, t.instance, t.dev, why));
+			return { res: a.res, via: t.instance };
+		}
+		if (a.code == null)
+			break;
+		if (!literal)
+			AP.expire(pid, hp.host);
+		note(sprintf('%s: not through the tunnel of %s either: %s', hp.host, t.instance, a.res.error));
+	}
+	return { res: null };
+}
+
 // One request (http_attempt), tried again while its connection failed in a
 // way that allows it (see ATTEMPTS). A retry is logged once through `say`,
 // as information; a request that still fails says after how many attempts.
 // No pause while the accounts lock is held, and once a stop is asked for no
-// attempt starts at all.
+// attempt starts at all. A connection that failed may first be made once
+// through a tunnel of the provider (above).
 function http_request(opts, req, say) {
 	let problem = check_request(req);
 	if (problem)
@@ -747,6 +924,23 @@ function http_request(opts, req, say) {
 			a.res.error = sprintf('%s after %d attempts', a.res.error, n);
 		return a.res;
 	};
+	// The provider whose tunnels may carry the call (the way around a
+	// blocked uplink, above), unless the caller says none may.
+	let pid = (opts.api_tunnel === false) ? null : ((type(opts.provider) == 'object') ? opts.provider.id : opts.provider);
+	let AP = (type(pid) == 'string') ? require('burrow.apipath') : null;
+	let tunneled = false;
+	let tunnel = function(probed, why) {
+		tunneled = true;
+		let t = through_tunnel(opts, req, method, end, pid, say, why);
+		if (t.res != null)
+			AP.went(pid, 'tunnel', t.via, probed);
+		return t.res;
+	};
+	if (AP != null && AP.first(pid) == 'tunnel') {
+		let r = tunnel(false, 'the uplink did not reach it before');
+		if (r != null)
+			return r;
+	}
 	for (let n = 1; ; n++) {
 		if (_common.stop_requested())
 			return last ? failed(last, n - 1) : fail('burrow is stopping; the request was not made');
@@ -762,8 +956,15 @@ function http_request(opts, req, say) {
 		if (secs < left)
 			secs++;
 		let a = http_attempt(opts, req, method, (secs < 1) ? 1 : secs);
+		if (AP != null && (a.answered || (a.code == null && a.res.status > 0)))
+			AP.went(pid, 'direct');
 		if (a.code == null || a.code == 0)
 			return a.res;
+		if (AP != null && !tunneled && tunnel_worth(a, method) && !_common.stop_requested()) {
+			let r = tunnel(true, 'the uplink did not reach it (' + a.res.error + ')');
+			if (r != null)
+				return r;
+		}
 		let key = '' + a.code;
 		let again = !a.answered && (NOT_SENT[key] || (method == 'GET' && MAYBE_SENT[key]));
 		let wait = RETRY_PAUSES[n - 1];
