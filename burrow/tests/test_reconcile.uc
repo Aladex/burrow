@@ -771,6 +771,29 @@ ok('the old generation still recorded: the wait ends without an identity', r.run
 		seen);
 }
 
+{
+	// The Connect an instance owes (burrow.process finish_connect): asked
+	// after the job's reconcile, which may have just committed the
+	// activation, and before the probe of its engine; its answer is the
+	// job's.
+	let seen = [], at = null;
+	let fin0 = R.io.finish_connect, probe0 = R.io.probe;
+	let p0 = publishes;
+	R.io.finish_connect = function(n) {
+		push(seen, 'finish ' + n);
+		at = publishes - p0;
+		return { state: 'success', gateway: 'g1' };
+	};
+	R.io.probe = (n) => push(seen, 'probe ' + n);
+	let j = filter(R.tick_jobs(R.io.cursor()), (x) => x.key == 'instance main')[0];
+	let res = j.run();
+	R.io.finish_connect = fin0;
+	R.io.probe = probe0;
+	ok('an instance\'s job finishes the Connect it owes after its reconcile, before the probe, and answers it',
+		join(',', seen) == 'finish main,probe main' && at > 0 && type(res) == 'object' &&
+		sprintf('%J', res.connect) == sprintf('%J', { state: 'success', gateway: 'g1' }), [ seen, at, res ]);
+}
+
 // ── procd gives up: the job's reconcile, then its recovery ─────────────
 // The job of the daemon's tick as it is (tick_jobs): the real reconcile,
 // then the real recovery (burrow.recover tick). Of the recovery only the

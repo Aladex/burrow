@@ -1187,6 +1187,23 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 		r.ok === false && index(r.why, 'removed') >= 0 && pubstate().instances.main.activated_epoch == null, [ r, pubstate() ]);
 	removal_held = false;
 
+	// The mark lifted (the service started, the package kept) between a
+	// look at whether it is there and one at where its removal is: the
+	// publication reads the mark once, and is not the removal's.
+	reset();
+	removal_held = false;
+	config({ main: MAIN });
+	put_intent('pv_main', ready_intent('pv_main'));
+	PUB.publish('update');
+	activate();
+	PUB.publish('update');
+	let real_uninstalling = PUB.io.uninstalling;
+	PUB.io.uninstalling = () => true;
+	r = PUB.publish('update');
+	PUB.io.uninstalling = real_uninstalling;
+	ok('the mark gone by the time its removal is looked at: an update as any other, the engine kept, the guest on it',
+		r.ok && r.mode == 'update' && procd.pv_main != null && has(kernel, '"br-guest" . "pv_main"'), [ r, procd ]);
+
 	// A removal that failed (its process gone, the hold left): pending, not
 	// running. The hook's update then holds: the engine is stopped, the
 	// guest stays guarded and its DNS refused at the router, and nothing is

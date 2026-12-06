@@ -551,7 +551,10 @@ function live_guard(rs) {
 //   'redirect'   a NAT rule of the user's takes it before burrow's (with
 //                rule, target, target_local, and scope 'some' when it
 //                takes only some of it, with protocols ['tcp'] or
-//                ['udp'] when that is one protocol's);
+//                ['udp'] when that is one protocol's). Two rules, one for
+//                each protocol, that send all of it to the same place (as
+//                fw4 writes a redirect for TCP and UDP) are one redirect
+//                that takes all of it, with both in `rules`;
 //   'provider'   burrow sends it to the provider's resolver, through the
 //                tunnel (with resolver);
 //   'refused'    burrow refuses it at the router (a variant whose
@@ -595,21 +598,30 @@ function dns_paths(uci, s, rs, claims) {
 		}[own];
 		if (length(reds)) {
 			let red = reds[0];
+			// The second of two rules, one protocol each, that takes the
+			// rest (a rule that matches some hosts never does) to the same
+			// place: with the first, all of it.
+			let pair = (length(reds) == 2 && !red.hosts && reds[1].rest === true && reds[1].target === red.target)
+				? reds[1] : null;
 			e.path = 'redirect';
 			e.rule = red.rule;
+			if (pair != null)
+				e.rules = uniq([ red.rule, pair.rule ]);
 			e.target = red.target;
 			e.target_local = (red.target == null) || private4(red.target);
-			if (red.scoped)
+			if (red.scoped && pair == null)
 				e.scope = 'some';
-			if (red.scoped && !red.hosts)
+			if (red.scoped && !red.hosts && pair == null)
 				e.protocols = red.protos;
-			let says = function(rd) {
+			let says = function(rd, names) {
 				let to = (rd.target == null) ? 'the router' : rd.target;
 				let local = (rd.target == null) || private4(rd.target);
+				let who = (length(names) == 2) ? sprintf('your firewall rules "%s" and "%s" send', names[0], names[1])
+					: sprintf('your firewall rule "%s" sends', rd.rule);
 				return local
-					? sprintf('your firewall rule "%s" sends it to %s; names it does not know itself go wherever it ' +
-						'forwards them, not necessarily through the tunnel', rd.rule, to)
-					: sprintf('your firewall rule "%s" sends it to %s, through the tunnel', rd.rule, to);
+					? sprintf('%s it to %s; names it does not know itself go wherever it forwards them, not ' +
+						'necessarily through the tunnel', who, to)
+					: sprintf('%s it to %s, through the tunnel', who, to);
 			};
 			// What the rest goes to: a later rule that takes all that is
 			// left (a TCP rule after a UDP one), else burrow's own way.
@@ -619,7 +631,8 @@ function dns_paths(uci, s, rs, claims) {
 					rest = reds[i];
 			let which = red.hosts ? 'for some of its hosts' :
 				sprintf('over %s only', join(' and ', map(red.protos, uc)));
-			e.line = red.scoped
+			e.line = (pair != null) ? sprintf('DNS of %s: %s', net, says(red, e.rules))
+				: red.scoped
 				? sprintf('DNS of %s: %s, %s; for the rest, %s', net, which, says(red), rest ? says(rest) : own_line)
 				: sprintf('DNS of %s: %s', net, says(red));
 		} else {

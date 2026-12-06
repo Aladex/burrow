@@ -22,9 +22,14 @@ HOLD="${BURROW_STATE_DIR:-/etc/burrow}/uninstalling"
 
 boot() {
 	# A removal that failed and has not been retried yet: the package is
-	# still meant to go, so it stays held and nothing of it starts.
+	# still meant to go, so it stays held and nothing of it starts. One
+	# that ended well (its end recorded on the mark) is said as such.
 	if [ -e "$HOLD" ]; then
-		echo "burrow: a removal is pending; not started (start the service to keep the package)" >&2
+		if grep -q '"ended"' "$HOLD" 2>/dev/null; then
+			echo "burrow: the package was removed; not started (start the service to keep the package)" >&2
+		else
+			echo "burrow: a removal is pending; not started (start the service to keep the package)" >&2
+		fi
 		return 0
 	fi
 	start "$@"

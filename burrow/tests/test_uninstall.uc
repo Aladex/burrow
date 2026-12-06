@@ -657,22 +657,32 @@ function nothing_owed() {
 	// Each step notes how many of the package's stamped network sections it
 	// finds: the last publication must come after the configuration is
 	// taken back (then it finds none), not before it.
-	writefile(fake + '/burrow/process.uc', "'use strict';\nimport { readfile, writefile } from 'fs';\n" +
+	writefile(fake + '/burrow/process.uc', "'use strict';\nimport { readfile, writefile, unlink } from 'fs';\n" +
 		"import { cursor } from 'uci';\n" +
 		"const REC = '" + rec + "';\n" +
 		"function stamped() { let n = 0; cursor().foreach('network', null, (s) => { if (s." + RT.MARK + " == '1') n++; });" +
 		" return n; }\n" +
 		"function note(w) { writefile(REC, (readfile(REC) || '') + w + ':' + (stamped() ? 'configured' : 'clean') + '\\n'); }\n" +
 		"return { io: {}, uninstall: function() { note('uninstall'); return { ok: true }; },\n" +
-		"\tuninstall_last: function() { note('last'); return (getenv('FAKE_LAST_FAILS') == '1') ?\n" +
+		"\tuninstall_last: function() { note('last');\n" +
+		"\t\tif (getenv('FAKE_MARK_GONE') == '1') unlink('" + ROT.UNINSTALL_MARK + "');\n" +
+		"\t\treturn (getenv('FAKE_LAST_FAILS') == '1') ?\n" +
 		"\t\t{ ok: false, error: 'the guard table could not be taken back: nft refused' } : { ok: true }; } };\n");
-	let run = function(fails) {
+	// opts: no_reload, netifd refuses the reload that takes the configuration
+	// back; over_ended, the removal starts over the mark of one that ended;
+	// mark_gone, the mark is gone by the removal's last step.
+	let run = function(fails, opts) {
+		opts = opts || {};
 		populate();
-		writefile(UBUS_OK, '');
+		if (!opts.no_reload)
+			writefile(UBUS_OK, '');
+		if (opts.over_ended)
+			writefile(ROT.UNINSTALL_MARK, sprintf('%J\n', { at: time() - 60, owner: 'gone', ended: time() - 30 }));
 		unlink(rec);
 		let cfgfile = STATE + '/uninstall-uci.json';
 		writefile(cfgfile, sprintf('%J', global.MOCK_UCI));
-		let p = popen('FAKE_LAST_FAILS=' + (fails ? '1' : '0') + ' BURROW_MOCK_UCI=' + cfgfile + ' ' +
+		let p = popen('FAKE_LAST_FAILS=' + (fails ? '1' : '0') + ' FAKE_MARK_GONE=' + (opts.mark_gone ? '1' : '0') +
+			' BURROW_MOCK_UCI=' + cfgfile + ' ' +
 			(getenv('UCODE') || 'ucode') + " -L '" + fake + "/*.uc' " + (getenv('PVT_UCODE_L') || '') + ' -- ' +
 			getenv('PVT_TESTS') + '/../files/usr/bin/burrow-uplink --uninstall 2>/dev/null; echo "rc=$?"', 'r');
 		let out = p ? trim(p.read('all') || '') : '';
@@ -695,6 +705,17 @@ function nothing_owed() {
 	ok('a last publication that fails fails the removal, saying why', match(r.out, /"uninstalled": false/) &&
 		index(r.out, 'nft refused') >= 0 && match(r.out, /rc=1$/), r);
 	ok('a removal that failed records no end: pending once its process is gone', r.state == 'pending', r);
+	r = run(false, { no_reload: true });
+	ok('netifd refuses the reload that takes the configuration back: the removal fails, its last step run all the same',
+		match(r.out, /rc=1$/) && join(' ', r.calls) == 'uninstall:configured last:clean', r);
+	ok('and it records no end: pending, so that what the configuration still names stays guarded', r.state == 'pending',
+		r);
+	r = run(true, { over_ended: true });
+	ok('a removal started over the mark of one that ended, and failing: pending, not ended', r.state == 'pending' &&
+		match(r.out, /rc=1$/), r);
+	r = run(false, { mark_gone: true });
+	ok('a mark that cannot take the end fails the removal, saying so', match(r.out, /"uninstalled": false/) &&
+		index(r.out, 'the end of the removal could not be recorded') >= 0 && match(r.out, /rc=1$/), r);
 	system('rm -rf ' + fake + ' ' + rec);
 }
 
@@ -1089,6 +1110,22 @@ $action "$@"
 	};
 	eq('at boot the service is not started while the removal is held', init('boot'), [ '' ]);
 	ok('and the hold stays', C.uninstall_held());
+	let said = function() {
+		let p = popen('LOG=' + log + ' sh ' + rc + ' ' + getenv('PVT_TESTS') + '/../files/etc/init.d/burrow boot 2>&1 >/dev/null',
+			'r');
+		let out = p ? trim(p.read('all') || '') : '';
+		if (p)
+			p.close();
+		return out;
+	};
+	let pending_said = said();
+	C.end_removal();
+	let ended_said = said();
+	ok('the boot says a removal that has not ended is pending', index(pending_said, 'a removal is pending') >= 0,
+		pending_said);
+	ok('and one that ended as done, not pending', index(ended_said, 'the package was removed') >= 0 &&
+		index(ended_said, 'pending') < 0 && C.uninstall_held(), ended_said);
+	C.hold_for_uninstall();
 	eq('a configuration reload does not start it either', init('reload'), [ '' ]);
 	ok('nor lift the hold', C.uninstall_held());
 	eq('starting it by hand starts it', init('start'), [ 'instance burrow' ]);

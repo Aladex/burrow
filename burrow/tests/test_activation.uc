@@ -542,6 +542,120 @@ r = A.activate('main');
 A.io.mono_ms = () => clock;
 ok('a clock that stands still does not hold the barrier: not activated', r.activated === false && sleeps <= 20, [ r, sleeps ]);
 
+// ── flows the guard admits: not waited for ──────────────────────────────
+// The guard lets a claimed network forward to and from the local networks
+// of its set protect_local4: such a flow, offloaded before or after any
+// reload, carries nothing out of the router, and fw4 offloads it again
+// right after each reload. As the kernel lists the set: one element a
+// line, a host without its length.
+const LAN_SET = 'elements = { "br-guest" . 192.168.3.0/24,\n\t\t\t     "br-lan" . 192.168.1.0/24,\n\t\t\t     "br-lan" . 192.168.7.9 }';
+function with_lan() {
+	table = replace(table, 'elements = { "br-guest" . 192.168.3.0/24 }', LAN_SET);
+	if (index(table, LAN_SET) < 0)
+		die('the local set cannot be edited: ' + table);
+}
+// A conntrack entry: the original tuple, then the reply's.
+function ct(osrc, odst, rsrc, rdst) {
+	return sprintf('ipv4     2 tcp      6 300 ESTABLISHED src=%s dst=%s sport=40001 dport=5001 src=%s dst=%s sport=5001 ' +
+		'dport=40001 [OFFLOAD] mark=0 zone=0 use=3\n', osrc, odst, rsrc, rdst);
+}
+const TO_LAN = ct('192.168.3.20', '192.168.1.5', '192.168.1.5', '192.168.3.20');
+healthy();
+with_lan();
+conntrack = TO_LAN;
+r = A.activate('main');
+ok('a flow of the guest to a LAN host the guard admits, offloaded: activated with no reload',
+	r.activated === true && reloads == 0, [ r, reloads ]);
+healthy();
+with_lan();
+conntrack = ct('192.168.1.5', '192.168.3.20', '192.168.3.20', '192.168.1.5');
+r = A.activate('main');
+ok('the same flow opened from the LAN host: activated with no reload', r.activated === true && reloads == 0, [ r, reloads ]);
+healthy();
+with_lan();
+conntrack = ct('192.168.3.20', '192.168.7.9', '192.168.7.9', '192.168.3.20');
+r = A.activate('main');
+ok('a flow to a single host of the set (listed without its length): activated with no reload',
+	r.activated === true && reloads == 0, [ r, reloads ]);
+healthy();
+with_lan();
+conntrack = ct('192.168.3.20', '192.168.7.10', '192.168.7.10', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a flow to the host next to it, not in the set: drained first (fw4 reloaded once)', r.activated === true && reloads == 1,
+	[ r, reloads ]);
+// The owner's media network: a set-top box streaming from the LAN and a
+// proxy on the internet, both offloaded before the guard. fw4's reload
+// takes both out of the fast path; the guard drops the one to the
+// internet, and fw4 offloads the LAN stream again at once.
+healthy();
+with_lan();
+conntrack = TO_LAN + GUEST;
+on_reload = () => { conntrack = TO_LAN; };
+r = A.activate('main');
+ok('offloaded flows of the guest to the LAN and to the internet: fw4 reloaded once and activated, though the LAN ' +
+	'stream is offloaded again', r.activated === true && reloads == 1, [ r, reloads ]);
+healthy();
+with_lan();
+conntrack = TO_LAN + GUEST;
+on_reload = null;
+r = A.activate('main');
+ok('the flow to the internet still offloaded after the reload: not activated, though the other flow is the LAN\'s',
+	r.activated === false && reloads == 1 && index(r.why, 'offload drain failed (') == 0, r);
+// The destination as the forward hook sees it: after the destination NAT.
+healthy();
+with_lan();
+conntrack = ct('192.168.3.20', '8.8.8.8', '192.168.1.5', '192.168.3.20');
+r = A.activate('main');
+ok('a flow of the guest to a public address that a rule of the owner\'s sends to a LAN host: activated with no reload',
+	r.activated === true && reloads == 0, [ r, reloads ]);
+healthy();
+with_lan();
+conntrack = ct('203.0.113.9', '10.0.0.2', '192.168.3.20', '203.0.113.9');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a flow from the internet forwarded to a guest host: drained first, whatever the LAN\'s', r.activated === true &&
+	reloads == 1, [ r, reloads ]);
+healthy();
+with_lan();
+conntrack = ct('192.168.3.20', '192.168.1.5', '1.1.1.1', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a flow addressed to a LAN host that a rule sends to the internet: drained first', r.activated === true && reloads == 1,
+	[ r, reloads ]);
+// Only the set the guard reads: the same prefix elsewhere admits nothing.
+healthy();
+table = replace(table, 'set protect_pairs {', 'set other4 {\n\t\ttype ifname . ipv4_addr\n\t\tflags interval\n\t\t' +
+	'elements = { "br-lan" . 192.168.1.0/24 }\n\t}\n\tset protect_pairs {');
+conntrack = TO_LAN;
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('the LAN\'s prefix in another set than the guard\'s: the flow is drained first', r.activated === true && reloads == 1,
+	[ r, reloads ]);
+// IPv6: the guard admits no local network, so every flow is waited for.
+healthy();
+push(routes6, { dst: '2001:db8:1::/64', dev: 'br-lan' });
+with_lan();
+conntrack = 'ipv6     10 tcp      6 300 ESTABLISHED src=2001:db8:3::20 dst=2001:db8:1::5 sport=1 dport=443 ' +
+	'src=2001:db8:1::5 dst=2001:db8:3::20 sport=443 dport=1 [OFFLOAD] mark=0\n';
+r = A.activate('main');
+ok('an IPv6 flow of the guest to the LAN, offloaded again after each reload: not activated', r.activated === false &&
+	reloads == 1, [ r, reloads ]);
+// The guard table read again for its set, and unreadable then.
+healthy();
+with_lan();
+conntrack = TO_LAN;
+let lists = 0;
+A.io.nft = function(args) {
+	if (join(' ', args) == 'list table inet burrow' && ++lists > 1)
+		return { code: 1, stdout: '' };
+	return fake_nft(args);
+};
+r = A.activate('main');
+A.io.nft = fake_nft;
+ok('the guard table unreadable when its set is read: not activated, nothing reloaded, and said', r.activated === false &&
+	reloads == 0 && index(r.why, 'the guard table cannot be read') >= 0, r);
+
 // ── the rate limit ───────────────────────────────────────────────────────
 // A cause that lasts: an offloaded flow no reload drains, tried at every
 // tick (30 s). Each attempt looks; fw4 is reloaded 30 s after the first

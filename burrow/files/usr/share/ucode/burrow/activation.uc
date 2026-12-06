@@ -2,9 +2,10 @@
 // The activation commit of a process instance's claims: the moment its
 // protected networks become *protected*, may forward into their tunnel, and
 // after which its engine may be admitted. Until then the publisher guards
-// each claimed network and lets it forward nothing at all, its own tunnel
-// included (the tunnel's forward pairs are rendered for committed claims
-// only), so no flow of the network can enter a fast path while it waits.
+// each claimed network and lets it forward to nothing but the router's
+// local networks (protect_local4), not even its own tunnel (the tunnel's
+// forward pairs are rendered for committed claims only), so no flow of the
+// network out of the router can enter a fast path while it waits.
 //
 //   1. The guards are in the kernel: the table of the publication that
 //      holds the claims (its epoch counter, burrow_epoch_<n>, is in the same
@@ -27,7 +28,12 @@
 //      while the device proxies NDP) are refusals with nothing reloaded:
 //      the hosts of the device cannot be told apart. With nothing of them
 //      flagged, no reload: the commit follows (this is the case at every
-//      boot).
+//      boot). An IPv4 entry between two hosts of the local networks the
+//      guard table in the kernel admits (its protect_local4 set; the
+//      original source and the reply's source, as the forward hook sees
+//      the two ends) is not counted: fw4 offloads such a flow again right
+//      after any reload while it sends, and it carries nothing out of the
+//      router.
 //   3. The drain: fw4's flowtable must be there (flowtables that cannot be
 //      listed, or none of fw4's, is a refusal with nothing reloaded); fw4 is
 //      reloaded, which re-creates its flowtable (a different handle proves
@@ -376,29 +382,60 @@ function claim_prefixes(claims, data) {
 	return { v4: v4, v6: v6 };
 }
 
+// The local networks the guard table in the kernel lets a claimed device
+// forward to and from (its protect_local4 set): a list of [ bytes, len ],
+// IPv4 only, or null when the table cannot be read.
+function guard_locals() {
+	let t = io.nft([ 'list', 'table', 'inet', 'burrow' ]);
+	if (t.code != 0)
+		return null;
+	let text = set_text(t.stdout || '', 'protect_local4');
+	let out = [];
+	for (let m in ((text != null) ? (match(text, /"[^"]+" \. ([0-9.]+)(\/([0-9]+))?/g) || []) : [])) {
+		let w = ip_bytes(m[1]);
+		let len = (m[3] != null) ? int(m[3]) : 32;
+		if (w && length(w) == 4 && len >= 0 && len <= 32)
+			push(out, [ w, len ]);
+	}
+	return out;
+}
+
 // Whether conntrack text `raw` holds an offloaded entry with an address in
 // `prefixes` (as claim_prefixes gives them): true, false, or null when
-// there is no text.
-function flagged_in(raw, prefixes) {
+// there is no text. An IPv4 entry whose two ends as the forward hook sees
+// them (the original source and the reply's source, that is after the
+// destination NAT) both lie in `locals` (guard_locals) is left out: the
+// guard admits it, so it is offloaded again after any reload, and it
+// carries nothing out of the router.
+function flagged_in(raw, prefixes, locals) {
 	if (raw == null)
 		return null;
+	let local = (a) => length(filter((type(locals) == 'array') ? locals : [], (p) => in_prefix(a, p))) > 0;
 	for (let line in split(raw, '\n')) {
 		if (index(line, '[OFFLOAD]') < 0 && index(line, '[HW_OFFLOAD]') < 0)
 			continue;
 		let fam = (substr(line, 0, 4) == 'ipv6') ? 'v6' : 'v4';
 		let known = (type(prefixes) == 'object' && type(prefixes[fam]) == 'array') ? prefixes[fam] : [];
-		for (let m in (match(line, /(src|dst)=([0-9a-fA-F:.]+)/g) || []))
+		let found = match(line, /(src|dst)=([0-9a-fA-F:.]+)/g) || [];
+		let claimed = false;
+		for (let m in found)
 			for (let p in known)
 				if (in_prefix(m[2], p) && !length(filter((type(p[2]) == 'array') ? p[2] : [], (e) => in_prefix(m[2], e))))
-					return true;
+					claimed = true;
+		if (!claimed)
+			continue;
+		let srcs = map(filter(found, (m) => m[1] == 'src'), (m) => m[2]);
+		if (fam == 'v4' && length(srcs) == 2 && local(srcs[0]) && local(srcs[1]))
+			continue;
+		return true;
 	}
 	return false;
 }
 
-// Whether conntrack still holds an offloaded entry of the claimed networks:
-// true, false, or null when the table cannot be read.
-function offloaded(prefixes) {
-	return flagged_in(io.conntrack(), prefixes);
+// Whether conntrack still holds an offloaded entry of the claimed networks
+// (flagged_in): true, false, or null when the table cannot be read.
+function offloaded(prefixes, locals) {
+	return flagged_in(io.conntrack(), prefixes, locals);
 }
 
 // The drain: why the claims cannot be committed, or null when no offloaded
@@ -410,7 +447,10 @@ function drain(claims, reloads, held) {
 	let prefixes = claim_prefixes(claims, io.netifd_dump());
 	if (prefixes.why != null)
 		return prefixes.why;
-	let o = offloaded(prefixes);
+	let locals = guard_locals();
+	if (locals == null)
+		return 'the guard table cannot be read, so the flows it admits cannot be told apart';
+	let o = offloaded(prefixes, locals);
 	if (o == null)
 		return 'conntrack cannot be read, so the offloaded flows cannot be told gone';
 	if (o === false)
@@ -431,7 +471,7 @@ function drain(claims, reloads, held) {
 	let start = io.mono_ms(), left = io.barrier_ms, last = start, looks = 0;
 	let most = int(io.barrier_ms / STEP_MS) + 2;
 	for (;;) {
-		o = offloaded(prefixes);
+		o = offloaded(prefixes, locals);
 		if (o == null)
 			return 'conntrack cannot be read, so the offloaded flows cannot be told gone';
 		if (o === false)

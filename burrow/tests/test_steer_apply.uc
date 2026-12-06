@@ -272,6 +272,25 @@ for (let ks in [ '0', '1' ]) {
 		readfile(getenv('BURROW_RT_TABLES')));
 }
 
+// A process tunnel is not the pass's: its rule and its interface's table
+// are the reconcile's to bring together, through the gate of its Connect.
+// The same state as above, on an instance that is a process tunnel: the
+// pass leaves its rule where it is and writes nothing.
+{
+	let uci = device('0');
+	_apply.apply(uci, 'main');
+	global.MOCK_UCI.network.burrow.ip4table = '102';
+	global.MOCK_UCI.network.burrow.ip6table = '102';
+	global.MOCK_UCI.burrow.main.tunnel = 'process';
+	let before = sprintf('%J', global.MOCK_UCI.network);
+	_rotate.uplink_reconcile(cursor());
+	let p = picture();
+	delete global.MOCK_UCI.burrow.main.tunnel;
+	ok('a process tunnel with the rule and its interface\'s table apart: the pass leaves the rule on 101',
+		length(p.lookups) == 1 && p.lookups[0] == '101', sprintf('%J', p));
+	ok('and writes nothing of it', sprintf('%J', global.MOCK_UCI.network) == before);
+}
+
 // An interface without a table of its own (never connected, or connected
 // after the routing table was cleared): the pass leaves its rules and routes
 // where they are. Reading such an interface as `main` would put a lookup into

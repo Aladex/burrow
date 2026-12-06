@@ -889,13 +889,15 @@ function publish_locked(mode, opts) {
 	// stays guarded, at boot as at an interface event, and no engine is
 	// admitted (one still running is stopped). Its last step, once the
 	// configuration is taken back, is the removal's own (uninstall_last).
+	// The mark is looked at once: a service start that lifts it between two
+	// looks would otherwise make this one publication the removal's on a
+	// package that is kept.
 	let pending_removal = false;
-	if (mode != 'uninstall' && io.uninstalling()) {
-		if (io.removal_state() == 'pending')
-			pending_removal = true;
-		else
-			mode = 'uninstall';
-	}
+	let removal = (mode != 'uninstall') ? io.removal_state() : null;
+	if (removal == 'pending')
+		pending_removal = true;
+	else if (removal != null)
+		mode = 'uninstall';
 	let uci = cursor();
 	// Unknown state is repaired below (repair_pubstate), never read as none.
 	let rd = read_pubstate();

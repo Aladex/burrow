@@ -1361,6 +1361,43 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
 			fail "fw4's reload takes the flow out of the fast path" "$lan: $ct"
 		wait $FLOW 2>/dev/null
 
+		# A flow of the guest to a host of the LAN, which the guard lets the
+		# guest forward to (protect_local4): offloaded before the commit, and
+		# put back in the fast path right after any reload while it sends.
+		# It is not waited for, nor drained: committed at once. The flow
+		# streams without a pause, as a set-top box's does: back in the fast
+		# path within microseconds of a reload, so a barrier that waited for
+		# it would never see it leave. fw4 lists the bridges' ports in its
+		# flowtable and, for the test, lets the guest forward to the LAN.
+		sed -e 's/devices = { "br-guest", "br-lan", "ds-wan", "eth1" };/devices = { "guest0", "lan0", "ds-wan", "eth1" };/' \
+			-e 's/^\t\tct state vmap { established : accept, related : accept } comment "!fw4: Handle forwarded flows"$/&\n\t\tiifname "br-guest" oifname "br-lan" accept/' \
+			"$FW4" > "$W/fw4-lan.nft"
+		reloader "$W/fw4-lan-reload" "$W/fw4-lan.nft"
+		"$W/fw4-lan-reload"
+		bg_in lan socat -u TCP4-LISTEN:5003,bind=192.168.1.2,reuseaddr,fork /dev/null
+		sleep 0.3
+		nsenter -t "$NS_guest" -n -- socat -u /dev/zero TCP4:192.168.1.2:5003 >/dev/null 2>&1 &
+		LANFLOW=$!
+		sleep 2
+		ct=$(grep 'dport=5003 ' /proc/net/nf_conntrack | head -1)
+		case "$ct" in *'src=192.168.3.2 '*'[OFFLOAD]'*) ok 'a TCP flow of the guest to a LAN host is offloaded' ;;
+			*) fail 'a TCP flow of the guest to a LAN host is offloaded' "$ct" ;; esac
+		"$W/fw4-lan-reload"
+		sleep 1
+		ct=$(grep 'dport=5003 ' /proc/net/nf_conntrack | head -1)
+		case "$ct" in *'[OFFLOAD]'*) ok 'fw4 offloads it again within a second of its reload' ;;
+			*) fail 'fw4 offloads it again within a second of its reload' "$ct" ;; esac
+		deact
+		R=$(FWINIT="$W/fw4-lan-reload" act)
+		if kill -0 "$LANFLOW" 2>/dev/null; then alive=sending; else alive=stopped; fi
+		case "$R" in *'"activated": true'*)
+			[ ! -e "$W/reloaded" ] && [ "$alive" = sending ] &&
+				ok 'the guest sending to the LAN host, offloaded: committed with no reload, the flow kept' ||
+				fail 'the guest sending to the LAN host: committed with no reload' "reloaded=$([ -e "$W/reloaded" ] && echo yes || echo no) sender $alive: $R" ;;
+			*) fail 'the guest sending to the LAN host, offloaded: committed' "$R" ;; esac
+		kill "$LANFLOW" 2>/dev/null
+		wait "$LANFLOW" 2>/dev/null
+
 		# A flow of the guest into its own tunnel, offloaded while its claims
 		# were committed, then the claims not committed any more (as after a
 		# reboot, or a changed claim set): the entry stays in the fast path,

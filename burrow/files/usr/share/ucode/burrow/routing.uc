@@ -507,14 +507,19 @@ function local_subnets(uci, skip, own) {
 
 // Reconcile the stamped bypass routes of one instance with the desired subnet
 // list. Subnets already covered by an unstamped user route in the same table
-// are left to the user's route. Returns true on change.
+// are left to the user's route. A stamped route is kept only when its target,
+// table and gateway are the desired ones: one written without the gateway
+// the owner's route has (as earlier versions wrote a subnet behind a gateway
+// on the LAN), or with one the owner has changed since, is written anew.
+// Returns true on change.
 function reconcile_local_routes(uci, iface, table, desired) {
+	let gw_of = (v) => (type(v) == 'string' && v != '') ? v : null;
 	let changed = false;
 	let have = [];
 	let covered = {};
 	uci.foreach('network', 'route', function(sec) {
 		if (sec[MARK] == '1' && sec[ROLE] == 'steer_local' && sec.burrow_iface == iface) {
-			push(have, { section: sec['.name'], target: sec.target, table: sec.table });
+			push(have, { section: sec['.name'], target: sec.target, table: sec.table, gateway: gw_of(sec.gateway) });
 		} else if (sec[MARK] != '1' && sec.table == table) {
 			let c = route_cidr(sec);
 			if (c)
@@ -527,7 +532,7 @@ function reconcile_local_routes(uci, iface, table, desired) {
 		if (keep) {
 			keep = false;
 			for (let d in desired)
-				if (d.target == h.target)
+				if (d.target == h.target && gw_of(d.gateway) == h.gateway)
 					keep = true;
 		}
 		if (!keep) {
@@ -538,7 +543,7 @@ function reconcile_local_routes(uci, iface, table, desired) {
 	for (let d in desired) {
 		let present = false;
 		for (let h in have)
-			if (h.target == d.target && h.table == table && !covered[h.target])
+			if (h.target == d.target && h.table == table && !covered[h.target] && h.gateway == gw_of(d.gateway))
 				present = true;
 		if (covered[d.target] || present)
 			continue;

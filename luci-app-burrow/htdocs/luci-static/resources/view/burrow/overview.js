@@ -1180,8 +1180,22 @@ return view.extend({
 	},
 
 	// Error `err` of an apply, in plain words where engineReasons() has a
-	// line for it, the core's words after it; otherwise as it is.
+	// line for it, the core's words after it; otherwise as it is. A Connect
+	// stopped because the protection of its networks is not on yet
+	// (burrow.process connect, step 5) says so, and whether the router
+	// finishes connecting by itself; the core's reason follows once.
 	engineReasonText: function (err) {
+		var m = /^protection_not_activated: ([\s\S]*)$/.exec(String(err || ''));
+		if (m) {
+			var owed = m[1].indexOf('the router finishes connecting by itself') >= 0;
+			var why = m[1].replace(/; its networks stay blocked[\s\S]*$/, '');
+			return [ /offload/.test(why)
+				? _('Its networks stay blocked while the connections the firewall offloads (flow offloading) drain.')
+				: _('Its networks stay blocked: their protection is not on yet.'),
+			owed ? _('burrow keeps trying by itself and finishes connecting once they are protected.')
+				: _('burrow keeps trying to switch it on; connect again once it is on.'),
+			_('The router\'s reason: %s').format(why) ].join(' ');
+		}
 		var line = this.engineReasonLine(err);
 		return line ? line + ' ' + _('The router\'s reason: %s').format(err) : err;
 	},
@@ -4438,10 +4452,19 @@ return view.extend({
 				line = _('cannot be told: the firewall\'s rules could not be read');
 			else if (d.path === 'redirect') {
 				var to = d.target ? String(d.target) : _('the router');
-				line = (d.target_local === false)
-					? _('your firewall rule "%s" sends it to %s, through the tunnel').format(String(d.rule || ''), to)
-					: _('your firewall rule "%s" sends it to %s; names it does not know itself go wherever it forwards them, not necessarily through the tunnel')
-						.format(String(d.rule || ''), to);
+				// Two rules that take it all between them (one for each
+				// protocol, as fw4 writes them): both named, one redirect.
+				var rules = (Array.isArray(d.rules) ? d.rules : []).filter(function (r) { return typeof r === 'string'; });
+				if (rules.length === 2)
+					line = (d.target_local === false)
+						? _('your firewall rules "%s" and "%s" send it to %s, through the tunnel').format(rules[0], rules[1], to)
+						: _('your firewall rules "%s" and "%s" send it to %s; names it does not know itself go wherever it forwards them, not necessarily through the tunnel')
+							.format(rules[0], rules[1], to);
+				else
+					line = (d.target_local === false)
+						? _('your firewall rule "%s" sends it to %s, through the tunnel').format(String(d.rule || ''), to)
+						: _('your firewall rule "%s" sends it to %s; names it does not know itself go wherever it forwards them, not necessarily through the tunnel')
+							.format(String(d.rule || ''), to);
 				// A rule that takes the DNS of one protocol only, or of some of
 				// the network's hosts only.
 				if (d.scope === 'some' && Array.isArray(d.protocols) && d.protocols.length === 1 &&

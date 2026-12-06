@@ -211,6 +211,21 @@ test('the card says which way each protected network\'s DNS goes', () => {
 	assert.equal(one([ { net: 'guest', path: 'redirect', rule: 'U', target: null, target_local: true, scope: 'some',
 		protocols: [ 'udp', 'nonsense' ] } ]).DNS,
 		'for some of its hosts: your firewall rule "U" sends it to the router; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
+	// fw4's Force-DNS written once for each protocol: one redirect, both
+	// rules named, as the core says it.
+	assert.equal(one([ { net: 'media', path: 'redirect', rule: 'Force-DNS-media-udp',
+		rules: [ 'Force-DNS-media-udp', 'Force-DNS-media-tcp' ], target: '10.207.83.1', target_local: true } ]).DNS,
+		'your firewall rules "Force-DNS-media-udp" and "Force-DNS-media-tcp" send it to 10.207.83.1; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
+	// One fw4 redirect for TCP and UDP, two rules under one name, as the
+	// core reads it: all of the network's DNS, nothing said about a protocol.
+	assert.equal(one([ { net: 'media', path: 'redirect', rule: 'Force-DNS', rules: [ 'Force-DNS' ], target: '10.207.83.1',
+		target_local: true } ]).DNS,
+		'your firewall rule "Force-DNS" sends it to 10.207.83.1; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
+	assert.equal(one([ { net: 'media', path: 'redirect', rule: 'A', rules: [ 'A', 'B' ], target: '9.9.9.9',
+		target_local: false } ]).DNS, 'your firewall rules "A" and "B" send it to 9.9.9.9, through the tunnel');
+	assert.equal(one([ { net: 'media', path: 'redirect', rule: 'nat pre', rules: [ 'nat pre' ], target: null,
+		target_local: true } ]).DNS,
+		'your firewall rule "nat pre" sends it to the router; names it does not know itself go wherever it forwards them, not necessarily through the tunnel');
 	const two = one([ { net: 'guest', path: 'off' }, { net: 'iot', path: 'refused' } ]);
 	assert.equal(two.DNS, undefined);
 	assert.match(two['DNS (guest)'], /^not touched/);
@@ -537,6 +552,39 @@ test('Connect on the card with changes not saved asks for them to be saved first
 	await buttonsOf(card(ctx)).find((b) => text(b) === 'Connect').attrs.click();
 	assert.equal(applied, 0);
 	assert.ok(ctx._notices.some((n) => /^Save the changes first/.test(n.text)), JSON.stringify(ctx._notices));
+});
+
+// The owner's Apply: the drain of offloaded flows failed within it, so
+// the protection of its networks was not on; the core owes the rest of the
+// Connect to its tick.
+const DRAIN = 'offload drain failed (offloaded flows of the claimed networks are still in conntrack); next attempt at ' +
+	'the next tick, fw4 reloaded 1 times for these claims';
+const OWED = 'protection_not_activated: ' + DRAIN + '; its networks stay blocked, and the router finishes connecting by ' +
+	'itself once they are protected';
+
+test('a Connect stopped while offloaded connections drain says so once, and that it finishes by itself', async () => {
+	const { ctx } = view({ status: DRAFT, uci: READY });
+	ctx.applyAsync = () => Promise.resolve({ state: 'failure', error: OWED, protected: true, connect_owed: true });
+	await buttonsOf(card(ctx)).find((b) => text(b) === 'Connect').attrs.click();
+	for (let i = 0; i < 4; i++)
+		await new Promise((r) => setTimeout(r, 0));
+	const said = ctx._notices.map((n) => n.text).find((t) => /stay blocked/.test(t));
+	assert.equal(said, 'Its networks stay blocked while the connections the firewall offloads (flow ' +
+		'offloading) drain. burrow keeps trying by itself and finishes connecting once they are protected. The router\'s ' +
+		'reason: ' + DRAIN, JSON.stringify(ctx._notices));
+	assert.equal(said.split('protection_not_activated').length, 1);
+});
+
+test('a Connect stopped before the protection is on, with nothing owed, asks to connect again', () => {
+	const { ctx } = view({ status: DRAFT, uci: READY });
+	assert.equal(ctx.engineReasonText('protection_not_activated: the guards of br-guest are not in the kernel; its ' +
+		'networks stay blocked; connect again once it is activated'), 'Its networks stay blocked: their protection is not ' +
+		'on yet. burrow keeps trying to switch it on; connect again once it is on. The router\'s reason: the guards of ' +
+		'br-guest are not in the kernel');
+	assert.equal(ctx.engineReasonText('protection_not_activated: the guards of br-guest are not in the kernel; its ' +
+		'networks stay blocked, and the router finishes connecting by itself once they are protected'), 'Its networks ' +
+		'stay blocked: their protection is not on yet. burrow keeps trying by itself and finishes connecting once they ' +
+		'are protected. The router\'s reason: the guards of br-guest are not in the kernel');
 });
 
 test('an enabled process instance left not set up by a Connect that stopped gets Connect again', () => {

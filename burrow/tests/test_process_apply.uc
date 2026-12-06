@@ -186,6 +186,9 @@ let K = { rules: [], floor: [], table: false, tun: false };
 let trace = [];
 let owe = false;            // the publisher cannot stop the engine
 let guards_lost = false;    // the guard table is not in the kernel
+let refuse_act = false;     // the activation is not committed (its drain failed)
+const DRAIN_WHY = 'offload drain failed (offloaded flows of the claimed networks are still in conntrack); next attempt ' +
+	'at the next tick, fw4 reloaded 1 times for these claims';
 let refuse_wan = true;      // admission refuses the WAN
 let verify_ok = true;
 let teardowns = [];
@@ -309,6 +312,8 @@ P.io.publish_uninstall = () => fake_publish('uninstall');
 P.io.reconcile = function(name, opts) {
 	push(trace, opts.user ? 'reconcile:user' : 'reconcile');
 	let ps = load_ps();
+	if (refuse_act && ps.instances[name] != null && ps.instances[name].activated_epoch == null)
+		return { ok: true, run: false, reason: 'protection_not_activated: ' + DRAIN_WHY };
 	if (opts.user && ps.instances[name] != null) {
 		ps.instances[name].activated_epoch = ps.epoch;
 		save_ps(ps);
@@ -383,6 +388,7 @@ function fresh() {
 	trace = [];
 	owe = false;
 	guards_lost = false;
+	refuse_act = false;
 	refuse_wan = true;
 	verify_ok = true;
 	tun_r = null;
@@ -719,6 +725,168 @@ if (global.DAEMON != null) {
 	ok('and nothing was brought up', index(trace, 'ifup') < 0, trace);
 	ok('it stays enabled, its networks guarded', u().get('burrow', 'main', 'enabled') == '1' &&
 		load_ps().instances.main != null);
+}
+
+// ── the activation not committed: the rest of the Connect owed ────────
+// The owner's Apply: the drain of offloaded flows failed within it. Its
+// networks stay blocked; the daemon's tick, which retries the activation,
+// finishes the Connect once the guards are confirmed, never before.
+function tunnel_of(name) {
+	return require('burrow.tunnel').section(u(), iface_of(name));
+}
+// The tick's activation, committed (the model: the epoch recorded).
+function tick_activates() {
+	let ps = load_ps();
+	ps.instances.main.activated_epoch = ps.epoch;
+	save_ps(ps);
+}
+{
+	fresh();
+	draft();
+	refuse_act = true;
+	let r = rpc('apply', { instance: 'main' });
+	ok('the activation not committed: Connect fails with the activation\'s own reason',
+		r.state == 'failure' && index(r.error || '', 'protection_not_activated: ' + DRAIN_WHY + ';') == 0, r);
+	ok('the reason does not name the activation twice', length(split(r.error || '', 'protection_not_activated')) == 2,
+		r.error);
+	ok('it says its networks stay blocked and that the router finishes connecting by itself',
+		index(r.error || '', '; its networks stay blocked, and the router finishes connecting by itself') > 0 &&
+		r.connect_owed === true && r.protected === true, r);
+	ok('nothing was brought up and no tunnel written', index(trace, 'ifup') < 0 && tunnel_of('main') == null, trace);
+	ok('the rest of the Connect is owed', P.connect_owed('main') === true);
+	trace = [];
+	ok('the tick while the activation is still not committed: nothing is connected, the Connect still owed',
+		P.finish_connect('main') == null && index(trace, 'ifup') < 0 && index(trace, 'admission') < 0 &&
+		tunnel_of('main') == null && P.connect_owed('main') === true, trace);
+	tick_activates();
+	guards_lost = true;
+	trace = [];
+	ok('activated, but the guards not in the kernel: nothing is connected, the Connect still owed',
+		P.finish_connect('main') == null && index(trace, 'ifup') < 0 && tunnel_of('main') == null &&
+		P.connect_owed('main') === true, trace);
+	guards_lost = false;
+	trace = [];
+	let f = P.finish_connect('main');
+	ok('activated and the guards confirmed: the tick finishes the Connect, through the gate and `ifup`',
+		type(f) == 'object' && f.state == 'success' && tunnel_of('main') != null && before(trace, 'admission', 'ifup') &&
+		before(trace, 'reconcile:user', 'ifup'), [ f, trace ]);
+	ok('nothing is owed after it', P.connect_owed('main') === false);
+	trace = [];
+	ok('the next tick does nothing', P.finish_connect('main') == null && !length(trace), trace);
+}
+// What forgets it: the next Connect, whatever it answers; Disable, Clear,
+// Delete, the sign-out; the instance disabled by any other way.
+{
+	let owed_after = function(action) {
+		fresh();
+		draft();
+		refuse_act = true;
+		rpc('apply', { instance: 'main' });
+		if (!P.connect_owed('main'))
+			return 'not owed before';
+		refuse_act = false;
+		let r = action();
+		return { owed: P.connect_owed('main'), r: r };
+	};
+	let o = owed_after(() => rpc('apply', { instance: 'main' }));
+	ok('a Connect that succeeds forgets it', type(o) == 'object' && o.r.state == 'success' && o.owed === false, o);
+	o = owed_after(function() {
+		let c = u();
+		c.set('burrow', 'main', 'source_network', [ 'guest', 'wan' ]);
+		c.commit('burrow');
+		return rpc('apply', { instance: 'main' });
+	});
+	ok('a Connect refused before anything (a claim refused) forgets it too', type(o) == 'object' &&
+		o.r.state == 'failure' && index(o.r.error || '', 'claim refused') == 0 && o.owed === false, o);
+	o = owed_after(() => rpc('disconnect', { instance: 'main' }));
+	ok('Disable forgets it', type(o) == 'object' && o.owed === false, o);
+	o = owed_after(() => rpc('clear_credentials', { instance: 'main' }));
+	ok('Clear forgets it', type(o) == 'object' && o.owed === false, o);
+	o = owed_after(() => rpc('logout', { account: 'acc1' }));
+	ok('the sign-out forgets it', type(o) == 'object' && o.owed === false, o);
+	o = owed_after(() => rpc('delete_instance', { instance: 'main' }));
+	ok('Delete forgets it', type(o) == 'object' && o.owed === false, o);
+	o = owed_after(() => ACC.set_instance_account(u(), 'main', 'wgacct2', { confirm: { all: true } }));
+	ok('the change to a WireGuard account forgets it', type(o) == 'object' && o.owed === false, o);
+	o = owed_after(function() {
+		let c = u();
+		c.set('burrow', 'main', 'enabled', '0');
+		c.commit('burrow');
+		tick_activates();
+		trace = [];
+		let f = P.finish_connect('main');
+		return { f: f, ifup: index(trace, 'ifup') >= 0 };
+	});
+	ok('disabled some other way: the tick connects nothing and forgets it', type(o) == 'object' && o.r.f == null &&
+		!o.r.ifup && o.owed === false, o);
+}
+// An Apply whose process ended between the enforcement and the tunnel
+// write (the steering rule loaded, no tunnel yet): its networks would stay
+// cut off through every tick. Owed from its admission on, it is finished by
+// the tick, under the lock: never while another operation holds it.
+{
+	fresh();
+	draft();
+	let real_commit = R.io.commit_network;
+	R.io.commit_network = function(uci) {
+		die('the process ended');
+	};
+	let died = false;
+	try {
+		require('burrow.apply').apply(u(), 'main');
+	} catch (e) {
+		died = true;
+	}
+	R.io.commit_network = real_commit;
+	ok('the Apply ended after the enforcement, before its tunnel write', died && length(K.rules) > 0 &&
+		tunnel_of('main') == null, K);
+	ok('the Connect it did not finish is owed', P.connect_owed('main') === true);
+	trace = [];
+	// The tick's job does not wait for it either: its deadline is the
+	// other instances' too.
+	let held = R.with_instance('main', function() {
+		let t0 = clock(true);
+		let f = P.finish_connect('main');
+		let t1 = clock(true);
+		return { f: f, ms: (t1[0] - t0[0]) * 1000 + (t1[1] - t0[1]) / 1000000 };
+	}, 0);
+	ok('a tick while another operation holds the lock: nothing done, still owed', type(held) == 'object' &&
+		held.f == null && index(trace, 'ifup') < 0 && tunnel_of('main') == null && P.connect_owed('main') === true,
+		[ held, trace ]);
+	ok('and it does not wait for the lock', type(held) == 'object' && held.ms < 1000, held);
+	// A Connect of the user's that answers between the tick's first look
+	// and its lock: what it settled is not done again.
+	let real_with = R.with_instance;
+	R.with_instance = function(n, fn, w, h) {
+		unlink(TD + '/connect-owed-' + n);
+		return real_with(n, fn, w, h);
+	};
+	trace = [];
+	let raced = P.finish_connect('main');
+	R.with_instance = real_with;
+	ok('a Connect that answered just before the tick had the lock: nothing done again', raced == null &&
+		index(trace, 'ifup') < 0 && index(trace, 'admission') < 0, [ raced, trace ]);
+	writefile(TD + '/connect-owed-main', '{}\n');
+	trace = [];
+	let f = P.finish_connect('main');
+	ok('the next tick finishes it: the tunnel written, through the gate and `ifup`', type(f) == 'object' &&
+		f.state == 'success' && tunnel_of('main') != null && before(trace, 'reconcile:user', 'ifup'), [ f, trace ]);
+	ok('and nothing is owed after it', P.connect_owed('main') === false);
+}
+// The record cannot be written: nothing is promised.
+{
+	fresh();
+	draft();
+	refuse_act = true;
+	sh('mkdir -p ' + TD + '/connect-owed-main/x');
+	let r = rpc('apply', { instance: 'main' });
+	let read_as = P.connect_owed('main');
+	sh('rm -rf ' + TD + '/connect-owed-main');
+	ok('what is in the record\'s place is not read as a Connect owed', read_as === false, read_as);
+	ok('the Connect cannot be recorded as owed: it says to connect again, and promises nothing',
+		r.state == 'failure' && index(r.error || '', 'protection_not_activated: ' + DRAIN_WHY + ';') == 0 &&
+		index(r.error || '', 'connect again once it is activated') > 0 && index(r.error || '', 'by itself') < 0 &&
+		r.connect_owed !== true, r);
 }
 
 // ── the gate of each candidate: the guards confirmed again ─────────────

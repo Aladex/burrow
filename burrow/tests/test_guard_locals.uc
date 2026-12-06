@@ -470,6 +470,36 @@ function nets(list) {
 		gw_of(u, '10.50.0.0/16') == '10.207.83.254' && gw_of(u, '10.207.83.0/24') == null,
 		[ gw_of(u, '10.50.0.0/16'), gw_of(u, '10.207.83.0/24') ]);
 	check('a second look with nothing changed changes nothing', RT.follow_local_routes(u, s, K, DATA) === false);
+	// The route as an earlier version wrote it, without the gateway (on-link,
+	// where nothing answers), and one through a gateway the owner has since
+	// changed: each is written anew, through the owner's gateway.
+	let set_gw = function(c, target, gw) {
+		c.foreach('network', 'route', function(r) {
+			if (r.burrow_iface == 'pv_media' && r.target == target) {
+				if (gw == null)
+					c.delete('network', r['.name'], 'gateway');
+				else
+					c.set('network', r['.name'], 'gateway', gw);
+			}
+		});
+		c.commit('network');
+	};
+	set_gw(u, '10.50.0.0/16', null);
+	u = cursor();
+	let n_before = length(routes(u));
+	check('a route an earlier version wrote without the gateway is written anew, through it',
+		RT.follow_local_routes(u, s, K, DATA) === true && gw_of(u, '10.50.0.0/16') == '10.207.83.254' &&
+		length(routes(u)) == n_before, [ gw_of(u, '10.50.0.0/16'), routes(u) ]);
+	set_gw(u, '10.50.0.0/16', '10.207.83.253');
+	u = cursor();
+	check('one through another gateway than the owner\'s now: written anew, through the owner\'s',
+		RT.follow_local_routes(u, s, K, DATA) === true && gw_of(u, '10.50.0.0/16') == '10.207.83.254' &&
+		length(routes(u)) == n_before, [ gw_of(u, '10.50.0.0/16'), routes(u) ]);
+	set_gw(u, '10.207.83.0/24', '10.207.83.254');
+	u = cursor();
+	check('a connected network given a gateway: written anew, on-link',
+		RT.follow_local_routes(u, s, K, DATA) === true && gw_of(u, '10.207.83.0/24') == null, gw_of(u, '10.207.83.0/24'));
+	check('and then nothing more to change', RT.follow_local_routes(u, s, K, DATA) === false);
 	let data = json(sprintf('%J', DATA));
 	push(data.interface, { interface: 'iot2', up: true, l3_device: 'br-iot2',
 		'ipv4-address': [ { address: '192.168.9.1', mask: 24 } ] });

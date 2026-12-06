@@ -20,7 +20,9 @@
 //      floor of its table) committed and loaded;
 //   5. the activation: the reconcile, asked as the user's action
 //      (`user: true`), publishes, drains offloaded flows when it has to and
-//      commits; then the guards are confirmed (guards_why);
+//      commits; then the guards are confirmed (guards_why). Not confirmed:
+//      the networks stay blocked and the rest of the Connect is owed to the
+//      daemon's tick, which retries the activation (below);
 //   6. the registration (registration.ensure: the address reserved, the
 //      provider asked, the record, the interface);
 //   7. the candidates, each: the engine running stopped and its stop
@@ -31,6 +33,13 @@
 //      is put back the same way, its engine started again.
 // Rotate is step 7 with another server, the gate first as always: stop,
 // write, gate, `ifup`, reconcile, verify.
+//
+// From its admission on, a Connect is owed (connect_owed) until it answers:
+// one stopped at step 5, and one whose process ended before it answered
+// (between the enforcement and the tunnel write, say, which leaves the
+// steering rule on a table the interface is not on yet), is finished by the
+// daemon's tick once the guards are confirmed (finish_connect), under the
+// lock and never while another operation of the instance holds it.
 //
 // A stop is written as intent (`run: false` and a teardown: clear,
 // disable or delete) and carried out by the publisher's stop protocol.
@@ -49,7 +58,7 @@
 
 'use strict';
 
-import { stat } from 'fs';
+import { stat, unlink, mkdir, chmod } from 'fs';
 import { cursor } from 'uci';
 
 const _common = require('burrow.common');
@@ -626,6 +635,37 @@ function try_candidates(uci, res, iface, list, saved, what) {
 
 // ── Connect ──────────────────────────────────────────────────────────────
 
+// A Connect is owed from its admission until it answers, and after it when
+// it stopped at step 5 (the guards not confirmed): the record, in the
+// publisher's run directory, says it is to be done (again) once they are.
+// Any other answer of a Connect forgets it; so do a Disable, Delete, Clear,
+// sign-out or change of account.
+function owed_path(name) {
+	return PUB.TUNNEL_DIR + '/connect-owed-' + name;
+}
+
+// Whether a Connect of process instance `name` is owed.
+function connect_owed(name) {
+	if (!_common.validate_instance(name))
+		return false;
+	let st = stat(owed_path(name));
+	return st != null && st.type == 'file';
+}
+
+// The record, written before anything else of the Connect: the run
+// directory is created as the publisher creates it (mode 0710) when this is
+// the first thing there since the boot.
+function owe_connect(name) {
+	if (!stat(PUB.TUNNEL_DIR) && mkdir(PUB.TUNNEL_DIR, 0o710))
+		chmod(PUB.TUNNEL_DIR, 0o710);
+	return _common.atomic_write(owed_path(name), '{}\n', 0o600) ? true : false;
+}
+
+function forget_connect(name) {
+	if (_common.validate_instance(name))
+		unlink(owed_path(name));
+}
+
 // Whether `claims` (published) hold every network of `nets`.
 function holds_all(claims, nets) {
 	for (let n in nets)
@@ -636,7 +676,7 @@ function holds_all(claims, nets) {
 
 // Connect (apply) of process instance `name`, under its lock (the caller,
 // burrow.apply apply, holds it). The order is at the top of this module.
-function connect(uci, name) {
+function connect_steps(uci, name) {
 	let res = I.resolve(uci, name);
 	let s = res.s;
 	if (!res.ok)
@@ -654,6 +694,8 @@ function connect(uci, name) {
 			(type(adm) == 'object') ? adm.refused[0].net : nets[0],
 			(type(adm) == 'object') ? adm.refused[0].why : 'admission failed'),
 			{ claim_refused: (type(adm) == 'object') ? adm.refused : null });
+	// Owed from here until it answers (connect).
+	let owed = owe_connect(name);
 	// 2. The claims committed and published.
 	let tw = withdraw_teardown(iface);
 	if (tw != null)
@@ -696,10 +738,21 @@ function connect(uci, name) {
 	if (!en.ok)
 		return failure('its routing guards could not be loaded (' + en.why + '); what is published stays');
 	// 5. The activation, as the user's action, then the guards confirmed.
-	io.reconcile(name, { user: true, wait_ms: 0, held: true });
+	// Not confirmed: the reason is the activation's own when it was not
+	// committed, and the rest is owed to the tick.
+	let rc = io.reconcile(name, { user: true, wait_ms: 0, held: true });
 	let why = guards_why(uci, name, s);
-	if (why != null)
-		return failure('protection_not_activated: ' + why + '; its networks stay blocked', { protected: true });
+	if (why != null) {
+		const NOT = 'protection_not_activated';
+		if (why == NOT)
+			why = (type(rc) == 'object' && type(rc.reason) == 'string' && index(rc.reason, NOT + ': ') == 0)
+				? substr(rc.reason, length(NOT) + 2) : 'its activation was not committed';
+		if (!owed)
+			return failure(NOT + ': ' + why + '; its networks stay blocked; connect again once it is activated',
+				{ protected: true });
+		return failure(NOT + ': ' + why + '; its networks stay blocked, and the router finishes connecting by ' +
+			'itself once they are protected', { protected: true, connect_owed: true });
+	}
 	// 6. The registration.
 	res = I.resolve(uci, name);
 	if (!res.ok)
@@ -721,6 +774,43 @@ function connect(uci, name) {
 	if (cand.error != null)
 		return failure(cand.error, { protected: true });
 	return try_candidates(uci, res, iface, cand.list, current_tunnel(uci, iface), 'connect to');
+}
+
+function connect(uci, name) {
+	let r = connect_steps(uci, name);
+	if (type(r) != 'object' || r.connect_owed !== true)
+		forget_connect(name);
+	return r;
+}
+
+// The daemon's tick: the Connect owed of process instance `name`
+// (connect_owed), done once its guards are confirmed, as the user's Apply
+// does it, under the instance's lock and asked again there: a Connect that
+// still holds the lock is not done twice (the next tick looks again), and
+// one that answered meanwhile settled it. What that answered, or null when
+// none is owed, the lock is held, or the guards are not confirmed yet.
+function finish_connect(name) {
+	if (!connect_owed(name))
+		return null;
+	let r = R.with_instance(name, function() {
+		if (!connect_owed(name))
+			return null;
+		let uci = cursor();
+		let s = _common.load_settings(uci, name);
+		if (!s.enabled || !_tunnel.is_process(uci, name)) {
+			forget_connect(name);
+			return null;
+		}
+		if (guards_why(uci, name, s) != null)
+			return null;
+		return connect(uci, name);
+	}, 0);
+	if (type(r) != 'object' || r.ok === false)
+		return null;
+	io.log(sprintf('%s: its networks are protected now: the Connect it owed is finished: %s', name,
+		(type(r) == 'object' && r.state == 'success') ? 'connected via ' + (r.gateway || '?')
+		: (type(r) == 'object' && r.error != null) ? r.error : 'it failed'));
+	return r;
 }
 
 // ── Rotate ───────────────────────────────────────────────────────────────
@@ -795,6 +885,7 @@ function disable(uci, name) {
 	if (s.enabled && !set_enabled(uci, name, false))
 		return { error: 'the configuration could not be written; nothing was changed', code: 'state' };
 	io.reset_recovery(name);
+	forget_connect(name);
 	let st = stop_with(name, iface, 'disable');
 	if (!st.ok || !st.released)
 		return { error: sprintf('%s is disabled, but %s; its networks stay guarded (blocked) until the stop is ' +
@@ -845,6 +936,7 @@ function remove(uci, name, res) {
 	if (s.enabled && !set_enabled(uci, name, false))
 		return { error: 'the configuration could not be written; nothing was deleted', code: 'state' };
 	io.reset_recovery(name);
+	forget_connect(name);
 	let st = stop_with(name, iface, 'delete');
 	if (!st.ok || !st.released)
 		return { error: sprintf('%s was not deleted: %s; it is disabled, its networks stay guarded (blocked), and ' +
@@ -927,6 +1019,7 @@ function stop_keep_guards(uci, name) {
 	if (!iface)
 		return { ok: false, why: 'invalid interface name' };
 	io.reset_recovery(name);
+	forget_connect(name);
 	let st = stop_with(name, iface, 'clear');
 	return st.ok ? { ok: true } : { ok: false, why: st.why };
 }
@@ -1018,6 +1111,7 @@ function account_stop(uci, name, to_process) {
 	if (!iface)
 		return { ok: false, error: 'invalid interface name' };
 	io.reset_recovery(name);
+	forget_connect(name);
 	if (to_process) {
 		let st = stop_with(name, iface, 'clear');
 		if (!st.ok)
@@ -1180,5 +1274,5 @@ function uninstall_last() {
 	return { ok: true };
 }
 
-return { io, DEFAULT_MTU, connect, rotate, disable, remove, clear, stop_keep_guards, logout_stop, account_stop,
+return { io, DEFAULT_MTU, connect, connect_owed, finish_connect, rotate, disable, remove, clear, stop_keep_guards, logout_stop, account_stop,
 	teardowns_owed, claims_owed, finish_teardowns, uninstall, uninstall_last, guards_why, write_teardown, current_tunnel, write_tunnel };

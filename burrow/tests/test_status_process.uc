@@ -503,9 +503,82 @@ function rs_of(guarded, resolver, rules, extra) {
 	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: udp', expr: [ dport(53, 'udp'), dnat('192.168.1.1') ] },
 		{ comment: '!fw4: tcp', expr: [ dport(53, 'tcp'), dnat('192.168.1.1') ] } ]);
 	d = dns_of(st());
-	ok('a rule for UDP and one for TCP: the first named, over UDP only, and the TCP one for the rest',
-		length(d) == 1 && d[0].rule == 'udp' && d[0].scope == 'some' && index(d[0].line, 'over UDP only') >= 0 &&
-		index(d[0].line, 'for the rest, your firewall rule "tcp"') >= 0 && index(d[0].line, 'refused') < 0, d);
+	ok('a rule for UDP and one for TCP to the same place: one redirect that takes all of it, both named',
+		length(d) == 1 && d[0].path == 'redirect' && d[0].rule == 'udp' && join('|', d[0].rules || []) == 'udp|tcp' &&
+		d[0].scope == null && d[0].protocols == null && d[0].target == '192.168.1.1' &&
+		d[0].line == 'DNS of guest: your firewall rules "udp" and "tcp" send it to 192.168.1.1; names it does not know ' +
+		'itself go wherever it forwards them, not necessarily through the tunnel', d);
+	// The owner's media network: fw4's Force-DNS redirect written once for
+	// each protocol, both to the router's LAN address, as the kernel lists
+	// them (meta nfproto ipv4 udp dport 53 counter dnat ip to ...:53).
+	let fw4_dns = (name, proto) => ({ comment: '!fw4: ' + name, expr: [
+		{ match: { op: '==', left: { meta: { key: 'nfproto' } }, right: 'ipv4' } }, dport(53, proto),
+		{ counter: { packets: 12, bytes: 840 } }, dnat('10.207.83.1') ] });
+	RS = rs_of([], {}, [ fw4_dns('Force-DNS-media-udp', 'udp'), fw4_dns('Force-DNS-media-tcp', 'tcp') ]);
+	config({ vpn_dns: 'off' });
+	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready', dns: 'off' });
+	d = dns_of(st());
+	ok('fw4\'s Force-DNS for UDP and for TCP to 10.207.83.1, VPN DNS off: one complete redirect, said once',
+		length(d) == 1 && d[0].path == 'redirect' && d[0].scope == null && d[0].protocols == null &&
+		join('|', d[0].rules || []) == 'Force-DNS-media-udp|Force-DNS-media-tcp' && d[0].target == '10.207.83.1' &&
+		d[0].target_local === true && d[0].line == 'DNS of guest: your firewall rules "Force-DNS-media-udp" and ' +
+		'"Force-DNS-media-tcp" send it to 10.207.83.1; names it does not know itself go wherever it forwards them, not ' +
+		'necessarily through the tunnel', d);
+	config({ vpn_dns: 'adguard' });
+	put('pv_main/intent.json', { run: true, gen: T1.gen, reason: 'ready', dns4: '94.140.14.14' });
+	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.14.14' }, [ fw4_dns('Force-DNS-media-tcp', 'tcp'),
+		fw4_dns('Force-DNS-media-udp', 'udp') ]);
+	d = dns_of(st());
+	ok('TCP\'s first, then UDP\'s: one complete redirect, in the kernel\'s order, the provider\'s resolver not named',
+		d[0].scope == null && join('|', d[0].rules || []) == 'Force-DNS-media-tcp|Force-DNS-media-udp' &&
+		index(d[0].line, 'rules "Force-DNS-media-tcp" and "Force-DNS-media-udp" send it to 10.207.83.1') >= 0 &&
+		index(d[0].line, '94.140.14.14') < 0, d);
+	// One fw4 redirect of the default protocols ("tcp udp") with a port is
+	// written as two rules, TCP's then UDP's, under the redirect's one name
+	// (fw4.uc's loop over redir.proto; its tests/03_rules/07_redirect).
+	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.14.14' }, [ fw4_dns('Force-DNS', 'tcp'), fw4_dns('Force-DNS', 'udp') ]);
+	d = dns_of(st());
+	ok('one fw4 redirect for TCP and UDP, as fw4 writes it (two rules, one name): all of it, the name said once',
+		length(d) == 1 && d[0].path == 'redirect' && d[0].rule == 'Force-DNS' && join('|', d[0].rules || []) == 'Force-DNS' &&
+		d[0].scope == null && d[0].protocols == null && d[0].target == '10.207.83.1' &&
+		d[0].line == 'DNS of guest: your firewall rule "Force-DNS" sends it to 10.207.83.1; names it does not know itself ' +
+		'go wherever it forwards them, not necessarily through the tunnel', d);
+	let fw4_intercept = (proto) => ({ comment: '!fw4: Intercept-DNS', expr: [
+		{ match: { op: '==', left: { meta: { key: 'nfproto' } }, right: 'ipv4' } }, dport(53, proto),
+		{ counter: { packets: 3, bytes: 210 } }, { redirect: { port: 53 } } ] });
+	RS = rs_of([ 'br-guest' ], { 'br-guest': '94.140.14.14' }, [ fw4_intercept('tcp'), fw4_intercept('udp') ]);
+	d = dns_of(st());
+	ok('fw4\'s Intercept-DNS (redirect to :53), TCP\'s rule then UDP\'s: all of it, to the router',
+		length(d) == 1 && d[0].path == 'redirect' && d[0].rule == 'Intercept-DNS' && d[0].scope == null &&
+		d[0].protocols == null && d[0].target == null && d[0].target_local === true &&
+		d[0].line == 'DNS of guest: your firewall rule "Intercept-DNS" sends it to the router; names it does not know ' +
+		'itself go wherever it forwards them, not necessarily through the tunnel', d);
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: udp', expr: [ dport(53, 'udp'), dnat('192.168.1.1') ] },
+		{ comment: '!fw4: tcp', expr: [ dport(53, 'tcp'), dnat('192.168.1.2') ] } ]);
+	d = dns_of(st());
+	ok('a rule for UDP and one for TCP to two places: the first named, over UDP only, the TCP one for the rest',
+		length(d) == 1 && d[0].rule == 'udp' && d[0].rules == null && d[0].scope == 'some' &&
+		index(d[0].line, 'over UDP only') >= 0 && index(d[0].line, 'for the rest, your firewall rule "tcp" sends it to ' +
+		'192.168.1.2') >= 0 && index(d[0].line, 'refused') < 0, d);
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: udp', expr: [ dport(53, 'udp'), dnat('192.168.1.1') ] },
+		{ comment: '!fw4: one host', expr: [ { match: { op: '==', left: { payload: { protocol: 'ip', field: 'saddr' } },
+			right: '192.168.2.7' } }, dport(53), dnat('192.168.1.9') ] },
+		{ comment: '!fw4: tcp', expr: [ dport(53, 'tcp'), dnat('192.168.1.1') ] } ]);
+	d = dns_of(st());
+	ok('a rule for one host between them: not one redirect, the first said as taking some of it', d[0].rules == null &&
+		d[0].scope == 'some' && index(d[0].line, 'over UDP only') >= 0, d);
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: udp', expr: [ dport(53, 'udp'), dnat('192.168.1.1') ] },
+		{ comment: '!fw4: tcp hosts', expr: [ { match: { op: '==', left: { payload: { protocol: 'ip', field: 'saddr' } },
+			right: '192.168.2.7' } }, dport(53, 'tcp'), dnat('192.168.1.1') ] } ]);
+	d = dns_of(st());
+	ok('a TCP rule for one host after the UDP one: not one redirect', d[0].rules == null && d[0].scope == 'some', d);
+	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: one host', expr: [ { match: { op: '==',
+		left: { payload: { protocol: 'ip', field: 'saddr' } }, right: '192.168.2.7' } }, dport(53), dnat('192.168.1.1') ] },
+		{ comment: '!fw4: all', expr: [ dport(53), dnat('192.168.1.1') ] } ]);
+	d = dns_of(st());
+	ok('a rule for one host, then one for all of it to the same place: said as one for some of its hosts, the other ' +
+		'for the rest', d[0].rule == 'one host' && d[0].rules == null && d[0].scope == 'some' &&
+		index(d[0].line, 'for some of its hosts') >= 0 && index(d[0].line, 'for the rest, your firewall rule "all"') >= 0, d);
 	RS = rs_of([ 'br-guest' ], {}, [ { comment: '!fw4: tcp only', expr: [ dport(53, 'tcp'), { redirect: null } ] } ]);
 	d = dns_of(st());
 	ok('a rule for TCP alone: over TCP only, and UDP the way burrow sends it (refused, no resolver)',
@@ -566,8 +639,10 @@ function rs_of(guarded, resolver, rules, extra) {
 	RS = with_nat(nat_t('ip', 'nat', [ [], [ [ 'pre', null, [ dport(53, 'udp'), { redirect: null } ] ],
 		[ 'pre', null, [ dport(53, 'tcp'), { redirect: null } ] ] ] ]));
 	d = dns_of(st());
-	ok('a redirect in an ip table (iptables-nft), named by its table and chain', d[0].path == 'redirect' &&
-		d[0].rule == 'nat pre' && index(d[0].line, 'for the rest, your firewall rule "nat pre"') >= 0, d);
+	ok('a redirect for UDP and one for TCP in an ip table (iptables-nft), named by its table and chain: one redirect',
+		d[0].path == 'redirect' && d[0].rule == 'nat pre' && d[0].scope == null &&
+		join('|', d[0].rules || []) == 'nat pre' &&
+		index(d[0].line, 'DNS of guest: your firewall rule "nat pre" sends it to the router;') == 0, d);
 	// A device match with a wildcard holds the device.
 	RS = with_nat(nat_t('inet', 'mine', [ [], [ [ 'pre', '!fw4: bridges', [ iif('br-*'), dport(53), dnat('192.168.1.1') ] ],
 		[ 'pre', '!fw4: none', [ iif('eth*'), dport(53), dnat('192.168.1.2') ] ] ] ]));

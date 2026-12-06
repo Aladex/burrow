@@ -41,8 +41,9 @@
 //
 // The daemon's tick runs tick_jobs(): a publication whenever anything of an
 // engine is recorded, then this for every enabled process instance, the
-// probe of its engine and its recovery; it is reachable only with a
-// process provider installed.
+// Connect it owes once its guards are confirmed (burrow.process
+// finish_connect), the probe of its engine and its recovery; it is
+// reachable only with a process provider installed.
 //
 // CommonJS return, like the other core modules.
 
@@ -105,6 +106,9 @@ const io = {
 	publish: function(caller) { return PUB.publish('update', { caller: caller }); },
 	activate: function(name, opts) { return A.activate(name, opts); },
 	reset_activation: function(name) { A.reset_backoff(name); },
+	// A Connect stopped before its guards were confirmed, finished once
+	// they are (burrow.process finish_connect): null when none is owed.
+	finish_connect: function(name) { return require('burrow.process').finish_connect(name); },
 	probe: function(name) { return require('burrow.probe').tick(name); },
 	recover: function(name) { return require('burrow.recover').tick(name); },
 	// In the daemon: what a job's recovery answered (burrow.recover note).
@@ -465,13 +469,15 @@ function reconcile(name, opts) {
 // is recorded (a stop owed, an engine, an ownership record, or one that
 // cannot be read), whatever the instances' state, so that an owed stop is
 // retried and an engine procd lost is started again; then a reconcile of
-// each enabled process instance, followed by the probe of its engine
-// through its tunnel (burrow.probe tick) and its recovery (burrow.recover
-// tick), whose answer the daemon keeps (burrow.recover note). None on a
-// router without process tunnels.
+// each enabled process instance, followed by the Connect it owes once its
+// guards are confirmed (burrow.process finish_connect), the probe of its
+// engine through its tunnel (burrow.probe tick) and its recovery
+// (burrow.recover tick), whose answer the daemon keeps (burrow.recover
+// note). None on a router without process tunnels.
 // The longest a job of the tick may run (four ticks): its reconcile, the
-// probe of the engine (at most 15 s) and the recovery, whose credential
-// ladder makes up to two provider calls and two reconciles.
+// Connect owed (once: its provider calls heed the deadline), the probe of
+// the engine (at most 15 s) and the recovery, whose credential ladder
+// makes up to two provider calls and two reconciles.
 const TICK_JOB_MOST_S = int(_common.TICK_MS * 4 / 1000);
 
 // What the recovery of process instance `name` answered (`rec`): when the
@@ -517,10 +523,11 @@ function tick_jobs(uci) {
 		_common.private_quiet();
 		return _common.with_deadline(_common.clock.now() + TICK_JOB_MOST_S, function() {
 			let r = reconcile(n, { wait_ms: 0 });
+			let owed = io.finish_connect(n);
 			io.probe(n);
 			let rec = io.recover(n);
 			let change = server_change(n, rec);
-			return { reconcile: r, recovery: rec, server_change: change, private: _common.private_found() };
+			return { reconcile: r, connect: owed, recovery: rec, server_change: change, private: _common.private_found() };
 		});
 	}, done: function(res) {
 		if (type(res) == 'object')
