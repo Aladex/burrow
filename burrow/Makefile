@@ -157,7 +157,7 @@ fi
 out=$$(/usr/bin/burrow-uplink --uninstall 2>&1 >/dev/null) || { echo "$$out" >&2; exit 1; }
 if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
 	/usr/libexec/burrow-rpcd-refresh
-elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+elif [ -x /etc/init.d/rpcd ] && { [ ! -e /var/run/burrow-rpcd.lock ] || flock -n /var/run/burrow-rpcd.lock true; }; then
 	/etc/init.d/rpcd reload
 fi >/dev/null 2>&1
 exit 0
@@ -312,7 +312,7 @@ trap - HUP INT TERM
 # rpcd reloaded here. A reload rpcd refuses does not fail the removal.
 if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
 	/usr/libexec/burrow-rpcd-refresh
-elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+elif [ -x /etc/init.d/rpcd ] && { [ ! -e /var/run/burrow-rpcd.lock ] || flock -n /var/run/burrow-rpcd.lock true; }; then
 	/etc/init.d/rpcd reload
 fi >/dev/null 2>&1
 exit "$$rc"
@@ -451,7 +451,7 @@ if [ "$$upgrade" = 1 ]; then
 fi
 if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
 	/usr/libexec/burrow-rpcd-refresh
-elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+elif [ -x /etc/init.d/rpcd ] && { [ ! -e /var/run/burrow-rpcd.lock ] || flock -n /var/run/burrow-rpcd.lock true; }; then
 	/etc/init.d/rpcd reload
 fi >/dev/null 2>&1
 if [ "$$upgrade" = 1 ] && [ -x /etc/init.d/burrow-tunnel ] && ! /etc/init.d/burrow-tunnel enabled; then

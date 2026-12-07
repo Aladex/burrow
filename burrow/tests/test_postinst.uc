@@ -78,8 +78,8 @@ const HOLD = STATE + '/uninstalling';
 // The pids the drain must have ended before rpcd is reloaded: the stand-in
 // rpcd records each one still running then.
 const WATCH = RUN + '/pkg-watch';
-// Stand in for rpcd-refresh: records that it was asked. PENDING is the
-// state of a refresh still to come.
+// Stand in for rpcd-refresh: records that it was asked. PENDING stands in
+// for its lock, which a refresh still to come holds.
 const REFRESH = RUN + '/pkg-refresh';
 const PENDING = RUN + '/pkg-pending';
 const LUCI = RUN + '/pkg-luci';
@@ -98,6 +98,23 @@ writefile(REFRESH, '#!/bin/sh\necho refresh >> ' + REC + '\nexit 0\n');
 chmod(RPCD, 0o755);
 chmod(SERVICE, 0o755);
 chmod(REFRESH, 0o755);
+// A refresh pending: its lock held, by a process that only holds it.
+function hold() {
+	system('sh -c \'exec 9>>' + PENDING + '.lock; flock 9; exec /bin/sleep 60\' </dev/null >/dev/null 2>&1 & echo $! > ' +
+		PENDING + '.holder');
+	for (let i = 0; i < 100; i++) {
+		let p = popen('flock -n ' + PENDING + '.lock true; echo $?', 'r');
+		let rc = p ? trim(p.read('all') || '') : '';
+		if (p)
+			p.close();
+		if (rc != '0')
+			break;
+		system('/bin/sleep 0.05');
+	}
+}
+function release() {
+	system('kill $(cat ' + PENDING + '.holder) 2>/dev/null; rm -f ' + PENDING + '.holder');
+}
 
 const PACKAGES = [ [ 'burrow', 'burrow' ], [ 'burrow-proton', 'providers/proton' ], [ 'burrow-nord', 'providers/nord' ],
 	[ 'burrow-mullvad', 'providers/mullvad' ], [ 'burrow-wireguard', 'providers/wireguard' ] ];
@@ -499,9 +516,9 @@ for (let pkg in PACKAGES) {
 		r = run(script, LIVE, '', true, false);
 		ok(sprintf('%s: without rpcd-refresh, rpcd is reloaded directly', name),
 			same(r.calls, [ 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
-		mkdir(PENDING, 0o755);
+		hold();
 		r = run(script, LIVE, '', true, false);
-		system('rm -rf ' + PENDING);
+		release();
 		ok(sprintf('%s: but not while a refresh is pending', name), same(r.calls, refresh) && r.out == 'rc=0',
 			sprintf('%J', r));
 		unlink(script);
@@ -557,9 +574,9 @@ for (let pkg in PACKAGES) {
 	r = run(script, LIVE, 'remove', true, false);
 	ok(sprintf('%s: without rpcd-refresh, the removal reloads rpcd directly', name),
 		same(r.calls, [ 'rpcd reload', ...refresh ]) && r.out == 'rc=0', sprintf('%J', r));
-	mkdir(PENDING, 0o755);
+	hold();
 	r = run(script, LIVE, 'remove', true, false);
-	system('rm -rf ' + PENDING);
+	release();
 	ok(sprintf('%s: but not while a refresh is pending', name), same(r.calls, refresh) && r.out == 'rc=0',
 		sprintf('%J', r));
 	unlink(script);
@@ -591,9 +608,9 @@ for (let pkg in PACKAGES) {
 		r = run(script, LIVE, '', true, false);
 		ok('luci-app-burrow: without rpcd-refresh, rpcd is reloaded directly', same(r.calls, [ 'rpcd reload' ]) &&
 			r.out == 'rc=0', sprintf('%J', r));
-		mkdir(PENDING, 0o755);
+		hold();
 		r = run(script, LIVE, '', true, false);
-		system('rm -rf ' + PENDING);
+		release();
 		ok('luci-app-burrow: but not while a refresh is pending', same(r.calls, []) && r.out == 'rc=0', sprintf('%J', r));
 		writefile(script, text);
 		caches();

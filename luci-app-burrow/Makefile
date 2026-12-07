@@ -30,7 +30,7 @@ rm -f /tmp/luci-indexcache.*
 rm -rf /tmp/luci-modulecache/
 if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
 	/usr/libexec/burrow-rpcd-refresh
-elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+elif [ -x /etc/init.d/rpcd ] && { [ ! -e /var/run/burrow-rpcd.lock ] || flock -n /var/run/burrow-rpcd.lock true; }; then
 	/etc/init.d/rpcd reload
 fi >/dev/null 2>&1
 exit 0

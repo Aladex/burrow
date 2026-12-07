@@ -17,9 +17,12 @@
 //   rpcd was last brought onto;
 // - restarted instead of reloaded once rpcd has half its open files in use,
 //   with a line in the system log; never restarted when the wait ran out;
-// - a second transaction that starts while the job waits is waited for too;
-//   a job that died leaves nothing that blocks the next one; the job outlives
-//   a hangup;
+// - a second transaction that starts while the job waits is waited for too,
+//   even one that has not reached its own script yet, or has none; a call
+//   made while the job finishes is still served; a job that died, or
+//   anything it left, blocks no later one; the job outlives a hangup;
+// - what rpcd was brought onto is remembered only once the init script
+//   succeeded and rpcd runs, so a refresh that failed is tried again;
 // - nothing into a staging root, without rpcd's init script, or without a
 //   running rpcd; it prints nothing and always succeeds.
 
@@ -46,14 +49,19 @@ const PID = split(readfile('/proc/self/stat') || '0', ' ')[0];
 const RUN = getenv('BURROW_RUN_DIR');
 const ROOT = getenv('PVT_TESTS') + '/../..';
 const W = RUN + '/rpcd-refresh-' + PID;
-// The stand-in rpcd's name: its own, so that only this run's is ever found.
+// The stand-ins' names: their own, so that only this run's are ever found,
+// for rpcd, opkg, apk and LuCI's package-manager-call.
 const NAME = substr('rpcdt' + PID, 0, 15);
+const OPKG = substr('opkgt' + PID, 0, 15);
+const APK = substr('apkt' + PID, 0, 15);
+const CALL = substr('pmcallt' + PID, 0, 15);
 const CALLS = W + '/calls';
-const STATE = W + '/run/burrow-rpcd';
+const REQ = W + '/run/burrow-rpcd.req';
+const LOCK = W + '/run/burrow-rpcd.lock';
 const STAMP = W + '/run/burrow-rpcd.stamp';
 const HELPER = W + '/rpcd-refresh';
 const RPCD_PID = W + '/rpcd.pid';
-const WAIT_S = 6;
+const WAIT_S = 10;
 
 function sh(cmd) {
 	let p = popen(cmd + ' 2>&1; echo "rc=$?"', 'r');
@@ -76,7 +84,7 @@ function alive(pid) {
 }
 
 system('rm -rf ' + W);
-for (let d in [ W, W + '/run', W + '/init', W + '/bin', W + '/share', W + '/share/rpcd', W + '/share/rpcd/ucode',
+for (let d in [ W, W + '/run', W + '/init', W + '/bin', W + '/slow', W + '/nob', W + '/other', W + '/share', W + '/share/rpcd', W + '/share/rpcd/ucode',
                 W + '/share/rpcd/acl.d', W + '/share/ucode', W + '/share/ucode/burrow', W + '/share/ucode/burrow/provider' ])
 	mkdir(d, 0o755);
 
@@ -86,7 +94,9 @@ function relocated(init) {
 	let s = readfile(ROOT + '/burrow/files/usr/libexec/burrow-rpcd-refresh');
 	if (!s)
 		return null;
-	for (let r in [ [ '\nrpcd=rpcd\n', '\nrpcd=' + NAME + '\n' ], [ '\nwait_s=1800\n', '\nwait_s=' + WAIT_S + '\n' ] ]) {
+	for (let r in [ [ '\nrpcd=rpcd\n', '\nrpcd=' + NAME + '\n' ], [ '\nwait_s=1800\n', '\nwait_s=' + WAIT_S + '\n' ],
+	                [ "\npms='opkg apk'\n", "\npms='" + OPKG + ' ' + APK + "'\n" ],
+	                [ '\ncall=package-manager\n', '\ncall=' + CALL + '\n' ] ]) {
 		if (index(s, r[0]) < 0)
 			return null;
 		s = replace(s, r[0], r[1]);
@@ -100,14 +110,23 @@ function relocated(init) {
 	return (index(s, '/etc/') >= 0 || index(s, '/var/') >= 0 || index(s, '/usr/') >= 0) ? null : s;
 }
 let text = relocated();
-ok('the script names no path the test cannot relocate, and has its name and wait to shorten', text != null);
+ok('the script names no path the test cannot relocate, and has its names and wait to replace', text != null);
 writefile(HELPER, text || 'exit 0\n');
 chmod(HELPER, 0o755);
 
 // rpcd's init script records what it is asked; a restart ends the stand-in
-// and starts a new one, as procd would.
+// and starts a new one, as procd would. With fail-init it fails and does
+// nothing; with noop-restart a restart succeeds and does nothing; with
+// reload-dies rpcd ends on a reload and procd starts a new one; with
+// slow-reload a reload takes 2 s, with slow-restart a restart 2 s more once
+// the new rpcd runs.
 writefile(W + '/init/rpcd', '#!/bin/sh\necho "rpcd $*" >> ' + CALLS + '\n' +
-	'[ "$1" = restart ] && { kill $(cat ' + RPCD_PID + '); ' + W + '/bin/' + NAME + ' 3 </dev/null >/dev/null 2>&1 & }\nexit 0\n');
+	'[ "$1" = reload ] && [ -e ' + W + '/slow-reload ] && /bin/sleep 2\n' +
+	'[ -e ' + W + '/fail-init ] && exit 1\n' +
+	'[ "$1" = restart ] && [ -e ' + W + '/noop-restart ] && exit 0\n' +
+	'if [ "$1" = restart ] || { [ "$1" = reload ] && [ -e ' + W + '/reload-dies ]; }; then\n' +
+	'\tkill $(cat ' + RPCD_PID + '); ' + W + '/bin/' + NAME + ' 3 </dev/null >/dev/null 2>&1 &\nfi\n' +
+	'[ "$1" = restart ] && [ -e ' + W + '/slow-restart ] && /bin/sleep 2\nexit 0\n');
 writefile(W + '/bin/logger', '#!/bin/sh\necho "log $*" >> ' + CALLS + '\n');
 // The stand-in rpcd: `n` files open under a limit of 64; with a command
 // after it, runs that as a child (a LuCI call) and goes on.
@@ -117,28 +136,46 @@ writefile(W + '/bin/' + NAME, '#!/usr/bin/python3\nimport os, sys, time, resourc
 	'fds = [ os.open("/dev/null", os.O_RDONLY) for _ in range(int(sys.argv[1])) ]\n' +
 	'if len(sys.argv) > 2:\n    subprocess.call(sys.argv[2:], stdin=subprocess.DEVNULL)\n' +
 	'time.sleep(120)\n');
+// The jobs: the script's processes that hold its lock.
+const JOBS = 'for d in /proc/[0-9]*; do [ "$(readlink $d/fd/9 2>/dev/null)" = ' + LOCK + ' ] && ' +
+	'tr "\\0" " " 2>/dev/null < $d/cmdline | grep -qF ' + HELPER + ' && echo ${d#/proc/}; done';
 // The stand-in package managers: each runs an install script `count` times
 // (the script calls rpcd-refresh, as the packages' scripts do), records
 // that, lingers `linger` seconds and records its exit. `hup` sends the job
-// a hangup meanwhile; `out` records where the job's output goes.
+// a hangup meanwhile; `out` records where the job's output goes and how many
+// jobs there are; `slow` takes 3 s before its scripts.
 function pm_script(name) {
 	writefile(W + '/bin/' + name, '#!/bin/sh\n' +
 		'linger=$1; count=$2; tag=$3; extra=$4\n' +
+		'[ "$extra" = slow ] && /bin/sleep 3\n' +
 		'i=0; while [ $i -lt $count ]; do sh -c "' + HELPER + '"; i=$((i + 1)); done\n' +
 		'echo "hooks done$tag" >> ' + CALLS + '\n' +
-		'j=$(cat ' + STATE + '/pid 2>/dev/null)\n' +
+		'j=$(' + JOBS + ')\n' +
 		'[ "$extra" = out ] && echo "job $(readlink /proc/$j/fd/0) $(readlink /proc/$j/fd/1) $(readlink /proc/$j/fd/2)" >> ' + CALLS + '\n' +
+		'[ "$extra" = out ] && echo "jobs $(echo $j | wc -w)" >> ' + CALLS + '\n' +
 		'[ "$extra" = hup ] && kill -HUP $j\n' +
 		'/bin/sleep $linger\n' +
 		'echo "pm exit$tag" >> ' + CALLS + '\n');
 	chmod(W + '/bin/' + name, 0o755);
 }
-pm_script('opkg');
-pm_script('apk');
+pm_script(OPKG);
+pm_script(APK);
 // LuCI's package-manager-call: runs opkg, then answers a while later.
-writefile(W + '/bin/package-manager-call', '#!/bin/sh\n' + W + '/bin/opkg 0 1\n/bin/sleep 2\n' +
+writefile(W + '/bin/' + CALL, '#!/bin/sh\n' + W + '/bin/' + OPKG + ' 0 1\n/bin/sleep 2\n' +
 	'echo "call answered" >> ' + CALLS + '\n');
-chmod(W + '/bin/package-manager-call', 0o755);
+// The same, running apk for a second transaction: one whose scripts are
+// slow to start, and one with no burrow package in it.
+writefile(W + '/slow/' + CALL, '#!/bin/sh\n/bin/sleep 0.5\n' + W + '/bin/' + APK + ' 0 1 " B" slow\n/bin/sleep 1\n' +
+	'echo "call answered B" >> ' + CALLS + '\n');
+writefile(W + '/nob/' + CALL, '#!/bin/sh\n/bin/sleep 0.5\n' + W + '/bin/' + APK + ' 2 0 " B"\n/bin/sleep 1\n' +
+	'echo "call answered B" >> ' + CALLS + '\n');
+for (let f in [ 'bin/', 'slow/', 'nob/' ])
+	chmod(W + '/' + f + CALL, 0o755);
+// Another program rpcd runs for a call (not package-manager-call), that runs
+// opkg and answers a while later.
+const OTHER = W + '/other/' + substr('xcallt' + PID, 0, 15);
+writefile(OTHER, '#!/bin/sh\n' + W + '/bin/' + OPKG + ' 0 1\n/bin/sleep 2\necho "call answered" >> ' + CALLS + '\n');
+chmod(OTHER, 0o755);
 for (let f in [ 'init/rpcd', 'bin/logger', 'bin/' + NAME ])
 	chmod(W + '/' + f, 0o755);
 
@@ -149,9 +186,12 @@ function code(v) {
 }
 // A stand-in rpcd with `n` files open, running; its pid.
 let rpcd_proc = null;
+// Every stand-in rpcd ended.
+function end_rpcd() {
+	system('for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = ' + NAME + ' ] && kill ${d#/proc/}; done; true');
+}
 function start_rpcd(n, child) {
-	if (rpcd_proc)
-		system('kill ' + rpcd_proc + ' 2>/dev/null');
+	end_rpcd();
 	unlink(RPCD_PID);
 	let p = popen(sprintf('%s/bin/%s %d %s </dev/null >/dev/null 2>&1 & echo $!', W, NAME, n, child || ''), 'r');
 	rpcd_proc = p ? trim(p.read('line') || '') : '';
@@ -161,11 +201,31 @@ function start_rpcd(n, child) {
 		nap(0.05);
 	return rpcd_proc;
 }
-// Wait for the job to be done (its state directory gone), up to `s` seconds.
+// No job (its lock free), and no request left.
+function idle() {
+	return sh('set -- ' + REQ + '/r.*; [ -e "$1" ] && echo request; flock -n ' + LOCK + ' true || echo job') == 'rc=0';
+}
+// Wait for the job to be done, up to `s` seconds.
 function settle(s) {
-	for (let i = 0; i < s * 10 && stat(STATE) != null; i++)
+	for (let i = 0; i < s * 10 && !idle(); i++)
 		nap(0.1);
-	return stat(STATE) == null;
+	return idle();
+}
+// The rpcd actions recorded.
+function acts(c) {
+	return filter(c, (x) => index(x, 'rpcd ') == 0);
+}
+// The stand-in rpcd running now, once it is not `old`: a restart's new one
+// is found by its name before it has written its pid.
+function current(old) {
+	let now = '';
+	for (let i = 0; i < 50; i++) {
+		now = trim(readfile(RPCD_PID) || '');
+		if (now != old && readfile('/proc/' + now + '/comm') == NAME + '\n')
+			break;
+		nap(0.1);
+	}
+	return now;
 }
 function reset() {
 	unlink(CALLS);
@@ -179,11 +239,12 @@ start_rpcd(3);
 
 // ── one refresh per transaction, after it ──
 reset();
-let out = sh(W + '/bin/opkg 2 3 "" out');
+let out = sh(W + '/bin/' + OPKG + ' 2 3 "" out');
 let done = settle(5);
 let c = calls();
 ok('three scripts in one opkg transaction: one reload, after opkg has exited',
-	done && same(filter(c, (x) => index(x, 'job ') != 0), [ 'hooks done', 'pm exit', 'rpcd reload' ]), sprintf('%J', c));
+	done && same(filter(c, (x) => index(x, 'job') != 0), [ 'hooks done', 'pm exit', 'rpcd reload' ]), sprintf('%J', c));
+ok('one job for the three', index(c, 'jobs 1') >= 0, sprintf('%J', c));
 ok('the scripts print nothing and return while opkg runs', out == 'rc=0', out);
 let jobout = filter(c, (x) => index(x, 'job ') == 0)[0] || '';
 ok('the job keeps none of the package manager\'s input or output open',
@@ -192,21 +253,21 @@ ok('and remembers what rpcd was brought onto: its pid and the code',
 	match(sig_stamp(), regexp('^' + rpcd_proc + ' [0-9a-f]{32}')) != null, sig_stamp());
 
 reset();
-sh(W + '/bin/opkg 1 2');
+sh(W + '/bin/' + OPKG + ' 1 2');
 settle(5);
 ok('another transaction with the same code: rpcd is left alone', same(calls(), [ 'hooks done', 'pm exit' ]),
 	sprintf('%J', calls()));
 
 reset();
 writefile(W + '/share/ucode/burrow/provider/x.uc', '// a provider\n');
-sh(W + '/bin/apk 1 2');
+sh(W + '/bin/' + APK + ' 1 2');
 settle(5);
 ok('a provider module added, through apk: one reload after apk has exited',
 	same(calls(), [ 'hooks done', 'pm exit', 'rpcd reload' ]), sprintf('%J', calls()));
 
 reset();
 writefile(W + '/share/rpcd/acl.d/luci-app-burrow.json', '{ "changed": true }\n');
-sh(W + '/bin/opkg 0 1');
+sh(W + '/bin/' + OPKG + ' 0 1');
 settle(5);
 ok('LuCI\'s access list for burrow changed: one reload', same(calls(), [ 'hooks done', 'pm exit', 'rpcd reload' ]),
 	sprintf('%J', calls()));
@@ -214,7 +275,7 @@ ok('LuCI\'s access list for burrow changed: one reload', same(calls(), [ 'hooks 
 reset();
 unlink(W + '/share/ucode/burrow/provider/x.uc');
 unlink(W + '/share/rpcd/ucode/burrow.uc');
-sh(W + '/bin/opkg 0 1');
+sh(W + '/bin/' + OPKG + ' 0 1');
 settle(5);
 ok('files removed: one reload, so the object is no longer served', same(calls(), [ 'hooks done', 'pm exit', 'rpcd reload' ]),
 	sprintf('%J', calls()));
@@ -223,24 +284,55 @@ ok('files removed: one reload, so the object is no longer served', same(calls(),
 code(2);
 let old = start_rpcd(40);
 reset();
-sh(W + '/bin/opkg 1 2');
+sh(W + '/bin/' + OPKG + ' 1 2');
 settle(15);
 c = calls();
 ok('rpcd with 40 of 64 files open: restarted instead of reloaded, once, after opkg, with a line in the log',
 	length(c) == 4 && same(slice(c, 0, 2), [ 'hooks done', 'pm exit' ]) && index(c[2], 'log rpcd has ') == 0 &&
 	index(c[2], ' of 64 files open') > 0 && c[3] == 'rpcd restart', sprintf('%J', c));
-let now = trim(readfile(RPCD_PID) || '');
+let now = current(old);
 ok('and remembers the new rpcd', now != old && index(sig_stamp(), now + ' ') == 0, sprintf('%s %s', now, sig_stamp()));
 rpcd_proc = now;
+// A job killed while rpcd restarts never lets go of its lock itself; the
+// lock is gone with it only if nothing the restart started has it too (the
+// stand-in init script starts the new rpcd itself, so that one would keep
+// whatever the init script was given).
+code(40);
+old = start_rpcd(40);
+reset();
+writefile(W + '/slow-restart', '');
+sh('sh ' + HELPER);
+for (let i = 0; i < 100 && index(calls(), 'rpcd restart') < 0; i++)
+	nap(0.05);
+let killed = split(sh(JOBS), '\n')[0];
+system('kill -KILL ' + killed + ' 2>/dev/null');
+unlink(W + '/slow-restart');
+rpcd_proc = current(old);
+nap(2.5);
+code(41);
+reset();
+sh('sh ' + HELPER);
+settle(5);
+ok('a job killed while rpcd restarts: the next call is served all the same', index(killed, 'rc=') != 0 &&
+	same(calls(), [ 'rpcd reload' ]), sprintf('%s %J', killed, calls()));
 
 // ── run from LuCI ──
 code(3);
 reset();
-start_rpcd(3, W + '/bin/package-manager-call');
+start_rpcd(3, W + '/bin/' + CALL);
 for (let i = 0; i < 100 && index(calls(), 'call answered') < 0; i++)
 	nap(0.1);
 settle(5);
 ok('run from LuCI: reloaded only once the rpcd call that ran opkg has answered',
+	same(calls(), [ 'hooks done', 'pm exit', 'call answered', 'rpcd reload' ]), sprintf('%J', calls()));
+
+code(30);
+reset();
+start_rpcd(3, OTHER);
+for (let i = 0; i < 100 && index(calls(), 'call answered') < 0; i++)
+	nap(0.1);
+settle(5);
+ok('run from another program rpcd runs for a call: reloaded only once it has answered',
 	same(calls(), [ 'hooks done', 'pm exit', 'call answered', 'rpcd reload' ]), sprintf('%J', calls()));
 
 // ── a package manager that does not end ──
@@ -248,7 +340,7 @@ code(4);
 start_rpcd(40);
 reset();
 let t0 = time();
-let p = popen(W + '/bin/opkg ' + (WAIT_S + 4) + ' 1 >/dev/null 2>&1', 'r');
+let p = popen(W + '/bin/' + OPKG + ' ' + (WAIT_S + 4) + ' 1 >/dev/null 2>&1', 'r');
 for (let i = 0; i < (WAIT_S + 3) * 10 && length(filter(calls(), (x) => index(x, 'rpcd ') == 0)) == 0; i++)
 	nap(0.1);
 c = calls();
@@ -262,9 +354,9 @@ settle(5);
 code(5);
 start_rpcd(3);
 reset();
-let a = popen(W + '/bin/opkg 2 1 " A" >/dev/null 2>&1', 'r');
+let a = popen(W + '/bin/' + OPKG + ' 2 1 " A" >/dev/null 2>&1', 'r');
 nap(0.5);
-let b = popen(W + '/bin/apk 4 1 " B" >/dev/null 2>&1', 'r');
+let b = popen(W + '/bin/' + APK + ' 4 1 " B" >/dev/null 2>&1', 'r');
 if (a)
 	a.close();
 if (b)
@@ -277,25 +369,180 @@ ok('a second transaction while the job waits: one reload, after both',
 // ── the job outlives a hangup ──
 code(6);
 reset();
-sh(W + '/bin/opkg 2 1 "" hup');
+sh(W + '/bin/' + OPKG + ' 2 1 "" hup');
 settle(5);
 ok('the job outlives a hangup sent while it waits', same(calls(), [ 'hooks done', 'pm exit', 'rpcd reload' ]),
 	sprintf('%J', calls()));
 
-// ── a job that died ──
+// ── a job that died, and what one may leave ──
 code(7);
 reset();
-mkdir(STATE, 0o755);
-let dead = trim(sh('sh -c "echo \\$\\$"'));
-dead = split(dead, '\n')[0];
-writefile(STATE + '/pid', dead + '\n');
-sh(W + '/bin/opkg 1 1');
+p = popen(W + '/bin/' + OPKG + ' 3 1 >/dev/null 2>&1', 'r');
+let job = '';
+for (let i = 0; i < 50 && job == ''; i++) {
+	job = split(sh(JOBS), '\n')[0];
+	if (index(job, 'rc=') == 0)
+		job = '';
+	nap(0.1);
+}
+system('kill -KILL ' + job + ' 2>/dev/null');
+if (p)
+	p.close();
+reset();
+sh(W + '/bin/' + OPKG + ' 1 1');
 settle(5);
-ok('a state left by a job that died does not stop the next', !alive(dead) &&
-	same(calls(), [ 'hooks done', 'pm exit', 'rpcd reload' ]), sprintf('%J', calls()));
+ok('a job killed while it waits does not stop the next transaction\'s refresh', job != '' &&
+	same(calls(), [ 'hooks done', 'pm exit', 'rpcd reload' ]), sprintf('%s %J', job, calls()));
+
+// Left behind: requests nobody took, one half written, the lock file, and the
+// directory of an earlier version of the script with no job in it.
+code(8);
+reset();
+system('mkdir -p ' + REQ + ' ' + W + '/run/burrow-rpcd; echo 999999 > ' + REQ + '/r.999999; echo > ' + REQ +
+	'/.r.999998; : > ' + LOCK + '; echo 999997 > ' + W + '/run/burrow-rpcd/again');
+out = sh('sh ' + HELPER);
+done = settle(5);
+ok('what a crash may leave stops nothing: one reload, and no request left', out == 'rc=0' && done &&
+	same(calls(), [ 'rpcd reload' ]), sprintf('%s %J', out, calls()));
+system('rm -rf ' + W + '/run/burrow-rpcd');
+
+// ── another transaction while the job waits, run from LuCI ──
+// rpcd has 40 of 64 files open, so its refresh is a restart, which would
+// lose the answer of a LuCI call still running. A transaction (A) ends while
+// LuCI runs another (B) through rpcd.
+code(9);
+old = start_rpcd(40, W + '/slow/' + CALL);
+reset();
+sh(W + '/bin/' + OPKG + ' 0.5 1 " A"');
+for (let i = 0; i < 150 && index(calls(), 'call answered B') < 0; i++)
+	nap(0.1);
+settle(15);
+c = calls();
+let at = index(c, 'call answered B');
+ok('B\'s scripts start only after A has ended: rpcd restarted once, after B\'s call has answered',
+	at > 0 && same(acts(c), [ 'rpcd restart' ]) && index(c, 'rpcd restart') > at, sprintf('%J', c));
+rpcd_proc = current(rpcd_proc);
+code(10);
+start_rpcd(40, W + '/nob/' + CALL);
+reset();
+sh(W + '/bin/' + OPKG + ' 0.5 1 " A"');
+for (let i = 0; i < 150 && index(calls(), 'call answered B') < 0; i++)
+	nap(0.1);
+settle(15);
+c = calls();
+at = index(c, 'call answered B');
+ok('B has no burrow package: rpcd restarted once, after B\'s call has answered',
+	at > 0 && same(acts(c), [ 'rpcd restart' ]) && index(c, 'rpcd restart') > at, sprintf('%J', c));
+rpcd_proc = current(rpcd_proc);
+
+// ── a refresh that failed ──
+code(11);
+start_rpcd(3);
+let before = sig_stamp();
+reset();
+writefile(W + '/fail-init', '');
+out = sh('sh ' + HELPER);
+settle(5);
+unlink(W + '/fail-init');
+ok('the init script fails the reload: nothing remembered', same(calls(), [ 'rpcd reload' ]) && sig_stamp() == before,
+	sprintf('%J %s', calls(), sig_stamp()));
+reset();
+out = sh('sh ' + HELPER);
+settle(5);
+ok('so the next call reloads again, and remembers it', same(calls(), [ 'rpcd reload' ]) &&
+	index(sig_stamp(), rpcd_proc + ' ') == 0, sprintf('%J %s', calls(), sig_stamp()));
+code(12);
+before = sig_stamp();
+reset();
+writefile(W + '/reload-dies', '');
+sh('sh ' + HELPER);
+settle(5);
+unlink(W + '/reload-dies');
+ok('rpcd ends on the reload: nothing remembered', same(calls(), [ 'rpcd reload' ]) && sig_stamp() == before,
+	sprintf('%J %s', calls(), sig_stamp()));
+rpcd_proc = current(rpcd_proc);
+code(13);
+old = start_rpcd(40);
+before = sig_stamp();
+reset();
+writefile(W + '/fail-init', '');
+sh('sh ' + HELPER);
+settle(15);
+unlink(W + '/fail-init');
+ok('the init script fails the restart: nothing remembered', same(acts(calls()), [ 'rpcd restart' ]) &&
+	sig_stamp() == before && alive(old), sprintf('%J %s', calls(), sig_stamp()));
+reset();
+writefile(W + '/noop-restart', '');
+sh('sh ' + HELPER);
+settle(15);
+unlink(W + '/noop-restart');
+ok('the restart leaves the old rpcd running: nothing remembered', same(acts(calls()), [ 'rpcd restart' ]) &&
+	sig_stamp() == before && alive(old), sprintf('%J %s', calls(), sig_stamp()));
+reset();
+sh('sh ' + HELPER);
+settle(15);
+now = current(old);
+ok('the next call restarts it, and remembers the new rpcd', same(acts(calls()), [ 'rpcd restart' ]) && now != old &&
+	index(sig_stamp(), now + ' ') == 0, sprintf('%J %s', calls(), sig_stamp()));
+rpcd_proc = now;
+
+// ── without flock ──
+code(14);
+start_rpcd(3);
+writefile(W + '/no-flock', replace(text, 'type flock ', 'type flock-missing '));
+reset();
+out = sh('sh ' + W + '/no-flock');
+ok('without flock: rpcd reloaded right away, nothing printed', text != null && index(text, 'type flock ') > 0 &&
+	out == 'rc=0' && same(calls(), [ 'rpcd reload' ]), sprintf('%s %J', out, calls()));
+
+// ── a request while the job finishes ──
+// Made while the job reloads rpcd (a reload of 2 s here): the job has taken
+// every request it will see before that, and holds the lock, so this call
+// starts no job of its own; the job finds the request once it has let go of
+// the lock.
+code(31);
+start_rpcd(3);
+reset();
+writefile(W + '/slow-reload', '');
+sh('sh ' + HELPER);
+ok('a call returns while its job still runs, though its output is read to the end',
+	sh('flock -n ' + LOCK + ' true') != 'rc=0');
+for (let i = 0; i < 50 && index(calls(), 'rpcd reload') < 0; i++)
+	nap(0.05);
+code(32);
+out = sh('sh ' + HELPER);
+unlink(W + '/slow-reload');
+done = settle(8);
+ok('a call made while the job reloads rpcd: served by it, a second reload for the new code',
+	done && out == 'rc=0' && same(calls(), [ 'rpcd reload', 'rpcd reload' ]), sprintf('%s %J', out, calls()));
+
+// ── an ended package manager not reaped yet ──
+code(33);
+old = start_rpcd(40);
+reset();
+// A process that keeps, unreaped for 30 s, a child named as opkg that ended.
+writefile(W + '/zombie', 'import ctypes, os, time\n' +
+	'if os.fork() == 0:\n' +
+	'    os.setsid()\n' +
+	'    null = os.open("/dev/null", os.O_RDWR)\n' +
+	'    for fd in (0, 1, 2):\n' +
+	'        os.dup2(null, fd)\n' +
+	'    if os.fork() == 0:\n' +
+	'        ctypes.CDLL(None).prctl(15, b"' + OPKG + '", 0, 0, 0)\n' +
+	'        os._exit(0)\n' +
+	'    time.sleep(30)\n' +
+	'    os._exit(0)\n' +
+	'time.sleep(0.3)\n');
+sh('python3 ' + W + '/zombie');
+t0 = time();
+sh('sh ' + HELPER);
+settle(15);
+ok('an ended opkg its parent has not reaped is not waited for: rpcd restarted at once',
+	same(acts(calls()), [ 'rpcd restart' ]) && time() - t0 < WAIT_S, sprintf('%J after %d s', calls(), time() - t0));
+rpcd_proc = current(old);
 
 // ── without a package manager ──
-code(8);
+code(15);
 reset();
 out = sh('sh ' + HELPER);
 settle(5);
@@ -303,21 +550,22 @@ ok('run by hand: one reload right away, and nothing printed', out == 'rc=0' && s
 	sprintf('%s %J', out, calls()));
 
 // ── when nothing is done ──
-code(9);
+code(16);
 reset();
+system('rm -rf ' + REQ);
 out = sh('IPKG_INSTROOT=' + W + '/staging sh ' + HELPER);
 nap(1.5);
-ok('into a staging root: nothing, not even a job', out == 'rc=0' && same(calls(), []) && stat(STATE) == null,
+ok('into a staging root: nothing, not even a job', out == 'rc=0' && same(calls(), []) && stat(REQ) == null,
 	sprintf('%s %J', out, calls()));
 writefile(W + '/no-init', relocated(W + '/no-such-rpcd'));
 out = sh('sh ' + W + '/no-init');
 nap(1.5);
-ok('without rpcd\'s init script: nothing', out == 'rc=0' && same(calls(), []) && stat(STATE) == null,
+ok('without rpcd\'s init script: nothing', out == 'rc=0' && same(calls(), []) && stat(REQ) == null,
 	sprintf('%s %J', out, calls()));
-system('kill ' + rpcd_proc + ' 2>/dev/null');
+end_rpcd();
 for (let i = 0; i < 50 && alive(rpcd_proc); i++)
 	nap(0.1);
-let before = sig_stamp();
+before = sig_stamp();
 out = sh('sh ' + HELPER);
 settle(5);
 ok('with no rpcd running: nothing asked of it, and nothing remembered', out == 'rc=0' && same(calls(), []) &&
@@ -346,7 +594,7 @@ function hook(makefile, pkg, kind, refresh) {
 	// be under a /tmp/burrow-* too, and is not to be taken for one of them.
 	s = replace(s, /\/tmp\/burrow/g, W + '/tmp-burrow');
 	s = replace(s, /\/usr\/libexec\/burrow-rpcd-refresh/g, refresh || HELPER);
-	s = replace(s, /\/var\/run\/burrow-rpcd/g, STATE);
+	s = replace(s, /\/var\/run\/burrow-rpcd/g, W + '/run/burrow-rpcd');
 	s = replace(s, /\/etc\/init\.d\/rpcd/g, W + '/init/rpcd');
 	s = replace(s, /\/etc\/init\.d\//g, W + '/init/');
 	s = replace(s, /\/usr\/lib\/opkg\/info\//g, W + '/opkg/');
@@ -365,14 +613,14 @@ function hook(makefile, pkg, kind, refresh) {
 writefile(W + '/init/burrow', '#!/bin/sh\n[ "$1" = running ] && exit 1\nexit 0\n');
 chmod(W + '/init/burrow', 0o755);
 mkdir(W + '/etc-burrow', 0o755);
+mkdir(W + '/tx', 0o755);
 mkdir(W + '/userdb', 0o755);
 for (let f in [ 'passwd', 'shadow', 'group' ])
 	writefile(W + '/userdb/' + f, '');
-mkdir(W + '/tx', 0o755);
 // opkg running a list of scripts, each with its arguments.
-writefile(W + '/tx/opkg', '#!/bin/sh\nwhile read -r f a; do sh "$f" $a >/dev/null 2>&1; done < ' + W + '/tx/list\n' +
+writefile(W + '/tx/' + OPKG, '#!/bin/sh\nwhile read -r f a; do sh "$f" $a >/dev/null 2>&1; done < ' + W + '/tx/list\n' +
 	'echo "hooks done" >> ' + CALLS + '\n/bin/sleep 1\necho "pm exit" >> ' + CALLS + '\n');
-chmod(W + '/tx/opkg', 0o755);
+chmod(W + '/tx/' + OPKG, 0o755);
 const PROVIDERS = [ 'proton', 'nord', 'mullvad', 'wireguard', 'adguard' ];
 function transaction(scripts) {
 	let list = '';
@@ -384,11 +632,11 @@ function transaction(scripts) {
 	}
 	writefile(W + '/tx/list', list);
 	reset();
-	sh(W + '/tx/opkg');
+	sh(W + '/tx/' + OPKG);
 	settle(5);
 	return calls();
 }
-code(10);
+code(17);
 start_rpcd(3);
 let up = [ [ hook('burrow/Makefile', 'burrow', 'postinst'), 'configure' ] ];
 for (let pr in PROVIDERS)
@@ -416,7 +664,7 @@ for (let i = 0; i < length(PROVIDERS); i++) {
 		same(c, [ 'hooks done', 'pm exit', 'rpcd reload' ]), sprintf('%J', c));
 }
 
-system('kill ' + rpcd_proc + ' 2>/dev/null');
+end_rpcd();
 system('rm -rf ' + W);
 if (fails) {
 	printf('\n%d FAILED\n', fails);

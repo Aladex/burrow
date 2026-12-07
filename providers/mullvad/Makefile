@@ -53,7 +53,7 @@ define Package/burrow-mullvad/postinst
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
 	/usr/libexec/burrow-rpcd-refresh
-elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+elif [ -x /etc/init.d/rpcd ] && { [ ! -e /var/run/burrow-rpcd.lock ] || flock -n /var/run/burrow-rpcd.lock true; }; then
 	/etc/init.d/rpcd reload
 fi >/dev/null 2>&1
 if [ ! -e /etc/burrow/uninstalling ] && /etc/init.d/burrow running >/dev/null 2>&1; then
@@ -78,7 +78,7 @@ case "$$1" in
 esac
 if [ -x /usr/libexec/burrow-rpcd-refresh ]; then
 	/usr/libexec/burrow-rpcd-refresh
-elif [ ! -d /var/run/burrow-rpcd ] && [ -x /etc/init.d/rpcd ]; then
+elif [ -x /etc/init.d/rpcd ] && { [ ! -e /var/run/burrow-rpcd.lock ] || flock -n /var/run/burrow-rpcd.lock true; }; then
 	/etc/init.d/rpcd reload
 fi >/dev/null 2>&1
 if [ ! -e /etc/burrow/uninstalling ] && /etc/init.d/burrow running >/dev/null 2>&1; then
