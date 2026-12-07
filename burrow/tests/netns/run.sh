@@ -1316,11 +1316,22 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
   { "dst": "192.168.1.2", "from": "192.168.3.2", "iif": "br-guest", "mark": 119, "proto": "udp", "sport": 40000, "dport": 53 },
   { "dst": "192.168.3.2", "from": "192.168.1.2", "iif": "br-lan", "mark": 0, "proto": "tcp", "sport": 5008, "dport": 40000 } ]
 EOF
+	# Two files a look killed while `ip` ran left behind, one two minutes
+	# old and one of now (a look that may still be running): the old pair
+	# is removed, the new one kept, and the look leaves nothing of its own.
+	old=$(( $(date +%s) - 120 )); now=$(date +%s)
+	: > "$W/tunnel/activation-routes.$old.0"; : > "$W/tunnel/activation-routes.$old.0.err"
+	: > "$W/tunnel/activation-routes.$now.7"
 	R=$(pub_env -D cmd=routes -D file="$W/lookups.json")
 	one=$(ip -j route get 192.168.1.2 from 192.168.3.2 iif br-guest ipproto tcp sport 40000 dport 5009 | sed -n 's/.*"dev":"\([^"]*\)".*/\1/p')
 	[ "$R" = '[ "br-lan", "eth1", null, "eth1", "br-guest" ]' ] && [ "$one" = eth1 ] &&
 		ok "the drain's route lookups in one batch: the kernel's answers, by rule, mark and port, a refused one read as refused ($R)" ||
 		fail "the drain's route lookups in one batch read as the kernel answers" "$R (alone: $one)"
+	left=$(cd "$W/tunnel" && ls | grep '^activation-routes\.' | tr '\n' ' ')
+	[ "$left" = "activation-routes.$now.7 " ] &&
+		ok 'the batch files of a killed look a minute old removed by the next look, a newer one kept, none of its own left' ||
+		fail 'the batch files of a killed look removed, a newer one kept, none of its own left' "left: $left"
+	rm -f "$W/tunnel/activation-routes.$now.7"
 	ip rule del iif br-guest fwmark 0x77 lookup 1235 priority 100
 	ip rule del iif br-guest ipproto tcp dport 5009 lookup 1235 priority 101
 	ip route del default via 192.168.100.1 dev eth1 table 1235

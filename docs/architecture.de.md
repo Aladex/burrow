@@ -103,8 +103,12 @@ braucht kein Neuladen: burrow fragt den Kernel, wohin jede Richtung eines
 solchen Flows geroutet wird, und lässt ihn nur dann in Ruhe, wenn beide in
 den lokalen Netzen bleiben, so wie der Schutz sie zulässt. Ein solcher Flow
 wurde ausgelagert, bevor burrows eigenes Routing des Netzes bestand, also muss
-auch die Tabelle main die Seite des Netzes so routen; tut sie es nicht (etwa
-mit der Route des LAN in einer eigenen Tabelle), wird fw4 einmal neu geladen,
+auch die Tabelle main die Seite des Netzes so routen, und keine Routing-Regel
+darf ihn entschieden haben, die die Antwort des Kernels jetzt nicht zeigt:
+eine hinter burrows Steering-Regel und vor main, oder eine davor, die nach
+einer Markierung, die die Firewall jedem Paket setzt, oder nach dem TOS
+auswählt. Gilt eines davon nicht (die Route des LAN in einer eigenen Tabelle,
+eine Regel des Besitzers mit Priorität 30000), wird fw4 einmal neu geladen,
 und auf den Flow, der danach über den Schutz wieder ausgelagert ist, wird
 nicht mehr gewartet. Beim Booten ist
 noch nichts ausgelagert, und nichts wird neu geladen. Während dieses

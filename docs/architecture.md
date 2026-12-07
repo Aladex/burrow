@@ -96,10 +96,13 @@ between the network and another local network that the guard lets it reach
 asks the kernel where each direction of such a flow is routed, and leaves it
 alone only when both stay on the local networks, as the guard admits them.
 Such a flow was offloaded before burrow's own routing of the network was
-there, so the main table must route the network's side the same way too;
-when it does not (the LAN's route in a table of its own, say), fw4 is
-reloaded once and the flow, offloaded again through the guard, is not
-waited for after that.
+there, so the main table must route the network's side the same way too,
+and no routing rule may have decided it that the kernel's answer does not
+show now: one behind burrow's steering rule and ahead of main, or one ahead
+of it that selects by a mark the firewall puts on each packet or by the
+TOS. When either does not hold (the LAN's route in a table of its own, an
+owner's rule at priority 30000), fw4 is reloaded once and the flow,
+offloaded again through the guard, is not waited for after that.
 At boot no flow is offloaded yet, and nothing is reloaded. During that reload, normally
 under two seconds, packets of flows offloaded before it keep their old path:
 that is the remaining window. When the reload is refused or an offloaded flow

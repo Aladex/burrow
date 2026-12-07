@@ -46,11 +46,15 @@
 //      offloaded before the guard keeps the path it was given before
 //      burrow's own routing of the claimed device was there: until fw4's
 //      flowtable has been re-created, a direction from a claimed device
-//      must also leave by the main table's choice through such a device.
-//      After that, the kernel's answer alone (an entry offloaded again was
-//      routed by it, through the guard). A lookup the kernel refuses
-//      counts the entry; answers or a main table that cannot be read are
-//      a refusal with nothing reloaded.
+//      must also leave by the main table's choice through such a device,
+//      and no routing rule may have decided it that the answer does not
+//      show: one behind burrow's steering rule of the device (it wins now)
+//      and ahead of main, or one ahead of it by a mark or the TOS (the
+//      lookups carry neither a mark the firewall puts on each packet nor
+//      the TOS). After that, the kernel's answer alone (an entry offloaded
+//      again was routed by it, through the guard). A lookup the kernel
+//      refuses counts the entry; answers, a main table or rules that
+//      cannot be read are a refusal with nothing reloaded.
 //   3. The drain: fw4's flowtable must be there (flowtables that cannot be
 //      listed, or none of fw4's, is a refusal with nothing reloaded); fw4 is
 //      reloaded, which re-creates its flowtable (a different handle proves
@@ -86,7 +90,7 @@
 
 'use strict';
 
-import { readfile, unlink, access, open } from 'fs';
+import { readfile, unlink, access, open, lsdir } from 'fs';
 import { cursor } from 'uci';
 
 const _common = require('burrow.common');
@@ -128,13 +132,29 @@ const io = {
 	// file of its own in the run directory): { stdout, stderr }, or null
 	// when it cannot be run. Its exit code says only that a command failed.
 	ip_batch: function(text) {
-		let base = null, fh = null;
+		// A look killed while `ip` ran leaves its two files behind: the
+		// next look removes those older than a minute (their name carries
+		// the time they were made), not one a look running now may hold.
+		let now = time();
+		for (let f in (lsdir(PUB.TUNNEL_DIR) || [])) {
+			let m = match(f, /^activation-routes\.([0-9]+)\.[0-9]+(\.err)?$/);
+			if (m && int(m[1]) < now - 60)
+				unlink(PUB.TUNNEL_DIR + '/' + f);
+		}
+		let base = null, fh = null, eh = null;
 		for (let n = 0; n < 100 && !fh; n++) {
-			base = sprintf('%s/activation-routes.%d.%d', PUB.TUNNEL_DIR, time(), n);
+			base = sprintf('%s/activation-routes.%d.%d', PUB.TUNNEL_DIR, now, n);
 			fh = open(base, 'wx', 0600);
 		}
 		if (!fh)
 			return null;
+		eh = open(base + '.err', 'wx', 0600);
+		if (!eh) {
+			fh.close();
+			unlink(base);
+			return null;
+		}
+		eh.close();
 		let w = fh.write(text);
 		fh.close();
 		let r = (w === length(text)) ?
@@ -482,6 +502,101 @@ function main_admits(a, devs, main) {
 	return ok;
 }
 
+// The IPv4 routing rules, in the kernel's order, as `ip -j rule` lists
+// them, read once for a look: { rules, cand }, `cand` keeping the rules
+// that could decide each claimed device's packets (rules_unseen); null when
+// they cannot be read.
+function rule_list() {
+	let rules = io.ip_json([ '-4', 'rule' ]);
+	if (type(rules) != 'array')
+		return null;
+	for (let r in rules)
+		if (type(r) != 'object')
+			return null;
+	return { rules: rules, cand: {}, seen: {} };
+}
+
+// Whether `r` is burrow's own steering rule of device `dev`: `iif <dev>
+// lookup <table> priority 20000`, nothing else.
+function steering_rule(r, dev) {
+	if (r.iif !== dev || r.priority !== 20000 || r.table == null || r.action != null || r.goto != null ||
+	    ('not' in r))
+		return false;
+	for (let k in keys(r))
+		if (index([ 'priority', 'src', 'iif', 'table', 'protocol' ], k) < 0)
+			return false;
+	return r.src == null || r.src == 'all';
+}
+
+// A rule's `from` or `to` as ip lists it (`p`, and its length `len`): null
+// when it has none (it holds every address), 'bad' when it cannot be read
+// (it may hold any), else [ bytes, len ].
+function rule_prefix(p, len) {
+	if (p == null || p == 'all')
+		return null;
+	let w = ip_bytes(p);
+	if (!w || length(w) != 4 || (len != null && (type(len) != 'int' || len < 0 || len > 32)))
+		return 'bad';
+	return [ w, (len != null) ? len : 32 ];
+}
+
+// The rules that could have decided the packets entering from claimed
+// device `dev` before burrow's routing of it was there, without the
+// kernel's answer showing it now (`rl`, rule_list): ahead of the kernel's
+// main rule, not the local or main table, not one that only refuses, not
+// bound to another ingress or to an egress; and either behind burrow's
+// steering rule of `dev` (it wins now, so the answer is its table's), or
+// ahead of it selecting by something the lookups do not carry: a mark the
+// firewall may put on each packet, or the TOS. Their `from` and `to` are
+// left for rules_unseen.
+function unseen_candidates(rl, dev) {
+	if (rl.cand[dev] != null)
+		return rl.cand[dev];
+	let steer = -1;
+	for (let i = 0; i < length(rl.rules); i++)
+		if (steering_rule(rl.rules[i], dev)) {
+			steer = i;
+			break;
+		}
+	let out = [];
+	for (let i = 0; i < length(rl.rules); i++) {
+		let r = rl.rules[i];
+		if (type(r.priority) == 'int' && r.priority >= 32766)
+			break;
+		if (i == steer || r.table == 'local' || r.table == 'main' || r.table == '254' || r.table == '255' ||
+		    index([ 'prohibit', 'unreachable', 'blackhole' ], r.action) >= 0 ||
+		    (r.iif != null && r.iif !== dev) || r.oif != null)
+			continue;
+		let unseen = r.fwmark != null || r.tos != null || r.dsfield != null || r.dscp != null;
+		if ((steer >= 0 && i > steer) || unseen)
+			push(out, { any: ('not' in r), src: rule_prefix(r.src, r.srclen), dst: rule_prefix(r.dst, r.dstlen) });
+	}
+	rl.cand[dev] = out;
+	return out;
+}
+
+// Whether a rule of unseen_candidates could have decided the packets from
+// IPv4 address `src` to `dst` that enter from `dev`: its `from` and `to`, when
+// it has them, hold them (a negated rule, or one whose prefix cannot be
+// read, always may).
+function rules_unseen(rl, dev, src, dst) {
+	let cand = unseen_candidates(rl, dev);
+	if (!length(cand))
+		return false;
+	let key = dev + '|' + src + '|' + dst;
+	if (rl.seen[key] != null)
+		return rl.seen[key];
+	let holds = (addr, p) => p == null || p == 'bad' || in_prefix(addr, p);
+	let found = false;
+	for (let r in cand)
+		if (r.any || (holds(src, r.src) && holds(dst, r.dst))) {
+			found = true;
+			break;
+		}
+	rl.seen[key] = found;
+	return found;
+}
+
 // The local networks the guard in the kernel lets a claimed device forward
 // to and from, as it admits them: by device and address together
 // (`iifname . ip saddr` and `oifname . ip daddr` in its set
@@ -635,15 +750,18 @@ function entry_lookups(e) {
 // before the guard keeps the path it was given then, before burrow's own
 // routing of the claimed device (its steering rule and table) was there.
 // Until fw4's flowtable has been re-created (`locals.before`; `locals.main`,
-// the main table's routes), a direction from a claimed device must also
-// leave by the main table's choice through such a device (main_admits):
-// the path the claimed network had without burrow. Once it has been, an
-// entry offloaded again was routed as the kernel answers, and passed the
-// guard.
+// the main table's routes; `locals.rules`, the routing rules), a direction
+// from a claimed device must also leave by the main table's choice through
+// such a device (main_admits), and no rule may have decided it that the
+// answer does not show (rules_unseen: one behind burrow's steering rule,
+// or one ahead of it by a mark or the TOS): the path the claimed network
+// had without burrow. Once it has been, an entry offloaded again was routed
+// as the kernel answers, and passed the guard.
 function entry_admitted(e, lookups, answer, locals) {
 	let before = type(locals) == 'object' && locals.before === true;
 	let claimed = (type(locals) == 'object' && type(locals.claimed) == 'array') ? locals.claimed : [];
-	let main_ok = (a, devs) => main_admits(a, devs, locals.main);
+	let main_ok = (src, dst, dev, devs) => main_admits(dst, devs, locals.main) &&
+		!rules_unseen(locals.rules, dev, src, dst);
 	let unicast = (x) => type(x) == 'object' && (x.type == null || x.type == 'unicast') && type(x.dev) == 'string';
 	let far = [];
 	for (let l in lookups) {
@@ -652,7 +770,7 @@ function entry_admitted(e, lookups, answer, locals) {
 		let x = answer(l);
 		if (!unicast(x) || index(e.b_all, x.dev) < 0)
 			return false;
-		if (before && index(claimed, l.dev) >= 0 && !main_ok(e.b, e.b_all))
+		if (before && index(claimed, l.dev) >= 0 && !main_ok(e.a, e.b, l.dev, e.b_all))
 			return false;
 		push(far, x.dev);
 	}
@@ -662,7 +780,7 @@ function entry_admitted(e, lookups, answer, locals) {
 		let x = answer(l);
 		if (!unicast(x) || index(e.a_all, x.dev) < 0)
 			return false;
-		if (before && index(claimed, l.dev) >= 0 && !main_ok(e.a, e.a_all))
+		if (before && index(claimed, l.dev) >= 0 && !main_ok(e.b, e.a, l.dev, e.a_all))
 			return false;
 	}
 	return true;
@@ -719,6 +837,9 @@ function flagged_in(raw, prefixes, locals) {
 		if (locals.main == null)
 			return 'the IPv4 routes of the main table cannot be read, so the paths of the offloaded flows cannot be ' +
 				'told apart';
+		locals.rules = rule_list();
+		if (locals.rules == null)
+			return 'the IPv4 routing rules cannot be read, so the paths of the offloaded flows cannot be told apart';
 	}
 	let answer = (l) => answers[at[l.key]];
 	for (let x in asks)

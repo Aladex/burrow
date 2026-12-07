@@ -101,7 +101,7 @@ function relay(mode, extra) {
 // (`routes4`, `routes6`, as `ip -j route show table all` prints them), fw4's
 // flowtable (`handle`, or null), conntrack, the device's proxy_ndp, the
 // clocks.
-let main_readable = true;
+let main_readable = true, rule_reads = 0, rules_fail_at = null;
 let table = '', loads = [], load_ok = true, rules4 = [], rules6 = [], handle = 7, reload_ok = true,
 	reload_renews = true, conntrack = '', conntrack_readable = true, clock = 0, reloads = 0, on_sleep = null,
 	on_reload = null, dump = null, rules_readable = true, flowtables_readable = true, other_handle = 3,
@@ -151,7 +151,7 @@ const ip_json = function(args) {
 			return null;
 		return (args[0] == '-4') ? routes4 : routes6;
 	}
-	if (!rules_readable)
+	if (!rules_readable || (rules_fail_at != null && ++rule_reads > rules_fail_at))
 		return null;
 	return (args[0] == '-4') ? rules4 : rules6;
 };
@@ -183,7 +183,7 @@ function kernel_route(q) {
 	for (let rule in sort([ ...lookups ], (x, y) => x.priority - y.priority)) {
 		if ((rule.iif != null && rule.iif != q.iif) || (rule.src != null && !v4_in(q.from, rule.src)) ||
 		    (rule.dst != null && !v4_in(q.dst, rule.dst)) || (rule.mark != null && rule.mark != q.mark) ||
-		    (rule.dport != null && rule.dport != q.dport))
+		    (rule.dport != null && rule.dport != q.dport) || (rule.sport != null && rule.sport != q.sport))
 			continue;
 		if (rule.action == 'prohibit')
 			return 'RTNETLINK answers: Permission denied';
@@ -212,6 +212,10 @@ function kernel_route(q) {
 		if (best.type == 'local') {
 			a.type = 'local';
 			a.dev = 'lo';
+		}
+		else if (best.type == 'broadcast') {
+			a.type = 'broadcast';
+			a.dev = best.dev;
 		}
 		else {
 			if (best.gateway)
@@ -320,6 +324,8 @@ function healthy(offloading, dhcp) {
 	wall = time();
 	route_dumps = 0;
 	main_readable = true;
+	rule_reads = 0;
+	rules_fail_at = null;
 	lookups = LOOKUPS;
 	batches = [];
 	batch_answer = null;
@@ -1096,6 +1102,222 @@ on_reload = () => { conntrack = ''; };
 r = A.activate('main');
 ok('one lookup the kernel refuses (said by its line): that entry is drained first', r.activated === true &&
 	reloads == 1, [ r, reloads ]);
+// A rule of the owner's that the kernel's answer does not show now. The
+// guest's flow to 192.168.1.77, inside the LAN's /24, offloaded before
+// burrow: burrow's steering rule (20000) now sends the guest's packets by
+// its table to the LAN, as main does, while before it the owner's rule
+// sent them out of eth1. Counted at the first look, one reload, then the
+// kernel's answer decides.
+const STEER = { priority: 20000, src: 'all', iif: 'br-guest', table: '101' };
+const PROHIBIT = { priority: 21000, src: 'all', iif: 'br-guest', action: 'prohibit' };
+const MAIN_RULES = [ { priority: 32766, src: 'all', table: 'main' }, { priority: 32767, src: 'all', table: 'default' } ];
+const TO_77 = ct('192.168.3.20', '192.168.1.77', '192.168.1.77', '192.168.3.20');
+function with_rules(...owner) {
+	rules4 = sort([ { priority: 0, src: 'all', table: 'local' }, STEER, PROHIBIT, ...MAIN_RULES, ...owner ],
+		(x, y) => x.priority - y.priority);
+	push(routes4, { dst: 'default', gateway: '10.0.0.1', dev: 'eth1', table: '100' });
+}
+for (let c in [
+	[ 'w1: by the guest\'s ingress, behind burrow\'s rule', { priority: 30000, src: 'all', iif: 'br-guest', table: '100' } ],
+	[ 'w2: by the guest\'s source, behind burrow\'s rule', { priority: 30000, src: '192.168.3.0', srclen: 24, table: '100' } ],
+	[ 'w3: added with no priority before burrow\'s rules (32765)', { priority: 32765, src: 'all', table: '100' } ],
+	[ 'm1: by a mark the firewall puts on each packet, ahead of burrow\'s rule',
+		{ priority: 100, src: 'all', fwmark: '0x100', table: '100' } ],
+	[ 't1: by the TOS, ahead of burrow\'s rule', { priority: 100, src: 'all', tos: '0x10', table: '100' } ],
+	[ 'negated, behind burrow\'s rule', { priority: 30000, not: null, src: '10.0.0.0', srclen: 8, table: '100' } ],
+	[ 'by the destination, behind burrow\'s rule', { priority: 30000, src: 'all', dst: '192.168.1.0', dstlen: 25, table: '100' } ],
+	[ 'a goto behind burrow\'s rule', { priority: 30000, src: 'all', iif: 'br-guest', goto: 30001 } ],
+	[ 'by a mark with a mask, ahead of burrow\'s rule, bound to the guest',
+		{ priority: 1001, src: 'all', iif: 'br-guest', fwmark: '0x100', fwmask: '0xff00', table: '100' } ] ]) {
+	healthy();
+	with_lan();
+	with_rules(c[1]);
+	conntrack = TO_77;
+	r = A.activate('main');
+	ok('the owner\'s rule ' + c[0] + ': the flow counted at the first look, one reload, then activated',
+		r.activated === true && reloads == 1, [ r, reloads ]);
+}
+for (let c in [
+	[ 'bound to another ingress', { priority: 30000, src: 'all', iif: 'br-lan', table: '100' } ],
+	[ 'bound to lo', { priority: 30000, src: 'all', iif: 'lo', table: '100' } ],
+	[ 'bound to an egress', { priority: 30000, src: 'all', oif: 'eth1', table: '100' } ],
+	[ 'whose source does not hold the guest', { priority: 30000, src: '10.2.0.2', table: '100' } ],
+	[ 'whose destination does not hold the host', { priority: 30000, src: 'all', dst: '10.0.0.0', dstlen: 8, table: '100' } ],
+	[ 'behind main', { priority: 40000, src: 'all', fwmark: '0x100', table: '100' } ],
+	[ 'that only refuses', { priority: 30000, src: 'all', iif: 'br-guest', action: 'unreachable' } ],
+	[ 'by the destination port ahead of burrow\'s (the lookups carry it)',
+		{ priority: 100, src: 'all', iif: 'br-guest', ipproto: 'tcp', dport: 9999, table: '100' } ],
+	[ 'by a mark into the main table (as pbr\'s)', { priority: 100, src: 'all', fwmark: '0x100', table: 'main' } ],
+	[ 'ahead of burrow\'s, plain (the kernel\'s answer shows it)', { priority: 100, src: 'all', iif: 'br-guest', table: '101' } ] ]) {
+	healthy();
+	with_lan();
+	with_rules(c[1]);
+	conntrack = TO_77;
+	r = A.activate('main');
+	ok('the owner\'s rule ' + c[0] + ': the flow left out, activated with no reload', r.activated === true &&
+		reloads == 0, [ r, reloads ]);
+}
+// The same rule, the stream opened by the LAN host: the guest's replies
+// enter from the guest's device, and the rule decided them.
+healthy();
+with_lan();
+with_rules({ priority: 30000, src: 'all', iif: 'br-guest', table: '100' });
+conntrack = ct('192.168.1.77', '192.168.3.20', '192.168.3.20', '192.168.1.77');
+r = A.activate('main');
+ok('the owner\'s rule behind burrow\'s, the stream opened by the LAN host: the guest\'s replies counted at the first ' +
+	'look, one reload, then activated', r.activated === true && reloads == 1, [ r, reloads ]);
+// Two streams of one guest host: a rule behind burrow's holds the second
+// one's destination only. The rules' answer is the pair's, not the host's.
+healthy();
+with_lan();
+with_rules({ priority: 30000, src: 'all', dst: '192.168.1.0', dstlen: 25, table: '100' });
+conntrack = ct('192.168.3.20', '192.168.1.200', '192.168.1.200', '192.168.3.20') + TO_77;
+r = A.activate('main');
+ok('a rule behind burrow\'s that holds the second stream\'s destination only: counted, one reload, activated',
+	r.activated === true && reloads == 1, [ r, reloads ]);
+// The owner's router, its rules as they are: the tunnels' tables by source
+// and destination, burrow's steering and prohibit rules of both networks,
+// the endpoint's unreachable rule and the tunnels' rules of lo behind main.
+healthy();
+with_lan();
+rules4 = [ { priority: 0, src: 'all', table: 'local' }, { priority: 10000, src: '10.2.0.2', table: '107' },
+	{ priority: 10000, src: '172.16.219.2', table: '108', protocol: '211' },
+	{ priority: 20000, src: 'all', dst: '10.2.0.2', table: '107' },
+	{ priority: 20000, src: 'all', iif: 'br-guest', table: '107', protocol: 'static' },
+	{ priority: 20000, src: 'all', iif: 'br-media', table: '108' }, PROHIBIT,
+	{ priority: 21000, src: 'all', iif: 'br-media', action: 'prohibit' }, ...MAIN_RULES,
+	{ priority: 89999, src: 'all', dst: '146.70.170.2', action: 'unreachable' },
+	{ priority: 90160, src: 'all', iif: 'lo', table: '107' }, { priority: 90163, src: 'all', iif: 'lo', table: '108' } ];
+conntrack = TO_LAN + ct('192.168.1.5', '192.168.3.20', '192.168.3.20', '192.168.1.5');
+r = A.activate('main');
+ok('the owner\'s rules as they are: the streams with the LAN activated with no reload', r.activated === true &&
+	reloads == 0, [ r, reloads ]);
+// A rule at burrow's own priority, after burrow's rule in the kernel's
+// order (as netifd's for a network of ip4table may be): its destination
+// holds the host, so the flow is counted once.
+healthy();
+with_lan();
+with_rules();
+push(rules4, { priority: 20000, src: 'all', dst: '192.168.1.0', dstlen: 24, table: '10' });
+rules4 = sort(rules4, (x, y) => x.priority - y.priority);
+conntrack = TO_77;
+r = A.activate('main');
+ok('a rule at burrow\'s priority after burrow\'s rule, its destination the LAN: counted once, one reload, activated',
+	r.activated === true && reloads == 1, [ r, reloads ]);
+healthy();
+with_lan();
+with_rules();
+conntrack = TO_LAN;
+rules_fail_at = 2;
+r = A.activate('main');
+ok('the rules unreadable at the first look: not activated, nothing reloaded, and said', r.activated === false &&
+	reloads == 0 && index(r.why, 'the IPv4 routing rules cannot be read') >= 0, r);
+healthy();
+with_lan();
+with_rules({ priority: 30000, src: 'all', iif: 'br-guest', table: '100' });
+conntrack = '';
+rules_fail_at = 2;
+r = A.activate('main');
+ok('nothing offloaded: the rules are not read for the drain, activated with no reload', r.activated === true &&
+	reloads == 0, [ r, reloads ]);
+
+// The main table's choice, checked at the first look for the guest's side:
+// burrow's own table of the guest (101) routes the LAN through br-lan, and
+// main is set apart from it.
+function main_apart(main) {
+	lookups = [ ...LOOKUPS, { priority: 20000, iif: 'br-guest', table: '101' } ];
+	push(routes4, { dst: '192.168.1.0/24', dev: 'br-lan', table: '101' }, { dst: '192.168.3.0/24', dev: 'br-guest', table: '101' });
+	routes4 = filter(routes4, (x) => (x.table || 'main') != 'main' || x.dst == '192.168.3.0/24' || x.dst == '10.0.0.0/24');
+	push(routes4, ...main);
+}
+for (let c in [
+	[ 'no route for the host and no default', [], 1 ],
+	[ 'the LAN\'s /24 twice with one metric, one of them out of eth1',
+		[ { dst: '192.168.1.0/24', dev: 'br-lan' }, { dst: '192.168.1.0/24', dev: 'eth1' } ], 1 ],
+	[ 'the lower metric out of eth1', [ { dst: '192.168.1.0/24', dev: 'br-lan', metric: 10 },
+		{ dst: '192.168.1.0/24', dev: 'eth1', metric: 5 } ], 1 ],
+	[ 'the lower metric through the LAN', [ { dst: '192.168.1.0/24', dev: 'br-lan', metric: 5 },
+		{ dst: '192.168.1.0/24', dev: 'eth1', metric: 10 } ], 0 ],
+	[ 'a blackhole inside the LAN', [ { dst: '192.168.1.0/24', dev: 'br-lan' }, { type: 'blackhole', dst: '192.168.1.0/25' } ], 1 ],
+	[ 'a local route inside the LAN through its own device', [ { dst: '192.168.1.0/24', dev: 'br-lan' },
+		{ type: 'local', dst: '192.168.1.0/25', dev: 'br-lan' } ], 1 ],
+	[ 'a route inside the LAN with no device', [ { dst: '192.168.1.0/24', dev: 'br-lan' },
+		{ dst: '192.168.1.0/25', gateway: '192.168.1.2' } ], 1 ],
+	[ 'a multipath route, its second leg out of eth1', [ { dst: '192.168.1.0/24', nexthops: [ { dev: 'br-lan' }, { dev: 'eth1' } ] } ], 1 ],
+	[ 'a multipath route through the LAN only', [ { dst: '192.168.1.0/24', nexthops: [ { dev: 'br-lan' }, { dev: 'br-lan' } ] } ], 0 ],
+	[ 'a wider route out of eth1 only', [ { dst: '192.168.0.0/16', dev: 'eth1' } ], 1 ] ]) {
+	healthy();
+	with_lan();
+	main_apart(c[1]);
+	conntrack = TO_LAN;
+	r = A.activate('main');
+	ok('main set apart, ' + c[0] + ': ' + (c[2] ? 'counted at the first look, one reload, then activated' :
+		'activated with no reload'), r.activated === true && reloads == c[2], [ r, reloads ]);
+}
+// A second local network whose element does not hold the LAN host: main
+// routing the host through it does not admit it.
+healthy();
+set_of([ ...LAN24, '"br-media" . 192.168.9.0/24' ], [ LAN24_ROUTE ]);
+main_apart([ { dst: '192.168.1.0/24', dev: 'br-media' } ]);
+conntrack = TO_LAN;
+r = A.activate('main');
+ok('main routes the LAN host through another local network: counted at the first look, one reload',
+	r.activated === true && reloads == 1, [ r, reloads ]);
+
+// The lookups. A port forward: the guest's 8080 at the router forwarded to
+// the LAN host's 80; the reply is routed with its source port 80, before
+// the destination NAT is undone, and a rule by that port sends the LAN's
+// replies out of eth1.
+healthy();
+with_lan();
+push(routes4, { dst: 'default', gateway: '10.0.0.1', dev: 'eth1', table: '7' });
+lookups = [ ...LOOKUPS, { priority: 100, iif: 'br-lan', sport: 80, table: '7' } ];
+conntrack = 'ipv4     2 tcp      6 300 ESTABLISHED src=192.168.3.20 dst=192.168.3.1 sport=40001 dport=8080 ' +
+	'src=192.168.1.5 dst=192.168.3.20 sport=80 dport=40001 [OFFLOAD] mark=0 zone=0 use=3\n';
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a port forward whose replies a rule by their source port sends out of eth1: drained first', r.activated === true &&
+	reloads == 1, [ r, reloads ]);
+healthy();
+with_lan();
+push(routes4, { dst: 'default', gateway: '10.0.0.1', dev: 'eth1', table: '7' });
+lookups = [ ...LOOKUPS, { priority: 100, iif: 'br-guest', dport: 5353, table: '7' } ];
+conntrack = 'ipv4     2 udp      17 30 src=192.168.3.20 dst=192.168.1.5 sport=40001 dport=5353 src=192.168.1.5 ' +
+	'dst=192.168.3.20 sport=5353 dport=40001 [OFFLOAD] mark=0 zone=0 use=2\n';
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('a UDP entry a rule by its port sends out of eth1: drained first', r.activated === true && reloads == 1, [ r, reloads ]);
+healthy();
+set_of([ '"br-guest" . 192.168.3.0/24', '"wlan-g" . 192.168.3.0/24', '"br-lan" . 192.168.1.0/24' ], [ LAN24_ROUTE ]);
+push(routes4, { dst: 'default', gateway: '10.0.0.1', dev: 'eth1', table: '7' });
+lookups = [ ...LOOKUPS, { priority: 100, iif: 'wlan-g', table: '7' } ];
+conntrack = TO_LAN;
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('the guest\'s prefix held by two devices, the second one\'s packets out of eth1: drained first',
+	r.activated === true && reloads == 1, [ r, reloads ]);
+// The answers. A broadcast through a device of the set is no unicast route.
+healthy();
+with_lan();
+push(routes4, { type: 'broadcast', dst: '192.168.1.255', dev: 'br-lan', table: 'local' });
+conntrack = ct('192.168.3.20', '192.168.1.255', '192.168.1.255', '192.168.3.20');
+on_reload = () => { conntrack = ''; };
+r = A.activate('main');
+ok('the kernel answers a broadcast through the LAN: not admitted, drained first', r.activated === true && reloads == 1,
+	[ r, reloads ]);
+for (let c in [ [ 'source', '"from":"192.168.3.20"', '"from":"192.168.3.21"' ],
+		[ 'ingress', '"iif":"br-guest"', '"iif":"br-lan"' ] ]) {
+	healthy();
+	with_lan();
+	conntrack = TO_LAN;
+	let good = '[{"dst":"192.168.1.5","from":"192.168.3.20","dev":"br-lan","iif":"br-guest"}]';
+	let bad = replace(good, c[1], c[2]);
+	batch_answer = (text) => ({ stdout: bad + '\n' +
+		'[{"dst":"192.168.3.20","from":"192.168.1.5","dev":"br-guest","iif":"br-lan"}]\n', stderr: '' });
+	r = A.activate('main');
+	ok('an answer with another ' + c[0] + ' than its lookup\'s: not activated, nothing reloaded', r.activated === false &&
+		reloads == 0 && index(r.why, 'cannot be read') >= 0, r);
+}
 // One look asks the kernel once, whatever the number of entries, and no
 // route is read for it.
 healthy();
