@@ -540,15 +540,29 @@ function rule_prefix(p, len) {
 	return [ w, (len != null) ? len : 32 ];
 }
 
+// Whether `r` is the kernel's main rule: the main table looked up for every
+// packet, `from all lookup main`, nothing else. It is known by its shape,
+// not by its number, which an owner may change.
+function main_rule(r) {
+	if (r.table != 'main' && r.table != '254')
+		return false;
+	for (let k in keys(r))
+		if (index([ 'priority', 'src', 'table', 'protocol' ], k) < 0)
+			return false;
+	return r.src == null || r.src == 'all';
+}
+
 // The rules that could have decided the packets entering from claimed
 // device `dev` before burrow's routing of it was there, without the
 // kernel's answer showing it now (`rl`, rule_list): ahead of the kernel's
 // main rule, not the local or main table, not one that only refuses, not
-// bound to another ingress or to an egress; and either behind burrow's
-// steering rule of `dev` (it wins now, so the answer is its table's), or
-// ahead of it selecting by something the lookups do not carry: a mark the
-// firewall may put on each packet, or the TOS. Their `from` and `to` are
-// left for rules_unseen.
+// bound to another ingress or to an egress unless negated (the kernel
+// inverts the whole match: `not iif lo` holds every forwarded packet, `not
+// oif X` too, as a forwarded packet has no egress when the rules are
+// walked); and either behind burrow's steering rule of `dev` (it wins now,
+// so the answer is its table's), or ahead of it selecting by something the
+// lookups do not carry: a mark the firewall may put on each packet, or the
+// TOS. Their `from` and `to` are left for rules_unseen.
 function unseen_candidates(rl, dev) {
 	if (rl.cand[dev] != null)
 		return rl.cand[dev];
@@ -561,11 +575,11 @@ function unseen_candidates(rl, dev) {
 	let out = [];
 	for (let i = 0; i < length(rl.rules); i++) {
 		let r = rl.rules[i];
-		if (type(r.priority) == 'int' && r.priority >= 32766)
+		if (main_rule(r))
 			break;
 		if (i == steer || r.table == 'local' || r.table == 'main' || r.table == '254' || r.table == '255' ||
 		    index([ 'prohibit', 'unreachable', 'blackhole' ], r.action) >= 0 ||
-		    (r.iif != null && r.iif !== dev) || r.oif != null)
+		    (!('not' in r) && ((r.iif != null && r.iif !== dev) || r.oif != null)))
 			continue;
 		let unseen = r.fwmark != null || r.tos != null || r.dsfield != null || r.dscp != null;
 		if ((steer >= 0 && i > steer) || unseen)

@@ -251,7 +251,11 @@ are in place before the engine starts and stay while it is down:
   or goes. There your firewall decides, as for any LAN. Nothing else that would leave
   through an uplink (Ethernet, a DS-Lite or PPPoE tunnel) or into
   another of burrow's tunnels is let through, whatever its address: it is
-  rejected on the way out and dropped on the way back. A destination counts
+  rejected on the way out (the client fails at once) and dropped on the way
+  back. A refusal whose answer the router would route anywhere but into a
+  network burrow protects (a source address the network does not hold, or
+  a routing rule of yours by TOS that sends the router's own packets
+  elsewhere) is dropped instead: the answer quotes the refused packet. A destination counts
   as local only on the device it is local on.
 - **DNS.** With a DNS variant (`vpn_dns`), new DNS queries from the network,
   to the router or to any other address on port 53, are redirected to that

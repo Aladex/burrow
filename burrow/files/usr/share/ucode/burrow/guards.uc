@@ -37,7 +37,10 @@
 //                leaves through (so the LAN's internet traffic, routed into
 //                D when D becomes the way out, is not let through). These
 //                accepts end only this chain: fw4 still decides what may
-//                pass among the local networks;
+//                pass among the local networks. What protect_out refuses
+//                is rejected, so a client fails at once, when the router's
+//                answer goes back into a protected network; else it is
+//                dropped (REFUSE_OUT);
 //   protect_pre  new DNS flows from D, when its instance has one of the
 //                provider's DNS variants (protect_dns_devs; not when its
 //                VPN DNS is off), are sent to the instance's resolver, at a
@@ -177,6 +180,19 @@ function devs_of(m) {
 	return uniq(map(m.claims, (c) => quoted(c.dev)));
 }
 
+// The end of protect_out. A refused packet is answered with an ICMP error
+// only when the router routes its answer into a protected network: the
+// answer is the router's own packet, it quotes the refused one, and the
+// routing rules route it with that packet's TOS, so an owner's rule by TOS
+// (with no ingress, or bound to the router's own packets) may send it out
+// through an uplink, as may a source address the network does not hold.
+// The lookup is the one the answer gets: to the packet's source, from the
+// router itself, with its TOS and no mark. Anything else is dropped.
+const REFUSE_OUT = [
+	'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited',
+	'drop'
+];
+
 const PROTECT_FWD = [
 	'type filter hook forward priority filter - 20; policy accept;',
 	'iifname @protected_devs jump protect_out',
@@ -269,7 +285,7 @@ function render(model) {
 	t += chain_block('protect_out', [
 		'iifname . oifname @protect_pairs accept',
 		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
-		'reject with icmpx type admin-prohibited'
+		...REFUSE_OUT
 	]);
 	t += chain_block('protect_back', [
 		'iifname . oifname @protect_rpairs accept',
@@ -326,7 +342,7 @@ function render_fallback(model) {
 	t += '\tcounter burrow_engine_drops {\n\t}\n';
 	t += set_block('protected_devs', 'ifname', devs_of(m));
 	t += chain_block('protect_fwd', PROTECT_FWD);
-	t += chain_block('protect_out', [ 'reject with icmpx type admin-prohibited' ]);
+	t += chain_block('protect_out', REFUSE_OUT);
 	t += chain_block('protect_back', [ 'drop' ]);
 	t += chain_block('protect_in', PROTECT_IN_ALL);
 	t += chain_block('protect_in_check', PROTECT_IN_CHECK_ALL);
@@ -361,8 +377,8 @@ const ALLOWED_CHAINS = {
 	protect_out: [
 		[ 'iifname . oifname @protect_pairs accept',
 			'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
-			'reject with icmpx type admin-prohibited' ],
-		[ 'reject with icmpx type admin-prohibited' ] ],
+			'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited', 'drop' ],
+		[ 'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited', 'drop' ] ],
 	protect_back: [
 		[ 'iifname . oifname @protect_rpairs accept',
 			'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept', 'drop' ],

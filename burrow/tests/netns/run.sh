@@ -949,6 +949,28 @@ n=$(nsx wan nft list chain inet probe_l in | sed -n 's/.*counter packets \([0-9]
 if [ "${n:-1}" = 0 ]; then ok '(d) and none of its packets reached the WAN'
 else fail '(d) none of its packets reached the WAN' "$n arrived"; fi
 nsx wan nft delete table inet probe_l
+# The guard's answer to what it refuses is the router's own ICMP, routed by
+# the rules with the refused packet's TOS, and it quotes that packet. An
+# owner's rule by TOS with no ingress sends the router's packets of that TOS
+# out through DS-Lite: such a refusal is dropped, nothing of it reaches the
+# WAN; one with no TOS is still answered at once.
+ip route add default dev ds-wan table 1236
+ip rule add tos 0x10 lookup 1236 priority 100
+nsx wan nft add table inet probe_i
+nsx wan nft add chain inet probe_i pre '{ type filter hook prerouting priority -300; policy accept; }'
+nsx wan nft add rule inet probe_i pre ip daddr 192.168.3.0/24 icmp type destination-unreachable counter
+out=$(nsx guest ping -c 3 -i 0.3 -W 1 -Q 0x10 192.168.1.77 2>&1)
+n=$(nsx wan nft list chain inet probe_i pre | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
+case "$out" in *' 0 received'*)
+	if [ "${n:-1}" = 0 ]; then ok '(d) a refused packet whose answer an owner'"'"'s rule by TOS would send out through the uplink: dropped, nothing of it reaches the WAN'
+	else fail '(d) a refused packet whose answer leaves through the uplink: nothing of it reaches the WAN' "$n answers arrived"; fi ;;
+	*) fail '(d) a refused packet of the TOS the owner routes out through the uplink: refused' "$out" ;; esac
+out=$(nsx guest ping -c 1 -W 1 192.168.1.77 2>&1)
+case "$out" in *'Packet filtered'*) ok '(d) and one with no TOS is answered at once (administratively prohibited)' ;;
+	*) fail '(d) a refused packet with no TOS is answered at once' "$out" ;; esac
+nsx wan nft delete table inet probe_i
+ip rule del tos 0x10 lookup 1236 priority 100
+ip route del default dev ds-wan table 1236
 ip route del 192.168.1.77/32 dev ds-wan table 100
 nsx wan ip addr del 192.168.1.77/32 dev inet0
 a=$(udp_from guest 1.1.1.1)
@@ -1316,22 +1338,47 @@ if nft -f "$FW4" 2>"$W/fw4.err"; then
   { "dst": "192.168.1.2", "from": "192.168.3.2", "iif": "br-guest", "mark": 119, "proto": "udp", "sport": 40000, "dport": 53 },
   { "dst": "192.168.3.2", "from": "192.168.1.2", "iif": "br-lan", "mark": 0, "proto": "tcp", "sport": 5008, "dport": 40000 } ]
 EOF
-	# Two files a look killed while `ip` ran left behind, one two minutes
-	# old and one of now (a look that may still be running): the old pair
-	# is removed, the new one kept, and the look leaves nothing of its own.
-	old=$(( $(date +%s) - 120 )); now=$(date +%s)
+	# Files a look killed while `ip` ran left behind: a pair two minutes
+	# old, one half a minute old and two of now (looks that may still be
+	# running; the first of them under the name a look of this second tries
+	# first, for this second and the next three): the old pair is removed,
+	# the others kept, and the look leaves nothing of its own.
+	now=$(date +%s); old=$((now - 120)); mid=$((now - 30))
 	: > "$W/tunnel/activation-routes.$old.0"; : > "$W/tunnel/activation-routes.$old.0.err"
-	: > "$W/tunnel/activation-routes.$now.7"
+	: > "$W/tunnel/activation-routes.$mid.0"; : > "$W/tunnel/activation-routes.$now.7"
+	kept="activation-routes.$mid.0 activation-routes.$now.7"
+	for t in $now $((now + 1)) $((now + 2)) $((now + 3)); do
+		echo "planted $t" > "$W/tunnel/activation-routes.$t.0"
+		kept="$kept activation-routes.$t.0"
+	done
+	kept=$(printf '%s\n' $kept | sort | tr '\n' ' ')
 	R=$(pub_env -D cmd=routes -D file="$W/lookups.json")
 	one=$(ip -j route get 192.168.1.2 from 192.168.3.2 iif br-guest ipproto tcp sport 40000 dport 5009 | sed -n 's/.*"dev":"\([^"]*\)".*/\1/p')
 	[ "$R" = '[ "br-lan", "eth1", null, "eth1", "br-guest" ]' ] && [ "$one" = eth1 ] &&
 		ok "the drain's route lookups in one batch: the kernel's answers, by rule, mark and port, a refused one read as refused ($R)" ||
 		fail "the drain's route lookups in one batch read as the kernel answers" "$R (alone: $one)"
-	left=$(cd "$W/tunnel" && ls | grep '^activation-routes\.' | tr '\n' ' ')
-	[ "$left" = "activation-routes.$now.7 " ] &&
-		ok 'the batch files of a killed look a minute old removed by the next look, a newer one kept, none of its own left' ||
-		fail 'the batch files of a killed look removed, a newer one kept, none of its own left' "left: $left"
-	rm -f "$W/tunnel/activation-routes.$now.7"
+	left=$(cd "$W/tunnel" && ls | grep '^activation-routes\.' | sort | tr '\n' ' ')
+	[ "$left" = "$kept" ] && [ "$(cat "$W/tunnel/activation-routes.$now.0")" = "planted $now" ] &&
+		ok 'the batch files of a killed look a minute old removed by the next look, newer ones kept untouched, none of its own left' ||
+		fail 'the batch files of a killed look removed, newer ones kept untouched, none of its own left' "left: $left, kept: $kept"
+	# The error file's name taken (a look still running, for this second and
+	# the next three): the look refuses, the taken file untouched and no
+	# batch file of its own left.
+	now=$(date +%s)
+	for t in $now $((now + 1)) $((now + 2)) $((now + 3)); do
+		[ -e "$W/tunnel/activation-routes.$t.0" ] || : > "$W/tunnel/activation-routes.$t.0"
+		echo "planted $t" > "$W/tunnel/activation-routes.$t.1.err"
+		kept="$kept activation-routes.$t.0 activation-routes.$t.1.err"
+	done
+	kept=$(printf '%s\n' $kept | sort -u | tr '\n' ' ')
+	R=$(pub_env -D cmd=routes -D file="$W/lookups.json")
+	left=$(cd "$W/tunnel" && ls | grep '^activation-routes\.' | sort | tr '\n' ' ')
+	case "$R" in *"routes for the offloaded flows cannot be read"*)
+		[ "$left" = "$kept" ] && [ "$(cat "$W/tunnel/activation-routes.$now.1.err")" = "planted $now" ] &&
+			ok 'the error file of a look running now in the way: refused, that file untouched, no batch file left' ||
+			fail 'the error file in the way: that file untouched, no batch file left' "left: $left, kept: $kept" ;;
+		*) fail 'the error file of a look running now in the way: refused' "$R" ;; esac
+	rm -f "$W"/tunnel/activation-routes.*
 	ip rule del iif br-guest fwmark 0x77 lookup 1235 priority 100
 	ip rule del iif br-guest ipproto tcp dport 5009 lookup 1235 priority 101
 	ip route del default via 192.168.100.1 dev eth1 table 1235

@@ -1128,7 +1128,17 @@ for (let c in [
 	[ 'by the destination, behind burrow\'s rule', { priority: 30000, src: 'all', dst: '192.168.1.0', dstlen: 25, table: '100' } ],
 	[ 'a goto behind burrow\'s rule', { priority: 30000, src: 'all', iif: 'br-guest', goto: 30001 } ],
 	[ 'by a mark with a mask, ahead of burrow\'s rule, bound to the guest',
-		{ priority: 1001, src: 'all', iif: 'br-guest', fwmark: '0x100', fwmask: '0xff00', table: '100' } ] ]) {
+		{ priority: 1001, src: 'all', iif: 'br-guest', fwmark: '0x100', fwmask: '0xff00', table: '100' } ],
+	[ 'negated and bound to another ingress, behind burrow\'s rule (it holds the guest\'s packets)',
+		{ priority: 30000, not: null, src: 'all', iif: 'br-lan', table: '100' } ],
+	[ 'negated and bound to lo, behind burrow\'s rule (it holds every forwarded packet)',
+		{ priority: 30000, not: null, src: 'all', iif: 'lo', table: '100' } ],
+	[ 'negated and bound to an egress, behind burrow\'s rule (a forwarded packet has none yet)',
+		{ priority: 30000, not: null, src: 'all', oif: 'eth2', table: '100' } ],
+	[ 'negated with a source and another ingress, behind burrow\'s rule',
+		{ priority: 30000, not: null, src: '10.9.9.0', srclen: 24, iif: 'br-lan', table: '100' } ],
+	[ 'by the DSCP, ahead of burrow\'s rule', { priority: 100, src: 'all', dscp: 4, table: '100' } ],
+	[ 'whose source cannot be read, behind burrow\'s rule', { priority: 30000, src: '192.168.3', srclen: 24, table: '100' } ] ]) {
 	healthy();
 	with_lan();
 	with_rules(c[1]);
@@ -1145,6 +1155,8 @@ for (let c in [
 	[ 'whose destination does not hold the host', { priority: 30000, src: 'all', dst: '10.0.0.0', dstlen: 8, table: '100' } ],
 	[ 'behind main', { priority: 40000, src: 'all', fwmark: '0x100', table: '100' } ],
 	[ 'that only refuses', { priority: 30000, src: 'all', iif: 'br-guest', action: 'unreachable' } ],
+	[ 'that only drops', { priority: 30000, src: 'all', iif: 'br-guest', action: 'blackhole' } ],
+	[ 'into the local table', { priority: 30000, src: 'all', iif: 'br-guest', table: 'local' } ],
 	[ 'by the destination port ahead of burrow\'s (the lookups carry it)',
 		{ priority: 100, src: 'all', iif: 'br-guest', ipproto: 'tcp', dport: 9999, table: '100' } ],
 	[ 'by a mark into the main table (as pbr\'s)', { priority: 100, src: 'all', fwmark: '0x100', table: 'main' } ],
@@ -1204,6 +1216,79 @@ conntrack = TO_77;
 r = A.activate('main');
 ok('a rule at burrow\'s priority after burrow\'s rule, its destination the LAN: counted once, one reload, activated',
 	r.activated === true && reloads == 1, [ r, reloads ]);
+// The rules in an order of their own, as the kernel lists them.
+function in_order(...list) {
+	rules4 = [ { priority: 0, src: 'all', table: 'local' }, ...list ];
+	push(routes4, { dst: 'default', gateway: '10.0.0.1', dev: 'eth1', table: '100' });
+}
+const OWN = { priority: 30000, src: 'all', iif: 'br-guest', table: '100' };
+for (let c in [
+	[ 'the kernel\'s main rule moved to 50000, the owner\'s rule at 40000 ahead of it, behind burrow\'s', 1,
+		[ STEER, PROHIBIT, MAIN_RULES[1], { priority: 40000, src: 'all', iif: 'br-guest', table: '100' },
+		  { priority: 50000, src: 'all', table: 'main' } ] ],
+	[ 'a rule of the steering rule\'s own shape and number listed after burrow\'s', 1,
+		[ STEER, { priority: 20000, src: 'all', iif: 'br-guest', table: '100' }, PROHIBIT, ...MAIN_RULES ] ],
+	[ 'burrow\'s steering rule carrying a protocol, the owner\'s rule behind it', 1,
+		[ { ...STEER, protocol: 'static' }, PROHIBIT, OWN, ...MAIN_RULES ] ],
+	[ 'two rules behind burrow\'s, only the second holding the guest\'s packets', 1,
+		[ STEER, PROHIBIT, { priority: 30000, src: '10.0.0.0', srclen: 8, table: '100' },
+		  { ...OWN, priority: 30001 }, ...MAIN_RULES ] ],
+	[ 'a rule at 20000 ahead of burrow\'s, bound to the guest with a source host', 0,
+		[ { priority: 20000, src: '10.9.0.1', iif: 'br-guest', table: '100' }, STEER, PROHIBIT, ...MAIN_RULES ] ],
+	[ 'a rule at 20000 ahead of burrow\'s, bound to the guest by a port', 0,
+		[ { priority: 20000, src: 'all', iif: 'br-guest', ipproto: 'tcp', dport: 9999, table: '100' }, STEER, PROHIBIT,
+		  ...MAIN_RULES ] ],
+	[ 'a negated rule at 20000 ahead of burrow\'s, bound to the guest', 0,
+		[ { priority: 20000, not: null, src: 'all', iif: 'br-guest', table: '100' }, STEER, PROHIBIT, ...MAIN_RULES ] ],
+	[ 'a rule by a mark into main ahead of burrow\'s (as pbr\'s), the owner\'s rule behind burrow\'s', 1,
+		[ { priority: 100, src: 'all', fwmark: '0x100', table: 'main' }, STEER, PROHIBIT, OWN, ...MAIN_RULES ] ],
+	[ 'no steering rule, the owner\'s rule ahead of main (the kernel\'s answer shows it)', 0,
+		[ PROHIBIT, OWN, ...MAIN_RULES ] ] ]) {
+	healthy();
+	with_lan();
+	in_order(...c[2]);
+	conntrack = TO_77;
+	r = A.activate('main');
+	ok(c[0] + ': ' + (c[1] ? 'counted at the first look, one reload, then activated' : 'activated with no reload'),
+		r.activated === true && reloads == c[1], [ r, reloads ]);
+}
+healthy();
+with_lan();
+with_rules();
+push(rules4, 'priority 30000: from all lookup 100');
+conntrack = TO_LAN;
+r = A.activate('main');
+ok('a rule in the list that cannot be read: not activated, nothing reloaded, and said', r.activated === false &&
+	reloads == 0 && index(r.why, 'the IPv4 routing rules cannot be read') >= 0, r);
+// Two claimed networks, the guest's and br-media's, each with burrow's
+// steering and prohibit rules: the rules are asked for each entry's own
+// ingress.
+function two_claimed(owner, lines) {
+	healthy();
+	with_lan();
+	push(routes4, { dst: '192.168.4.0/24', dev: 'br-media', protocol: 'kernel', scope: 'link' });
+	rules4 = [ { priority: 0, src: 'all', table: 'local' }, STEER, PROHIBIT,
+		{ priority: 20000, src: 'all', iif: 'br-media', table: '102' },
+		{ priority: 21000, src: 'all', iif: 'br-media', action: 'prohibit' }, ...owner, ...MAIN_RULES ];
+	push(routes4, { dst: 'default', gateway: '10.0.0.1', dev: 'eth1', table: '100' });
+	let net = (a, len, dev) => [ iptoarr(a), len, dev ];
+	return A.flagged_in(join('', lines), { v4: [ [ iptoarr('192.168.3.0'), 24 ], [ iptoarr('192.168.4.0'), 24 ] ], v6: [] },
+		{ elements: [ net('192.168.3.0', 24, 'br-guest'), net('192.168.4.0', 24, 'br-media'), net('192.168.1.0', 24, 'br-lan') ],
+		  claimed: [ 'br-guest', 'br-media' ], before: true });
+}
+const MEDIA_TO_LAN = ct('192.168.4.20', '192.168.1.5', '192.168.1.5', '192.168.4.20');
+const MEDIA_OWN = { priority: 30000, src: 'all', iif: 'br-media', table: '100' };
+for (let c in [
+	[ 'the guest\'s entry alone', [ TO_LAN ], false ],
+	[ 'the second network\'s entry alone', [ MEDIA_TO_LAN ], true ],
+	[ 'both, the guest\'s first', [ TO_LAN, MEDIA_TO_LAN ], true ],
+	[ 'both, the second network\'s first', [ MEDIA_TO_LAN, TO_LAN ], true ] ]) {
+	r = two_claimed([ MEDIA_OWN ], c[1]);
+	ok('two claimed networks, an owner\'s rule behind both bound to the second, ' + c[0] + ': ' +
+		(c[2] ? 'counted' : 'left out') + ' at the first look', r === c[2], r);
+}
+r = two_claimed([], [ MEDIA_TO_LAN ]);
+ok('two claimed networks, no rule of the owner\'s, the second network\'s entry: left out at the first look', r === false, r);
 healthy();
 with_lan();
 with_rules();

@@ -125,7 +125,8 @@ const MODEL = {
 	eq_chain('protect_out', t, [
 		'iifname . oifname @protect_pairs accept',
 		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
-		'reject with icmpx type admin-prohibited' ]);
+		'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited',
+		'drop' ]);
 	eq_chain('protect_back', t, [
 		'iifname . oifname @protect_rpairs accept',
 		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
@@ -208,7 +209,7 @@ const MODEL = {
 		'type filter hook forward priority filter - 20; policy accept;',
 		'iifname @protected_devs jump protect_out',
 		'oifname @protected_devs jump protect_back' ]);
-	eq_chain('protect_out', t, [ 'reject with icmpx type admin-prohibited' ]);
+	eq_chain('protect_out', t, [ 'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited', 'drop' ]);
 	eq_chain('protect_back', t, [ 'drop' ]);
 	eq_chain('protect_in_check', t, [ 'ct status dnat accept', 'tcp dport 53 reject with tcp reset', 'udp dport 53 reject' ]);
 	ok('the fallback passes the check', length(G.check(t, MODEL)) == 0, G.check(t, MODEL));
@@ -236,7 +237,13 @@ const MODEL = {
 		[ 'a protocol by name that means something else', 'oifname . ip daddr . meta l4proto @engine_env4 accept',
 			'meta l4proto ipip accept' ],
 		[ 'a negated test in a chain whose rules hold braces', 'th dport 53 dnat ip to iifname map @protect_dns4',
-			'th dport != 53 dnat ip to iifname map @protect_dns4' ]
+			'th dport != 53 dnat ip to iifname map @protect_dns4' ],
+		[ 'a refusal that answers wherever the answer would go',
+			'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited\n\t\tdrop\n',
+			'reject with icmpx type admin-prohibited\n' ],
+		[ 'a refusal not answered and let through', '\t\tdrop\n\t}\n\tchain protect_back', '\t\taccept\n\t}\n\tchain protect_back' ],
+		[ 'the answer looked up from the ingress', 'fib saddr oifname @protected_devs reject',
+			'fib saddr . iif oifname @protected_devs reject' ]
 	]) {
 		let bad = replace(base, c[1], c[2]);
 		ok('the check refuses ' + c[0], bad != base && length(G.check(bad)) > 0, G.check(bad));
@@ -305,7 +312,8 @@ const LMODEL = { ...MODEL, locals: [
 	eq_chain('protect_out', t, [
 		'iifname . oifname @protect_pairs accept',
 		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
-		'reject with icmpx type admin-prohibited' ]);
+		'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited',
+		'drop' ]);
 	eq_chain('protect_back', t, [
 		'iifname . oifname @protect_rpairs accept',
 		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
@@ -331,7 +339,7 @@ const LMODEL = { ...MODEL, locals: [
 	let f = G.render_fallback(LMODEL);
 	ok('the minimal table has no local networks: cut off, as before',
 		!has(f, 'protect_local4') && sprintf('%J', chain_lines(f, 'protect_out')) ==
-			sprintf('%J', [ 'reject with icmpx type admin-prohibited' ]), f);
+			sprintf('%J', [ 'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited', 'drop' ]), f);
 	ok('and the minimal table passes the check', !length(G.check(f, LMODEL)), G.check(f, LMODEL));
 }
 {
