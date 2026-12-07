@@ -252,11 +252,14 @@ are in place before the engine starts and stay while it is down:
   through an uplink (Ethernet, a DS-Lite or PPPoE tunnel) or into
   another of burrow's tunnels is let through, whatever its address: it is
   rejected on the way out (the client fails at once) and dropped on the way
-  back. A refusal whose answer the router would route anywhere but into a
-  network burrow protects (a source address the network does not hold, or
-  a routing rule of yours by TOS that sends the router's own packets
-  elsewhere) is dropped instead: the answer quotes the refused packet. A destination counts
-  as local only on the device it is local on.
+  back. Only a source address of the network the packet came from is
+  answered; any other is dropped, since the answer quotes the refused
+  packet and would be routed elsewhere. The router's own packets addressed
+  into a protected network (such an answer, a DNS refusal, a ping's reply)
+  leave only through that network's device: if a routing rule of yours (by
+  TOS, by protocol, by a reflected mark) would send them out elsewhere,
+  they are dropped there. A destination counts as local only on the device
+  it is local on.
 - **DNS.** With a DNS variant (`vpn_dns`), new DNS queries from the network,
   to the router or to any other address on port 53, are redirected to that
   AdGuard resolver through the tunnel. A DNS redirect of your own (an fw4

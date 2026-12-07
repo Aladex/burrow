@@ -273,11 +273,14 @@ bevor die Engine startet, und bleiben, solange sie unten ist:
   einen Uplink (Ethernet, ein DS-Lite- oder PPPoE-Tunnel) oder in einen
   anderen Tunnel von burrow hinausginge, wird durchgelassen, egal mit welcher
   Adresse: Es wird auf dem Hinweg abgewiesen (der Client scheitert sofort)
-  und auf dem Rückweg verworfen. Eine Abweisung, deren Antwort der Router
-  anderswohin als in ein von burrow geschütztes Netz leiten würde (eine
-  Absenderadresse, die das Netz nicht hat, oder eine Routing-Regel von Ihnen
-  nach TOS, die die eigenen Pakete des Routers anderswohin schickt), wird
-  stattdessen verworfen: Die Antwort zitiert das abgewiesene Paket.
+  und auf dem Rückweg verworfen. Eine Antwort bekommt nur eine
+  Absenderadresse aus dem Netz, aus dem das Paket kam; jede andere wird
+  verworfen, denn die Antwort zitiert das abgewiesene Paket und würde
+  anderswohin geleitet. Die eigenen Pakete des Routers an ein geschütztes
+  Netz (eine solche Antwort, eine DNS-Abweisung, die Antwort auf einen Ping)
+  verlassen ihn nur über das Gerät dieses Netzes: Würde eine Routing-Regel
+  von dir (nach TOS, nach Protokoll, nach einer gespiegelten Markierung)
+  sie anderswohin schicken, werden sie dort verworfen.
   Ein Ziel gilt nur auf dem Gerät als lokal, auf dem es lokal ist.
 - **DNS.** Mit einer DNS-Variante (`vpn_dns`) werden neue DNS-Anfragen aus
   dem Netz, an den Router oder an jede andere Adresse auf Port 53, durch den

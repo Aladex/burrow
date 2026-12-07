@@ -184,6 +184,32 @@ jobs:
             exec setpriv --reuid="$1" --regid="$2" --init-groups \
               env HOME="$3" PATH="$4" UCODE="$5" UCODE_EXTRA_L="$6" sh burrow/tests/run.sh' \
             sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$UCODE_DIR/build/ucode" "$UCODE_DIR/build/*.so"
+      # nft evaluates a table before the kernel sees it, and an older nft
+      # refuses spellings a newer one takes: every table burrow renders must
+      # load with the nft of each supported OpenWrt release, not only with
+      # the runner's. Each release's own nft (24.10 is the oldest burrow
+      # supports), from its x86-64 root filesystem, checked against the
+      # release's sha256, run by its own loader and libraries.
+      - name: Guard tables load with the nft of each supported release
+        run: |
+          set -e
+          list=nft
+          for r in "24.10.8 6c94190246a54088e3984fc0c4cbbb518972abb2b10a28e30a0c41554eea8b9d" \
+                   "25.12.6 55e52bb34de582a1ebe56bd50f94ff54ac7c77f5bca9cae807656d1930456da4"; do
+            v=${r% *}; sum=${r#* }
+            d="$RUNNER_TEMP/openwrt-$v"
+            mkdir -p "$d/root"
+            curl -fsSL --retry 3 -o "$d/rootfs.tar.gz" \
+              "https://downloads.openwrt.org/releases/$v/targets/x86/64/openwrt-$v-x86-64-rootfs.tar.gz"
+            echo "$sum  $d/rootfs.tar.gz" | sha256sum -c -
+            tar -xzf "$d/rootfs.tar.gz" -C "$d/root" ./lib ./usr/lib ./usr/sbin/nft
+            printf '#!/bin/sh\nexec %s/root/lib/ld-musl-x86_64.so.1 --library-path %s/root/usr/lib:%s/root/lib %s/root/usr/sbin/nft "$@"\n' \
+              "$d" "$d" "$d" "$d" > "$d/nft"
+            chmod +x "$d/nft"
+            list="$list $d/nft"
+          done
+          sudo env NFT_LIST="$list" UCODE="$UCODE_DIR/build/ucode" UCODE_EXTRA_L="$UCODE_DIR/build/*.so" \
+            sh burrow/tests/netns/tables.sh
       # The guard table of process tunnels in a real kernel: the real
       # publisher loads it with the real nft into network namespaces of the
       # test's own, and real packets measure what it lets through (the

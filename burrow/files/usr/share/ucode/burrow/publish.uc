@@ -1162,8 +1162,17 @@ function publish_locked(mode, opts) {
 	// Without it (boot, before netifd answers) there are none, and the
 	// claims are cut off anyway.
 	let locals = (length(claims) && data != null && !cold) ? io.locals(uci, data, uplink_devs) : [];
+	// The protected networks' own prefixes, from the same answer: a refusal
+	// is answered only to a source of its own network, and the router's own
+	// packets into one leave only by its device (burrow.guards). Without it
+	// nothing is answered, and nothing needs checking.
+	let claimed = [];
+	for (let n in sort(keys(instances)))
+		for (let c in (instances[n].last_safe_claims || []))
+			push(claimed, c);
+	let nets = (length(claims) && data != null && !cold) ? G.claimed_nets(claimed, data) : [];
 	let model = { uid: uid, claims: claims, engines: engines,
-		locals: (type(locals) == 'array') ? locals : [] };
+		locals: (type(locals) == 'array') ? locals : [], nets: nets };
 	let snapshot = sprintf('%J', model);
 
 	// 4. Nothing to publish.

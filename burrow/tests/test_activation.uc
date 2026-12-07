@@ -1243,7 +1243,26 @@ for (let c in [
 	[ 'a rule by a mark into main ahead of burrow\'s (as pbr\'s), the owner\'s rule behind burrow\'s', 1,
 		[ { priority: 100, src: 'all', fwmark: '0x100', table: 'main' }, STEER, PROHIBIT, OWN, ...MAIN_RULES ] ],
 	[ 'no steering rule, the owner\'s rule ahead of main (the kernel\'s answer shows it)', 0,
-		[ PROHIBIT, OWN, ...MAIN_RULES ] ] ]) {
+		[ PROHIBIT, OWN, ...MAIN_RULES ] ],
+	// Only the main rule's own shape ends the walk: a rule into main that
+	// selects by anything else is not it, and the rules behind it are seen.
+	[ 'a rule into main with a source network, the owner\'s rule behind burrow\'s', 1,
+		[ { priority: 100, src: '10.9.0.0', srclen: 16, table: 'main' }, STEER, PROHIBIT, OWN, ...MAIN_RULES ] ],
+	[ 'a rule into main with a source host, the owner\'s rule behind burrow\'s', 1,
+		[ { priority: 100, src: '10.9.0.1', table: 'main' }, STEER, PROHIBIT, OWN, ...MAIN_RULES ] ],
+	[ 'pbr\'s rule into main with suppress_prefixlength behind burrow\'s, the owner\'s rule behind it', 1,
+		[ STEER, PROHIBIT, { priority: 29999, src: 'all', table: 'main', suppress_prefixlen: 0 }, OWN, ...MAIN_RULES ] ],
+	[ 'a rule into main bound to another ingress behind burrow\'s, the owner\'s rule behind it', 1,
+		[ STEER, PROHIBIT, { priority: 29999, src: 'all', iif: 'br-lan', table: 'main' }, OWN, ...MAIN_RULES ] ],
+	[ 'a negated rule into main behind burrow\'s, the owner\'s rule behind it', 1,
+		[ STEER, PROHIBIT, { priority: 29999, not: null, src: 'all', table: 'main' }, OWN, ...MAIN_RULES ] ],
+	// And the main rule is known by its number too, and with its protocol.
+	[ 'the main rule listed by its number (254), the owner\'s rule behind it', 0,
+		[ STEER, PROHIBIT, { priority: 32766, src: 'all', table: '254' }, MAIN_RULES[1],
+		  { priority: 40000, src: 'all', iif: 'br-guest', table: '100' } ] ],
+	[ 'the main rule naming its protocol, the owner\'s rule behind it', 0,
+		[ STEER, PROHIBIT, { priority: 32766, src: 'all', table: 'main', protocol: 'kernel' }, MAIN_RULES[1],
+		  { priority: 40000, src: 'all', iif: 'br-guest', table: '100' } ] ] ]) {
 	healthy();
 	with_lan();
 	in_order(...c[2]);

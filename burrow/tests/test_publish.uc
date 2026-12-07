@@ -712,6 +712,30 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 		length(locals_asked) > 0 && locals_asked[-1].data === dump &&
 		index(locals_asked[-1].extra || [], 'eth1') >= 0, locals_asked[-1]);
 	ok('and the batch passes the check against its model', length(G.check(loads[-1])) == 0, G.check(loads[-1]));
+	// The protected network's own prefixes come from the same answer: a
+	// refusal is answered only to a source of that network, and the
+	// router's own packets into it leave only by its device.
+	let saved_dump = dump;
+	let before = pubstate().epoch;
+	dump = { interface: [ ...saved_dump.interface,
+		{ interface: 'guest', up: true, l3_device: 'br-guest', 'ipv4-address': [ { address: '192.168.3.1', mask: 24 } ],
+			'ipv6-prefix-assignment': [ { address: 'fd00:3::', mask: 64 } ] },
+		{ interface: 'lan', up: true, l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] } ] };
+	r = PUB.publish('update');
+	ok('the protected network\'s own prefixes are published, from netifd\'s answer, and only the claimed device\'s',
+		r.loaded == 'full' && pubstate().epoch == before + 1 &&
+		has(kernel, 'set protect_own4 {\n\t\ttype ifname . ipv4_addr\n\t\tflags interval\n\t\telements = { "br-guest" . 192.168.3.0/24 }') &&
+		has(kernel, 'set protect_own6 {\n\t\ttype ifname . ipv6_addr\n\t\tflags interval\n\t\telements = { "br-guest" . fd00:3::/64 }') &&
+		has(kernel, 'set protect_nets4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 192.168.3.0/24 }') &&
+		length(G.check(loads[-1])) == 0, [ r, kernel ]);
+	dump.interface[1]['ipv4-address'] = [ { address: '192.168.33.1', mask: 24 } ];
+	r = PUB.publish('update');
+	ok('a change of them is a new table', r.loaded == 'full' && pubstate().epoch == before + 2 &&
+		has(kernel, '"br-guest" . 192.168.33.0/24'), [ r, kernel ]);
+	dump = saved_dump;
+	r = PUB.publish('update');
+	ok('and without them the sets are empty: no refusal is answered', r.loaded == 'full' &&
+		has(kernel, 'set protect_own4 {\n\t\ttype ifname . ipv4_addr\n\t\tflags interval\n\t}'), kernel);
 	// The devices of the engine's envelope (what its own packets leave by,
 	// besides the bound device) are uplinks as well.
 	put_intent('pv_main', ready_intent('pv_main', { dns4: '94.140.14.14',
@@ -1256,6 +1280,9 @@ const WG = { '.type': 'instance', interface: 'wg0', enabled: '1', source_network
 	let r = PUB.publish('boot');
 	ok('cold boot without netifd: the committed guest is cut off', r.ok && has(kernel, '"br-guest"') &&
 		!has(kernel, 'protect_pairs') && has(kernel, 'reject with icmpx type admin-prohibited'), r);
+	ok('and no network of it is known: every refusal is dropped, none answered',
+		has(kernel, 'set protect_own4 {\n\t\ttype ifname . ipv4_addr\n\t\tflags interval\n\t}') &&
+		has(kernel, 'set protect_own6 {\n\t\ttype ifname . ipv6_addr\n\t\tflags interval\n\t}'), kernel);
 	ok('and the engine uid is confined', has(kernel, 'meta skuid 427 jump engine_egress'), kernel);
 	ok('and the publication says it is the boot form', r.loaded == 'boot', r);
 	ok('and nft\'s complaint about the table not loaded yet is not passed on: its reads are quiet',

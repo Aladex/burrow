@@ -435,7 +435,8 @@ cat > "$W/dump.json" <<'EOF'
  { "interface": "lan", "up": true, "proto": "static", "l3_device": "br-lan", "device": "br-lan",
    "ipv4-address": [ { "address": "192.168.1.1", "mask": 24 } ],
    "ipv6-address": [ { "address": "2001:db8:2::1", "mask": 64 } ] },
- { "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest" },
+ { "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest",
+   "ipv4-address": [ { "address": "192.168.3.1", "mask": 24 } ] },
  { "interface": "wan6", "up": true, "proto": "dhcpv6", "l3_device": "eth1", "device": "eth1" },
  { "interface": "wan_4", "up": true, "proto": "dslite", "l3_device": "ds-wan", "device": "ds-wan",
    "data": { "zone": "wan" } }
@@ -774,7 +775,7 @@ refuse 'moved, not applied: the guest on the old bridge still does not reach the
 n=$(nsx wan nft list chain inet probe_m in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
 if [ "${n:-1}" = 0 ]; then ok 'moved, not applied: no echo request of the guest reached the WAN'
 else fail 'moved, not applied: no echo request of the guest reached the WAN' "$n arrived; publish: $R"; fi
-sed -i 's/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest" }/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "fresh0", "device": "fresh0" }/' "$W/dump.json"
+sed -i 's/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest",/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "fresh0", "device": "fresh0",/' "$W/dump.json"
 R=$(pub update)
 refuse "moved and applied (netifd shows the guest on the new device): the old bridge is released ($R)" \
 	table_has '"br-guest"'
@@ -867,7 +868,7 @@ refuse 'move and handover: the guest on the old bridge still does not reach the 
 n=$(nsx wan nft list chain inet probe_mh in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
 if [ "${n:-1}" = 0 ]; then ok 'move and handover: no echo request of the guest reached the WAN'
 else fail 'move and handover: no echo request of the guest reached the WAN' "$n arrived; publish: $R"; fi
-sed -i 's/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest" }/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "fresh0", "device": "fresh0" }/' "$W/dump.json"
+sed -i 's/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest",/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "fresh0", "device": "fresh0",/' "$W/dump.json"
 R=$(pub update)
 refuse "move and handover, the move applied: the old bridge is released ($R)" table_has '"br-guest"'
 check 'move and handover, the move applied: the new device stays guarded by the second instance' \
@@ -899,7 +900,7 @@ refuse 'deleted, not applied: the guest still does not reach the WAN' pings gues
 n=$(nsx wan nft list chain inet probe_d in | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
 if [ "${n:-1}" = 0 ]; then ok 'deleted, not applied: no echo request of the guest reached the WAN'
 else fail 'deleted, not applied: no echo request of the guest reached the WAN' "$n arrived; publish: $R"; fi
-sed -i '/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest" },/d' "$W/dump.json"
+sed -i '/{ "interface": "guest", "up": true, "proto": "static", "l3_device": "br-guest", "device": "br-guest",$/,+1d' "$W/dump.json"
 R=$(pub update)
 refuse "deleted and applied (netifd no longer has it): the bridge is released ($R)" table_has '"br-guest"'
 cp "$W/uci.saved" "$W/uci.json"
@@ -952,8 +953,8 @@ nsx wan nft delete table inet probe_l
 # The guard's answer to what it refuses is the router's own ICMP, routed by
 # the rules with the refused packet's TOS, and it quotes that packet. An
 # owner's rule by TOS with no ingress sends the router's packets of that TOS
-# out through DS-Lite: such a refusal is dropped, nothing of it reaches the
-# WAN; one with no TOS is still answered at once.
+# out through DS-Lite: the answer is dropped where it would leave, nothing
+# of it reaches the WAN; one with no TOS is still answered at once.
 ip route add default dev ds-wan table 1236
 ip rule add tos 0x10 lookup 1236 priority 100
 nsx wan nft add table inet probe_i
@@ -968,8 +969,37 @@ case "$out" in *' 0 received'*)
 out=$(nsx guest ping -c 1 -W 1 192.168.1.77 2>&1)
 case "$out" in *'Packet filtered'*) ok '(d) and one with no TOS is answered at once (administratively prohibited)' ;;
 	*) fail '(d) a refused packet with no TOS is answered at once' "$out" ;; esac
-nsx wan nft delete table inet probe_i
 ip rule del tos 0x10 lookup 1236 priority 100
+# A rule by protocol sends every answer of the router's (an ICMP error
+# whatever it refuses, a ping's reply) out through DS-Lite: dropped there.
+ip rule add ipproto icmp lookup 1236 priority 100
+nsx wan nft add rule inet probe_i pre ip daddr 192.168.3.0/24 icmp type echo-reply counter
+nsx wan nft reset counters table inet probe_i >/dev/null
+out=$(nsx guest ping -c 3 -i 0.3 -W 1 192.168.1.77 2>&1)
+out2=$(nsx guest ping -c 2 -i 0.3 -W 1 192.168.3.1 2>&1)
+n=$(nsx wan nft list chain inet probe_i pre | sed -n 's/.*counter packets \([0-9]*\).*/\1/p' | awk '{ s += $1 } END { print s + 0 }')
+case "$out" in *' 0 received'*)
+	if [ "${n:-1}" = 0 ]; then ok '(d) an owner'"'"'s rule that sends the router'"'"'s ICMP out through the uplink: its errors and its ping replies to the guest are dropped, nothing reaches the WAN'
+	else fail '(d) with a rule that sends the router'"'"'s ICMP out: nothing of the answers reaches the WAN' "$n answers arrived"; fi ;;
+	*) fail '(d) with a rule that sends the router'"'"'s ICMP out: refused' "$out" ;; esac
+case "$out2" in *' 0 received'*) ok '(d) and the guest'"'"'s ping of the router gets no reply (it would leave by the uplink)' ;;
+	*) fail '(d) the router'"'"'s replies to a ping routed out through the uplink are dropped' "$out2" ;; esac
+ip rule del ipproto icmp lookup 1236 priority 100
+check '(d) the router itself still reaches the guest' ping -c 1 -W 1 192.168.3.2
+check '(d) and the guest the router' nsx guest ping -c 1 -W 1 192.168.3.1
+# A source the guest's network does not hold: its answer would be routed
+# out through the uplink. Not answered, and nothing reaches the WAN.
+nsx guest ip addr add 10.77.0.9/32 dev c0
+nsx wan nft add rule inet probe_i pre ip daddr 10.77.0.9 icmp type destination-unreachable counter
+nsx wan nft reset counters table inet probe_i >/dev/null
+out=$(nsx guest ping -c 2 -i 0.3 -W 1 -I 10.77.0.9 192.168.1.77 2>&1)
+n=$(nsx wan nft list chain inet probe_i pre | sed -n 's/.*counter packets \([0-9]*\).*/\1/p' | awk '{ s += $1 } END { print s + 0 }')
+case "$out" in *'Packet filtered'*) fail '(d) a source the guest'"'"'s network does not hold is not answered' "$out" ;;
+	*' 0 received'*) if [ "$n" = 0 ]; then ok '(d) a source the guest'"'"'s network does not hold: refused, not answered, nothing reaches the WAN'
+		else fail '(d) a foreign source: nothing reaches the WAN' "$n answers arrived"; fi ;;
+	*) fail '(d) a source the guest'"'"'s network does not hold is refused' "$out" ;; esac
+nsx guest ip addr del 10.77.0.9/32 dev c0
+nsx wan nft delete table inet probe_i
 ip route del default dev ds-wan table 1236
 ip route del 192.168.1.77/32 dev ds-wan table 100
 nsx wan ip addr del 192.168.1.77/32 dev inet0

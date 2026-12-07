@@ -9,7 +9,8 @@
 //
 //   * a base chain has policy accept and nothing but jumps on a positive
 //     match of an identity burrow owns: `iifname @protected_devs`,
-//     `oifname @protected_devs`, `meta skuid <engine uid>`;
+//     `oifname @protected_devs`, `meta skuid <engine uid>`, the protected
+//     networks' own prefixes (`ip daddr @protect_nets4`);
 //   * no negated test anywhere, and no drop or reject in a base chain;
 //   * protocols by number (`meta l4proto 4` is IPv4-in-IP);
 //   * the engine's egress has no loopback exemption.
@@ -70,7 +71,10 @@ const MODEL = {
 			envelope: [ { dev: 'eth1', family: 'ipv6', addr: '2001:db8::af7', proto: 4 } ] },
 		{ instance: 'kids', bound_if: 'eth2', endpoints: [ { addr: '198.51.100.20', port: 443 } ],
 			envelope: [ { dev: 'eth2', family: 'ipv4', addr: '198.51.100.99', proto: 4 } ] }
-	]
+	],
+	nets: [ { dev: 'br-guest', net: '192.168.3.0/24' }, { dev: 'br-guest', net: 'fd00:3::/64' },
+		{ dev: 'br-iot', net: '192.168.4.0/24' }, { dev: 'br-iot', net: '2001:db8:4::/64' },
+		{ dev: 'br-kids', net: '10.20.0.0/16' } ]
 };
 
 // ── the full batch ───────────────────────────────────────────────────────
@@ -125,8 +129,8 @@ const MODEL = {
 	eq_chain('protect_out', t, [
 		'iifname . oifname @protect_pairs accept',
 		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
-		'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited',
-		'drop' ]);
+		'jump protect_src',
+		'reject with icmpx type admin-prohibited' ]);
 	eq_chain('protect_back', t, [
 		'iifname . oifname @protect_rpairs accept',
 		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
@@ -136,6 +140,7 @@ const MODEL = {
 		'iifname @protect_dns_devs jump protect_dns' ]);
 	eq_chain('protect_dns', t, [
 		'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4',
+		'fib daddr type != unicast meta l4proto { tcp, udp } th dport 53 jump protect_src',
 		'fib daddr type != unicast tcp dport 53 reject with tcp reset',
 		'fib daddr type != unicast udp dport 53 reject' ]);
 	eq_chain('protect_in', t, [
@@ -145,6 +150,7 @@ const MODEL = {
 		'ct status dnat accept',
 		'meta l4proto { tcp, udp } th dport 53 ct mark & 0x00004000 == 0x00004000 accept',
 		'meta l4proto { tcp, udp } th dport 53 ct state new ct mark set ct mark | 0x00004000 accept',
+		'meta l4proto { tcp, udp } th dport 53 jump protect_src',
 		'tcp dport 53 reject with tcp reset',
 		'udp dport 53 reject' ]);
 	eq_chain('engine_out', t, [
@@ -156,6 +162,27 @@ const MODEL = {
 		'oifname . ip6 daddr . meta l4proto @engine_env6 accept',
 		'oifname . ip daddr . meta l4proto @engine_env4 accept',
 		'counter name burrow_engine_drops drop' ]);
+	eq_chain('protect_src', t, [
+		'iifname . ip saddr @protect_own4 return',
+		'iifname . ip6 saddr @protect_own6 return',
+		'drop' ]);
+	eq_chain('protect_own_out', t, [
+		'type filter hook output priority filter - 20; policy accept;',
+		'ip daddr @protect_nets4 jump protect_own',
+		'ip6 daddr @protect_nets6 jump protect_own' ]);
+	eq_chain('protect_own', t, [
+		'oifname "lo" accept',
+		'oifname . ip daddr @protect_own4 accept',
+		'oifname . ip6 daddr @protect_own6 accept',
+		'drop' ]);
+	ok('the protected networks\' own prefixes, with their devices and alone',
+		has(t, 'set protect_own4 {\n\t\ttype ifname . ipv4_addr\n\t\tflags interval\n\t\telements = { "br-guest" . 192.168.3.0/24, ' +
+			'"br-iot" . 192.168.4.0/24, "br-kids" . 10.20.0.0/16 }') &&
+		has(t, 'set protect_own6 {\n\t\ttype ifname . ipv6_addr\n\t\tflags interval\n\t\telements = { "br-guest" . fd00:3::/64, ' +
+			'"br-iot" . 2001:db8:4::/64 }') &&
+		has(t, 'set protect_nets4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 10.20.0.0/16, 192.168.3.0/24, ' +
+			'192.168.4.0/24 }') &&
+		has(t, 'set protect_nets6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { 2001:db8:4::/64, fd00:3::/64 }'), t);
 	let p = G.check(t, MODEL);
 	ok('the full batch passes the static check, against its own model', length(p) == 0, p);
 }
@@ -197,7 +224,8 @@ const MODEL = {
 	ok('the fallback replaces the table too, with its epoch',
 		index(t, 'table inet burrow {}\ndelete table inet burrow\ntable inet burrow {') == 0 &&
 		has(t, 'counter burrow_epoch_7 {'), t);
-	ok('and only the device set: no maps, no pairs, no engine sets', has(t, 'set protected_devs') &&
+	ok('and only the device set and the protected networks\' own: no maps, no pairs, no engine sets',
+		has(t, 'set protected_devs') && has(t, 'set protect_own4') && has(t, 'set protect_nets6') &&
 		!has(t, 'map ') && !has(t, 'protect_pairs') && !has(t, 'engine_ep4') && !has(t, 'engine_if'), t);
 	ok('the engine uid stays confined: everything of it is dropped and counted', has(t, 'counter burrow_engine_drops {'),
 		t);
@@ -209,10 +237,44 @@ const MODEL = {
 		'type filter hook forward priority filter - 20; policy accept;',
 		'iifname @protected_devs jump protect_out',
 		'oifname @protected_devs jump protect_back' ]);
-	eq_chain('protect_out', t, [ 'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited', 'drop' ]);
+	eq_chain('protect_out', t, [ 'jump protect_src', 'reject with icmpx type admin-prohibited' ]);
+	eq_chain('protect_src', t, [ 'iifname . ip saddr @protect_own4 return', 'iifname . ip6 saddr @protect_own6 return',
+		'drop' ]);
+	eq_chain('protect_own_out', t, [
+		'type filter hook output priority filter - 20; policy accept;',
+		'ip daddr @protect_nets4 jump protect_own',
+		'ip6 daddr @protect_nets6 jump protect_own' ]);
+	eq_chain('protect_own', t, [ 'oifname "lo" accept', 'oifname . ip daddr @protect_own4 accept',
+		'oifname . ip6 daddr @protect_own6 accept', 'drop' ]);
 	eq_chain('protect_back', t, [ 'drop' ]);
-	eq_chain('protect_in_check', t, [ 'ct status dnat accept', 'tcp dport 53 reject with tcp reset', 'udp dport 53 reject' ]);
+	eq_chain('protect_in_check', t, [ 'ct status dnat accept', 'meta l4proto { tcp, udp } th dport 53 jump protect_src',
+		'tcp dport 53 reject with tcp reset', 'udp dport 53 reject' ]);
 	ok('the fallback passes the check', length(G.check(t, MODEL)) == 0, G.check(t, MODEL));
+	// The minimal table at a cold boot: netifd has not answered, so no
+	// network is known. Nothing is answered then: every refusal is dropped.
+	let cold = G.render_fallback({ ...MODEL, nets: [] });
+	ok('a cold boot\'s minimal table: the sets are empty, and it passes the check',
+		has(cold, 'set protect_own4 {\n\t\ttype ifname . ipv4_addr\n\t\tflags interval\n\t}') &&
+		has(cold, 'set protect_nets6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t}') &&
+		!length(G.check(cold, { ...MODEL, nets: [] })), [ cold, G.check(cold, { ...MODEL, nets: [] }) ]);
+	// What the minimal table must keep, checked on its own text.
+	for (let c in [
+		[ 'a minimal table whose refusal answers every source', 'jump protect_src\n\t\treject', 'reject' ],
+		[ 'a minimal table that lets a refusal through', 'jump protect_src\n\t\treject with icmpx type admin-prohibited',
+			'jump protect_src\n\t\taccept' ],
+		[ 'a minimal table that ends protect_out with a drop and no answer',
+			'jump protect_src\n\t\treject with icmpx type admin-prohibited', 'drop' ],
+		[ 'a minimal table that answers a source of no protected network',
+			'iifname . ip6 saddr @protect_own6 return\n\t\tdrop', 'iifname . ip6 saddr @protect_own6 return' ],
+		[ 'a minimal table without the check of the router\'s own packets',
+			'\tchain protect_own_out {\n\t\ttype filter hook output priority filter - 20; policy accept;\n' +
+			'\t\tip daddr @protect_nets4 jump protect_own\n\t\tip6 daddr @protect_nets6 jump protect_own\n\t}\n', '' ],
+		[ 'a minimal table whose DNS refusal answers every source',
+			'\t\tmeta l4proto { tcp, udp } th dport 53 jump protect_src\n', '' ]
+	]) {
+		let bad = replace(t, c[1], c[2]);
+		ok('the check refuses ' + c[0], bad != t && length(G.check(bad, MODEL)) > 0, G.check(bad, MODEL));
+	}
 	let nou = G.render_fallback({ ...MODEL, uid: null });
 	ok('a fallback without an engine user has no engine chain', !has(nou, 'skuid'), nou);
 	ok('no claims: no fallback either', G.render_fallback({ epoch: 1, uid: 427, claims: [], engines: [] }) == null);
@@ -238,12 +300,30 @@ const MODEL = {
 			'meta l4proto ipip accept' ],
 		[ 'a negated test in a chain whose rules hold braces', 'th dport 53 dnat ip to iifname map @protect_dns4',
 			'th dport != 53 dnat ip to iifname map @protect_dns4' ],
-		[ 'a refusal that answers wherever the answer would go',
-			'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited\n\t\tdrop\n',
-			'reject with icmpx type admin-prohibited\n' ],
-		[ 'a refusal not answered and let through', '\t\tdrop\n\t}\n\tchain protect_back', '\t\taccept\n\t}\n\tchain protect_back' ],
-		[ 'the answer looked up from the ingress', 'fib saddr oifname @protected_devs reject',
-			'fib saddr . iif oifname @protected_devs reject' ]
+		[ 'a refusal that answers every source', 'jump protect_src\n\t\treject', 'reject' ],
+		[ 'a refusal let through', 'jump protect_src\n\t\treject with icmpx type admin-prohibited',
+			'jump protect_src\n\t\taccept' ],
+		[ 'a source of no protected network passed to the refusal',
+			'iifname . ip6 saddr @protect_own6 return\n\t\tdrop', 'iifname . ip6 saddr @protect_own6 return' ],
+		[ 'a source checked without its device', 'iifname . ip saddr @protect_own4 return', 'ip saddr @protect_nets4 return' ],
+		[ 'a DNS refusal (input) that answers every source',
+			'ct mark | 0x00004000 accept\n\t\tmeta l4proto { tcp, udp } th dport 53 jump protect_src\n',
+			'ct mark | 0x00004000 accept\n' ],
+		[ 'a DNS refusal (prerouting) that answers every source',
+			'\t\tfib daddr type != unicast meta l4proto { tcp, udp } th dport 53 jump protect_src\n', '' ],
+		[ 'the router\'s own packets into a protected network let out by any protected device',
+			'oifname . ip daddr @protect_own4 accept', 'oifname @protected_devs accept' ],
+		[ 'the router\'s own packets into a protected network let out by any device',
+			'oifname . ip6 daddr @protect_own6 accept\n\t\tdrop', 'oifname . ip6 daddr @protect_own6 accept' ],
+		[ 'the check of the router\'s own packets keyed on something else',
+			'ip daddr @protect_nets4 jump protect_own', 'ip daddr 0.0.0.0/0 jump protect_own' ],
+		[ 'the check of the router\'s own packets after another output chain',
+			'type filter hook output priority filter - 20;', 'type filter hook output priority filter + 20;' ],
+		[ 'answers without the check of the router\'s own packets',
+			'\tchain protect_own_out {\n\t\ttype filter hook output priority filter - 20; policy accept;\n' +
+			'\t\tip daddr @protect_nets4 jump protect_own\n\t\tip6 daddr @protect_nets6 jump protect_own\n\t}\n', '' ],
+		[ 'a protected network that is link-local', '"br-guest" . fd00:3::/64', '"br-guest" . fe80::/64' ],
+		[ 'a protected network that is the whole address space', '10.20.0.0/16, 192.168.3.0/24', '0.0.0.0/0' ]
 	]) {
 		let bad = replace(base, c[1], c[2]);
 		ok('the check refuses ' + c[0], bad != base && length(G.check(bad)) > 0, G.check(bad));
@@ -312,8 +392,8 @@ const LMODEL = { ...MODEL, locals: [
 	eq_chain('protect_out', t, [
 		'iifname . oifname @protect_pairs accept',
 		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
-		'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited',
-		'drop' ]);
+		'jump protect_src',
+		'reject with icmpx type admin-prohibited' ]);
 	eq_chain('protect_back', t, [
 		'iifname . oifname @protect_rpairs accept',
 		'iifname . ip saddr @protect_local4 oifname . ip daddr @protect_local4 accept',
@@ -339,7 +419,7 @@ const LMODEL = { ...MODEL, locals: [
 	let f = G.render_fallback(LMODEL);
 	ok('the minimal table has no local networks: cut off, as before',
 		!has(f, 'protect_local4') && sprintf('%J', chain_lines(f, 'protect_out')) ==
-			sprintf('%J', [ 'fib saddr oifname @protected_devs reject with icmpx type admin-prohibited', 'drop' ]), f);
+			sprintf('%J', [ 'jump protect_src', 'reject with icmpx type admin-prohibited' ]), f);
 	ok('and the minimal table passes the check', !length(G.check(f, LMODEL)), G.check(f, LMODEL));
 }
 {
@@ -392,6 +472,7 @@ const LMODEL = { ...MODEL, locals: [
 		'ct status dnat accept',
 		'meta l4proto { tcp, udp } th dport 53 ct mark & 0x00004000 == 0x00004000 accept',
 		'meta l4proto { tcp, udp } th dport 53 ct state new ct mark set ct mark | 0x00004000 accept',
+		'meta l4proto { tcp, udp } th dport 53 jump protect_src',
 		'tcp dport 53 reject with tcp reset',
 		'udp dport 53 reject' ]);
 	ok('it passes the check against its model', !length(G.check(t, m)), G.check(t, m));
@@ -409,9 +490,9 @@ const LMODEL = { ...MODEL, locals: [
 		length(G.check(replace(t, 'fib daddr type != unicast tcp', 'fib daddr type != local tcp'), m)) > 0);
 	ok('and the refusal after the redirect to the resolver, never before it',
 		length(G.check(replace(t, 'meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map ' +
-			'@protect_dns4\n\t\tfib daddr type != unicast tcp dport 53 reject with tcp reset',
-			'fib daddr type != unicast tcp dport 53 reject with tcp reset\n\t\tmeta nfproto ipv4 meta l4proto { tcp, udp } ' +
-			'th dport 53 dnat ip to iifname map @protect_dns4'), m)) > 0);
+			'@protect_dns4\n\t\tfib daddr type != unicast meta l4proto { tcp, udp } th dport 53 jump protect_src',
+			'fib daddr type != unicast meta l4proto { tcp, udp } th dport 53 jump protect_src\n\t\tmeta nfproto ipv4 ' +
+			'meta l4proto { tcp, udp } th dport 53 dnat ip to iifname map @protect_dns4'), m)) > 0);
 	ok('and a mark of another bit, or one set over the whole mark',
 		length(G.check(replace(t, 'ct mark | 0x00004000', 'ct mark | 0x00008000'), m)) > 0 &&
 		length(G.check(replace(t, 'ct mark set ct mark | 0x00004000', 'ct mark set 0x00004000'), m)) > 0);
@@ -436,6 +517,7 @@ const LMODEL = { ...MODEL, locals: [
 		'iifname @protected_devs jump protect_in_check' ]);
 	eq_chain('protect_in_check', f, [
 		'ct status dnat accept',
+		'meta l4proto { tcp, udp } th dport 53 jump protect_src',
 		'tcp dport 53 reject with tcp reset',
 		'udp dport 53 reject' ]);
 	ok('the minimal table passes the check', !length(G.check(f, m)), G.check(f, m));
@@ -446,6 +528,75 @@ const LMODEL = { ...MODEL, locals: [
 		fm != f && length(G.check(fm, m)) > 0, G.check(fm, m));
 	ok('only VPN DNS off everywhere: the DNS chains are there and jump on an empty set',
 		has(G.render({ ...MODEL, claims: [ m.claims[3] ] }), 'set protect_dns_devs {\n\t\ttype ifname\n\t}'));
+}
+
+// ── the protected networks' own prefixes, from netifd's dump ────────────
+// A refusal is answered only to a source of its own network, and the
+// router's own packets into a protected network leave only by its device:
+// both need the network's prefixes, read from netifd's answer.
+{
+	let data = { interface: [
+		{ interface: 'guest', l3_device: 'br-guest',
+			'ipv4-address': [ { address: '192.168.3.1', mask: 24 } ],
+			'ipv6-address': [ { address: 'fd00:3::1', mask: 64 } ],
+			'ipv6-prefix-assignment': [ { address: '2001:db8:0:3::', mask: 64 } ] },
+		// An alias interface on the same device, found by the device.
+		{ interface: 'guest2', l3_device: 'br-guest', 'ipv4-address': [ { address: '172.16.9.200', mask: 28 } ] },
+		{ interface: 'iot', l3_device: 'br-iot', 'ipv4-address': [ { address: '172.20.4.1', mask: 16 },
+			{ address: '10.1.2.3', mask: 32 } ] },
+		{ interface: 'lan', l3_device: 'br-lan', 'ipv4-address': [ { address: '172.20.5.1', mask: 24 } ],
+			'ipv6-address': [ { address: 'fe80::1', mask: 64 } ] },
+		{ interface: 'odd', l3_device: 'br-odd', 'ipv4-address': [ { address: '127.0.0.9', mask: 8 },
+			{ address: '169.254.1.1', mask: 16 }, { address: '10.0.0.1', mask: 7 } ],
+			'ipv6-address': [ { address: 'fe80::1', mask: 64 }, { address: 'ff02::1', mask: 16 },
+				{ address: '2001:db8::1', mask: 15 } ] },
+		{ interface: 'junk', l3_device: 'br-junk', 'ipv4-address': [ { address: 'x', mask: 24 }, 'nonsense',
+			{ address: '192.168.7.1', mask: '24' } ] }
+	] };
+	let claims = [ { net: 'guest', dev: 'br-guest' }, { net: 'iot', dev: 'br-iot' }, { net: 'odd', dev: 'br-odd' },
+		{ net: 'junk', dev: 'br-junk' } ];
+	let n = G.claimed_nets(claims, data);
+	ok('a claimed device\'s networks: its addresses and prefix assignments, by its interface and by its device, ' +
+		'host bits cleared; another device\'s overlapping network leaves it out; link-local, loopback, multicast, ' +
+		'too wide and unreadable ones never count',
+		sprintf('%J', n) == sprintf('%J', [
+			{ dev: 'br-guest', net: '192.168.3.0/24' }, { dev: 'br-guest', net: 'fd00:3::/64' },
+			{ dev: 'br-guest', net: '2001:db8:0:3::/64' }, { dev: 'br-guest', net: '172.16.9.192/28' },
+			{ dev: 'br-iot', net: '10.1.2.3/32' } ]), n);
+	ok('nothing without netifd\'s answer', length(G.claimed_nets(claims, null)) == 0);
+	// The LAN's network inside a guest network that is wider: the router's
+	// own packets to the LAN must never meet the guest's check.
+	let wide = G.claimed_nets([ { net: 'guest', dev: 'br-guest' } ], { interface: [
+		{ interface: 'guest', l3_device: 'br-guest', 'ipv4-address': [ { address: '192.168.0.1', mask: 16 } ] },
+		{ interface: 'lan', l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] } ] });
+	ok('a protected network that holds another device\'s network is left out', length(wide) == 0, wide);
+	let two = G.claimed_nets([ { net: 'guest', dev: 'br-guest' }, { net: 'iot', dev: 'br-iot' } ], { interface: [
+		{ interface: 'guest', l3_device: 'br-guest', 'ipv4-address': [ { address: '192.168.3.1', mask: 24 } ] },
+		{ interface: 'iot', l3_device: 'br-iot', 'ipv4-address': [ { address: '192.168.0.1', mask: 16 },
+			{ address: '192.168.9.1', mask: 32 } ] } ] });
+	ok('and so are two protected networks of two devices, one inside the other; the rest of them stays',
+		sprintf('%J', two) == sprintf('%J', [ { dev: 'br-iot', net: '192.168.9.1/32' } ]), two);
+	// The model is cleaned again where the table is rendered.
+	let t = G.render({ ...MODEL, nets: [ ...MODEL.nets, { dev: 'br-lan', net: '192.168.5.0/24' },
+		{ dev: 'br-guest', net: 'fe80::/64' }, { dev: 'br-guest', net: '0.0.0.0/0' }, { dev: 'br-kids', net: '10.20.30.0/24' },
+		{ dev: 'br-guest', net: '192.168.3.77/24' } ] });
+	ok('a network of an unclaimed device, a link-local or whole-space one are never rendered; one inside another of ' +
+		'the same device is left to the wider; host bits are cleared',
+		has(t, 'elements = { "br-guest" . 192.168.3.0/24, "br-iot" . 192.168.4.0/24, "br-kids" . 10.20.0.0/16 }') &&
+		has(t, 'elements = { 10.20.0.0/16, 192.168.3.0/24, 192.168.4.0/24 }') && !has(t, 'fe80') && !has(t, 'br-lan') &&
+		!has(t, '0.0.0.0/0') && !length(G.check(t, MODEL)), [ t, G.check(t, MODEL) ]);
+	ok('the check refuses a protected network the model does not have',
+		length(G.check(replace(t, '"br-kids" . 10.20.0.0/16', '"br-kids" . 10.20.0.0/16, "br-kids" . 10.99.0.0/16'), MODEL)) > 0 &&
+		length(G.check(replace(t, '10.20.0.0/16, 192.168.3.0/24', '10.20.0.0/16, 10.99.0.0/16, 192.168.3.0/24'), MODEL)) > 0);
+	ok('and one on another device than the model\'s',
+		length(G.check(replace(t, '"br-iot" . 2001:db8:4::/64', '"br-guest" . 2001:db8:4::/64'), MODEL)) > 0);
+	ok('and an element that is not the network\'s canonical text',
+		length(G.check(replace(t, '"br-guest" . fd00:3::/64', '"br-guest" . fd00:3:0::/64'), MODEL)) > 0 &&
+		length(G.check(replace(t, '"br-guest" . 192.168.3.0/24', '"br-guest" . 192.168.3.1/24'), MODEL)) > 0);
+	let none = G.render({ ...MODEL, nets: null });
+	ok('no networks known: the sets are declared empty, and the batch passes',
+		has(none, 'set protect_own6 {\n\t\ttype ifname . ipv6_addr\n\t\tflags interval\n\t}') &&
+		has(none, 'set protect_nets4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t}') && !length(G.check(none, MODEL)), none);
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL GUARD RENDER TESTS PASSED');
