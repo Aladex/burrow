@@ -21,9 +21,12 @@
 #   a request is always seen, by it or by the job its caller starts.
 # - The job waits while any package manager (opkg, apk), or LuCI's call that
 #   runs one, is running at all: its own transaction, and another one that
-#   may not have reached its own request yet. A request made through rpcd (a
-#   LuCI call) is also waited for until the rpcd call that made it has ended,
-#   so that its answer is not lost.
+#   may not have reached its own request yet. A request made by a program
+#   rpcd runs for a call is also waited for until that call has ended, so
+#   that its answer is not lost. The job keeps nothing it was given but its
+#   lock: LuCI's call holds its own lock on a file every script it runs
+#   inherits, and a second call waits for that lock while the job would wait
+#   for the second call.
 # - It refreshes only when burrow's code differs from what rpcd was last
 #   refreshed onto by this script (its files, and the LuCI access list), and
 #   remembers that only once rpcd was reloaded, or restarted, and runs.
@@ -38,6 +41,7 @@
 
 [ -n "${IPKG_INSTROOT}" ] && exit 0
 [ -x /etc/init.d/rpcd ] || exit 0
+exec </dev/null >/dev/null 2>&1
 
 req=/var/run/burrow-rpcd.req
 lock=/var/run/burrow-rpcd.lock
@@ -49,8 +53,8 @@ call=package-manager
 wait_s=1800
 
 # Without flock no job can be told apart from none: reload right away.
-if ! type flock >/dev/null 2>&1; then
-	/etc/init.d/rpcd reload >/dev/null 2>&1
+if ! type flock >/dev/null; then
+	/etc/init.d/rpcd reload
 	exit 0
 fi
 
@@ -115,23 +119,33 @@ refresh() {
 		pid=''
 		for i in 1 2 3 4 5 6 7 8 9 10; do
 			p=$(rpcd_pid) && [ "$p" != "$old" ] && ! alive "$old" && { pid=$p; break; }
-			sleep 1
+			sleep 1 9>&-
 		done
 	else
 		/etc/init.d/rpcd reload 9>&- || return 0
-		sleep 1
+		sleep 1 9>&-
 		[ "$(rpcd_pid)" = "$pid" ] || pid=''
 	fi
 	[ -n "$pid" ] && echo "$pid $sig" > "$stamp"
 }
 
-# Runs holding the lock on fd 9, in the background. Its input and output
-# are replaced with exec: a redirection of the call would keep copies of the
-# caller's for as long as the job runs.
+# Runs holding the lock on fd 9, in the background. It first closes every
+# other file it was given (those not closed on exec: what the package
+# manager's caller passed down); 0 to 2 are /dev/null already. The sleeps
+# are not given the lock: one left running by a killed job would hold it.
 job() {
-	local w='' due=0 late=0 end r p left
-	exec </dev/null >/dev/null 2>&1
+	local w='' due=0 late=0 end r p left s fd fl l
 	trap '' HUP INT
+	read -r s < /proc/self/stat
+	for fd in /proc/${s%% *}/fd/*; do
+		fd=${fd##*/}
+		case "$fd" in 0|1|2|9) continue ;; esac
+		fl=''
+		while read -r l; do
+			case "$l" in flags:*) fl=${l#flags:}; break ;; esac
+		done < "/proc/${s%% *}/fdinfo/$fd" || continue
+		[ -n "$fl" ] && [ $(( fl & 02000000 )) = 0 ] && eval "exec $fd>&-"
+	done
 	end=$(( $(up) + wait_s ))
 	while :; do
 		for r in "$req"/r.*; do
@@ -149,7 +163,7 @@ job() {
 		w=$left
 		if [ "$late" = 0 ] && { [ -n "$w" ] || busy; }; then
 			if [ "$(up)" -lt "$end" ]; then
-				sleep 1
+				sleep 1 9>&-
 				continue
 			fi
 			late=1
@@ -159,18 +173,27 @@ job() {
 		due=0
 		late=0
 		# Let go, then look once more: a request left before this is seen
-		# here; one left after it finds the lock free and starts a job.
+		# here; one left after it finds the lock free and starts a job. A
+		# request still there while the lock is had elsewhere (by a caller
+		# about to start a job, or by a check of the lock) is looked at
+		# again until it is gone, taken by another job, or this one has the
+		# lock again.
 		flock -u 9
-		set -- "$req"/r.*
-		[ -f "$1" ] || break
-		flock -n 9 || break
 		end=$(( $(up) + wait_s ))
+		while :; do
+			set -- "$req"/r.*
+			[ -f "$1" ] || return 0
+			flock -n 9 && break
+			[ "$(up)" -lt "$end" ] || return 0
+			sleep 1
+		done
 	done
 }
 
-# What to wait for besides the package managers: when this runs under rpcd,
-# the processes it runs from up to rpcd (not included), the program rpcd runs
-# for the call included; nothing otherwise.
+# What to wait for besides the package managers: when this runs under rpcd
+# (a program rpcd runs for a call), the processes it runs from up to rpcd
+# (not included), that program included; nothing otherwise. (LuCI's own
+# package-manager-call runs under uhttpd, and is waited for by its name.)
 waits=''
 chain=''
 p=$$
@@ -184,16 +207,16 @@ while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
 	p=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2>/dev/null)
 done
 
-# The request: written aside, then renamed into place whole.
-mkdir -p "$req" 2>/dev/null
-echo "$waits" > "$req/.r.$$" 2>/dev/null && mv -f "$req/.r.$$" "$req/r.$$" 2>/dev/null || {
+# The request: written aside, then renamed into place whole. Where it cannot
+# be left, or the lock cannot be opened, rpcd is reloaded right away.
+mkdir -p "$req"
+if ! { echo "$waits" > "$req/.r.$$" && mv -f "$req/.r.$$" "$req/r.$$"; }; then
 	rm -f "$req/.r.$$"
+	/etc/init.d/rpcd reload
 	exit 0
-}
-# The lock is opened in a subshell, for the same reason: a redirected { }
-# would keep copies of this script's output for the job too.
+fi
 (
 	flock -n 9 || exit 0
 	job &
-) 9>>"$lock" 2>/dev/null
+) 9>>"$lock" || /etc/init.d/rpcd reload
 exit 0

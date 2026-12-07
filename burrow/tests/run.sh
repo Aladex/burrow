@@ -144,8 +144,10 @@ export PVT_TESTS
 # report, not a confusing failure.
 # Each file runs under a time limit (BURROW_TEST_TIMEOUT seconds, 0 for none)
 # when coreutils' timeout is available: a file that hangs fails by name instead
-# of stalling the whole suite. The slowest file takes well under a minute.
-limit="${BURROW_TEST_TIMEOUT:-300}"
+# of stalling the whole suite. Most files take seconds; the slowest,
+# test_rpcd_refresh.uc, about three minutes, its rows waiting on real processes
+# and their timing, so the limit leaves room for a loaded machine.
+limit="${BURROW_TEST_TIMEOUT:-600}"
 run_limited() {
 	if [ "$limit" != 0 ] && command -v timeout >/dev/null 2>&1; then
 		timeout "$limit" "$@"
