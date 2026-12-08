@@ -359,9 +359,17 @@ jobs:
           esac
           echo "SDKDIR=$SDKDIR" >> "$GITHUB_ENV"
           echo "Fetching SDK: $SDK"
-          # The server drops long transfers midway; each retry resumes where the
-          # last one stopped (it serves ranges), and the hash below checks the result.
-          $DL --retry 20 -C - -o "$ROOT/sdk.tar" "$BASE/$SDK"
+          # The server drops long transfers midway. Every attempt is a fresh curl
+          # with -C -, which resumes from the bytes already on disk (curl's own
+          # --retry restarts from zero on some versions); the hash below checks
+          # the result.
+          n=0
+          until curl -fsSL --http1.1 --connect-timeout 20 -C - -o "$ROOT/sdk.tar" "$BASE/$SDK"; do
+            n=$((n + 1))
+            [ "$n" -lt 40 ] || { echo "SDK download failed after $n attempts" >&2; exit 1; }
+            echo "SDK download dropped at $(stat -c %s "$ROOT/sdk.tar" 2>/dev/null || echo 0) bytes; resuming"
+            sleep 10
+          done
           echo "$SDK_SHA256  $ROOT/sdk.tar" | sha256sum -c -
           case "$SDK" in
             *.tar.zst) tar -I zstd -xf "$ROOT/sdk.tar" -C "$ROOT" ;;

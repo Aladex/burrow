@@ -97,9 +97,17 @@ jobs:
           SDK_SHA256=$(printf '%s\n' "$SUMS" | awk -v f="$SDK" '{n=$2; sub(/^\*/, "", n)} n == f {print $1; exit}')
           [ -n "$SDK_SHA256" ] || { echo "no sha256 for $SDK in $BASE/sha256sums" >&2; exit 1; }
           echo "SDK=$SDK"
-          # The server drops long transfers midway; each retry resumes where the
-          # last one stopped (it serves ranges), and the hash below checks the result.
-          $DL --retry 20 -C - -o sdk.tar "$BASE/$SDK"
+          # The server drops long transfers midway. Every attempt is a fresh curl
+          # with -C -, which resumes from the bytes already on disk (curl's own
+          # --retry restarts from zero on some versions); the hash below checks
+          # the result.
+          n=0
+          until curl -fsSL --http1.1 --connect-timeout 20 -C - -o sdk.tar "$BASE/$SDK"; do
+            n=$((n + 1))
+            [ "$n" -lt 40 ] || { echo "SDK download failed after $n attempts" >&2; exit 1; }
+            echo "SDK download dropped at $(stat -c %s sdk.tar 2>/dev/null || echo 0) bytes; resuming"
+            sleep 10
+          done
           echo "$SDK_SHA256  sdk.tar" | sha256sum -c -
           case "$SDK" in
             *.zst) tar -I zstd -xf sdk.tar ;;
