@@ -177,6 +177,16 @@ dev('phy1-ap0', { linkinfo: { info_slave_kind: 'bridge', info_slave_data: { stat
 dev('br-odd', { linkinfo: { info_kind: 'bridge' } });
 writefile(BIN + '/members-br-odd.json', sprintf('%J', [ { ifname: 'port9' } ]));
 dev('port9', { linkinfo: { info_slave_kind: 'bridge' } });
+// A WAN VLAN whose parent NIC is also a port of a bridge (a single-NIC
+// virtual router): the parent's linkinfo holds only the port's data, and
+// sysfs says it is a wired device.
+dev('eth5', { linkinfo: { info_slave_kind: 'bridge', info_slave_data: { state: 'forwarding' } } });
+dev('eth5.2', { link: 'eth5', linkinfo: { info_kind: 'vlan' } });
+mkdir(RUN + '/tunnel-helpers-root');
+mkdir(RUN + '/tunnel-helpers-root/sys');
+mkdir(RUN + '/tunnel-helpers-root/sys/class');
+mkdir(RUN + '/tunnel-helpers-root/sys/class/net');
+mkdir(RUN + '/tunnel-helpers-root/sys/class/net/eth5');
 
 {
 	let s = stack('eth1');
@@ -211,6 +221,10 @@ dev('port9', { linkinfo: { info_slave_kind: 'bridge' } });
 	s = stack('br-odd');
 	eq('a bridged port with no kind that neither sysfs nor its name says is Wi-Fi: not established', s.stack,
 		{ why: 'br-odd > port9: device kind could not be determined' });
+	s = stack('eth5.2');
+	eq('a VLAN over a wired bridge port: the port is plain hardware', map(s.stack.layers, (l) => [ l.dev, l.kind ]),
+		[ [ 'eth5.2', 'vlan' ], [ 'eth5', '' ] ]);
+	eq('and is not refused', s.refusal, null);
 }
 
 // ── the sites that use the helpers ───────────────────────────────────────
