@@ -62,6 +62,13 @@ if [ "$1 $2 $3" = "call network reload" ]; then
 	[ -f "$state/ubus-reload-ok" ] && exit 0
 	exit 1
 fi
+# A full dump is opt-in too, for runtime L3-device reconciliation. Keep it
+# separate from the address-only status fixture above.
+if [ "$1 $2 $3" = "call network.interface dump" ]; then
+	[ -f "$state/ubus-netifd-dump.json" ] || exit 1
+	cat "$state/ubus-netifd-dump.json"
+	exit 0
+fi
 [ -f "$fixture" ] || exit 1
 [ "$1" = "call" ] || exit 1
 

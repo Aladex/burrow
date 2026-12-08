@@ -55,14 +55,47 @@ LAN-Zone in die WAN-Zone, ausgewertet vor jedem Forwarding:
 das Routing verwaltet wird, sodass die Clients des Tunnels durch ihn auflösen.
 `off` lässt den System-Resolver.
 
-Ein Hinweis zu gelenkten WireGuard-Netzen: In der Standard-DNS-Einrichtung von
-OpenWrt fragen ihre Clients den Router, und dnsmasq leitet alles, was nicht im
-Cache liegt, als eigenen Verkehr des Routers weiter, über die Haupttabelle,
-also über das WAN. Der Resolver, den `vpn_dns` hinzufügt, kommt in die Liste
-der Upstream-Server von dnsmasq, statt diesen Weg zu übernehmen; solche
-Anfragen können also über deinen ISP hinausgehen. AdGuard-VPN-Netze mit einer
-DNS-Variante sind nicht betroffen: Ihr DNS wird in den Tunnel umgeleitet,
-außer eine Umleitung von dir nimmt es vorher (unten).
+In einem gelenkten WireGuard-Netz mit einer `vpn_dns`-Variante und bekanntem
+Resolver leitet burrow neue DNS-Ströme über UDP und TCP (Port 53) an den ersten
+Resolver des Anbieters dieser Instanz um, gleich ob sie an den Router oder eine
+beliebige andere Adresse gerichtet waren. Die Regel gilt nur für dieses Netz und
+passt auf dessen eingehendes Gerät, nicht auf die ganze Firewall-Zone. Das Ziel
+wird im Prerouting vor der Routing-Entscheidung geändert; die vorhandene
+Policy-Regel des Netzes führt die Anfrage danach in den Tunnel. Eine eigene
+DNS-Umleitung oder ein anderes DNAT, das vorher greift, gewinnt, auch wenn es die
+Anfrage an den Router schickt. Ein älterer DNS-Strom an den Router, den dein
+DNAT nicht bereits behandelt hat, wird am Eingang abgewiesen, statt weiterhin
+dnsmasq zu erreichen. Bei `vpn_dns` `off`, ohne bekannten Resolver oder ohne
+aktive Lenkung installiert burrow keine solche Umleitung.
+
+Die Regel verwendet bei aktivem Netz dessen tatsächliches L3-Gerät aus netifd
+und bei einem inaktiven Netz als Rückfall das konfigurierte Gerät.
+Schnittstellen-Ereignisse und die regelmäßige Abstimmung aktualisieren diese
+Bindung, sodass ein verschobenes Netz nicht weiterhin auf seinem alten Gerät
+erkannt wird.
+
+IPv6-DNS folgt derselben Umleitung, wenn die Variante einen IPv6-Resolver hat und
+`ipv6_mode auto` auf einem Server aktiv ist, der IPv6 weiterleitet. Apply und
+Rotation treffen diese Entscheidung, nachdem die Fähigkeit des endgültigen
+Servers bekannt ist. Sonst werden
+DNS-Anfragen aus dem gelenkten Netz an die eigenen IPv6-Adressen des Routers
+abgewiesen, damit der Client sofort auf IPv4 zurückfallen kann; DNS an andere
+IPv6-Adressen folgt weiterhin der gewöhnlichen IPv6-Richtlinie. Selbst bei einem
+IPv6-fähigen Tunnel wird eine Anfrage an die Link-Local-Adresse des Routers
+abgewiesen statt umgeleitet: Ihre Link-Local-Absenderadresse kann nicht zum
+entfernten Resolver geroutet werden. Lokale Namen, die
+nur der Router kennt, lösen sich über eine umgeleitete Anfrage nicht auf. Für
+IPv4 lässt bei liegendem Tunnel das vorhandene `prohibit` eines eingeschalteten
+Kill Switches diese Anfragen nicht nach außen. Ohne Kill Switch erreicht die
+umgeleitete Anfrage den Resolver unverschlüsselt über die Haupttabelle, genau wie
+der übrige IPv4-Traffic dieses Netzes, während sein Tunnel unten ist.
+
+Die Umleitung trägt den Stempel ihrer Instanz und verschwindet, wenn diese
+deaktiviert oder entfernt wird, die Lenkung oder DNS-Variante abgeschaltet wird
+oder ein Netz aus `source_network` entfernt wird; das Entfernen des Pakets nimmt
+sie ebenfalls zurück. Eine bestehende Instanz erhält sie beim nächsten Apply nach
+einem Upgrade, ohne neue Option oder UCI-Migration. AdGuard-VPN-Netze verwenden
+ihre eigenen, unten beschriebenen Schutzregeln.
 
 Ein Forwarding aus der LAN-Zone, das bereits besteht und nicht gestempelt ist,
 bleibt, wie es ist, und wird nicht dupliziert.

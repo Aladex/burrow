@@ -93,7 +93,7 @@ function ok(label, cond, detail) {
 let cdir = RUN + '/psteer_' + time();
 mkdir(cdir);
 SV.write(SV.doc([
-	SV.server('NL#1', { country: 'nl', city: 'Amsterdam', host: '1.2.3.4', key: KEY }),
+	SV.server('NL#1', { country: 'nl', city: 'Amsterdam', host: '1.2.3.4', key: KEY, ipv6: true }),
 	SV.server('NL#2', { country: 'nl', city: 'Amsterdam', host: '5.6.7.8', key: KEY })
 ]), _cmn.cache_file_path({ cache_dir: cdir }, 'local'));
 
@@ -367,6 +367,152 @@ for (let ks in [ '0', '1' ]) {
 	ok('a guard and a rule both owed: one pass writes the guard again', length(guards) > 0 && back == length(guards),
 		sprintf('%J %J', guards, back));
 	ok('and in the same pass brings the rule to 102', together(p) && p.ip4table == '102', sprintf('%J', p));
+}
+
+// The DNS payload follows runtime changes on the same paths as the other
+// routing state. The first apply only learns the selected server's IPv6
+// capability when it writes the peer; the periodic interface-event pass owns a
+// later device move; a real rotation moves back to a server without IPv6.
+{
+	let uci = device('0');
+	global.MOCK_UCI.network.guest.device = 'br-guest';
+	global.MOCK_UCI.burrow.main.ipv6_mode = 'auto';
+	global.MOCK_UCI.burrow.main.vpn_dns = 'standard';
+	global.MOCK_UCI.burrow.main.exit_mode = 'server';
+	global.MOCK_UCI.burrow.main.fixed_server = 'NL#1';
+	unlink(STATE + '/firewall.log');
+	let path = STATE + '/steer-dns/burrow.nft';
+	let text = function() { return readfile(path) || ''; };
+	let reloads = function() {
+		return length(filter(split(readfile(STATE + '/firewall.log') || '', '\n'), (l) => l != ''));
+	};
+	let first = _apply.apply(uci, 'main');
+	ok('DNS apply: the first apply succeeds', first.state == 'success', first);
+	ok('DNS apply: the final peer\'s IPv6 capability is already reflected',
+		global.MOCK_UCI.network.burrow.burrow_ipv6 == '1' &&
+		index(text(), 'dnat ip6 to fd64::1') >= 0 && index(text(), 'meta nfproto ipv6 fib daddr type local') < 0, text());
+
+	global.MOCK_UCI.network.guest.device = 'br-moved';
+	let before = reloads();
+	let event = _rotate.uplink_reconcile(cursor());
+	ok('DNS event: the interface-event pass adopts the new device without another apply',
+		index(text(), 'iifname "br-moved"') >= 0 && index(text(), 'br-guest') < 0, [ event, text() ]);
+	ok('DNS event: the changed bytes reload fw4', reloads() > before, [ before, reloads(), event ]);
+
+	global.MOCK_UCI.burrow.main.exit_mode = 'auto';
+	global.MOCK_UCI.burrow.main.fixed_server = '';
+	let rotated = _rotate.rotate(cursor(), 'main');
+	ok('DNS rotation: a real rotation succeeds', rotated.ok == true && rotated.server == 'NL#2', rotated);
+	ok('DNS rotation: the new peer\'s missing IPv6 capability replaces the old DNAT',
+		global.MOCK_UCI.network.burrow.burrow_ipv6 == '0' && index(text(), 'dnat ip6') < 0 &&
+		index(text(), 'fib daddr type local') >= 0, text());
+}
+
+// A refused fw4 activation is a durable, caller-visible failure. The event
+// pass retries the unchanged installation; a resolver update is likewise owed
+// until a later apply can reload the already-written bytes.
+{
+	let uci = device('0');
+	global.MOCK_UCI.network.guest.device = 'br-guest';
+	global.MOCK_UCI.burrow.main.vpn_dns = 'standard';
+	unlink(STATE + '/firewall.log');
+	let path = STATE + '/steer-dns/burrow.nft';
+	let reloads = function() {
+		return length(filter(split(readfile(STATE + '/firewall.log') || '', '\n'), (l) => l != ''));
+	};
+	writefile(STATE + '/firewall-reload-fails', '1');
+	let first = _apply.apply(uci, 'main');
+	ok('DNS reload: the first refused activation is reported and stays owed',
+		first.state == 'partial_failure' && index('' + first.error, 'firewall') >= 0 &&
+		_routing.firewall_owed() && reloads() == 1, [ first, reloads(), _routing.firewall_owed() ]);
+	unlink(STATE + '/firewall-reload-fails');
+	let event = _rotate.uplink_reconcile(cursor());
+	ok('DNS reload: the periodic pass retries equal desired bytes and pays the debt',
+		!_routing.firewall_owed() && reloads() == 2 && event.firewall == null,
+		[ event, reloads(), _routing.firewall_owed() ]);
+
+	let loaded = require('burrow.provider').load('local').provider;
+	let declaration = loaded.capabilities.dns[0];
+	let saved_v4 = declaration.v4;
+	declaration.v4 = [ '10.66.0.1' ];
+	writefile(STATE + '/firewall-reload-fails', '1');
+	let update = _apply.apply(cursor(), 'main');
+	ok('DNS reload: a refused resolver update is reported and stays owed',
+		update.state == 'partial_failure' && _routing.firewall_owed() && reloads() == 3 &&
+		index(readfile(path) || '', 'dnat ip to 10.66.0.1') >= 0,
+		[ update, reloads(), _routing.firewall_owed(), readfile(path) ]);
+	unlink(STATE + '/firewall-reload-fails');
+	let retry = _apply.apply(cursor(), 'main');
+	declaration.v4 = saved_v4;
+	ok('DNS reload: an apply with no byte change retries and succeeds',
+		retry.state == 'success' && !_routing.firewall_owed() && reloads() == 4,
+		[ retry, reloads(), _routing.firewall_owed() ]);
+	unlink(STATE + '/firewall-reload-fails');
+}
+
+// Disabling and withdrawing the instance is final for the event path too:
+// a refresh that ignores active state must not recreate its DNS objects.
+{
+	let uci = device('0');
+	global.MOCK_UCI.network.guest.device = 'br-guest';
+	global.MOCK_UCI.burrow.main.vpn_dns = 'standard';
+	let path = STATE + '/steer-dns/burrow.nft';
+	_apply.apply(uci, 'main');
+	global.MOCK_UCI.burrow.main.enabled = '0';
+	let disabled = require('burrow.instance').resolve(cursor(), 'main').s;
+	_routing.enforce(cursor(), disabled);
+	_rotate.uplink_reconcile(cursor());
+	let inc = filter(values(global.MOCK_UCI.firewall), (x) => x.burrow_role == 'steer_dns');
+	ok('DNS event: a withdrawn disabled instance stays without include or payload',
+		length(inc) == 0 && readfile(path) == null, [ inc, readfile(path) ]);
+}
+
+// Preparation failures are not successful applies. Once the refused write is
+// repaired, the ordinary event pass publishes and activates the same desired
+// protection without requiring another configuration change.
+{
+	let uci = device('0');
+	global.MOCK_UCI.network.guest.device = 'br-guest';
+	global.MOCK_UCI.burrow.main.vpn_dns = 'standard';
+	let path = STATE + '/steer-dns/burrow.nft';
+	unlink(path);
+	let real_write = _cmn.atomic_write;
+	_cmn.atomic_write = function(p, data, mode) {
+		return p == path ? false : real_write(p, data, mode);
+	};
+	let failed = _apply.apply(uci, 'main');
+	_cmn.atomic_write = real_write;
+	let inc = filter(values(global.MOCK_UCI.firewall), (x) => x.burrow_role == 'steer_dns');
+	ok('DNS preparation: a refused payload write is a visible apply failure',
+		failed.state == 'partial_failure' && index('' + failed.error, 'firewall') >= 0 &&
+		length(inc) == 0 && readfile(path) == null, [ failed, inc, readfile(path) ]);
+	let event = _rotate.uplink_reconcile(cursor());
+	inc = filter(values(global.MOCK_UCI.firewall), (x) => x.burrow_role == 'steer_dns');
+	ok('DNS preparation: the event pass retries a refused payload write',
+		event.firewall == null && length(inc) == 1 && index(readfile(path) || '', 'dnat ip to 10.64.0.1') >= 0 &&
+		!_routing.firewall_owed(), [ event, inc, readfile(path), _routing.firewall_owed() ]);
+}
+{
+	let uci = device('0');
+	global.MOCK_UCI.network.guest.device = 'br-guest';
+	global.MOCK_UCI.burrow.main.vpn_dns = 'standard';
+	let path = STATE + '/steer-dns/burrow.nft';
+	unlink(path);
+	let real_write = _cmn.atomic_write;
+	_cmn.atomic_write = function(p, data, mode) {
+		return p == _routing.FIREWALL_PENDING ? false : real_write(p, data, mode);
+	};
+	let failed = _apply.apply(uci, 'main');
+	_cmn.atomic_write = real_write;
+	let inc = filter(values(global.MOCK_UCI.firewall), (x) => x.burrow_role == 'steer_dns');
+	ok('DNS preparation: a refused firewall debt write is a visible apply failure',
+		failed.state == 'partial_failure' && index('' + failed.error, 'firewall') >= 0 &&
+		length(inc) == 0 && readfile(path) == null, [ failed, inc, readfile(path) ]);
+	let event = _rotate.uplink_reconcile(cursor());
+	inc = filter(values(global.MOCK_UCI.firewall), (x) => x.burrow_role == 'steer_dns');
+	ok('DNS preparation: the event pass retries a refused debt write',
+		event.firewall == null && length(inc) == 1 && index(readfile(path) || '', 'dnat ip to 10.64.0.1') >= 0 &&
+		!_routing.firewall_owed(), [ event, inc, readfile(path), _routing.firewall_owed() ]);
 }
 
 _registration.forget('main');

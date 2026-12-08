@@ -3,7 +3,8 @@
 // manages routing themselves (custom routing table or static routes/rules
 // referencing the VPN interface) and, only when automatic routing is enabled
 // AND no manual scheme is detected, maintains the firewall zone, the
-// kill-switch and IPv6 rules and the DNS override. Every object this module
+// kill-switch and IPv6 rules, the DNS override and the steered DNS redirect.
+// Every object this module
 // creates is stamped with `burrow_managed`/`burrow_role`, and only
 // stamped objects are ever modified or removed — user configuration is
 // never touched. A removal of the package takes every stamped object back
@@ -1744,21 +1745,17 @@ function settle_network() {
 
 // ── The firewall's reload debt ─────────────────────────────────────────
 //
-// The same shape as the netifd record, for the one path that reloads the
-// firewall and has to know on a LATER run whether that worked: a removal. The
-// enforcement (burrow.apply commit_routing) reloads the firewall after every
-// change and the next one reloads it again, so a refusal there is caught up
-// by itself. A removal has no next enforcement, and a prerm that runs a
-// second time — the retry opkg allows once a prerm failed — finds the
-// configuration already committed and nothing left to change, hence no
-// reason to reload. Without a record a kill switch removed from the file but
-// refused by fw4 would stay in the running ruleset, blocking LAN→WAN with no
-// package left to take it out.
+// The same shape as the netifd record, for a firewall reload that has to be
+// retried by a LATER run: a removal and the steered DNS payload/include. Their
+// reconcilers record the debt before publishing or committing. A following run
+// activates an owed reload even when the desired bytes no longer change.
+// Without that record a refused removal could leave its old rules running, and
+// a refused DNS activation could be forgotten by every later quiet apply.
 //
 // Anything at the record's path counts as owed, like pending_token: "cannot
 // tell" must not read as "nothing to do". Cleared only by a reload the
-// firewall accepted; one it refused leaves it, and the removal fails so that
-// it is tried again while the modules still are installed.
+// firewall accepted; one it refused leaves it, and the caller reports the
+// unsettled activation so it is tried again.
 // Bool, for the callers that keep no token (the removal keeps owe's).
 function owe_firewall() {
 	return owe('firewall') != null;
@@ -1790,18 +1787,17 @@ function firewall_paid(token) {
 }
 
 // Reload the firewall when the record says one is owed, and keep the record
-// while it is refused. The removal writes the record before it commits
-// anything (burrow.apply uninstall), and a record it cannot write fails the
-// removal before anything is committed: so whatever is committed is owed on
-// disk, and a retry that finds nothing left to change still pays it. True
-// when the firewall has everything committed so far (or nothing was owed).
+// while it is refused. The removal and steered DNS paths write the record
+// before they commit anything, so a retry that finds nothing left to change
+// still pays it. True when the firewall has everything committed so far (or
+// nothing was owed).
 function activate_firewall() {
 	let token = owed_token('firewall');
 	if (token == null)
 		return true;
 	let r = reload_firewall();
 	if (r.code != 0) {
-		_common.log('the rules removed for the uninstall are not unloaded yet; the removal is retried');
+		_common.log('the committed firewall changes are not loaded yet; the reload is retried');
 		return false;
 	}
 	return paid('firewall', token);
@@ -2358,11 +2354,21 @@ function hop_note(hop, net, tail) {
 // over them. Binding to a member would match nothing useful — the members
 // carry no address, and on a non-bridge interface two of them are not one
 // device to bind to either.
-function device_path(uci, net) {
+function device_path(uci, net, data) {
+	let runtime = {};
+	if (type(data) == 'object')
+		for (let ifc in (type(data.interface) == 'array' ? data.interface : []))
+			if (type(ifc) == 'object' && ifc.up === true && type(ifc.interface) == 'string')
+				runtime[ifc.interface] = (type(ifc.l3_device) == 'string') ? ifc.l3_device : '';
 	let nets = [], seen = {}, hop = net;
 	for (let depth = 0; depth < DEV_REF_DEPTH; depth++) {
 		push(nets, hop);
 		seen[hop] = true;
+		// Netifd knows devices attached by wireless configuration, which never
+		// appears in the network section. An up interface uses its actual L3
+		// device; only a down or unanswered one falls back to configuration.
+		if (runtime[hop] != null)
+			return { device: runtime[hop], nets: nets };
 		if (uci.get('network', hop, 'type') == 'bridge')
 			return { device: 'br-' + hop, nets: nets };
 		let d = uci.get('network', hop, 'device') || uci.get('network', hop, 'ifname');
@@ -2761,6 +2767,229 @@ function reconcile_icmpv6(uci, iface, want) {
 		changed = true;
 	}
 	return changed;
+}
+
+// ── DNS of steered WireGuard networks ────────────────────────────────
+//
+// A client that asks the router makes dnsmasq's upstream query the router's
+// own traffic, which follows the main table rather than the network's steering
+// rule. Redirect the client's new DNS flow instead. The destination is changed
+// in prerouting, before the routing decision, so the subsequent policy lookup
+// still sees the steered ingress device and sends it into the instance's table.
+// This is an include inside table inet fw4, not an extension of table inet
+// burrow: the latter's load gate and invariants belong to process tunnels.
+// dstnat + 5 puts this base chain after every redirect fw4 renders, including
+// one added after this include. A flow already DNATed by the user is NATed once
+// and does not reach this chain, whether its destination became remote or the
+// router itself. The same ordering protects a user's redirect from the IPv6
+// refusal below.
+// NAT base chains see new flows only. The input chain therefore refuses an
+// older router-bound flow that has neither been DNATed nor marked when its
+// first packet passed the guard. A user's DNAT to the router, or a new flow
+// their earlier rule handled without changing its destination, stays accepted.
+const STEER_DNS_CT_MARK = '0x00004000';
+const STEER_DNS_STATE = getenv('BURROW_STATE_DIR') || '/etc/burrow';
+const STEER_DNS_DIR = STEER_DNS_STATE + '/steer-dns';
+
+function steer_dns_path(iface) {
+	return STEER_DNS_DIR + '/' + iface + '.nft';
+}
+
+// The first resolver of one family, canonicalized and validated before it is
+// written into nft syntax. Null when the provider supplied none usable.
+function steer_dns_server(list, bytes) {
+	if (type(list) != 'array' || !length(list) || type(list[0]) != 'string')
+		return null;
+	let a = iptoarr(list[0]);
+	return (type(a) == 'array' && length(a) == bytes) ? arrtoip(a) : null;
+}
+
+function steer_dns_lines(uci, s, notes) {
+	let dns4 = steer_dns_server(s.dns_servers != null ? s.dns_servers.v4 : null, 4);
+	let dns6 = steer_dns_server(s.dns_servers != null ? s.dns_servers.v6 : null, 16);
+	let out = { nat: [], input: [] };
+	// No resolver at all is not a reason to interfere with either family.
+	if (dns4 == null && dns6 == null)
+		return out;
+	let tunnel6 = dns6 != null && s.ipv6_mode == 'auto' && iface_ipv6_capable(uci, s.interface);
+	let data = netifd_dump();
+	for (let net in (s.source_networks || [])) {
+		let path = device_path(uci, net, data);
+		let dev = path.device;
+		if (dev == null || !_common.validate_device(dev)) {
+			push(notes, 'network ' + net + ' has no single usable device; its DNS redirect was not installed' +
+				(path.why ? ' (' + path.why + ')' : ''));
+			continue;
+		}
+		if (dns4 != null)
+			push(out.nat, 'iifname "' + dev + '" meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 ' +
+				'dnat ip to ' + dns4);
+		if (tunnel6) {
+			// A router's link-local destination selects a link-local source,
+			// which cannot be routed to the remote resolver. Refuse only this
+			// local-destination case before our DNAT; earlier user DNAT still wins.
+			push(out.nat, 'iifname "' + dev + '" meta nfproto ipv6 ip6 saddr fe80::/10 fib daddr type local ' +
+				'meta l4proto { tcp, udp } th dport 53 reject with icmpx type admin-prohibited');
+			push(out.nat, 'iifname "' + dev + '" meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 ' +
+				'dnat ip6 to ' + dns6);
+		} else
+			// Only the router's own addresses: DNS to another IPv6 resolver is
+			// ordinary routed traffic and follows the instance's IPv6 policy.
+			push(out.nat, 'iifname "' + dev + '" meta nfproto ipv6 fib daddr type local ' +
+				'meta l4proto { tcp, udp } th dport 53 reject with icmpx type admin-prohibited');
+		push(out.input, 'iifname "' + dev + '" meta l4proto { tcp, udp } th dport 53 ct status dnat accept');
+		push(out.input, 'iifname "' + dev + '" meta l4proto { tcp, udp } th dport 53 ct mark & ' +
+			STEER_DNS_CT_MARK + ' == ' + STEER_DNS_CT_MARK + ' accept');
+		push(out.input, 'iifname "' + dev + '" meta l4proto { tcp, udp } th dport 53 ct state new ' +
+			'ct mark set ct mark | ' + STEER_DNS_CT_MARK + ' accept');
+		push(out.input, 'iifname "' + dev + '" tcp dport 53 reject with tcp reset');
+		push(out.input, 'iifname "' + dev + '" udp dport 53 reject with icmpx type admin-prohibited');
+	}
+	return out;
+}
+
+function steer_dns_payload(iface, lines) {
+	if (!length(lines.nat) || _common.validate_interface(iface) == null)
+		return null;
+	return 'chain burrow_steer_dns_' + iface + ' {\n' +
+		'\ttype nat hook prerouting priority dstnat + 5; policy accept;\n' +
+		join('', map(lines.nat, (l) => '\t' + l + '\n')) + '}\n' +
+		'chain burrow_steer_dns_in_' + iface + ' {\n' +
+		'\ttype filter hook input priority filter - 5; policy accept;\n' +
+		join('', map(lines.input, (l) => '\t' + l + '\n')) + '}\n';
+}
+
+function ensure_steer_dns_dir() {
+	for (let path in [ STEER_DNS_STATE, STEER_DNS_DIR ]) {
+		let st = stat(path);
+		if (st == null && !mkdir(path, 0o700))
+			return false;
+		st = stat(path);
+		if (st == null || st.type != 'directory')
+			return false;
+	}
+	return true;
+}
+
+function drop_steer_dns_payload(iface, notes) {
+	let path = steer_dns_path(iface);
+	if (lstat(path) != null && !unlink(path)) {
+		push(notes, 'could not remove the old DNS redirect payload ' + path + '; it is no longer included by fw4');
+		return false;
+	}
+	// Empty only when no other instance owns a payload here.
+	rmdir(STEER_DNS_DIR);
+	return true;
+}
+
+// Reconcile one instance's include and payload. A failed update leaves both
+// the previous complete payload and its include in place; a failed first write
+// creates no include pointing at an absent file. The reload debt is recorded
+// before either the payload or its include is changed. Returns
+// { changed, failed }: preparation failure is explicit and never means quiet.
+function reconcile_steer_dns(uci, s, on, notes) {
+	let iface = s.interface;
+	let path = steer_dns_path(iface);
+	let have = [];
+	uci.foreach('firewall', 'include', function(sec) {
+		if (sec[MARK] == '1' && sec[ROLE] == 'steer_dns' && sec.burrow_iface == iface)
+			push(have, sec['.name']);
+	});
+
+	let want = null;
+	if (on && s.vpn_dns && s.vpn_dns != 'off')
+		want = steer_dns_payload(iface, steer_dns_lines(uci, s, notes));
+	let changed = false, failed = false, write_failed = false, owed = false, debt_failed = false;
+	let prepare = function() {
+		if (owed)
+			return true;
+		if (debt_failed)
+			return false;
+		if (!owe_firewall()) {
+			push(notes, 'could not record the firewall reload owed for the DNS redirect; its update was not published');
+			debt_failed = true;
+			failed = true;
+			return false;
+		}
+		owed = true;
+		return true;
+	};
+	if (want != null && readfile(path) !== want) {
+		if (!prepare())
+			return { changed: false, failed: true };
+		if (!ensure_steer_dns_dir() || !_common.atomic_write(path, want, 0o600)) {
+			push(notes, 'could not write the DNS redirect payload ' + path +
+				'; the previous complete payload, if any, was kept');
+			write_failed = true;
+			failed = true;
+		} else {
+			changed = true;
+		}
+	}
+
+	if (want != null && !write_failed) {
+		let opts = { path: path, type: 'nftables', position: 'table-append' };
+		let kept = false;
+		for (let sec in have) {
+			if (kept) {
+				if (!prepare())
+					return { changed: changed, failed: true };
+				uci.delete('firewall', sec);
+				changed = true;
+				continue;
+			}
+			kept = true;
+			for (let opt in opts)
+				if (uci.get('firewall', sec, opt) != opts[opt]) {
+					if (!prepare())
+						return { changed: changed, failed: true };
+					uci.set('firewall', sec, opt, opts[opt]);
+					changed = true;
+				}
+		}
+		if (!kept) {
+			if (!prepare())
+				return { changed: changed, failed: true };
+			let sec = uci.add('firewall', 'include');
+			for (let opt in opts)
+				uci.set('firewall', sec, opt, opts[opt]);
+			uci.set('firewall', sec, MARK, '1');
+			uci.set('firewall', sec, ROLE, 'steer_dns');
+			uci.set('firewall', sec, 'burrow_iface', iface);
+			changed = true;
+		}
+		return { changed: changed, failed: failed };
+	}
+
+	// A failed update keeps the old include with the old complete payload.
+	// An actual withdrawal removes the include even if unlinking the now
+	// unreachable payload fails; the next pass or package removal retries it.
+	if (write_failed)
+		return { changed: changed, failed: true };
+	for (let sec in have) {
+		if (!prepare())
+			return { changed: changed, failed: true };
+		uci.delete('firewall', sec);
+		changed = true;
+	}
+	drop_steer_dns_payload(iface, notes);
+	return { changed: changed, failed: failed };
+}
+
+// Every generated payload, including one whose include disappeared by hand.
+// The directory is dedicated to these files and root-only. False leaves the
+// removal failed and retryable rather than silently discarding the remainder.
+function drop_all_steer_dns_payloads() {
+	if (lstat(STEER_DNS_DIR) == null)
+		return true;
+	let files = lsdir(STEER_DNS_DIR);
+	if (files == null)
+		return false;
+	let ok = true;
+	for (let f in files)
+		if (!unlink(STEER_DNS_DIR + '/' + f))
+			ok = false;
+	return rmdir(STEER_DNS_DIR) && ok;
 }
 
 // ── Detection (read-only) ────────────────────────────────────────────
@@ -3281,7 +3510,7 @@ function ipv6_state(uci, s, mode, connected) {
 // Reconcile all stamped objects with the settings (peer route_allowed_ips,
 // steering/prohibit rules, local bypass routes, per-instance firewall zone,
 // forwardings, kill-switch rule, IPv6 leak-block rule, IPv6 client addressing
-// and its router advertisement, DNS override). Creates objects only in
+// and its router advertisement, DNS override and steered DNS include). Creates objects only in
 // automatic mode; removes ONLY stamped objects when their toggle (or automatic
 // mode itself) is off. Never commits — the caller owns the transaction.
 // Returns { changed_network, changed_firewall, changed_dhcp, notes }.
@@ -3842,6 +4071,12 @@ function enforce(uci, s) {
 	// floor instead, while it steers; any other instance's floor (one
 	// that was a process tunnel's) is taken back.
 	let process = _tunnel.is_process(uci, s.name);
+	// A process tunnel has its own DNS guards in table inet burrow; this
+	// include is only for a WireGuard instance actively steering networks.
+	let steer_dns = reconcile_steer_dns(uci, s, steer && !process, notes);
+	let steer_dns_changed = steer_dns.changed;
+	if (steer_dns_changed)
+		cf = true;
 	if (reconcile_floor(uci, iface, s.routing_table, process && steer))
 		cn = true;
 	let dns = process ? [] : dns_list(s, managed);
@@ -3860,10 +4095,23 @@ function enforce(uci, s) {
 	}
 
 	return { changed_network: cn, changed_firewall: cf, changed_dhcp: cd,
+		steer_dns_changed: steer_dns_changed, steer_dns_failed: steer_dns.failed,
 		// Which networks' clients have to be moved, and in which direction.
-		// The caller runs it after the reloads, because the advertisement has
-		// to describe addressing netifd has already put in place.
+		// The caller runs it after the reloads, because the advertisement
+		// has to describe addressing netifd has already put in place.
 		v6_ra: v6ra, notes: notes };
+}
+
+// Re-read the peer capability and runtime network devices after the initial
+// enforcement. Apply, rotation and the interface-event pass use this without
+// rerunning unrelated routing changes. The caller commits firewall and pays
+// the reload debt recorded by the reconciler.
+function refresh_steer_dns(uci, s) {
+	let notes = [];
+	let det = detect(uci, s, false);
+	let on = steering_configured(s, det.mode) && is_active(s) && !_tunnel.is_process(uci, s.name);
+	let dns = reconcile_steer_dns(uci, s, on, notes);
+	return { changed_firewall: dns.changed, failed: dns.failed, notes: notes };
 }
 
 // ── Removal ────────────────────────────────────────────────────────────
@@ -3875,8 +4123,8 @@ function enforce(uci, s) {
 // or an interface of their own, a tunlink they set, a table they registered.
 //
 //   firewall   every stamped section, whatever its role: the zone, the
-//              forwardings into it, the kill switch, the IPv6 leak block and
-//              the neighbour-discovery opening. The kill switch and the block
+//              forwardings into it, the kill switch, the IPv6 leak block, the
+//              neighbour-discovery opening and the steered DNS include. The kill switch and the block
 //              written before the instance stamp existed carry no interface
 //              and go the same way — the stamp is what says whose they are.
 //   network    every stamped rule, rule6 and route (steering lookups and
@@ -3912,7 +4160,7 @@ function enforce(uci, s) {
 // networks whose announcement was given back.
 function uninstall(uci) {
 	let out = { changed_network: false, changed_firewall: false, changed_dhcp: false,
-		rt_tables: false, v6_ra: [], notes: [],
+		rt_tables: false, steer_dns_failed: false, v6_ra: [], notes: [],
 		removed: { interfaces: [], peers: 0, network: 0, firewall: 0, dhcp: 0 } };
 
 	// The underlay's own: the endpoint guards and the pins it wrote, on every
@@ -4015,6 +4263,7 @@ function uninstall(uci) {
 	for (let s in fw)
 		uci.delete('firewall', s);
 	out.changed_firewall = length(fw) > 0;
+	out.steer_dns_failed = !drop_all_steer_dns_payloads();
 
 	out.rt_tables = drop_all_rt_tables();
 	out.removed = { interfaces: ifaces, peers: length(peers), network: length(stamped),
@@ -4716,7 +4965,7 @@ function claim_admission(uci, instance, nets, opts) {
 
 return { forward_locals, forward_kernel, forward_kernel_from, local_subnets_from, private4, instance_locals,
 	follow_local_routes,
-	MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
+	MARK, V6_MARK, RT_TABLES, rt_table_ours, detect, enforce, refresh_steer_dns, dns_in_force, reconcile_ipv6, ipv6_state, v6_hint, ra_refresh,
 	ra_budget_ms,
 	is_lan_side, v6_decline_reason, net_is_way_out, way_out_reason,
 	device_is_lan_side, device_way_out_reason, networks_on_device,

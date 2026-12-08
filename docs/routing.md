@@ -51,13 +51,41 @@ zone, evaluated before any forwarding:
 routing is managed, so the clients of the tunnel resolve through it. `off`
 keeps the system resolver.
 
-A note on steered WireGuard networks: in OpenWrt's default DNS setup their
-clients ask the router, and dnsmasq forwards what it does not have cached as
-the router's own traffic, through the main table, which is the WAN. The
-resolver `vpn_dns` adds joins dnsmasq's list of upstream servers rather than
-taking that path over, so such lookups may leave through your ISP. AdGuard VPN
-networks with a DNS variant are not affected: their DNS is redirected into the
-tunnel, unless a redirect of yours takes it first (below).
+On a steered WireGuard network with a `vpn_dns` variant and a known resolver,
+burrow redirects new UDP and TCP DNS flows (port 53), whether addressed to the
+router or anywhere else, to the instance's first provider resolver. This is a
+per-network rule matched on the network's ingress device, not on its whole
+firewall zone. The destination changes in prerouting, before the routing
+decision, so the network's existing policy rule then carries the query into the
+tunnel. A DNS redirect or other DNAT of yours that runs first wins, including
+one that sends the query to the router. An older router-bound DNS connection
+that was not already handled by your DNAT is refused at input instead of
+continuing to dnsmasq. With `vpn_dns` `off`, no known resolver, or no active
+steering, burrow installs no such redirect.
+
+The rule uses netifd's actual runtime L3 device while the network is up and the
+configured device as a fallback while it is down. Interface events and the
+periodic reconciliation refresh this binding, so a moved network does not keep
+matching its old device.
+
+IPv6 DNS follows the same redirect when the variant has an IPv6 resolver and
+`ipv6_mode auto` is active on a server that forwards IPv6. Apply and rotation
+make this choice after the final server's capability is known. Otherwise DNS sent
+from a steered network to the router's own IPv6 addresses is rejected, so the
+client can fall back to IPv4 immediately; DNS to other IPv6 addresses still
+follows the ordinary IPv6 policy. Even with an IPv6-capable tunnel, a query to
+the router's link-local address is rejected rather than redirected: its
+link-local source cannot be routed to the remote resolver. Local names known
+only to the router do not resolve through a redirected query. For IPv4, if the tunnel is down, an enabled
+kill switch's existing `prohibit` makes these queries fail closed. Without the
+kill switch, the redirected resolver is reached through the main table in clear,
+just like the network's other IPv4 traffic while its tunnel is down.
+
+The redirect is stamped with its owning instance and disappears when that
+instance is disabled or removed, steering or the DNS variant is switched off,
+or a network leaves `source_network`; package removal takes it too. An existing
+instance gets it on its next apply after an upgrade, with no new option or UCI
+migration. AdGuard VPN networks use their own guards, described below.
 
 A forwarding that already exists from the LAN zone, unstamped, is left as it
 is and not duplicated.

@@ -3,8 +3,9 @@
 # Interface events into the burrow endpoint reconcile (burrow.rotate
 # uplink_reconcile): an uplink that comes up brings back the instances that
 # were parked waiting for it, and an instance that comes up is checked for an
-# endpoint routed through another tunnel. The daemon runs the same reconcile
-# every 30 seconds; this only makes it immediate.
+# endpoint routed through another tunnel. The same pass refreshes a steered
+# WireGuard network's DNS payload when netifd changes its runtime device. The
+# daemon runs the same reconcile every 30 seconds; this only makes it immediate.
 #
 # And into the guard publication of process tunnels (burrow-publish update):
 # a network that comes up, goes down or moves to another device is what

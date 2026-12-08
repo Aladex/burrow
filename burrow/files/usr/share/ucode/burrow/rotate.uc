@@ -195,6 +195,25 @@ function mark_attempt(ts, instance) {
 	record({ last_attempt: ts }, instance);
 }
 
+// The peer's final IPv6 stamp and the current network devices both feed the
+// DNS payload. Commit and activate it after a peer change; false makes the
+// caller-visible rotation fail and leaves the desired state for a later retry.
+function settle_steer_dns(uci, s) {
+	let dns = _routing.refresh_steer_dns(uci, s);
+	for (let note in dns.notes)
+		log('routing: ' + note);
+	if (dns.failed)
+		return false;
+	if (!dns.changed_firewall)
+		return true;
+	let record = _routing.owe_committing([ 'firewall' ], () => uci.commit('firewall'));
+	if (record.tokens == null || record.done !== true) {
+		log('could not record and commit the steered DNS firewall reload');
+		return false;
+	}
+	return _routing.activate_firewall();
+}
+
 function rotate_inner(uci, instance) {
 	let res = _instance.resolve(uci, instance);
 	let s = res.s;
@@ -264,6 +283,7 @@ function rotate_inner(uci, instance) {
 			uci.commit('network');
 			_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
 		}
+		settle_steer_dns(uci, s);
 		return { error: 'no IPv6 gateways in the selected locations' +
 				(down ? teardown_note(s) : ''),
 			ipv6_required: true, tunnel_down: down || null };
@@ -347,6 +367,9 @@ function rotate_inner(uci, instance) {
 			}
 			record({ last_success: time(), server: id }, instance);
 			log('rotated ' + s.name + ' to ' + id);
+			if (!settle_steer_dns(uci, s))
+				return { ok: false, server: id, error: 'rotated to ' + id +
+					', but the firewall could not prepare or activate its DNS rules; the update stays retryable' };
 			return { ok: true, server: id };
 		}
 	}
@@ -367,17 +390,20 @@ function rotate_inner(uci, instance) {
 			uci.commit('network');
 			_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
 		}
+		settle_steer_dns(uci, s);
 		return { error: 'could not reach an IPv6 gateway for the current selection' +
 				teardown_note(s),
 			ipv6_required: true, tunnel_down: true, restored: false };
 	}
 	// A saved peer that does not enter as configured is not put back (see
 	// apply.saved_fits_entry): the last candidate stays for the next attempt.
-	if (saved && !_apply.saved_fits_entry(saved, s, pin_id))
+	if (saved && !_apply.saved_fits_entry(saved, s, pin_id)) {
+		settle_steer_dns(uci, s);
 		return env.written ? { error: 'no working server found; the previous connection did not enter as ' +
 				'configured, so it was not restored', restored: false }
 			: { error: 'no working server found; nothing was changed, the previous connection was left as it was',
 				restored: false };
+	}
 	// The rollback runs against what is left of the whole budget (the
 	// reserve): an ifup that blocks is killed at the end of it, and said so.
 	let back_up = null;
@@ -386,6 +412,7 @@ function rotate_inner(uci, instance) {
 		uci.commit('network');
 		back_up = bring_up(iface, uci);
 	}
+	settle_steer_dns(uci, s);
 	if (parked)
 		return { skipped: true, reason: _apply.WAITING, waiting_for_uplink: true,
 			detail: parked, restored: saved != null };
@@ -691,7 +718,7 @@ function uplink_reconcile(uci) {
 		return { skipped: 'the private directory cannot be used: ' + refused };
 	if (!lock)
 		return { skipped: 'already running' };
-	let out = {};
+	let out = {}, firewall_commit_failed = false;
 	try {
 		uci = uci || cursor();
 		let data = _routing.netifd_dump();
@@ -710,9 +737,9 @@ function uplink_reconcile(uci) {
 			// restart of the interface.
 			// Each under that instance's lock, committed before it is let
 			// go: a deletion of the instance can then not land between
-			// reading its settings and writing its guard, which would leave
-			// a guard behind for an instance that no longer exists. A busy
-			// instance keeps its guard as it is until the next tick.
+			// reading its settings and writing its guard or DNS include,
+			// which would leave either behind for an instance that no longer
+			// exists. A busy instance keeps its state until the next tick.
 			// A process tunnel is not this pass's: its uplink is the reconcile's
 			// (burrow.reconcile), and nothing of it comes up but through the
 			// gate of burrow.process.
@@ -727,6 +754,21 @@ function uplink_reconcile(uci) {
 							c = true;
 						if (c)
 							commit_pending(uci);
+						let resolved = _instance.resolve(uci, n);
+						if (resolved.ok) {
+							let dns = _routing.refresh_steer_dns(uci, resolved.s);
+							for (let note in dns.notes)
+								log('routing: ' + note);
+							if (dns.failed)
+								out.firewall = 'could not prepare the steered DNS protection; the update stays retryable';
+							if (dns.changed_firewall) {
+								let record = _routing.owe_committing([ 'firewall' ], () => uci.commit('firewall'));
+								if (record.tokens == null || record.done !== true) {
+									firewall_commit_failed = true;
+									out.firewall = 'could not record and commit the steered DNS firewall include; its reload stays owed';
+								}
+							}
+						}
 					}
 					return null;
 				}, _registration.io.tick_wait_ms);
@@ -738,6 +780,8 @@ function uplink_reconcile(uci) {
 			// nothing runs. A bring_up above has already loaded its own.
 			_routing.activate_network();
 		}
+		if (!firewall_commit_failed && !_routing.activate_firewall())
+			out.firewall = 'the firewall refused the steered DNS rules; the reload stays owed';
 	} catch (e) {
 		out = { error: '' + e };
 	}

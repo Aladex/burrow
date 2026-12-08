@@ -489,9 +489,34 @@ function commit_routing(uci, routing, iface, status) {
 			push(status.failed, conf);
 		return false;
 	};
+	if (routing.steer_dns_failed && type(status) == 'object' && index(status.failed, 'firewall') < 0)
+		push(status.failed, 'firewall');
+	let firewall_committed = true;
 	if (routing.changed_firewall) {
-		committed('firewall');
-		_routing.reload_firewall();
+		if (routing.steer_dns_changed) {
+			// Close the debt/commit race as well as recording the earlier payload
+			// publication: no activation can pay this token before the include is
+			// committed. A failed debt write or commit runs no activation.
+			let record = _routing.owe_committing([ 'firewall' ], () => uci.commit('firewall'));
+			firewall_committed = record.tokens != null && record.done === true;
+			if (!firewall_committed) {
+				_common.log((record.tokens == null)
+					? 'could not record the firewall reload owed for steered DNS; its include was not committed'
+					: 'could not commit firewall (routing enforcement)');
+				if (type(status) == 'object')
+					push(status.failed, 'firewall');
+			}
+		} else {
+			firewall_committed = committed('firewall');
+			// Keep the older direct reload for unrelated firewall changes; an
+			// owed DNS activation goes through the checked path below.
+			if (firewall_committed && !_routing.firewall_owed())
+				_routing.reload_firewall();
+		}
+	}
+	if (firewall_committed && _routing.firewall_owed() && !_routing.activate_firewall()) {
+		if (type(status) == 'object' && index(status.failed, 'firewall') < 0)
+			push(status.failed, 'firewall');
 	}
 	if (routing.changed_network) {
 		committed('network');
@@ -526,12 +551,24 @@ function commit_routing(uci, routing, iface, status) {
 // exists to prevent. Called on every path that has written a peer, success and
 // rollback alike, because each of them changes the stamp.
 function settle_ipv6(uci, s) {
-	if (!reconcile_ipv6(uci, s))
-		return;
-	uci.commit('network');
-	// Plain netifd rules; a reload applies the delta and leaves the interface
-	// that was just brought up alone.
-	_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
+	if (reconcile_ipv6(uci, s)) {
+		uci.commit('network');
+		// Plain netifd rules; a reload applies the delta and leaves the interface
+		// that was just brought up alone.
+		_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
+	}
+	// The peer writer has now stamped the final server's IPv6 capability.
+	// Refresh the dependent DNS payload on success, teardown and rollback alike.
+	let dns = _routing.refresh_steer_dns(uci, s);
+	for (let note in dns.notes)
+		_common.log('routing: ' + note);
+	let ok = !dns.failed;
+	if (dns.changed_firewall) {
+		let record = _routing.owe_committing([ 'firewall' ], () => uci.commit('firewall'));
+		ok = record.tokens != null && record.done === true && _routing.activate_firewall() && ok;
+	}
+	if (!ok && type(applied) == 'object' && index(applied.failed, 'firewall') < 0)
+		push(applied.failed, 'firewall');
 }
 
 // The half of the teardown the user does not expect. Taking the tunnel down
@@ -2036,6 +2073,10 @@ function uninstall(uci) {
 	if (res.rt_tables == 'failed') {
 		_common.log('could not take the routing table lines out of /etc/iproute2/rt_tables; the removal is retried');
 		push(failed, 'rt_tables');
+	}
+	if (res.steer_dns_failed) {
+		_common.log('could not remove every steered DNS redirect payload; the removal is retried');
+		push(failed, 'steered DNS payloads');
 	}
 
 	// Owed before committed: each config's reload record, written before
