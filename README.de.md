@@ -32,9 +32,9 @@ und einsperrt. Instanzen verschiedener Anbieter laufen nebeneinander.
 
 ## Unterstützte Releases
 
-OpenWrt 24.10 (opkg) und OpenWrt Snapshots (apk). Die Pakete enthalten
-nur Skripte und Daten, ein Build dient also jeder Zielplattform. OpenWrt 25.x
-(apk) dürfte ebenfalls funktionieren, ist aber nicht getestet.
+OpenWrt 24.10 (opkg) sowie OpenWrt 25.12 und Snapshots (apk; gegen 25.12
+gebaut). Die Pakete enthalten nur Skripte und Daten, ein Build dient also jeder
+Zielplattform. Auf einem echten Router lief bisher nur 24.10.
 
 ## Schnellstart
 
@@ -52,7 +52,7 @@ opkg update
 opkg install luci-app-burrow burrow-proton      # und jedes weitere Anbieterpaket
 ```
 
-**OpenWrt Snapshots (apk):**
+**OpenWrt 25.12 und Snapshots (apk):**
 
 ```sh
 wget -O /etc/apk/keys/burrow-apk.pem \

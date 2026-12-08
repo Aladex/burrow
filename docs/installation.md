@@ -18,7 +18,7 @@ opkg update
 opkg install luci-app-burrow burrow-proton
 ```
 
-**OpenWrt snapshots (apk):**
+**OpenWrt 25.12 and snapshots (apk):**
 
 ```sh
 wget -O /etc/apk/keys/burrow-apk.pem \
@@ -141,7 +141,7 @@ routing and a firewall of its own, which conflict with burrow's: remove it
 
 The packages are plain OpenWrt packages: `burrow`, one `burrow-<id>` per
 directory under `providers/`, and `luci-app-burrow`. Build them from the root
-of a checkout, with the OpenWrt SDK for 24.10 or snapshots, the way CI does
+of a checkout, with the OpenWrt SDK for 24.10 or 25.12, the way CI does
 (the feed commands run in a subshell so that the copies below, which are
 relative to the checkout, still find the sources):
 

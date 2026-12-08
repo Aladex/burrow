@@ -32,9 +32,9 @@ switch, обработку IPv6, VPN DNS, ротацию серверов, watch
 
 ## Поддерживаемые релизы
 
-OpenWrt 24.10 (opkg) и OpenWrt snapshots (apk). Пакеты содержат только
-скрипты и данные, поэтому одной сборки хватает для любой платформы. OpenWrt
-25.x (apk) предположительно работает, но не проверялся.
+OpenWrt 24.10 (opkg), а также OpenWrt 25.12 и snapshots (apk; собраны под
+25.12). Пакеты содержат только скрипты и данные, поэтому одной сборки хватает
+для любой платформы. На живом роутере пока проверялась только 24.10.
 
 ## Быстрый старт
 
@@ -52,7 +52,7 @@ opkg update
 opkg install luci-app-burrow burrow-proton      # и любые другие пакеты провайдеров
 ```
 
-**OpenWrt snapshots (apk):**
+**OpenWrt 25.12 и snapshots (apk):**
 
 ```sh
 wget -O /etc/apk/keys/burrow-apk.pem \

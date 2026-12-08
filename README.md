@@ -30,9 +30,9 @@ different providers run side by side.
 
 ## Supported releases
 
-OpenWrt 24.10 (opkg) and OpenWrt snapshots (apk). The packages contain
-scripts and data only, so one build serves every target. OpenWrt 25.x (apk)
-is expected to work as well but is not tested.
+OpenWrt 24.10 (opkg), and OpenWrt 25.12 and snapshots (apk; built against
+25.12). The packages contain scripts and data only, so one build serves every
+target. So far only 24.10 has run on a real router.
 
 ## Quick start
 
@@ -50,7 +50,7 @@ opkg update
 opkg install luci-app-burrow burrow-proton      # and any other provider package
 ```
 
-**OpenWrt snapshots (apk):**
+**OpenWrt 25.12 and snapshots (apk):**
 
 ```sh
 wget -O /etc/apk/keys/burrow-apk.pem \

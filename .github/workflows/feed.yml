@@ -67,7 +67,7 @@ jobs:
           - flavor: opkg
             release: "24.10"
           - flavor: apk
-            release: "snapshots"
+            release: "25.12"
     steps:
       - uses: actions/checkout@v7
 
@@ -97,18 +97,35 @@ jobs:
           SDK_SHA256=$(printf '%s\n' "$SUMS" | awk -v f="$SDK" '{n=$2; sub(/^\*/, "", n)} n == f {print $1; exit}')
           [ -n "$SDK_SHA256" ] || { echo "no sha256 for $SDK in $BASE/sha256sums" >&2; exit 1; }
           echo "SDK=$SDK"
-          # The server drops long transfers midway. Every attempt is a fresh curl
-          # with -C -, which resumes from the bytes already on disk (curl's own
-          # --retry restarts from zero on some versions); the hash below checks
-          # the result.
-          n=0
-          until curl -fsSL --http1.1 --connect-timeout 20 -C - -o sdk.tar "$BASE/$SDK"; do
-            n=$((n + 1))
-            [ "$n" -lt 40 ] || { echo "SDK download failed after $n attempts" >&2; exit 1; }
-            echo "SDK download dropped at $(stat -c %s sdk.tar 2>/dev/null || echo 0) bytes; resuming"
-            sleep 10
+          # The main server sometimes crawls or drops long transfers, so the
+          # archive may come from a release mirror instead: the hash is still
+          # the one from the main server's sha256sums. Each source gets a few
+          # fresh transfers with -C -, resuming from the bytes already on disk
+          # (curl's own --retry restarts from zero on some versions), and a
+          # transfer that stalls below 100 kB/s for a minute is cut.
+          REL=${BASE#https://downloads.openwrt.org}
+          got=
+          for host in https://downloads.openwrt.org \
+              https://openwrt.mirror.garr.it/openwrt \
+              https://ftp.halifax.rwth-aachen.de/openwrt \
+              https://ftp.snt.utwente.nl/pub/software/openwrt \
+              https://mirror.accum.se/mirror/openwrt.org; do
+            echo "Fetching SDK from $host"
+            rm -f sdk.tar
+            n=0
+            while [ "$n" -lt 4 ]; do
+              curl -fsSL --http1.1 --connect-timeout 20 --speed-limit 100000 --speed-time 60 \
+                -C - -o sdk.tar "$host$REL/$SDK" && break
+              n=$((n + 1))
+              echo "SDK download stopped at $(stat -c %s sdk.tar 2>/dev/null || echo 0) bytes"
+              sleep 10
+            done
+            if [ "$n" -lt 4 ] && echo "$SDK_SHA256  sdk.tar" | sha256sum -c -; then
+              got=1
+              break
+            fi
           done
-          echo "$SDK_SHA256  sdk.tar" | sha256sum -c -
+          [ -n "$got" ] || { echo "SDK download failed from every source" >&2; exit 1; }
           case "$SDK" in
             *.zst) tar -I zstd -xf sdk.tar ;;
             *) tar -xf sdk.tar ;;
