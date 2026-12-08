@@ -90,7 +90,7 @@ run_case() { # <content-as-printf-%b>
 # --print-upstream refuses (exit 1, no value).
 expect_fallback() { # <label> <content>
 	run_case "$2"
-	[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gui@6.2.0" ] && [ "$print_rc" = 1 ] && [ -z "$print_out" ]
+	[ "$stamp_rc" = 0 ] && [ "$left" = "linux-vpn-gui@6.3.0" ] && [ "$print_rc" = 1 ] && [ -z "$print_out" ]
 	report $? "$1"
 }
 

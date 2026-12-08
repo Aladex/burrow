@@ -23,7 +23,7 @@ const API_BASE = 'https://api.protonvpn.ch';
 // ProtonVPN/python-proton-vpn-api-core), not the GTK app's own version, which
 // Proton stopped accepting once the two diverged. The proton_app_version
 // option overrides it without a package update.
-const PM_APPVERSION = 'linux-vpn-gui@6.2.0';
+const PM_APPVERSION = 'linux-vpn-gui@6.3.0';
 const APP_VERSION_RE = /^linux-vpn-[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+$/;
 
 const SESSION_KEY = 'session';

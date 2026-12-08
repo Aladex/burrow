@@ -92,7 +92,7 @@ check('the offered values carry the official client\'s prefix', V.CLIENT_PREFIX 
 	// ── it offers, it never decides ──────────────────────────────────────
 	let mine = ask(both, tagged, { app_version: 'linux-vpn-gui@4.17.0' });
 	check('fetching the list does not change the stamped version', mine.r.configured == 'linux-vpn-gui@4.17.0' &&
-		API.PM_APPVERSION == 'linux-vpn-gui@6.2.0');
+		API.PM_APPVERSION == 'linux-vpn-gui@6.3.0');
 	check('fetching the list writes nothing into uci, nor into the secret store',
 		global.MOCK_UCI == null && length(keys(mine.b.journal.secrets)) == 0);
 	check('the reply says which version is stamped today', r.builtin == API.PM_APPVERSION &&

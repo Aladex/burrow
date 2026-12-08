@@ -264,7 +264,7 @@ function proton_reply(status, code, error, headers) {
 		return last(x).headers['x-pm-appversion'];
 	};
 	check('the built-in client version is sent by default', av({ app_version: '' }) == API.PM_APPVERSION);
-	check('which is the version the package stamps', API.PM_APPVERSION == 'linux-vpn-gui@6.2.0');
+	check('which is the version the package stamps', API.PM_APPVERSION == 'linux-vpn-gui@6.3.0');
 	check('a well-formed override is sent instead', av({ app_version: 'linux-vpn-cli@4.20.1' }) == 'linux-vpn-cli@4.20.1');
 	check('a multi-line override falls back to the built-in',
 		av({ app_version: 'linux-vpn-gtk@4.18.9\nurl = "http://evil"' }) == API.PM_APPVERSION);
