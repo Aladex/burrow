@@ -359,7 +359,9 @@ jobs:
           esac
           echo "SDKDIR=$SDKDIR" >> "$GITHUB_ENV"
           echo "Fetching SDK: $SDK"
-          $DL -o "$ROOT/sdk.tar" "$BASE/$SDK"
+          # The server drops long transfers midway; each retry resumes where the
+          # last one stopped (it serves ranges), and the hash below checks the result.
+          $DL --retry 20 -C - -o "$ROOT/sdk.tar" "$BASE/$SDK"
           echo "$SDK_SHA256  $ROOT/sdk.tar" | sha256sum -c -
           case "$SDK" in
             *.tar.zst) tar -I zstd -xf "$ROOT/sdk.tar" -C "$ROOT" ;;

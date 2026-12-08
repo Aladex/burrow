@@ -97,7 +97,9 @@ jobs:
           SDK_SHA256=$(printf '%s\n' "$SUMS" | awk -v f="$SDK" '{n=$2; sub(/^\*/, "", n)} n == f {print $1; exit}')
           [ -n "$SDK_SHA256" ] || { echo "no sha256 for $SDK in $BASE/sha256sums" >&2; exit 1; }
           echo "SDK=$SDK"
-          $DL -o sdk.tar "$BASE/$SDK"
+          # The server drops long transfers midway; each retry resumes where the
+          # last one stopped (it serves ranges), and the hash below checks the result.
+          $DL --retry 20 -C - -o sdk.tar "$BASE/$SDK"
           echo "$SDK_SHA256  sdk.tar" | sha256sum -c -
           case "$SDK" in
             *.zst) tar -I zstd -xf sdk.tar ;;
