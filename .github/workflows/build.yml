@@ -306,7 +306,7 @@ jobs:
         burrow-nord=libc burrow
         burrow-mullvad=libc burrow
         burrow-wireguard=libc burrow
-        burrow-adguard=libc burrow>=0.3.0 trusttunnel-client kmod-tun ip-full nftables
+        burrow-adguard=libc burrow>=0.3.2 trusttunnel-client kmod-tun ip-full nftables
         burrow-adguard:conflicts=trusttunnel
         luci-app-burrow=libc luci-base burrow
     strategy:

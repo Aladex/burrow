@@ -4,15 +4,16 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=burrow-adguard
-PKG_VERSION:=0.3.1
+PKG_VERSION:=0.3.2
 PKG_RELEASE:=1
 PKG_MAINTAINER:=Andrey Aleksandrov <aladex@gmail.com>
 PKG_LICENSE:=MIT
-# The first core with process tunnels: an older one (0.2.2 and before) has
-# no process engine and its contract refuses this provider. Its own value,
-# not PKG_VERSION, which a patch release of the older line may share. The
-# release checks the core it ships against it (build.yml).
-CORE_MIN_VERSION:=0.3.0
+# The first core whose TrustTunnel engine takes the TLS fingerprint
+# (tls_profile): an older one refuses a tunnel that carries it, and one
+# before 0.3.0 has no process engine at all. Its own value, not PKG_VERSION,
+# which a patch release of the older line may share. The release checks the
+# core it ships against it (build.yml).
+CORE_MIN_VERSION:=0.3.2
 
 include $(INCLUDE_DIR)/package.mk
 
