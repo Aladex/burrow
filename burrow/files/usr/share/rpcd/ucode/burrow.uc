@@ -550,7 +550,24 @@ methods.remove_device = {
 		let id = '' + (request.args.id || '');
 		if (!length(id) || !_common.one_line(id) || length(id) > 128)
 			return { error: 'invalid device id', code: 'invalid_input' };
-		return answer_of(_instance.call(p.provider, 'remove_device', { uci: uci, scope: p.scope }, [ id ]));
+		let remove = function() {
+			return answer_of(_instance.call(p.provider, 'remove_device', { uci: uci, scope: p.scope }, [ id ]));
+		};
+		// Devices only one instance may use (contract exclusive_devices): a
+		// device becomes an instance's only in an apply, which holds the
+		// write lock this method holds (rpcd's apply) or the apply lock (a
+		// detached apply). That one is tried here without waiting: while an
+		// apply runs, nothing is removed, and while a device is being
+		// removed, no apply starts.
+		if (!require('burrow.contract').exclusive_devices(p.provider.capabilities))
+			return remove();
+		let l = _common.acquire_lock(_common.APPLY_LOCK_FILE, _common.APPLY_MAX_RUNTIME);
+		let refused = l ? null : _common.lock_refused();
+		if (refused != null)
+			return { error: 'the private directory cannot be used: ' + refused, code: 'unavailable' };
+		if (!l)
+			return { error: 'an apply is running; try again in a moment', code: 'busy' };
+		return _common.holding(l, remove);
 	}
 };
 

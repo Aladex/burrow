@@ -1230,5 +1230,140 @@ no_response();
 	check('with the generator back it draws again', length(ctx.random(6) || '') == 6);
 }
 
+// ── the registrations of the context's account ───────────────────────────
+// ctx.account_registrations(): which device ids the instances of this
+// account and provider hold registrations for, from the core's registration
+// store, read only; null when the store cannot be read, so a provider can
+// refuse what depends on it.
+{
+	const R = require('burrow.registration');
+	let reg = function(id, extra) {
+		let r = { addresses: [ '10.64.1.2/32' ], name: 'router', expires_at: time() + 86400 };
+		if (id != null)
+			r.id = id;
+		for (let k, v in (extra || {}))
+			r[k] = v;
+		return r;
+	};
+	let rec = function(provider, account, registration, extra) {
+		let r = { provider: provider, registration: registration, registered_at: time() - 60 };
+		if (account != null)
+			r.account = account;
+		for (let k, v in (extra || {}))
+			r[k] = v;
+		return r;
+	};
+	let store = {
+		a1: rec('testprov', 'testprov1', reg('D1', { secret_hint: 'S3CRET-A1' }), { public_key: 'PUB-A1', gen: 3 }),
+		a2: rec('testprov', 'testprov1', reg('D2'), { pending: { tag: '0011223344556677', stage: 'register',
+			previous: rec('testprov', 'testprov1', reg('D9')) } }),
+		// A mark whose earlier registration is of the same device: one entry.
+		a3: rec('testprov', 'testprov1', reg('D3'), { pending: { tag: '1122334455667788', stage: 'renew',
+			previous: rec('testprov', 'testprov1', reg('D3')) } }),
+		// Its earlier registration made under another account (the
+		// instance's account changed): that account's.
+		a4: rec('testprov', 'testprov1', reg('D6'), { pending: { tag: '2233445566778899', stage: 'register',
+			previous: rec('testprov', 'testprov2', reg('D7')) } }),
+		b1: rec('testprov', 'testprov2', reg('D1')),
+		o1: rec('otherprov', 'testprov1', reg('D3')),
+		// From before accounts: a record of another provider without one.
+		q1: rec('otherprov', null, reg('D4')),
+		r1: { registration: null, alloc: { v4: '10.1.1.1', state: 'active' } },
+		n1: rec('testprov', 'testprov1', reg(null))
+	};
+	let put = function(doc) { writefile(R.STORE, (type(doc) == 'string') ? doc : sprintf('%J', doc)); };
+	let acct = function(id, instance) {
+		return make({ scope: { kind: 'account', id: id }, instance: instance, settings: {} });
+	};
+	// A repair mark may still put an earlier device back: that one is held
+	// too, listed after the instance's current one.
+	let want_a = [ { instance: 'a1', id: 'D1' }, { instance: 'a2', id: 'D2' }, { instance: 'a2', id: 'D9' },
+		{ instance: 'a3', id: 'D3' }, { instance: 'a4', id: 'D6' }, { instance: 'n1', id: null } ];
+	let js = (v) => sprintf('%J', v);
+	let is_empty = (v) => type(v) == 'array' && length(v) == 0;
+
+	unlink(R.STORE);
+	check('no store: no registrations, an empty list', is_empty(acct('testprov1').account_registrations()));
+	put(store);
+	let before = readfile(R.STORE);
+	let got = acct('testprov1').account_registrations();
+	check('an account context sees its account\'s registrations of its provider', js(got) == js(want_a), js(got));
+	got = acct('testprov1', 'a1').account_registrations();
+	check('an instance context of that account sees the same', js(got) == js(want_a), js(got));
+	got = acct('testprov2').account_registrations();
+	check('another account sees only its own, an earlier registration made under it included', js(got) ==
+		js([ { instance: 'a4', id: 'D7' }, { instance: 'b1', id: 'D1' } ]), js(got));
+	// A record of this provider from before accounts (no account field):
+	// the provider's own scope sees it; an account cannot tell whether it
+	// was its own, so it answers null.
+	put({ ...store, p1: rec('testprov', null, reg('D4')) });
+	got = make().account_registrations();
+	check('a provider-scope context sees the records made without an account', js(got) ==
+		js([ { instance: 'p1', id: 'D4' } ]), js(got));
+	check('an account context beside such a record answers null: whose account it was cannot be told',
+		acct('testprov1').account_registrations() === null);
+	put(store);
+	got = acct('testprov3').account_registrations();
+	check('an account with no registrations: an empty list', is_empty(got), js(got));
+	let keys_ok = true, text = js(acct('testprov1').account_registrations());
+	for (let e in acct('testprov1').account_registrations())
+		if (js(sort(keys(e))) != js([ 'id', 'instance' ]))
+			keys_ok = false;
+	check('only the instance and the device id are given', keys_ok, text);
+	check('nothing else of a registration appears', index(text, 'S3CRET') < 0 && index(text, 'PUB-A1') < 0 &&
+		index(text, '10.64.1.2') < 0, text);
+	check('a repair mark\'s earlier device is listed as held, and nothing else of it', index(text, 'D9') >= 0 &&
+		index(text, 'tag') < 0 && index(text, 'stage') < 0, text);
+	check('a mark of the same device lists it once', length(filter(acct('testprov1').account_registrations(),
+		(e) => e.instance == 'a3')) == 1);
+	let mine = acct('testprov1').account_registrations();
+	mine[0].id = 'changed';
+	push(mine, { instance: 'x', id: 'D7' });
+	check('the answer is a copy: changing it changes nothing', js(acct('testprov1').account_registrations()) == js(want_a));
+	check('reading them writes nothing', readfile(R.STORE) == before);
+
+	// A store that cannot be read is never an empty one: the provider must
+	// refuse what depends on it.
+	for (let bad in [ '{"a1": ', '[]', '"text"' ]) {
+		put(bad);
+		check(sprintf('a store holding %J answers null', bad), acct('testprov1').account_registrations() === null);
+	}
+	for (let entry in [ 'a string', [ 1 ], { provider: 'testprov', account: 'testprov1', registration: 'D1' } ]) {
+		put({ ...store, x1: entry });
+		check(sprintf('an entry of another shape (%J) answers null: whose it is cannot be told', entry),
+			acct('testprov1').account_registrations() === null);
+	}
+	// A registration whose owner fields are missing or not what the core
+	// writes: its owner is unknown, never another one.
+	let unknown = [
+		[ 'no provider', { account: 'testprov1', registration: reg('D5') } ],
+		[ 'no provider and no account', { registration: reg('D5') } ],
+		[ 'a provider that is a number', { provider: 42, account: 'testprov1', registration: reg('D5') } ],
+		[ 'a provider that is no provider id', { provider: 'Test Prov', account: 'testprov1', registration: reg('D5') } ],
+		[ 'an account that is a number', { provider: 'testprov', account: 7, registration: reg('D5') } ],
+		[ 'an account that is no account id', { provider: 'testprov', account: '../x1', registration: reg('D5') } ],
+		[ 'an account that is null', { provider: 'testprov', account: null, registration: reg('D5') } ],
+		[ 'a repair mark whose earlier registration has no provider', { provider: 'testprov', account: 'testprov1',
+			registration: reg('D5'), pending: { tag: '3344556677889900', stage: 'renew',
+				previous: { account: 'testprov1', registration: reg('D8') } } } ]
+	];
+	for (let u in unknown) {
+		put({ ...store, x1: u[1] });
+		check(sprintf('a registration with %s answers null in an account context', u[0]),
+			acct('testprov1').account_registrations() === null);
+		check(sprintf('and in the provider\'s own scope (%s)', u[0]), make().account_registrations() === null);
+	}
+	// What is no registration stays out of it: an address reservation only.
+	put({ ...store, x1: { registration: null, alloc: { v4: '10.1.1.2', state: 'reserved', token: 'x' } } });
+	got = acct('testprov1').account_registrations();
+	check('an address reservation without a provider is no registration: the list is as before', js(got) == js(want_a),
+		js(got));
+	unlink(R.STORE);
+	mkdir(R.STORE);
+	check('a store that is no regular file answers null', acct('testprov1').account_registrations() === null);
+	system([ 'rmdir', R.STORE ]);
+	check('and once it is gone again: an empty list', is_empty(acct('testprov1').account_registrations()));
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL CTX TESTS PASSED');
 exit(fails ? 1 : 0);

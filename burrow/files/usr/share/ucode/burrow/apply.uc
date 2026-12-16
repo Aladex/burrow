@@ -1399,6 +1399,11 @@ function catch_up_locked(uci, name) {
 	let rec = _registration.read(s.name);
 	if (!iface || !s.enabled || !owes(uci, res, rec))
 		return { ok: true, caught_up: false };
+	// The registration brought up is kept under the policy its provider
+	// declares now (burrow.registration keep_marked).
+	let marked = _registration.keep_marked(res, rec);
+	if (marked)
+		return { ok: false, caught_up: false, error: marked.error };
 	// Before anything below reloads netifd: what the heal puts back.
 	let snap = wan_default_snapshot();
 	let out = { ok: true, caught_up: false };
@@ -1808,9 +1813,23 @@ function clear_credentials(uci, instance, wait_ms) {
 		if (_tunnel.is_process(uci, name))
 			return require('burrow.process').clear(uci, name, cur.res);
 
-		run([ 'ifdown', iface ]);
-
 		let res = cur.res;
+		// Devices only one instance may use (contract exclusive_devices):
+		// the tunnel is taken down and its key, addresses and peer removed and
+		// committed, each step checked, before the registration is forgotten.
+		// Forgotten first, the device would be free while the configuration
+		// still held its key, to come back up at the next boot beside the
+		// instance that took it next. Any failure keeps the record.
+		// The policy is the record's too: a provider that cannot be loaded now
+		// (its package removed or broken) does not make it a shared device.
+		let exclusive = _registration.is_exclusive_res(res) || _registration.marked_exclusive(s.name);
+		if (exclusive) {
+			let st = stop_tunnel_keep_guards(uci, iface);
+			if (!st.ok)
+				return { error: st.error + '; the registration is kept: clear again', code: 'provider' };
+		} else
+			run([ 'ifdown', iface ]);
+
 		let unreg = _registration.unregister(uci, res.ok ? res : null, s.name, function() {
 			let peer = find_peer(uci, iface);
 			if (peer)
@@ -1828,6 +1847,8 @@ function clear_credentials(uci, instance, wait_ms) {
 			uci.commit('network');
 			return { guard: guard };
 		}, true);
+		if (exclusive && unreg.kept)
+			return { error: unreg.error.message, code: unreg.error.code };
 		// The guard has to leave the kernel too, and ifdown reloads nothing.
 		if (unreg.local.guard) {
 			_routing.settle_network();
@@ -1968,7 +1989,22 @@ function delete_instance(uci, name, wait_ms) {
 		// Before anything here reloads netifd: what the heal puts back.
 		let snap = wan_default_snapshot();
 		let res = cur.res;
-		let unreg = _registration.unregister(uci, res.ok ? res : null, name, function() {
+		// Devices only one instance may use (contract exclusive_devices): the
+		// tunnel stopped and its key removed, checked, before the
+		// registration is forgotten (as clear_credentials does), and the
+		// instance's section removed last, after everything else: a delete
+		// that dies on the way leaves the instance for the next one to find
+		// and finish. Any failure keeps the record and the instance.
+		// The policy is the record's too, as for clear_credentials.
+		let exclusive = _registration.is_exclusive_res(res) || _registration.marked_exclusive(name);
+		let refused = null;
+		if (exclusive) {
+			let st = stop_tunnel_keep_guards(uci, iface);
+			if (!st.ok)
+				refused = { error: st.error + '; the instance and its registration are kept: delete again',
+					code: 'provider' };
+		}
+		let unreg = refused ? null : _registration.unregister(uci, res.ok ? res : null, name, function() {
 			// Remove stamped artifacts by enforcing the all-off state.
 			s.auto_routing = false;
 			s.killswitch = false;
@@ -1994,12 +2030,16 @@ function delete_instance(uci, name, wait_ms) {
 			uci.commit('burrow');
 			return { guard: guard };
 		}, true);
-		if (unreg.local.guard) {
-			_routing.settle_network();
+		if (exclusive && unreg && unreg.kept)
+			refused = { error: unreg.error.message + '; the instance is kept: delete again', code: unreg.error.code };
+		if (!refused) {
+			if (unreg.local.guard) {
+				_routing.settle_network();
+			}
+			_underlay.unpark(name);
 		}
-		_underlay.unpark(name);
 		restore_wan_default(snap);
-		return { ok: true, deleted: name, interface: iface };
+		return refused || { ok: true, deleted: name, interface: iface };
 	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (type(out.error) == 'object')
 		return { error: out.error.message, code: out.error.code };

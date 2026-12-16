@@ -136,6 +136,28 @@ function is_process_res(res) {
 	return type(res) == 'object' && C.tunnel_kind(res.caps) == 'process';
 }
 
+// Whether the resolved instance's provider declares its devices exclusive
+// (contract exclusive_devices).
+function is_exclusive_res(res) {
+	return type(res) == 'object' && C.exclusive_devices(res.caps);
+}
+
+// A registration's device as a message names it.
+function device_label(reg) {
+	return (type(reg.name) == 'string' && length(reg.name) && reg.name != reg.id)
+		? sprintf('%s (%s)', reg.id, reg.name) : reg.id;
+}
+
+// The answer to a record refused by its claim (record).
+function claim_refused(claim, reg) {
+	if (claim.holder != null)
+		return fail('invalid_input', sprintf('device %s is already used by instance %s', device_label(reg),
+			claim.holder));
+	return fail('provider', sprintf('the registration store holds an entry of %s whose owner cannot be told ' +
+		'(of another shape, or without a valid provider or account); device %s is not recorded', claim.unknown,
+		device_label(reg)));
+}
+
 // ── The store ────────────────────────────────────────────────────────────
 
 // { all } or { error }. A missing file is an empty store.
@@ -171,9 +193,10 @@ function store_lock() {
 	return l;
 }
 
-// Read-modify-write of the store under its lock. `fn(all)` changes `all`.
-// Returns true, or false when the store could not be read or written (it is
-// then left exactly as it was).
+// Read-modify-write of the store under its lock. `fn(all)` changes `all`,
+// or answers false to leave the store as it is (a write it refuses).
+// Returns true, or false when the store could not be read or written, or fn
+// refused (it is then left exactly as it was).
 function update(fn) {
 	let l = store_lock();
 	if (!l)
@@ -184,7 +207,8 @@ function update(fn) {
 			_common.log('registration store refused: ' + ld.error + '; it was left as it is');
 			return false;
 		}
-		fn(ld.all);
+		if (fn(ld.all) === false)
+			return false;
 		let ok = io.write_store(ld.all);
 		if (!ok)
 			_common.log('the registration store could not be written; the previous one is unchanged');
@@ -204,6 +228,15 @@ function read(instance) {
 	let ld = load_all();
 	let r = ld.all ? ld.all[n] : null;
 	return (type(r) == 'object' && type(r.registration) == 'object') ? r : null;
+}
+
+// Whether instance `instance`'s record was made under the exclusive-devices
+// policy (record): what clear and delete go by when its provider cannot be
+// loaded now. False for a store that cannot be read: its record cannot be
+// forgotten then either.
+function marked_exclusive(instance) {
+	let rec = read(instance);
+	return type(rec) == 'object' && rec.exclusive === true;
 }
 
 // Instance `instance`'s registration, read and checked: { state: 'absent'
@@ -234,14 +267,88 @@ function strip(registration) {
 	return reg;
 }
 
+// Whose store entry `o` is, as far as the store can tell: { none: true }
+// for one that holds no registration (an address reservation only), {
+// provider, account } for a registration, account null for one made before
+// accounts (no account field: the provider's own scope), or { unknown: true }
+// when that cannot be told: an entry of another shape, or a registration
+// whose provider or account field is missing or not what the core writes.
+function owner_of(o) {
+	if (type(o) != 'object' || (o.registration != null && type(o.registration) != 'object'))
+		return { unknown: true };
+	if (o.registration == null)
+		return { none: true };
+	if (type(o.provider) != 'string' || !_common.validate_provider_id(o.provider))
+		return { unknown: true };
+	if (exists(o, 'account') && !(type(o.account) == 'string' && _common.validate_account_id(o.account)))
+		return { unknown: true };
+	return { provider: o.provider, account: exists(o, 'account') ? o.account : null };
+}
+
+// The device identities store entry `o` holds: its registration's, and,
+// while a repair mark may still put an earlier registration of another
+// device back (pending.previous), that one's too, since the interface may
+// still carry it. [ { provider, account, id } ], or { unknown: true } when
+// an owner cannot be told (owner_of, for either).
+function identities_of(o) {
+	let ow = owner_of(o);
+	if (ow.unknown || ow.none)
+		return ow.unknown ? ow : [];
+	let out = [ { provider: ow.provider, account: ow.account, id: o.registration.id } ];
+	let prev = (type(o.pending) == 'object') ? o.pending.previous : null;
+	if (prev != null) {
+		let pw = owner_of(prev);
+		if (pw.unknown)
+			return pw;
+		if (!pw.none && prev.registration.id !== o.registration.id)
+			push(out, { provider: pw.provider, account: pw.account, id: prev.registration.id });
+	}
+	return out;
+}
+
+// The instance other than `n` whose record in `all` holds the device of
+// record `rec` (its provider, account and registration id), as its current
+// registration or one its repair mark may put back (identities_of): {
+// instance }, { instance, unknown: true } for an entry whose owner cannot be
+// told (owner_of), or null. A record of the same provider made before
+// accounts counts as unknown for an account's record: which account it was
+// made for cannot be told.
+function holder(all, n, rec) {
+	let id = rec.registration.id;
+	for (let other in sort(keys(all))) {
+		if (other == n)
+			continue;
+		let ids = identities_of(all[other]);
+		if (type(ids) == 'object')
+			return { instance: other, unknown: true };
+		for (let h in ids) {
+			if (h.provider != rec.provider)
+				continue;
+			if (h.account == null && rec.account != null)
+				return { instance: other, unknown: true };
+			if (h.account == (rec.account || null) && h.id === id)
+				return { instance: other };
+		}
+	}
+	return null;
+}
+
 // Store one instance's registration. The private key is stripped: the core
 // keeps it on the interface only. `pending` marks a record whose interface
 // write has not been confirmed yet (see the order above); `gen` is its
 // generation. The generation the interface last caught up with is kept.
 // `alloc_token`, for a process tunnel: its reservation (burrow.alloc
 // reserve) becomes active in the same write, when the record still holds
-// it. Bool.
-function record(instance, provider_id, registration, public_key, pending, gen, account, alloc_token) {
+// it. `claim`, for a provider whose devices are exclusive (contract
+// exclusive_devices): an object; the registration is refused when another
+// instance of the same provider and account holds a record of its device,
+// and `claim.holder` then names that instance (or `claim.unknown` an entry
+// whose owner cannot be told). Checked in the same locked write, so two
+// processes can never both record one device. Such a record is marked
+// `exclusive`, so the policy is known from the record when its provider can
+// no longer be loaded (burrow.apply clear_credentials, delete_instance).
+// Bool.
+function record(instance, provider_id, registration, public_key, pending, gen, account, alloc_token, claim) {
 	let n = _common.validate_instance(instance);
 	if (!n || type(registration) != 'object')
 		return false;
@@ -254,7 +361,16 @@ function record(instance, provider_id, registration, public_key, pending, gen, a
 		rec.pending = pending;
 	if (type(gen) == 'int')
 		rec.gen = gen;
+	if (type(claim) == 'object')
+		rec.exclusive = true;
 	return update(function(all) {
+		if (type(claim) == 'object') {
+			let held = holder(all, n, rec);
+			if (held != null) {
+				claim[held.unknown ? 'unknown' : 'holder'] = held.instance;
+				return false;
+			}
+		}
 		let old = all[n];
 		if (type(old) == 'object' && type(old.active_gen) == 'int')
 			rec.active_gen = old.active_gen;
@@ -338,12 +454,21 @@ function settle(instance, tag) {
 	});
 }
 
-// Put one instance's record back as it was (null = no record).
-function restore(instance, rec) {
+// Put one instance's record back as it was (null = no record). With
+// `claim` (record), a record holding a registration is put back only while
+// no other instance holds its device, checked in the same locked write.
+function restore(instance, rec, claim) {
 	let n = _common.validate_instance(instance);
 	if (!n)
 		return false;
 	return update(function(all) {
+		if (type(claim) == 'object' && type(rec) == 'object' && type(rec.registration) == 'object') {
+			let held = holder(all, n, rec);
+			if (held != null) {
+				claim[held.unknown ? 'unknown' : 'holder'] = held.instance;
+				return false;
+			}
+		}
 		if (rec == null)
 			delete all[n];
 		else
@@ -481,6 +606,29 @@ function ctx_opts(uci, res) {
 function same_owner(rec, res) {
 	return rec != null && res != null && res.provider != null && rec.provider == res.provider.id &&
 		(rec.account || null) == (res.s.account || null);
+}
+
+// A registration of the instance's own provider and account kept under a
+// provider that declares its devices exclusive now (one that adopted the
+// capability after it was made): the record is marked as record() marks it,
+// under the store's lock, before it is used, so the policy holds when the
+// provider can no longer be loaded. null, or a failure when the mark cannot
+// be written. Under the instance lock.
+function keep_marked(res, rec) {
+	if (!is_exclusive_res(res) || type(rec) != 'object' || rec.exclusive === true || !same_owner(rec, res))
+		return null;
+	let n = res.s.name, id = rec.registration.id;
+	let ok = update(function(all) {
+		let o = all[n];
+		if (type(o) != 'object' || type(o.registration) != 'object' || o.registration.id !== id)
+			return false;
+		o.exclusive = true;
+	});
+	if (!ok)
+		return fail('provider', 'the registration of ' + n + ' could not be marked as one of a device only it may ' +
+			'use; nothing else was done, and the next apply tries again');
+	rec.exclusive = true;
+	return null;
 }
 
 // The scope a record's instance secrets are in: its account's, or, for a
@@ -641,9 +789,28 @@ function repair(uci, res, iface, rec) {
 	// one goes through.
 	if (previous && p.stage == 'renew')
 		previous.renew_owed = true;
-	if (!(is_process_res(res) ? restore_keeping_alloc(name, previous) : restore(name, previous)))
+	// Exclusive devices: the record put back takes its device again. One
+	// that names another device than the mark's (a mark made before the
+	// provider declared the capability) is put back only while no other
+	// instance holds that device, in the same locked write; otherwise the
+	// mark stays, and clearing the instance resolves it.
+	let claim = null;
+	if ((is_exclusive_res(res) || rec.exclusive === true) && previous) {
+		previous.exclusive = true;
+		if (type(previous.registration) == 'object' && type(rec.registration) == 'object' &&
+		    previous.registration.id !== rec.registration.id)
+			claim = {};
+	}
+	if (!(is_process_res(res) ? restore_keeping_alloc(name, previous) : restore(name, previous, claim))) {
+		if (claim && (claim.holder != null || claim.unknown != null))
+			return fail('busy', sprintf('the registration of %s never reached the interface, and the device it ' +
+				'replaced, %s, cannot be given back: %s; clear the instance (Clear) to finish', name,
+				device_label(previous.registration), (claim.holder != null)
+					? 'instance ' + claim.holder + ' uses it now'
+					: 'the store holds an entry of ' + claim.unknown + ' whose owner cannot be told'));
 		return fail('provider', 'the registration of ' + name + ' never reached the interface, and the store ' +
 			'cannot be put back yet; tried again on the next tick');
+	}
 	if (p.stage == 'register' && same_owner(rec, res))
 		give_up(uci, res, rec.registration, 'the registration never reached the interface');
 	_common.log(sprintf('%s: a registration that never reached the interface was taken back; repaired', name));
@@ -779,12 +946,27 @@ function register_new(uci, res, iface) {
 		return fail('provider', 'the registration carries no usable private key');
 
 	let before = read(res.s.name);
+	let excl = is_exclusive_res(res);
+	// Exclusive devices: a record of the instance's own that the interface no
+	// longer has the key of is a clear that did not finish. Only its own
+	// device is registered again; another one would leave a record (and a
+	// repair mark) naming a device the instance gave up, so the clear is
+	// finished first.
+	if (excl && before && same_owner(before, res) && before.registration.id !== r.registration.id) {
+		give_up(uci, res, r.registration, sprintf('it still holds the registration of device %s',
+			device_label(before.registration)));
+		return fail('busy', sprintf('finish clearing this instance first (Clear again): its registration of ' +
+			'device %s is still recorded', device_label(before.registration)));
+	}
 	let mark = pending_mark('register', before);
 	let gen = next_gen(before);
+	let claim = excl ? {} : null;
 	if (!record(res.s.name, res.provider.id, r.registration, made ? made.public_key : r.registration.public_key,
-	    mark, gen, res.s.account)) {
-		give_up(uci, res, r.registration, 'the registration could not be stored');
-		return fail('provider', 'the registration could not be stored; nothing was changed');
+	    mark, gen, res.s.account, null, claim)) {
+		let refused = (claim && (claim.holder != null || claim.unknown != null)) ? claim_refused(claim, r.registration)
+			: null;
+		give_up(uci, res, r.registration, refused ? refused.error.message : 'the registration could not be stored');
+		return refused || fail('provider', 'the registration could not be stored; nothing was changed');
 	}
 	let snap = snapshot_iface(uci, iface);
 	if (!uci.get('network', iface))
@@ -834,6 +1016,9 @@ function renew(uci, res, held) {
 		if (rec && !same_owner(rec, res))
 			return fail('invalid_input', 'the registration of ' + res.s.name + ' was made on another account; ' +
 				'apply to register one on ' + (res.s.account || 'this account'));
+		let marked = keep_marked(res, rec);
+		if (marked)
+			return marked;
 		// The repair found the renewal it was marked for on the interface: it
 		// is done, and the next one is not due yet.
 		if (rd.repaired == 'kept' && rec)
@@ -854,6 +1039,13 @@ function renew(uci, res, held) {
 		let problems = r.ok ? C.validate_registration(r.registration, res.caps) : [];
 		if (length(problems))
 			r = fail('provider', 'the renewed registration is not usable: ' + problems[0]);
+		// Exclusive devices: a renewal is of the device the instance holds.
+		// One that answers another device is refused, so the record, the
+		// interface and any repair mark only ever name the device it held.
+		let excl = is_exclusive_res(res);
+		if (r.ok && excl && r.registration.id !== rec.registration.id)
+			r = fail('provider', sprintf('the renewal answered device %s, not the instance\'s device %s; the ' +
+				'previous registration stays', device_label(r.registration), device_label(rec.registration)));
 		if (!r.ok) {
 			// Said even when the renewal failed: the repair before it did happen.
 			if (rd.repaired)
@@ -873,9 +1065,13 @@ function renew(uci, res, held) {
 
 		let mark = (new_key || new_addrs) ? pending_mark('renew', rec) : null;
 		let gen = (new_key || new_addrs || new_dns) ? next_gen(rec) : rec.gen;
-		if (!record(res.s.name, res.provider.id, r.registration, rec.public_key, mark, gen, res.s.account))
+		let claim = excl ? {} : null;
+		if (!record(res.s.name, res.provider.id, r.registration, rec.public_key, mark, gen, res.s.account, null, claim)) {
+			if (claim && (claim.holder != null || claim.unknown != null))
+				return claim_refused(claim, r.registration);
 			return fail('provider', 'the renewal could not be stored; the previous registration stays and ' +
 				'the renewal is tried again');
+		}
 		let out = { ok: true, registration: strip(r.registration), key_changed: new_key || new_addrs,
 			addresses_changed: new_addrs, dns_changed: new_dns, gen: gen };
 		if (mark) {
@@ -912,6 +1108,10 @@ function renew(uci, res, held) {
 // `after()`, when given, removes the local half of the identity (the key on
 // the interface, the interface itself) inside the same lock; its result is
 // `local` in the answer. A `busy` answer has no `local`: nothing was done.
+// For a provider whose devices are exclusive (or a record marked so) the
+// caller has taken the key off the interface first (burrow.apply); a record
+// that cannot be forgotten then keeps its device and is said so (`kept`),
+// with nothing more done.
 function unregister(uci, res, instance, after, held) {
 	return with_instance(instance, function() {
 		let rec = read(instance);
@@ -927,7 +1127,9 @@ function unregister(uci, res, instance, after, held) {
 				out = { ok: true, retained: true, message: r.message };
 			}
 		}
-		forget(instance);
+		if (!forget(instance) && rec && (is_exclusive_res(res) || rec.exclusive === true))
+			return { ok: false, kept: true, error: { code: 'provider', message: 'the registration of ' + instance +
+				' could not be forgotten; it keeps its device until a clear or delete goes through' } };
 		if (rec && _common.validate_provider_id(rec.provider))
 			CTX.drop_instance_secrets(record_scope(rec), instance);
 		if (type(after) == 'function')
@@ -1005,6 +1207,9 @@ function ensure(uci, res, held) {
 		if (!rd.ok)
 			return rd;
 		let rec = rd.rec;
+		let marked = keep_marked(res, rec);
+		if (marked)
+			return marked;
 		if (is_process_res(res))
 			return ensure_process(uci, res, iface, rec);
 		if (rec && same_owner(rec, res) &&
@@ -1041,5 +1246,6 @@ return {
 	STORE, RENEW_MARGIN, IFACE_TAG, io, load_all, update, read, read_record, record, settle, mark_active, owe_routing, routing_done,
 	owed, restore, forget, restore_keeping_alloc, forget_registration, all, is_process_res, process_iface_written,
 	core_keypair,
-	with_instance, instance_lock_path, ensure, renew, unregister, renew_at, due, expired, same_owner
+	with_instance, instance_lock_path, ensure, renew, unregister, renew_at, due, expired, same_owner, is_exclusive_res,
+	marked_exclusive, owner_of, identities_of, keep_marked
 };

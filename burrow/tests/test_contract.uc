@@ -253,6 +253,31 @@ for (let f in C.CAPABILITY_FIELDS) {
 		'capabilities.mtu belongs to WireGuard providers');
 	delete proc.mtu;
 	clean('and one that declares none is still valid', C.validate_capabilities(proc));
+	// Devices that only one instance may use at a time: optional, a
+	// boolean when present, and a WireGuard provider's only.
+	c = copy(CAPS);
+	for (let v in [ true, false ]) {
+		c.exclusive_devices = v;
+		clean(sprintf('exclusive_devices %J is valid', v), C.validate_capabilities(c));
+	}
+	c.exclusive_devices = null;
+	clean('exclusive_devices null reads as absent', C.validate_capabilities(c));
+	for (let v in [ 'yes', 1, {} ]) {
+		c.exclusive_devices = v;
+		caught(sprintf('exclusive_devices %J is caught', v), C.validate_capabilities(c),
+			'capabilities.exclusive_devices must be a boolean when present');
+	}
+	proc.exclusive_devices = true;
+	caught('exclusive devices are refused on a process tunnel', C.validate_capabilities(proc),
+		'capabilities.exclusive_devices belongs to WireGuard providers');
+	delete proc.exclusive_devices;
+	c = copy(CAPS);
+	ok('a provider without the capability has no exclusive devices', C.exclusive_devices(c) === false);
+	c.exclusive_devices = true;
+	ok('one that declares it has', C.exclusive_devices(c) === true);
+	c.exclusive_devices = 'yes';
+	ok('a value that is not true is no declaration', C.exclusive_devices(c) === false);
+	ok('nor are capabilities that are not an object', C.exclusive_devices(null) === false);
 }
 
 // ── server ───────────────────────────────────────────────────────────────
@@ -443,6 +468,20 @@ clean('a registration is valid', C.validate_registration(REG, CAPS));
 	r.addresses = [ '10.2.0.2/32' ];
 	r.dns.v6 = [ 'fc00::1' ];
 	caught('an IPv6 resolver in a registration under ipv6 "none" is caught', C.validate_registration(r, c2), 'dns.v6');
+	// A provider whose devices are exclusive names the device of each
+	// registration: the core's record-time check compares those ids.
+	let cx = copy(CAPS);
+	cx.exclusive_devices = true;
+	r = copy(REG);
+	r.id = 'dev-7';
+	clean('a registration naming its device is valid for exclusive devices', C.validate_registration(r, cx));
+	for (let v in [ null, '' ]) {
+		r.id = v;
+		caught(sprintf('a registration with id %J is caught for exclusive devices', v), C.validate_registration(r, cx),
+			'capabilities.exclusive_devices is set, so the registration must name its device (id)');
+	}
+	r.id = null;
+	clean('without the capability a registration need not name its device', C.validate_registration(r, CAPS));
 }
 
 // ── results, errors, status, devices ─────────────────────────────────────

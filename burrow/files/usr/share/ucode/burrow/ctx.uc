@@ -1126,6 +1126,41 @@ function read_options(uci, provider, instance, account) {
 	return raw;
 }
 
+// The registrations the instances of account `account` (null: the
+// provider's own scope, records made without an account) of provider `id`
+// hold: [ { instance, id } ] by instance name, the device id null where a
+// registration names none; an instance whose repair mark may still put an
+// earlier registration of another device back holds that one too, listed
+// after its current one (burrow.registration identities_of). Only those two fields of a record leave the core.
+// null when the store cannot be read, or when an entry's owner cannot be
+// told (burrow.registration owner_of; for an account, also a record of this
+// provider from before accounts): "none" must not be the answer.
+function account_registrations(id, account) {
+	const R = require('burrow.registration');
+	let ld = R.load_all();
+	if (ld.error != null)
+		return null;
+	let out = [];
+	for (let name in sort(keys(ld.all))) {
+		// Its current registration and one a repair mark may still put back.
+		let ids = R.identities_of(ld.all[name]);
+		if (type(ids) == 'object')
+			return null;
+		for (let h in ids) {
+			if (h.provider != id)
+				continue;
+			// A record of this provider made before accounts: which account
+			// it was made for cannot be told.
+			if (h.account == null && account != null)
+				return null;
+			if (h.account != (account || null))
+				continue;
+			push(out, { instance: name, id: (type(h.id) == 'string' && length(h.id)) ? h.id : null });
+		}
+	}
+	return out;
+}
+
 // ── The context ──────────────────────────────────────────────────────────
 
 // opts: {
@@ -1200,6 +1235,13 @@ function make(opts) {
 		},
 		secrets: make_store(key, null, opts, log),
 		instance_secrets: (instance != null) ? make_store(key, instance, opts, log) : null,
+		// Which device ids the instances of this account and provider hold
+		// registrations for: [ { instance, id } ], from the core's
+		// registration store, read only. null when the store cannot be read
+		// or holds an entry whose owner cannot be told: never read as none.
+		account_registrations: function() {
+			return account_registrations(id, account);
+		},
 		lock: function(name, max_age, fn) {
 			if (type(name) != 'string' || !match(name, /^[a-z0-9_]{1,32}$/) || type(fn) != 'function')
 				return { ok: false, error: { code: 'invalid_input', message: 'lock: a name and a function are required' } };

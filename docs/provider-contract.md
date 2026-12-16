@@ -166,8 +166,8 @@ runtime tripwires (§18) for the routes it can observe.
 
 `capabilities` is a plain object. The provider states every field. None of
 them has a default, so a missing field is a defect, not an implied "no". The
-exceptions are `servers_scope`, `tiered`, `tunnel`, `pooled` and `mtu`, added
-in version 2: they are optional and their absence means the default given
+exceptions are `servers_scope`, `tiered`, `tunnel`, `pooled`, `mtu` and
+`exclusive_devices`, added in version 2: they are optional and their absence means the default given
 below. `validate_capabilities()` checks all of them.
 
 | field | type | meaning | what the core and UI do with it |
@@ -182,8 +182,9 @@ below. `validate_capabilities()` checks all of them.
 | `servers_scope` | `'provider' \| 'account'`, optional (default `'provider'`) | Whose list `fetch_servers` returns. `'provider'`: the same servers for every account of the service. `'account'`: each account has its own (the generic WireGuard provider: the configurations imported into it). | `'provider'`: one list per provider, shared by all its accounts and fetched with one of them (§7). `'account'`: one list per account, fetched in that account's context. |
 | `tiered` | bool, optional (default `false`) | Whether the service's plans differ in which servers they may use. A tiered provider puts `tier` on every server (§7) and reports the account's `tier` in `account_info` (§6.5), which it must therefore have. Not with `servers_scope: 'account'`. | Each account is offered and selects only the servers its plan includes (`Server.tier <= account tier`); an account whose tier was never read gets the tier-0 servers only, and an error never widens a known tier. Without `tiered` there is no such filter, whatever fields happen to be on the servers. |
 | `pooled` | bool, optional (default `false`) | Whether a server stands for its whole location: behind its address is a pool the service balances itself, as its own apps present one location. Such a provider lists one server per city in each hop mode (`validate_servers`). | The page counts locations rather than servers (cities in a country, none on a city), offers no specific server for a new choice and shows one an instance already has pinned, so it can switch back; rotation moves between the chosen locations, and with one location there is nothing to rotate. The core selects, pins and rotates as for any provider. |
-| `tunnel` | `{ kind: 'wireguard' }` or `{ kind: 'process', engine }`, optional (default `{ kind: 'wireguard' }`) | What carries the traffic. `'wireguard'`: a WireGuard interface and peer. `'process'`: a supervised userspace engine on a TUN the core owns. `engine` names one of the engines the core drives (`contract.ENGINES`: `trusttunnel`). A process tunnel has no `key_source`, no hop mode with `entry: 'select'`, no `dns` variant `from_registration`, `ipv6: 'none'`, `device_limit: null` and no `mtu`. | `'wireguard'`: everything in §8 and §9. `'process'`: the provider answers `tunnel()` and `credentials()` instead of `peer()` (§9.1); the core renders the engine's configuration from them and owns routing, the kill switch and DNS as for WireGuard. |
+| `tunnel` | `{ kind: 'wireguard' }` or `{ kind: 'process', engine }`, optional (default `{ kind: 'wireguard' }`) | What carries the traffic. `'wireguard'`: a WireGuard interface and peer. `'process'`: a supervised userspace engine on a TUN the core owns. `engine` names one of the engines the core drives (`contract.ENGINES`: `trusttunnel`). A process tunnel has no `key_source`, no hop mode with `entry: 'select'`, no `dns` variant `from_registration`, `ipv6: 'none'`, `device_limit: null`, no `mtu` and no `exclusive_devices`. | `'wireguard'`: everything in §8 and §9. `'process'`: the provider answers `tunnel()` and `credentials()` instead of `peer()` (§9.1); the core renders the engine's configuration from them and owns routing, the kill switch and DNS as for WireGuard. |
 | `mtu` | int 1280..1500, optional (default absent) | The MTU the service expects its WireGuard tunnels to run with. Only a WireGuard provider may state it: the MTU of a process tunnel's TUN is the core's. | An instance whose `option mtu` is empty runs with this value. The core writes it to the interface as it writes a value of the instance's own, on apply and on rotation; a value the instance has set wins, and the instance's own option is never written. The page shows it as what an empty field means, and its recommendation for the WAN never exceeds it. Once a provider stops stating it (after an upgrade), the instance's next apply removes the option. |
+| `exclusive_devices` | bool, optional (default `false`) | Whether one of the account's devices may serve only one instance at a time: the service ties a device to one tunnel (one key, one set of addresses), so two instances on one device would take each other's place. Only a WireGuard provider may state it. Every registration then names its device (`id`, §8.2). | The core never records one device id for two instances of the same account (§8.2): a first registration or renewal naming a device another instance holds is refused with `invalid_input`, given up again, and nothing reaches the interface. A renewal must answer the device it renews. Clearing or deleting an instance takes its tunnel down and its key off the interface, each step checked, before its registration is forgotten (§8.3); `remove_device` is refused with `busy` while an apply runs (§8.4). The provider reads which devices are held with `ctx.account_registrations()` (§5). A provider should declare it from its first version: when one adopts it later, the core marks each existing registration as it keeps or records it under the capability, and a registration that has passed through neither keeps the old clear and delete until it does. |
 | `features` | array of ids | Server feature tags this provider may put in `Server.features` (`p2p`, `streaming`, `free`, `owned`, …). | Filter chips and badges in the server list, labelled by the plugin. The core never acts on a feature. Anything that changes behaviour must be a hop mode or a capability. |
 | `options` | array of option declarations | Provider-specific UCI options (§11). | The core reads, type-checks and passes them as `ctx.options`. The plugin renders them in "provider settings". |
 
@@ -232,6 +233,7 @@ fake provider does, so the suite has to get this right).
 | `ctx.now()` | function → int | The clock in epoch seconds. Use it instead of `time()`, so tests can move it. |
 | `ctx.owner()` | function → `{ boot_id, pid, starttime }` | The process making this call: the boot it runs in, its pid and that process's start time. For a provider that records who holds a request of its own in flight, so that another process can tell a live holder from one that is gone. Not secret. |
 | `ctx.owner_alive(owner)` | function → bool | Whether a process recorded by `ctx.owner()` still runs: the same boot, and its pid held by the process that started at the recorded time. A reboot or an exited process makes it false. When the router offers no boot id it answers true, so a holder is never declared dead on a guess: keep a deadline of your own as well. The rule is the one the core keeps for its own reservations. |
+| `ctx.account_registrations()` | function → array or null | Which device ids this account's instances of this provider hold registrations for: `[ { instance, id } ]`, sorted by instance, `id` null for a registration that names none. Read from the core's registration store, read only, no network; nothing else of a registration is given. `[]` when there are none, **null when the store cannot be read** or holds an entry whose owner cannot be told (one of another shape, a registration without a valid provider or account, or, for an account, a record of this provider from before accounts): never read that as "none", refuse what depends on it. An instance whose repair mark may still put back an earlier registration of another device is listed with that device as well, since its interface may still hold it. Available in account and instance contexts. For a provider whose devices are exclusive (§4) the core enforces what this shows; the provider uses it to tell the user which devices are free. |
 | `ctx.random(nbytes)` | function → string or null | `nbytes` (1 to 256) bytes from the kernel's random generator, as a string, or null when the count is not one or none can be had. For identities that must not repeat across callers (a session identity, a request id): ucode's `math.rand` is seeded from the clock alone, so two processes started in the same millisecond draw the same numbers. A provider that gets null goes without, rather than falling back to `math.rand`. Not for keys: those come from `ctx.exec`'s tools. |
 | `ctx.exec(argv, stdin)` | function → `{ code, stdout, error? }` | Runs a **local** tool for computation the core does not provide. No shell interprets anything the provider passes: the command line is one of the fixed lists below, each word quoted, and `stdin` (at most 256 KiB) reaches the tool from a 0600 file on the run directory (tmpfs), deleted when the tool exits; `stdout` comes back byte for byte. This is a **runtime boundary the core enforces**. Only these exact argument lists run (`contract.EXEC_ALLOW`, checked by `contract.validate_exec()` on every call): `openssl genpkey -algorithm ED25519` (new key, PEM on stdout) · `openssl pkey -pubout` (PEM private on stdin → PEM public) · `openssl pkey -outform DER` (PEM private → PKCS#8 DER; the seed is its last 32 bytes) · `openssl pkey -inform DER -pubout` (DER rebuilt from the seed → PEM public) · `openssl dgst -sha512 -binary` (seed → SHA-512) · `wg genkey` · `wg pubkey`. Every form reads stdin and writes stdout, so no file can be read or written: openssl's `-in`, `-out`, `-config`, `-engine`, `-pass file:` and its positional file arguments are refused, and so is any other order or extra flag. The tool is named bare (no path). Base64 and byte slicing are done in ucode, which is why `openssl enc` is not on the list. A refused command does not run and answers `code: 126` with the reason in `error`. Shells, `uci`, `ubus`, `ip`, `wg set` and anything that writes configuration or uses the network are therefore impossible. Secrets go through `stdin`, **never through `argv`** (argv is visible to every user in `ps`), and the suite fails a provider that puts one there. A pipeline such as Proton's `openssl … \| openssl dgst` becomes chained calls, each step's `stdout` passed to the next as `stdin`. Extending the allow-list is a contract change (§14). |
 
@@ -591,7 +593,7 @@ never calls `register_key` while choosing a server.
 | `public_key` | WireGuard key | no | Informational. |
 | `addresses` | array of `address/prefix`, non-empty, at least one IPv4 | yes | The tunnel addresses for the interface: Proton's fixed `10.2.0.2/32` + `fd54:…:2/128`, Nord's `10.5.0.2/16`, Mullvad's per-device `/32` + `/128`. **The core persists them.** Mullvad does not return them again when listing devices. |
 | `dns` | `{ v4: [..], v6?: [..] }` | when a `dns` variant has `from_registration` | Resolvers bound to this registration. |
-| `id` | string | no | Provider handle: certificate serial, device id. Used by `unregister_key` and for matching devices to instances. |
+| `id` | string | iff `exclusive_devices` | Provider handle: certificate serial, device id. Used by `unregister_key` and for matching devices to instances. With `exclusive_devices` it names the device, and the core compares it (below). |
 | `name` | string | no | Device name as the service shows it. |
 | `expires_at` | int | no | When the registration stops working. |
 | `refresh_at` | int, ≤ `expires_at` | no | When the provider wants it renewed (Proton `RefreshTime`). |
@@ -602,6 +604,34 @@ root-only state. It schedules a renewal at `refresh_at`, or a margin before
 core decides the order: Proton's rule *register before persisting the key* is
 now core policy for every provider. A failed registration never leaves an
 orphaned key on the interface.
+
+**Exclusive devices** (`capabilities.exclusive_devices`). When the core
+records a registration, under the lock of its registration store, it refuses
+one whose `id` another instance of the same provider and account already
+holds: `invalid_input` "device … is already used by instance …". The
+registration is then given up (`unregister_key`), as any that cannot be
+stored, and nothing is written to the interface. An entry whose owner the
+store cannot tell (see `ctx.account_registrations()`, §5) refuses it too
+(`provider`): an unknown owner is never taken for another one. The record
+is marked as made under this policy, so the core keeps to it when the
+provider can no longer be loaded (§8.3). Two processes recording the
+same device at once end with one record. The instance's own record does not
+count against it, so a renewal passes. Further:
+- A renewal (`prev` given) must answer `prev.id`. One that answers another
+  device is refused (`provider`); the previous registration and the
+  interface stay.
+- An instance whose registration is still recorded while its key is no longer
+  on the interface (a clear that did not finish) is registered again only on
+  the device it holds. A registration naming another device is given up and
+  answered `busy` "finish clearing this instance first": clearing it again
+  completes the clear, and the next apply registers the new device.
+- So the core's records, and any repair mark of an unfinished write, only
+  ever name the device an instance held.
+- A repair mark left from before the provider declared the capability may
+  still name another device to come back. The repair gives it back only
+  while no other instance holds it, checked under the store's lock;
+  otherwise it answers `busy` and the mark stays until the instance is
+  cleared.
 
 ### 8.3 `unregister_key(ctx, registration)` → result
 
@@ -614,6 +644,17 @@ orphaned key on the interface.
   provider shortens it to minutes.
 - With nothing to remove, it is a no-op (Nord).
 - Failure is logged, but it does not block the deletion.
+- **Exclusive devices** (§4): before it forgets the registration, the core
+  takes the tunnel down and removes the key, the addresses and the peer from
+  the interface, committing that and reloading netifd, each step checked. A
+  step that fails keeps the registration (its device stays taken) and the
+  clear or delete answers the error, to be tried again; so does a forget the
+  store cannot write. A delete removes the instance's configuration last, so
+  one that stopped on the way is finished by the next. The same holds for a
+  registration recorded under this policy whose provider cannot be loaded
+  any more (its package removed or broken): the policy is read from the
+  record. The device's own
+  removal is the provider's (`unregister_key` may well retain it).
 
 ### 8.4 Device limit
 
@@ -624,7 +665,13 @@ When `capabilities.device_limit` is set:
   other routers). The core marks which belong to which instance by matching
   `id` against its stored registrations.
 - `remove_device(ctx, id)` (the context's account) → result. Frees a slot. The UI
-  offers it after a `device_limit` error.
+  offers it after a `device_limit` error. For a provider whose devices are
+  exclusive (§4) the core calls it only while no apply runs: it holds the
+  apply lock for the call (tried without waiting) besides the write lock of
+  every changing rpc method. While an apply runs the call is answered `busy`
+  "an apply is running" without reaching the provider, and while it runs no
+  apply starts. A device becomes an instance's only in an apply, so the
+  provider can decide on the account's registrations as it reads them.
 - `register_key` on a full account → `error.code = 'device_limit'`.
 - The suite checks that a renewal (`prev` given) leaves the account's device
   set exactly as it was (same ids, same count), on a normal account and on a
@@ -1087,6 +1134,7 @@ as a build-only dependency.
 | 2 | `ctx.random(nbytes)` (§5). Additive: a provider that does not call it is unchanged, so the version stays. |
 | 2 | Optional `capabilities.pooled` (§4): a server that stands for its location, one per city. Additive: a provider that does not set it is unchanged, so the version stays. |
 | 2 | Optional `capabilities.mtu` (§4): the MTU a WireGuard provider's service expects, which an instance with no `mtu` of its own runs with. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores it (the instance then runs with the system default), so a provider that depends on it names the core version it needs. |
+| 2 | Optional `capabilities.exclusive_devices` (§4) and `ctx.account_registrations()` (§5): a device serves one instance at a time, enforced when a registration is recorded (§8.2), on clear and delete (§8.3) and around `remove_device` (§8.4); a registration of such a provider names its device. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores the capability and has no `ctx.account_registrations()`, so a provider that depends on them names the core version it needs. |
 
 ## 15. What the core guarantees
 

@@ -317,6 +317,13 @@ function tunnel_kind(caps) {
 	return 'wireguard';
 }
 
+// Whether a provider's devices are exclusive (capabilities.exclusive_devices):
+// a registration names its device (id), and no two instances of one account
+// may hold the same one. Only true declares it.
+function exclusive_devices(caps) {
+	return type(caps) == 'object' && caps.exclusive_devices === true && tunnel_kind(caps) == 'wireguard';
+}
+
 // The functions a provider with these capabilities must export.
 function required_functions(caps) {
 	if (tunnel_kind(caps) != 'process')
@@ -398,6 +405,8 @@ function validate_tunnel_cap(c, out) {
 				push(out, 'capabilities.dns "' + d.id + '": a process tunnel has no registration to take resolvers from (from_registration)');
 	if (c.ipv6 != null && c.ipv6 != 'none')
 		push(out, 'capabilities.ipv6 must be "none" for a process tunnel: tunnel IPv6 is not supported');
+	if (c.exclusive_devices != null)
+		push(out, 'capabilities.exclusive_devices belongs to WireGuard providers; a process tunnel has no device');
 	if (c.device_limit != null)
 		push(out, 'capabilities.device_limit must be null for a process tunnel: it has no device slots');
 	if (c.mtu != null)
@@ -594,6 +603,11 @@ function validate_capabilities(c) {
 		push(out, 'capabilities.tiered applies to a list shared among accounts; servers_scope is "account"');
 	if (c.pooled != null && !is_bool(c.pooled))
 		push(out, 'capabilities.pooled must be a boolean when present');
+	// Devices only one instance may use at a time: the core never lets two
+	// instances of one account record the same device id
+	// (exclusive_devices()).
+	if (c.exclusive_devices != null && !is_bool(c.exclusive_devices))
+		push(out, 'capabilities.exclusive_devices must be a boolean when present');
 	// The MTU a WireGuard provider's service expects: what an instance
 	// without one of its own runs with (burrow.instance fit). Only an
 	// integer in the range option mtu accepts, so nothing else (a string
@@ -1091,6 +1105,8 @@ function validate_registration(r, caps) {
 			push(out, 'registration.' + f + ' must be a positive epoch timestamp when present');
 	if (is_int(r.expires_at) && is_int(r.refresh_at) && r.refresh_at > r.expires_at)
 		push(out, 'registration.refresh_at lies after registration.expires_at');
+	if (exclusive_devices(caps) && !(is_text(r.id) && length(r.id)))
+		push(out, 'capabilities.exclusive_devices is set, so the registration must name its device (id)');
 	if (type(caps) == 'object') {
 		if (caps.key_source == 'provider' && r.private_key == null)
 			push(out, 'capabilities.key_source is "provider", so the registration must carry private_key');
@@ -1393,7 +1409,7 @@ return {
 	CONTRACT_VERSION, REQUIRED_FUNCTIONS, OPTIONAL_FUNCTIONS, CAPABILITY_FIELDS, SERVERS_SCOPES,
 	LOGIN_TYPES, IPV6_KINDS, KEY_SOURCES, ENTRY_KINDS, OPTION_TYPES, OPTION_SCOPES,
 	DEVICE_CODE_STEPS, TUNNEL_KINDS, PROCESS_FUNCTIONS, ENGINES, TUNNEL_FIELDS,
-	tunnel_kind, required_functions, foreign_function, engine, register_engine,
+	tunnel_kind, exclusive_devices, required_functions, foreign_function, engine, register_engine,
 	validate_tunnel, validate_credentials, validate_device_code_next, validate_form, encode_form,
 	RPC_ACCESS, ERROR_CODES, MAX_TEXT, MAX_RAW,
 	EXEC_ALLOW, FORBIDDEN_MODULES, FORBIDDEN_CALLS, validate_exec, validate_source,
