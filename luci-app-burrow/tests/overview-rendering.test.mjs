@@ -22,7 +22,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadView, makeCtx, findOneClass, text,
+import { loadView, makeCtx, findOneClass, findAllClass, text,
 	htmlAssignments, El } from './luci-harness.mjs';
 import * as F from './fixtures.mjs';
 
@@ -459,4 +459,154 @@ test('the refresh asks for the server list of the instance\'s account', async ()
 	ctx.handleRefreshLocations = (aid) => { asked.push(aid); return Promise.resolve(); };
 	await ctx.refreshCache({ target: El('button', {}) });
 	assert.deepEqual(asked, [ F.AID ]);
+});
+
+// ── the MTU row ─────────────────────────────────────────────────────────
+//
+// A provider may declare the MTU its service expects (capabilities.mtu). The
+// field left empty then means that value, which the core writes to the
+// interface, and what the page recommends for the WAN never exceeds it.
+// Without the capability the row is what it always was.
+
+const MTU_HINT = { mtu: 1320 };
+const LOWER_IT = 'Lower it if sites hang or throughput is poor; LTE and 5G often need less.';
+
+function mtuRow(capsOver, routing, uci) {
+	const view = loadView({ uci: F.uciWith(uci || {}) });
+	const ctx = F.ctxWith(view.spec, { status: { provider: F.PID, account: F.AID, routing: routing || {} } },
+		F.record({ caps: F.caps(capsOver) }));
+	const root = ctx.buildAdvanced();
+	const row = findAllClass(root, 'cbi-value').find((r) => text(r.children[0]) === 'MTU');
+	if (!row)
+		throw new Error('the Advanced panel has no MTU row');
+	const use = findAllClass(row, 'cbi-button').filter((b) => b.tag === 'button')
+		.find((b) => text(b) === 'Use recommended') || null;
+	return { ctx, row, input: ctx.refs.mtu, use,
+		desc: findAllClass(row, 'cbi-value-description').map(text).join(' ') };
+}
+
+test('the MTU row: a provider expecting 1320 on a WAN of 1500', () => {
+	const { input, use, desc } = mtuRow(MTU_HINT, { wan_mtu: 1500, recommended_mtu: 1420 });
+	assert.equal(input.attrs.placeholder, '1320', 'the placeholder is what an empty field means');
+	assert.ok(use, 'the WAN still has a recommendation to offer');
+	use.attrs.click(EV);
+	assert.equal(input.value, 1320, 'the recommendation does not exceed what the provider expects');
+	assert.equal(desc, 'Recommended 1320 for your WAN (MTU 1500). Empty means 1320, the value this provider ' +
+		'expects. ' + LOWER_IT);
+});
+
+test('the MTU row: a provider expecting 1320 on a WAN of 1380', () => {
+	const { input, use, desc } = mtuRow(MTU_HINT, { wan_mtu: 1380, recommended_mtu: 1300 });
+	assert.equal(input.attrs.placeholder, '1320', 'an empty field still means the provider\'s value');
+	assert.ok(use);
+	use.attrs.click(EV);
+	assert.equal(input.value, 1300, 'a WAN that needs less gets less');
+	assert.equal(desc, 'Recommended 1300 for your WAN (MTU 1380). Empty means 1320, the value this provider ' +
+		'expects. ' + LOWER_IT);
+});
+
+test('the MTU row: a provider expecting more than the WAN\'s recommendation', () => {
+	const { input, use, desc } = mtuRow({ mtu: 1500 }, { wan_mtu: 1500, recommended_mtu: 1420 });
+	assert.equal(input.attrs.placeholder, '1500');
+	assert.ok(use);
+	use.attrs.click(EV);
+	assert.equal(input.value, 1420, 'the recommendation stays the WAN\'s');
+	assert.equal(desc, 'Recommended 1420 for your WAN (MTU 1500). Empty means 1500, the value this provider ' +
+		'expects. ' + LOWER_IT);
+});
+
+// What a hinted provider is recommended is the WAN's own figure: its MTU
+// less 80, never below the IPv6 minimum and never more than the hint. The
+// core's recommended_mtu stops at 1420, the ceiling of the system default,
+// which is no ceiling for a provider that expects more.
+
+test('the MTU row: a provider expecting 1500 on a WAN of 1600', () => {
+	const { input, use, desc } = mtuRow({ mtu: 1500 }, { wan_mtu: 1600, recommended_mtu: 1420 });
+	assert.equal(input.attrs.placeholder, '1500');
+	assert.ok(use);
+	use.attrs.click(EV);
+	assert.equal(input.value, 1500, '1600 less 80 leaves room for the 1500 the provider expects');
+	assert.equal(desc, 'Recommended 1500 for your WAN (MTU 1600). Empty means 1500, the value this provider ' +
+		'expects. ' + LOWER_IT);
+});
+
+test('the MTU row: a provider expecting 1320 on a WAN of 1600', () => {
+	const { input, use } = mtuRow(MTU_HINT, { wan_mtu: 1600, recommended_mtu: 1420 });
+	assert.equal(input.attrs.placeholder, '1320');
+	assert.ok(use);
+	use.attrs.click(EV);
+	assert.equal(input.value, 1320, 'the WAN would allow more than the provider expects');
+});
+
+test('the MTU row: what a hinted provider is recommended comes from the WAN MTU, not from the capped figure', () => {
+	const { input, use } = mtuRow({ mtu: 1500 }, { wan_mtu: 1600, recommended_mtu: 1300 });
+	assert.ok(use);
+	use.attrs.click(EV);
+	assert.equal(input.value, 1500, 'a button press writes the figure derived from the WAN MTU');
+});
+
+test('the MTU row: a WAN whose MTU less 80 is below the IPv6 minimum', () => {
+	// The floor is the one every provider gets (routing.recommend_mtu): 1280.
+	for (const hint of [ 1320, 1500 ]) {
+		const r = mtuRow({ mtu: hint }, { wan_mtu: 1300, recommended_mtu: 1280 });
+		assert.ok(r.use);
+		r.use.attrs.click(EV);
+		assert.equal(r.input.value, 1280, 'hint ' + hint);
+		assert.equal(r.desc, 'Recommended 1280 for your WAN (MTU 1300). Empty means ' + hint +
+			', the value this provider expects. ' + LOWER_IT);
+	}
+	const plain = mtuRow({}, { wan_mtu: 1300, recommended_mtu: 1280 });
+	plain.use.attrs.click(EV);
+	assert.equal(plain.input.value, 1280, 'and a provider without a hint gets the same floor');
+});
+
+test('the MTU row: a WAN whose figure lies between the floor and the 1420', () => {
+	const { input, use } = mtuRow({ mtu: 1500 }, { wan_mtu: 1400, recommended_mtu: 1320 });
+	assert.ok(use);
+	use.attrs.click(EV);
+	assert.equal(input.value, 1320);
+});
+
+test('the MTU row: set to what is recommended for the WAN, with a provider that expects the same', () => {
+	const { row, input, use, desc } = mtuRow(MTU_HINT, { wan_mtu: 1500, recommended_mtu: 1420 }, { mtu: '1320' });
+	assert.equal(use, null, 'nothing left to offer');
+	assert.match(text(row), /recommended value/);
+	assert.equal(input.attrs.placeholder, '1320');
+	assert.equal(desc, 'This is the recommended MTU for your WAN (MTU 1500). Empty means 1320, the value this ' +
+		'provider expects.');
+});
+
+test('the MTU row: a provider expecting 1320 while the WAN\'s MTU is unknown', () => {
+	const { input, use, desc } = mtuRow(MTU_HINT, {});
+	assert.equal(input.attrs.placeholder, '1320');
+	assert.equal(use, null, 'with no WAN MTU there is no recommendation, as without a hint');
+	assert.equal(desc, 'WireGuard interface MTU. Empty means 1320, the value this provider expects.');
+});
+
+test('the MTU row: a provider that declares no MTU is as it was', () => {
+	let r = mtuRow({}, { wan_mtu: 1500, recommended_mtu: 1420 });
+	assert.equal(r.input.attrs.placeholder, '1420');
+	assert.ok(r.use);
+	r.use.attrs.click(EV);
+	assert.equal(r.input.value, 1420);
+	assert.equal(r.desc, 'Recommended 1420 for your WAN (MTU 1500). Empty means the default (1420). ' + LOWER_IT);
+	r = mtuRow({}, { wan_mtu: 1500, recommended_mtu: 1420 }, { mtu: '1420' });
+	assert.equal(r.use, null);
+	assert.match(text(r.row), /recommended value/);
+	assert.equal(r.desc, 'This is the recommended MTU for your WAN (MTU 1500). Empty means the system default (1420).');
+	r = mtuRow({}, {});
+	assert.equal(r.input.attrs.placeholder, '1420');
+	assert.equal(r.use, null);
+	assert.equal(r.desc, 'WireGuard interface MTU. Empty means the system default (1420).');
+	assert.doesNotMatch(mtuRow({}, {}).desc, /provider expects/,
+		'the page never speaks of a value the provider expects when it declares none');
+});
+
+test('the MTU row: a process tunnel keeps its own default, whatever its capabilities say of an MTU', () => {
+	const { input, use, desc } = mtuRow({ tunnel: { kind: 'process', engine: 'trusttunnel' }, mtu: 1320 },
+		{ wan_mtu: 1500, recommended_mtu: 1420 });
+	assert.equal(input.attrs.placeholder, '1280');
+	assert.equal(use, null);
+	assert.doesNotMatch(desc, /provider expects/);
+	assert.match(desc, /1280 by default for this provider/);
 });

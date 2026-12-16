@@ -87,6 +87,46 @@ function config(sections) {
 		I.resolve(cursor(), 'main').ok === false);
 }
 
+// ── the MTU a provider's service expects ─────────────────────────────────
+// capabilities.mtu is what an instance without an MTU of its own runs with.
+// An MTU of the instance's own wins, a value that is no MTU reads as none
+// and is filled like nothing, and a provider that declares none leaves the
+// setting as it was loaded. Nothing of this is written back to the config.
+{
+	const _common = require('burrow.common');
+	const hinted = I.provider('fakemtu').provider, plain = I.provider('local').provider;
+	// The same provider without the hint.
+	const bare = { ...hinted, capabilities: { ...hinted.capabilities } };
+	delete bare.capabilities.mtu;
+	let settings = function(opts) {
+		return _common.load_settings(config({ main: { '.type': 'instance', provider: 'local', interface: 'burrow',
+			...opts } }), 'main');
+	};
+	let fitted = function(opts, prov) {
+		let out = I.fit(settings(opts), prov || hinted);
+		return (out.ok === true) ? out.s.mtu : out;
+	};
+	check('the provider\'s MTU fills an instance without one', fitted({}) == 1320);
+	check('an MTU of the instance\'s own wins', fitted({ mtu: '1400' }) == 1400);
+	check('the lowest and the highest value of its own win too',
+		fitted({ mtu: '1280' }) == 1280 && fitted({ mtu: '1500' }) == 1500);
+	check('a stored value that is no MTU reads as none, and the provider\'s fills it', fitted({ mtu: '9999' }) == 1320);
+	check('a provider that declares no MTU leaves none', fitted({}, plain) == null);
+	check('and keeps one of the instance\'s own', fitted({ mtu: '1400' }, plain) == 1400);
+	check('and the hint changes nothing else in the settings',
+		sprintf('%J', I.fit(settings({ mtu: '1400' }), hinted).s) == sprintf('%J', I.fit(settings({ mtu: '1400' }), bare).s));
+	let loaded = settings({});
+	let before = sprintf('%J', global.MOCK_UCI);
+	I.fit(loaded, hinted);
+	check('the configuration itself is not written', sprintf('%J', global.MOCK_UCI) == before);
+	// An instance that does not fit its provider gets its settings back as
+	// they were loaded: the hint is no reason to change them.
+	let refused = I.fit(settings({ hop_mode: 'tor' }), hinted);
+	check('a hop mode that is not offered is not runnable, and its settings stay as loaded',
+		refused.ok === false && refused.runnable === false && index(refused.error, 'tor') >= 0 && refused.s.mtu == null,
+		sprintf('%J', refused));
+}
+
 // ── the peer on the interface is the provider's ──────────────────────────
 // And for a hop mode whose entry the core selects: entered at a different
 // server, forwarded on the exit's hop port, with the exit's key.

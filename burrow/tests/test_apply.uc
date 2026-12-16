@@ -7,7 +7,8 @@
 // and nothing else in the suite would notice.
 //
 // Only offline paths are exercised: the instance under test has no provider,
-// so apply() refuses it as not runnable without touching the network.
+// so apply() refuses it as not runnable without touching the network; the
+// one provider-driven apply at the end gets its answers from the curl stub.
 
 'use strict';
 
@@ -15,7 +16,8 @@
 // provider's account <provider>1 (mocks/uci.uc, MOCK_UCI_ADOPT).
 global.MOCK_UCI_ADOPT = true;
 
-import { readfile, unlink, stat, open } from 'fs';
+import { readfile, writefile, unlink, stat, open, mkdir, rmdir } from 'fs';
+import { cursor } from 'uci';
 const _common = require('burrow.common');
 const _apply = require('burrow.apply');
 const APPLY_STATUS_FILE = _common.APPLY_STATUS_FILE,
@@ -239,6 +241,114 @@ const DEAD_PID = 1073741824;
 
 	_common.release_lock(token);
 	unlink(APPLY_STATUS_FILE);
+}
+
+// 7. The MTU a provider's service expects (capabilities.mtu). An instance
+//    without an MTU of its own gets it on its interface, one with an MTU of
+//    its own keeps that, and once the provider's package no longer declares
+//    it (an upgrade) the next apply takes the option away again. Driven
+//    through the fake provider with the hint (fixtures/loader, 'fakemtu'),
+//    its API answered by the suite's curl stub.
+{
+	const HERE = replace(sourcepath(), /\/[^\/]+$/, '');
+	push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/*.uc');
+	push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
+	const I = require('burrow.instance');
+	const P = require('burrow.provider');
+	const R = require('burrow.registration');
+	const RT = require('burrow.routing');
+	const SV = loadfile(HERE + '/fixtures/servers.uc')();
+	const API = loadfile(HERE + '/fixtures/fake_api.uc')();
+	const RUN = getenv('BURROW_RUN_DIR');
+	const STATE = getenv('BURROW_STATE_DIR');
+
+	// The fake provider's API: a session, and the device a registration makes.
+	mkdir(RUN + '/curl-responses');
+	let answer = function(key, status, body) {
+		writefile(RUN + '/curl-responses/' + key, status + '\n' + sprintf('%J', body) + '\n');
+	};
+	answer('session', 200, { session: 'S-1-Hx8Ke2Lr5Mv7Pq3Wt9', expires_in: 30 * 86400 });
+	answer('devices', 201, { id: 'dev1', name: 'burrow main', created: time() - 60,
+		ipv4: '10.99.1.5/32', ipv6: 'fd99::1:5/128' });
+	// Its server list, as the core's cache keeps it: two servers in the
+	// instance's country.
+	let cdir = RUN + '/pvtest_mtu_' + time();
+	mkdir(cdir);
+	SV.write(SV.doc([ SV.server('NL#1', { country: 'nl', city: 'Amsterdam', city_code: 'nl-amsterdam' }),
+		SV.server('NL#2', { country: 'nl', city: 'Amsterdam', city_code: 'nl-amsterdam' }) ], 'fakemtu'),
+		cdir + '/burrow_servers_fakemtu.json');
+	// netifd: one plain uplink with a default route, so the tunnel's
+	// endpoint is covered; it brings the interface up and accepts the reload.
+	RT.netifd_dump = function() {
+		return { interface: [ { interface: 'wan', up: true, proto: 'dhcp',
+			l3_device: 'eth0', metric: 0, route: [ { target: '0.0.0.0', mask: 0,
+				nexthop: '192.0.2.1', source: '0.0.0.0/0' } ] } ] };
+	};
+	RT.stack_refusal = function(dev) { return null; };
+	writefile(STATE + '/ifup-ok', '');
+	writefile(STATE + '/ubus-reload-ok', '');
+
+	unlink(R.STORE);
+	unlink(STATE + '/accounts/fakemtu1.json');
+	global.MOCK_UCI = { burrow: { globals: { '.type': 'globals', cache_dir: cdir },
+		main: { '.type': 'instance', provider: 'fakemtu', interface: 'burrow', enabled: '1', locations: [ 'nl' ] } },
+		network: {}, firewall: {}, dhcp: {} };
+	let uci = cursor();
+	let res = I.resolve(uci, 'main');
+	ok('the instance resolves to the provider with the hint', res.ok === true && res.provider.id == 'fakemtu',
+		sprintf('%J', res.ok ? res.provider.id : res.error));
+	eq('the hint is among the settings the apply works with', res.s.mtu, 1320);
+	ok('the setting is not written back to the instance', uci.get('burrow', 'main', 'mtu') == null);
+	let lr = I.call(res.provider, 'login', { uci: uci, scope: res.s.scope }, [ { token: API.GOOD_TOKEN } ]);
+	ok('signing in works through the production context', lr.ok === true, sprintf('%J', lr));
+
+	let ap = _apply.apply(uci, 'main');
+	eq('the apply connects the instance', ap.state, 'success');
+	eq('an instance without an MTU of its own gets the one its provider expects',
+		uci.get('network', 'burrow', 'mtu'), '1320');
+	ok('the interface was written as for any provider', uci.get('network', 'burrow', 'proto') == 'wireguard' &&
+		_common.validate_wg_key(uci.get('network', 'burrow', 'private_key')) != null);
+
+	uci.set('burrow', 'main', 'mtu', '1400');
+	uci.commit('burrow');
+	ap = _apply.apply(uci, 'main');
+	eq('an MTU of the instance\'s own is written instead', uci.get('network', 'burrow', 'mtu'), '1400');
+	eq('and the apply connects as before', ap.state, 'success');
+
+	// The provider's package after an upgrade that dropped the hint: the
+	// module is loaded again, as a long-lived process does then.
+	uci.delete('burrow', 'main', 'mtu');
+	uci.commit('burrow');
+	ap = _apply.apply(uci, 'main');
+	eq('without an MTU of its own again, the provider\'s is back', uci.get('network', 'burrow', 'mtu'), '1320');
+	global.FAKE_MTU = null;
+	P.reset();
+	eq('the provider now declares no MTU', I.provider('fakemtu').provider.capabilities.mtu, null);
+	ap = _apply.apply(uci, 'main');
+	eq('the next apply deletes the option the hint had written', uci.get('network', 'burrow', 'mtu'), null);
+	eq('and connects as before', ap.state, 'success');
+	uci.set('burrow', 'main', 'mtu', '1400');
+	uci.commit('burrow');
+	ap = _apply.apply(uci, 'main');
+	eq('without a hint an MTU of the instance\'s own is written, as it always was', uci.get('network', 'burrow', 'mtu'), '1400');
+
+	global.FAKE_MTU = 1280;
+	P.reset();
+	eq('a provider may expect any MTU in range: 1280', I.provider('fakemtu').provider.capabilities.mtu, 1280);
+	uci.delete('burrow', 'main', 'mtu');
+	uci.commit('burrow');
+	ap = _apply.apply(uci, 'main');
+	eq('and that is what an instance without one of its own gets', uci.get('network', 'burrow', 'mtu'), '1280');
+
+	unlink(STATE + '/ifup-ok');
+	unlink(STATE + '/ubus-reload-ok');
+	unlink(RUN + '/curl-responses/session');
+	unlink(RUN + '/curl-responses/devices');
+	rmdir(RUN + '/curl-responses');
+	unlink(cdir + '/burrow_servers_fakemtu.json');
+	rmdir(cdir);
+	unlink(R.STORE);
+	unlink(STATE + '/accounts/fakemtu1.json');
 }
 
 unlink(APPLY_STATUS_FILE);

@@ -225,6 +225,34 @@ for (let f in C.CAPABILITY_FIELDS) {
 		else
 			caught(sprintf('pooled %J is caught', v), C.validate_capabilities(c), 'pooled must be a boolean');
 	}
+	// The MTU a WireGuard provider's service expects: optional, read as
+	// absent when null, an integer from the IPv6 minimum to the Ethernet
+	// maximum, and never anything another type could be read into.
+	c = copy(CAPS);
+	clean('a provider that says nothing of an MTU is valid', C.validate_capabilities(c));
+	for (let v in [ 1280, 1320, 1500 ]) {
+		c.mtu = v;
+		clean(sprintf('mtu %d is valid', v), C.validate_capabilities(c));
+	}
+	c.mtu = null;
+	clean('mtu null reads as absent', C.validate_capabilities(c));
+	for (let v in [ 1279, 1501, '1320', 1320.5, true ]) {
+		c.mtu = v;
+		caught(sprintf('mtu %J is caught', v), C.validate_capabilities(c), 'capabilities.mtu must be an integer 1280..1500');
+	}
+	// A process tunnel's MTU is the engine's, which the core sets: the
+	// capability is refused there, whatever its value.
+	let proc = { ...copy(CAPS), tunnel: { kind: 'process', engine: 'trusttunnel' } };
+	delete proc.key_source;
+	proc.hop_modes = [ { id: 'standard', entry: 'none', ipv6: false } ];
+	proc.ipv6 = 'none';
+	proc.dns[0].v6 = [];
+	clean('a process tunnel\'s capabilities are valid', C.validate_capabilities(proc));
+	proc.mtu = 1320;
+	caught('an MTU is refused on a process tunnel', C.validate_capabilities(proc),
+		'capabilities.mtu belongs to WireGuard providers');
+	delete proc.mtu;
+	clean('and one that declares none is still valid', C.validate_capabilities(proc));
 }
 
 // ── server ───────────────────────────────────────────────────────────────

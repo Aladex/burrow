@@ -100,6 +100,11 @@ const IPV6_KINDS = [ 'none', 'per_server', 'all' ];
 // private key and returns it in the registration).
 const KEY_SOURCES = [ 'core', 'provider' ];
 
+// The MTU a tunnel interface may be given: the IPv6 minimum to the largest
+// untagged Ethernet frame. The range of the instance's `mtu` and of the MTU
+// a WireGuard provider declares for its service (capabilities.mtu).
+const MTU_MIN = 1280, MTU_MAX = 1500;
+
 // How a hop mode reaches its exit. 'none': one server, one hop. 'fixed': the
 // server record itself encodes the entry (the entry is the provider's choice,
 // tied to that server). 'select': the core chooses a second server as the
@@ -395,6 +400,8 @@ function validate_tunnel_cap(c, out) {
 		push(out, 'capabilities.ipv6 must be "none" for a process tunnel: tunnel IPv6 is not supported');
 	if (c.device_limit != null)
 		push(out, 'capabilities.device_limit must be null for a process tunnel: it has no device slots');
+	if (c.mtu != null)
+		push(out, 'capabilities.mtu belongs to WireGuard providers; the MTU of a process tunnel\'s TUN is the core\'s');
 }
 
 // ── Capabilities ─────────────────────────────────────────────────────────
@@ -587,6 +594,12 @@ function validate_capabilities(c) {
 		push(out, 'capabilities.tiered applies to a list shared among accounts; servers_scope is "account"');
 	if (c.pooled != null && !is_bool(c.pooled))
 		push(out, 'capabilities.pooled must be a boolean when present');
+	// The MTU a WireGuard provider's service expects: what an instance
+	// without one of its own runs with (burrow.instance fit). Only an
+	// integer in the range option mtu accepts, so nothing else (a string
+	// off a configuration file, a boolean) is read into the interface.
+	if (c.mtu != null && !(is_int(c.mtu) && c.mtu >= MTU_MIN && c.mtu <= MTU_MAX))
+		push(out, sprintf('capabilities.mtu must be an integer %d..%d when present', MTU_MIN, MTU_MAX));
 	if (c.login == 'none' && c.servers_need_login === true)
 		push(out, 'capabilities.servers_need_login is true but capabilities.login is "none"');
 	return out;

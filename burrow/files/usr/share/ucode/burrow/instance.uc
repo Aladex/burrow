@@ -38,8 +38,9 @@ function dns_addresses(caps, variant, registration) {
 // Fit settings to a provider's capabilities. The hop mode defaults to the
 // first declared one and must be one the provider offers: an instance never
 // falls back from one fleet to another (a Tor or multi-hop instance must not
-// silently become a plain one). Returns { ok, s, provider, caps, mode } or
-// { ok: false, runnable: false, s, error }.
+// silently become a plain one). An instance with no MTU of its own runs with
+// the one the provider's service expects. Returns { ok, s, provider, caps,
+// mode } or { ok: false, runnable: false, s, error }.
 function fit(s, provider) {
 	let caps = provider.capabilities;
 	let mode = null;
@@ -90,6 +91,12 @@ function fit(s, provider) {
 	// time: burrow.registration builds on this module.
 	let rec = (s.vpn_dns != 'off') ? require('burrow.registration').read(s.name) : null;
 	s.dns_servers = dns_addresses(caps, s.vpn_dns, rec ? rec.registration : null);
+	// The MTU the provider's service expects is what an instance without one
+	// of its own runs with; the interface gets it from the fitted settings,
+	// as an apply and a rotation write them. A value of the instance's own
+	// wins, and the instance's own option is never written.
+	if (s.mtu == null && caps.mtu != null)
+		s.mtu = caps.mtu;
 	return { ok: true, s: s, provider: provider, caps: caps, mode: mode };
 }
 

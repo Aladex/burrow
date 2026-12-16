@@ -166,9 +166,9 @@ runtime tripwires (§18) for the routes it can observe.
 
 `capabilities` is a plain object. The provider states every field. None of
 them has a default, so a missing field is a defect, not an implied "no". The
-exceptions are `servers_scope`, `tiered`, `tunnel` and `pooled`, added in
-version 2: they are optional and their absence means the default given below.
-`validate_capabilities()` checks all of them.
+exceptions are `servers_scope`, `tiered`, `tunnel`, `pooled` and `mtu`, added
+in version 2: they are optional and their absence means the default given
+below. `validate_capabilities()` checks all of them.
 
 | field | type | meaning | what the core and UI do with it |
 |---|---|---|---|
@@ -182,7 +182,8 @@ version 2: they are optional and their absence means the default given below.
 | `servers_scope` | `'provider' \| 'account'`, optional (default `'provider'`) | Whose list `fetch_servers` returns. `'provider'`: the same servers for every account of the service. `'account'`: each account has its own (the generic WireGuard provider: the configurations imported into it). | `'provider'`: one list per provider, shared by all its accounts and fetched with one of them (§7). `'account'`: one list per account, fetched in that account's context. |
 | `tiered` | bool, optional (default `false`) | Whether the service's plans differ in which servers they may use. A tiered provider puts `tier` on every server (§7) and reports the account's `tier` in `account_info` (§6.5), which it must therefore have. Not with `servers_scope: 'account'`. | Each account is offered and selects only the servers its plan includes (`Server.tier <= account tier`); an account whose tier was never read gets the tier-0 servers only, and an error never widens a known tier. Without `tiered` there is no such filter, whatever fields happen to be on the servers. |
 | `pooled` | bool, optional (default `false`) | Whether a server stands for its whole location: behind its address is a pool the service balances itself, as its own apps present one location. Such a provider lists one server per city in each hop mode (`validate_servers`). | The page counts locations rather than servers (cities in a country, none on a city), offers no specific server for a new choice and shows one an instance already has pinned, so it can switch back; rotation moves between the chosen locations, and with one location there is nothing to rotate. The core selects, pins and rotates as for any provider. |
-| `tunnel` | `{ kind: 'wireguard' }` or `{ kind: 'process', engine }`, optional (default `{ kind: 'wireguard' }`) | What carries the traffic. `'wireguard'`: a WireGuard interface and peer. `'process'`: a supervised userspace engine on a TUN the core owns. `engine` names one of the engines the core drives (`contract.ENGINES`: `trusttunnel`). A process tunnel has no `key_source`, no hop mode with `entry: 'select'`, no `dns` variant `from_registration`, `ipv6: 'none'` and `device_limit: null`. | `'wireguard'`: everything in §8 and §9. `'process'`: the provider answers `tunnel()` and `credentials()` instead of `peer()` (§9.1); the core renders the engine's configuration from them and owns routing, the kill switch and DNS as for WireGuard. |
+| `tunnel` | `{ kind: 'wireguard' }` or `{ kind: 'process', engine }`, optional (default `{ kind: 'wireguard' }`) | What carries the traffic. `'wireguard'`: a WireGuard interface and peer. `'process'`: a supervised userspace engine on a TUN the core owns. `engine` names one of the engines the core drives (`contract.ENGINES`: `trusttunnel`). A process tunnel has no `key_source`, no hop mode with `entry: 'select'`, no `dns` variant `from_registration`, `ipv6: 'none'`, `device_limit: null` and no `mtu`. | `'wireguard'`: everything in §8 and §9. `'process'`: the provider answers `tunnel()` and `credentials()` instead of `peer()` (§9.1); the core renders the engine's configuration from them and owns routing, the kill switch and DNS as for WireGuard. |
+| `mtu` | int 1280..1500, optional (default absent) | The MTU the service expects its WireGuard tunnels to run with. Only a WireGuard provider may state it: the MTU of a process tunnel's TUN is the core's. | An instance whose `option mtu` is empty runs with this value. The core writes it to the interface as it writes a value of the instance's own, on apply and on rotation; a value the instance has set wins, and the instance's own option is never written. The page shows it as what an empty field means, and its recommendation for the WAN never exceeds it. Once a provider stops stating it (after an upgrade), the instance's next apply removes the option. |
 | `features` | array of ids | Server feature tags this provider may put in `Server.features` (`p2p`, `streaming`, `free`, `owned`, …). | Filter chips and badges in the server list, labelled by the plugin. The core never acts on a feature. Anything that changes behaviour must be a hop mode or a capability. |
 | `options` | array of option declarations | Provider-specific UCI options (§11). | The core reads, type-checks and passes them as `ctx.options`. The plugin renders them in "provider settings". |
 
@@ -944,6 +945,10 @@ offered as a filter.
   'account'`, WireGuard). Update server list refreshes the account's list;
   while another list downloads, the page says it waits.
 - **DNS:** `off` plus every declared variant, with its addresses.
+- **The MTU a provider expects** (`mtu`): the MTU row says that an empty
+  field means that value and shows it as the placeholder; **Use recommended**
+  offers the lower of the WAN MTU less 80 (never below 1280) and it. Without
+  the capability the row is as it is for every provider that has none.
 - Everything else (locations, servers, routing, kill switch, rotation,
   watchdog, status, MTU, server-list refresh) is the page's.
 
@@ -1081,6 +1086,7 @@ as a build-only dependency.
 | 2 | `ctx.owner()` and `ctx.owner_alive(owner)` (§5). Additive: a provider that does not call them is unchanged, so the version stays. |
 | 2 | `ctx.random(nbytes)` (§5). Additive: a provider that does not call it is unchanged, so the version stays. |
 | 2 | Optional `capabilities.pooled` (§4): a server that stands for its location, one per city. Additive: a provider that does not set it is unchanged, so the version stays. |
+| 2 | Optional `capabilities.mtu` (§4): the MTU a WireGuard provider's service expects, which an instance with no `mtu` of its own runs with. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores it (the instance then runs with the system default), so a provider that depends on it names the core version it needs. |
 
 ## 15. What the core guarantees
 

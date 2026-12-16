@@ -5,7 +5,9 @@
 // the module search path). The global `KEY` is supplied by
 // run.sh. Instances use the offline 'local' test provider
 // (tests/fixtures/loader): it registers keys and builds peers without a
-// network, so these tests drive the real provider path.
+// network, so these tests drive the real provider path. The one provider
+// with an MTU hint (8g) is the fake provider, installed next to it and
+// answered by the curl stub.
 
 'use strict';
 
@@ -963,6 +965,79 @@ SV.write(SV.doc(SERVERS), cpath);
 	_routing.activate_firewall = fw;
 	_routing.activate_network = net;
 	_registration.forget('main');
+}
+
+// ── 8g. the MTU a provider's service expects stays through a rotation ────
+// A rotation resolves the instance's settings as an apply does, so the peer
+// it writes carries the MTU the provider declared (capabilities.mtu), or the
+// instance's own: the option is the same after the rotation as before it.
+{
+	unlink(RUN + '/burrow_rotate_main.lock');
+	unlink(_registration.STORE);
+	let hdir = RUN + '/pvtest_hint_' + time();
+	mkdir(hdir);
+	let at = function(id, cc, city) {
+		return SV.server(id, { country: substr(cc, 0, 2), city: city, city_code: cc, key: KEY });
+	};
+	SV.write(SV.doc([ at('DE#1', 'de-ber', 'Berlin'), at('US#1', 'us-nyc', 'New York'), at('US#2', 'us-nyc', 'New York') ],
+		'fakemtu'), hdir + '/burrow_servers_fakemtu.json');
+	// The fake provider's API (the curl stub): a session, and the device the
+	// apply registers.
+	const API = loadfile(HERE + '/fixtures/fake_api.uc')();
+	mkdir(RUN + '/curl-responses');
+	writefile(RUN + '/curl-responses/session', '200\n' +
+		sprintf('%J', { session: 'S-1-Hx8Ke2Lr5Mv7Pq3Wt9', expires_in: 30 * 86400 }) + '\n');
+	writefile(RUN + '/curl-responses/devices', '201\n' + sprintf('%J', { id: 'dev1', name: 'burrow main',
+		created: time() - 60, ipv4: '10.99.1.5/32', ipv6: 'fd99::1:5/128' }) + '\n');
+	unlink(STATE + '/accounts/fakemtu1.json');
+	let setup = function(mtu) {
+		global.MOCK_UCI = {
+			burrow: { globals: { '.type': 'globals', cache_dir: hdir }, main: { '.type': 'instance', interface: 'burrow',
+				provider: 'fakemtu', enabled: '1', verify_timeout: '1', locations: [ 'us' ],
+				...(mtu ? { mtu: mtu } : {}) } },
+			network: {}, firewall: {}, dhcp: {},
+			system: { cfg01: { '.type': 'system', '.anonymous': true, zonename: 'Europe/Berlin' } }
+		};
+		let uci = cursor();
+		let res = _instance.resolve(uci, 'main');
+		let lr = _instance.call(res.provider, 'login', { uci: uci, scope: res.s.scope }, [ { token: API.GOOD_TOKEN } ]);
+		ok(sprintf('signed in to the provider with the hint (instance MTU %s)', mtu || 'unset'),
+			res.ok === true && lr.ok === true, sprintf('%J / %J', res.ok ? res.s.mtu : res.error, lr));
+		return uci;
+	};
+	let mtu_of = function() { return global.MOCK_UCI.network.burrow.mtu; };
+	writefile(STATE + '/ifup-ok', '');
+
+	// Without an MTU of its own: the provider's, before and after.
+	let uci = setup();
+	let ap = apply(uci, 'main');
+	ok('an apply writes the MTU the provider expects', ap.state == 'success' && mtu_of() == '1320',
+		sprintf('%J / %J', ap, global.MOCK_UCI.network.burrow));
+	unlink(RUN + '/burrow_rotate_main.lock');
+	let r = rotate(cursor(), 'main');
+	ok('a rotation moves the tunnel', r.ok === true && r.server != ap.gateway, sprintf('%J', r));
+	eq('and keeps the MTU the provider expects', mtu_of(), '1320');
+	unlink(RUN + '/burrow_rotate_main.lock');
+	r = rotate(cursor(), 'main');
+	ok('a second rotation keeps it too', r.ok === true && mtu_of() == '1320', sprintf('%J / %J', r, mtu_of()));
+
+	// With an MTU of its own: that one, before and after.
+	uci = setup('1400');
+	ap = apply(uci, 'main');
+	ok('an apply writes an MTU of the instance\'s own', ap.state == 'success' && mtu_of() == '1400',
+		sprintf('%J / %J', ap, global.MOCK_UCI.network.burrow));
+	unlink(RUN + '/burrow_rotate_main.lock');
+	r = rotate(cursor(), 'main');
+	ok('a rotation keeps an MTU of the instance\'s own', r.ok === true && mtu_of() == '1400', sprintf('%J', r));
+
+	unlink(STATE + '/ifup-ok');
+	unlink(RUN + '/curl-responses/session');
+	unlink(RUN + '/curl-responses/devices');
+	rmdir(RUN + '/curl-responses');
+	unlink(hdir + '/burrow_servers_fakemtu.json');
+	rmdir(hdir);
+	unlink(_registration.STORE);
+	unlink(STATE + '/accounts/fakemtu1.json');
 }
 
 // ── 9. routing detection: none vs manual vs steered vs auto ──────────────
