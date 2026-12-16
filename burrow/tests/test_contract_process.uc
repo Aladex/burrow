@@ -253,6 +253,15 @@ clean('a tunnel is valid', C.validate_tunnel(TUNNEL, PROC_CAPS));
 	t.options.post_quantum = 'yes';
 	caught('a boolean engine option given as text is caught', C.validate_tunnel(t, PROC_CAPS), 'post_quantum');
 	t = copy(TUNNEL);
+	t.options.tls_profile = 'edge';
+	caught('a TLS fingerprint the engine does not take is caught', C.validate_tunnel(t, PROC_CAPS), 'tls_profile');
+	for (let fp in [ 'chrome', 'firefox', 'safari', 'okhttp' ]) {
+		t = copy(TUNNEL);
+		t.options.tls_profile = fp;
+		ok('a TLS fingerprint the engine takes passes: ' + fp, length(C.validate_tunnel(t, PROC_CAPS)) == 0,
+			C.validate_tunnel(t, PROC_CAPS));
+	}
+	t = copy(TUNNEL);
 	t.options.killswitch_enabled = false;
 	caught('an option the engine does not declare is caught', C.validate_tunnel(t, PROC_CAPS), 'killswitch_enabled');
 	t = copy(TUNNEL);

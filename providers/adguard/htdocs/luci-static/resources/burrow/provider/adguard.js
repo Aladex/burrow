@@ -66,6 +66,10 @@ function secondsLeft(run) {
 // absence included, leaves post-quantum key exchange on.
 var OFF_WORDS = [ '0', 'false', 'no', 'off' ];
 
+// The TLS fingerprints the router takes, the default first. Any other value
+// falls back to the default there, so it is shown as the default here.
+var TLS_PROFILES = [ 'chrome', 'firefox', 'safari', 'okhttp' ];
+
 return baseclass.extend({
 	contract_version: 2,
 	id: 'adguard',
@@ -426,7 +430,8 @@ return baseclass.extend({
 		return parts.length ? parts.join(', ') : null;
 	},
 
-	// ── settings of an instance: the protocol and the key exchange ───────
+	// ── settings of an instance: the protocol, the key exchange and the
+	//    TLS fingerprint ──────────────────────────────────────────────────
 
 	renderInstanceSettings: function (api) {
 		var self = this;
@@ -438,8 +443,16 @@ return baseclass.extend({
 			E('option', { value: 'http3' }, nodes(_('HTTP/3 (QUIC)')))
 		]));
 		this.pqBox = E('input', { type: 'checkbox', id: 'bw-adguard-pq', 'data-bw-focus': 'adguard-pq' });
+		this.tlsSel = E('select', { class: 'cbi-input-select', id: 'bw-adguard-tls',
+			'data-bw-focus': 'adguard-tls' }, nodes([
+			E('option', { value: 'chrome' }, nodes(_('Chrome'))),
+			E('option', { value: 'firefox' }, nodes(_('Firefox'))),
+			E('option', { value: 'safari' }, nodes(_('Safari'))),
+			E('option', { value: 'okhttp' }, nodes(_('OkHttp (Android apps)')))
+		]));
 		this.protoSel.addEventListener('change', function () { api.markDirty('protocol'); });
 		this.pqBox.addEventListener('change', function () { api.markDirty('post_quantum'); });
+		this.tlsSel.addEventListener('change', function () { api.markDirty('tls_profile'); });
 		this.loadSettings();
 		return {
 			node: E('div', {}, nodes([
@@ -448,23 +461,30 @@ return baseclass.extend({
 					'bw-adguard-protocol'),
 				api.row(_('Post-quantum key exchange'), [ this.pqBox ],
 					_('On by default: the connection\'s keys are agreed in a way a future quantum computer cannot break. Turn it off only if the tunnel does not connect with it.'),
-					'bw-adguard-pq')
+					'bw-adguard-pq'),
+				api.row(_('TLS fingerprint'), [ this.tlsSel ],
+					_('Which client the start of the tunnel\'s encrypted connection looks like to the network. Chrome by default; try another one if a network slows down or drops the default. The server\'s name stays visible to the network either way.'),
+					'bw-adguard-tls')
 			])),
 			validate: function () { return null; },
 			// The defaults are the absence of the option.
 			collect: function () {
 				api.set('protocol', self.protoSel.value === 'http3' ? 'http3' : '');
 				api.set('post_quantum', self.pqBox.checked ? '' : '0');
+				api.set('tls_profile', self.tlsSel.value === 'chrome' ? '' : self.tlsSel.value);
 			}
 		};
 	},
 
 	// The instance's values as the router reads them: HTTP/3 only when it
-	// says so, post-quantum off only when it says off.
+	// says so, post-quantum off only when it says off, a fingerprint other
+	// than Chrome only when it names one the router takes.
 	loadSettings: function () {
 		var proto = this.instApi.get('protocol');
 		var pq = this.instApi.get('post_quantum');
+		var tls = this.instApi.get('tls_profile');
 		this.protoSel.value = (proto === 'http3') ? 'http3' : 'http2';
 		this.pqBox.checked = !(typeof pq === 'string' && OFF_WORDS.indexOf(pq) >= 0);
+		this.tlsSel.value = (TLS_PROFILES.indexOf(tls) >= 0) ? tls : 'chrome';
 	}
 });

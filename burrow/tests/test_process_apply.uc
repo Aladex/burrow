@@ -89,7 +89,10 @@ writefile(W + '/root/etc/group', 'root:x:0:\n' + sprintf('burrowtun:x:%d:\n', MY
 // drives (the fixture names a placeholder engine the loader refuses).
 let FIXTURE = readfile(HERE + '/fixtures/fake_process_provider.uc');
 FIXTURE = replace(FIXTURE, "engine: 'fake'", "engine: 'trusttunnel'");
-FIXTURE = replace(FIXTURE, 'options: { mode: ctx.options.speed }', "options: { upstream_protocol: 'http2' }");
+// The candidates' TLS fingerprint is the test's to set (global.FAKE_TLS):
+// none unless a test asks for one.
+FIXTURE = replace(FIXTURE, 'options: { mode: ctx.options.speed }',
+	"options: { upstream_protocol: 'http2', ...(global.FAKE_TLS ? { tls_profile: global.FAKE_TLS } : {}) }");
 writefile(W + '/plib/burrow/provider/fakeproc.uc', FIXTURE);
 push(REQUIRE_SEARCH_PATH, W + '/plib/*.uc');
 push(REQUIRE_SEARCH_PATH, HERE + '/fixtures/loader/*.uc');
@@ -712,6 +715,22 @@ if (global.DAEMON != null) {
 	ok('the tunnel\'s write brings the steering rule to the table it writes on the interface',
 		u().get('network', iface, 'ip4table') == 'pv_third' && join(',', steer()) == 'pv_third',
 		[ u().get('network', iface, 'ip4table'), steer() ]);
+	// The TLS fingerprint is one of the endpoint's keys: written when the
+	// tunnel has one, taken back with the rest, and gone once the tunnel
+	// has none.
+	let TS = require('burrow.tunnel');
+	let fp = () => u().get('network', TS.section(u(), iface), 'tls_profile');
+	uw = u();
+	P.write_tunnel(uw, iface, { endpoint_host: '192.0.2.10', endpoint_port: 443, server_name: 's1',
+		options: { upstream_protocol: 'http2', tls_profile: 'safari' } }, { id: 'g1' }, st);
+	ok('a fingerprint on the tunnel: written into its endpoint section', fp() == 'safari', fp());
+	let saved = P.current_tunnel(u(), iface);
+	ok('and kept with the endpoint\'s keys for putting it back', saved != null && saved.sec.tls_profile == 'safari',
+		saved);
+	uw = u();
+	P.write_tunnel(uw, iface, { endpoint_host: '192.0.2.10', endpoint_port: 443, server_name: 's1',
+		options: { upstream_protocol: 'http2' } }, { id: 'g1' }, st);
+	ok('a tunnel without a fingerprint: the key is gone', fp() == null, fp());
 }
 
 // ── the gate: nothing comes up before the guards are confirmed ──────────
@@ -1040,6 +1059,30 @@ function tick_activates() {
 	r = rpc('rotate_now', { instance: 'main' });
 	let back = u().get('network', require('burrow.tunnel').section(u(), iface), 'burrow_gateway');
 	ok('no candidate answers: the tunnel before is put back', r.error != null && back == now, [ r, back, now ]);
+	// Its TLS fingerprint with it, whichever way the candidates differ:
+	// a saved one comes back after candidates without one, and a tunnel
+	// before without one stays without it after candidates that had one.
+	{
+		let TS = require('burrow.tunnel');
+		let fp = () => u().get('network', TS.section(u(), iface), 'tls_profile');
+		let cu = u();
+		cu.set('network', TS.section(cu, iface), 'tls_profile', 'firefox');
+		cu.commit('network');
+		trace = [];
+		r = rpc('rotate_now', { instance: 'main' });
+		ok('a failed rotation restores the saved TLS fingerprint', r.error != null && fp() == 'firefox' &&
+			u().get('network', TS.section(u(), iface), 'burrow_gateway') == now, [ r, fp() ]);
+		cu = u();
+		cu.delete('network', TS.section(cu, iface), 'tls_profile');
+		cu.commit('network');
+		global.FAKE_TLS = 'safari';
+		trace = [];
+		r = rpc('rotate_now', { instance: 'main' });
+		global.FAKE_TLS = null;
+		ok('a failed rotation with fingerprinted candidates leaves the tunnel before without one',
+			r.error != null && fp() == null && u().get('network', TS.section(u(), iface), 'burrow_gateway') == now,
+			[ r, fp() ]);
+	}
 	ok('put back the same way: the engine of the last candidate stopped after its probe, then the tunnel written, ' +
 		'then `ifup`', last_of(trace, 'verify') >= 0 && last_of(trace, 'verify') < last_of(trace, 'stopped') &&
 		last_of(trace, 'stopped') < last_of(trace, 'commit') && last_of(trace, 'commit') < last_of(trace, 'ifup'),

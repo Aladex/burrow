@@ -749,6 +749,9 @@ function credentials(ctx) {
 
 // ── tunnel ───────────────────────────────────────────────────────────────
 
+// The TLS fingerprints the tunnel's connection can wear, the default first.
+const TLS_PROFILES = [ 'chrome', 'firefox', 'safari', 'okhttp' ];
+
 function tunnel(ctx, server, hop_mode, entry) {
 	let wrong = instance_call(ctx);
 	if (wrong)
@@ -763,9 +766,15 @@ function tunnel(ctx, server, hop_mode, entry) {
 	if (type(e) != 'object')
 		return fail('invalid_input', 'the server lists no endpoint');
 	let o = (type(ctx.options) == 'object') ? ctx.options : {};
+	let opts = { upstream_protocol: (o.protocol == 'http3') ? 'http3' : 'http2',
+		post_quantum: (o.post_quantum === false) ? false : true };
+	// The engine's default fingerprint is chrome: only another one is
+	// handed on, so a tunnel left at the default keeps the configuration
+	// it had before the option existed.
+	if (index(TLS_PROFILES, o.tls_profile) > 0)
+		opts.tls_profile = o.tls_profile;
 	return { ok: true, tunnel: { endpoint_host: e.host, endpoint_port: e.port, server_name: e.server_name,
-		options: { upstream_protocol: (o.protocol == 'http3') ? 'http3' : 'http2',
-			post_quantum: (o.post_quantum === false) ? false : true } } };
+		options: opts } };
 }
 
 return {
@@ -789,6 +798,7 @@ return {
 		options: [
 			{ name: 'protocol', scope: 'instance', type: 'enum', values: [ 'http2', 'http3' ], default: 'http2' },
 			{ name: 'post_quantum', scope: 'instance', type: 'bool', default: true },
+			{ name: 'tls_profile', scope: 'instance', type: 'enum', values: TLS_PROFILES, default: 'chrome' },
 			{ name: 'app_version', scope: 'account', type: 'string', default: APP_VERSION,
 			  pattern: /^[0-9][0-9.]{0,31}$/ }
 		]

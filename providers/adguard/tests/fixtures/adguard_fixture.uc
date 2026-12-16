@@ -14,7 +14,7 @@ return {
 	settings: function(instance) {
 		return { name: instance, hop_mode: 'standard', locations: [ 'de' ] };
 	},
-	options: { protocol: 'http2', post_quantum: true, app_version: '2.12.0.3' },
+	options: { protocol: 'http2', post_quantum: true, tls_profile: 'chrome', app_version: '2.12.0.3' },
 	world: W.make,
 	login: {
 		// The device flow: start shows a code, the first poll finds it not

@@ -83,7 +83,10 @@ const PROCESS_FUNCTIONS = [ 'tunnel', 'credentials' ];
 const ENGINES = {
 	trusttunnel: { options: {
 		upstream_protocol: { type: 'enum', values: [ 'http2', 'http3' ] },
-		post_quantum: { type: 'bool' }
+		post_quantum: { type: 'bool' },
+		// The TLS fingerprint of the connection's ClientHello. Absent: the
+		// engine's own default, which is chrome.
+		tls_profile: { type: 'enum', values: [ 'chrome', 'firefox', 'safari', 'okhttp' ] }
 	} }
 };
 const ENGINE_OPTION_TYPES = [ 'enum', 'bool' ];

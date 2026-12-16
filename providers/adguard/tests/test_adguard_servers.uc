@@ -51,6 +51,10 @@ function by_city(list, city) {
 		o.protocol && o.protocol.scope == 'instance' && sprintf('%J', o.protocol.values) == '[ "http2", "http3" ]' &&
 		o.protocol.default == 'http2' && o.post_quantum && o.post_quantum.type == 'bool' &&
 		o.post_quantum.default === true && o.post_quantum.scope == 'instance', c.options);
+	ok('option tls_profile per instance: chrome by default, the fingerprints the engine takes',
+		o.tls_profile && o.tls_profile.scope == 'instance' && o.tls_profile.type == 'enum' &&
+		o.tls_profile.default == 'chrome' && o.tls_profile.values[0] == 'chrome' &&
+		sprintf('%J', o.tls_profile.values) == sprintf('%J', C.ENGINES.trusttunnel.options.tls_profile.values), o.tls_profile);
 	ok('option app_version per account, a pinned default it matches',
 		o.app_version && o.app_version.scope == 'account' && o.app_version.default == '2.12.0.3' &&
 		match(o.app_version.default, o.app_version.pattern) != null && match('1.2.3a', o.app_version.pattern) == null &&
@@ -311,6 +315,19 @@ function by_city(list, city) {
 	ok('protocol http3 and post_quantum off reach the engine options', t2 && t2.ok === true &&
 		t2.tunnel.options.upstream_protocol == 'http3' && t2.tunnel.options.post_quantum === false, t2);
 	ok('and the tunnel is valid for the engine', !length(C.validate_tunnel(t2.tunnel, h2.P.capabilities)));
+	ok('the default fingerprint is not handed on: the engine keeps its own', t && t.ok === true &&
+		!('tls_profile' in t.tunnel.options) && !('tls_profile' in t2.tunnel.options), [ t, t2 ]);
+	for (let fp in [ 'firefox', 'safari', 'okhttp' ]) {
+		let hf = H.make({ options: { protocol: 'http2', post_quantum: true, tls_profile: fp, app_version: '2.12.0.3' } });
+		let tf = hf.P.tunnel(hf.I(), srv, 'standard', null);
+		ok('fingerprint ' + fp + ' reaches the engine options, a valid tunnel', tf && tf.ok === true &&
+			tf.tunnel.options.tls_profile == fp && !length(C.validate_tunnel(tf.tunnel, hf.P.capabilities)), tf);
+	}
+	{
+		let hf = H.make({ options: { protocol: 'http2', post_quantum: true, tls_profile: 'edge', app_version: '2.12.0.3' } });
+		let tf = hf.P.tunnel(hf.I(), srv, 'standard', null);
+		ok('a fingerprint it does not offer is not handed on', tf && tf.ok === true && !('tls_profile' in tf.tunnel.options), tf);
+	}
 	ok('tunnel asks nothing of the service', !length(h2.w.log));
 	ok('tunnel refuses an entry server', code_of(h.P.tunnel(h.I(), srv, 'standard', srv)) == 'invalid_input');
 	ok('tunnel refuses another hop mode', code_of(h.P.tunnel(h.I(), srv, 'double', null)) == 'invalid_input');

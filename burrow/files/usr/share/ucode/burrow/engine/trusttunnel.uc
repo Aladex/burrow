@@ -7,8 +7,8 @@
 // runs nothing; burrow.engine does that.
 //
 // Only the endpoint (its name, address and port), the two credentials and
-// the options the engine declares (upstream_protocol, post_quantum) come
-// from the provider. Every other key is forced here:
+// the options the engine declares (upstream_protocol, post_quantum,
+// tls_profile) come from the provider. Every other key is forced here:
 //
 //   * vpn_mode is always written: the client refuses a configuration
 //     without it;
@@ -25,6 +25,10 @@
 //     IPv4 only;
 //   * skip_verification = false: the endpoint's certificate is checked
 //     against the system's CA bundle (SSL_CERT_FILE).
+//
+// tls_profile is written only when the provider sets it: without the key the
+// client uses its default fingerprint (chrome), and a client older than
+// 1.3.0, which does not know the key, reads the same file as before.
 //
 // Never written: dns_upstreams, custom_sni, certificate, netns, anti_dpi.
 //
@@ -115,6 +119,7 @@ function render(tunnel, credentials, host) {
 		username: toml_string(credentials.username),
 		password: toml_string(credentials.password),
 		proto: toml_string(proto),
+		tls_profile: (o.tls_profile != null) ? toml_string(o.tls_profile) : '',
 		device: toml_string(host.device),
 		bound_if: toml_string(host.bound_if)
 	};
@@ -139,6 +144,7 @@ function render(tunnel, credentials, host) {
 		'password = ' + s.password,
 		'skip_verification = false',
 		'upstream_protocol = ' + s.proto,
+		...((o.tls_profile != null) ? [ 'tls_profile = ' + s.tls_profile ] : []),
 		'',
 		'[listener.tun]',
 		'device_name = ' + s.device,

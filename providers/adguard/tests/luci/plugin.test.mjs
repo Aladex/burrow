@@ -2,15 +2,15 @@
 // The AdGuard VPN plugin inside the real page: loaded for an adguard
 // account, its hop mode, resolvers and free tag by name, the account line
 // from the provider's own account_info answers, the sign-out note, and the
-// connection settings of an instance (the protocol and post-quantum key
-// exchange), with their defaults and their way into the instance's options.
+// connection settings of an instance (the protocol, post-quantum key
+// exchange and the TLS fingerprint), with their defaults and their way into the instance's options.
 //
 // Run: node --test providers/adguard/tests/luci/*.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { text, findAllClass, htmlAssignments } from '../../../../luci-app-burrow/tests/luci-harness.mjs';
-import { adguardPage, answer, PLUGIN } from './page.mjs';
+import { adguardPage, answer, PLUGIN, CAPS } from './page.mjs';
 
 function options(sel) {
 	return sel.children.filter((o) => o && o.tag === 'option').map((o) => [ o.attrs.value, text(o) ]);
@@ -116,15 +116,34 @@ test('Show code is offered only for a sign-in in progress', async () => {
 
 function els(ctx) {
 	const pl = ctx.accountPlugin('adguard1');
-	return { proto: pl.protoSel, pq: pl.pqBox };
+	return { proto: pl.protoSel, pq: pl.pqBox, tls: pl.tlsSel };
 }
 
-test('with nothing set: HTTP/2 and post-quantum key exchange on', async () => {
+test('with nothing set: HTTP/2, post-quantum key exchange on, the Chrome fingerprint', async () => {
 	const { ctx } = await adguardPage();
-	const { proto, pq } = els(ctx);
+	const { proto, pq, tls } = els(ctx);
 	assert.deepEqual(options(proto), [ [ 'http2', 'HTTP/2' ], [ 'http3', 'HTTP/3 (QUIC)' ] ]);
 	assert.equal(proto.value, 'http2');
 	assert.equal(pq.checked, true);
+	assert.deepEqual(options(tls), [ [ 'chrome', 'Chrome' ], [ 'firefox', 'Firefox' ], [ 'safari', 'Safari' ],
+		[ 'okhttp', 'OkHttp (Android apps)' ] ]);
+	assert.equal(tls.value, 'chrome');
+});
+
+test('the fingerprints offered are the ones the router declares, the default first', async () => {
+	const { ctx } = await adguardPage();
+	const decl = CAPS.options.find((o) => o.name === 'tls_profile');
+	const offered = options(els(ctx).tls).map((o) => o[0]);
+	assert.deepEqual(offered, decl.values);
+	assert.equal(offered[0], decl.default, 'the default is not first');
+});
+
+test('the fingerprint shows what the instance has, read as the router reads it', async () => {
+	for (const [ uci, shown ] of [ [ 'firefox', 'firefox' ], [ 'safari', 'safari' ], [ 'okhttp', 'okhttp' ],
+		[ 'chrome', 'chrome' ], [ 'Firefox', 'chrome' ], [ 'edge', 'chrome' ], [ '', 'chrome' ] ]) {
+		const { ctx } = await adguardPage({ instance: { adguard_tls_profile: uci } });
+		assert.equal(els(ctx).tls.value, shown, 'tls_profile ' + JSON.stringify(uci));
+	}
 });
 
 test('the settings show what the instance has, read as the router reads it', async () => {
@@ -140,17 +159,20 @@ test('the settings show what the instance has, read as the router reads it', asy
 });
 
 test('they follow the selected instance', async () => {
-	const { ctx } = await adguardPage({ instance: { adguard_protocol: 'http3' }, media: { adguard_post_quantum: '0' } });
+	const { ctx } = await adguardPage({ instance: { adguard_protocol: 'http3' },
+		media: { adguard_post_quantum: '0', adguard_tls_profile: 'safari' } });
 	assert.equal(els(ctx).proto.value, 'http3');
 	assert.equal(els(ctx).pq.checked, true);
+	assert.equal(els(ctx).tls.value, 'chrome');
 	await ctx.selectInstance('media');
 	assert.equal(els(ctx).proto.value, 'http2', 'the protocol of the instance just left stayed');
 	assert.equal(els(ctx).pq.checked, false);
+	assert.equal(els(ctx).tls.value, 'safari');
 });
 
 test('saved into the instance: a choice as the option, a default as its absence', async () => {
 	const { ctx, L } = await adguardPage();
-	const { proto, pq } = els(ctx);
+	const { proto, pq, tls } = els(ctx);
 	proto.value = 'http3';
 	(proto.listeners.change || []).forEach((fn) => fn());
 	pq.checked = false;
@@ -168,16 +190,31 @@ test('saved into the instance: a choice as the option, a default as its absence'
 	assert.equal(L.uciData.burrow.adguard1.adguard_protocol, undefined, 'an instance option reached the account');
 });
 
+test('the fingerprint is saved into the instance: a choice as the option, Chrome as its absence', async () => {
+	const { ctx, L } = await adguardPage();
+	const { tls } = els(ctx);
+	tls.value = 'okhttp';
+	(tls.listeners.change || []).forEach((fn) => fn());
+	assert.equal(ctx._dirty, true, 'choosing a fingerprint did not mark the instance form');
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.adguard_tls_profile, 'okhttp');
+	assert.equal(L.uciData.burrow.adguard1.adguard_tls_profile, undefined, 'an instance option reached the account');
+	tls.value = 'chrome';
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.adguard_tls_profile, undefined, 'the default fingerprint was written');
+	assert.equal(L.uciData.burrow.adguard1.adguard_tls_profile, undefined, 'an instance option reached the account');
+});
+
 test('the settings sit in the instance form as LuCI rows, titled for their fields', async () => {
 	const { ctx } = await adguardPage();
 	const sec = findAllClass(ctx.formNode, 'bw-inst-settings');
 	assert.equal(sec.length, 1, 'no AdGuard VPN section in the instance form');
-	const { proto, pq } = els(ctx);
-	assert.ok(sec[0].contains(proto) && sec[0].contains(pq));
+	const { proto, pq, tls } = els(ctx);
+	assert.ok(sec[0].contains(proto) && sec[0].contains(pq) && sec[0].contains(tls));
 	assert.match(text(sec[0]), /AdGuard VPN settings/);
 	const titles = findAllClass(sec[0], 'cbi-value-title');
-	assert.deepEqual(titles.map(text), [ 'Protocol', 'Post-quantum key exchange' ]);
-	assert.deepEqual(titles.map((t) => t.attrs.for), [ 'bw-adguard-protocol', 'bw-adguard-pq' ]);
+	assert.deepEqual(titles.map(text), [ 'Protocol', 'Post-quantum key exchange', 'TLS fingerprint' ]);
+	assert.deepEqual(titles.map((t) => t.attrs.for), [ 'bw-adguard-protocol', 'bw-adguard-pq', 'bw-adguard-tls' ]);
 	assert.ok(!findAllClass(ctx.provListEl, 'bw-prov-detail').some((d) => d.contains(proto)),
 		'an instance setting is on the Providers tab');
 });

@@ -58,6 +58,8 @@ export const CAPS = {
 	options: [
 		{ name: 'protocol', scope: 'instance', type: 'enum', values: [ 'http2', 'http3' ], default: 'http2' },
 		{ name: 'post_quantum', scope: 'instance', type: 'bool', default: true },
+		{ name: 'tls_profile', scope: 'instance', type: 'enum', values: [ 'chrome', 'firefox', 'safari', 'okhttp' ],
+		  default: 'chrome' },
 		{ name: 'app_version', scope: 'account', type: 'string', default: '2.12.0.3', pattern: '/^[0-9][0-9.]{0,31}$/' }
 	]
 };

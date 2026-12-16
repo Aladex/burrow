@@ -234,6 +234,28 @@ ok('the intent carries what the publisher needs: the command line, the environme
 	type(it.binary_id) == 'object', it);
 ok('the generation\'s configuration is written and ready', E.config_ready('pv_main', it.gen, it.config_sha) == null);
 ok('a provider variant: the intent does not say the DNS is off', it.dns == null, it);
+// The TLS fingerprint of the endpoint section reaches the engine's
+// configuration; none there writes none, and one the engine does not take
+// is refused rather than handed on.
+ok('no fingerprint on the endpoint: none in the configuration', index(readfile(it.argv[2]), 'tls_profile') < 0);
+{
+	let ep = (fp) => ({ ep: { '.type': 'burrowtun_pv_main', interface: 'pv_main', endpoint_host: '192.0.2.10',
+		endpoint_port: '443', server_name: 'endpoint.example.net', upstream_protocol: 'http2', tls_profile: fp } });
+	healthy();
+	config(null, ep('firefox'));
+	let rf = R.reconcile('main', { wait_ms: 5000 });
+	let itf = intent();
+	ok('a fingerprint on the endpoint: another generation, written into the configuration',
+		rf.run === true && rf.gen != r.gen && itf.gen == rf.gen &&
+		index(readfile(E.config_path('pv_main', rf.gen)) || '', '\ntls_profile = "firefox"\n') >= 0, [ rf, itf ]);
+	healthy();
+	config(null, ep('edge'));
+	rf = R.reconcile('main', { wait_ms: 5000 });
+	ok('a fingerprint the engine does not take: nothing runs', rf.run === false && intent().run === false, rf);
+	healthy();
+	r = R.reconcile('main', { wait_ms: 5000 });
+	it = intent();
+}
 {
 	// The instance's table follows the local networks on every reconcile
 	// (the tick's too), once its protection is activated; a failure of it

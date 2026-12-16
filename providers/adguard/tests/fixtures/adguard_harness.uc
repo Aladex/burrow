@@ -19,7 +19,7 @@ const CTXD = loadfile(ROOT + '/burrow/tests/contract/ctx.uc')();
 const W = loadfile(HERE + '/adguard_world.uc')();
 const MODULE = HERE + '/../../files/usr/share/ucode/burrow/provider/adguard.uc';
 
-const OPTIONS = { protocol: 'http2', post_quantum: true, app_version: '2.12.0.3' };
+const OPTIONS = { protocol: 'http2', post_quantum: true, tls_profile: 'chrome', app_version: '2.12.0.3' };
 
 function make(opts) {
 	opts = opts || {};

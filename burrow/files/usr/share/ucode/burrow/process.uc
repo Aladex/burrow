@@ -388,7 +388,7 @@ function guards_why(uci, name, s) {
 // ── the tunnel on the interface ──────────────────────────────────────────
 
 const TUNNEL_KEYS = [ 'endpoint_host', 'endpoint_port', 'server_name', 'upstream_protocol', 'post_quantum',
-	'burrow_gateway' ];
+	'tls_profile', 'burrow_gateway' ];
 const IFACE_KEYS = [ 'burrow_country_code', 'burrow_city_code' ];
 
 // The tunnel on interface `iface` as it is, for putting it back: null when
@@ -447,6 +447,7 @@ function write_tunnel(uci, iface, t, server, s) {
 		endpoint_host: t.endpoint_host, endpoint_port: '' + t.endpoint_port, server_name: t.server_name,
 		upstream_protocol: (o.upstream_protocol != null) ? '' + o.upstream_protocol : null,
 		post_quantum: (o.post_quantum != null) ? (o.post_quantum ? '1' : '0') : null,
+		tls_profile: (o.tls_profile != null) ? '' + o.tls_profile : null,
 		burrow_gateway: server.id
 	}, { burrow_country_code: server.country || null, burrow_city_code: server.city_code || null });
 	put_iface_options(uci, iface, s);

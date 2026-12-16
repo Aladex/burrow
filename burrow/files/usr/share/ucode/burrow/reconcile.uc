@@ -186,6 +186,8 @@ function endpoint_of(uci, iface) {
 		t.options.upstream_protocol = g('upstream_protocol');
 	if (g('post_quantum') != null)
 		t.options.post_quantum = (g('post_quantum') == '1');
+	if (g('tls_profile') != null)
+		t.options.tls_profile = g('tls_profile');
 	let mtu = uci.get('network', iface, 'mtu');
 	return { tunnel: t, mtu: (mtu != null && match('' + mtu, /^[0-9]+$/)) ? int(mtu) : DEFAULT_MTU };
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/ucode -S
 // SPDX-License-Identifier: MIT
 // The TrustTunnel driver (burrow.engine.trusttunnel): golden renders for
-// both upstream protocols, every forced key whatever the provider answers,
+// both upstream protocols, the TLS fingerprint only when one is set, every
+// forced key whatever the provider answers,
 // the keys never written, the uplink device taken from the host and never
 // guessed, escaping, and no credential outside the configuration text.
 // Run via tests/run.sh.
@@ -80,6 +81,7 @@ ok('no option: http2, no post-quantum', index(D.render({ ...T2, options: null },
 for (let c in [
 	[ 'http2', T2, H2 ], [ 'http3 with post-quantum', T3, H3 ],
 	[ 'post-quantum off', { ...T3, options: { upstream_protocol: 'http3', post_quantum: false } }, H3 ],
+	[ 'a TLS fingerprint', { ...T2, options: { upstream_protocol: 'http2', tls_profile: 'okhttp' } }, H2 ],
 	[ 'a password that looks like TOML', T2, H2, { ...CRED, password: 'x"\nkillswitch_enabled = false' } ],
 	[ 'a password with quotes and backslashes', T2, H2, { ...CRED, password: 'a"b\\c' } ]
 ]) {
@@ -108,12 +110,35 @@ for (let c in [
 	ok('DEL in a credential is refused', r.problems != null, r);
 }
 
+// ── the TLS fingerprint ─────────────────────────────────────────────────
+// Written into the endpoint section only when the provider sets one; the
+// golden renders above, which set none, carry no tls_profile key at all.
+for (let fp in [ 'chrome', 'firefox', 'safari', 'okhttp' ]) {
+	let r = D.render({ ...T3, options: { ...T3.options, tls_profile: fp } }, CRED, H3);
+	let p = r.files ? parse(r.files['engine.toml']) : null;
+	ok('a fingerprint, ' + fp + ': written in the endpoint section, and only there', p != null &&
+		p.endpoint.tls_profile === '"' + fp + '"' && p[''].tls_profile == null && p['listener.tun'].tls_profile == null, r);
+	ok('a fingerprint, ' + fp + ': the rest is the golden render', r.files != null &&
+		replace(r.files['engine.toml'], 'tls_profile = "' + fp + '"\n', '') == readfile(FIX + '/trusttunnel-http3.toml'),
+		r.files);
+}
+ok('no fingerprint: no tls_profile key', index(D.render(T2, CRED, H2).files['engine.toml'], 'tls_profile') < 0 &&
+	index(D.render({ ...T2, options: null }, CRED, H2).files['engine.toml'], 'tls_profile') < 0);
+ok('the fingerprints are the engine\'s declared option', D.schema.tls_profile != null &&
+	D.schema.tls_profile.type == 'enum' && join(',', D.schema.tls_profile.values) == 'chrome,firefox,safari,okhttp',
+	D.schema.tls_profile);
+
 // ── what the provider may not decide ────────────────────────────────────
 for (let c in [
 	[ 'killswitch_enabled as an option', { ...T2, options: { killswitch_enabled: false } } ],
 	[ 'exclusions as an option', { ...T2, options: { exclusions: [ 'x' ] } } ],
 	[ 'dns_upstreams on the tunnel', { ...T2, dns_upstreams: [ '1.1.1.1' ] } ],
 	[ 'an unknown protocol', { ...T2, options: { upstream_protocol: 'quic' } } ],
+	[ 'an unknown fingerprint', { ...T2, options: { tls_profile: 'edge' } } ],
+	[ 'a fingerprint the client takes but burrow does not offer', { ...T2, options: { tls_profile: 'boringssl' } } ],
+	[ 'a fingerprint in another case', { ...T2, options: { tls_profile: 'Chrome' } } ],
+	[ 'a fingerprint that is not text', { ...T2, options: { tls_profile: 1 } } ],
+	[ 'a fingerprint that would add a line', { ...T2, options: { tls_profile: 'chrome"\nkillswitch_enabled = false' } } ],
 	[ 'an endpoint by name', { ...T2, endpoint_host: 'endpoint.example.net' } ],
 	[ 'an IPv6 endpoint', { ...T2, endpoint_host: '2001:db8::1' } ]
 ])
