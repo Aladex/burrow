@@ -305,6 +305,7 @@ jobs:
         burrow-proton=libc burrow
         burrow-nord=libc burrow
         burrow-mullvad=libc burrow
+        burrow-airvpn=libc burrow>=0.4.0
         burrow-wireguard=libc burrow
         burrow-adguard=libc burrow>=0.3.2 trusttunnel-client kmod-tun ip-full nftables
         burrow-adguard:conflicts=trusttunnel
@@ -411,12 +412,13 @@ jobs:
           # fails naming it (feeds-update.sh).
           sh "$GITHUB_WORKSPACE/scripts/feeds-mirror.sh" feeds.conf.default
           sh "$GITHUB_WORKSPACE/scripts/feeds-update.sh" 600 packages luci
-          rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-mullvad package/burrow-wireguard \
-            package/burrow-adguard
+          rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-mullvad package/burrow-airvpn \
+            package/burrow-wireguard package/burrow-adguard
           cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
           cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton
           cp -r "$GITHUB_WORKSPACE/providers/nord" package/burrow-nord
           cp -r "$GITHUB_WORKSPACE/providers/mullvad" package/burrow-mullvad
+          cp -r "$GITHUB_WORKSPACE/providers/airvpn" package/burrow-airvpn
           cp -r "$GITHUB_WORKSPACE/providers/wireguard" package/burrow-wireguard
           cp -r "$GITHUB_WORKSPACE/providers/adguard" package/burrow-adguard
           # Stamp the current upstream client version into the copy being
@@ -472,7 +474,7 @@ jobs:
           # dependencies as before. Image builds are untouched: NO_DEPS is a
           # switch on this invocation, not a property of the Makefiles.
           make package/burrow/compile package/burrow-proton/compile package/burrow-nord/compile package/burrow-mullvad/compile \
-            package/burrow-wireguard/compile package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
+            package/burrow-airvpn/compile package/burrow-wireguard/compile package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
       # Exactly one package per name, the name read from the package itself
       # (the apk file name pattern burrow-*.apk also matches
       # burrow-proton-*.apk), and a Depends field equal to EXPECTED_DEPENDS.

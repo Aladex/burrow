@@ -117,7 +117,8 @@ function release() {
 }
 
 const PACKAGES = [ [ 'burrow', 'burrow' ], [ 'burrow-proton', 'providers/proton' ], [ 'burrow-nord', 'providers/nord' ],
-	[ 'burrow-mullvad', 'providers/mullvad' ], [ 'burrow-wireguard', 'providers/wireguard' ] ];
+	[ 'burrow-mullvad', 'providers/mullvad' ], [ 'burrow-airvpn', 'providers/airvpn' ],
+	[ 'burrow-wireguard', 'providers/wireguard' ] ];
 
 function script_of(makefile, pkg, kind) {
 	let mk = readfile(makefile) || '';

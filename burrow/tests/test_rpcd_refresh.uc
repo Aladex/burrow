@@ -815,7 +815,7 @@ for (let f in [ 'passwd', 'shadow', 'group' ])
 writefile(W + '/tx/' + OPKG, '#!/bin/sh\nwhile read -r f a; do sh "$f" $a >/dev/null 2>&1; done < ' + W + '/tx/list\n' +
 	'echo "hooks done" >> ' + CALLS + '\n/bin/sleep 1\necho "pm exit" >> ' + CALLS + '\n');
 chmod(W + '/tx/' + OPKG, 0o755);
-const PROVIDERS = [ 'proton', 'nord', 'mullvad', 'wireguard', 'adguard' ];
+const PROVIDERS = [ 'proton', 'nord', 'mullvad', 'airvpn', 'wireguard', 'adguard' ];
 function transaction(scripts) {
 	let list = '';
 	for (let i = 0; i < length(scripts); i++) {
@@ -837,7 +837,7 @@ for (let pr in PROVIDERS)
 	push(up, [ hook('providers/' + pr + '/Makefile', 'burrow-' + pr, 'postinst'), 'configure' ]);
 push(up, [ hook('luci-app-burrow/Makefile', 'luci-app-burrow', 'postinst'), 'configure' ]);
 c = transaction(up);
-ok('the seven packages\' install scripts in one opkg transaction: one reload of rpcd, after it',
+ok('the eight packages\' install scripts in one opkg transaction: one reload of rpcd, after it',
 	same(c, [ 'hooks done', 'pm exit', 'rpcd reload' ]), sprintf('%J', c));
 let down = [];
 for (let pr in PROVIDERS)
