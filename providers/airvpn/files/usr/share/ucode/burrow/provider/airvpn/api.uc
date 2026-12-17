@@ -40,10 +40,18 @@ function retry_after(res) {
 	return (plain(v) && match(v, /^[0-9]{1,6}$/) && int(v) > 0) ? int(v) : null;
 }
 
+// A WireGuard key is 43 base64 characters and a padding '='. A service's
+// error text may quote one back which no store knows, so it goes the way of
+// the API key.
+function redact_keys(text) {
+	return replace(text, /[A-Za-z0-9+\/]{43}=/g, '[redacted]');
+}
+
 function clean_text(v, key) {
 	let text = (type(v) == 'string') ? v : sprintf('%J', v);
 	if (plain(key) && length(key) >= 4)
 		text = join('[redacted]', split(text, key));
+	text = redact_keys(text);
 	text = join(' ', split(text, chr(0)));
 	text = replace(text, /[\r\n\t]+/g, ' ');
 	return text;
@@ -147,12 +155,16 @@ function classify_error(ctx, value, key, opts) {
 	return fail('provider', length(text) ? shown(text) : 'the service returned an error');
 }
 
-function form_of(params) {
-	let out = { format: 'json' };
+function form_of(params, opts) {
+	let out = {};
+	if (type(opts) != 'object' || opts.format_last !== true)
+		out.format = 'json';
 	if (type(params) == 'object')
 		for (let k, v in params)
 			if (k != 'key')
 				out[k] = '' + v;
+	if (type(opts) == 'object' && opts.format_last === true)
+		out.format = 'json';
 	return out;
 }
 
@@ -162,7 +174,7 @@ function request(ctx, method, service, params, key, opts) {
 		return refused;
 	if (!match(service, /^[a-z][a-z0-9_]{0,31}$/))
 		return fail('invalid_input', 'not a service name');
-	let form = form_of(params), req = { method: method, headers: { Accept: 'application/json' },
+	let form = form_of(params, opts), req = { method: method, headers: { Accept: 'application/json' },
 		timeout: (method == 'POST') ? WRITE_TIMEOUT : (TIMEOUTS[service] || 15) };
 	req.url = BASE + '/' + service + '/';
 	if (method == 'POST')

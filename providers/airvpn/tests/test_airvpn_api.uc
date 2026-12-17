@@ -169,6 +169,16 @@ function no_key_outside_header(e) {
 	ok('provider text is single-line, bounded and redacted', r.ok === false && r.error.code == 'provider' &&
 		index(r.error.message, W.KEY) < 0 && index(r.error.message, '\n') < 0 && length(r.error.message) <= 200 &&
 		no_key_outside_header(e), r);
+	// A WireGuard key is 43 base64 characters and a padding '='.
+	let key_shaped = 'PyLCXAQT8KkM4T+dUsOQfn+Ub3pGxfGlxkIApuig+hk=', long = sprintf('%0201d', 0);
+	e.world.error = 'refused ' + key_shaped + ' and ' + key_shaped;
+	r = get(e.b.account(), 'userinfo', {}, W.KEY);
+	ok('a WireGuard key quoted in a service error is redacted like the API key', r.ok === false &&
+		r.error.code == 'provider' && r.error.message == 'refused [redacted] and [redacted]', r);
+	e.world.error = long + ' kept';
+	r = get(e.b.account(), 'userinfo', {}, W.KEY);
+	ok('text which is no key is left alone by that redaction', r.ok === false && r.error.code == 'provider' &&
+		length(r.error.message) == 200 && index(r.error.message, '[redacted]') < 0, r);
 	e.world.respond = function(req) { return { status: 400, body: { error: 'bad request' } }; };
 	r = get(e.b.account(), 'userinfo', {}, W.KEY);
 	ok('an ordinary HTTP error is a provider error', r.ok === false && r.error.code == 'provider', r);
