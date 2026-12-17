@@ -1066,7 +1066,13 @@ function renew(uci, res, held) {
 		let mark = (new_key || new_addrs) ? pending_mark('renew', rec) : null;
 		let gen = (new_key || new_addrs || new_dns) ? next_gen(rec) : rec.gen;
 		let claim = excl ? {} : null;
-		if (!record(res.s.name, res.provider.id, r.registration, rec.public_key, mark, gen, res.s.account, null, claim)) {
+		// The record's public key: for a key the core made, the one it keeps
+		// and re-registers; for one the provider made, the public key of the
+		// key the renewal hands out now, so the record never keeps showing
+		// the public key of a key the interface no longer holds.
+		let top_key = (res.caps.key_source == 'core' || r.registration.public_key == null)
+			? rec.public_key : r.registration.public_key;
+		if (!record(res.s.name, res.provider.id, r.registration, top_key, mark, gen, res.s.account, null, claim)) {
 			if (claim && (claim.holder != null || claim.unknown != null))
 				return claim_refused(claim, r.registration);
 			return fail('provider', 'the renewal could not be stored; the previous registration stays and ' +

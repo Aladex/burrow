@@ -469,6 +469,9 @@ function process(mode, now, status, retry) {
 		p.close();
 	let raw = readfile(out), answer = null;
 	try { answer = json(raw); } catch (e) {}
+	// The answer names the stored key, as the check needs it to: it does not
+	// stay in the run directory.
+	unlink(out);
 	return { answer: answer, raw: raw, output: text };
 }
 if (API != null && type(A.maintain) == 'function') {

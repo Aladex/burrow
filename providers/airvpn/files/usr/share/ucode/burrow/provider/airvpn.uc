@@ -2,12 +2,21 @@
 // The AirVPN provider for burrow (unofficial). The core owns UCI, the
 // interface, routing, selection and storage; this module declares the
 // provider's surface and keeps service operations behind the context boundary.
+//
+// Sign-in is an API key of the Client Area. The server list is the public
+// status answer. An instance's key is the key of one device of the account,
+// the user's choice: the Config Generator hands out that device's
+// configuration for any server, burrow proves it is that device's and
+// binds the instance to the device. Nothing is created or deleted on the
+// account by a registration, a renewal or their removal; devices are
+// managed one by one, at the user's request (bind.uc).
 
 'use strict';
 
 const API = require('burrow.provider.airvpn.api');
 const ACCOUNT = require('burrow.provider.airvpn.account');
 const SERVERS = require('burrow.provider.airvpn.servers');
+const BIND = require('burrow.provider.airvpn.bind');
 
 const CORE_MIN_VERSION = '0.4.0';
 const SESSION_LOCK_AGE = 90;
@@ -45,12 +54,18 @@ function unsupported(what) {
 	return fail('unsupported', what + ' is not implemented yet');
 }
 
-// Device ownership is part of every binding and device-changing operation.
-// A hand-copied module on an older core must refuse before reaching the API.
-function guarded(ctx, what) {
+// Device ownership is part of every binding, of the peer (built from the
+// committed registration) and of every device-changing operation. A
+// hand-copied module on an older core must refuse before reaching the API.
+function needs_core(ctx) {
 	if (type(ctx.account_registrations) != 'function')
 		return fail('unsupported', 'needs burrow core >= ' + CORE_MIN_VERSION + ' (account_registrations)');
-	return unsupported(what);
+	return null;
+}
+
+function guarded(ctx, what) {
+	let missing = needs_core(ctx);
+	return missing ? missing : unsupported(what);
 }
 
 function forget(ctx, names) {
@@ -169,11 +184,14 @@ function fetch_servers(ctx) {
 }
 
 function register_key(ctx, key, prev, opts) {
-	return guarded(ctx, 'register_key');
+	let missing = needs_core(ctx);
+	if (missing)
+		return missing;
+	return BIND.register_key(ctx, key, prev, opts);
 }
 
 function unregister_key(ctx, registration) {
-	return unsupported('unregister_key');
+	return BIND.unregister_key(ctx, registration);
 }
 
 function list_devices(ctx) {
@@ -185,7 +203,10 @@ function remove_device(ctx, id) {
 }
 
 function peer(ctx, server, hop_mode, entry) {
-	return unsupported('peer');
+	let missing = needs_core(ctx);
+	if (missing)
+		return missing;
+	return BIND.peer(ctx, server, hop_mode, entry);
 }
 
 // Port 51820 exists only on entry 3. The declaration checks each value on its

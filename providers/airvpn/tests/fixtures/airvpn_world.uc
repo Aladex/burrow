@@ -43,6 +43,18 @@ function configuration(d, n) {
 		'PersistentKeepalive = 15\n';
 }
 
+// wg pubkey as this fixture knows it: the public key of the private key it
+// reads on stdin, an error for any other.
+function pubkey_exec(argv, stdin) {
+	if (length(argv) == 2 && argv[0] == 'wg' && argv[1] == 'pubkey') {
+		for (let k in KEYPAIRS)
+			if (k.private_key == stdin)
+				return { code: 0, stdout: k.public_key + '\n' };
+		return { code: 1, stdout: '', error: 'unknown test key' };
+	}
+	return { code: 126, stdout: '', error: 'unsupported test command' };
+}
+
 function make(env, opts) {
 	env = env || { now: time };
 	opts = opts || {};
@@ -95,15 +107,7 @@ function make(env, opts) {
 		// device name, with HTTP 200 rather than an error.
 		return configuration(world.devices[0], 0);
 	};
-	world.exec = function(argv, stdin) {
-		if (length(argv) == 2 && argv[0] == 'wg' && argv[1] == 'pubkey') {
-			for (let k in KEYPAIRS)
-				if (k.private_key == stdin)
-					return { code: 0, stdout: k.public_key + '\n' };
-			return { code: 1, stdout: '', error: 'unknown test key' };
-		}
-		return { code: 126, stdout: '', error: 'unsupported test command' };
-	};
+	world.exec = pubkey_exec;
 
 	world.respond = function(req) {
 		push(world.log, req);
@@ -157,4 +161,4 @@ function make(env, opts) {
 	return world;
 }
 
-return { make, KEY, OTHER_KEY, BASE };
+return { make, KEY, OTHER_KEY, BASE, KEYPAIRS, pubkey_exec };
