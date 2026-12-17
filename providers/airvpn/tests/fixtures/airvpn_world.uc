@@ -25,6 +25,7 @@ function make(env, opts) {
 		error: null,
 		result: null,
 		devices_error: null,
+		status_doc: null,
 		devices: [
 			{ id: 'Default', name: 'Default', status: 'ready' },
 			{ id: 'F1', name: 'phone', status: 'ready' },
@@ -67,7 +68,7 @@ function make(env, opts) {
 			return reply(200, { result: world.result });
 
 		if (index(req.url, BASE + '/status/') == 0)
-			return reply(200, { result: 'ok', servers: [] });
+			return reply(200, (world.status_doc != null) ? world.status_doc : { result: 'ok', servers: [] });
 		if (index(req.url, BASE + '/userinfo/') == 0) {
 			if (!authorized(req))
 				return reply(200, { error: 'Not authorized' });

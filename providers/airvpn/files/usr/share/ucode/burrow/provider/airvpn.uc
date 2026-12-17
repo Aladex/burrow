@@ -7,6 +7,7 @@
 
 const API = require('burrow.provider.airvpn.api');
 const ACCOUNT = require('burrow.provider.airvpn.account');
+const SERVERS = require('burrow.provider.airvpn.servers');
 
 const CORE_MIN_VERSION = '0.4.0';
 const SESSION_LOCK_AGE = 90;
@@ -153,7 +154,18 @@ function account_info(ctx) {
 }
 
 function fetch_servers(ctx) {
-	return unsupported('fetch_servers');
+	let r = API.get(ctx, 'status', {}, null);
+	if (!r.ok)
+		return r;
+	let normalized = SERVERS.normalize(r.json);
+	r = null;
+	if (normalized == null)
+		return fail('provider', 'the public status answer holds no server array');
+	if (normalized.dropped > 0)
+		ctx.log(sprintf('the public status dropped %d unusable server rows%s', normalized.dropped,
+			(normalized.collision_locations > 0) ? sprintf(', including %d locations with colliding codes',
+			normalized.collision_locations) : ''));
+	return { ok: true, servers: normalized.servers };
 }
 
 function register_key(ctx, key, prev, opts) {
