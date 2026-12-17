@@ -18,7 +18,27 @@
 // The fixture is an object:
 //   settings   function(instance) -> the core settings of that instance, as the
 //              core would hand them over (an object is accepted for all)
-//   options    validated provider options (names without the provider prefix)
+//   options    validated provider options (names without the provider
+//              prefix): one object for every context, or a function of the
+//              instance's name returning them for that instance (it is
+//              asked for null in the account's own context). A provider
+//              whose instances must differ, say in the device each one
+//              uses, needs the function.
+//   peer_needs_registration
+//              optional, true when peer() is bound to the instance's
+//              registration (a service whose devices carry a preshared key
+//              of their own). The peer section then signs in and registers
+//              its instance before it asks for the peer, checks that
+//              peer() before any registration is refused with
+//              invalid_input and makes no request, and that peer() makes no
+//              request once registered either.
+//   registration_options
+//              optional function(defaults) -> the options the peer
+//              section's registration runs with, for a provider that
+//              needs one chosen for it (a device): the declared defaults
+//              and the fixture's choice. The declared defaults themselves
+//              are not changed for it; the peer is still asked for with
+//              nothing but that choice overridden.
 //   world(env) returns a fresh scripted API: { scenario, respond(req) }.
 //              env.now() is the test's clock, for any timestamp the API
 //              issues. The suite sets `scenario` to one of
@@ -43,7 +63,9 @@
 //              bad_credentials). Unused when login is 'none'.
 //   keys       keypairs as the core would generate them ({ private_key,
 //              public_key }), at least capabilities.device_limit + 1 of them
-//              (2 without a limit); used when key_source is 'core'
+//              (without a limit: 2, or 3 when capabilities.exclusive_devices is
+//              set: a third instance registers after the first unregisters);
+//              used when key_source is 'core'
 //   shared_key true when the service hands every instance the same assigned
 //              key (key_source 'provider'); otherwise two instances must get
 //              different keys
@@ -71,7 +93,17 @@
 // maintain, account_info, fetch_servers, list_devices, remove_device and rpc
 // methods get an account context (instance null); register_key,
 // unregister_key, peer, tunnel and credentials get the context of one
-// instance.
+// instance. What ctx.account_registrations() answers comes from what the
+// suite records of register_key(), by the core's rules: an answer counts
+// only when it is a valid result carrying a valid registration, and for a
+// provider of exclusive devices (§4) only when it names the device the
+// instance already holds. A renewal of another device fails the provider
+// there, on every renewal and whatever the device limit, as the core
+// refuses it (burrow.registration renew). After unregister_key() the record
+// is forgotten whatever the provider answered: the core's unregister is
+// best effort, and only a store that cannot be written keeps it. For such
+// a provider the keys section then registers a third instance, which must
+// get a device of its own: the one released, or a new one.
 //
 // What a provider's tunnel is decides what is checked (burrow.contract
 // tunnel_kind). A WireGuard provider answers peer(); a process-tunnel
@@ -223,6 +255,10 @@ function run(module_or_path, fixture, opts) {
 	}
 	let caps = provider.capabilities;
 	let needs_login = (caps.login != 'none');
+	// One device, one instance: the core keeps every renewal to the device
+	// the instance holds, refuses one of another, and releases the device
+	// when the instance unregisters, whatever the provider answered.
+	let exclusive = C.exclusive_devices(caps);
 	// A process tunnel (a userspace engine on a TUN) answers tunnel() and
 	// credentials() where a WireGuard provider answers peer().
 	let process = (C.tunnel_kind(caps) == 'process');
@@ -235,12 +271,24 @@ function run(module_or_path, fixture, opts) {
 		for (let k in keypairs)
 			push(secrets, k.private_key);
 	ok('the fixture brings enough keypairs', caps.key_source != 'core' ||
-		length(keypairs) >= (caps.device_limit ? caps.device_limit + 1 : 2));
+		length(keypairs) >= (caps.device_limit ? caps.device_limit + 1 : (exclusive ? 3 : 2)));
 
 	// The options a router runs with when nobody changed them.
 	let defaults = {};
 	for (let o in caps.options)
 		defaults[o.name] = o.default;
+	// The options of one instance: the fixture's for every instance, or the
+	// ones its function names for that instance.
+	let options_of = function(inst) {
+		return (type(fixture.options) == 'function') ? (fixture.options(inst) || {}) : (fixture.options || {});
+	};
+	// The options the peer section's registration runs with, for a provider
+	// whose peer is bound to a registration: the declared defaults and what
+	// the fixture picks on top of them (a device to register).
+	let registration_options = function() {
+		return (type(fixture.registration_options) == 'function')
+			? (fixture.registration_options(defaults) || defaults) : defaults;
+	};
 
 	// A fresh scripted API and provider backing for one section. Every call
 	// below gets its own context from it.
@@ -249,6 +297,7 @@ function run(module_or_path, fixture, opts) {
 		let e = { world: null, b: null };
 		e.b = CTX.make({
 			provider: provider.id,
+			capabilities: caps,
 			settings: function(inst) {
 				return (type(fixture.settings) == 'function') ? fixture.settings(inst)
 					: (fixture.settings || {});
@@ -313,8 +362,49 @@ function run(module_or_path, fixture, opts) {
 	let key_arg = function(i) {
 		return (caps.key_source == 'core') ? { public_key: (keypairs[i || 0] || {}).public_key } : null;
 	};
-	let register = function(e, inst, i, prev) {
-		return call('register_key', function() { return provider.register_key(e.I(inst), key_arg(i), prev); });
+	// What the core does with an answer before it lets it near a record
+	// (burrow.instance call, then burrow.registration): one that is not a
+	// result becomes a failure, and for a provider of exclusive devices a
+	// renewal of another device than the instance holds is refused. Both are
+	// said here when they happen, and change what the sections see; the
+	// backing then gets the answer as the core judged it.
+	let register = function(e, inst, i, prev, opts) {
+		let r = call('register_key', function() { return provider.register_key(e.I(inst), key_arg(i), prev, opts); });
+		if (r != null) {
+			let problems = C.validate_result(r);
+			if (length(problems)) {
+				ok(sprintf('register_key() of "%s" returns a valid result', inst), false, problems);
+				r = { ok: false, error: { code: 'provider',
+					message: 'register_key() answered something that is not a result: ' + problems[0] } };
+			}
+		}
+		let held = e.b.journal.registrations[inst];
+		if (exclusive && r && r.ok && type(held) == 'object' && type(r.registration) == 'object') {
+			let keeps = ((r.registration.id || null) === (held.registration.id || null));
+			ok(sprintf('register_key() of "%s" keeps the device the instance holds (exclusive devices)', inst),
+				keeps, [ sprintf('answered %J, held %J', r.registration.id, held.registration.id) ]);
+			if (!keeps)
+				r = { ok: false, error: { code: 'provider', message: sprintf(
+					'the renewal answered device %J, not the instance\'s device %J; the previous registration stays',
+					r.registration.id, held.registration.id) } };
+		}
+		e.b.registered(inst, r);
+		return r;
+	};
+	let unregister = function(e, inst, prev) {
+		let r = call('unregister_key', function() { return provider.unregister_key(e.I(inst), prev); });
+		// A throw is a failure to the core (burrow.provider invoke), read like
+		// any other: logged, and the record forgotten all the same.
+		if (r == null)
+			r = { ok: false, error: { code: 'provider', message: 'unregister_key() did not answer' } };
+		let problems = C.validate_result(r);
+		if (length(problems)) {
+			ok(sprintf('unregister_key() of "%s" returns a valid result', inst), false, problems);
+			r = { ok: false, error: { code: 'provider',
+				message: 'unregister_key() answered something that is not a result: ' + problems[0] } };
+		}
+		e.b.forgotten(inst);
+		return r;
 	};
 	let device_ids = function(e) {
 		let l = call('list_devices', function() { return provider.list_devices(e.A()); });
@@ -330,8 +420,18 @@ function run(module_or_path, fixture, opts) {
 	// ── options ──────────────────────────────────────────────────────────
 	if (provider.validate_options) {
 		section('options');
-		let p = call('validate_options', function() { return provider.validate_options(fixture.options || {}); });
-		ok('validate_options() accepts the fixture options', type(p) == 'array' && length(p) == 0, p);
+		if (type(fixture.options) == 'function') {
+			// One set per instance: each of the two the keys section
+			// registers is checked on its own.
+			for (let inst in [ 'main', 'second' ]) {
+				let p = call('validate_options', function() { return provider.validate_options(options_of(inst)); });
+				ok(sprintf('validate_options() accepts the options of instance "%s"', inst),
+					type(p) == 'array' && length(p) == 0, p);
+			}
+		} else {
+			let p = call('validate_options', function() { return provider.validate_options(fixture.options || {}); });
+			ok('validate_options() accepts the fixture options', type(p) == 'array' && length(p) == 0, p);
+		}
 		let p2 = call('validate_options', function() { return provider.validate_options(defaults); });
 		ok('validate_options() accepts the declared defaults', type(p2) == 'array' && length(p2) == 0, p2);
 	}
@@ -537,7 +637,46 @@ function run(module_or_path, fixture, opts) {
 	} else {
 		// Declared defaults: with nothing overridden, the peer must be one of
 		// the endpoints the server record lists, host, port and key together.
-		let e = fresh(defaults);
+		// A provider whose peer is bound to the instance's registration gets
+		// that registration first, on the declared defaults and the device
+		// the fixture picks for it (fixture.registration_options): which
+		// device an instance uses is the user's choice, not a default.
+		//
+		let bound = (fixture.peer_needs_registration === true);
+		let e = fresh(bound ? registration_options() : defaults);
+		if (bound) {
+			login_ok(e);
+			let m0 = caps.hop_modes[0];
+			let exit0 = (by_mode[m0.id] || [])[0];
+			if (exit0) {
+				// Before any registration the peer is refused, and offline:
+				// there is nothing to build it from.
+				let entry0 = (m0.entry == 'select' && length(by_mode[m0.id]) > 1) ? by_mode[m0.id][1] : null;
+				let before = length(e.j.requests);
+				let r0 = call('peer', function() { return provider.peer(e.I(), exit0, m0.id, entry0); });
+				ok('peer() before any registration is refused with invalid_input',
+					r0 && r0.ok === false && r0.error && r0.error.code == 'invalid_input', [ sprintf('got %J', r0) ]);
+				ok('peer() before any registration makes no network request', length(e.j.requests) == before,
+					[ sprintf('%d request(s)', length(e.j.requests) - before) ]);
+			}
+			let r1 = register(e, 'main', 0, null);
+			ok('register_key() succeeds before the peer is asked for', r1 && r1.ok === true,
+				[ sprintf('got %J', r1 ? r1.error : null) ]);
+			reg_secret(r1);
+			if (r1 && r1.ok)
+				valid('and returns a valid registration', C.validate_registration(r1.registration, caps));
+		}
+		// Every peer() call of this section is offline, the refusals
+		// included. The peer that is built has its row; a refusal that
+		// reached the network is said here, and only then.
+		let offline = function(what, f) {
+			let before = length(e.j.requests);
+			let r = call('peer', f);
+			if (length(e.j.requests) != before)
+				ok(sprintf('peer() %s makes no network request', what), false,
+					[ sprintf('%d request(s)', length(e.j.requests) - before) ]);
+			return r;
+		};
 		let hosts_of = function(x) { return (x.host6 != null) ? [ x.host, x.host6 ] : [ x.host ]; };
 		for (let m in caps.hop_modes) {
 			let carriers = by_mode[m.id] || [];
@@ -550,12 +689,14 @@ function run(module_or_path, fixture, opts) {
 				if (!ok(sprintf('hop mode "%s" (entry select) has a second server to enter through', m.id),
 						entry != null))
 					continue;
-				let r0 = call('peer', function() { return provider.peer(e.I(), exit, m.id, null); });
+				let r0 = offline(sprintf('refusing hop mode "%s" without an entry server', m.id),
+					function() { return provider.peer(e.I(), exit, m.id, null); });
 				ok(sprintf('peer() refuses hop mode "%s" without an entry server', m.id),
 					r0 && r0.ok === false && r0.error && r0.error.code == 'invalid_input', [ sprintf('got %J', r0) ]);
 			} else if (length(servers) > 1) {
 				let other = filter(servers, function(s) { return s.id != exit.id; })[0];
-				let r0 = call('peer', function() { return provider.peer(e.I(), exit, m.id, other); });
+				let r0 = offline(sprintf('refusing an entry server for hop mode "%s"', m.id),
+					function() { return provider.peer(e.I(), exit, m.id, other); });
 				ok(sprintf('peer() refuses an entry server for hop mode "%s" (entry %s)', m.id, m.entry),
 					r0 && r0.ok === false && r0.error && r0.error.code == 'invalid_input', [ sprintf('got %J', r0) ]);
 			}
@@ -604,7 +745,8 @@ function run(module_or_path, fixture, opts) {
 				let mode = filter(caps.hop_modes, function(m) { return m.id == mid; })[0];
 				let others = filter(servers, function(o) { return o.id != s.id; });
 				let entry = (mode.entry == 'select' && length(others)) ? others[0] : null;
-				let r = call('peer', function() { return provider.peer(e.I(), s, mid, entry); });
+				let r = offline('refusing a hop mode the server does not carry',
+					function() { return provider.peer(e.I(), s, mid, entry); });
 				ok(sprintf('peer() refuses hop mode "%s" on server "%s", which does not carry it', mid, s.id),
 					r && r.ok === false && r.error && r.error.code == 'invalid_input',
 					[ sprintf('got %J', r) ]);
@@ -614,7 +756,7 @@ function run(module_or_path, fixture, opts) {
 			if (tried)
 				break;
 		}
-		let r = call('peer', function() { return provider.peer(e.I(), servers[0], 'no_such_mode', null); });
+		let r = offline('refusing an undeclared hop mode', function() { return provider.peer(e.I(), servers[0], 'no_such_mode', null); });
 		ok('peer() refuses an undeclared hop mode with invalid_input',
 			r && r.ok === false && r.error && r.error.code == 'invalid_input', [ sprintf('got %J', r) ]);
 	}
@@ -672,8 +814,7 @@ function run(module_or_path, fixture, opts) {
 		// service: an answer from a cache would hand back what failed.
 		if (process) {
 			let before_forced = length(e.j.requests);
-			let rf = call('register_key', function() {
-				return provider.register_key(e.I('main'), null, registration, { force: true }); });
+			let rf = register(e, 'main', null, registration, { force: true });
 			ok('a forced renewal succeeds', rf && rf.ok === true, [ sprintf('got %J', rf ? rf.error : null) ]);
 			ok('a forced renewal asks the service', length(e.j.requests) > before_forced);
 			if (rf && rf.ok) {
@@ -710,7 +851,7 @@ function run(module_or_path, fixture, opts) {
 				ok('the two registrations carry different public keys', registration.public_key != second.public_key);
 		}
 
-		let u = call('unregister_key', function() { return provider.unregister_key(e.I('main'), registration); });
+		let u = unregister(e, 'main', registration);
 		valid('unregister_key() returns a valid result', C.validate_result(u));
 		ok('unregister_key() succeeds', u && u.ok === true, [ sprintf('got %J', u ? u.error : null) ]);
 		if (caps.device_limit && u && u.ok && !u.retained && registration && second) {
@@ -718,13 +859,48 @@ function run(module_or_path, fixture, opts) {
 			ok('the unregistered device is gone from the account', index(ids, '' + registration.id) < 0, ids);
 			ok('and the other instance\'s device is still there', index(ids, '' + second.id) >= 0, ids);
 		}
+		let s2 = null;
 		if (second) {
-			let s2 = register(e, 'second', 1, second);
+			s2 = register(e, 'second', 1, second);
 			ok('the other instance\'s registration still renews', s2 && s2.ok === true, [ sprintf('got %J', s2) ]);
 		}
-		let u2 = call('unregister_key', function() { return provider.unregister_key(e.I('main'), registration); });
+		let u2 = unregister(e, 'main', registration);
 		ok('unregistering a key that is already gone is not an error', u2 && u2.ok === true,
 			[ sprintf('got %J', u2) ]);
+		// A provider of exclusive devices: after unregister_key() the
+		// instance holds no device any more, whatever the provider answered,
+		// since the core forgets the record best effort; and another instance
+		// can register after it, on a device of its own. Which device that
+		// is, is the provider's to say: the one released (a service whose
+		// devices are the user's) or a new one (a service that makes a device
+		// per registration and deleted the old one).
+		if (exclusive) {
+			let before_third = e.A().account_registrations() || [];
+			ok('after unregister_key() the instance holds no device in the registrations the context answers',
+				length(filter(before_third, function(h) { return h.instance == 'main'; })) == 0,
+				[ sprintf('%J', before_third) ]);
+			let t = register(e, 'third', 2, null);
+			let tid = (t && t.ok === true && type(t.registration) == 'object') ? t.registration.id : null;
+			let after_third = (tid != null) ? (e.A().account_registrations() || []) : [];
+			let takers = filter(after_third, function(h) { return h.id == tid; });
+			ok('and another instance registers after it, on a device of its own',
+				t && t.ok === true && tid != null && length(takers) == 1 && takers[0].instance == 'third',
+				[ sprintf('got %J, held %J', t, after_third) ]);
+		}
+		// What the suite recorded of this section is what the core would
+		// have: an instance whose key it unregistered holds no device any
+		// more, whatever unregister_key() answered, and one that registered
+		// holds the device of the latest registration the core accepted.
+		// Said only when it is wrong: a right record says nothing about the
+		// provider.
+		let held = e.b.journal.registrations;
+		if (exists(held, 'main'))
+			ok('an instance whose key it unregistered holds no device in the registrations the context answers', false,
+				[ sprintf('%J', held.main) ]);
+		let latest = (s2 && s2.ok) ? s2.registration : second;
+		if (latest && (!exists(held, 'second') || (held.second.registration.id || null) != (latest.id || null)))
+			ok('an instance that registered holds its own device in the registrations the context answers', false,
+				[ sprintf('%J', held.second) ]);
 		for (let d in caps.dns)
 			if (d.from_registration)
 				ok(sprintf('dns "%s" takes its resolvers from the registration, which carries them', d.id),
@@ -919,7 +1095,7 @@ function run(module_or_path, fixture, opts) {
 
 	// ── error model ──────────────────────────────────────────────────────
 	section('error model');
-	let fallible = needs_login ? function(e) { return provider.register_key(e.I(), key_arg(0), null); }
+	let fallible = needs_login ? function(e) { return register(e, 'main', 0, null); }
 		: function(e) { return provider.fetch_servers(e.A()); };
 	// A 5xx is the provider's trouble, not the user's: transient like a dead
 	// link, so it must never read as a refused session or a bad credential.

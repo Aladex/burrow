@@ -233,7 +233,7 @@ fake provider does, so the suite has to get this right).
 | `ctx.now()` | function → int | The clock in epoch seconds. Use it instead of `time()`, so tests can move it. |
 | `ctx.owner()` | function → `{ boot_id, pid, starttime }` | The process making this call: the boot it runs in, its pid and that process's start time. For a provider that records who holds a request of its own in flight, so that another process can tell a live holder from one that is gone. Not secret. |
 | `ctx.owner_alive(owner)` | function → bool | Whether a process recorded by `ctx.owner()` still runs: the same boot, and its pid held by the process that started at the recorded time. A reboot or an exited process makes it false. When the router offers no boot id it answers true, so a holder is never declared dead on a guess: keep a deadline of your own as well. The rule is the one the core keeps for its own reservations. |
-| `ctx.account_registrations()` | function → array or null | Which device ids this account's instances of this provider hold registrations for: `[ { instance, id } ]`, sorted by instance, `id` null for a registration that names none. Read from the core's registration store, read only, no network; nothing else of a registration is given. `[]` when there are none, **null when the store cannot be read** or holds an entry whose owner cannot be told (one of another shape, a registration without a valid provider or account, or, for an account, a record of this provider from before accounts): never read that as "none", refuse what depends on it. An instance whose repair mark may still put back an earlier registration of another device is listed with that device as well, since its interface may still hold it. Available in account and instance contexts. For a provider whose devices are exclusive (§4) the core enforces what this shows; the provider uses it to tell the user which devices are free. |
+| `ctx.account_registrations()` | function → array or null | Which device ids this account's instances of this provider hold registrations for: `[ { instance, id } ]`, sorted by instance, `id` null for a registration that names none. Read from the core's registration store, read only, no network; nothing else of a registration is given. `[]` when there are none, **null when the store cannot be read** or holds an entry whose owner cannot be told (one of another shape, a registration without a valid provider or account, or, for an account, a record of this provider from before accounts): never read that as "none", refuse what depends on it. An instance whose repair mark may still put back an earlier registration of another device is listed with that device as well, since its interface may still hold it. Available in account and instance contexts. For a provider whose devices are exclusive (§4) the core enforces what this shows; the provider uses it to tell the user which devices are free. In the contract tests (§18) the context answers it from the registrations the suite records. |
 | `ctx.random(nbytes)` | function → string or null | `nbytes` (1 to 256) bytes from the kernel's random generator, as a string, or null when the count is not one or none can be had. For identities that must not repeat across callers (a session identity, a request id): ucode's `math.rand` is seeded from the clock alone, so two processes started in the same millisecond draw the same numbers. A provider that gets null goes without, rather than falling back to `math.rand`. Not for keys: those come from `ctx.exec`'s tools. |
 | `ctx.exec(argv, stdin)` | function → `{ code, stdout, error? }` | Runs a **local** tool for computation the core does not provide. No shell interprets anything the provider passes: the command line is one of the fixed lists below, each word quoted, and `stdin` (at most 256 KiB) reaches the tool from a 0600 file on the run directory (tmpfs), deleted when the tool exits; `stdout` comes back byte for byte. This is a **runtime boundary the core enforces**. Only these exact argument lists run (`contract.EXEC_ALLOW`, checked by `contract.validate_exec()` on every call): `openssl genpkey -algorithm ED25519` (new key, PEM on stdout) · `openssl pkey -pubout` (PEM private on stdin → PEM public) · `openssl pkey -outform DER` (PEM private → PKCS#8 DER; the seed is its last 32 bytes) · `openssl pkey -inform DER -pubout` (DER rebuilt from the seed → PEM public) · `openssl dgst -sha512 -binary` (seed → SHA-512) · `wg genkey` · `wg pubkey`. Every form reads stdin and writes stdout, so no file can be read or written: openssl's `-in`, `-out`, `-config`, `-engine`, `-pass file:` and its positional file arguments are refused, and so is any other order or extra flag. The tool is named bare (no path). Base64 and byte slicing are done in ucode, which is why `openssl enc` is not on the list. A refused command does not run and answers `code: 126` with the reason in `error`. Shells, `uci`, `ubus`, `ip`, `wg set` and anything that writes configuration or uses the network are therefore impossible. Secrets go through `stdin`, **never through `argv`** (argv is visible to every user in `ps`), and the suite fails a provider that puts one there. A pipeline such as Proton's `openssl … \| openssl dgst` becomes chained calls, each step's `stdout` passed to the next as `stdin`. Extending the allow-list is a contract change (§14). |
 
@@ -643,7 +643,8 @@ count against it, so a renewal passes. Further:
   shows it. Example: Proton's token cannot revoke a certificate, so the
   provider shortens it to minutes.
 - With nothing to remove, it is a no-op (Nord).
-- Failure is logged, but it does not block the deletion.
+- A failure is logged, and the registration is forgotten all the same: it
+  does not block the deletion.
 - **Exclusive devices** (§4): before it forgets the registration, the core
   takes the tunnel down and removes the key, the addresses and the peer from
   the interface, committing that and reloading netifd, each step checked. A
@@ -1596,7 +1597,9 @@ The fixture (its shape is documented at the top of `suite.uc`) provides:
   refused start, and wrong answers to named steps, each with its expected
   error code (a wrong TOTP is `second_factor`, a wrong SRP proof is
   `bad_credentials`);
-- keypairs (one more than the device limit);
+- keypairs (one more than the device limit; three for a provider of
+  exclusive devices whose keys the core makes, since the suite then
+  registers a third instance, below);
 - the strings that must never leak;
 - optionally, `prepare(api)`: the provider state every section starts from,
   put in place through the provider's own rpc methods. The suite runs it at
@@ -1606,10 +1609,42 @@ The fixture (its shape is documented at the top of `suite.uc`) provides:
   level is refused, as the core's relay refuses it. A provider whose list is
   made of what the user imported needs this: a fresh store holds no server;
 - optionally, `local_servers: true`, for a provider whose server list comes
-  from its own stored state rather than from its service (§16.4).
+  from its own stored state rather than from its service (§16.4);
+- optionally, options per instance: `options` may be a function of the
+  instance's name instead of one object (asked for `null` in the account's
+  own context). A provider whose instances must differ, each using a device
+  of its own, needs it; `validate_options()` is then checked for each of
+  the two instances the keys section registers;
+- optionally, `peer_needs_registration: true`, for a provider whose
+  `peer()` is bound to the instance's registration (a device carrying a
+  preshared key of its own, §8.2). The peer section then signs in and
+  registers its instance before it asks for the peer, and checks that
+  before any registration `peer()` is refused with `invalid_input` and
+  makes no request. `registration_options(defaults)` is optional with it:
+  the options that registration runs with, the declared defaults and
+  whatever picks a device for the instance. The declared defaults
+  themselves stay what they are.
 
 Every call gets a fresh context of the documented kind (§5) over shared
-storage.
+storage. `ctx.account_registrations()` answers from what the suite records
+of `register_key()`, by the core's rules: an answer counts only when it is
+a valid result (`validate_result`) carrying a valid registration, and for a
+provider of exclusive devices (§4) only when it names the device the
+instance already holds. A renewal of another device fails such a provider
+on every renewal, whatever the device limit, as the core refuses it (§8.2).
+After `unregister_key()` the record is forgotten whatever the provider
+answered: the core's unregister is best effort (§8.3), and only a store that
+cannot be written keeps it. For a provider of exclusive devices the keys
+section then registers a third instance (`third`, with
+`fixture.options('third')` when the options are per instance): it must get a
+device of its own, whether that is the one the first instance released or a
+new one — the provider's to say, since `unregister_key()` may have deleted
+the old device. A fixture whose devices are the user's to pick names the
+released device for `third` to cover the same device reused. The test
+double reads the record by the core's rules
+(`burrow/tests/test_contract_ctx.uc` runs the double and the core's context
+over one store), so a provider that refuses a device another instance holds
+is tested without seeding any secret.
 
 The suite checks:
 
@@ -1623,12 +1658,21 @@ The suite checks:
   normalized, and the login requirement. With `local_servers`,
   `fetch_servers` must make no network request instead;
 - that every declared hop mode is carried by a server and accepted by an
-  offline `peer()` that obeys the correspondence rule (§9);
+  offline `peer()` that obeys the correspondence rule (§9). For a provider
+  whose peer needs a registration: that `peer()` before any registration is
+  refused with `invalid_input`, without a request. Every `peer()` call of
+  the section is held to that, the refusals included;
+- that `validate_options()` accepts the options of each instance, when the
+  fixture gives them per instance;
 - that undeclared and uncarried modes, a `'select'` mode without an entry,
   and an entry for a mode that takes none are all refused;
 - registration and renewal with an unchanged device set (also on a full
   account), two instances with separate registrations, the device list,
-  idempotent unregister, the device limit and freeing a slot;
+  idempotent unregister, the device limit and freeing a slot. Every
+  `register_key()` answer must be a valid result; for a provider of
+  exclusive devices every renewal must keep the device the instance holds,
+  and after `unregister_key()` the instance holds no device and another
+  instance can register one of its own;
 - the error model. With `local_servers`, `fetch_servers` must keep
   succeeding, without a request, under no response, a 5xx and a 429: a
   dead WAN cannot take a local list away. A provider without login has no
@@ -1654,7 +1698,20 @@ The fake provider (`burrow/tests/fixtures/fake_provider.uc`) is the
 reference: small, complete, and broken on purpose in mutation runs to prove
 each check bites. `fake_provider_limit1.uc` runs the same suite
 on a one-device account, the edge case of every capacity check. There, a
-second instance must be refused with `device_limit`.
+second instance must be refused with `device_limit`. Three fakes stand on
+the paths the suite takes only when the fixture says so:
+`fake_provider_regpeer.uc`, whose peer is bound to the instance's device;
+`fake_provider_devices.uc`, whose instances each pick a device of their own
+and keep it when they unregister (`retained`);
+`fake_provider_bound.uc`, which is both; and `fake_provider_exclusive.uc`,
+the plain fake declaring exclusive devices: it makes a device per
+registration and deletes it on unregister, so the instance after it gets a
+new one. The device and peer-bound fakes carry switches, named at their
+tops, that make them answer the way a provider must not (a peer that
+reaches the network on one kind of call, a renewal of another device, a
+success that carries an error, an `unregister_key()` that fails): a run
+with a switch set is how the suite is shown to do what the core does with
+such an answer.
 
 What the runtime checks cannot see is a route with no mock to observe, such
 as writing a file through `fs` or calling `system()`. The static source check

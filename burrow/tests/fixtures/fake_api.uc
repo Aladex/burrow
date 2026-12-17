@@ -13,7 +13,9 @@
 //
 // Independently of the scenario, the account holds at most DEVICE_LIMIT
 // devices (or opts.device_limit), so filling it is something a test can
-// actually do.
+// actually do. opts.devices are devices the account starts with, the user's
+// own (id -> { id, name, pubkey, created }): a provider that registers a key
+// on a device that exists, instead of creating one, finds them there.
 //
 // The world keeps its own state (issued sessions, registered devices), so a
 // provider that forgets what the API told it shows up as a wrong answer, not
@@ -45,7 +47,9 @@ function make(env, opts) {
 	let world = {
 		scenario: 'ok',
 		sessions: {},          // session token -> { needs_code }
-		devices: {},           // id -> { id, name, pubkey, created }
+		// id -> { id, name, pubkey, created }; the user's devices, when the
+		// test gives some.
+		devices: (opts && type(opts.devices) == 'object') ? opts.devices : {},
 		calls: 0
 	};
 

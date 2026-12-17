@@ -41,6 +41,18 @@
 //     A test makes another process the caller by changing journal.owner,
 //     ends one by deleting its pid from journal.live, and reboots by
 //     changing journal.boot_id.
+//   * account_registrations: the devices the instances of the account hold,
+//     answered the way the core answers from its store (burrow.ctx), a
+//     repair mark's earlier device included. What is held comes from what
+//     the suite reports of register_key() (registered()), by the core's
+//     rules: only a result that is valid, with a registration that is, and
+//     for a provider of exclusive devices only the device the instance
+//     already holds; the local cleanup after unregister_key() (forgotten())
+//     is its own step, best effort as the core's is.
+//   * options: one object for every context, or a function of the
+//     instance's name, called for no instance (null) in the account's own
+//     context: a provider whose instances must differ gets its own per
+//     instance.
 //
 // What it does not model: locking is a plain call (the suite is single
 // process), and an allowed exec answers whatever the fixture scripts
@@ -49,6 +61,7 @@
 'use strict';
 
 const C = require('burrow.contract');
+const R = require('burrow.registration');
 const _common = require('burrow.common');
 
 const MAX_RESPONSE = 1024 * 1024;
@@ -103,10 +116,51 @@ function store(data, ever) {
 	};
 }
 
+// Which device ids the instances of account `account` of provider `id` hold
+// registrations for, over a store of the core's shape: [ { instance, id } ] by
+// instance, as the core answers it (burrow.ctx account_registrations), whose
+// rules these are. A record counts only for this provider and this account;
+// an instance whose repair mark may still put an earlier registration of
+// another device back holds that one too (burrow.registration identities_of,
+// the core's reader of a record, used here as there); the id is null where a
+// registration names none. Null when the store cannot be read (`error`), or
+// when an entry's owner cannot be told: "none" must not be the answer. An
+// account of null is the provider's own scope, holding the records made
+// before accounts.
+function registrations_of(store, id, account, error) {
+	if (error != null)
+		return null;
+	let out = [];
+	for (let name in sort(keys(store))) {
+		let ids = R.identities_of(store[name]);
+		if (type(ids) == 'object')
+			return null;
+		for (let h in ids) {
+			if (h.provider != id)
+				continue;
+			// A record of this provider made before accounts: which account
+			// it was made for cannot be told.
+			if (h.account == null && account != null)
+				return null;
+			if (h.account != (account || null))
+				continue;
+			push(out, { instance: name, id: (type(h.id) == 'string' && length(h.id)) ? h.id : null });
+		}
+	}
+	return out;
+}
+
 // opts: {
 //   provider: id,
+//   account: the account the backing stands for (default: the provider's
+//            id and '1'); null for the provider's own scope
+//   capabilities: the provider's, as the suite loaded them: a registration
+//            is recorded only when it is a valid one for them, and for
+//            exclusive devices only the device the instance already holds
 //   settings: function(instance) -> the core settings of that instance,
-//   options: the validated provider options,
+//   options: the validated provider options, or a function of the
+//            instance's name returning them (null for the account's own
+//            context, which may answer no options),
 //   respond: function(req) -> response (the scripted API),
 //   exec: optional function(argv, stdin) -> { code, stdout },
 //   now: initial clock (epoch seconds); defaults to time()
@@ -117,6 +171,16 @@ function make(opts) {
 	let journal = {
 		requests: [],
 		logs: [],
+		// The registrations the instances of the account hold, by instance,
+		// in the shape of the core's store: { provider, account,
+		// registration: { id } }. Nothing else of a registration is kept.
+		registrations: {},
+		// Set while the store "cannot be read": account_registrations()
+		// answers null, as the core does then.
+		store_error: null,
+		// Set while the store "cannot be written": nothing is recorded and
+		// nothing forgotten, as when the core's write of the store fails.
+		write_refused: false,
 		secrets: {},            // account scope
 		instance_secrets: {},   // instance name -> store data
 		ever_secrets: [],       // every string that was ever stored
@@ -188,17 +252,63 @@ function make(opts) {
 		};
 	};
 
+	let provider = opts.provider || 'test';
+	// The account the backing stands for: one backing is one account. An
+	// explicit null is the provider's own scope, as in the core.
+	let account = exists(opts, 'account') ? opts.account : provider + '1';
+	let caps = (type(opts.capabilities) == 'object') ? opts.capabilities : null;
+
+	// The options of one context: the fixture's for every context, or the
+	// ones its function names for the instance (the account's own context
+	// asks for null).
+	let options_of = function(instance) {
+		let o = (type(opts.options) == 'function') ? opts.options(instance) : opts.options;
+		return clone(o || {});
+	};
+
+	// What the core lets near a record (burrow.instance call, then
+	// burrow.registration): only an answer that is a valid result and carries
+	// a registration validate_registration() accepts, and, for a provider of
+	// exclusive devices, only while it names the device the instance already
+	// holds (renew refuses a renewal of another one). The suite reports every
+	// register_key() answer here; one that fails any of it records nothing.
+	let registered = function(instance, res) {
+		let n = _common.validate_instance(instance);
+		if (!n || journal.write_refused === true || type(res) != 'object' || res.ok !== true ||
+		    length(C.validate_result(res)) || length(C.validate_registration(res.registration, caps)))
+			return false;
+		let id = (res.registration.id != null) ? res.registration.id : null;
+		let held = journal.registrations[n];
+		if (caps && caps.exclusive_devices === true && type(held) == 'object' && id !== held.registration.id)
+			return false;
+		let rec = { provider: provider, registration: { id: id } };
+		if (account != null)
+			rec.account = account;
+		journal.registrations[n] = rec;
+		return true;
+	};
+	// The local cleanup after unregister_key(), its own step: the record is
+	// forgotten whatever the provider answered, the core's unregister being
+	// best effort (burrow.registration unregister), and only a store that
+	// cannot be written keeps it.
+	let forgotten = function(instance) {
+		let n = _common.validate_instance(instance);
+		if (!n || journal.write_refused === true)
+			return false;
+		delete journal.registrations[n];
+		return true;
+	};
+
 	// One fresh context. `instance` null = the account's own context.
 	let context = function(instance) {
 		journal.contexts++;
 		let ctx = {
 			contract_version: opts.contract_version || C.CONTRACT_VERSION,
-			provider: opts.provider || 'test',
-			// The account the backing stands for: one backing is one account.
-			account: opts.account || ((opts.provider || 'test') + '1'),
+			provider: provider,
+			account: account,
 			instance: instance,
 			settings: instance ? clone(opts.settings ? opts.settings(instance) : {}) : null,
-			options: clone(opts.options || {}),
+			options: options_of(instance),
 			http: http,
 			secrets: store(journal.secrets, journal.ever_secrets),
 			instance_secrets: null,
@@ -220,6 +330,12 @@ function make(opts) {
 			},
 			owner_alive: function(owner) {
 				return _common.owner_alive(owner, kernel);
+			},
+			// Which device ids the instances of this account and provider hold
+			// registrations for, from what the backing recorded, read only:
+			// [ { instance, id } ], null when the store cannot be read.
+			account_registrations: function() {
+				return registrations_of(journal.registrations, provider, account, journal.store_error);
 			},
 			random: function(nbytes) {
 				return journal.no_random ? null : _common.random_bytes(nbytes);
@@ -246,6 +362,8 @@ function make(opts) {
 		journal: journal,
 		account: function() { return context(null); },
 		instance: function(name) { return context(name); },
+		registered: registered,
+		forgotten: forgotten,
 		set_now: function(t) { journal.now = t; },
 		advance: function(sec) { journal.now += sec; }
 	};
