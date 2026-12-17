@@ -860,6 +860,15 @@ picker. A provider can export
   account, and is refused when it has several.
 - Calls run in that account's context and follow every rule here: the result
   envelope, no UCI, `ctx` only.
+- A write method may ask for the apply lock with
+  `{ access: 'write', apply_lock: true, call }`: the core's relay takes
+  `APPLY_LOCK` without waiting for it, as rpcd's `remove_device` does for a
+  provider of exclusive devices (§4). While an apply holds the lock the
+  method answers `busy` before the provider is called, and while the method
+  holds it no apply starts. It is for a method which changes what an apply
+  may bind, as one which makes a device usable again. `apply_lock` is
+  `true` or `false`; `false`, like leaving it out, runs the method without
+  the lock, and a read method may not ask for it.
 
 Anything the core must *act* on cannot be an rpc method. It needs a contract
 function, and therefore a contract change.
@@ -1136,6 +1145,7 @@ as a build-only dependency.
 | 2 | Optional `capabilities.pooled` (§4): a server that stands for its location, one per city. Additive: a provider that does not set it is unchanged, so the version stays. |
 | 2 | Optional `capabilities.mtu` (§4): the MTU a WireGuard provider's service expects, which an instance with no `mtu` of its own runs with. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores it (the instance then runs with the system default), so a provider that depends on it names the core version it needs. |
 | 2 | Optional `capabilities.exclusive_devices` (§4) and `ctx.account_registrations()` (§5): a device serves one instance at a time, enforced when a registration is recorded (§8.2), on clear and delete (§8.3) and around `remove_device` (§8.4); a registration of such a provider names its device. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores the capability and has no `ctx.account_registrations()`, so a provider that depends on them names the core version it needs. |
+| 2 | Optional `apply_lock` on an rpc entry (§12): a write method which sets it to `true` runs under `APPLY_LOCK`, taken without waiting, so it answers `busy` while an apply runs and no apply starts while it runs. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores the field and runs the method without the lock, so a provider that relies on it names the core version it needs. |
 
 ## 15. What the core guarantees
 

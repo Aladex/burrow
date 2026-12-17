@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-// A second process for test_airvpn_core.uc: what one process does while
-// another writes the registration store at the same time, and what a fresh
-// process finds after a reboot, only another process can show. It runs with
-// the configuration the test wrote to the file BURROW_MOCK_UCI names, the
+// A second process for the core-driven provider tests
+// (test_airvpn_core.uc and test_airvpn_panel.uc): what one process does
+// while another writes the registration store at the same time, what a
+// fresh process finds after a reboot, and what a process which stops
+// halfway leaves — only another process can show them. It runs with the
+// configuration the test wrote to the file BURROW_MOCK_UCI names, the
 // suite's state and run directories (so the curl and wg stubs answer as the
 // test set them up), and logs into the file `log` names.
 //
@@ -13,6 +15,23 @@
 //   -D mode=boot -D name=<instance>
 //       the first tick of the daemon after a boot, for one instance: the
 //       catch-up of its registration and the recovery's step
+//   -D mode=rpc -D rpcd=<program> -D method=<name> -D args=<json file>
+//       one rpcd method, with the write lock its table gives it
+//   -D mode=apply -D name=<instance>
+//       a detached apply's whole body (burrow.apply run_apply)
+//   -D panel=<dir of the panel's scripted account> -D state=<file>
+//       the scripted account of the panel tests answers the device
+//       service: its state (the devices, the actions and the clock) is
+//       read from `state` first and written back after every device action
+//   -D pause=<text> -D marker=<file> -D go=<file>
+//       a request, of any service, whose method, URL and form contain
+//       `text` writes `marker` and waits for `go`
+//   -D die_on=<text>
+//       the process dies at a request whose method, URL and form contain
+//       `text`, before the scripted service sees the request
+//   -D die_after=<text>
+//       the same after the scripted service performed the request: the
+//       process never sees its answer
 //   -D out=<path>
 //       where the answer goes, written once it is complete
 //   -D log=<path>
@@ -22,7 +41,7 @@
 
 global.MOCK_UCI_ADOPT = true;
 
-import { writefile } from 'fs';
+import { writefile, readfile } from 'fs';
 import { cursor } from 'uci';
 
 const A = require('burrow.apply');
@@ -43,7 +62,24 @@ if (global.log)
 	require('burrow.common').log_to(global.log);
 
 let answer = null;
-if (global.mode == 'register') {
+if (global.panel) {
+	let panel = loadfile(global.panel + '/panel-account.uc')().make({
+		responses: getenv('BURROW_RUN_DIR') + '/curl-responses',
+		state: global.state,
+		pause: (global.pause != null)
+			? { match: global.pause, marker: global.marker, go: global.go } : null,
+		die_on: (global.die_on != null) ? global.die_on : null,
+		die_after: (global.die_after != null) ? global.die_after : null });
+	if (global.state)
+		panel.load(global.state);
+	panel.install();
+}
+if (global.mode == 'rpc') {
+	let methods = loadfile(global.rpcd)().burrow;
+	answer = methods[global.method].call({ args: json(readfile(global.args)) });
+} else if (global.mode == 'apply') {
+	answer = A.run_apply(global.name);
+} else if (global.mode == 'register') {
 	if (global.slow) {
 		let write = R.io.write_store, first = true;
 		R.io.write_store = function(all) {

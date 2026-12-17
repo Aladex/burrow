@@ -528,7 +528,18 @@ const MODULES = {
 		"\tif (length(filter(held, (e) => e.id == id)))\n" +
 		"\t\treturn { ok: false, error: { code: 'invalid_input', message: 'device ' + id + ' is in use' } };\n" +
 		"\treturn b.remove_device(ctx, id);\n}\n" +
-		"return { ...b, id: 'adopt', name: 'Adopting test provider', capabilities: caps, remove_device };\n"
+		"return { ...b, id: 'adopt', name: 'Adopting test provider', capabilities: caps, remove_device };\n",
+	// 'locked': rpc methods of its own, one of which asks for the apply lock.
+	locked: "'use strict';\nconst b = require('burrow.provider.shared');\n" +
+		"function note(ctx, what) {\n" +
+		"\tlet c = ctx.secrets.get('calls') || [];\n" +
+		"\tpush(c, what);\n" +
+		"\tctx.secrets.set('calls', c);\n" +
+		"\treturn { ok: true, what: what };\n}\n" +
+		"return { ...b, id: 'locked', name: 'Lock-taking rpc provider', rpc: {\n" +
+		"\tguard: { access: 'write', apply_lock: true, call: function(ctx, args) { return note(ctx, 'rpc guard'); } },\n" +
+		"\tplain: { access: 'write', call: function(ctx, args) { return note(ctx, 'rpc plain'); } },\n" +
+		"\tpeek: { access: 'read', call: function(ctx, args) { return note(ctx, 'rpc peek'); } } } };\n"
 };
 function module_path(id) {
 	return LOADER + '/burrow/provider/' + id + '.uc';
@@ -961,6 +972,40 @@ for (let prov in [ 'exclusive', 'shared' ]) {
 	global.ADOPT_EXCLUSIVE = false;
 }
 
+// A write rpc method may ask for the apply lock, as a Remove does for a
+// provider of exclusive devices: the relay takes it without waiting, so
+// while an apply runs the method is refused before the provider is called.
+// A method which does not ask for it, and every read method, is as before.
+{
+	install('locked');
+	reset('locked');
+	config('locked', { a: 'D1' });
+	share();
+	unlink(_common.APPLY_LOCK_FILE);
+	let write = function(method) {
+		return RPC.provider_rpc_write.call({ args: { account: 'locked1', method: method, args: {} } });
+	};
+	let r = write('guard');
+	check('a write method which asks for the apply lock runs when none holds it', r.ok === true &&
+		r.what == 'rpc guard', r);
+	let token = _common.acquire_lock(_common.APPLY_LOCK_FILE, _common.APPLY_MAX_RUNTIME);
+	r = write('guard');
+	check('and is refused, busy, while an apply holds the lock', r.ok !== true && r.code == 'busy' &&
+		index(r.error || '', 'an apply is running') >= 0, r);
+	check('and nothing reached the provider', js(calls('locked')) == js([ 'rpc guard' ]), calls('locked'));
+	r = write('plain');
+	check('a write method which does not ask for the lock runs beside an apply, as before', r.ok === true &&
+		r.what == 'rpc plain', r);
+	r = RPC.provider_rpc.call({ args: { account: 'locked1', method: 'peek', args: {} } });
+	check('and a read method too', r.ok === true && r.what == 'rpc peek', r);
+	_common.release_lock(token);
+	r = write('guard');
+	check('once the lock is free the method runs again', r.ok === true &&
+		js(calls('locked')) == js([ 'rpc guard', 'rpc plain', 'rpc peek', 'rpc guard' ]), calls('locked'));
+	check('and the apply lock is free again', _common.lock_busy(_common.APPLY_LOCK_FILE) === false);
+	uninstall('locked');
+}
+
 // ── every first registration under one of the two locks ──────────────────
 // A device becomes an instance's through a first registration only
 // (registration register_new). Its callers, and theirs, up to the two
@@ -1030,7 +1075,7 @@ unlink(STATE + '/ifdown-fails');
 unlink(R.STORE);
 unlink(_common.APPLY_LOCK_FILE);
 unlink(_common.APPLY_STATUS_FILE);
-for (let p in [ 'exclusive', 'shared', 'vanish', 'vanishs', 'adopt' ])
+for (let p in [ 'exclusive', 'shared', 'vanish', 'vanishs', 'adopt', 'locked' ])
 	if (I.provider(p).ok)
 		fresh(p);
 system([ 'rm', '-rf', W ]);

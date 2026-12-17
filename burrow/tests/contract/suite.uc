@@ -73,6 +73,12 @@
 //   secrets    strings that must never reach UCI or the log (passwords,
 //              tokens, account numbers); everything the provider ever puts in
 //              its secret stores is treated as secret as well
+//   before_logout
+//               optional function(api), run in the session section between
+//               the sign-in and the sign-out: what a page does in that time,
+//               through { provider, world, A, call }; it answers { kept:
+//               true } when something of the provider's stayed in the
+//               account scope, which logout() must take with the session
 //   prepare    optional function(api), run at the start of every fresh
 //              environment, before any section's own calls: the provider
 //              state a section starts from, put in place through the
@@ -484,6 +490,16 @@ function run(module_or_path, fixture, opts) {
 			e2.b.set_now(was);
 		}
 
+		// What a page does between a sign-in and a sign-out may keep state
+		// of its own in the account scope (the fixture's before_logout says
+		// what, and answers `kept` when it did). The logout must take that
+		// with the session all the same.
+		if (type(fixture.before_logout) == 'function') {
+			let between = fixture.before_logout({ provider: provider, world: e2.world, A: e2.A,
+				call: function(fn) { return call('before logout', fn); } });
+			ok('the provider kept state in the account scope before the logout',
+				between != null && between.kept === true, [ sprintf('got %J', between) ]);
+		}
 		let lo = call('logout', function() { return provider.logout(e2.A()); });
 		valid('logout() returns a valid result', C.validate_result(lo));
 		ok('logout() succeeds', lo && lo.ok === true);

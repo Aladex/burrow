@@ -6,6 +6,7 @@
 
 const C = require('burrow.contract');
 const CTX = require('burrow.ctx');
+const SHAPES = require('burrow.provider.airvpn.shapes');
 
 const HOST = 'airvpn.org';
 const BASE = 'https://' + HOST + '/api';
@@ -214,11 +215,30 @@ function get(ctx, service, params, key, opts) {
 	return request(ctx, 'GET', service, params, key, opts);
 }
 
+// A device action: one request of the shape the device service takes, as a
+// write, never anything else.
+function send(ctx, form, key) {
+	return request(ctx, SHAPES.METHOD, 'devices', form, key);
+}
+
+// The device list in an answer to a read of it: an object whose `devices` is
+// an array of objects each naming an id. Null for an answer of any other
+// shape, which is never taken for an account without devices.
+function device_list(r) {
+	let j = (type(r) == 'object' && type(r.json) == 'object') ? r.json : null;
+	if (j == null || type(j.devices) != 'array')
+		return null;
+	for (let d in j.devices)
+		if (type(d) != 'object' || type(d.id) != 'string' || !length(d.id))
+			return null;
+	return j.devices;
+}
+
 function post(ctx, service, params, key, opts) {
 	return request(ctx, 'POST', service, params, key, opts);
 }
 
 return {
 	HOST, BASE, KEY_RE, TIMEOUTS, WRITE_TIMEOUT, DEFAULT_COOLDOWN, MAX_COOLDOWN,
-	plain, fail, session, remember_limit, classify_error, get, post
+	plain, fail, session, remember_limit, classify_error, get, post, send, device_list
 };

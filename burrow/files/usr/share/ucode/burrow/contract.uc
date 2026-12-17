@@ -656,6 +656,11 @@ function validate_provider(mod) {
 					push(out, 'rpc method name "' + name + '" must match ' + ID_RE);
 				if (type(r) != 'object' || !in_list(RPC_ACCESS, r.access) || !fn(r.call))
 					push(out, 'rpc.' + name + ' must be { access: read|write, call: function }');
+				// apply_lock is true or false, and only a write method may ask
+				// for the lock.
+				else if (r.apply_lock != null && (type(r.apply_lock) != 'bool' ||
+				         (r.apply_lock === true && r.access != 'write')))
+					push(out, 'rpc.' + name + ' apply_lock must be true or false, and true only on a write method');
 			}
 	}
 	let c = mod.capabilities;

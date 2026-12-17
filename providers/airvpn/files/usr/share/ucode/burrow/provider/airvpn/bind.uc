@@ -14,6 +14,7 @@ const SERVERS = require('burrow.provider.airvpn.servers');
 const CONF = require('burrow.provider.airvpn.conf');
 const GENERATOR = require('burrow.provider.airvpn.generator');
 const VERIFY = require('burrow.provider.airvpn.verify');
+const SHAPES = require('burrow.provider.airvpn.shapes');
 
 const KEEPALIVE = 15;
 const RENEW_EVERY = 7 * 86400;
@@ -22,7 +23,7 @@ const RENEW_EVERY = 7 * 86400;
 const RENEW_WAIT_FIRST = 300;
 const RENEW_WAIT_MAX = 6 * 3600;
 // A device being removed from the account carries this prefix in its name.
-const REMOVING = 'burrow-removing-';
+const REMOVING = SHAPES.REMOVING;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // Which endpoint of a server each entry choice uses.
 const ENTRIES = { '1': 0, '3': 1 };
@@ -253,7 +254,7 @@ function register_key(ctx, key, prev, opts) {
 	let r = ACCOUNT.devices(ctx);
 	if (!r.ok)
 		return done(quiet(r, 'device list'));
-	let devices = (type(r.json) == 'object' && type(r.json.devices) == 'array') ? r.json.devices : null;
+	let devices = API.device_list(r);
 	if (devices == null)
 		return done(fail('provider', 'the service sent no device list'));
 	let device = null;
@@ -261,13 +262,13 @@ function register_key(ctx, key, prev, opts) {
 		if (type(d) == 'object' && d.id === id)
 			device = d;
 	r = null;
-	if (device == null || device.status == 'deleted')
+	if (device == null || device.status == SHAPES.STATUSES.deleted)
 		return done(fail('invalid_input', 'the chosen AirVPN device no longer exists; choose another'));
 	let name = usable_name(device.name);
 	if (name != null && substr(name, 0, length(REMOVING)) == REMOVING)
 		return done(fail('invalid_input',
 			'this device is being removed from your AirVPN account; choose another or Restore it'));
-	if (device.status != 'ready')
+	if (device.status != SHAPES.STATUSES.ready)
 		return done(fail('busy', 'AirVPN is still creating this device; apply again shortly'));
 	if (name == null || named_twice(devices, id, name))
 		return done(fail('invalid_input', 'rename it in the Client Area first'));
@@ -405,4 +406,5 @@ function peer(ctx, server, hop_mode, entry) {
 	} };
 }
 
-return { register_key, unregister_key, peer, REMOVING, RENEW_WAIT_FIRST, RENEW_WAIT_MAX, KEEPALIVE };
+return { register_key, unregister_key, peer, quiet, usable_name, REMOVING, DEVICE_ID_RE,
+	RENEW_WAIT_FIRST, RENEW_WAIT_MAX, KEEPALIVE };

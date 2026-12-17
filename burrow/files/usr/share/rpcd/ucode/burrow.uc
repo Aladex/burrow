@@ -416,6 +416,19 @@ methods.devices = {
 	}
 };
 
+// Run fn under the apply lock, taken without waiting. While an apply holds
+// it the call is refused busy before anything is asked of a provider, and
+// while the call holds it no apply starts.
+function under_apply_lock(fn) {
+	let l = _common.acquire_lock(_common.APPLY_LOCK_FILE, _common.APPLY_MAX_RUNTIME);
+	let refused = l ? null : _common.lock_refused();
+	if (refused != null)
+		return { error: 'the private directory cannot be used: ' + refused, code: 'unavailable' };
+	if (!l)
+		return { error: 'an apply is running; try again in a moment', code: 'busy' };
+	return _common.holding(l, fn);
+}
+
 // A provider's own call. The access the provider declared for the method
 // must match the rpcd method used, so the read half of the ACL can never
 // reach a write method.
@@ -432,9 +445,16 @@ function relay_rpc(request, access) {
 	if (r.access != access)
 		return { ok: false, error: sprintf('method "%s" needs %s access', name, r.access), code: 'invalid_input' };
 	let args = (type(a.args) == 'object') ? a.args : {};
-	let ctx = _instance.context(p.provider, { uci: uci, scope: p.scope });
-	let res = _loader.invoke(r, 'call', [ ctx, args ]);
-	return answer_of(res);
+	// A write method may ask for the apply lock (apply_lock: true): it is
+	// taken without waiting then, as remove_device takes it for a provider of
+	// exclusive devices.
+	let call = function() {
+		let ctx = _instance.context(p.provider, { uci: uci, scope: p.scope });
+		return answer_of(_loader.invoke(r, 'call', [ ctx, args ]));
+	};
+	if (access == 'write' && r.apply_lock === true)
+		return under_apply_lock(call);
+	return call();
 }
 
 methods.provider_rpc = {
@@ -561,13 +581,7 @@ methods.remove_device = {
 		// removed, no apply starts.
 		if (!require('burrow.contract').exclusive_devices(p.provider.capabilities))
 			return remove();
-		let l = _common.acquire_lock(_common.APPLY_LOCK_FILE, _common.APPLY_MAX_RUNTIME);
-		let refused = l ? null : _common.lock_refused();
-		if (refused != null)
-			return { error: 'the private directory cannot be used: ' + refused, code: 'unavailable' };
-		if (!l)
-			return { error: 'an apply is running; try again in a moment', code: 'busy' };
-		return _common.holding(l, remove);
+		return under_apply_lock(remove);
 	}
 };
 

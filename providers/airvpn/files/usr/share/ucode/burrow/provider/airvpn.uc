@@ -17,6 +17,8 @@ const API = require('burrow.provider.airvpn.api');
 const ACCOUNT = require('burrow.provider.airvpn.account');
 const SERVERS = require('burrow.provider.airvpn.servers');
 const BIND = require('burrow.provider.airvpn.bind');
+const DEVICES = require('burrow.provider.airvpn.devices');
+const SHAPES = require('burrow.provider.airvpn.shapes');
 
 const CORE_MIN_VERSION = '0.4.0';
 const SESSION_LOCK_AGE = 90;
@@ -63,9 +65,11 @@ function needs_core(ctx) {
 	return null;
 }
 
-function guarded(ctx, what) {
+// A call which needs the registration reader: refused on a core without
+// it, otherwise the panel's own.
+function with_core(ctx, fn, args) {
 	let missing = needs_core(ctx);
-	return missing ? missing : unsupported(what);
+	return missing ? missing : fn(ctx, args);
 }
 
 function forget(ctx, names) {
@@ -118,9 +122,14 @@ function login(ctx, payload) {
 	});
 }
 
+// The account scope is left empty, as the contract asks: the session and
+// the panel's hints alike. A hint which is lost only disables a Restore.
 function logout(ctx) {
 	return ctx.lock('session', SESSION_LOCK_AGE, function() {
-		if (!forget(ctx, SESSION_KEYS))
+		let gone = forget(ctx, SESSION_KEYS);
+		if (!forget(ctx, DEVICES.HINTS))
+			gone = false;
+		if (!gone)
 			return fail('provider', 'signing out did not complete: the secret store refused the change');
 		return { ok: true };
 	});
@@ -160,10 +169,10 @@ function account_info(ctx) {
 	if (d.ok && type(d.json) == 'object' && type(d.json.devices) == 'array') {
 		let used = 0;
 		for (let device in d.json.devices)
-			if (type(device) == 'object' && device.status != 'deleted')
+			if (type(device) == 'object' && device.status != SHAPES.STATUSES.deleted)
 				used++;
 		account.devices_used = used;
-		account.devices_max = 10;
+		account.devices_max = SHAPES.CAP;
 	}
 	return { ok: true, account: account };
 }
@@ -195,11 +204,11 @@ function unregister_key(ctx, registration) {
 }
 
 function list_devices(ctx) {
-	return unsupported('list_devices');
+	return DEVICES.list_devices(ctx);
 }
 
 function remove_device(ctx, id) {
-	return guarded(ctx, 'remove_device');
+	return with_core(ctx, DEVICES.remove_device, id);
 }
 
 function peer(ctx, server, hop_mode, entry) {
@@ -219,10 +228,13 @@ function validate_options(opts) {
 }
 
 const rpc = {
-	devices_detail: { access: 'read', call: function(ctx, args) { return guarded(ctx, 'devices_detail'); } },
-	create_device: { access: 'write', call: function(ctx, args) { return guarded(ctx, 'create_device'); } },
-	rename_device: { access: 'write', call: function(ctx, args) { return guarded(ctx, 'rename_device'); } },
-	restore_device: { access: 'write', call: function(ctx, args) { return guarded(ctx, 'restore_device'); } }
+	devices_detail: { access: 'read', call: function(ctx, args) { return with_core(ctx, DEVICES.devices_detail); } },
+	create_device: { access: 'write', call: function(ctx, args) { return with_core(ctx, DEVICES.create_device); } },
+	rename_device: { access: 'write', call: function(ctx, args) { return with_core(ctx, DEVICES.rename_device, args); } },
+	// Restore makes a device usable again, as a Remove takes it out of use: it
+	// asks for the apply lock, which the core's relay takes for it.
+	restore_device: { access: 'write', apply_lock: true,
+		call: function(ctx, args) { return with_core(ctx, DEVICES.restore_device, args); } }
 };
 
 return {
