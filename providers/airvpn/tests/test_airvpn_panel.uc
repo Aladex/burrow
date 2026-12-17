@@ -345,6 +345,7 @@ ok('(setup) a tunnel of this provider may carry a request again', length(AP.tunn
 calls = curl_calls();
 n = length(panel.actions());
 let count = length(panel.world.devices);
+let store_before = readfile(R.STORE);
 panel.world.lose = W.ACTIONS.add;
 res = create();
 ok('a lost answer to the add is "not confirmed"', res.ok === false && res.code == 'provider' &&
@@ -353,6 +354,8 @@ ok('a lost answer to the add is "not confirmed"', res.ok === false && res.code =
 eq('exactly one add reached the service, though a tunnel of this provider was up', from(panel.actions(), n), [ 'add' ]);
 eq('and exactly one device joined the account', length(panel.world.devices), count + 1);
 eq('and exactly two requests were made on the wire', curl_calls() - calls, 2);
+ok('and nothing was recorded: the registration store is as it was', store_before != null &&
+	readfile(R.STORE) == store_before, sprintf('%J', [ store_before, readfile(R.STORE) ]));
 ok('the device was created all the same and is listed under the service\'s own name',
 	entry_of(detail(), 'N2').name == W.NEW_NAME);
 ok('the tunnel is still up', peer_of(cursor(), 'pv_new1') != null && cursor().get('network', 'pv_new1', 'auto') == '1');
@@ -539,8 +542,8 @@ share();
 go = marker('go-2', false);
 paused = marker('paused-2', false);
 child('-D mode=rpc -D rpcd=' + global.RPCD + ' -D method=remove_device -D args=' +
-	rpc_args({ account: 'airvpn1', id: 'Default' }) + ' -D pause=modify -D marker=' + paused + ' -D go=' + go,
-	WORK + '/remove-2');
+	rpc_args({ account: 'airvpn1', id: 'Default' }) + ' -D pause=modify -D pause_before=1 -D marker=' + paused +
+	' -D go=' + go, WORK + '/remove-2');
 ok('(setup) the removal is with the provider, before its write', until(() => readfile(paused) != null, 20000));
 let started = A.run_apply('main');
 ok('a detached apply meanwhile is skipped', type(started) == 'object' && started.skipped === true &&

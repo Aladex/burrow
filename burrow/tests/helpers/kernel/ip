@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The router's `ip`, for the tests that run under helpers/kernel.uc: the
+# host's own is never run. Every call is recorded, one line each, in
+# $BURROW_RUN_DIR/kernel-calls. The main table's IPv4 default route is
+# answered as the tests' netifd model reports the uplink (192.0.2.1 on
+# eth0); any other call fails, as one the model does not know.
+printf 'ip %s\n' "$*" >> "${BURROW_RUN_DIR:-/tmp}/kernel-calls"
+case "$*" in
+	'-j -4 route show default')
+		printf '[{"dst":"default","gateway":"192.0.2.1","dev":"eth0","protocol":"dhcp","flags":[]}]\n' ;;
+	'-4 route show default')
+		printf 'default via 192.0.2.1 dev eth0 proto dhcp\n' ;;
+	*)
+		exit 1 ;;
+esac

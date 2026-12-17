@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The router's `nft`, for the tests that run under helpers/kernel.uc: the
+# host's own is never run. Every call is recorded in
+# $BURROW_RUN_DIR/kernel-calls and fails, as one the model does not know.
+printf 'nft %s\n' "$*" >> "${BURROW_RUN_DIR:-/tmp}/kernel-calls"
+exit 1

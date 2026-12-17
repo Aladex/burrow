@@ -14,10 +14,12 @@
 // clock the test moves ahead (the real one plus an offset, which save()
 // keeps for the second processes, so a cooldown the account stored can be
 // over without a sleep), a store which refuses writes, fixed randomness, a
-// pause before a request which matches a text (a marker file is written,
-// and the request waits for the go file), and a process which dies either
-// before such a request, so that the service never sees it, or right after
-// the service performed it, so that it never sees the answer.
+// pause at a request which matches a text (a marker file is written, and
+// the request waits for the go file) once the service performed it, so its
+// answer is held, or with pause.before before the service sees it, and a
+// process which dies either before such a request, so that the service
+// never sees it, or right after the service performed it, so that it never
+// sees the answer.
 //
 // The service's state is one per process, so a second process is given it
 // in a file (opts.state): it reads the file first and writes it back after
@@ -47,6 +49,16 @@ function make(opts) {
 	let now = (type(opts.now) == 'function') ? opts.now : function() { return time() + offset; };
 	let world = W.make({ now: now });
 	let journal = [];
+	// Other accounts of the service, each with devices of its own, by the
+	// API key their requests carry; a request with any other key is the
+	// first account's.
+	let others = {};
+	let world_of = function(req) {
+		for (let k, v in (req.headers || {}))
+			if (lc(k) == 'api-key' && others[v] != null)
+				return others[v];
+		return world;
+	};
 
 	// The service's state as a process leaves it for the next one.
 	let state_doc = function() {
@@ -84,6 +96,13 @@ function make(opts) {
 		unlink(opts.responses + '/devices.exit');
 	};
 
+	// The request held where it is: the marker written, until the go file.
+	let hold = function() {
+		writefile(opts.pause.marker, 'paused');
+		for (let t = 0; t < 600 && !stat(opts.pause.go); t++)
+			sleep(50);
+	};
+
 	let wrapped = function(real) {
 		return function(req) {
 			if (type(req) != 'object' || type(req.url) != 'string')
@@ -91,24 +110,24 @@ function make(opts) {
 			// A request of any service can end the process here, before the
 			// service sees it; be given to the service and then end the
 			// process before it sees the answer; or be held until the test
-			// lets it go.
+			// lets it go, before the service sees it or once it has.
 			let text = req.method + ' ' + req.url + ' ' + ((req.form != null) ? sprintf('%J', req.form) : '');
 			if (opts.die_on != null && index(text, opts.die_on) >= 0)
 				crash();
+			let held = opts.pause != null && index(text, opts.pause.match) >= 0;
+			if (held && opts.pause.before)
+				hold();
 			if (index(req.url, SERVICE) == 0) {
 				push(journal, { method: req.method, url: req.url,
 					form: (req.form != null) ? sprintf('%J', req.form) : null });
-				answer_file(world.respond(clone(req)));
+				answer_file(world_of(req).respond(clone(req)));
 				if (opts.state != null)
 					save(opts.state);
 			}
 			if (opts.die_after != null && index(text, opts.die_after) >= 0)
 				crash();
-			if (opts.pause != null && index(text, opts.pause.match) >= 0) {
-				writefile(opts.pause.marker, 'paused');
-				for (let t = 0; t < 600 && !stat(opts.pause.go); t++)
-					sleep(50);
-			}
+			if (held && !opts.pause.before)
+				hold();
 			return real(req);
 		};
 	};
@@ -138,6 +157,18 @@ function make(opts) {
 				return ctx;
 			};
 			return real_make;
+		},
+		// The scripted service of another account, signed in with `key`:
+		// made on the first call, with no devices. Its state stays in this
+		// process; save() hands on the first account's only.
+		account: function(key) {
+			if (others[key] == null) {
+				let w = W.make({ now: now });
+				w.key = key;
+				w.devices = [];
+				others[key] = w;
+			}
+			return others[key];
 		},
 		save: save,
 		load: function(path) {
