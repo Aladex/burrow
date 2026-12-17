@@ -5,7 +5,14 @@
 
 'use strict';
 
+const API = require('burrow.provider.airvpn.api');
+const ACCOUNT = require('burrow.provider.airvpn.account');
+
 const CORE_MIN_VERSION = '0.4.0';
+const SESSION_LOCK_AGE = 90;
+const ACCOUNT_CHECK_EVERY = 6 * 3600;
+const SESSION_KEYS = [ 'token', 'login', 'expires_at', 'checked_at', 'cooldown_until' ];
+const ACCOUNT_KEYS = [ 'token', 'login', 'expires_at', 'checked_at' ];
 
 const capabilities = {
 	login: 'token',
@@ -45,16 +52,104 @@ function guarded(ctx, what) {
 	return unsupported(what);
 }
 
+function forget(ctx, names) {
+	let ok = true;
+	for (let k in names)
+		if (!ctx.secrets.delete(k))
+			ok = false;
+	return ok;
+}
+
+function store_session(ctx, key, account) {
+	if (key != null && !ctx.secrets.set('token', key)) {
+		forget(ctx, ACCOUNT_KEYS);
+		return false;
+	}
+	if (!ctx.secrets.set('login', account.name) || !ctx.secrets.set('expires_at', account.expires_at) ||
+	    !ctx.secrets.set('checked_at', ctx.now())) {
+		forget(ctx, ACCOUNT_KEYS);
+		return false;
+	}
+	return true;
+}
+
 function session_status(ctx) {
-	return { logged_in: false, action: 'login' };
+	if (API.session(ctx) == null)
+		return { logged_in: false, action: 'login' };
+	let exp = ctx.secrets.get('expires_at');
+	if (type(exp) == 'int' && exp <= ctx.now())
+		return { logged_in: false, action: 'account_expired' };
+	let out = { logged_in: true };
+	let login = ctx.secrets.get('login');
+	if (API.plain(login) && length(login))
+		out.account = login;
+	if (type(exp) == 'int')
+		out.expires_at = exp;
+	return out;
 }
 
 function login(ctx, payload) {
-	return unsupported('login');
+	let token = (type(payload) == 'object' && API.plain(payload.token)) ? trim(payload.token) : null;
+	if (token == null || match(token, API.KEY_RE) == null)
+		return fail('bad_credentials', 'an API key is 16 to 128 letters or digits');
+	return ctx.lock('session', SESSION_LOCK_AGE, function() {
+		let r = ACCOUNT.fetch(ctx, token, true);
+		if (!r.ok)
+			return r;
+		if (!store_session(ctx, token, r.account))
+			return fail('provider', 'the API key was accepted but the session could not be stored');
+		return { ok: true, account: r.account.name };
+	});
 }
 
 function logout(ctx) {
-	return unsupported('logout');
+	return ctx.lock('session', SESSION_LOCK_AGE, function() {
+		if (!forget(ctx, SESSION_KEYS))
+			return fail('provider', 'signing out did not complete: the secret store refused the change');
+		return { ok: true };
+	});
+}
+
+function maintain(ctx, opts) {
+	let force = (type(opts) == 'object' && opts.force === true);
+	let key = API.session(ctx);
+	if (key == null)
+		return force ? fail('not_logged_in', 'there is no session to refresh') : { ok: true };
+	let checked = ctx.secrets.get('checked_at');
+	if (!force && type(checked) == 'int' && checked + ACCOUNT_CHECK_EVERY > ctx.now())
+		return { ok: true };
+	// The transport invalidates a refused key itself. Do not hold the session
+	// lock across that call; a successful answer is stored only if the session
+	// is still the one which was checked.
+	let r = ACCOUNT.fetch(ctx, key, false);
+	if (!r.ok)
+		return r;
+	return ctx.lock('session', SESSION_LOCK_AGE, function() {
+		if (API.session(ctx) != key)
+			return fail('busy', 'the session changed while the account was being read; try again');
+		if (!store_session(ctx, null, r.account))
+			return fail('provider', 'the account was read but its session facts could not be stored');
+		return { ok: true };
+	});
+}
+
+function account_info(ctx) {
+	let key = API.session(ctx);
+	if (key == null)
+		return fail('not_logged_in', 'sign in first');
+	let r = ACCOUNT.fetch(ctx, key, false);
+	if (!r.ok)
+		return r;
+	let account = r.account, d = ACCOUNT.devices(ctx);
+	if (d.ok && type(d.json) == 'object' && type(d.json.devices) == 'array') {
+		let used = 0;
+		for (let device in d.json.devices)
+			if (type(device) == 'object' && device.status != 'deleted')
+				used++;
+		account.devices_used = used;
+		account.devices_max = 10;
+	}
+	return { ok: true, account: account };
 }
 
 function fetch_servers(ctx) {
@@ -102,7 +197,7 @@ return {
 	id: 'airvpn',
 	name: 'AirVPN',
 	capabilities: capabilities,
-	session_status, login, logout, fetch_servers,
+	session_status, login, logout, maintain, account_info, fetch_servers,
 	register_key, unregister_key, list_devices, remove_device,
 	peer, validate_options, rpc
 };

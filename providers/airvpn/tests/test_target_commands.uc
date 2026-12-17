@@ -131,6 +131,8 @@ for (let text in [
 }
 ok('package: it installs the provider module',
 	index(MK || '', './files/usr/share/ucode/burrow/provider/airvpn.uc $(1)/usr/share/ucode/burrow/provider/') >= 0);
+ok('package: and every helper module',
+	index(MK || '', './files/usr/share/ucode/burrow/provider/airvpn/*.uc $(1)/usr/share/ucode/burrow/provider/airvpn/') >= 0);
 
 function hook_of(mk, pkg, kind) {
 	let head = sprintf('define Package/%s/%s\n', pkg, kind);

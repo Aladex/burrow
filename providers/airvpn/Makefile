@@ -97,6 +97,9 @@ endef
 define Package/burrow-airvpn/install
 	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/provider
 	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/provider/airvpn.uc $(1)/usr/share/ucode/burrow/provider/
+
+	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/provider/airvpn
+	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/provider/airvpn/*.uc $(1)/usr/share/ucode/burrow/provider/airvpn/
 endef
 
 $(eval $(call BuildPackage,burrow-airvpn))
