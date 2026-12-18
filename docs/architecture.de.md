@@ -16,7 +16,8 @@ Seite ein schlankes Frontend bleibt:
   ihre Erneuerung sowie die Geheimnisspeicher. Funktioniert über die
   Befehlszeile und über ubus, auch ohne installiertes LuCI.
 - **`burrow-<id>`**: je eines pro Dienst: `burrow-proton`, `burrow-nord`,
-  `burrow-mullvad`, `burrow-wireguard`, `burrow-adguard`. Ein Anbieter ist
+  `burrow-mullvad`, `burrow-airvpn`, `burrow-wireguard`, `burrow-adguard`.
+  Ein Anbieter ist
   ein Übersetzer zwischen der API seines Dienstes und den Formen, die der Kern
   versteht: Anmeldung, Serverliste, Schlüssel oder Zugangsdaten, der Tunnel
   für einen Server. Er fasst UCI, Dateien und das Netz nur über den Kontext
@@ -38,7 +39,8 @@ Ein Anbieter erklärt, welche Art Tunnel sein Dienst braucht, und der Kern
 betreibt ihn; der Anbieter startet selbst nie einen Prozess und fasst kein
 Interface an.
 
-- **WireGuard** (Proton VPN, NordVPN, Mullvad, importierte `.conf`-Dateien):
+- **WireGuard** (Proton VPN, NordVPN, Mullvad, AirVPN, importierte
+  `.conf`-Dateien):
   ein netifd-Interface `proto wireguard` mit seinem Peer. Den Verkehr trägt
   der Kernel; ob der Tunnel lebt, zeigt der WireGuard-Handshake.
 - **Ein Prozesstunnel** (AdGuard VPN): eine Engine im Userspace, der offene
@@ -169,11 +171,11 @@ Freigabe abgebrochen wurde, den nächsten nicht für immer blockiert.
 | Pfad | Was | Überlebt ein Sysupgrade |
 |---|---|---|
 | `/etc/config/burrow` | die Einstellungen, keine Geheimnisse | ja (Conffile) |
-| `/etc/burrow/accounts/<account>.json` | die Geheimnisse eines Kontos: Sitzung, Token, Kontonummer und je Instanz das, was zu ihrem Schlüssel gehört (Protons Ed25519-Seed); bei einem `burrow-wireguard`-Konto die importierte `[Interface]`-Identität (privater Schlüssel, Adressen, DNS) und die Preshared-Schlüssel aller importierten Peers; Modus 0600, Verzeichnis 0700 | ja (`/lib/upgrade/keep.d/burrow`) |
+| `/etc/burrow/accounts/<account>.json` | die Geheimnisse eines Kontos: Sitzung, Token, Kontonummer, API-Schlüssel und je Instanz das, was zu ihrem Schlüssel gehört (Protons Ed25519-Seed, der Preshared-Schlüssel eines AirVPN-Geräts); bei einem `burrow-wireguard`-Konto die importierte `[Interface]`-Identität (privater Schlüssel, Adressen, DNS) und die Preshared-Schlüssel aller importierten Peers; Modus 0600, Verzeichnis 0700 | ja (`/lib/upgrade/keep.d/burrow`) |
 | `/etc/burrow/accounts/<account>.meta` | die zuletzt gelesene Tarifstufe eines Kontos bei einem Anbieter, dessen Tarife sich unterscheiden (Proton), keine Geheimnisse | ja |
 | `/etc/burrow/accounts/deleted` | die IDs gelöschter Konten, die nie wieder vergeben werden | ja |
 | `/etc/burrow/registrations.json` | die Notiz des Kerns über die Schlüsselregistrierung jeder Instanz: Adressen, DNS, Seriennummer oder Geräte-ID, Ablauf, Erneuerungszeit | ja |
-| `/etc/config/network` | das Interface einer WireGuard-Instanz (`private_key`, Adressen) und sein Peer; das Interface einer Prozessinstanz und ihr Abschnitt `burrowtun_<interface>` (Endpoint und Stempel, keine Geheimnisse); die Routing-Regeln, die Regeln und Blackhole-Routen der Schutzregeln, der Endpoint-Wächter, `tunlink` | mit dem Rest der Konfiguration |
+| `/etc/config/network` | das Interface einer WireGuard-Instanz (`private_key`, Adressen) und sein Peer (mit dem `preshared_key` eines AirVPN-Geräts); das Interface einer Prozessinstanz und ihr Abschnitt `burrowtun_<interface>` (Endpoint und Stempel, keine Geheimnisse); die Routing-Regeln, die Regeln und Blackhole-Routen der Schutzregeln, der Endpoint-Wächter, `tunlink` | mit dem Rest der Konfiguration |
 | `/etc/burrow/tunnels.json` | welche Engines burrow gestartet hat und besitzt, damit keine über einen Absturz oder Neustart hinweg aus dem Blick gerät | ja |
 | `/etc/burrow/nft/` | eine Kopie des letzten `inet burrow`-Batches, nur zur Diagnose; beim Booten wird aus der Konfiguration erzeugt | ja |
 | `/tmp/burrow-tunnel/` | das Laufzeitverzeichnis der Prozesstunnel: was veröffentlicht wurde (`pubstate.json`), Absicht und Probe-Notiz jeder Instanz, die Konfigurationen der Engines (lesbar für `burrowtun`, schreibbar nur für root) | nein |
@@ -193,7 +195,7 @@ Fünf Arten, vom Anbieter erklärt:
 | Art | Anbieter | Was geschieht |
 |---|---|---|
 | `browser_srp` | Proton VPN | Der Browser führt SRP-6a aus (und bcrypt für die SRP-Version des Kontos) mit nativem `BigInt`, weil das ucode des Routers keine 2048-Bit-Modexp bewältigt, und der Router leitet lediglich die HTTP-Schritte weiter. Das Passwort erreicht den Router nie. Ein Zwei-Faktor-Code, wenn das Konto einen hat, ist ein zweiter Schritt. Danach hält der Router die Sitzung von selbst aufrecht (30 Tage Horizont, rotierende Refresh-Token) |
-| `token` | NordVPN | Das Access-Token aus dem Dashboard wird einmal gegen den Dienst geprüft und nur für root lesbar als Sitzung aufbewahrt. Es holt für jede Instanz den Schlüssel des Kontos |
+| `token` | NordVPN, AirVPN | NordVPN: Das Access-Token aus dem Dashboard wird einmal gegen den Dienst geprüft und nur für root lesbar als Sitzung aufbewahrt. Es holt für jede Instanz den Schlüssel des Kontos. AirVPN: Der API-Schlüssel aus der Client Area wird einmal geprüft, indem burrow die Kontodaten liest, und nur für root lesbar als Sitzung aufbewahrt. Mit ihm liest burrow die Geräte des Kontos und holt ihre Konfigurationen; der Daemon liest das Konto alle sechs Stunden neu, und ein abgelaufener Tarif wird als solcher gemeldet |
 | `account_number` | Mullvad | Die Kontonummer wird gegen ein Access-Token getauscht, das der Daemon erneuert; die Nummer ist die Sitzung. Verbleibende bezahlte Zeit ist eine Eigenschaft des Kontos, nicht der Sitzung, und wird als solche gemeldet |
 | `device_code` | AdGuard VPN | Der Router fordert bei AdGuard einen Code an; die Seite zeigt ihn mit einem Link zur Anmeldeseite von AdGuard, wo du ihn mit deinem AdGuard-Konto bestätigst. Der Router fragt nach, bis der Code bestätigt ist (die Seite oder, sobald sie geschlossen ist, der Daemon), und bewahrt das Access-Token, das AdGuard ausgibt, nur für root lesbar auf. Das Passwort wird nie auf dem Router eingegeben. Ein Refresh-Token gibt es nicht: Die Sitzung hält, solange das Token von AdGuard gilt |
 | `none` | `burrow-wireguard` | Keine Anmeldung: Es gibt nichts, womit man sich anmelden könnte. Ein Konto wird trotzdem hinzugefügt, beim Anbieter `wireguard`, und die `.conf` wird über eine Schreibmethode des Anbieters in dieses importiert |
@@ -241,6 +243,25 @@ macht, sagt der Anbieter:
   ([Verwendung](usage.de.md#wireguard-konfigurationen)), sonst gelangen bei
   dieser Erneuerung der neue Schlüssel, die Adressen und der DNS auf das
   Interface.
+- **AirVPN**: Den Schlüssel erzeugt der Dienst. Jedes Gerät des Kontos hat
+  seinen eigenen WireGuard-Schlüssel, seine Adressen und seinen
+  Preshared-Schlüssel, und eine Instanz nutzt das eine Gerät, das du für sie
+  auswählst oder anlegst. burrow fragt den Konfigurationsgenerator von AirVPN
+  nach der Konfiguration dieses Geräts und behält sie nur, wenn sie wirklich
+  zu ihm gehört: Öffentlicher Schlüssel und IPv4-Adresse müssen die sein,
+  die die Geräteliste für das Gerät nennt, die IPv6-Adresse ebenso, wenn die
+  Liste dem Gerät eine gibt, denn auf einen Namen, den er nicht kennt,
+  antwortet der Generator mit der Konfiguration eines anderen Geräts. Der
+  Preshared-Schlüssel kommt in den Geheimnisspeicher der Instanz, der private
+  Schlüssel auf das Interface. Ein Gerät dient zu jeder Zeit einer Instanz:
+  Der Kern verweigert es, ein Gerät einzutragen, das eine andere Instanz
+  hält, und ein Gerät, das gerade entfernt oder noch angelegt wird, wird nicht
+  benutzt. Jede Woche holt burrow die Konfiguration neu und prüft, ob der
+  Preshared-Schlüssel derselbe ist; hat AirVPN ihn geändert, sagt der Status,
+  dass das Gerät mit **Change device** neu einzurichten ist. Das Löschen einer
+  Instanz oder ihrer Zugangsdaten lässt das Gerät im Konto; es verschwindet
+  erst, wenn du es entfernst (siehe
+  [Verwendung](usage.de.md#airvpn-geräte)).
 - **AdGuard VPN** hat keinen Schlüssel. Ein Konto hält ein `vpn_token` und
   ein Paar Proxy-Zugangsdaten, das eine Woche gilt, je Konto geholt und von
   seinen Instanzen geteilt; burrow holt zwei Tage vor dem Ablauf ein neues
@@ -271,8 +292,10 @@ eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
   dringend empfohlen.
 - **Token sind nur für root.** Die Geheimnisse eines Anbieters liegen in
   `/etc/burrow` mit Modus 0600, nie in UCI, nie in einer Statusantwort. Der
-  Router schickt dem Browser nach der Anmeldung weder das NordVPN-Token noch die
-  Kontonummer noch einen privaten Schlüssel.
+  Router schickt dem Browser nach der Anmeldung weder das NordVPN-Token noch
+  den AirVPN-API-Schlüssel, die Kontonummer oder einen privaten Schlüssel. Der
+  AirVPN-API-Schlüssel reist nur im Header `API-KEY` einer Anfrage an AirVPN,
+  nie in einer URL.
 - **Logs werden geschwärzt.** Jede Zeichenkette, die je in der Geheimnisdatei
   eines Anbieters stand, und jeder Wert aus den Nutzdaten einer Anmeldung wird
   aus dem gestrichen, was ein Anbieter protokolliert, für die Lebensdauer des
@@ -311,7 +334,7 @@ eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
 ## Grenzen
 
 - Die Protokolle sind die der Anbieter: WireGuard für Proton VPN, NordVPN,
-  Mullvad und importierte Dateien, TrustTunnel (HTTP/2 oder HTTP/3 über TLS)
+  Mullvad, AirVPN und importierte Dateien, TrustTunnel (HTTP/2 oder HTTP/3 über TLS)
   für AdGuard VPN. Kein OpenVPN, kein IKEv2, kein Stealth, keine obfuszierten
   Server.
 - Ein Prozesstunnel (AdGuard VPN) in dieser ersten Version:
@@ -342,3 +365,20 @@ eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
   (Adresse des Eintritts-Relays, `multihop_port` und Schlüssel des Austritts).
 - DAITA, quantenresistente Tunnel und Verschleierung brauchen den eigenen
   Client des Anbieters.
+- AirVPN:
+  - keine Portweiterleitung, und der Schlüssel des Geräts wird nicht
+    rotiert;
+  - die MTU ist 1320, sofern die Instanz keine eigene setzt;
+  - AirVPN lässt fünf gleichzeitige Verbindungen je Konto zu; die Zeile des
+    Kontos zeigt, wie viele belegt sind, und burrow prüft das vor dem
+    Verbinden nicht;
+  - burrow legt ein Gerät nur an, solange das Konto weniger als zehn hat:
+    bei zehn ist **Add a device** deaktiviert. Die eigene Grenze von AirVPN
+    ist noch nicht geprüft;
+  - burrow kennt die Geräte, die die Instanzen dieses Routers nutzen, und
+    sonst keine: Ein Gerät, mit dem sich ein anderer Router oder eine App
+    verbindet, steht in der Liste als unbenutzt, und eine Instanz darauf
+    nimmt dessen Platz ein. Wähle eines, das nichts anderes nutzt;
+  - ein AirVPN-Konto wird in burrow nur einmal hinzugefügt. Zwei Konten auf
+    der Seite mit demselben API-Schlüssel sehen die Instanzen des anderen
+    nicht, und so könnte jedes dasselbe Gerät einer Instanz geben.

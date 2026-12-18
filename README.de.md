@@ -4,8 +4,8 @@
 
 [English](README.md) · [Русский](README.ru.md) · **Deutsch**
 
-**Unterstützt: Proton VPN, NordVPN, Mullvad VPN, AdGuard VPN und jede
-WireGuard-`.conf`. Weitere Anbieter sind geplant.**
+**Unterstützt: Proton VPN, NordVPN, Mullvad VPN, AirVPN, AdGuard VPN und
+jede WireGuard-`.conf`. Weitere Anbieter sind geplant.**
 
 burrow ist ein VPN-Client für OpenWrt, der mehrere Anbieter bedient und dabei
 Routing, Kill Switch und DNS in der Hand des Routers lässt. Mehrere
@@ -16,17 +16,17 @@ Tabelle), den Kill Switch, die IPv6-Behandlung, das VPN-DNS, die
 Serverrotation, den Watchdog, die Prüfung, ob ein neuer Tunnel wirklich
 Verkehr trägt, und den Server-Cache. Ein Anbieterpaket fügt einen Dienst hinzu
 und bringt den Tunnel mit, den dieser Dienst spricht: `burrow-proton`,
-`burrow-nord`, `burrow-mullvad` und `burrow-wireguard` (jede WireGuard-`.conf`)
-nutzen WireGuard im Kernel; `burrow-adguard` spricht das TrustTunnel-Protokoll
+`burrow-nord`, `burrow-mullvad`, `burrow-airvpn` und `burrow-wireguard` (jede
+WireGuard-`.conf`) nutzen WireGuard im Kernel; `burrow-adguard` spricht das TrustTunnel-Protokoll
 von AdGuard VPN über den offenen TrustTunnel-Client, den burrow selbst startet
 und einsperrt. Instanzen verschiedener Anbieter laufen nebeneinander.
 
 > **Inoffiziell.** burrow ist weder mit Proton AG noch mit Nord Security,
-> Mullvad VPN AB oder AdGuard Software Ltd. verbunden, wird von ihnen weder
-> unterstützt noch befürwortet. „Proton“, „ProtonVPN“, „NordVPN“, „NordLynx“,
-> „Mullvad VPN“, „AdGuard“ und „AdGuard VPN“ sind Marken ihrer jeweiligen
-> Inhaber und werden hier nur genannt, um zu sagen, was unterstützt wird.
-> Verwende bei jedem Dienst dein eigenes Konto.
+> Mullvad VPN AB, AdGuard Software Ltd. oder AirVPN verbunden, wird von ihnen
+> weder unterstützt noch befürwortet. „Proton“, „ProtonVPN“, „NordVPN“,
+> „NordLynx“, „Mullvad VPN“, „AirVPN“, „AdGuard“ und „AdGuard VPN“ sind Marken
+> ihrer jeweiligen Inhaber und werden hier nur genannt, um zu sagen, was
+> unterstützt wird. Verwende bei jedem Dienst dein eigenes Konto.
 
 ![Die LuCI-Seite](docs/screenshots/overview.png)
 
@@ -67,6 +67,8 @@ apk add luci-app-burrow burrow-proton
 TrustTunnel-Client: siehe [AdGuard VPN](docs/installation.de.md#adguard-vpn-der-feed-für-den-trusttunnel-client)
 in der Installation. AdGuard VPN lief bisher auf einem Router mit OpenWrt 24.10 (opkg); auf 25.12
 und Snapshots (apk) ist es gebaut, aber noch nicht live getestet.
+`burrow-airvpn` braucht `burrow` 0.4.0 oder neuer; mit dem Live-Dienst von
+AirVPN lief es auf einem Router noch nicht.
 
 Melde dich nach der Installation bei LuCI ab und wieder an, dann öffne
 **VPN → burrow**. Drücke unter **Providers** auf **+ Add account**, wähle den
@@ -92,13 +94,19 @@ Für einen eigenen Build siehe [Installation](docs/installation.de.md).
 | `burrow-proton` | WireGuard | Proton-Benutzername und Passwort, im Browser in einen Beweis verwandelt; ein Zwei-Faktor-Code, wenn das Konto einen verwendet | Standard, Secure Core, Tor | auf den Servern, die es weiterleiten |
 | `burrow-nord` | WireGuard (NordLynx) | ein Access-Token aus dem Nord-Account-Dashboard | Standard, Double VPN, Onion over VPN | keines |
 | `burrow-mullvad` | WireGuard | die Kontonummer | Standard, Multihop | auf jedem Server |
+| `burrow-airvpn` | WireGuard | ein API-Schlüssel aus der Client Area von AirVPN | Standard | auf jedem Server, so erklärt es burrow (durch einen echten Tunnel noch nicht geprüft) |
 | `burrow-wireguard` | WireGuard | keine; eine WireGuard-`.conf` wird importiert | Standard (jeder importierte Peer ist ein Server) | wie in der Datei |
 | `burrow-adguard` | TrustTunnel (HTTP/2 oder HTTP/3 über TLS), über den offenen TrustTunnel-Client | ein Code, den du auf der Anmeldeseite von AdGuard bestätigst | Standard; ein Standort ist eine Stadt | keines: IPv6 wird blockiert |
 
 Eine WireGuard-Instanz hat ihre eigene Schlüsselregistrierung bei ihrem
 Anbieter und behält ihren Schlüssel über alle Server; die Rotation wechselt
 nur den Peer. Bei NordVPN und WireGuard ist es derselbe Schlüssel für jede
-Instanz eines Kontos. Eine AdGuard-VPN-Instanz hat keinen Schlüssel: sie
+Instanz eines Kontos. Eine AirVPN-Instanz nutzt ein Gerät des Kontos, das
+du für sie auswählst oder anlegst, und keine andere Instanz darf dieses Gerät
+gleichzeitig nutzen; den Schlüssel des Geräts erzeugt AirVPN. burrow
+entfernt ein Gerät nur, wenn du es verlangst: mit **Remove device** in der
+Geräteliste des Kontos oder mit dem Kästchen im Dialog, der eine Instanz
+löscht oder verschiebt. Eine AdGuard-VPN-Instanz hat keinen Schlüssel: sie
 verbindet sich mit den kurzlebigen Zugangsdaten des Kontos, die burrow
 erneuert, und ihre Netze werden von der Firewall des Routers abgesichert,
 bevor der Tunnel startet. Die Konten, die du nutzt, fügst du im Reiter
@@ -138,6 +146,11 @@ ein. Diese beiden Dateien darfst du löschen.
   QUIC, LWO): dafür braucht es Mullvads eigenen Client.
 - Rotation der Mullvad-Geräteschlüssel: burrow behält den Schlüssel eines
   Geräts und rotiert ihn nicht.
+- AirVPN: Portweiterleitung, Verschleierung und die Rotation des
+  Geräteschlüssels (burrow nutzt den Schlüssel, den AirVPN für das Gerät
+  erzeugt hat). Ein AirVPN-Konto wird in burrow nur einmal hinzugefügt: Zwei
+  Konten auf der Seite mit demselben API-Schlüssel sehen nicht, welche Geräte
+  die Instanzen des anderen nutzen.
 - AdGuard VPN: IPv6 durch den Tunnel, automatisches Routing des ganzen LANs
   (eine AdGuard-VPN-Instanz lenkt die Netze, die du anhakst), die lokalen
   Namen des Routers (`*.lan`) für die gelenkten Netze, solange ihr DNS ohne

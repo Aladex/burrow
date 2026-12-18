@@ -69,7 +69,10 @@ the contract's codes (`not_logged_in`, `bad_credentials`, `second_factor`,
 package declares them: Proton's `client_versions` (what the official client has
 released) and `app_version` (the built-in and the configured value) are read
 methods; WireGuard's `import` and `remove` (write) and `list` (read) manage
-the imported `.conf` files. `set_provider_options` writes an account's
+the imported `.conf` files; AirVPN's `devices_detail` (read: each device with
+its state and the instance of this router that uses it), `create_device`,
+`rename_device` (`{ id, name }`) and `restore_device` (`{ id }`) (write)
+manage the account's devices, and `remove_device` above removes one. `set_provider_options` writes an account's
 provider options of the scope `account` on its section (names without the
 `<provider>_` prefix; an empty value goes back to the default) and commits
 them: an option the provider does not declare, an instance option or a value
@@ -85,6 +88,24 @@ with every guard in place, so its networks are blocked, never sent out
 through the WAN: after `logout` it connects again by itself once the
 account is signed in, after `clear_credentials` at the next `apply`.
 `disconnect` puts its networks back on normal routing.
+
+An AirVPN instance keeps the device it is registered with through renewals;
+a changed `airvpn_device` is used only once the registration is cleared.
+The page's **Change device** does the same as:
+
+```sh
+uci set burrow.home.airvpn_device='<device id>'
+uci -q delete burrow.home.airvpn_device_made
+uci commit burrow
+ubus call burrow clear_credentials '{"instance":"home"}'
+ubus call burrow apply '{"instance":"home"}'
+```
+
+`clear_credentials` of an AirVPN instance keeps the device on the account
+and answers so. For a provider whose devices only one instance may use at a
+time (AirVPN), `remove_device` and `restore_device` are refused with
+`code: 'busy'` while an apply runs, and no apply starts while they run;
+`remove_device` refuses a device an instance of this router uses.
 
 `set_instance_account` moves an instance to another account. With
 `"preview": true` it answers the plan and changes nothing: what of the

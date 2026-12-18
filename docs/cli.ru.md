@@ -70,7 +70,11 @@ ubus call burrow set_provider_options '{"account":"proton1","values":{"app_versi
 как их объявляет его пакет: `client_versions` (что выпустил официальный клиент)
 и `app_version` (встроенное и настроенное значение) у Proton — методы чтения;
 `import` и `remove` (запись) и `list` (чтение) у WireGuard управляют
-импортированными файлами `.conf`. `set_provider_options` записывает параметры
+импортированными файлами `.conf`; `devices_detail` (чтение: каждое устройство
+с его состоянием и инстансом этого роутера, который им пользуется),
+`create_device`, `rename_device` (`{ id, name }`) и `restore_device`
+(`{ id }`) (запись) у AirVPN управляют устройствами аккаунта, а удаляет
+устройство `remove_device` выше. `set_provider_options` записывает параметры
 провайдера аккаунта с областью `account` в его секцию (имена без префикса
 `<provider>_`; пустое значение возвращает значение по умолчанию) и применяет
 их: параметр, который провайдер не объявляет, параметр инстанса или значение,
@@ -86,6 +90,25 @@ ubus call burrow set_provider_options '{"account":"proton1","values":{"app_versi
 после `logout` он подключается сам, как только аккаунт снова вошёл, после
 `clear_credentials` — при следующем `apply`. `disconnect` возвращает его сети
 на обычную маршрутизацию.
+
+Инстанс AirVPN при продлениях остаётся на устройстве, с которым он
+зарегистрирован; изменённый `airvpn_device` используется только после сброса
+регистрации. **Change device** на странице делает то же, что:
+
+```sh
+uci set burrow.home.airvpn_device='<device id>'
+uci -q delete burrow.home.airvpn_device_made
+uci commit burrow
+ubus call burrow clear_credentials '{"instance":"home"}'
+ubus call burrow apply '{"instance":"home"}'
+```
+
+`clear_credentials` у инстанса AirVPN оставляет устройство в аккаунте и
+говорит об этом в ответе. У провайдера, устройством которого в каждый
+момент может пользоваться только один инстанс (AirVPN), `remove_device` и
+`restore_device` отклоняются с `code: 'busy'`, пока идёт apply, и пока они
+работают, apply не начинается; устройство, которым пользуется инстанс этого
+роутера, `remove_device` не удаляет.
 
 `set_instance_account` переносит инстанс на другой аккаунт. С
 `"preview": true` он возвращает план и ничего не меняет: что из настроек

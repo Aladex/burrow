@@ -132,7 +132,9 @@ burrow takes it from the provider's declaration rather than from a name:
 - **none** (NordVPN): the tunnels carry IPv4 only. The page offers `block`
   and `off`; the peer still routes `::/0` into the tunnel, so IPv6 cannot
   leak around it.
-- **all** (Mullvad): every server forwards it, in every hop mode.
+- **all** (Mullvad, AirVPN): every server forwards it, in every hop mode.
+  For AirVPN this is what the provider declares and burrow acts on; it has
+  not yet been checked through a live tunnel.
 
 Measured on a per-server fleet, on 12 servers across 11 countries, by probing
 `2606:4700:4700::1111` through the tunnel: all six that forward it answered in

@@ -205,6 +205,7 @@ cp -r burrow "$SDK/package/burrow"
 cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
 cp -r providers/mullvad "$SDK/package/burrow-mullvad"
+cp -r providers/airvpn "$SDK/package/burrow-airvpn"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
 cp -r providers/adguard "$SDK/package/burrow-adguard"
 # The client version constant comes from upstream at package time, into the
@@ -232,8 +233,9 @@ echo 'src-git trusttunnel https://github.com/TrustTunnel/TrustTunnelOpenWrt.git^
 (cd "$SDK" && make package/feeds/luci/luci-base/host/compile NO_DEPS=1)
 # NO_DEPS: build the packages without compiling their runtime dependencies.
 (cd "$SDK" && make package/burrow/compile package/burrow-proton/compile \
-    package/burrow-nord/compile package/burrow-mullvad/compile package/burrow-wireguard/compile \
-    package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s)
+    package/burrow-nord/compile package/burrow-mullvad/compile package/burrow-airvpn/compile \
+    package/burrow-wireguard/compile package/burrow-adguard/compile \
+    package/luci-app-burrow/compile NO_DEPS=1 V=s)
 # The package set and what each package declares, read back from the packages
 # themselves: one "<name>=<depends>" line per package on stdin. "opkg" for ipk.
 APK="$SDK/staging_dir/host/bin/apk" sh scripts/check-packages.sh "$SDK/bin/packages" apk <<'EOF'
@@ -242,8 +244,9 @@ burrow:users=burrowtun:burrowtun
 burrow-proton=libc burrow
 burrow-nord=libc burrow
 burrow-mullvad=libc burrow
+burrow-airvpn=libc burrow>=0.4.0
 burrow-wireguard=libc burrow
-burrow-adguard=libc burrow>=0.3.0 trusttunnel-client kmod-tun ip-full nftables
+burrow-adguard=libc burrow>=0.3.2 trusttunnel-client kmod-tun ip-full nftables
 burrow-adguard:conflicts=trusttunnel
 luci-app-burrow=libc luci-base burrow
 EOF

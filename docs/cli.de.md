@@ -71,7 +71,10 @@ eigenen Lese- und Schreibmethoden eines Anbieters, wie sein Paket sie erklärt:
 Protons `client_versions` (was der offizielle Client veröffentlicht hat) und
 `app_version` (der eingebaute und der eingestellte Wert) sind Lesemethoden;
 WireGuards `import` und `remove` (schreiben) und `list` (lesen) verwalten die
-importierten `.conf`-Dateien. `set_provider_options` schreibt die
+importierten `.conf`-Dateien; AirVPNs `devices_detail` (lesen: jedes Gerät mit
+seinem Zustand und der Instanz dieses Routers, die es nutzt), `create_device`,
+`rename_device` (`{ id, name }`) und `restore_device` (`{ id }`) (schreiben)
+verwalten die Geräte des Kontos, und `remove_device` oben entfernt eines. `set_provider_options` schreibt die
 Anbieteroptionen eines Kontos mit dem Geltungsbereich `account` in dessen
 Abschnitt (Namen ohne das Präfix `<provider>_`; ein leerer Wert führt zum
 Standard zurück) und übernimmt sie: Eine Option, die der Anbieter nicht
@@ -89,6 +92,26 @@ ihre Netze sind also gesperrt und gehen nie über das WAN hinaus: Nach
 `logout` verbindet sie sich von selbst, sobald das Konto wieder angemeldet
 ist, nach `clear_credentials` beim nächsten `apply`. `disconnect` gibt ihre
 Netze wieder dem normalen Routing.
+
+Eine AirVPN-Instanz behält bei Erneuerungen das Gerät, mit dem sie
+registriert ist; ein geändertes `airvpn_device` wird erst benutzt, wenn die
+Registrierung gelöscht ist. **Change device** auf der Seite tut dasselbe
+wie:
+
+```sh
+uci set burrow.home.airvpn_device='<device id>'
+uci -q delete burrow.home.airvpn_device_made
+uci commit burrow
+ubus call burrow clear_credentials '{"instance":"home"}'
+ubus call burrow apply '{"instance":"home"}'
+```
+
+`clear_credentials` einer AirVPN-Instanz lässt das Gerät im Konto und sagt
+das in der Antwort. Bei einem Anbieter, dessen Geräte immer nur eine Instanz
+zugleich nutzen darf (AirVPN), werden `remove_device` und `restore_device`
+mit `code: 'busy'` abgelehnt, solange ein Apply läuft, und solange sie
+laufen, startet kein Apply; ein Gerät, das eine Instanz dieses Routers nutzt,
+entfernt `remove_device` nicht.
 
 `set_instance_account` verschiebt eine Instanz auf ein anderes Konto. Mit
 `"preview": true` antwortet es mit dem Plan und ändert nichts: was sich an den

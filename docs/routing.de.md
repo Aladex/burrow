@@ -144,7 +144,9 @@ nimmt es aus seiner Erklärung statt aus einem Namen:
 - **keins** (NordVPN): Die Tunnel tragen nur IPv4. Die Seite bietet `block` und
   `off`; der Peer leitet `::/0` trotzdem in den Tunnel, sodass IPv6 nicht um
   ihn herum lecken kann.
-- **überall** (Mullvad): Jeder Server leitet es weiter, in jedem Hop-Modus.
+- **überall** (Mullvad, AirVPN): Jeder Server leitet es weiter, in jedem Hop-Modus.
+  Bei AirVPN ist das die Angabe des Anbieters, nach der burrow handelt;
+  durch einen echten Tunnel ist es noch nicht geprüft.
 
 Auf einer Flotte mit IPv6 je Server nachgemessen, auf 12 Servern in 11 Ländern,
 jeweils mit einer Anfrage an `2606:4700:4700::1111` durch den Tunnel: Alle

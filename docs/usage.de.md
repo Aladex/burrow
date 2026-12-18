@@ -9,6 +9,7 @@ und **Providers** (Anbieter); die Adresse nennt den offenen (`#instances`,
 **Providers** listet die Anbieterkonten, die du hinzugefügt hast, eine Zeile
 je Konto ([Proton VPN](#anmeldung-bei-proton-vpn),
 [NordVPN](#anmeldung-bei-nordvpn), [Mullvad](#anmeldung-bei-mullvad),
+[AirVPN](#anmeldung-bei-airvpn),
 [AdGuard VPN](#anmeldung-bei-adguard-vpn),
 [WireGuard](#wireguard-konfigurationen)): den Namen des Kontos mit einer
 Leuchte (und daneben den Dienst, wenn der Name ihn nicht nennt), seinen
@@ -54,8 +55,8 @@ gehören zur gewählten Instanz. Die Einstellungen eines Kontos unter
 eigenes **Save settings of …** und **Discard**, sobald dort etwas geändert ist:
 Sie speichern nur die Einstellungen dieses Kontos, prüfen nichts an einer
 Instanz und verbinden nichts neu. Die Optionen eines Anbieters für eine einzelne
-Instanz (der Mullvad-Port) stehen im Formular dieser Instanz, in einem Abschnitt
-mit dem Namen des Anbieters.
+Instanz (der Mullvad-Port, das AirVPN-Gerät) stehen im Formular dieser Instanz,
+in einem Abschnitt mit dem Namen des Anbieters.
 
 Gespeichert wird das Formular nur mit **Save and reconnect** (Speichern und
 neu verbinden): Es schreibt die Einstellungen, registriert den Schlüssel der
@@ -131,6 +132,100 @@ Konto noch hat (**paid until …**), und listet die Geräte des Kontos: Ein Kont
 hält fünf, jede Instanz belegt eines, und das Löschen einer Instanz entfernt
 ihr Gerät. **Check again** fragt Mullvad nach der aktuellen Zeit; burrow tut das
 von selbst alle paar Stunden.
+
+### Anmeldung bei AirVPN
+
+Erstelle einen API-Schlüssel auf der API-Seite der Client Area von AirVPN;
+der Anmeldedialog verlinkt sie (**Open the API page of the AirVPN Client
+Area**). Drücke in der Zeile deines AirVPN-Kontos **Sign in** und füge den
+Schlüssel in **API key** ein: 16 bis 128 Buchstaben oder Ziffern, Leerraum
+drumherum wird entfernt. Einen Schlüssel anderer Form lehnt schon der
+Browser ab, bevor etwas gesendet wird. Der Router prüft den Schlüssel
+einmal, indem er das Konto bei AirVPN liest, und behält ihn in einer nur für
+root lesbaren Datei; das Feld wird geleert, sobald der Router geantwortet
+hat.
+
+Die Details der Zeile zeigen den Tarif, bis wann er bezahlt ist und wie
+viele der fünf Verbindungen des Kontos belegt sind (*Premium, until …, 1 of
+5 connections in use*). burrow liest das Konto alle sechs Stunden neu. Ist
+der Tarif abgelaufen, sagt die Zeile *the AirVPN plan has expired*, und die
+Tunnel können sich nicht verbinden; hast du ihn verlängert, fragt **Check
+again** AirVPN sofort. Einen Schlüssel, den AirVPN nicht mehr annimmt,
+vergisst burrow, und die Zeile bittet um eine neue Anmeldung. Meldet AirVPN,
+dass Anfragen zu schnell kommen, schickt burrow ihm eine Weile nichts mehr:
+so viele Sekunden, wie das `Retry-After` von AirVPN verlangt, wenn es eine
+ganze Zahl von 1 bis 3600 ist, sonst zehn Minuten (kein Wert, eine größere
+Zahl oder ein Datum). Eine laufende Wartezeit wird nie verkürzt. Die Seite
+sagt, wann du es wieder versuchen kannst; sie kann dabei die Angabe von
+AirVPN selbst zeigen, die von der Wartezeit von burrow abweichen kann.
+
+**Sign out** entfernt den API-Schlüssel von diesem Router und stoppt die
+Tunnel des Kontos. AirVPN wird dabei nichts gefragt: Der Schlüssel bleibt
+gültig, und die Geräte bleiben in deinem Konto.
+
+### AirVPN-Geräte
+
+Eine AirVPN-Instanz verbindet sich als ein Gerät des Kontos. Schlüssel und
+Adressen jedes Geräts erzeugt AirVPN; burrow nutzt das Gerät, das du für
+eine Instanz wählst, und ein Gerät kann immer nur von einer Instanz
+zugleich genutzt werden. **Devices on the account** in den Details der Kontozeile listet sie.
+Die Liste fragt AirVPN, wenn du sie öffnest, und noch einmal mit
+**Reload**. Jedes Gerät steht dort mit seinem Namen und dem, was es gerade
+tut: *ready, not used by any instance on this router*, *ready, used by
+instance …*, *AirVPN is creating it* oder wird entfernt (unten). Zwei Geräte
+mit demselben Namen lassen sich erst nutzen, wenn eines umbenannt ist, und
+die Liste sagt das. burrow kennt nur die Instanzen dieses Routers: Ein
+Gerät, mit dem sich ein Telefon oder ein anderer Router verbindet, steht als
+unbenutzt da. Wähle eines, das nichts anderes nutzt, oder lege für den
+Router ein eigenes an.
+
+- **Add a device** legt sofort ein Gerät im Konto an und nennt es `burrow-`
+  mit sechs Hexadezimalziffern (nimmt AirVPN den Namen nicht an, bittet die
+  Seite darum, das Gerät umzubenennen, bevor eine Instanz es nutzt). AirVPN
+  braucht einen Moment, bis es bereit ist; bis dahin wird die Liste alle 10
+  Sekunden neu gelesen, höchstens 3 Minuten lang. Das Lesen hört früher auf,
+  wenn AirVPN Anfragen begrenzt, wenn ein Lesen fehlschlägt und wenn die
+  Seite nicht mehr zu sehen ist; **Reload** sieht erneut nach. Die Zeile
+  neben der Schaltfläche zählt die Geräte (*3 of 10 devices on the
+  account.*). Über zehn Geräte hinaus legt burrow keines an: Hat das Konto
+  zehn, ist **Add a device** deaktiviert. Ob AirVPN selbst bei zehn
+  aufhört, ist noch nicht geprüft.
+- **Rename device** gibt einem Gerät einen Namen aus 1 bis 64 druckbaren
+  ASCII-Zeichen in einer Zeile, den kein anderes Gerät des Kontos hat:
+  lateinische Buchstaben ohne Akzent, Ziffern, Leerzeichen und die üblichen
+  Satzzeichen, aber nicht nur Leerzeichen. Umlaute, ß, Kyrillisch und andere
+  nichtlateinische Zeichen werden abgelehnt. Ein Gerät, das noch angelegt wird, lässt sich nicht
+  umbenennen. Namen, die mit `burrow-removing-` beginnen, sind Geräten
+  vorbehalten, die gerade entfernt werden.
+- **Remove device** gibt es für ein bereites Gerät, das keine Instanz
+  dieses Routers nutzt, und fragt zuerst nach. Dann gibt burrow dem Gerät
+  einen Namen, der es als zu entfernen markiert, `burrow-removing-` und den
+  Anfang seiner ID, und bittet AirVPN, sobald die Liste diesen Namen zeigt,
+  es zu löschen. Das Entfernen lässt sich nicht rückgängig machen: Alles,
+  was das Gerät sonst nutzt, ein Telefon oder ein anderer Router, verbindet
+  sich nicht mehr. Solange eine Instanz angewendet wird, lehnt der Router das
+  Entfernen ab (*an apply is running*); versuche es einen Moment später.
+
+Ein Gerät, dessen Name es als zu entfernen markiert, nutzt keine Instanz.
+Solange die Löschung nicht gesendet ist (die Markierung steht, aber AirVPN
+hat die Löschung abgelehnt, oder sie wurde nie angefragt), sagt seine Zeile
+*Removal not sent yet* und bietet **Restore** und noch einmal **Remove
+device**. **Restore** macht das Gerät wieder nutzbar und gibt ihm seinen
+früheren Namen zurück; lässt sich dieser nicht mehr verwenden (ein anderes
+Gerät trägt ihn jetzt, oder er wurde nicht behalten), bekommt das Gerät
+stattdessen einen neuen `burrow-`-Namen. Ist die Löschung gesendet, auch
+wenn die Antwort von AirVPN darauf nicht zurückkam, steht dort *AirVPN is
+removing it*, ohne Aktion; steht das Gerät am nächsten
+Tag noch in der Liste, entferne es in der Client Area. Worauf Restore sich
+stützt, kennt nur dieser Router, und es geht verloren, wenn sich das Konto
+abmeldet: Eine Löschung, die anderswo angefragt wurde, in der Client Area
+oder von burrow auf einem anderen Router, ist hier nicht zu sehen.
+
+burrow entfernt ein Gerät nur, wenn du es verlangst. Das Löschen einer Instanz, ihr
+Verschieben in ein anderes Konto, das Löschen ihrer Zugangsdaten oder das
+Abmelden lassen ihr Gerät im AirVPN-Konto, außer du hakst das Kästchen an,
+das der Dialog zum Löschen oder Verschieben anbietet
+([unten](#das-gerät-einer-airvpn-instanz)).
 
 ### Anmeldung bei AdGuard VPN
 
@@ -231,13 +326,57 @@ Statuskarte zeigen; die gewählte Zeile schreibt statt der Schaltfläche
 **Delete** in einer Zeile nimmt den Tunnel herunter, entfernt seine
 Schlüsselregistrierung beim Anbieter und beseitigt Schnittstelle,
 Firewall-Objekte und Einstellungen; Netze, die über ihn liefen, fallen auf
-deine übrigen Routen zurück. Jede Instanz wird auf dieselbe Weise gelöscht,
-auch die letzte; die Seite wählt dann die Zeile, die an die Stelle der
+deine übrigen Routen zurück. Bei einer AirVPN-Instanz gilt das für die
+Registrierung nicht: AirVPN wird zu ihrem Gerät nichts gefragt, außer du
+hakst das Kästchen im Dialog an ([unten](#das-gerät-einer-airvpn-instanz)).
+Jede Instanz wird auf dieselbe Weise gelöscht, auch die letzte; die Seite wählt dann die Zeile, die an die Stelle der
 gelöschten getreten ist, oder sagt, dass keine Instanz mehr da ist.
 
 Typischer Einsatz: eine Instanz für das LAN und eine zweite für ein
 Gastnetzwerk oder ein Mediengerät, das in einem anderen Land oder über einen
 anderen Anbieter austreten soll.
+
+### Das Gerät einer AirVPN-Instanz
+
+Der Abschnitt **AirVPN** im Formular einer AirVPN-Instanz enthält ihr Gerät,
+den Eintritt und den Port. **AirVPN device** listet die Geräte des Kontos.
+Wählbar ist ein bereites Gerät, dessen Name kein anderes Gerät trägt; die
+übrigen stehen ausgegraut da, mit dem Grund: *used by instance …*, *being
+created*, *being removed*, *rename it first*. **Create a new device for this
+instance** legt sofort ein Gerät im Konto an, wartet wie **Add a device**,
+bis AirVPN es bereit gemacht hat, und wählt es. Wird das Formular danach
+nicht gespeichert, bleibt das Gerät unbenutzt im Konto; entferne es in der
+Geräteliste.
+
+**Entry** ist die Eintrittsadresse des Servers, mit der sich der Tunnel
+verbindet: **Entry 1** oder **Entry 3**, eine andere Adresse desselben
+Servers für Netze, die die erste sperren. **Port** ist der UDP-Port:
+standardmäßig 1637, außerdem 47107 oder 51820, den burrow nur mit Eintritt 3
+erlaubt (so nennt AirVPN die Ports; an einem echten Tunnel noch nicht
+ausprobiert).
+
+Ist die Instanz registriert, steht ihr Gerät als Text da, und Save ändert es
+nicht mehr. **Change device** daneben wechselt zu einem anderen Gerät: Es
+fragt zuerst nach, löscht dann die Registrierung der Instanz, wodurch der
+Tunnel heruntergeht, und verbindet sich mit dem gewählten Gerät neu. Bis
+dahin hält der Kill Switch, sofern er an ist, die Netze der Instanz offline.
+Das alte Gerät bleibt im Konto.
+
+Löschst du die Instanz oder verschiebst sie in ein anderes Konto, bekommt
+der Dialog ein Kästchen: *Also remove the device "…" from your AirVPN
+account*. Es ist angehakt, wenn das Gerät im Formular dieser Instanz angelegt
+wurde, und nicht angehakt, wenn du ein Gerät gewählt hast, das schon da war.
+Die Entfernung wird erst gesendet, wenn die Instanz gelöscht oder verschoben
+ist, einmal, an das Konto, in dem die Instanz war, und nie erneut. Kann der
+Router sagen, dass nichts zum Löschen gesendet wurde (AirVPN nicht
+erreicht, keine Sitzung oder eine Ablehnung vor jeder Anfrage), sagt die
+Seite das, und das Gerät bleibt in der Geräteliste, um es dort zu
+entfernen. Hat AirVPN die Löschung abgelehnt oder nicht bestätigt, sagt die
+Seite das; drücke **Reload** in der Geräteliste, um zu sehen, ob das Gerät
+noch da ist. Ein Gerät, dessen Löschung vielleicht schon angenommen ist,
+steht als *AirVPN is removing it* da, ohne Aktion; steht es am nächsten Tag
+noch in der Liste, entferne es in der Client Area. Eine Instanz, die nie
+registriert war, bekommt kein Kästchen.
 
 ## Connection
 
@@ -295,9 +434,9 @@ die der Anbieter anbietet: Standard, Secure Core (Eintritt über einen
 Proton-eigenen Server in einem datenschutzfreundlichen Land) und
 Tor bei Proton; Standard, Double VPN (das gewählte Land ist der Ausgang; jede
 Serverzeile zeigt, wo eingetreten wird) und Onion over VPN bei NordVPN;
-Standard und Multihop (ein Relay hinein, ein anderes hinaus) bei Mullvad.
-Darunter zeigt eine Zeile den Weg: *Router → Entry → Exit → Internet* in einem
-Modus, dessen Eintritt burrow wählt, sonst *Router → Server → Internet*. Ein
+Standard und Multihop (ein Relay hinein, ein anderes hinaus) bei Mullvad;
+Standard bei AirVPN. Darunter zeigt eine Zeile den Weg:
+*Router → Entry → Exit → Internet* in einem Modus, dessen Eintritt burrow wählt, sonst *Router → Server → Internet*. Ein
 Moduswechsel behält die Servereinstellungen: Der Server eines Ein-Hop-Modus
 wird zum Ausgang von Multihop und umgekehrt. Ein Standort oder festgelegter
 Server, den der neue Modus nicht anbietet, bleibt markiert stehen, und Save
@@ -533,9 +672,10 @@ AdGuard-VPN-Konto ist die Ausnahme: Seine Instanzen werden angehalten, bleiben
 aber eingeschaltet, ihre Netze also gesperrt, statt wieder normal geroutet zu
 werden, und nach einer erneuten Anmeldung verbinden sie sich von selbst;
 schalte eine aus, um ihren Netzen bis dahin das WAN zu geben. Instanzen
-anderer Konten, auch desselben Dienstes, werden nicht berührt. Das Nord-Token und die Mullvad-Kontonummer
-verschwinden nur vom Router; was beim Anbieter bleibt, sagen die Hinweise in
-den Details ihrer Zeilen.
+anderer Konten, auch desselben Dienstes, werden nicht berührt. Das Nord-Token, die Mullvad-Kontonummer
+und der AirVPN-API-Schlüssel verschwinden nur vom Router, und die
+AirVPN-Geräte bleiben im Konto; was beim Anbieter bleibt, sagen die Hinweise
+in den Details ihrer Zeilen.
 
 ## Ein Konto umbenennen und entfernen
 

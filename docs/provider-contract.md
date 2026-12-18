@@ -1,6 +1,6 @@
 # The burrow provider contract
 
-Contract version **1**.
+Contract version **2**.
 
 burrow has two parts. The **core** (`burrow` package) is everything that is
 not specific to a VPN service. A **provider** (`burrow-<id>` package) is the
@@ -26,8 +26,8 @@ The contract also exists as code:
 Where this document and `contract.uc` disagree, that is a bug: fix both in the
 same change.
 
-Provider names in this document (Proton VPN, NordVPN, Mullvad, AdGuard VPN)
-are trademarks of their owners. burrow is not affiliated with any of them. Provider packages
+Provider names in this document (Proton VPN, NordVPN, Mullvad, AirVPN,
+AdGuard VPN) are trademarks of their owners. burrow is not affiliated with any of them. Provider packages
 are unofficial.
 
 ## Contents
@@ -922,6 +922,8 @@ account's row.
 | `renderAccount(info, api)` | no | The plan line from `account_info` (a string or a node), shown on the status card and in the detail of the account's row (Mullvad: the paid time). Without it the page shows the plan and `devices_max`. |
 | `statusAction(action, api)` | no | For a `session_status.action` the page does not know: `{ label, detail?, explain?, handler? }`. The handler runs with the page as `this`; a failure it meets is reported through `api.notice`. The page adds Sign out next to it (§13.3). |
 | `signOutNote` | no | A sentence about what signing out leaves in place at the provider (Nord: the token stays valid until it is revoked in the dashboard). Shown in the detail of a signed-in account's row, in the sign-out confirmation and after a sign-out. |
+| `instanceDialog(kind, api, info)` | no | What the plugin of the account an instance leaves adds to the question before the instance is deleted (`kind` `'delete'`) or moved to another account (`'move'`). `info` is `{ instance, registration }`, the registration copied from the status the page shows; `api` is the account's (§13.5), made when the question is drawn and bound to that account whatever the instance's section says afterwards. It answers null, and the question stays as it is, or `{ text?, atProvider?, box?, done? }`: `text` a line under the question; `atProvider` a sentence in place of the delete question's clause that the key registration is removed at the provider; `box` `{ label, checked, on?, off?, confirm? }`, a checkbox ticked when `checked`, with `on` and `off` the line under it while it is ticked or not and `confirm` the confirm button's label while it is ticked; `done(checked)` runs once, only after the core answered the delete or the move with `ok: true`. A hook that throws counts as null. AirVPN: the box that removes the instance's device from the account. |
+| `instanceSaved(api, info)` | no | Called with `info` `{ instance }` after the instance form's save and apply and after `api.reregister()` (§13.5) have finished: the instance's registration may have come, gone or changed. AirVPN drops its cached device list, and reads it again at once only while the account's device list is open; otherwise the next look reads it. |
 
 Labels a plugin leaves out fall back to the id, so a forgotten one leaves a
 usable page. Server features a provider did not declare are never shown or
@@ -1095,6 +1097,9 @@ then on (a control that offers the saved value keeps offering it). `api`
 | `devices()`, `removeDevice(id)`, `refreshSession()` | rpcd `devices`, `remove_device` and `refresh_session` for `account`. A plugin never calls rpcd with its provider's id: the account is what the call is for. |
 | `markDirty(name?)` | `renderSettings`: offers the row's Save and Discard. `renderInstanceSettings`: marks the instance form edited. `name` is the option whose control changed. |
 | `row(label, nodes, description, forId)` | `renderInstanceSettings` only: one row of the instance form, the same markup as the form's own fields (above). |
+| `registration()` | `renderInstanceSettings` only: a copy of the selected instance's registration as its status shows it (the core's record: what is connected, not what the form chose), or null. |
+| `reregister(values)` | `renderInstanceSettings` only: for an `instance` option the provider can apply only with a new registration (AirVPN's device). Before anything is written it refuses while the form has unsaved edits, when the instance no longer uses the account, and when the registered device the router reports differs from the one the page showed: whether there is a registration, and its device `id` (another window changed it). A renewal of the same device that changed its key, addresses or renewal time is not told apart. Then it writes the options, clears the registration (`clear_credentials`, which takes the tunnel down) and applies the instance in full; a clear that does not answer `ok: true` puts the old values back and applies nothing. It resolves with `{ ok }` or `{ ok: false, error }` and says either in a notice, then rebuilds the form and calls `instanceSaved`. |
+| `onScreen(node)` | Whether `node` is inside the tab shown, in a window the user can see: what a plugin's own timer asks before it asks the router again. |
 | `openDetails()`, `repaintRow()` | Open the detail of the account's row; redraw the row after something `summary` reads has changed. |
 | `uci`, `option(name)`, `section(name)`, `declaration(name)`, `notice(…)`, `nodes(v)` | LuCI's uci model and small helpers. |
 
@@ -1145,6 +1150,7 @@ as a build-only dependency.
 | 2 | Optional `capabilities.pooled` (§4): a server that stands for its location, one per city. Additive: a provider that does not set it is unchanged, so the version stays. |
 | 2 | Optional `capabilities.mtu` (§4): the MTU a WireGuard provider's service expects, which an instance with no `mtu` of its own runs with. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores it (the instance then runs with the system default), so a provider that depends on it names the core version it needs. |
 | 2 | Optional `capabilities.exclusive_devices` (§4) and `ctx.account_registrations()` (§5): a device serves one instance at a time, enforced when a registration is recorded (§8.2), on clear and delete (§8.3) and around `remove_device` (§8.4); a registration of such a provider names its device. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores the capability and has no `ctx.account_registrations()`, so a provider that depends on them names the core version it needs. |
+| 2 | Optional plugin members `instanceDialog` and `instanceSaved` (§13.2) and the plugin `api`'s `registration()`, `reregister()` and `onScreen()` (§13.5). Additive: a plugin without the members sees the questions and the save as before, so the version stays. An older page neither calls the members nor offers the `api` fields. |
 | 2 | Optional `apply_lock` on an rpc entry (§12): a write method which sets it to `true` runs under `APPLY_LOCK`, taken without waiting, so it answers `busy` while an apply runs and no apply starts while it runs. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores the field and runs the method without the lock, so a provider that relies on it names the core version it needs. |
 
 ## 15. What the core guarantees
@@ -1201,7 +1207,8 @@ the Nord and Mullvad providers can rely on them without a core change:
 Each provider is walked through every contract function: what it returns or
 does, what does not fit, and the decision. Proton and Nord are checked
 against the code of their current standalone packages (Proton 0.7.8, Nord 1.5.1).
-Mullvad is checked against its live API and its open-source app.
+Mullvad is checked against its live API and its open-source app. AirVPN is
+described as built; what its live service has not confirmed yet is marked.
 
 ### 16.1 Proton VPN
 
@@ -1552,6 +1559,101 @@ TrustTunnel client is the engine (`tunnel: { kind: 'process', engine:
 - **`tunnel`:** the location's endpoint and the protocol option.
 - **Does not fit:** a device limit the router could inspect or free (none is
   published), tunnel IPv6 (`ipv6: 'none'`).
+
+### 16.6 AirVPN
+
+Implemented as `burrow-airvpn` (`providers/airvpn`). The service has no
+device registration of the kind Mullvad has: its account holds devices,
+each with a WireGuard key, addresses and a preshared key that AirVPN makes,
+and its Config Generator hands out a device's configuration for a server.
+An instance is bound to one device the user chooses. That needed three
+optional additions to the core, which no other provider uses:
+`capabilities.mtu`, `capabilities.exclusive_devices` with
+`ctx.account_registrations()`, and `apply_lock` on an rpc entry (§4, §5,
+§12), and the page's plugin hooks (§13.2, §13.5). The package names
+`burrow` 0.4.0 as the core it needs (`CORE_MIN_VERSION`), and on a core
+without `ctx.account_registrations()` every call that depends on it answers
+`unsupported`.
+
+| function | what AirVPN does |
+|---|---|
+| identity | `id: 'airvpn'`, `name: 'AirVPN'` |
+| capabilities | `login: 'token'`; `hop_modes: [standard (none, ipv6 true)]`; `ipv6: 'all'`; `dns: [standard (from_registration), fixed: 10.4.0.1 / fde6:7a:7d20:4::1]`; `device_limit: null`; `key_source: 'provider'`; `servers_need_login: false`; `features: []`; `mtu: 1320`; `exclusive_devices: true`; `options: [device, device_made (instance, string, ^[A-Za-z0-9_-]{1,64}$, default ''), entry (instance, enum 1/3, default 1), port (instance, enum 1637/47107/51820, default 1637)]` |
+| session_status | `logged_in` = an API key of the right shape is stored. Once the stored expiry of the plan (`expires_at`) has passed: `{ logged_in: false, action: 'account_expired' }`. `account` is the login. |
+| login | `{ token }`, trimmed: 16 to 128 letters or digits, or `bad_credentials` without a request. `GET /api/userinfo/` with the key in the `API-KEY` header; an error text with `authoriz` in it, or `no user`, is `bad_credentials`. The key, the login, the expiry and the time of the check are stored under the lock `session`. |
+| logout | Forgets the session, the request cooldown and the device panel's hints: the account scope is left empty. Nothing is asked of AirVPN. A store that refuses is a `provider` failure. |
+| maintain | Reads `userinfo` again when six hours have passed since the last check, or at once with `force`. The answer is stored only while the session is still the one that was checked, else `busy`. |
+| account_info | `userinfo` → `name` (the login), `plan` (`Premium` or `Free`), `expires_at`, and `session_count`, `"<n> of 5"` from the sessions list, a field the plugin reads; when the device list answers, `devices_used` (the devices not `deleted`) and `devices_max: 10`. |
+| fetch_servers | `GET /api/status/`, public. A row is kept when its health is `ok` or `warning`, its `public_name` is a usable id, it has a two-letter country code and a city, and both entries (`ip_v4_in1`/`ip_v6_in1`, `ip_v4_in3`/`ip_v6_in3`) have an IPv4 and an IPv6 address. `id` = `name` = `public_name` (`Achernar`); `city_code` = `<country>-<city slug>-<FNV-1a of the city's exact name, 8 hex digits>`, so a code never depends on other rows; two locations whose codes would collide are both dropped. `load` from `currentload`. Every server: `hop_modes: ['standard']`, `ipv6: true`, `endpoints` = entry 1 then entry 3, port 1637, the one server public key AirVPN's WireGuard servers share. |
+| register_key | `key = null`. The device is `ctx.options.device` for a first registration, `prev.id` for a renewal: a saved choice that was not applied changes nothing. Before any request: a device another instance of the account holds (`ctx.account_registrations()`) is `invalid_input`. Then the device list: a device gone or `deleted`, or named `burrow-removing-…` is `invalid_input`, one still in `create` is `busy`, one whose name another device of the account also has is `invalid_input` (the generator takes a name, not an id). Then the generator for the device's name and the pinned server, or the first server of the status list: `protocols=wireguard_1_udp_1637`, `system=other`, `wireguard_mtu=1320`, `wireguard_persistent_keepalive=15`. The answer must be one `[Interface]` and one `[Peer]`, read strictly, and is kept only when it is the chosen device's: its peer key is the servers' key, `wg pubkey` of its private key is the device's `wireguard_public_key`, its first address is the device's `wireguard_ipv4`, and, when the device lists a non-empty `wireguard_ipv6`, its second address is that one (a device without one is accepted on its IPv4 address alone); otherwise `busy` "AirVPN sent another device's configuration". Registration: `{ private_key, public_key, addresses, dns, id, name, refresh_at }`, `refresh_at` a week ahead. The preshared key is kept per device id in the instance scope at the first registration; a renewal must find the same one there and never writes it (`provider`, "use Change device to set it up again", when it is missing or changed). An unforced renewal that does not end committed is retried no sooner than 5 minutes later, the wait doubling up to 6 hours; `register_key(ctx, null, prev, { force: true })` passes the wait (the core's own renewals pass no `force`). |
+| unregister_key | Deletes nothing: `{ ok: true, retained: true, message }`, the message naming the device that stays on the account. |
+| list_devices / remove_device | `list_devices`: the devices not `deleted`, `{ id, name }`. `remove_device(id)` runs under the core's apply lock (§8.4): a device an instance of the account holds is refused without a request, one in `create` after the list is read. The device is first renamed to `burrow-removing-` and the first 48 characters of its id, the rename is confirmed by reading the list again, and only then is the deletion asked for. The proof that no deletion has been asked for (the hint `delete_not_sent`) is written before the marking name and taken away before the deletion is sent; it comes back only when that very attempt had it and AirVPN refused outright. A lost answer to the deletion is `provider` "AirVPN did not confirm the removal"; a device no longer listed answers `{ ok: true, removed: false }`. |
+| peer | Offline, from the committed registration (`ctx.account_registrations()`): the server's endpoint for `options.entry` (1 or 3), `options.port` (51820 only on entry 3), the servers' key, `allowed_ips` both families, the preshared key kept for the device the instance holds, keepalive 15. Before a registration it is `invalid_input` and asks for an apply first. |
+| validate_options | Port 51820 with entry 1 is refused. |
+| rpc | `devices_detail` (read): `{ id, name, status, name_unique, used_by, removing, restorable }` per device, `used_by` an instance of the account or null, `restorable` only with the proof above. `create_device` (write): one `add`, then one `modify` to the name `burrow-` and six hex digits from `ctx.random`; refused at 10 devices; a lost answer is `provider` and is never sent again; `{ ok, id, name, renamed }`. `rename_device { id, name }` (write): 1 to 64 printable ASCII characters, not while `create`, not a marked device, not a name another device has, not a name with the marking prefix. `restore_device { id }` (write, `apply_lock: true`): only a marked device with the proof; it gets its earlier name back, or a new one of burrow's when another device has that name now or the kept name is missing or not a usable name. |
+| plugin | Shipped as `providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js`: the API key field (masked, its shape checked before anything is sent, emptied once the router has answered), the account line (plan, expiry, connections in use), **Check again** for `account_expired`, the device list in the account's detail (Add a device, Reload, Rename device, Remove device, Restore), the instance's device, entry and port, **Change device** through `api.reregister()`, and the delete and move dialogs' box through `instanceDialog`. While a device is being created it reads `devices_detail` every 10 seconds, at most 18 times, one loop per account in a page, and stops at `ready`, at the first failed read, on `rate_limited` and when nothing that waits for the device is on screen. |
+
+The transport: every call goes through `ctx.http` to `https://airvpn.org/api/`
+with `format=json`, the key in the `API-KEY` header and never in a URL or a
+body. A device action is one POST form (`action`, `id`, `name`), never
+retried. An error is HTTP 200 with an `error` text, or a `result` other
+than `ok`. A rate limit (HTTP 429, or an error text that says so) stores a
+cooldown in the account scope. `Retry-After` is honoured only as decimal
+seconds from 1 to 3600; anything else (no header, a larger number, an HTTP
+date, an error text) stores 600 seconds, and a stored cooldown is never
+shortened. Until it passes, every call with a stored key answers
+`rate_limited` before any request. The answer to the 429 itself carries the
+service's own figure in `retry_after`, which the page may show, so the hint
+shown and the stored wait can differ. A key AirVPN refuses is forgotten unless
+the session changed meanwhile (`busy`). AirVPN's text is cleaned of the API
+key and of anything shaped like a WireGuard key before it is used; the
+generator's, the registration's and the device actions' refusals are
+burrow's own words, with the class and the retry hint kept.
+
+What did not fit, and the decision:
+
+- **The generator answers an unknown device name with another device's
+  configuration** (seen live: the account's Default device). Decision: the
+  configuration is kept only when its key and addresses prove it is the
+  chosen device's, and a device whose name is not unique cannot be bound.
+- **A device is one tunnel.** Two instances on one device would take each
+  other's place. Decision: `exclusive_devices`, enforced by the core when it
+  records a registration, on clear and delete, and around `remove_device`
+  (§8.2–§8.4).
+- **A deletion cannot be taken back, and its answer can be lost.**
+  Decision: removal in two steps, the marking name first; a device carrying
+  it is never bound, and Restore is offered only while this router can prove
+  that no deletion was sent. The proof lives in this router's account scope:
+  a deletion asked for elsewhere (the Client Area, burrow on another router
+  on the same account) is not seen, and a sign-out forgets the proof.
+- **The devices are the user's.** Decision: nothing is created, renamed or
+  deleted by a registration, a renewal or their removal (`unregister_key`
+  retains); every change of a device is one request the user asked for, in
+  the panel or in the delete and move dialogs.
+- **The five simultaneous connections** of an account are shown, not
+  enforced, and `device_limit` stays null: the core's check counts instances
+  against device slots, while an AirVPN device is chosen by the user, not
+  taken by an instance on its own. The panel keeps to the cap of 10 when it
+  adds a device.
+- **Port forwarding, OpenVPN and obfuscation** are not supported, and the
+  package description says so; the device's key is never rotated by burrow.
+- **One AirVPN account added to burrow twice** (two account sections with
+  one API key) is not supported: the two scopes do not see each other's
+  registrations, so each could bind the same device.
+
+Not yet confirmed against the live service, as the code assumes it (each in
+one place, `shapes.uc` or `api.uc`): the device actions as POST forms of
+`action`, `id` and `name` to `/api/devices/`; `add` answering the new id;
+a new device going from `create` to `ready`, and a deletion being carried
+out after a short delay; the text of a deletion for an id that is gone
+(answered as not found); the cap of 10 devices; a device name of up to 64
+characters; the statuses `ready`, `create` and `deleted`; the shape of an
+API key (16 to 128 letters or digits); what a rate limit answers; that both
+resolvers answer through the tunnel and that every server carries IPv6;
+that port 51820 works on entry 3 only; that `warning` servers take
+connections. Confirmed live: the account and device list shapes, the
+generator's plain-text answer and its fallback for an unknown name, and that
+a generated configuration's key and addresses are the device's.
 
 ## 17. Feature mapping
 

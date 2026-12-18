@@ -30,7 +30,7 @@ apk add luci-app-burrow burrow-proton
 ```
 
 Add the provider packages you have accounts with: `burrow-nord`,
-`burrow-mullvad`, `burrow-wireguard`, `burrow-adguard`. `luci-app-burrow`
+`burrow-mullvad`, `burrow-airvpn`, `burrow-wireguard`, `burrow-adguard`. `luci-app-burrow`
 pulls in `burrow`, and every provider package pulls in `burrow` too, so
 `opkg install burrow-nord` (or `apk add burrow-nord`) alone is a complete
 headless install. The rest of what burrow needs (WireGuard, `wg`, `ip`,
@@ -39,6 +39,7 @@ headless install. The rest of what burrow needs (WireGuard, `wg`, `ip`,
 `burrow-adguard` also pulls in the TrustTunnel client and what it runs with
 (`kmod-tun`, `ip-full`, `nftables`); the client comes from a feed of its own,
 added first ([below](#adguard-vpn-the-trusttunnel-client-feed)).
+`burrow-airvpn` needs `burrow` 0.4.0 or newer, and nothing besides it.
 
 Networks that run over Wi-Fi need `ucode-mod-nl80211`, which burrow uses to
 ask the kernel whether a Wi-Fi interface is an access point. OpenWrt's images
@@ -152,6 +153,7 @@ cp -r burrow "$SDK/package/burrow"
 cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
 cp -r providers/mullvad "$SDK/package/burrow-mullvad"
+cp -r providers/airvpn "$SDK/package/burrow-airvpn"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
 cp -r providers/adguard "$SDK/package/burrow-adguard"
 # Stamps the current Proton client version into the copy being packaged
@@ -172,8 +174,8 @@ openssl ec -in "$SDK/private-key.pem" -pubout -out "$SDK/public-key.pem"
 make -C "$SDK" package/feeds/luci/luci-base/host/compile NO_DEPS=1
 make -C "$SDK" package/burrow/compile package/burrow-proton/compile \
   package/burrow-nord/compile package/burrow-mullvad/compile \
-  package/burrow-wireguard/compile package/burrow-adguard/compile \
-  package/luci-app-burrow/compile NO_DEPS=1 V=s
+  package/burrow-airvpn/compile package/burrow-wireguard/compile \
+  package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
 ```
 
 [Development](development.md) has the full recipe, including why the build

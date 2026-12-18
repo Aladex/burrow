@@ -8,7 +8,8 @@ and the browser remembers it.
 
 **Providers** lists the provider accounts you added, one row each
 ([Proton VPN](#signing-in-to-proton-vpn), [NordVPN](#signing-in-to-nordvpn),
-[Mullvad](#signing-in-to-mullvad), [AdGuard VPN](#signing-in-to-adguard-vpn),
+[Mullvad](#signing-in-to-mullvad), [AirVPN](#signing-in-to-airvpn),
+[AdGuard VPN](#signing-in-to-adguard-vpn),
 [WireGuard](#wireguard-configurations)):
 the account's name with a light (and the service beside it when the name does
 not say it), its state in a few words (*signed in, session until …*, *not
@@ -52,8 +53,8 @@ eight accounts.
 and **Discard** in the account's detail, shown once something there is
 changed: they save that account's settings only, check nothing of any
 instance and reconnect nothing. A provider's options of one instance (the
-Mullvad port) are in that instance's form, in a section named after the
-provider.
+Mullvad port, the AirVPN device) are in that instance's form, in a section
+named after the provider.
 
 The form is saved only by **Save and reconnect**: it writes the settings,
 registers the instance's key with its provider if it has none yet, and
@@ -123,6 +124,90 @@ root-only. The row's detail shows how much paid time the account has left
 five, every instance takes one, and deleting an instance removes its device.
 **Check again** asks Mullvad for the current time; burrow does so every few
 hours on its own.
+
+### Signing in to AirVPN
+
+Create an API key on the API page of the AirVPN Client Area; the sign-in
+dialog links to it (**Open the API page of the AirVPN Client Area**). Press
+**Sign in** on the row of your AirVPN account and paste the key into
+**API key**: 16 to 128 letters or digits, with surrounding whitespace
+removed. A key of another shape is refused in the browser, before anything
+is sent. The router checks the key once by reading the account from AirVPN
+and keeps it in a file only root can read; the field is emptied as soon as
+the router has answered.
+
+The row's detail shows the plan, until when it is paid and how many of the
+account's five connections are in use (*Premium, until …, 1 of 5
+connections in use*). burrow reads the account again every six hours. Once
+the plan has expired the row says *the AirVPN plan has expired* and the
+tunnels cannot connect; after you have renewed it, **Check again** asks
+AirVPN at once. A key AirVPN no longer accepts is forgotten, and the row
+asks you to sign in again. When AirVPN says requests come too fast, burrow
+sends it nothing more for a while: for as many seconds as AirVPN's
+`Retry-After` asks when that is a whole number from 1 to 3600, and for ten
+minutes otherwise (no value, a larger number, or a date). A wait already
+running is never shortened. The page says when to try again; it may show
+AirVPN's own figure, which can differ from burrow's wait.
+
+**Sign out** removes the API key from this router and stops the account's
+tunnels. Nothing is asked of AirVPN: the key stays valid, and the devices
+stay on your account.
+
+### AirVPN devices
+
+An AirVPN instance connects as one device of the account. AirVPN makes each
+device's key and addresses; burrow uses the device you choose for an
+instance, and only one instance at a time may use a device. **Devices on
+the account**, in the detail of the account's row, lists them. It asks
+AirVPN when you open it, and again with **Reload**. Each device is shown
+with its name and what it is doing: *ready, not used by any instance on
+this router*, *ready, used by instance …*, *AirVPN is creating it*, or
+being removed (below). Two devices with the same name cannot be used until
+one of them is renamed, and the list says so. burrow knows only the
+instances of this router: a device that a phone or another router connects
+with is listed as not used. Choose one that nothing else uses, or add one
+for the router.
+
+- **Add a device** creates a device on the account at once and names it
+  `burrow-` and six hexadecimal digits (when AirVPN does not take the name,
+  the page says to rename the device before an instance uses it). AirVPN
+  takes a moment to make it ready; the list is read again every 10 seconds,
+  for up to 3 minutes, until it is. The reads stop early when AirVPN limits
+  requests, when a read fails, and when the page is out of sight;
+  **Reload** looks again. The line beside the button counts the devices
+  (*3 of 10 devices on the account.*). burrow adds no device past ten: once
+  the account has ten, **Add a device** is disabled. Whether AirVPN itself
+  stops at ten has not been checked yet.
+- **Rename device** gives a device a name of 1 to 64 printable ASCII
+  characters on one line, which no other device of the account has: Latin
+  letters without accents, digits, spaces and the usual punctuation, not
+  spaces alone. Cyrillic and other non-Latin letters are refused. A device that is still being created cannot be renamed.
+  Names starting with `burrow-removing-` are kept for devices being removed.
+- **Remove device** is offered for a ready device that no instance on this
+  router uses, and asks first. burrow then gives the device a name that
+  marks it as being removed, `burrow-removing-` and the start of its id,
+  and once the list shows that name asks AirVPN to delete it. Removing a
+  device cannot be undone: anything else that uses it, a phone or another
+  router, stops connecting. While an instance is being applied the router
+  refuses the removal (*an apply is running*); try again a moment later.
+
+A device whose name marks it as being removed is never used by an instance.
+As long as the deletion has not been sent (the marking was made but the
+deletion was refused or never asked for), its row says *Removal not sent
+yet* and offers **Restore** and **Remove device** again. **Restore** makes
+the device usable again and gives it back its earlier name; when that name
+cannot be used any more (another device has it now, or it was not kept),
+the device gets a new `burrow-` name instead. Once the deletion has been
+sent, and also when AirVPN's answer to it did not come back, the row reads
+*AirVPN is removing it*, with no action; if it is still listed the next day, remove it
+in the Client Area. What Restore relies on is kept on this router only, and
+forgotten when the account signs out: a deletion asked for elsewhere, in the
+Client Area or by burrow on another router, is not seen here.
+
+burrow removes a device only when you ask. Deleting an instance, moving it to
+another account, clearing its credentials or signing out leaves its device
+on the AirVPN account, unless you tick the box the delete or move dialog
+offers ([below](#the-device-of-an-airvpn-instance)).
 
 ### Signing in to AdGuard VPN
 
@@ -216,13 +301,55 @@ others offer **Edit**.
 
 **Delete** on a row takes the tunnel down, removes its key registration at the
 provider, and removes its interface, firewall objects and settings; networks
-routed through it fall back to your other routes. Every instance is deleted
+routed through it fall back to your other routes. An AirVPN instance is the
+exception for the registration: AirVPN is asked nothing about its device
+unless you tick the dialog's box ([below](#the-device-of-an-airvpn-instance)).
+Every instance is deleted
 the same way, the last one too; the page then selects the row that took the
 deleted one's place, or says there is no instance left.
 
 Typical use: one instance for the LAN and a second one for a guest network or
 a media device that should exit in another country, or through another
 provider.
+
+### The device of an AirVPN instance
+
+The **AirVPN** section of an AirVPN instance's form holds its device, the
+entry and the port. **AirVPN device** lists the account's devices. A ready
+device with a name no other device has can be chosen; the others are listed
+greyed, with the reason: *used by instance …*, *being created*, *being
+removed*, *rename it first*. **Create a new device for this instance**
+creates one on the account at once, waits until AirVPN has made it ready,
+as **Add a device** does, and chooses it. If the form is then not saved, the
+device stays on the account unused; remove it from the device list.
+
+**Entry** is which of the server's entry addresses the tunnel connects to:
+**Entry 1**, or **Entry 3**, another address of the same server for networks
+that block the first one. **Port** is the UDP port: 1637 by default, 47107,
+or 51820, which burrow allows with entry 3 only (AirVPN's published ports,
+not yet tried on a live tunnel).
+
+Once the instance is registered, its device is shown as text: Save no
+longer changes it. **Change device** beside it switches to another device:
+it asks first, then clears the instance's registration, which takes the
+tunnel down, and connects again with the device you chose. Until then the
+kill switch, if it is on, keeps the instance's networks offline. The old
+device stays on the account.
+
+Deleting the instance, or moving it to another account, adds a box to the
+dialog: *Also remove the device "…" from your AirVPN account*. It is ticked
+when the device was created from this instance's form, and not ticked when
+you chose a device that was there before. The removal is sent only after
+the instance is deleted or moved, once, to the account the instance was on,
+and never sent again. When the router can tell that nothing was sent to
+delete the device (AirVPN not reached, no session, or a refusal before any
+request), the page says so, and
+the device stays in the device list, to be removed from there. When AirVPN
+refused or did not confirm the deletion, the page says that instead; press
+**Reload** in the device list to see whether the device is still there. A
+device whose deletion may already have been accepted is shown as *AirVPN is
+removing it*, with no action; if it is still listed the next day, remove it
+in the Client Area. An instance that was never registered gets no box.
 
 ## Connection
 
@@ -277,7 +404,8 @@ the provider offers: Standard, Secure Core (entry through a Proton-owned server
 in a privacy-friendly country) and Tor for Proton; Standard, Double VPN (the
 country you pick is the exit; each server row shows where it enters) and Onion
 over VPN for NordVPN; Standard and Multihop (one relay in, another out) for
-Mullvad. Under it a line shows the route: *Router → Entry → Exit → Internet*
+Mullvad; Standard for AirVPN. Under it a line shows the route:
+*Router → Entry → Exit → Internet*
 in a mode whose entry burrow picks, *Router → Server → Internet* otherwise.
 Switching mode keeps the server settings: the server of a one-hop mode becomes
 the exit of Multihop, and back. A location or pinned server the new mode does
@@ -489,8 +617,9 @@ their networks stay blocked rather than going back to normal routing, and
 they connect by themselves once you sign in again; disable one to give its
 networks the WAN meanwhile. Instances of
 other accounts, of the same service too, are not touched. The Nord token and
-the Mullvad account number are removed from the router only; see the notes in
-their rows' details for what stays at the provider.
+the Mullvad account number are removed from the router only, and so is the
+AirVPN API key, whose devices stay on the account; see the notes in their
+rows' details for what stays at the provider.
 
 ## Renaming and removing an account
 

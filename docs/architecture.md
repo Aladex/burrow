@@ -16,7 +16,7 @@ frontend:
   renewal, and the secret stores. Works from the command line and over ubus
   with no LuCI installed.
 - **`burrow-<id>`** — one per service: `burrow-proton`, `burrow-nord`,
-  `burrow-mullvad`, `burrow-wireguard`, `burrow-adguard`. A provider is a
+  `burrow-mullvad`, `burrow-airvpn`, `burrow-wireguard`, `burrow-adguard`. A provider is a
   translator between its service's API and the shapes the core understands:
   sign-in, the server list, the key or the credentials, the tunnel for a
   server. It never touches UCI, files or the
@@ -37,7 +37,8 @@ before the core loads it, and a test suite every provider must pass.
 A provider declares which kind of tunnel its service needs, and the core runs
 it; the provider never starts a process or touches an interface itself.
 
-- **WireGuard** (Proton VPN, NordVPN, Mullvad, imported `.conf` files): a
+- **WireGuard** (Proton VPN, NordVPN, Mullvad, AirVPN, imported `.conf`
+  files): a
   netifd interface `proto wireguard` and its peer. The kernel carries the
   traffic; liveness is the WireGuard handshake.
 - **A process tunnel** (AdGuard VPN): a userspace engine, the open TrustTunnel
@@ -153,11 +154,11 @@ without releasing one cannot block the next one for good.
 | Path | What | Kept across sysupgrade |
 |---|---|---|
 | `/etc/config/burrow` | the settings, no secrets | yes (conffile) |
-| `/etc/burrow/accounts/<account>.json` | an account's secrets: session, tokens, account number, and per instance what belongs to its key (Proton's Ed25519 seed). For a `burrow-wireguard` account, the imported `[Interface]` identity — private key, addresses, DNS — and every imported peer's preshared key; mode 0600, directory 0700 | yes (`/lib/upgrade/keep.d/burrow`) |
+| `/etc/burrow/accounts/<account>.json` | an account's secrets: session, tokens, account number, API key, and per instance what belongs to its key (Proton's Ed25519 seed, the preshared key of an AirVPN device). For a `burrow-wireguard` account, the imported `[Interface]` identity — private key, addresses, DNS — and every imported peer's preshared key; mode 0600, directory 0700 | yes (`/lib/upgrade/keep.d/burrow`) |
 | `/etc/burrow/accounts/<account>.meta` | the plan tier last read for an account of a provider whose plans differ (Proton), no secrets | yes |
 | `/etc/burrow/accounts/deleted` | the ids of deleted accounts, never given out again | yes |
 | `/etc/burrow/registrations.json` | the core's record of each instance's key registration: addresses, DNS, serial or device id, expiry, renewal time | yes |
-| `/etc/config/network` | a WireGuard instance's interface (`private_key`, addresses) and its peer; a process instance's interface and its `burrowtun_<interface>` section (endpoint and stamps, no secrets); the routing rules, the guards' rules and blackhole routes, the endpoint guard, `tunlink` | with the rest of the config |
+| `/etc/config/network` | a WireGuard instance's interface (`private_key`, addresses) and its peer (with an AirVPN device's `preshared_key`); a process instance's interface and its `burrowtun_<interface>` section (endpoint and stamps, no secrets); the routing rules, the guards' rules and blackhole routes, the endpoint guard, `tunlink` | with the rest of the config |
 | `/etc/burrow/tunnels.json` | which engines burrow started and owns, so that one is never lost track of across a crash or a reboot | yes |
 | `/etc/burrow/nft/` | a copy of the last `inet burrow` batch, for diagnosis only; boot renders from the configuration | yes |
 | `/tmp/burrow-tunnel/` | the process tunnels' run directory: what was published (`pubstate.json`), each instance's intent and probe record, the engines' configurations (readable by `burrowtun`, written by root only) | no |
@@ -176,7 +177,7 @@ Five kinds, declared by the provider:
 | Kind | Provider | What happens |
 |---|---|---|
 | `browser_srp` | Proton VPN | The browser runs SRP-6a (and bcrypt for the account's SRP version) with native `BigInt`, because the router's ucode cannot do 2048-bit modular exponentiation, and the router only relays the HTTP steps. The password never reaches the router. A two-factor code, when the account has one, is a second step. Afterwards the router keeps the session alive on its own (a 30-day horizon, rotating refresh tokens) |
-| `token` | NordVPN | The access token from the dashboard is checked once against the service and kept root-only as the session. It is what fetches the account's key for every instance |
+| `token` | NordVPN, AirVPN | NordVPN: the access token from the dashboard is checked once against the service and kept root-only as the session. It is what fetches the account's key for every instance. AirVPN: the API key from the Client Area, checked once by reading the account's details and kept root-only as the session. It is what lists the account's devices and fetches their configurations; the daemon reads the account again every six hours, and a plan that has run out is reported as such |
 | `account_number` | Mullvad | The account number is exchanged for an access token the daemon renews; the number is the session. Paid time left is the account's, not the session's, and is reported as such |
 | `device_code` | AdGuard VPN | The router asks AdGuard for a code; the page shows it with a link to AdGuard's sign-in page, where you confirm it with your AdGuard account. The router polls until the code is confirmed (the page or, once it is closed, the daemon) and keeps the access token AdGuard gives, root-only. The password is never entered on the router. There is no refresh token: the session lasts as long as AdGuard's token does |
 | `none` | `burrow-wireguard` | No sign-in: nothing to sign in to. An account is still added, of the `wireguard` provider, and the `.conf` is imported into it through a write method of the provider |
@@ -218,6 +219,23 @@ provider's to say:
   that is imported at the time — the same key, unless it was replaced in the
   meantime ([Usage](usage.md#wireguard-configurations)), in which case the
   new key, addresses and DNS reach the interface at that renewal.
+- **AirVPN**: the service makes the key. Each device of the account has
+  its own WireGuard key, addresses and preshared key, and an instance uses
+  the one device you choose or create for it. burrow asks AirVPN's
+  configuration generator for that device's configuration and keeps it only
+  when it is that device's: its public key and its IPv4 address must be the
+  ones the device list gives for the device, and its IPv6 address too when
+  the list gives the device one, because the generator answers a
+  name it does not know with another device's configuration. The preshared
+  key goes to the instance's secret store, the private key to the
+  interface. One device serves one instance at a time: the core refuses to
+  record a device another instance holds, and a device being removed or
+  still being created is not used. Every week burrow fetches the
+  configuration again and checks that the preshared key is the same; when
+  AirVPN has changed it, the status says to set the device up again with
+  **Change device**. Deleting an instance, or clearing its credentials,
+  keeps the device on the account; it goes only when you remove it (see
+  [Usage](usage.md#airvpn-devices)).
 - **AdGuard VPN** has no key. An account holds a `vpn_token` and a pair of
   proxy credentials valid for a week, fetched per account and shared by its
   instances; burrow fetches a new pair two days before the old one expires.
@@ -245,8 +263,9 @@ the status.
   Serving LuCI over HTTPS (`luci-ssl`) is strongly recommended.
 - **Tokens are root-only.** A provider's secrets live in `/etc/burrow`, mode
   0600, never in UCI, never in a status reply. The router never sends the
-  browser the NordVPN token after sign-in, the account number, or any private
-  key.
+  browser the NordVPN token or the AirVPN API key after sign-in, the account
+  number, or any private key. The AirVPN API key travels only in the
+  `API-KEY` header of a request to AirVPN, never in a URL.
 - **Logs are redacted.** Every string that was ever in a provider's secret
   file, and every value of a login payload, is stripped from what a provider
   logs, for the life of the process, even after a logout deleted it.
@@ -280,9 +299,9 @@ the status.
 
 ## Limits
 
-- Protocols are the providers': WireGuard for Proton VPN, NordVPN, Mullvad
-  and imported files, TrustTunnel (HTTP/2 or HTTP/3 over TLS) for AdGuard
-  VPN. No
+- Protocols are the providers': WireGuard for Proton VPN, NordVPN, Mullvad,
+  AirVPN and imported files, TrustTunnel (HTTP/2 or HTTP/3 over TLS) for
+  AdGuard VPN. No
   OpenVPN, no IKEv2, no Stealth, no obfuscated servers.
 - A process tunnel (AdGuard VPN), in this first version:
   - steered routing only, never the whole LAN (`auto_routing`), and never a
@@ -311,3 +330,19 @@ the status.
   address, the exit relay's `multihop_port` and key).
 - DAITA, quantum-resistant tunnels and obfuscation need the provider's own
   client.
+- AirVPN:
+  - no port forwarding, and the device's key is not rotated;
+  - the MTU is 1320 unless the instance sets one of its own;
+  - AirVPN counts five connections at once on an account; the account's row
+    shows how many are in use, and burrow does not check it before it
+    connects;
+  - burrow adds a device only while the account has fewer than ten: at ten,
+    **Add a device** is disabled. AirVPN's own limit has not been checked
+    yet;
+  - burrow knows the devices this router's instances use, and nothing
+    else: a device that another router or an app connects with is listed as
+    not used, and an instance on it takes the other's place. Choose one
+    nothing else uses;
+  - one AirVPN account is added to burrow once. Two accounts on the page
+    with the same API key do not see each other's instances, so each could
+    give the same device to an instance.

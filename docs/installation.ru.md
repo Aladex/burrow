@@ -30,7 +30,7 @@ apk add luci-app-burrow burrow-proton
 ```
 
 Добавьте пакеты провайдеров, у которых есть аккаунты: `burrow-nord`,
-`burrow-mullvad`, `burrow-wireguard`, `burrow-adguard`. `luci-app-burrow`
+`burrow-mullvad`, `burrow-airvpn`, `burrow-wireguard`, `burrow-adguard`. `luci-app-burrow`
 тянет за собой `burrow`, и каждый пакет провайдера тоже зависит от `burrow`,
 так что `opkg install burrow-nord` (или `apk add burrow-nord`) само по себе —
 полная установка без LuCI. Остальное, что нужно burrow (WireGuard, `wg`, `ip`,
@@ -39,6 +39,7 @@ apk add luci-app-burrow burrow-proton
 `burrow-adguard` тянет ещё клиент TrustTunnel и то, что ему нужно для работы
 (`kmod-tun`, `ip-full`, `nftables`); клиент лежит в отдельном фиде, который
 надо добавить заранее ([ниже](#adguard-vpn-фид-клиента-trusttunnel)).
+`burrow-airvpn` нужен `burrow` версии 0.4.0 или новее, и больше ничего.
 
 Сетям, которые работают через Wi-Fi, нужен `ucode-mod-nl80211`: через него
 burrow спрашивает ядро, работает ли интерфейс Wi-Fi точкой доступа. В образах
@@ -152,6 +153,7 @@ cp -r burrow "$SDK/package/burrow"
 cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
 cp -r providers/mullvad "$SDK/package/burrow-mullvad"
+cp -r providers/airvpn "$SDK/package/burrow-airvpn"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
 cp -r providers/adguard "$SDK/package/burrow-adguard"
 # Stamps the current Proton client version into the copy being packaged
@@ -172,8 +174,8 @@ openssl ec -in "$SDK/private-key.pem" -pubout -out "$SDK/public-key.pem"
 make -C "$SDK" package/feeds/luci/luci-base/host/compile NO_DEPS=1
 make -C "$SDK" package/burrow/compile package/burrow-proton/compile \
   package/burrow-nord/compile package/burrow-mullvad/compile \
-  package/burrow-wireguard/compile package/burrow-adguard/compile \
-  package/luci-app-burrow/compile NO_DEPS=1 V=s
+  package/burrow-airvpn/compile package/burrow-wireguard/compile \
+  package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
 ```
 
 Полный рецепт, включая то, почему сборка идёт с `NO_DEPS`, и проверку пакетов,

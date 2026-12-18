@@ -30,7 +30,7 @@ apk add luci-app-burrow burrow-proton
 ```
 
 Füge die Anbieterpakete hinzu, bei denen du ein Konto hast: `burrow-nord`,
-`burrow-mullvad`, `burrow-wireguard`, `burrow-adguard`. `luci-app-burrow`
+`burrow-mullvad`, `burrow-airvpn`, `burrow-wireguard`, `burrow-adguard`. `luci-app-burrow`
 zieht `burrow` nach, und jedes Anbieterpaket hängt ebenfalls an `burrow`,
 sodass `opkg install burrow-nord` (oder `apk add burrow-nord`) allein eine
 vollständige Installation ohne LuCI ist. Alles weitere, was burrow braucht
@@ -40,6 +40,7 @@ kommt als Abhängigkeit mit. `burrow-adguard` zieht außerdem den
 TrustTunnel-Client nach und was er zum Laufen braucht (`kmod-tun`, `ip-full`,
 `nftables`); der Client kommt aus einem eigenen Feed, den du vorher hinzufügst
 ([unten](#adguard-vpn-der-feed-für-den-trusttunnel-client)).
+`burrow-airvpn` braucht `burrow` 0.4.0 oder neuer und sonst nichts.
 
 Netze, die über WLAN laufen, brauchen `ucode-mod-nl80211`: Damit fragt burrow
 den Kernel, ob ein WLAN-Interface ein Access Point ist. Die OpenWrt-Images für
@@ -158,6 +159,7 @@ cp -r burrow "$SDK/package/burrow"
 cp -r providers/proton "$SDK/package/burrow-proton"
 cp -r providers/nord "$SDK/package/burrow-nord"
 cp -r providers/mullvad "$SDK/package/burrow-mullvad"
+cp -r providers/airvpn "$SDK/package/burrow-airvpn"
 cp -r providers/wireguard "$SDK/package/burrow-wireguard"
 cp -r providers/adguard "$SDK/package/burrow-adguard"
 # Stamps the current Proton client version into the copy being packaged
@@ -178,8 +180,8 @@ openssl ec -in "$SDK/private-key.pem" -pubout -out "$SDK/public-key.pem"
 make -C "$SDK" package/feeds/luci/luci-base/host/compile NO_DEPS=1
 make -C "$SDK" package/burrow/compile package/burrow-proton/compile \
   package/burrow-nord/compile package/burrow-mullvad/compile \
-  package/burrow-wireguard/compile package/burrow-adguard/compile \
-  package/luci-app-burrow/compile NO_DEPS=1 V=s
+  package/burrow-airvpn/compile package/burrow-wireguard/compile \
+  package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
 ```
 
 Das vollständige Rezept, samt dem Warum hinter `NO_DEPS` und der Paketprüfung,

@@ -4,8 +4,8 @@
 
 **English** · [Русский](README.ru.md) · [Deutsch](README.de.md)
 
-**Supported: Proton VPN, NordVPN, Mullvad VPN, AdGuard VPN and any WireGuard
-`.conf`. More providers are planned.**
+**Supported: Proton VPN, NordVPN, Mullvad VPN, AirVPN, AdGuard VPN and any
+WireGuard `.conf`. More providers are planned.**
 
 burrow is a multi-provider VPN client for OpenWrt that keeps routing, the
 kill switch and DNS under the router's control. Several VPN services work
@@ -15,16 +15,16 @@ selected networks, or a table of your own), the kill switch, IPv6 handling,
 the VPN DNS, server rotation, the watchdog, the check that a new tunnel really
 carries traffic, and the server cache. A provider package adds one service and
 brings the tunnel that service speaks: `burrow-proton`, `burrow-nord`,
-`burrow-mullvad` and `burrow-wireguard` (any WireGuard `.conf`) run WireGuard
-in the kernel; `burrow-adguard` speaks AdGuard VPN's TrustTunnel protocol
+`burrow-mullvad`, `burrow-airvpn` and `burrow-wireguard` (any WireGuard
+`.conf`) run WireGuard in the kernel; `burrow-adguard` speaks AdGuard VPN's TrustTunnel protocol
 through the open TrustTunnel client, which burrow starts and confines itself. Instances of
 different providers run side by side.
 
 > **Unofficial.** burrow is not affiliated with, endorsed by or supported by
-> Proton AG, Nord Security, Mullvad VPN AB or AdGuard Software Ltd. "Proton",
-> "ProtonVPN", "NordVPN", "NordLynx", "Mullvad VPN", "AdGuard" and "AdGuard
-> VPN" are trademarks of their respective owners, named here only to say what
-> is supported. Use your own account with each service.
+> Proton AG, Nord Security, Mullvad VPN AB, AdGuard Software Ltd. or AirVPN.
+> "Proton", "ProtonVPN", "NordVPN", "NordLynx", "Mullvad VPN", "AirVPN",
+> "AdGuard" and "AdGuard VPN" are trademarks of their respective owners, named
+> here only to say what is supported. Use your own account with each service.
 
 ![The LuCI page](docs/screenshots/overview.png)
 
@@ -65,6 +65,8 @@ apk add luci-app-burrow burrow-proton
 TrustTunnel client: see [AdGuard VPN](docs/installation.md#adguard-vpn-the-trusttunnel-client-feed)
 in Installation. AdGuard VPN has run on a router with OpenWrt 24.10 (opkg)
 so far; on 25.12 and snapshots (apk) it is built but not yet tested live.
+`burrow-airvpn` needs `burrow` 0.4.0 or newer; it has not yet run on a
+router against AirVPN's live service.
 
 Log out of LuCI and back in after installing, then open **VPN → burrow**.
 Under **Providers** press **+ Add account**, choose the provider and a name
@@ -89,12 +91,18 @@ For a build of your own, see [Installation](docs/installation.md).
 | `burrow-proton` | WireGuard | Proton username and password, turned into a proof in the browser; a two-factor code when the account uses one | Standard, Secure Core, Tor | on the servers that forward it |
 | `burrow-nord` | WireGuard (NordLynx) | an access token from the Nord Account dashboard | Standard, Double VPN, Onion over VPN | none |
 | `burrow-mullvad` | WireGuard | the account number | Standard, Multihop | on every server |
+| `burrow-airvpn` | WireGuard | an API key from the AirVPN Client Area | Standard | on every server, as burrow declares it (not yet checked through a live tunnel) |
 | `burrow-wireguard` | WireGuard | none; a WireGuard `.conf` is imported | Standard (each imported peer is a server) | what the file carries |
 | `burrow-adguard` | TrustTunnel (HTTP/2 or HTTP/3 over TLS), through the open TrustTunnel client | a code confirmed on AdGuard's sign-in page | Standard; a location is a city | none: IPv6 is blocked |
 
 A WireGuard instance has its own key registration with its provider and keeps
 its key across servers; rotation only changes the peer. With NordVPN and
-WireGuard it is the same key for every instance of an account. An AdGuard VPN
+WireGuard it is the same key for every instance of an account. An AirVPN
+instance uses one device of the account, the one you choose or create for it,
+and no other instance may use that device at the same time; AirVPN makes the
+device's key. burrow removes a device only when you ask: with **Remove
+device** in the account's device list, or with the box in the dialog that
+deletes or moves an instance. An AdGuard VPN
 instance has no key: it connects with the account's short-lived credentials,
 which burrow renews, and its networks are guarded by the router's firewall
 before the tunnel starts. You add the
@@ -133,6 +141,10 @@ routing afresh. You can delete those two files.
   QUIC, LWO): these need Mullvad's own client.
 - Mullvad device-key rotation: burrow keeps a device's key and does not
   rotate it.
+- AirVPN: port forwarding, obfuscation, and rotation of a device's key
+  (burrow uses the key AirVPN made for the device). One AirVPN account is
+  added to burrow once: two accounts on the page with the same API key do not
+  see which devices the other's instances use.
 - AdGuard VPN: IPv6 through the tunnel, automatic routing of the whole LAN
   (an AdGuard VPN instance steers the networks you tick), the router's own
   local names (`*.lan`) for the steered networks while their DNS goes to
