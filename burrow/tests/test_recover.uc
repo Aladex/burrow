@@ -600,6 +600,277 @@ ok('and failing again it waits twice as long', RC.state('main').renew_at - mono 
 	r = tick(30);
 	ok('the next tick renews', r.action == 'renewed' && length(filter(calls, (c) => c == 'register { }')) == 2, [ r, calls ]);
 }
+// A renewal the provider answers well, with a record that is still due (no
+// later refresh time, the same expiry): stored and reconciled, but not done
+// for the backoff; it is tried again on the renewal's ladder, not every
+// tick. A renewal that then brings a later time ends the wait.
+{
+	fresh();
+	let exp = wall + 6 * 3600;
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: exp, refresh_at: wall - 10 },
+		registered_at: wall - 7 * 86400 };
+	let real = RC.io.register;
+	let later = false;
+	RC.io.register = function(uci, name, opts) {
+		push(calls, 'register ' + sprintf('%J', opts));
+		if (later)
+			return { ok: true, changed: true, registration: { id: 'account-credentials', expires_at: wall + 7 * 86400,
+				refresh_at: wall + 5 * 86400 } };
+		return { ok: true, changed: false, registration: { id: 'account-credentials', expires_at: exp,
+			refresh_at: wall - 10 } };
+	};
+	let renewals = () => length(filter(calls, (c) => c == 'register { }'));
+	r = tick(30);
+	let st = RC.state('main') || {};
+	ok('a renewal that leaves the record due: stored and reconciled, and a wait kept (5 min)',
+		r.reason == 'registration_due' && index(calls, 'record') >= 0 && index(calls, 'reconcile') >= 0 &&
+		st.renew_fails == 1 && st.renew_at - mono == RC.RENEW_RETRY_FIRST_MS && index(r.action || '', 'still due') >= 0,
+		[ r, st, calls ]);
+	for (let i = 0; i < 2 * 120 - 1; i++)
+		tick(30);
+	// Two hours of ticks: at 0, 5, 15, 35 and 75 min on the ladder.
+	ok('two hours of ticks on a record that stays due: 5 renewals, not 240', renewals() == 5, renewals());
+	ok('the wait grows on the ladder, at most an hour', RC.state('main').renew_fails == 5 &&
+		RC.state('main').renew_at - mono <= RC.RENEW_RETRY_MOST_MS, RC.state('main'));
+	later = true;
+	// Bounded: an hour of ticks covers the longest wait on the ladder.
+	for (let i = 0; i < 120 && renewals() < 6; i++)
+		tick(30);
+	st = RC.state('main') || {};
+	ok('a renewal that brings a later refresh time ends the wait', st.renew_fails == null && st.renew_at == null &&
+		reg_rec.registration.refresh_at > wall, [ st, reg_rec ]);
+	// Due again (the record's time reached): renewed at the first tick, no
+	// wait left over from before.
+	later = false;
+	reg_rec.registration.refresh_at = wall - 1;
+	let n = renewals();
+	tick(30);
+	ok('due again later: renewed at the first tick, nothing of the old wait', renewals() == n + 1, calls);
+	RC.io.register = real;
+}
+// The clock was set back past the time the record was stored: its renewal
+// time is no longer to be trusted, and it is renewed once, then not again.
+{
+	fresh();
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall + 30 * 86400,
+		refresh_at: wall + 20 * 86400 }, registered_at: wall + 2 * 3600 };
+	r = tick(30);
+	ok('a record stored after the clock\'s present time: renewed', r.reason == 'registration_due' &&
+		index(r.action || '', 'renewed') == 0 && acts()[0] == 'register { }', [ r, calls ]);
+	// Past the wait it kept (5 min): the record, stored at the new present
+	// time, is not renewed again.
+	for (let i = 0; i < 30; i++)
+		tick(30);
+	ok('then not again (stored at the new present time)',
+		length(filter(calls, (c) => c == 'register { }')) == 1, calls);
+	fresh();
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall + 30 * 86400,
+		refresh_at: wall + 20 * 86400 }, registered_at: wall - 10 };
+	for (let i = 0; i < 10; i++)
+		tick(30);
+	ok('control: a record stored in the past and not due is not renewed',
+		length(filter(calls, (c) => c == 'register { }')) == 0, calls);
+}
+// The clock set back again before every tick: each tick finds the record
+// stored after the present time. Renewals that bring no later expiry stay
+// on the clock's own ladder (clock_at), for two hours and for two days; the
+// failure and still-due ladder (renew_at) is not touched; one that brings a
+// later expiry ends the wait.
+{
+	fresh();
+	let exp = wall + 30 * 86400;
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: exp,
+		refresh_at: wall + 20 * 86400 }, registered_at: wall - 10 };
+	let real = RC.io.register;
+	let next_exp = exp;
+	RC.io.register = function(uci, name, opts) {
+		push(calls, 'register ' + sprintf('%J', opts));
+		return { ok: true, changed: false, registration: { id: 'account-credentials', expires_at: next_exp,
+			refresh_at: next_exp - 10 * 86400 } };
+	};
+	let renewals = () => length(filter(calls, (c) => c == 'register { }'));
+	let back_tick = function() {
+		wall -= 60;
+		return tick(30);
+	};
+	for (let i = 0; i < 240; i++)
+		back_tick();
+	ok('the clock going back 60 s before every 30 s tick for two hours: 5 renewals, not 240', renewals() == 5,
+		renewals());
+	let st = RC.state('main') || {};
+	ok('the clock\'s wait kept and grown meanwhile, the failure ladder untouched', st.clock_fails == 5 &&
+		type(st.clock_at) == 'int' && st.renew_fails == null && st.renew_at == null, st);
+	// On to two days of the same: hourly once the ladder is at its most.
+	for (let i = 240; i < 2 * 86400 / 30; i++)
+		back_tick();
+	ok('two days of it: 51 renewals (0, 5, 15, 35, 75, 135 min, then hourly), not 5760', renewals() == 51, renewals());
+	// The provider's answer now brings a later expiry: the wait ends.
+	next_exp = exp + 86400;
+	let n = renewals();
+	// Bounded: an hour of ticks covers the longest wait on the ladder.
+	for (let i = 0; i < 120 && renewals() == n; i++)
+		back_tick();
+	st = RC.state('main') || {};
+	ok('a renewal that brings a later expiry ends the wait', st.clock_fails == null && st.clock_at == null, st);
+	RC.io.register = real;
+}
+// A record due by its own times and also stored after the present time,
+// whose renewal fails: it waits on the failure ladder alone; the clock's
+// ladder, clear, lets nothing through.
+{
+	fresh();
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall + 3600,
+		refresh_at: wall - 10 }, registered_at: wall + 2 * 3600 };
+	let real = RC.io.register;
+	RC.io.register = function(uci, name, opts) {
+		push(calls, 'register ' + sprintf('%J', opts));
+		return { ok: false, error: { code: 'network', message: 'down' } };
+	};
+	let renewals = () => length(filter(calls, (c) => c == 'register { }'));
+	for (let i = 0; i < 9; i++)
+		tick(30);
+	let st = RC.state('main') || {};
+	ok('a due record stored after the present time whose renewal fails: one try in its 5 min wait, nothing for the clock',
+		renewals() == 1 && st.renew_fails == 1 && st.clock_at == null, [ st, calls ]);
+	RC.io.register = real;
+}
+// A failed renewal of a due record, then the clock set back 2 h: the
+// clock-back renewal succeeds and stores a record that is not due (rebased:
+// its refresh in 60 s, its expiry in 120 s). That success retires the old
+// failure's wait: the new record is renewed at its first due tick, before
+// it expires.
+{
+	fresh();
+	let w0 = wall;
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: w0 + 180,
+		refresh_at: w0 - 10 }, registered_at: w0 - 3600 };
+	let real = RC.io.register;
+	let at = [];
+	RC.io.register = function(uci, name, opts) {
+		push(calls, 'register ' + sprintf('%J', opts));
+		push(at, wall);
+		if (length(at) == 1)
+			return { ok: false, error: { code: 'network', message: 'down' } };
+		if (length(at) == 2)
+			return { ok: true, changed: false, registration: { id: 'account-credentials', expires_at: wall + 120,
+				refresh_at: wall + 60 } };
+		return { ok: true, changed: true, registration: { id: 'account-credentials', expires_at: wall + 7 * 86400,
+			refresh_at: wall + 5 * 86400 } };
+	};
+	tick(30);
+	let failed = RC.state('main') || {};
+	wall -= 7200;
+	tick(30);
+	let repair = wall;
+	let st = RC.state('main') || {};
+	ok('a clock-back renewal after a failed one stores a record that is not due: the failure\'s wait retired, ' +
+		'the clock\'s kept', failed.renew_fails == 1 && length(at) == 2 && st.renew_at == null &&
+		st.renew_fails == null && st.clock_fails == 1, [ failed, st, at ]);
+	for (let i = 0; i < 6; i++)
+		tick(30);
+	ok('and the new record is renewed at its first due tick, before it expires',
+		length(at) == 3 && at[2] >= repair + 60 && at[2] < repair + 60 + 30 && at[2] < repair + 120 &&
+		reg_rec.registration.expires_at > repair + 86400, [ at, repair, reg_rec ]);
+	RC.io.register = real;
+}
+// The same, but the clock-back renewal stores a record that is still due:
+// the failure's wait stays, and the next tick asks nothing.
+{
+	fresh();
+	let w0 = wall;
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: w0 + 3600,
+		refresh_at: w0 - 10 }, registered_at: w0 - 3600 };
+	let real = RC.io.register;
+	let n = 0;
+	RC.io.register = function(uci, name, opts) {
+		push(calls, 'register ' + sprintf('%J', opts));
+		if (++n == 1)
+			return { ok: false, error: { code: 'network', message: 'down' } };
+		return { ok: true, changed: false, registration: { id: 'account-credentials', expires_at: wall + 3600,
+			refresh_at: wall - 10 } };
+	};
+	tick(30);
+	wall -= 7200;
+	tick(30);
+	let st = RC.state('main') || {};
+	tick(30);
+	ok('a clock-back renewal that stores a still-due record: the failure\'s wait stays, nothing asked the next tick',
+		n == 2 && st.renew_fails == 1 && type(st.renew_at) == 'int', [ n, st ]);
+	RC.io.register = real;
+}
+// A clock-back renewal answered with the same expiry and only a later
+// refresh time: no new pair, so the clock's wait stays, and the clock set
+// back again the next tick renews nothing.
+{
+	fresh();
+	let exp = wall + 30 * 86400;
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: exp,
+		refresh_at: wall + 10 * 86400 }, registered_at: wall + 3600 };
+	let real = RC.io.register;
+	RC.io.register = function(uci, name, opts) {
+		push(calls, 'register ' + sprintf('%J', opts));
+		return { ok: true, changed: false, registration: { id: 'account-credentials', expires_at: exp,
+			refresh_at: wall + 20 * 86400 } };
+	};
+	let renewals = () => length(filter(calls, (c) => c == 'register { }'));
+	tick(30);
+	let st = RC.state('main') || {};
+	ok('a clock-back renewal with the same expiry and a later refresh time: the clock\'s wait stays',
+		renewals() == 1 && st.clock_fails == 1 && type(st.clock_at) == 'int', [ st, calls ]);
+	wall -= 3600;
+	tick(30);
+	ok('and the clock set back again the next tick renews nothing', renewals() == 1, calls);
+	RC.io.register = real;
+}
+// The clock settles after a clock-back renewal: the provider rebased the
+// record (its refresh in 60 s, its expiry in 120 s), and has a new pair by
+// the refresh. The record due by its own refresh time is renewed then, before
+// it expires, whatever the clock's wait (5 min) says.
+{
+	fresh();
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall + 6 * 86400,
+		refresh_at: wall + 5 * 86400 }, registered_at: wall + 2 * 3600 };
+	let real = RC.io.register;
+	let at = [];
+	let w0 = wall + 30;
+	RC.io.register = function(uci, name, opts) {
+		push(calls, 'register ' + sprintf('%J', opts));
+		push(at, wall);
+		if (length(at) == 1)
+			return { ok: true, changed: false, registration: { id: 'account-credentials', expires_at: wall + 120,
+				refresh_at: wall + 60 } };
+		return { ok: true, changed: true, registration: { id: 'account-credentials', expires_at: wall + 7 * 86400,
+			refresh_at: wall + 5 * 86400 } };
+	};
+	for (let i = 0; i < 12; i++)
+		tick(30);
+	let st = RC.state('main') || {};
+	ok('the clock settles: the record due by its rebased refresh time is renewed when due, before its expiry',
+		length(at) == 2 && at[0] == w0 && at[1] >= w0 + 60 && at[1] < w0 + 60 + 30 && at[1] < w0 + 120 &&
+		reg_rec.registration.expires_at > w0 + 86400, [ at, w0, reg_rec ]);
+	ok('and it ends no wait but its own: the failure ladder clear, the clock\'s kept', st.renew_at == null &&
+		st.renew_fails == null && st.clock_fails == 1, st);
+	RC.io.register = real;
+}
+// A renewal answered with a record that has already expired: the wait
+// stays too.
+{
+	fresh();
+	reg_rec = { provider: 'fakeproc', registration: { id: 'account-credentials', expires_at: wall - 10 },
+		registered_at: wall - 7 * 86400 };
+	let real = RC.io.register;
+	RC.io.register = function(uci, name, opts) {
+		push(calls, 'register ' + sprintf('%J', opts));
+		return { ok: true, changed: false, registration: { id: 'account-credentials', expires_at: wall - 5 } };
+	};
+	r = tick(30);
+	let st = RC.state('main') || {};
+	ok('a renewal answered with an expired record: stored, and the wait kept', r.reason == 'registration_expired' &&
+		index(calls, 'record') >= 0 && st.renew_fails == 1 && type(st.renew_at) == 'int', [ r, st, calls ]);
+	tick(30);
+	ok('not asked again the next tick', length(filter(calls, (c) => c == 'register { }')) == 1, calls);
+	RC.io.register = real;
+}
 
 // ── never a rotation; the same whatever the pin, the watchdog, the servers ─
 let sequence = function(extra) {
