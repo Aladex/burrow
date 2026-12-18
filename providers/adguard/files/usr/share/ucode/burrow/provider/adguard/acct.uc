@@ -15,7 +15,7 @@
 //                                  max_devices },
 //                       checked_at },
 //     cred: null | { username, password, revision, session_epoch,
-//                    app_id_gen, expires_at },
+//                    app_id_gen, expires_at, refresh_at?, fetched_at? },
 //     inflight: { auth?, license?, cred? },
 //     retry: { license_at?, license_code?, credentials_at?,
 //              credentials_code? },

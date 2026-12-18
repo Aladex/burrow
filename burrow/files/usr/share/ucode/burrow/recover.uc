@@ -12,7 +12,16 @@
 //      later (5 min, doubling, at most 1 h); while it waits the rest below
 //      goes on. A renewal the provider answers `busy` (another caller is
 //      fetching the account's credentials) is no failure: nothing is
-//      counted, and it is looked at again the next tick.
+//      counted, and it is looked at again the next tick. A renewal that
+//      answers, but with a record that is still due (the provider had no
+//      later time to give), is stored and reconciled and keeps the wait of
+//      a failed one, so it is not asked again every tick. A record stored
+//      after the present time (the clock was set back), and not due by its
+//      own times, is renewed too: its times are of the clock before. That
+//      trigger has a ladder of its own (the same steps): a renewal it caused
+//      that brings no later expiry waits on it, so a clock that keeps going
+//      back is answered on that ladder, not every tick, and never delays a
+//      renewal the record's own times make due.
 //   2. process_down: procd gave up on the engine of the generation intended
 //      to run (the publisher records the give-up, its generation, and keeps
 //      the engine out for a backoff), or that generation keeps exiting fast
@@ -653,22 +662,36 @@ function step(uci, name) {
 
 	// 1. The registration.
 	let R = require('burrow.registration');
+	// Due by its own times: expired or due (an expired one is due as well,
+	// refresh_at never lying after the expiry; the reason tells them apart).
+	let own_due = (x, at) => x != null && (R.expired(x, at) || R.due(x, at));
 	let rec = io.registration(name);
-	let renewing = rec != null && (R.expired(rec, now) || R.due(rec, now));
-	// While a failed renewal waits for its next try the rest goes on: the
+	let by_own = own_due(rec, now);
+	// Otherwise stored after the present time: the clock was set back since,
+	// and the record's times, of the clock before, could put its renewal
+	// past the real expiry.
+	let by_clock = !by_own && rec != null && type(rec.registered_at) == 'int' && now < rec.registered_at;
+	let waiting = (at) => type(at) == 'int' && t < at;
+	// Each trigger has a ladder of its own (5 min, doubling, at most 1 h, on
+	// the monotonic clock): a record due by its own times waits only after a
+	// failed or still-due renewal (renew_at), never for the clock; the clock
+	// set back waits after a renewal it caused that brought no later expiry
+	// (clock_at), so a clock that keeps going back is answered on that
+	// ladder, not every tick. While a renewal waits the rest goes on: the
 	// credentials in use are still the ones the engine has.
-	if (renewing && !(type(st.renew_at) == 'int' && t < st.renew_at)) {
+	if ((by_own && !waiting(st.renew_at)) || (by_clock && !waiting(st.clock_at))) {
 		let reason = R.expired(rec, now) ? 'registration_expired' : 'registration_due';
+		let fk = by_own ? 'renew_fails' : 'clock_fails', ak = by_own ? 'renew_at' : 'clock_at';
 		// Stored first as failed, in case it does not come back.
-		let before = { fails: st.renew_fails, at: st.renew_at };
-		st.renew_fails = ((type(st.renew_fails) == 'int') ? st.renew_fails : 0) + 1;
-		let wait = renew_wait(st.renew_fails);
-		st.renew_at = t + wait;
+		let before = { [fk]: st[fk], [ak]: st[ak] };
+		st[fk] = ((type(st[fk]) == 'int') ? st[fk] : 0) + 1;
+		let wait = renew_wait(st[fk]);
+		st[ak] = t + wait;
 		if (!save(name, st))
 			return debt(reason, UNSTORED);
 		let r = io.register(uci, name, {}, rec);
 		if (is_busy(r)) {
-			for (let k, v in { renew_fails: before.fails, renew_at: before.at })
+			for (let k, v in before)
 				if (v == null)
 					delete st[k];
 				else
@@ -678,11 +701,40 @@ function step(uci, name) {
 		if (type(r) == 'object' && r.ok === true) {
 			let s1 = store(r, rec);
 			if (s1 === true) {
-				delete st.renew_at;
-				delete st.renew_fails;
+				let nr = io.registration(name);
 				let rc = io.reconcile(name);
-				return out(reason, 'renewed' + ((type(rc) == 'object' && rc.ok === true) ? '' :
-					'; the reconcile failed (' + why_of(rc) + ')'));
+				let more = (type(rc) == 'object' && rc.ok === true) ? '' : '; the reconcile failed (' + why_of(rc) + ')';
+				if (by_own) {
+					// A renewal whose record is still due (the provider had
+					// no later time to give) is stored and installed, but it
+					// is not done: the wait stays, so it is asked again on
+					// the ladder, never every tick.
+					if (own_due(nr, io.now()))
+						return out(reason, sprintf('renewed, but the registration is still due; tried again in %d s%s',
+							wait / 1000, more));
+					delete st.renew_at;
+					delete st.renew_fails;
+					return out(reason, 'renewed' + more);
+				}
+				// A stored record that is not due ends the wait of an
+				// earlier failed or still-due renewal too: that renewal is
+				// done, and its wait would hold back the new record's own
+				// refresh and expiry.
+				if (!own_due(nr, io.now())) {
+					delete st.renew_at;
+					delete st.renew_fails;
+				}
+				// For the clock, only a later expiry (a new pair, not a
+				// rebased time) ends that wait.
+				let later = nr != null && type(nr.registration) == 'object' && type(rec.registration) == 'object' &&
+					type(nr.registration.expires_at) == 'int' && type(rec.registration.expires_at) == 'int' &&
+					nr.registration.expires_at > rec.registration.expires_at;
+				if (!later)
+					return out(reason, sprintf('renewed after the clock was set back, with no later expiry; the clock ' +
+						'set back again is answered in %d s at the earliest%s', wait / 1000, more));
+				delete st.clock_at;
+				delete st.clock_fails;
+				return out(reason, 'renewed' + more);
 			}
 			return out(reason, sprintf('the renewal answered, but %s; the credentials in use stay, tried again in %d s',
 				s1, wait / 1000));

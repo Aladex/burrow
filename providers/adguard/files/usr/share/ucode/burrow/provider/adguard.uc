@@ -27,6 +27,14 @@ const RND = require('burrow.provider.adguard.random');
 const APP_VERSION = '2.12.0.3';
 // Credentials are fetched again when they have less than this left.
 const RENEW_MARGIN = 2 * 86400;
+// The service answers the pair it has issued, with what is left of it, until
+// it issues the next one: a fetch inside the margin may bring the same pair
+// with the same expiry. Such a pair is fetched again no sooner than
+// RECHECK_EVERY after, but LAST_CALL before it expires at the latest; within
+// that last stretch every RECHECK_LAST, and at its expiry.
+const RECHECK_EVERY = 6 * 3600;
+const LAST_CALL = 3600;
+const RECHECK_LAST = 600;
 // The license is read once a day; a failed read is tried again after this.
 const LICENSE_EVERY = 86400;
 const LICENSE_RETRY = 900;
@@ -435,8 +443,36 @@ function fetch_servers(ctx) {
 
 // ── credentials ──────────────────────────────────────────────────────────
 
-function cred_meta(c) {
-	return { expires_at: c.expires_at, refresh_at: c.expires_at - RENEW_MARGIN };
+// When a pair that expires at `expires_at`, fetched at `now`, is fetched
+// again: RENEW_MARGIN before its expiry while that lies ahead; for a pair
+// already inside the margin (the service had no later one to give),
+// RECHECK_EVERY on, but not after LAST_CALL before the expiry; within that
+// last stretch RECHECK_LAST on, but not after the expiry. Never before
+// `now` and never after the expiry.
+function next_refresh(expires_at, now) {
+	let at = expires_at - RENEW_MARGIN;
+	if (at > now)
+		return at;
+	if (now >= expires_at - LAST_CALL)
+		return (now + RECHECK_LAST < expires_at) ? now + RECHECK_LAST : expires_at;
+	at = now + RECHECK_EVERY;
+	return (at > expires_at - LAST_CALL) ? expires_at - LAST_CALL : at;
+}
+
+// When the stored pair `c` is fetched again, at `now`: the time stored with
+// it, or, for a pair stored without one (an earlier version), RENEW_MARGIN
+// before its expiry. A pair fetched after `now` (the clock was set back
+// since) is due now: its times are of the clock before, and kept they could
+// put the next fetch past the pair's real end.
+function refresh_of(c, now) {
+	if (type(c.fetched_at) == 'int' && now < c.fetched_at)
+		return now;
+	let at = c.refresh_at;
+	return (type(at) == 'int' && at <= c.expires_at) ? at : c.expires_at - RENEW_MARGIN;
+}
+
+function cred_meta(c, now) {
+	return { expires_at: c.expires_at, refresh_at: refresh_of(c, now) };
 }
 
 function app_version(ctx) {
@@ -453,12 +489,12 @@ function revision(username, password) {
 }
 
 // Whether the stored pair is the one for the account as it is now: of this
-// session, this application id and the session's current vpn token, with
-// more than two days left.
+// session, this application id and the session's current vpn token, and not
+// yet due to be fetched again (refresh_of).
 function fresh_pair(a, now) {
 	let c = a.cred, s = a.session;
 	return c != null && s != null && c.session_epoch === s.epoch && c.app_id_gen === a.app_id_gen &&
-		c.username === s.vpn_token && c.expires_at - now > RENEW_MARGIN;
+		c.username === s.vpn_token && now < refresh_of(c, now) && now < c.expires_at;
 }
 
 // What a caller is told while the account waits, by the code of the
@@ -541,7 +577,7 @@ function fetch_pair(ctx, force, new_app_id, tick) {
 			if (a.app_id == null)
 				return { answer: fail('provider', 'the account has no application id; sign in again') };
 			if (!force && fresh_pair(a, now))
-				return { answer: { ok: true, registration: cred_meta(a.cred), changed: false } };
+				return { answer: { ok: true, registration: cred_meta(a.cred, now), changed: false } };
 			let w = waiting(a, now);
 			if (w && tick)
 				return { write: w.write, answer: { ok: true } };
@@ -574,9 +610,10 @@ function fetch_pair(ctx, force, new_app_id, tick) {
 			let old = a.cred;
 			let changed = !(old && old.username === sent && old.password === r.password);
 			a.cred = { username: sent, password: r.password, revision: revision(sent, r.password),
-				session_epoch: a.session.epoch, app_id_gen: a.app_id_gen, expires_at: r.expires_at };
+				session_epoch: a.session.epoch, app_id_gen: a.app_id_gen, expires_at: r.expires_at,
+				refresh_at: next_refresh(r.expires_at, now), fetched_at: now };
 			end_credentials_wait(a);
-			return { ok: true, registration: cred_meta(a.cred), changed: changed };
+			return { ok: true, registration: cred_meta(a.cred, now), changed: changed };
 		},
 		// The session, the application id or the vpn token changed
 		// meanwhile: the answer belongs to none of them; the caller looks
@@ -604,7 +641,7 @@ function register_key(ctx, key, prev, opts) {
 	if (a.session == null)
 		return fail('not_logged_in', 'sign in first');
 	if (!force && fresh_pair(a, now))
-		return { ok: true, registration: cred_meta(a.cred), changed: false };
+		return { ok: true, registration: cred_meta(a.cred, now), changed: false };
 	return fetch_pair(ctx, force, new_app_id);
 }
 
