@@ -802,6 +802,17 @@ ok('it offers no Restore, and both locks are free afterwards', entry_of(detail()
 	hints().not_sent.N42 == null && Cm.lock_busy(Cm.APPLY_LOCK_FILE) === false &&
 	Cm.lock_busy(Cm.RPC_WRITE_LOCK) === false, sprintf('%J', hints()));
 
+// The name an instance form asks for reaches the provider through rpcd's
+// relay; one the device rules refuse is refused before any request.
+{
+	let calls = curl_calls();
+	let res = RPC.provider_rpc_write.call({ args: { account: 'airvpn1', method: 'create_device',
+		args: { name: 'burrow-removing-media' } } });
+	ok('a name asked for through rpcd reaches the provider, which refuses a reserved one before any request',
+		type(res) == 'object' && res.ok === false && res.code == 'invalid_input' &&
+		index(res.error || '', 'a device name is 1 to') == 0 && curl_calls() == calls, sprintf('%J', res));
+}
+
 // ── secrets ──────────────────────────────────────────────────────────────
 {
 	let journal = js(panel.journal), hints_text = js(hints());

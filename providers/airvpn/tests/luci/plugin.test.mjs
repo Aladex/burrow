@@ -314,7 +314,7 @@ test('the form creates a device, reads the list every 10 s until it is ready, th
 	assert.equal(r.s.state.reads, 0);
 	await advance(1);
 	assert.equal(r.s.state.reads, 1);
-	assert.equal(r.pl.deviceSel.value, '', 'chosen while still being created');
+	assert.equal(r.pl.deviceSel.value, 'dev_main', 'chosen while still being created: the free device stays chosen');
 	await advance(10000);
 	assert.equal(r.s.state.reads, 2);
 	assert.equal(r.pl.deviceSel.value, 'dev_n1');
@@ -335,7 +335,7 @@ test('the reads stop after 3 minutes, 18 of them, and say so', async () => {
 		await advance(10000);
 	assert.equal(r.s.state.reads, 18);
 	assert.match(text(r.pl.formNote), /not ready after 3 minutes/);
-	assert.equal(r.pl.deviceSel.value, '');
+	assert.equal(r.pl.deviceSel.value, 'dev_main', 'the device chosen before stays chosen');
 });
 
 test('a rate limit stops the reads at once and says when to try again', async () => {
@@ -751,4 +751,78 @@ test('signed out, the device list says to sign in, and Add is disabled', async (
 test('the connected instance\'s place is the country of its server', async () => {
 	const { ctx } = await airvpnPage();
 	assert.doesNotMatch(text(ctx.formNode), /\?\?/);
+});
+
+// ── 8. a device for each instance ──────────────────────────────────────────
+
+const PICK = [ dev('dev_media', 'Media box', { used_by: 'media' }), dev('dev_new', 'burrow-1a2b3c', { status: 'create' }),
+	dev('dev_rm', 'burrow-removing-dev_rm', { removing: true, restorable: true }),
+	dev('dev_dup1', 'New device', { name_unique: false }), dev('dev_dup2', 'New device', { name_unique: false }),
+	dev('dev_free', 'Spare'), dev('dev_two', 'Second') ];
+
+test('an instance with no device gets the first one it can take, and the form is marked to save it', async () => {
+	const { ctx, L } = await airvpnPage({ registered: null, instance: { airvpn_device: '' }, devices: PICK });
+	const pl = ctx.accountPlugin('airvpn1');
+	assert.equal(pl.deviceSel.value, 'dev_free', 'not the first ready, unique device of no other instance');
+	assert.equal(ctx._dirty, true, 'the choice made for the user is not marked to be saved');
+	ctx.collectIntoUci();
+	assert.equal(L.uciData.burrow.main.airvpn_device, 'dev_free');
+	assert.equal(L.uciData.burrow.main.airvpn_device_made, undefined, 'a device chosen for the user is marked as made here');
+});
+
+test('a device saved before, or one the user picked, is never replaced by the first free one', async () => {
+	const { ctx } = await airvpnPage({ registered: null, instance: { airvpn_device: 'dev_two' }, devices: PICK });
+	const pl = ctx.accountPlugin('airvpn1');
+	assert.equal(pl.deviceSel.value, 'dev_two');
+	const r = await airvpnPage({ registered: null, instance: { airvpn_device: '' }, devices: PICK });
+	const p2 = r.ctx.accountPlugin('airvpn1');
+	choose(p2.deviceSel, '');
+	await p2.devices(r.ctx.accountApi('airvpn1'), true);
+	await settle();
+	assert.equal(p2.deviceSel.value, '', 'a list read again chose for the user after all');
+});
+
+test('no device free: said beside Create, and the form cannot be saved without one', async () => {
+	const none = PICK.filter((d) => d.id !== 'dev_free' && d.id !== 'dev_two');
+	const { ctx, L } = await airvpnPage({ registered: null, instance: { airvpn_device: '' }, devices: none });
+	const pl = ctx.accountPlugin('airvpn1');
+	assert.equal(pl.deviceSel.value, '');
+	const field = findAllClass(ctx.formNode, 'bw-inst-settings')[0];
+	assert.match(text(findAllClass(field, 'bw-airvpn-free')[0]), /No device of the account is free for this instance: create a new one\./);
+	assert.match(ctx.saveProblem() || '', /Choose an AirVPN device for this instance, or create a new one: each instance needs its own\./);
+	ctx.markDirty();
+	await ctx.save();
+	await settle();
+	assert.equal(L.rpcCalls.filter((c) => c.method === 'apply_start').length, 0, 'saved and applied with no device');
+});
+
+test('with a device free, nothing is said beside Create', async () => {
+	const { ctx } = await airvpnPage({ registered: null, instance: { airvpn_device: '' }, devices: PICK });
+	assert.equal(text(findAllClass(ctx.formNode, 'bw-airvpn-free')[0]), '');
+	assert.equal(ctx.saveProblem(), null);
+});
+
+test('the row says that each instance needs its own device, registered or not', async () => {
+	for (const registered of [ null, 'dev_main' ]) {
+		const { ctx } = await airvpnPage({ registered, instance: registered ? {} : { airvpn_device: '' } });
+		assert.match(text(findAllClass(ctx.formNode, 'bw-inst-settings')[0]),
+			/Each instance needs its own AirVPN device: the device holds its WireGuard key\./, 'registered ' + registered);
+	}
+});
+
+test('a device created from an instance\'s form is asked for under the instance\'s name; one from the list is not', async () => {
+	const s = creating({ readyAfter: 1 });
+	const r = await airvpnPage({ registered: null, instance: { airvpn_device: '' }, read: s.read, write: s.write });
+	r.ctx.showTab('instances', false);
+	mock.timers.enable({ apis: [ 'setTimeout' ] });
+	await r.ctx.accountPlugin('airvpn1').createBtn.attrs.click(EV);
+	await settle();
+	assert.deepEqual(callsOf(r.calls, 'create_device').map((c) => c.args), [ { name: 'burrow-main' } ]);
+	mock.timers.reset();
+	const t = creating({ readyAfter: 1 });
+	const p = await panel({ read: t.read, write: t.write });
+	mock.timers.enable({ apis: [ 'setTimeout' ] });
+	await p.pl.addBtn.attrs.click(EV);
+	await settle();
+	assert.deepEqual(callsOf(p.calls, 'create_device').map((c) => c.args), [ {} ]);
 });

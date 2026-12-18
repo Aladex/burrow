@@ -229,7 +229,7 @@ function validate_options(opts) {
 
 const rpc = {
 	devices_detail: { access: 'read', call: function(ctx, args) { return with_core(ctx, DEVICES.devices_detail); } },
-	create_device: { access: 'write', call: function(ctx, args) { return with_core(ctx, DEVICES.create_device); } },
+	create_device: { access: 'write', call: function(ctx, args) { return with_core(ctx, DEVICES.create_device, args); } },
 	rename_device: { access: 'write', call: function(ctx, args) { return with_core(ctx, DEVICES.rename_device, args); } },
 	// Restore makes a device usable again, as a Remove takes it out of use: it
 	// asks for the apply lock, which the core's relay takes for it.

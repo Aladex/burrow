@@ -192,12 +192,50 @@ function words_for(lost, refused) {
 	return { lost: lost, refused: refused };
 }
 
-function create_device(ctx) {
+// A name the user gives or an instance form asks for: 1 to 64 printable characters on one line.
+function valid_name(name) {
+	if (type(name) != 'string' || !API.plain(name) || !length(trim(name)) || length(name) > NAME_MAX)
+		return false;
+	for (let i = 0; i < length(name); i++)
+		if (ord(name, i) < 0x20 || ord(name, i) > 0x7e)
+			return false;
+	return true;
+}
+
+// The name asked for, or with -2, -3 ... after it when another device of the
+// account has it, cut so that it stays within NAME_MAX. No candidate may be
+// a name which marks a device as being removed: "burrow-removing" taken
+// would give "burrow-removing-2", so a suffix which would make one is
+// joined with "_" instead ("burrow-removing_2"). An account has at most CAP
+// devices, so one of CAP + 1 names is free.
+function free_name(devices, base) {
+	let cut = function(suffix) { return substr(base, 0, NAME_MAX - length(suffix)) + suffix; };
+	for (let n = 1; n <= SHAPES.CAP + 1; n++) {
+		let name = cut((n == 1) ? '' : '-' + n);
+		if (SHAPES.is_removing(name))
+			name = cut('_' + n);
+		if (!SHAPES.is_removing(name) && named(devices, name, null) == null)
+			return name;
+	}
+	return null;
+}
+
+// `args.name`, when given, is the name the device is to have (an instance
+// form names it after its instance); without it the name is one of burrow's
+// own from the router's randomness.
+function create_device(ctx, args) {
 	let s = logged_in(ctx);
 	if (!s.ok)
 		return s;
-	// The name needs the router's randomness; without it nothing is asked.
-	let name = own_name(ctx);
+	let wanted = (type(args) == 'object') ? args.name : null;
+	if (wanted === '')
+		wanted = null;
+	if (wanted != null && (!valid_name(wanted) || trim(wanted) != wanted || SHAPES.is_removing(wanted)))
+		return fail('invalid_input', sprintf('a device name is 1 to %d printable characters on one line, ' +
+			'not starting with "%s"', NAME_MAX, SHAPES.REMOVING));
+	// A name of burrow's own needs the router's randomness; without it
+	// nothing is asked.
+	let name = (wanted == null) ? own_name(ctx) : wanted;
 	if (name == null)
 		return fail('provider', 'no randomness could be had for the device\'s name; try again');
 	let l = listing(ctx, s.key);
@@ -206,14 +244,18 @@ function create_device(ctx) {
 	prune(ctx, l.devices);
 	if (length(live_of(l.devices)) >= SHAPES.CAP)
 		return fail('provider', cap_message());
-	let candidate = name;
-	for (let i = 1; i < NAME_TRIES && named(l.devices, candidate, null) != null; i++) {
-		candidate = own_name(ctx);
-		if (candidate == null)
-			return fail('provider', 'no randomness could be had for the device\'s name; try again');
+	if (wanted != null)
+		name = free_name(l.devices, wanted);
+	else {
+		let candidate = name;
+		for (let i = 1; i < NAME_TRIES && named(l.devices, candidate, null) != null; i++) {
+			candidate = own_name(ctx);
+			if (candidate == null)
+				return fail('provider', 'no randomness could be had for the device\'s name; try again');
+		}
+		name = candidate;
 	}
-	name = candidate;
-	if (named(l.devices, name, null) != null)
+	if (name == null || named(l.devices, name, null) != null)
 		return fail('provider', 'no free name could be found for the new device; try again');
 	// One request, never another: the device may exist even without an answer.
 	let r = API.send(ctx, SHAPES.action(ACTIONS.add), s.key);
@@ -244,16 +286,6 @@ function create_device(ctx) {
 	return { ok: true, id: id, name: name, renamed: false, reason: class_of(m),
 		message: 'the device was created but could not be named; rename it in the Client Area ' +
 			'before using it' };
-}
-
-// A name the user gives: 1 to 64 printable characters on one line.
-function valid_name(name) {
-	if (type(name) != 'string' || !API.plain(name) || !length(trim(name)) || length(name) > NAME_MAX)
-		return false;
-	for (let i = 0; i < length(name); i++)
-		if (ord(name, i) < 0x20 || ord(name, i) > 0x7e)
-			return false;
-	return true;
 }
 
 function rename_device(ctx, args) {

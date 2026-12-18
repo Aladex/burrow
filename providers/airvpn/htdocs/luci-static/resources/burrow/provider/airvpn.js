@@ -156,6 +156,15 @@ function refusalFor(d, inst) {
 	return null;
 }
 
+// The name a device made for instance `inst` is asked for under: burrow-
+// and the instance's name. An instance's name is 1 to 32 letters, digits and
+// underscores (burrow.common validate_instance), so the name keeps to the
+// device rules; the router checks it again and makes it unique on the
+// account (-2, -3 ...).
+function instanceDeviceName(inst) {
+	return ('burrow-' + String(inst || '')).slice(0, NAME_MAX);
+}
+
 // A name the router takes for a device (airvpn/devices.uc valid_name).
 function validName(name) {
 	return typeof name === 'string' && name.trim() !== '' && name.length <= NAME_MAX && /^[\x20-\x7e]+$/.test(name);
@@ -362,7 +371,10 @@ return baseclass.extend({
 		st.creating = true;
 		this.paintButtons(st);
 		this.say(st, _('Asking AirVPN for a new device…'));
-		return Promise.resolve(api.rpcWrite('create_device')).then(function (res) {
+		// A device made from an instance's form is named after it; one added
+		// from the device list gets a name of burrow's own.
+		var args = forInstance ? { name: instanceDeviceName(forInstance) } : {};
+		return Promise.resolve(api.rpcWrite('create_device', args)).then(function (res) {
 			st.creating = false;
 			if (!res || res.ok !== true || typeof res.id !== 'string' || !ID_RE.test(res.id)) {
 				var why = reason(res);
@@ -729,6 +741,7 @@ return baseclass.extend({
 				style: 'width:auto;max-width:100%' });
 			form.sel.addEventListener('change', function () {
 				form.value = form.sel.value;
+				form.picked = true;
 				api.markDirty('device');
 			});
 			form.add = E('button', { type: 'button', class: 'cbi-button cbi-button-add', 'data-bw-focus': 'airvpn-create',
@@ -740,14 +753,17 @@ return baseclass.extend({
 			// On a line of its own: beside the button it breaks mid-sentence
 			// on a phone.
 			form.count = E('div', { class: 'bw-airvpn-count' });
-			fields = [ form.sel, ' ', form.add, form.count,
+			// Said when no device of the account can be this instance's.
+			form.free = E('div', { class: 'bw-airvpn-free' });
+			fields = [ form.sel, ' ', form.add, form.free, form.count,
 				E('p', { class: 'bw-airvpn-hint' }, nodes(_('A new device is created on your AirVPN account at once. If this form is not saved, the device stays on the account unused; the device list on the Providers tab removes it.'))),
 				form.note ];
 		}
 		form.node = E('div', {}, nodes([
 			api.row(_('AirVPN device'), fields,
-				held ? _('The device this instance is registered with. Change device switches it: the tunnel goes down meanwhile.')
-					: _('One device of your AirVPN account for this instance alone. Choose a ready one, or create a new one; the device list on the Providers tab renames and removes them.'),
+				(held ? _('The device this instance is registered with. Change device switches it: the tunnel goes down meanwhile.')
+					: _('Choose a ready one, or create a new one; the device list on the Providers tab renames and removes them.')) +
+					' ' + _('Each instance needs its own AirVPN device: the device holds its WireGuard key.'),
 				held ? null : 'bw-airvpn-device'),
 			this.entryRow(api, form),
 			this.portRow(api, form)
@@ -826,6 +842,18 @@ return baseclass.extend({
 		}
 		var opts = [ E('option', { value: '' }, nodes(_('Choose a device'))) ];
 		form.choices = {};
+		// An instance with no device yet gets the first one it can take,
+		// until the user picks one: a choice it has to save, so the form is
+		// marked once it is built.
+		var first = (res && res.ok) ? listed.filter(function (d) { return !refusalFor(d, form.inst); })[0] : null;
+		if (!form.value && !form.picked && first) {
+			form.value = first.id;
+			var api = form.api;
+			Promise.resolve().then(function () { api.markDirty('device'); });
+		}
+		// Nothing free: said beside Create.
+		dom.content(form.free, nodes((res && res.ok && !first)
+			? _('No device of the account is free for this instance: create a new one.') : ''));
 		listed.forEach(function (d) {
 			var why = refusalFor(d, form.inst);
 			var label = labelOf(d);
@@ -871,6 +899,8 @@ return baseclass.extend({
 		if (form.held)
 			return null;
 		var v = form.sel.value;
+		if (!v)
+			return _('Choose an AirVPN device for this instance, or create a new one: each instance needs its own.');
 		var c = v ? form.choices[v] : null;
 		if (c && c.why)
 			return _('The device %s cannot be used: %s. Choose another one.').format(c.name, c.why);

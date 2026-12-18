@@ -512,12 +512,17 @@ function nodes(v) {
 
 // Day and month only: a provider's state line has to stay short beside its
 // actions; the full stamp is in the tooltip.
+// A date of another year says its year: "Dec 17" for a plan that ends
+// years ahead reads as one that ended yesterday.
 function fmtDay(epoch) {
 	if (!epoch)
 		return '?';
 	var d = new Date(epoch * 1000);
+	var opts = { day: 'numeric', month: 'short' };
+	if (d.getFullYear() !== new Date().getFullYear())
+		opts.year = 'numeric';
 	try {
-		return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+		return d.toLocaleDateString(undefined, opts);
 	} catch (e) {
 		return d.toLocaleDateString();
 	}
@@ -1573,9 +1578,45 @@ return view.extend({
 			.then(L.bind(function (loc) {
 				if (!current())
 					return false;
-				this.locAccept(ticket, loc);
+				// Only an answer taken as the form's list decides: one that a
+				// newer list overtook says nothing about the account now.
+				var taken = this.locAccept(ticket, loc);
+				if (taken && loc && loc.available === false && loc.state === 'missing')
+					this.fetchMissingList(aid);
 				return this.locationsFor === aid;
 			}, this));
+	},
+
+	// An account whose provider has no server list on the router yet (a
+	// provider just installed, an account just added or moved to): the list
+	// is fetched the way Update server list fetches it, once per account and
+	// page, and the form says it is loading meanwhile. handleRefreshLocations
+	// fills the picker when the list arrives and says a failure in words. A
+	// provider that lists servers only for a signed-in account waits for the
+	// sign-in, which fetches the list itself.
+	fetchMissingList: function (aid) {
+		this._listFetches = this._listFetches || {};
+		if (Object.prototype.hasOwnProperty.call(this._listFetches, aid) || !this.accountUsable(aid))
+			return this._listFetches[aid] || Promise.resolve();
+		var a = this.acct(aid);
+		if (this.caps(a.provider).servers_need_login === true && !(a.session && a.session.logged_in === true))
+			return Promise.resolve();
+		var self = this;
+		var done = function () {
+			self._listLoading = self._listLoading || {};
+			delete self._listLoading[aid];
+			if (aid === self.accountId() && self.poolChips)
+				self.rebuildPoolWidget();
+		};
+		this._listLoading = this._listLoading || {};
+		this._listLoading[aid] = true;
+		if (aid === this.accountId() && this.poolChips)
+			this.rebuildPoolWidget();
+		this._listFetches[aid] = Promise.resolve(this.handleRefreshLocations(aid)).then(done, function (e) {
+			done();
+			self.notice(_('The server list could not be updated: %s').format((e && e.message) || e), 'warning');
+		});
+		return this._listFetches[aid];
 	},
 
 	// A ticket for a callback that will act on the form after an await: it
@@ -2964,6 +3005,13 @@ return view.extend({
 			before = (st && st.updated_at) || null;
 			return callRefreshLocations(aid);
 		}).then(function (r) {
+			// rpc.declare() answers a refused call with its ubus status
+			// number: no download was started, so nothing is waited for.
+			if (typeof r === 'number') {
+				self.notice(_('The server list could not be updated: %s')
+					.format(_('the router refused the call (status %d)').format(r)), 'warning');
+				return;
+			}
 			if (!r || r.error) {
 				self.notice((r && r.error) || _('no response'), 'warning');
 				return;
@@ -3362,7 +3410,9 @@ return view.extend({
 		dom.content(s.poolCount, nodes(summary));
 
 		var note = '';
-		if (!(this.locations || {}).available)
+		if (!(this.locations || {}).available && (this._listLoading || {})[this.accountId()])
+			note = _('Loading the server list of %s…').format(this.accountTitle(this.accountId()));
+		else if (!(this.locations || {}).available)
 			note = _('The server list is not loaded yet. Use "Update server list" under Advanced settings if it does not appear.');
 		else if (!groups.length)
 			note = _('Add at least one country or city.');
@@ -8923,6 +8973,9 @@ return view.extend({
 		this._applyRuns = 0;
 		this._statusPoll = L.bind(this.refreshStatus, this);
 		poll.add(this._statusPoll, STATUS_POLL_S);
+		// The form's account has no server list on the router yet.
+		if (this.locationsFor && this.locations && this.locations.available === false && this.locations.state === 'missing')
+			this.fetchMissingList(this.locationsFor);
 		return body;
 	}
 });

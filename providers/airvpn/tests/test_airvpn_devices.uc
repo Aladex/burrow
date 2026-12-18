@@ -282,6 +282,72 @@ function refusing(e, field, nth) {
 	ok('no randomness refuses the add before any request', refused(r, 'provider', 'no randomness') &&
 		!length(e.j.requests));
 }
+// A device asked for under a name (an instance form names it after its
+// instance): that name, made unique with -2, -3 ..., no randomness needed.
+function create_named(e, name, random) {
+	return keep(invoke(() => A.rpc.create_device.call(ctx_of(e, null, random), { name: name })));
+}
+{
+	let e = env();
+	session(e);
+	let r = create_named(e, 'burrow-main', function() { return null; });
+	ok('a device asked for under a name gets that name, without the router\'s randomness', r.ok === true &&
+		r.name == 'burrow-main' && r.renamed === true, r);
+	let posts = filter(e.j.requests, function(q) { return q.method == 'POST'; });
+	ok('one add and one modify naming it, as for a name of burrow\'s own', length(posts) == 2 &&
+		posts[0].form.action == 'add' && posts[1].form.action == 'modify' && posts[1].form.name == 'burrow-main', posts);
+	e = env();
+	session(e);
+	device_of(e, 'F1').name = 'burrow-main';
+	r = create_named(e, 'burrow-main');
+	ok('a name another device has gets -2', r.ok === true && r.name == 'burrow-main-2', r);
+	device_of(e, 'D1').name = 'burrow-main-2';
+	r = create_named(e, 'burrow-main');
+	ok('and -3 when -2 is taken too', r.ok === true && r.name == 'burrow-main-3', r);
+	// An instance named "removing": its name taken, the suffix must not make
+	// a name which marks a device as being removed.
+	e = env();
+	session(e);
+	device_of(e, 'F1').name = 'burrow-removing';
+	r = create_named(e, 'burrow-removing');
+	ok('a taken "burrow-removing" never gets a name which marks a device as being removed',
+		r.ok === true && r.name == 'burrow-removing_2' && index(r.name, 'burrow-removing-') != 0, r);
+	let shown = entry_of(detail(e), r.id);
+	ok('and the new device is listed as an ordinary one, not as being removed', shown.removing === false &&
+		shown.name == 'burrow-removing_2', shown);
+	device_of(e, 'D1').name = 'burrow-removing_2';
+	r = create_named(e, 'burrow-removing');
+	ok('with that one taken too, the next number, again without the marking prefix', r.ok === true &&
+		r.name == 'burrow-removing_3', r);
+	e = env();
+	session(e);
+	let long = 'burrow-' + join('', map(split(sprintf('%57s', ''), ''), () => 'x'));
+	device_of(e, 'F1').name = long;
+	r = create_named(e, long);
+	ok('a taken name of 64 characters is cut to make room for its suffix', r.ok === true &&
+		length(r.name) == 64 && substr(r.name, -2) == '-2' && index(long, substr(r.name, 0, 62)) == 0, r);
+	ok('a name of 64 characters is the most', length(long) == 64, length(long));
+}
+{
+	for (let bad in [ 'burrow-removing-main', 'two\nlines', 'caf\xc3\xa9', ' burrow-main', 'burrow-main ',
+	    'x' + sprintf('%64s', '') , 42 ]) {
+		let e = env();
+		session(e);
+		let r = create_named(e, bad);
+		ok('a name the device rules refuse is refused before any request: ' + sprintf('%J', bad),
+			refused(r, 'invalid_input', 'a device name is 1 to') && !length(e.j.requests) && !length(e.world.actions), r);
+	}
+	let e = env();
+	session(e);
+	let r = create_named(e, '', function() { return '\x00\x00\x00'; });
+	ok('an empty name asks for a name of burrow\'s own', r.ok === true && r.name == 'burrow-000000', r);
+	e = env();
+	session(e);
+	full(e);
+	r = create_named(e, 'burrow-main');
+	ok('the cap refuses a named add too, before any POST', refused(r, 'provider', 'the account has 10 devices') &&
+		!length(e.world.actions), r);
+}
 {
 	// The first draw names a device which exists; the second is taken.
 	let e = env();
