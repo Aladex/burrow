@@ -72,7 +72,8 @@ Protons `client_versions` (was der offizielle Client veröffentlicht hat) und
 `app_version` (der eingebaute und der eingestellte Wert) sind Lesemethoden;
 WireGuards `import` und `remove` (schreiben) und `list` (lesen) verwalten die
 importierten `.conf`-Dateien; AirVPNs `devices_detail` (lesen: jedes Gerät mit
-seinem Zustand und der Instanz dieses Routers, die es nutzt), `create_device`,
+seinem Zustand und der Instanz dieses Routers, die es nutzt), `create_device`
+(`{ name }` wahlweise: der Name des neuen Geräts, eindeutig gemacht),
 `rename_device` (`{ id, name }`) und `restore_device` (`{ id }`) (schreiben)
 verwalten die Geräte des Kontos, und `remove_device` oben entfernt eines. `set_provider_options` schreibt die
 Anbieteroptionen eines Kontos mit dem Geltungsbereich `account` in dessen

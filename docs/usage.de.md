@@ -14,7 +14,8 @@ je Konto ([Proton VPN](#anmeldung-bei-proton-vpn),
 [WireGuard](#wireguard-konfigurationen)): den Namen des Kontos mit einer
 Leuchte (und daneben den Dienst, wenn der Name ihn nicht nennt), seinen
 Zustand in wenigen Worten (*signed in, session until …*, *not signed in*,
-*2 files imported*), wie viele Instanzen es nutzen, und seine Knöpfe. Der
+*2 files imported*), wie viele Instanzen es nutzen, und seine Knöpfe. Ein
+Datum in einem anderen als dem laufenden Jahr steht mit seinem Jahr da. Der
 Pfeil vor dem Namen öffnet die Details des Kontos: was die Zeile nicht in
 wenigen Worten sagen kann, den Tarif (bezahlte Zeit), die Instanzen,
 **Rename** und **Remove** und die Einstellungen des Kontos. Zuerst kommen die
@@ -187,9 +188,8 @@ Router ein eigenes an.
   wenn AirVPN Anfragen begrenzt, wenn ein Lesen fehlschlägt und wenn die
   Seite nicht mehr zu sehen ist; **Reload** sieht erneut nach. Die Zeile
   neben der Schaltfläche zählt die Geräte (*3 of 10 devices on the
-  account.*). Über zehn Geräte hinaus legt burrow keines an: Hat das Konto
-  zehn, ist **Add a device** deaktiviert. Ob AirVPN selbst bei zehn
-  aufhört, ist noch nicht geprüft.
+  account.*). Ein Konto hält höchstens zehn Geräte, das Maximum von AirVPN:
+  Hat es zehn, ist **Add a device** deaktiviert.
 - **Rename device** gibt einem Gerät einen Namen aus 1 bis 64 druckbaren
   ASCII-Zeichen in einer Zeile, den kein anderes Gerät des Kontos hat:
   lateinische Buchstaben ohne Akzent, Ziffern, Leerzeichen und die üblichen
@@ -339,28 +339,39 @@ anderen Anbieter austreten soll.
 ### Das Gerät einer AirVPN-Instanz
 
 Der Abschnitt **AirVPN** im Formular einer AirVPN-Instanz enthält ihr Gerät,
-den Eintritt und den Port. **AirVPN device** listet die Geräte des Kontos.
-Wählbar ist ein bereites Gerät, dessen Name kein anderes Gerät trägt; die
-übrigen stehen ausgegraut da, mit dem Grund: *used by instance …*, *being
-created*, *being removed*, *rename it first*. **Create a new device for this
-instance** legt sofort ein Gerät im Konto an, wartet wie **Add a device**,
-bis AirVPN es bereit gemacht hat, und wählt es. Wird das Formular danach
-nicht gespeichert, bleibt das Gerät unbenutzt im Konto; entferne es in der
-Geräteliste.
+den Eintritt und den Port. Jede Instanz braucht ein eigenes Gerät, denn
+das Gerät hält ihren WireGuard-Schlüssel. **AirVPN device** listet die
+Geräte des Kontos. Wählbar ist ein bereites Gerät, dessen Name kein anderes
+Gerät trägt; die übrigen stehen ausgegraut da, mit dem Grund: *used by
+instance …*, *being created*, *being removed*, *rename it first*. Eine
+Instanz ohne Gerät bekommt gleich das erste, das sie nehmen kann; du
+speicherst es mit dem Formular oder änderst es vorher. Ist keines frei,
+sagt das Formular das neben der Schaltfläche darunter. Ohne gewähltes Gerät
+lehnt Save das Formular ab. **Create a new device for this instance** legt
+sofort ein Gerät im Konto an und benennt es nach der Instanz,
+`burrow-<Instanz>`. Trägt ein anderes Gerät diesen Namen schon, kommt `-2`,
+`-3` und so weiter dazu; ein Name, der dann mit `burrow-removing-` begänne,
+bekommt stattdessen `_2`, `_3`. Die Schaltfläche wartet wie **Add a
+device**, bis AirVPN das Gerät bereit gemacht hat, und wählt es. Wird das
+Formular danach nicht gespeichert, bleibt das Gerät unbenutzt im Konto;
+entferne es in der Geräteliste.
 
 **Entry** ist die Eintrittsadresse des Servers, mit der sich der Tunnel
 verbindet: **Entry 1** oder **Entry 3**, eine andere Adresse desselben
 Servers für Netze, die die erste sperren. **Port** ist der UDP-Port:
 standardmäßig 1637, außerdem 47107 oder 51820, den burrow nur mit Eintritt 3
-erlaubt (so nennt AirVPN die Ports; an einem echten Tunnel noch nicht
-ausprobiert).
+erlaubt. Eintritt 3 und Port 51820 stehen hier so, wie AirVPN sie angibt;
+an einem echten Tunnel ist beides noch nicht ausprobiert.
 
 Ist die Instanz registriert, steht ihr Gerät als Text da, und Save ändert es
 nicht mehr. **Change device** daneben wechselt zu einem anderen Gerät: Es
 fragt zuerst nach, löscht dann die Registrierung der Instanz, wodurch der
 Tunnel heruntergeht, und verbindet sich mit dem gewählten Gerät neu. Bis
 dahin hält der Kill Switch, sofern er an ist, die Netze der Instanz offline.
-Das alte Gerät bleibt im Konto.
+Das alte Gerät bleibt im Konto. Der Dialog bietet nur Geräte an, die es
+schon gibt: Um eine Instanz auf ein neues Gerät zu bringen, lege es zuerst
+mit **Add a device** im Reiter Providers an und wähle es dann in **Change
+device**.
 
 Löschst du die Instanz oder verschiebst sie in ein anderes Konto, bekommt
 der Dialog ein Kästchen: *Also remove the device "…" from your AirVPN
@@ -658,7 +669,12 @@ der Zeile des Kontos oder unter Advanced settings) startet eine
 Aktualisierung jetzt; es lädt immer nur eine Liste zugleich, und eine
 Aktualisierung, die auf eine andere wartet, sagt das. Eine fehlgeschlagene
 Aktualisierung behält die vorherige Liste, die nach einem Tag als *stale*
-markiert wird.
+markiert wird. Öffnet sich das Formular einer Instanz auf einem Konto, dessen
+Anbieter auf dem Router noch keine Liste hat (ein gerade installierter
+Anbieter, ein gerade hinzugefügtes Konto oder eines, auf das die Instanz
+gerade verschoben wurde), wird die Liste dann geladen, und das Formular
+sagt, dass sie lädt; ein Anbieter, dessen Liste eine Anmeldung braucht,
+wartet auf sie, denn die Anmeldung lädt die Liste selbst.
 
 ## Abmelden
 

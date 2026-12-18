@@ -65,8 +65,8 @@ apk add luci-app-burrow burrow-proton
 TrustTunnel client: see [AdGuard VPN](docs/installation.md#adguard-vpn-the-trusttunnel-client-feed)
 in Installation. AdGuard VPN has run on a router with OpenWrt 24.10 (opkg)
 so far; on 25.12 and snapshots (apk) it is built but not yet tested live.
-`burrow-airvpn` needs `burrow` 0.4.0 or newer; it has not yet run on a
-router against AirVPN's live service.
+`burrow-airvpn` needs `burrow` 0.4.0 or newer; it has run against AirVPN's
+service on a router with OpenWrt 24.10 (opkg).
 
 Log out of LuCI and back in after installing, then open **VPN → burrow**.
 Under **Providers** press **+ Add account**, choose the provider and a name
@@ -91,7 +91,7 @@ For a build of your own, see [Installation](docs/installation.md).
 | `burrow-proton` | WireGuard | Proton username and password, turned into a proof in the browser; a two-factor code when the account uses one | Standard, Secure Core, Tor | on the servers that forward it |
 | `burrow-nord` | WireGuard (NordLynx) | an access token from the Nord Account dashboard | Standard, Double VPN, Onion over VPN | none |
 | `burrow-mullvad` | WireGuard | the account number | Standard, Multihop | on every server |
-| `burrow-airvpn` | WireGuard | an API key from the AirVPN Client Area | Standard | on every server, as burrow declares it (not yet checked through a live tunnel) |
+| `burrow-airvpn` | WireGuard | an API key from the AirVPN Client Area | Standard | on every server, as burrow declares it (checked through the tunnel on two servers so far) |
 | `burrow-wireguard` | WireGuard | none; a WireGuard `.conf` is imported | Standard (each imported peer is a server) | what the file carries |
 | `burrow-adguard` | TrustTunnel (HTTP/2 or HTTP/3 over TLS), through the open TrustTunnel client | a code confirmed on AdGuard's sign-in page | Standard; a location is a city | none: IPv6 is blocked |
 

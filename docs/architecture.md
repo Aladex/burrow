@@ -336,9 +336,8 @@ the status.
   - AirVPN counts five connections at once on an account; the account's row
     shows how many are in use, and burrow does not check it before it
     connects;
-  - burrow adds a device only while the account has fewer than ten: at ten,
-    **Add a device** is disabled. AirVPN's own limit has not been checked
-    yet;
+  - an account holds at most ten devices, AirVPN's maximum; at ten,
+    **Add a device** is disabled;
   - burrow knows the devices this router's instances use, and nothing
     else: a device that another router or an app connects with is listed as
     not used, and an instance on it takes the other's place. Choose one

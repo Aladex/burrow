@@ -67,8 +67,8 @@ apk add luci-app-burrow burrow-proton
 TrustTunnel-Client: siehe [AdGuard VPN](docs/installation.de.md#adguard-vpn-der-feed-für-den-trusttunnel-client)
 in der Installation. AdGuard VPN lief bisher auf einem Router mit OpenWrt 24.10 (opkg); auf 25.12
 und Snapshots (apk) ist es gebaut, aber noch nicht live getestet.
-`burrow-airvpn` braucht `burrow` 0.4.0 oder neuer; mit dem Live-Dienst von
-AirVPN lief es auf einem Router noch nicht.
+`burrow-airvpn` braucht `burrow` 0.4.0 oder neuer; mit dem Dienst von AirVPN
+lief es auf einem Router mit OpenWrt 24.10 (opkg).
 
 Melde dich nach der Installation bei LuCI ab und wieder an, dann öffne
 **VPN → burrow**. Drücke unter **Providers** auf **+ Add account**, wähle den
@@ -94,7 +94,7 @@ Für einen eigenen Build siehe [Installation](docs/installation.de.md).
 | `burrow-proton` | WireGuard | Proton-Benutzername und Passwort, im Browser in einen Beweis verwandelt; ein Zwei-Faktor-Code, wenn das Konto einen verwendet | Standard, Secure Core, Tor | auf den Servern, die es weiterleiten |
 | `burrow-nord` | WireGuard (NordLynx) | ein Access-Token aus dem Nord-Account-Dashboard | Standard, Double VPN, Onion over VPN | keines |
 | `burrow-mullvad` | WireGuard | die Kontonummer | Standard, Multihop | auf jedem Server |
-| `burrow-airvpn` | WireGuard | ein API-Schlüssel aus der Client Area von AirVPN | Standard | auf jedem Server, so erklärt es burrow (durch einen echten Tunnel noch nicht geprüft) |
+| `burrow-airvpn` | WireGuard | ein API-Schlüssel aus der Client Area von AirVPN | Standard | auf jedem Server, so erklärt es burrow (durch den Tunnel bisher auf zwei Servern geprüft) |
 | `burrow-wireguard` | WireGuard | keine; eine WireGuard-`.conf` wird importiert | Standard (jeder importierte Peer ist ein Server) | wie in der Datei |
 | `burrow-adguard` | TrustTunnel (HTTP/2 oder HTTP/3 über TLS), über den offenen TrustTunnel-Client | ein Code, den du auf der Anmeldeseite von AdGuard bestätigst | Standard; ein Standort ist eine Stadt | keines: IPv6 wird blockiert |
 

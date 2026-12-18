@@ -72,7 +72,8 @@ ubus call burrow set_provider_options '{"account":"proton1","values":{"app_versi
 `import` и `remove` (запись) и `list` (чтение) у WireGuard управляют
 импортированными файлами `.conf`; `devices_detail` (чтение: каждое устройство
 с его состоянием и инстансом этого роутера, который им пользуется),
-`create_device`, `rename_device` (`{ id, name }`) и `restore_device`
+`create_device` (`{ name }` по желанию: имя нового устройства, которое
+делается уникальным), `rename_device` (`{ id, name }`) и `restore_device`
 (`{ id }`) (запись) у AirVPN управляют устройствами аккаунта, а удаляет
 устройство `remove_device` выше. `set_provider_options` записывает параметры
 провайдера аккаунта с областью `account` в его секцию (имена без префикса

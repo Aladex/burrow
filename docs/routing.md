@@ -133,8 +133,8 @@ burrow takes it from the provider's declaration rather than from a name:
   and `off`; the peer still routes `::/0` into the tunnel, so IPv6 cannot
   leak around it.
 - **all** (Mullvad, AirVPN): every server forwards it, in every hop mode.
-  For AirVPN this is what the provider declares and burrow acts on; it has
-  not yet been checked through a live tunnel.
+  For AirVPN this is what the provider declares and burrow acts on; IPv6
+  through the tunnel was confirmed on the two servers tried so far.
 
 Measured on a per-server fleet, on 12 servers across 11 countries, by probing
 `2606:4700:4700::1111` through the tunnel: all six that forward it answered in

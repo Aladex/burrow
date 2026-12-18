@@ -14,7 +14,7 @@ and the browser remembers it.
 the account's name with a light (and the service beside it when the name does
 not say it), its state in a few words (*signed in, session until …*, *not
 signed in*, *2 files imported*), how many instances use it, and its buttons.
-The arrow before the name opens the account's detail: what the row cannot say
+A date in another year than the current one is shown with its year. The arrow before the name opens the account's detail: what the row cannot say
 in a few words, the plan (paid time), the instances, **Rename** and
 **Remove**, and the account's settings. Accounts that instances use come
 first, then the ones ready to use, then the rest. One service can have
@@ -175,9 +175,8 @@ for the router.
   for up to 3 minutes, until it is. The reads stop early when AirVPN limits
   requests, when a read fails, and when the page is out of sight;
   **Reload** looks again. The line beside the button counts the devices
-  (*3 of 10 devices on the account.*). burrow adds no device past ten: once
-  the account has ten, **Add a device** is disabled. Whether AirVPN itself
-  stops at ten has not been checked yet.
+  (*3 of 10 devices on the account.*). An account holds at most ten devices,
+  AirVPN's maximum: once it has ten, **Add a device** is disabled.
 - **Rename device** gives a device a name of 1 to 64 printable ASCII
   characters on one line, which no other device of the account has: Latin
   letters without accents, digits, spaces and the usual punctuation, not
@@ -315,26 +314,36 @@ provider.
 ### The device of an AirVPN instance
 
 The **AirVPN** section of an AirVPN instance's form holds its device, the
-entry and the port. **AirVPN device** lists the account's devices. A ready
-device with a name no other device has can be chosen; the others are listed
-greyed, with the reason: *used by instance …*, *being created*, *being
-removed*, *rename it first*. **Create a new device for this instance**
-creates one on the account at once, waits until AirVPN has made it ready,
-as **Add a device** does, and chooses it. If the form is then not saved, the
-device stays on the account unused; remove it from the device list.
+entry and the port. Each instance needs a device of its own, since the
+device holds its WireGuard key. **AirVPN device** lists the account's
+devices. A ready device with a name no other device has can be chosen; the
+others are listed greyed, with the reason: *used by instance …*, *being
+created*, *being removed*, *rename it first*. An instance without a device
+starts on the first one it can take, which you save with the form or change
+first; when none is free, the form says so beside the button below. Save
+refuses a form with no device chosen. **Create a new device for this
+instance** creates one on the account at once and names it after the
+instance, `burrow-<instance>`. When another device has that name, `-2`,
+`-3` and so on are added; a name that would then start with
+`burrow-removing-` takes `_2`, `_3` instead. The button waits until AirVPN
+has made the device ready, as **Add a device** does, and chooses it. If the
+form is then not saved, the device stays on the account unused; remove it
+from the device list.
 
 **Entry** is which of the server's entry addresses the tunnel connects to:
 **Entry 1**, or **Entry 3**, another address of the same server for networks
 that block the first one. **Port** is the UDP port: 1637 by default, 47107,
-or 51820, which burrow allows with entry 3 only (AirVPN's published ports,
-not yet tried on a live tunnel).
+or 51820, which burrow allows with entry 3 only. Entry 3 and port 51820 are
+as AirVPN publishes them; neither has been tried on a live tunnel yet.
 
 Once the instance is registered, its device is shown as text: Save no
 longer changes it. **Change device** beside it switches to another device:
 it asks first, then clears the instance's registration, which takes the
 tunnel down, and connects again with the device you chose. Until then the
 kill switch, if it is on, keeps the instance's networks offline. The old
-device stays on the account.
+device stays on the account. The dialog offers only devices that already
+exist: to move an instance to a new device, add it with **Add a device** on
+the Providers tab first, then choose it in **Change device**.
 
 Deleting the instance, or moving it to another account, adds a box to the
 dialog: *Also remove the device "…" from your AirVPN account*. It is ticked
@@ -604,6 +613,10 @@ signed in, and again right after a sign-in. **Update server list** (on the
 account's row, or under Advanced settings) starts a refresh now; one list
 downloads at a time, and a refresh waiting for another says so. A refresh
 that fails keeps the previous list, which is marked *stale* after a day.
+When an instance's form opens on an account whose provider has no list on
+the router yet (a provider just installed, an account just added or moved
+to), the list is fetched then, and the form says it is loading; a provider
+whose list needs a sign-in waits for it, since the sign-in fetches the list.
 
 ## Signing out
 

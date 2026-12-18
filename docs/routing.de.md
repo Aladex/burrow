@@ -146,7 +146,7 @@ nimmt es aus seiner Erklärung statt aus einem Namen:
   ihn herum lecken kann.
 - **überall** (Mullvad, AirVPN): Jeder Server leitet es weiter, in jedem Hop-Modus.
   Bei AirVPN ist das die Angabe des Anbieters, nach der burrow handelt;
-  durch einen echten Tunnel ist es noch nicht geprüft.
+  IPv6 durch den Tunnel ist auf den zwei bisher probierten Servern bestätigt.
 
 Auf einer Flotte mit IPv6 je Server nachgemessen, auf 12 Servern in 11 Ländern,
 jeweils mit einer Anfrage an `2606:4700:4700::1111` durch den Tunnel: Alle

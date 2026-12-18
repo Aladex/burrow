@@ -70,7 +70,8 @@ package declares them: Proton's `client_versions` (what the official client has
 released) and `app_version` (the built-in and the configured value) are read
 methods; WireGuard's `import` and `remove` (write) and `list` (read) manage
 the imported `.conf` files; AirVPN's `devices_detail` (read: each device with
-its state and the instance of this router that uses it), `create_device`,
+its state and the instance of this router that uses it), `create_device`
+(`{ name }` optional: the name to give the new device, made unique),
 `rename_device` (`{ id, name }`) and `restore_device` (`{ id }`) (write)
 manage the account's devices, and `remove_device` above removes one. `set_provider_options` writes an account's
 provider options of the scope `account` on its section (names without the

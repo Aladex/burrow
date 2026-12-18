@@ -372,9 +372,8 @@ eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
   - AirVPN lässt fünf gleichzeitige Verbindungen je Konto zu; die Zeile des
     Kontos zeigt, wie viele belegt sind, und burrow prüft das vor dem
     Verbinden nicht;
-  - burrow legt ein Gerät nur an, solange das Konto weniger als zehn hat:
-    bei zehn ist **Add a device** deaktiviert. Die eigene Grenze von AirVPN
-    ist noch nicht geprüft;
+  - ein Konto hält höchstens zehn Geräte, das Maximum von AirVPN; bei zehn
+    ist **Add a device** deaktiviert;
   - burrow kennt die Geräte, die die Instanzen dieses Routers nutzen, und
     sonst keine: Ein Gerät, mit dem sich ein anderer Router oder eine App
     verbindet, steht in der Liste als unbenutzt, und eine Instanz darauf

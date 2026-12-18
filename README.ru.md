@@ -68,8 +68,8 @@ apk add luci-app-burrow burrow-proton
 TrustTunnel: см. [AdGuard VPN](docs/installation.ru.md#adguard-vpn-фид-клиента-trusttunnel)
 в Установке. AdGuard VPN пока работал на роутере с OpenWrt 24.10 (opkg); на 25.12 и
 снапшотах (apk) он собран, но вживую ещё не проверен.
-`burrow-airvpn` требует `burrow` версии 0.4.0 или новее; с живым сервисом
-AirVPN на роутере он пока не работал.
+`burrow-airvpn` требует `burrow` версии 0.4.0 или новее; с сервисом AirVPN он
+работал на роутере с OpenWrt 24.10 (opkg).
 
 После установки выйдите из LuCI и войдите снова, затем откройте **VPN → burrow**.
 На вкладке **Providers** нажмите **+ Add account**, выберите провайдера и имя
@@ -95,7 +95,7 @@ AirVPN на роутере он пока не работал.
 | `burrow-proton` | WireGuard | имя пользователя и пароль Proton, из которых браузер сам вычисляет доказательство; код двухфакторной аутентификации, если он включён | Standard, Secure Core, Tor | на серверах, которые его форвардят |
 | `burrow-nord` | WireGuard (NordLynx) | access-токен из дашборда Nord Account | Standard, Double VPN, Onion over VPN | нет |
 | `burrow-mullvad` | WireGuard | номер аккаунта | Standard, Multihop | на каждом сервере |
-| `burrow-airvpn` | WireGuard | API-ключ из Client Area AirVPN | Standard | на каждом сервере, так его объявляет burrow (через живой туннель пока не проверено) |
+| `burrow-airvpn` | WireGuard | API-ключ из Client Area AirVPN | Standard | на каждом сервере, так его объявляет burrow (через туннель пока проверено на двух серверах) |
 | `burrow-wireguard` | WireGuard | без входа; импортируется `.conf` WireGuard | Standard (каждый импортированный пир — сервер) | как в файле |
 | `burrow-adguard` | TrustTunnel (HTTP/2 или HTTP/3 поверх TLS), через открытый клиент TrustTunnel | код, подтверждённый на странице входа AdGuard | Standard; локация — это город | нет: IPv6 блокируется |
 

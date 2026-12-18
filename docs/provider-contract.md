@@ -1208,7 +1208,8 @@ Each provider is walked through every contract function: what it returns or
 does, what does not fit, and the decision. Proton and Nord are checked
 against the code of their current standalone packages (Proton 0.7.8, Nord 1.5.1).
 Mullvad is checked against its live API and its open-source app. AirVPN is
-described as built; what its live service has not confirmed yet is marked.
+described as built and was checked on a router against its live service;
+what that check has not confirmed yet is marked.
 
 ### 16.1 Proton VPN
 
@@ -1590,7 +1591,7 @@ without `ctx.account_registrations()` every call that depends on it answers
 | list_devices / remove_device | `list_devices`: the devices not `deleted`, `{ id, name }`. `remove_device(id)` runs under the core's apply lock (§8.4): a device an instance of the account holds is refused without a request, one in `create` after the list is read. The device is first renamed to `burrow-removing-` and the first 48 characters of its id, the rename is confirmed by reading the list again, and only then is the deletion asked for. The proof that no deletion has been asked for (the hint `delete_not_sent`) is written before the marking name and taken away before the deletion is sent; it comes back only when that very attempt had it and AirVPN refused outright. A lost answer to the deletion is `provider` "AirVPN did not confirm the removal"; a device no longer listed answers `{ ok: true, removed: false }`. |
 | peer | Offline, from the committed registration (`ctx.account_registrations()`): the server's endpoint for `options.entry` (1 or 3), `options.port` (51820 only on entry 3), the servers' key, `allowed_ips` both families, the preshared key kept for the device the instance holds, keepalive 15. Before a registration it is `invalid_input` and asks for an apply first. |
 | validate_options | Port 51820 with entry 1 is refused. |
-| rpc | `devices_detail` (read): `{ id, name, status, name_unique, used_by, removing, restorable }` per device, `used_by` an instance of the account or null, `restorable` only with the proof above. `create_device` (write): one `add`, then one `modify` to the name `burrow-` and six hex digits from `ctx.random`; refused at 10 devices; a lost answer is `provider` and is never sent again; `{ ok, id, name, renamed }`. `rename_device { id, name }` (write): 1 to 64 printable ASCII characters, not while `create`, not a marked device, not a name another device has, not a name with the marking prefix. `restore_device { id }` (write, `apply_lock: true`): only a marked device with the proof; it gets its earlier name back, or a new one of burrow's when another device has that name now or the kept name is missing or not a usable name. |
+| rpc | `devices_detail` (read): `{ id, name, status, name_unique, used_by, removing, restorable }` per device, `used_by` an instance of the account or null, `restorable` only with the proof above. `create_device { name? }` (write): one `add`, then one `modify` to the name: without `name`, `burrow-` and six hex digits from `ctx.random`; with it (the instance form sends `burrow-<instance>`), that name, refused unless it is 1 to 64 printable ASCII characters without surrounding spaces and without the marking prefix, and made unique on the account with `-2`, `-3` … (cut to fit 64), or `_2`, `_3` … where the hyphen would give the marking prefix; refused at 10 devices; a lost answer is `provider` and is never sent again; `{ ok, id, name, renamed }`. `rename_device { id, name }` (write): 1 to 64 printable ASCII characters, not while `create`, not a marked device, not a name another device has, not a name with the marking prefix. `restore_device { id }` (write, `apply_lock: true`): only a marked device with the proof; it gets its earlier name back, or a new one of burrow's when another device has that name now or the kept name is missing or not a usable name. |
 | plugin | Shipped as `providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js`: the API key field (masked, its shape checked before anything is sent, emptied once the router has answered), the account line (plan, expiry, connections in use), **Check again** for `account_expired`, the device list in the account's detail (Add a device, Reload, Rename device, Remove device, Restore), the instance's device, entry and port, **Change device** through `api.reregister()`, and the delete and move dialogs' box through `instanceDialog`. While a device is being created it reads `devices_detail` every 10 seconds, at most 18 times, one loop per account in a page, and stops at `ready`, at the first failed read, on `rate_limited` and when nothing that waits for the device is on screen. |
 
 The transport: every call goes through `ctx.http` to `https://airvpn.org/api/`
@@ -1641,19 +1642,29 @@ What did not fit, and the decision:
   one API key) is not supported: the two scopes do not see each other's
   registrations, so each could bind the same device.
 
-Not yet confirmed against the live service, as the code assumes it (each in
-one place, `shapes.uc` or `api.uc`): the device actions as POST forms of
-`action`, `id` and `name` to `/api/devices/`; `add` answering the new id;
-a new device going from `create` to `ready`, and a deletion being carried
-out after a short delay; the text of a deletion for an id that is gone
-(answered as not found); the cap of 10 devices; a device name of up to 64
-characters; the statuses `ready`, `create` and `deleted`; the shape of an
-API key (16 to 128 letters or digits); what a rate limit answers; that both
-resolvers answer through the tunnel and that every server carries IPv6;
-that port 51820 works on entry 3 only; that `warning` servers take
-connections. Confirmed live: the account and device list shapes, the
-generator's plain-text answer and its fallback for an unknown name, and that
-a generated configuration's key and addresses are the device's.
+Confirmed live, on an OpenWrt 24.10 router with burrow 0.4.0: sign-in with
+an API key, and a wrong key answered with HTTP 200 and
+`{"error":"Not authorized"}` (`bad_credentials`); the account and device
+list shapes; the device actions as POST forms of `action`, `id` and `name`
+to `/api/devices/`: an `add` from the panel answered the new id, the device
+went from `create` to `ready` while the page read the list, and the
+`modify` gave it its `burrow-` name; a `delete` of a ready, unused device
+removed it from the account; the cap of 10 devices (the Client Area's
+Devices page counts "1 of 10"); the generator's plain-text answer and its
+fallback for an unknown name, and that a generated configuration's key and
+addresses are the device's; a tunnel through that configuration on two
+servers, with the device's IPv4 and IPv6 addresses and IPv6 traffic through
+it; the configuration's resolvers and `fixed`'s `10.4.0.1` and
+`fde6:7a:7d20:4::1`, each answering A and AAAA queries through the tunnel;
+moving an instance from AirVPN to another provider and back.
+
+Not yet confirmed, as the code assumes it (each in one place, `shapes.uc`
+or `api.uc`): what a rate limit answers, and `Retry-After`; entry 3, and
+port 51820 there only; AirVPN's own limit on a device name (64 characters
+is burrow's); the shape of an API key (16 to 128 letters or digits); how
+long a deletion stays queued, the `deleted` status, and the text of a
+deletion for an id that is gone (answered as not found); that every server
+carries IPv6 (two were tried); that `warning` servers take connections.
 
 ## 17. Feature mapping
 

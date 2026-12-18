@@ -158,7 +158,7 @@ default, with a log line, when it does not fit.
 | `airvpn_device` | instance | empty | The id of the account's device the instance uses, 1 to 64 letters, digits, `_` and `-`, as the device list has it; the page writes it when you choose or create a device. A first registration uses it. A registered instance keeps the device it was registered with until its registration is cleared (**Change device** on the page, or `clear_credentials`), so a new value takes effect at the first `apply` after that. An instance not registered yet that has none does not connect, and says to choose a device |
 | `airvpn_device_made` | instance | empty | Written by the page: the id of a device created from this instance's form. While it is the device the instance is registered with, the delete and move dialogs offer to remove that device from the account with the box ticked. Choosing another device clears this option; nothing is removed from the account |
 | `airvpn_entry` | instance | `1` | Which entry address of the server the tunnel connects to: `1` or `3`. Entry 3 is another address of the same server, for networks that block the first |
-| `airvpn_port` | instance | `1637` | The UDP port of the tunnel: `1637`, `47107` or `51820`. burrow allows `51820` with entry 3 only and refuses it with entry 1 (AirVPN's published ports; not yet tried on a live tunnel) |
+| `airvpn_port` | instance | `1637` | The UDP port of the tunnel: `1637`, `47107` or `51820`. burrow allows `51820` with entry 3 only and refuses it with entry 1 (AirVPN's published ports; entry 3 and port 51820 not yet tried on a live tunnel) |
 
 ## What lives elsewhere
 
