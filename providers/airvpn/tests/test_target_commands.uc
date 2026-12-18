@@ -133,6 +133,10 @@ ok('package: it installs the provider module',
 	index(MK || '', './files/usr/share/ucode/burrow/provider/airvpn.uc $(1)/usr/share/ucode/burrow/provider/') >= 0);
 ok('package: and every helper module',
 	index(MK || '', './files/usr/share/ucode/burrow/provider/airvpn/*.uc $(1)/usr/share/ucode/burrow/provider/airvpn/') >= 0);
+ok('package: and the LuCI plugin, under the web root luci-app-burrow loads plugins from',
+	index(MK || '', './htdocs/luci-static/resources/burrow/provider/airvpn.js \\\n\t\t$(1)/www/luci-static/resources/burrow/provider/') >= 0);
+ok('package: the plugin it installs is in the package',
+	readfile(PKG + '/htdocs/luci-static/resources/burrow/provider/airvpn.js') != null);
 
 function hook_of(mk, pkg, kind) {
 	let head = sprintf('define Package/%s/%s\n', pkg, kind);

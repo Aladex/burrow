@@ -1,0 +1,536 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8"
+
+# The strings of the AirVPN plugin of luci-app-burrow, as LuCI's scanner
+# finds them when it is run from the root of this repository:
+#   /path/to/luci/build/i18n-scan.pl providers/airvpn/htdocs \
+#       > providers/airvpn/po/templates/burrow-airvpn.pot
+# Do not hand-edit it.
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:82
+msgid "%d minute"
+msgid_plural "%d minutes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:266
+msgid "%d of %d connections in use"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:337
+msgid "%d of %d devices on the account."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:80
+msgid "%d second"
+msgid_plural "%d seconds"
+msgstr[0] ""
+msgstr[1] ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:833
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:835
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:842
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:911
+msgid "%s (%s)"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:116
+msgid "%s, id ending %s"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:670
+msgid ""
+"A device name is 1 to 64 printable characters on one line, without accented "
+"letters."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:511
+msgid "A new device is created on your AirVPN account at once."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:744
+msgid ""
+"A new device is created on your AirVPN account at once. If this form is not "
+"saved, the device stays on the account unused; the device list on the "
+"Providers tab removes it."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:190
+msgid "API key"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:498
+msgid "Add a device"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:167
+msgid "AirVPN"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:174
+msgid "AirVPN (from the device)"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:175
+msgid "AirVPN 10.4.0.1"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:748
+msgid "AirVPN device"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:979
+msgid "AirVPN is asked nothing about its device unless you tick the box below."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:968
+msgid "AirVPN is asked nothing about this instance's device."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:564
+msgid "AirVPN is creating it"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:410
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:763
+msgid ""
+"AirVPN is creating the device %s. The list is read again every 10 seconds, "
+"for up to 3 minutes."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:461
+msgid ""
+"AirVPN is limiting requests, so the list is not read again for now. Try "
+"again in %s."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:562
+msgid ""
+"AirVPN is removing it. If it is still listed tomorrow, remove it in the "
+"Client Area."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:140
+msgid ""
+"AirVPN refused or did not confirm the removal of the device \"%s\": %s. The "
+"device list on the Providers tab shows whether it is still there."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:135
+msgid ""
+"AirVPN removes the device \"%s\" shortly. Reload the device list in a minute."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:981
+msgid "Also remove the device \"%s\" from your AirVPN account"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:205
+msgid "An API key is 16 to 128 letters or digits."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:364
+msgid "Asking AirVPN for a new device…"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:636
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:665
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:951
+msgid "Cancel"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:985
+msgid "Change account and remove device"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:723
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:924
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:945
+msgid "Change device"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:230
+msgid "Check again"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:827
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:900
+msgid "Choose a device"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:919
+msgid "Choose the device the instance is to use."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:739
+msgid "Create a new device for this instance"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:192
+msgid ""
+"Create an API key in the AirVPN Client Area and paste it here. The router "
+"keeps it in a file only root can read."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:985
+msgid "Delete instance and device"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:509
+msgid "Devices on the account"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:787
+msgid "Entry"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:776
+msgid "Entry 1"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:777
+msgid "Entry 3"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:261
+msgid "Free"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:412
+msgid ""
+"It could not be named: rename it in the Client Area before an instance uses "
+"it."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:948
+msgid "New device"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:662
+msgid "New name for the device \"%s\""
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:936
+msgid ""
+"No other device of the account can be used now. Add one in the device list "
+"on the Providers tab."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:750
+msgid ""
+"One device of your AirVPN account for this instance alone. Choose a ready "
+"one, or create a new one; the device list on the Providers tab renames and "
+"removes them."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:194
+msgid "Open the API page of the AirVPN Client Area"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:801
+msgid "Port"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:870
+msgid "Port 51820 is available on entry 3 only."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:259
+msgid "Premium"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:504
+msgid "Reload"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:561
+msgid "Removal not sent yet: Restore gives it back its name."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:586
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:591
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:649
+msgid "Remove device"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:632
+msgid "Remove device?"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:633
+msgid "Remove the device \"%s\" from your AirVPN account?"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:983
+msgid ""
+"Removing a device from your AirVPN account cannot be undone: anything else "
+"that uses it stops connecting."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:680
+msgid "Rename"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:589
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:660
+msgid "Rename device"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:232
+msgid ""
+"Renew the plan in the AirVPN Client Area; until then the tunnels cannot "
+"connect. burrow checks the account again every few hours, or now with Check "
+"again."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:584
+msgid "Restore"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:545
+msgid "Sign in to see and manage the devices of this account."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:178
+msgid ""
+"Signing out removes the API key from this router and stops this account's "
+"tunnels. The devices stay on your AirVPN account."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:170
+msgid "Standard"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:802
+msgid ""
+"The UDP port of the tunnel: 1637 by default. Port 51820 is available on "
+"entry 3 only."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:236
+msgid "The account could not be checked: %s"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:336
+msgid ""
+"The account has %d devices, AirVPN's maximum: remove one before adding "
+"another."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:990
+msgid ""
+"The device \"%s\" stays on your AirVPN account. You can remove it in the "
+"device list on the Providers tab."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:947
+msgid ""
+"The device \"%s\" stays on your AirVPN account; the device list on the "
+"Providers tab removes it if you no longer need it."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:136
+msgid "The device \"%s\" was not found on the account; nothing was removed."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:138
+msgid "The device \"%s\" was not removed: %s. Nothing was sent to delete it."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:876
+msgid "The device %s cannot be used: %s. Choose another one."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:466
+msgid "The device %s is no longer on the account."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:456
+msgid "The device %s is ready and chosen for this instance. Save to use it."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:458
+msgid "The device %s is ready."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:469
+msgid ""
+"The device %s was not ready after 3 minutes. Press Reload in the device list "
+"to look again."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:688
+msgid "The device is named \"%s\" again and can be used."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:675
+msgid "The device is now named \"%s\"."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:463
+msgid ""
+"The device list could not be read: %s. AirVPN may still be creating the "
+"device %s; press Reload in the device list to look again."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:934
+msgid ""
+"The device list has not been read yet; close this and try again in a moment."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:984
+msgid "The device stays on your AirVPN account."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:749
+msgid ""
+"The device this instance is registered with. Change device switches it: the "
+"tunnel goes down meanwhile."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:371
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:382
+msgid "The device was not created: %s"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:676
+msgid "The device was not renamed: %s"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:689
+msgid "The device was not restored: %s"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:546
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:856
+msgid "The devices could not be listed: %s"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:933
+msgid ""
+"The devices could not be listed: %s. Nothing can be chosen until the list is "
+"read; Reload in the device list on the Providers tab asks again."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:468
+msgid ""
+"The list was not read again while this page was out of sight. Press Reload "
+"in the device list to see the device %s."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:678
+msgid ""
+"The router did not answer the rename: %s. Reload the device list to see "
+"whether the device was renamed."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:691
+msgid ""
+"The router did not answer the restore: %s. Reload the device list to see "
+"whether the device was named back."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:946
+msgid ""
+"The tunnel goes down while burrow switches the device: the registration of "
+"%s is cleared, then the instance connects again with the device you choose."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:370
+msgid "Try again in %s."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:944
+msgid ""
+"Until then its networks are without the VPN, or blocked if the kill switch "
+"is on."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:943
+msgid "Until then its networks use your internet connection without the VPN."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:942
+msgid "Until then the kill switch keeps its networks offline."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:788
+msgid ""
+"Which of the server's entry addresses the tunnel connects to. Entry 3 is "
+"another address of the same server, for networks that block the first one."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:78
+msgid "a few minutes"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:572
+msgid ""
+"another device has the same name, so no instance can use either until one is "
+"renamed"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:147
+msgid "being created"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:149
+msgid "being removed"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:634
+msgid ""
+"burrow first gives it a name that marks it as being removed, then asks "
+"AirVPN to delete it. This cannot be undone, and anything else that uses this "
+"device, a phone or another router, stops connecting."
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:566
+msgid "in a state burrow does not know"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:840
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:842
+msgid "no longer on the account"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:89
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:624
+msgid "no response"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:155
+msgid "not ready"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:570
+msgid "ready, not used by any instance on this router"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:568
+msgid "ready, used by instance %s"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:153
+msgid "rename it first"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:231
+msgid "the AirVPN plan has expired"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:88
+msgid "the router refused the call (status %d)"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:835
+msgid "this instance"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:263
+msgid "until %s"
+msgstr ""
+
+#: providers/airvpn/htdocs/luci-static/resources/burrow/provider/airvpn.js:151
+msgid "used by instance %s"
+msgstr ""

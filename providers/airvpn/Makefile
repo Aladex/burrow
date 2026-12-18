@@ -100,6 +100,14 @@ define Package/burrow-airvpn/install
 
 	$(INSTALL_DIR) $(1)/usr/share/ucode/burrow/provider/airvpn
 	$(INSTALL_DATA) ./files/usr/share/ucode/burrow/provider/airvpn/*.uc $(1)/usr/share/ucode/burrow/provider/airvpn/
+
+	# The LuCI plugin: the API key sign-in, the account line, the account's
+	# devices and an instance's device, entry and port. A plain file under
+	# the web root, inert without LuCI: luci-app-burrow loads it when it is
+	# installed, and nothing here depends on it.
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/burrow/provider
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/burrow/provider/airvpn.js \
+		$(1)/www/luci-static/resources/burrow/provider/
 endef
 
 $(eval $(call BuildPackage,burrow-airvpn))

@@ -74,6 +74,10 @@ var callRotateNow = rpc.declare({ object: 'burrow', method: 'rotate_now', params
 // credentials) at the provider now. A reconnect would not: it reuses the
 // registration it has.
 var callKeyRenew = rpc.declare({ object: 'burrow', method: 'key_renew', params: [ 'instance' ] });
+// Drops the instance's key registration and takes its tunnel down, keeping
+// its settings: what a provider whose devices only one instance may use
+// needs before the instance registers another one (reregisterInstance).
+var callClearCredentials = rpc.declare({ object: 'burrow', method: 'clear_credentials', params: [ 'instance' ] });
 // LuCI's uci.apply() arms a rollback and confirms it from a timer the
 // returned promise does not wait for. The long backend apply that follows
 // keeps rpcd busy, the confirmation never lands, and the router restores
@@ -1168,7 +1172,10 @@ return view.extend({
 	engineReasons: function () {
 		return [
 			// burrow.reconcile: the TUN the engine attaches to.
-			[ 'not ready to attach: ', _('The tunnel\'s network device is not there yet. burrow tries again on its own; if this stays, the router\'s reason says why.') ]
+			[ 'not ready to attach: ', _('The tunnel\'s network device is not there yet. burrow tries again on its own; if this stays, the router\'s reason says why.') ],
+			// burrow.apply: a detached apply skipped, or ended, while the
+			// apply lock was held (another apply, a device being removed).
+			[ 'the apply worker stopped unexpectedly', _('The apply stopped before it finished. This happens when another apply or the removal of a device runs at the same moment; try again in a moment.') ]
 		];
 	},
 
@@ -1826,8 +1833,12 @@ return view.extend({
 		// The row underneath selects; the button must not trigger it.
 		if (ev)
 			ev.stopPropagation();
-		var lines = [ E('p', {}, nodes(
-			_('The tunnel is taken down, its key registration is removed at the provider, and its interface, firewall objects and settings are removed. Networks routed through it fall back to your other routes.'))) ];
+		var extra = this.dialogExtra('delete', name);
+		// A plugin that says what happens at its provider replaces the
+		// clause about the key registration; every other provider keeps it.
+		var lines = [ E('p', {}, nodes((extra && extra.atProvider)
+			? _('The tunnel is taken down, and its interface, firewall objects and settings are removed. Networks routed through it fall back to your other routes.') + ' ' + extra.atProvider
+			: _('The tunnel is taken down, its key registration is removed at the provider, and its interface, firewall objects and settings are removed. Networks routed through it fall back to your other routes.'))) ];
 		// What stops right now, when the tunnel is up: said by name.
 		var st = this.statusOf(name) || {};
 		var nets = this.instanceNetworks(name);
@@ -1835,13 +1846,18 @@ return view.extend({
 			lines.push(E('p', {}, nodes(this.instanceNetworkCount(name) > 1
 				? _('%s go back to your internet connection without the VPN.').format(nets)
 				: _('%s goes back to your internet connection without the VPN.').format(nets))));
+		if (extra)
+			lines = lines.concat(extra.nodes);
+		var go = E('button', { class: 'cbi-button cbi-button-negative',
+			click: L.bind(this.deleteInstance, this, name, extra) },
+			nodes(_('Delete')));
+		if (extra)
+			extra.confirms(go, _('Delete'));
 		ui.showModal(_('Delete instance "%s"?').format(name), lines.concat([
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', click: ui.hideModal }, nodes(_('Cancel'))),
 				' ',
-				E('button', { class: 'cbi-button cbi-button-negative',
-					click: L.bind(this.deleteInstance, this, name) },
-					nodes(_('Delete')))
+				go
 			]))
 		]));
 	},
@@ -1887,7 +1903,9 @@ return view.extend({
 		try { this.formHead.focus(); } catch (e) {}
 	},
 
-	deleteInstance: function (name) {
+	// `extra`: what the question's plugin line asked for (dialogExtra), run
+	// once the core has deleted the instance.
+	deleteInstance: function (name, extra) {
 		ui.hideModal();
 		// The form the user is on when the delete starts. A delete takes a
 		// while (the tunnel goes down, the registration is removed), and the
@@ -1902,14 +1920,24 @@ return view.extend({
 		// Its account loses the instance's device: asked again once it is gone.
 		var aid = uci.get('burrow', name, 'account') || '';
 		var deleted = false;
+		var confirmed = false;
 		var n = this.notice(_('Deleting instance "%s"…').format(name), 'info');
 		return callDeleteInstance(name).then(L.bind(function (res) {
 			this.dismiss(n);
+			// rpc.declare() answers a refused ubus call with its status
+			// number: that is a failure, never a delete.
+			if (typeof res === 'number') {
+				this.notice(_('Delete failed: %s').format(_('the router refused the call (status %d)').format(res)), 'error');
+				return;
+			}
 			if (res && res.error) {
 				this.notice(_('Delete failed: %s').format(res.error), 'error');
 				return;
 			}
 			deleted = true;
+			// What a plugin asked to do after the delete runs only on the
+			// core's own word that it was done.
+			confirmed = !!res && res.ok === true;
 			this.notice(_('Instance "%s" deleted.').format(name), 'info', 6000);
 			uci.unload('burrow');
 			return uci.load('burrow').then(L.bind(function () {
@@ -1964,11 +1992,87 @@ return view.extend({
 			}, this));
 		}, this)).then(L.bind(function () {
 			if (deleted)
-				return this.registrationChanged([ aid ]);
+				return this.registrationChanged([ aid ]).then(function () {
+					return (confirmed && extra && typeof extra.after === 'function') ? extra.after() : null;
+				});
 		}, this)).catch(L.bind(function (e) {
 			this.dismiss(n);
 			this.notice(_('Delete failed: %s').format(e), 'error');
 		}, this));
+	},
+
+	// What the plugin of the account an instance leaves (deleted, or moved
+	// to another account) adds to the question: a line, a box the user may
+	// tick, and what to do once the core's change went through. Read when the
+	// question is drawn, before anything is asked: the account and the
+	// registration are the ones on this page then, and the work is bound to
+	// that account whatever the instance's section says afterwards. Null for
+	// a plugin without the hook, which sees the question as it always was.
+	dialogExtra: function (kind, inst) {
+		var out = null, aid = '', api = null, info = null;
+		try {
+			aid = uci.get('burrow', inst, 'account') || '';
+			var pl = this.accountUsable(aid) ? this.accountPlugin(aid) : null;
+			if (!pl || typeof pl.instanceDialog !== 'function')
+				return null;
+			var reg = (this.statusOf(inst) || {}).registration;
+			info = { instance: inst,
+				registration: (reg && typeof reg === 'object') ? JSON.parse(JSON.stringify(reg)) : null };
+			api = this.accountApi(aid);
+			out = pl.instanceDialog(kind, api, info);
+		} catch (e) {
+			out = null;
+		}
+		if (!out || typeof out !== 'object')
+			return null;
+		var parts = [];
+		if (typeof out.text === 'string' && out.text)
+			parts.push(E('p', { class: 'bw-dialog-note' }, nodes(out.text)));
+		var box = null, note = null, confirm = null;
+		var said = function (v) { return (typeof v === 'string' && v) ? v : null; };
+		// The line under the box and the confirm button's label follow it:
+		// `on` / `off` say what happens with it ticked or not, `confirm` names
+		// the button while it is ticked.
+		var paint = function () {
+			if (!box)
+				return;
+			if (note)
+				dom.content(note, nodes(said(box.checked ? out.box.on : out.box.off) || ''));
+			if (confirm)
+				dom.content(confirm.btn, nodes((box.checked && said(out.box.confirm)) || confirm.label));
+		};
+		if (out.box && typeof out.box.label === 'string' && out.box.label) {
+			box = E('input', { type: 'checkbox', id: 'bw-dialog-extra-box', 'data-bw-focus': 'dialog-extra' });
+			box.checked = out.box.checked === true;
+			box.addEventListener('change', paint);
+			parts.push(E('p', { class: 'bw-dialog-extra' }, nodes([
+				box, ' ', E('label', { for: 'bw-dialog-extra-box' }, nodes(out.box.label)) ])));
+			if (said(out.box.on) || said(out.box.off)) {
+				note = E('p', { class: 'bw-dialog-extra-note' });
+				parts.push(note);
+			}
+			paint();
+		}
+		var ran = false;
+		return {
+			nodes: parts,
+			// What replaces the core's words about the provider, or null.
+			atProvider: said(out.atProvider),
+			// The question's confirm button, named after the box.
+			confirms: function (btn, label) {
+				confirm = { btn: btn, label: label };
+				paint();
+			},
+			// Once: a question answered twice runs its work once.
+			after: function () {
+				if (ran || typeof out.done !== 'function')
+					return Promise.resolve();
+				ran = true;
+				return Promise.resolve().then(function () {
+					return out.done(box ? box.checked === true : false);
+				}).catch(function () {});
+			}
+		};
 	},
 
 	// ── IPv6 ─────────────────────────────────────────────────────────────
@@ -5439,6 +5543,17 @@ return view.extend({
 		api.row = function (labelText, fieldNodes, descText, forId) {
 			return self.row(labelText, fieldNodes, descText, forId);
 		};
+		// The instance's registration as its status says (the core's record:
+		// what is connected, not what the form or uci chose), or null.
+		api.registration = function () {
+			var reg = (self.statusOf(self.instance) || {}).registration;
+			return (reg && typeof reg === 'object') ? JSON.parse(JSON.stringify(reg)) : null;
+		};
+		// Save these options of the instance and register it again with them
+		// (reregisterInstance).
+		api.reregister = function (values) {
+			return self.reregisterInstance(aid, values);
+		};
 		return api;
 	},
 
@@ -5529,7 +5644,19 @@ return view.extend({
 			// the settings block is), and redraw it after something its
 			// summary() reads has changed.
 			openDetails: function () { self.setAccountOpen(aid, true); },
-			repaintRow: function () { self.renderBand(); }
+			repaintRow: function () { self.renderBand(); },
+			// Whether `node` is on the tab shown, in a window the user can see:
+			// what a plugin's own timer asks before it asks the router again.
+			onScreen: function (node) {
+				var panel = self.tabPanels ? self.tabPanels[self.tab] : null;
+				if (!node || !panel || typeof panel.contains !== 'function' || !panel.contains(node))
+					return false;
+				try {
+					if (document.visibilityState === 'hidden')
+						return false;
+				} catch (e) {}
+				return true;
+			}
 		};
 	},
 
@@ -6764,15 +6891,21 @@ return view.extend({
 			lines.push(E('p', {}, nodes(_('Your unsaved changes in this form are discarded.'))));
 		var confirm = {};
 		needs.forEach(function (n) { confirm[n.what] = n.proposed; });
+		var extra = this.dialogExtra('move', inst);
+		if (extra)
+			lines = lines.concat(extra.nodes);
+		var go = E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'change-go',
+			click: L.bind(function () {
+				ui.hideModal();
+				return this.doAccountChange(inst, aid, confirm, (plan && plan.notes) || [], extra);
+			}, this) }, nodes(_('Change account')));
+		if (extra)
+			extra.confirms(go, _('Change account'));
 		ui.showModal(_('Move %s to %s?').format(inst, title), lines.concat([
 			E('div', { class: 'right' }, nodes([
 				E('button', { class: 'cbi-button', 'data-bw-focus': 'change-cancel', click: ui.hideModal }, nodes(_('Cancel'))),
 				' ',
-				E('button', { class: 'cbi-button cbi-button-apply', 'data-bw-focus': 'change-go',
-					click: L.bind(function () {
-						ui.hideModal();
-						return this.doAccountChange(inst, aid, confirm, (plan && plan.notes) || []);
-					}, this) }, nodes(_('Change account')))
+				go
 			]))
 		]));
 	},
@@ -6784,8 +6917,11 @@ return view.extend({
 	// `previewed`: the notes of the plan the dialog showed; what the change
 	// answers beyond them (the old device left on the old account, say) is
 	// said after it.
-	doAccountChange: function (inst, aid, confirm, previewed) {
+	// `extra`: what the question's plugin line asked for (dialogExtra), run
+	// once the core has made the change.
+	doAccountChange: function (inst, aid, confirm, previewed, extra) {
 		var self = this;
+		var moved = false;
 		var title = this.accountTitle(aid);
 		var from = uci.get('burrow', inst, 'account') || '';
 		// The change never touches `enabled`. The page's copy of it is the
@@ -6807,6 +6943,7 @@ return view.extend({
 				return self.showAccountChangeModal(inst, aid, res.plan, Array.isArray(res.needs) ? res.needs : []);
 			}
 			var ok = res && typeof res === 'object' && res.ok === true;
+			moved = ok;
 			var why = (typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
 				: (res && res.error) ? String(res.error) : _('no response');
 			// A refusal at stage 0 (the target's device limit, a reload owed,
@@ -6882,7 +7019,9 @@ return view.extend({
 			// Whatever part of it went through: a device may have gone from
 			// the account left and come on the one joined.
 			if (asked)
-				return self.registrationChanged([ from, aid ]).then(function () { return r; });
+				return self.registrationChanged([ from, aid ]).then(function () {
+					return (moved && extra && typeof extra.after === 'function') ? extra.after() : null;
+				}).then(function () { return r; });
 			return r;
 		}).catch(function (e) {
 			self.dismiss(n);
@@ -8558,10 +8697,115 @@ return view.extend({
 					self.notice(_('Your changes made while it was applying are not saved yet.'), 'info', 8000);
 			}).then(function () {
 				return self.registrationChanged([ aid ]);
+			}).then(function () {
+				self.pluginSaved(aid, inst);
 			});
 		}).catch(function (e) {
 			self.dismiss(p);
 			self.notice(_('Save failed: %s').format(e), 'error');
+		});
+	},
+
+	// The plugin of account `aid` is told that instance `inst` was saved and
+	// applied (its registration may have come, gone or changed).
+	pluginSaved: function (aid, inst) {
+		var pl = this.accountPlugin(aid);
+		if (!pl || typeof pl.instanceSaved !== 'function')
+			return;
+		try {
+			pl.instanceSaved(this.accountApi(aid), { instance: inst });
+		} catch (e) {}
+	},
+
+	// A change of the instance's options that the provider can make only
+	// with a new registration (a device only one instance may use): the
+	// options are saved, the instance's registration is cleared, which takes
+	// its tunnel down, and then the instance is applied in full. The
+	// instance, its account and the registration this page shows are read
+	// before anything is asked; a registration that changed meanwhile (in
+	// another window) stops it before anything is written, and a clear that
+	// fails puts the options back and applies nothing. Unsaved edits in the
+	// form stop it too: the form is rebuilt from what is saved.
+	// Answers { ok } or { ok: false, error }, and says it in notices.
+	reregisterInstance: function (aid, values) {
+		var self = this;
+		var inst = this.instance;
+		var pid = this.accountProvider(aid);
+		var shown = (this.statusOf(inst) || {}).registration;
+		var had = (shown && shown.present === true) ? (shown.id || null) : null;
+		var fail = function (why) {
+			self.notice(why, 'error');
+			return { ok: false, error: why };
+		};
+		if (!inst || (uci.get('burrow', inst, 'account') || '') !== aid)
+			return Promise.resolve(fail(_('This instance no longer uses that account; nothing was changed.')));
+		if (this._dirty)
+			return Promise.resolve(fail(_('Save or discard the changes in this form first; nothing was changed.')));
+		var names = Object.keys(values || {});
+		var old = {};
+		names.forEach(function (k) { old[k] = uci.get('burrow', inst, pid + '_' + k); });
+		var put = function (src) {
+			names.forEach(function (k) {
+				var v = src[k];
+				if (v == null || v === '')
+					uci.unset('burrow', inst, pid + '_' + k);
+				else
+					uci.set('burrow', inst, pid + '_' + k, String(v));
+			});
+			return uci.save().then(function () { return callUciApply(0, false); });
+		};
+		var still = this.formTicket();
+		var n = this.notice(_('Setting up %s again…').format(inst), 'info');
+		return Promise.resolve(callStatus(inst)).then(function (st) {
+			if (!st || typeof st !== 'object' || st.error)
+				return { ok: false, error: _('The status of %s could not be read (%s); nothing was changed.')
+					.format(inst, (typeof st === 'number') ? _('the router refused the call (status %d)').format(st)
+						: (st && st.error) ? String(st.error) : _('no response')) };
+			var now = st.registration;
+			var cur = (now && now.present === true) ? (now.id || null) : null;
+			if (cur !== had)
+				return { ok: false, error: _('The registration of %s changed in another window; nothing was changed. The page now shows it as it is.').format(inst) };
+			return put(values).then(function () {
+				// A call that did not reach the router is no clear either.
+				return Promise.resolve(callClearCredentials(inst)).catch(function (e) {
+					return { error: (e && e.message) || String(e) };
+				});
+			}).then(function (res) {
+				// Only the core's own { ok: true } is a clear: an error, a
+				// refused call's status number or anything else is not.
+				if (!res || typeof res !== 'object' || res.ok !== true)
+					return put(old).then(function () {
+						return { ok: false, error: _('The registration of %s could not be cleared: %s. Nothing was changed.')
+							.format(inst, (typeof res === 'number') ? _('the router refused the call (status %d)').format(res)
+								: (res && res.error) ? String(res.error) : _('no response')) };
+					});
+				if (inst === self.instance)
+					self.forgetExternalIp();
+				return self.applyAsync(inst).then(function (r) {
+					if (r && r.state === 'success')
+						self.notice(_('Connected via %s.').format(r.gateway || '?'), 'info', 4000);
+					else
+						self.notice(_('Could not connect: %s').format(self.engineReasonText((r && r.error) || _('unknown error'))), 'warning');
+					return { ok: true, result: r };
+				});
+			});
+		}).catch(function (e) {
+			return { ok: false, error: _('The change did not finish: %s').format((e && e.message) || e) };
+		}).then(function (out) {
+			self.dismiss(n);
+			if (!out.ok)
+				self.notice(out.error, 'error');
+			uci.unload('burrow');
+			return uci.load('burrow').then(function () {
+				return self.refreshStatus();
+			}).catch(function () { return null; }).then(function () {
+				if (still() && !self._dirty)
+					dom.content(self.formNode, nodes(self.buildFormSections()));
+				return self.registrationChanged([ aid ]);
+			}).then(function () {
+				self.pluginSaved(aid, inst);
+				return out;
+			});
 		});
 	},
 
