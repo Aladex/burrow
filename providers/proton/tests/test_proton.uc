@@ -271,6 +271,15 @@ function proton_reply(status, code, error, headers) {
 	check('a malformed override falls back to the built-in', av({ app_version: 'linux-vpn@4.18.2' }) == API.PM_APPVERSION);
 	check('the Accept type is Proton\'s', (function() { let x = env(); P.login(x.A(), { step: 'info', username: W.USER });
 		return last(x).headers['Accept'] == 'application/vnd.protonmail.v1+json'; })());
+
+	// Proton answers /auth with 8002, whatever the credentials, when the
+	// request names no time zone: both sign-in calls must carry it.
+	let z = env();
+	signin(z);
+	let auth = filter(z.j.requests, function(q) { return match(q.url, /\/auth(\/info)?$/) != null; });
+	check('both sign-in requests name a time zone', length(auth) == 2 &&
+		length(filter(auth, function(q) { return q.headers['x-pm-timezone'] == 'UTC'; })) == 2,
+		sprintf('%J', map(auth, function(q) { return [ q.url, q.headers['x-pm-timezone'] ]; })));
 }
 
 // ── refresh ──────────────────────────────────────────────────────────────

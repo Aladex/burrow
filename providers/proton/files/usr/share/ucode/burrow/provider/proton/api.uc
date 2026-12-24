@@ -16,10 +16,10 @@ const API_BASE = 'https://api.protonvpn.ch';
 
 // REQUIRED on every request: Proton rejects outdated app versions at sign-in
 // with HTTP 422 / Code 5003. A missing header is Code 5002, a malformed value
-// Code 2064; neither 2028 (an account lockout) nor 8002 (bad credentials) is a
-// version problem. The format is the official Linux client's,
-// 'linux-vpn-<type>@<version>': the GTK client sends type 'gui' and the
-// version of its API library, python-proton-vpn-api-core (versions.yml in
+// Code 2064; neither 2028 (an account lockout) nor 8002 (bad credentials, or a
+// request without x-pm-timezone) is a version problem. The format is the
+// official Linux client's, 'linux-vpn-<type>@<version>': the GTK client sends
+// type 'gui' and the version of its API library, python-proton-vpn-api-core (versions.yml in
 // ProtonVPN/python-proton-vpn-api-core), not the GTK app's own version, which
 // Proton stopped accepting once the two diverged. The proton_app_version
 // option overrides it without a package update.
@@ -110,6 +110,10 @@ function refresh_due(s, now) {
 function request(ctx, opts, session) {
 	let headers = {
 		'x-pm-appversion': app_version(ctx),
+		// Required for sign-in: the official client sends it, and without it
+		// /auth refuses even correct credentials with Code 8002. A
+		// constant, so the router's own time zone is not disclosed.
+		'x-pm-timezone': 'UTC',
 		'Accept': 'application/vnd.protonmail.v1+json'
 	};
 	if (session) {
