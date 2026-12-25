@@ -256,7 +256,7 @@ function child(args, out, bare) {
 	system([ '/bin/sh', '-c', cmd + ' >>' + WORK + '/child.log 2>&1 &' ]);
 }
 function answer_of(out, ms) {
-	until(() => readfile(out) != null, ms || 20000);
+	until(() => length(readfile(out)) > 0, ms || 20000);
 	let raw = readfile(out);
 	panel.load(PANEL_STATE);
 	try {

@@ -194,9 +194,10 @@ function child(args, out) {
 	system([ '/bin/sh', '-c', cmd + ' >>' + WORK + '/child.log 2>&1 &' ]);
 }
 // A second process's answer, and the service's state as that process left
-// it: the process is given the state before it starts and hands it back.
+// it: the process is given the state before it starts and hands it back. The
+// file is there, and empty, a moment before the answer is in it.
 function answer_of(out, ms) {
-	until(() => readfile(out) != null, ms || 20000);
+	until(() => length(readfile(out)) > 0, ms || 20000);
 	let raw = readfile(out);
 	panel.load(PANEL_STATE);
 	try {
