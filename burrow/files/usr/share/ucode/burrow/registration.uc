@@ -976,6 +976,9 @@ function register_new(uci, res, iface) {
 	uci.set('network', iface, 'private_key', private_key);
 	uci.set('network', iface, 'addresses', r.registration.addresses);
 	uci.set('network', iface, IFACE_TAG, mark.tag);
+	// An interface made here has no peer yet: over a relay transport it is not
+	// netifd's to start, from this commit on.
+	require('burrow.transport').inhibit(uci, res.s);
 	if (!io.commit_network(uci)) {
 		restore_iface(uci, iface, snap);
 		if (!restore(res.s.name, before))

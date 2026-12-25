@@ -1,0 +1,26 @@
+{
+  "applied": [
+    ["pv_a", {".type": "interface", "proto": "wireguard", "private_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "addresses": ["10.64.1.2/32"], "vpn_type": "burrow", "auto": "1", "ip4table": "pv_a", "ip6table": "pv_a", "burrow_country_code": "nl", "burrow_city_code": "nl-amsterdam", "burrow_ipv6": "0", "tunlink": "wan", "burrow_tunlink": "wan"}],
+    ["pv_b", {".type": "interface", "proto": "wireguard", "private_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "addresses": ["10.64.1.2/32"], "vpn_type": "burrow", "auto": "1"}],
+    ["-", {".type": "wireguard_pv_a", ".anonymous": true, "interface": "pv_a", "public_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "endpoint_host": "198.51.100.1", "endpoint_port": "51820", "persistent_keepalive": "25", "allowed_ips": ["0.0.0.0/0", "::/0"], "burrow_gateway": "NL#1"}],
+    ["-", {".type": "rule", ".anonymous": true, "dest": "198.51.100.1/32", "action": "unreachable", "priority": "89999", "burrow_managed": "1", "burrow_role": "endpoint_guard", "burrow_iface": "pv_a"}]
+  ],
+  "rotated": [
+    ["pv_a", {".type": "interface", "proto": "wireguard", "private_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "addresses": ["10.64.1.2/32"], "vpn_type": "burrow", "auto": "1", "ip4table": "pv_a", "ip6table": "pv_a", "burrow_country_code": "nl", "burrow_city_code": "nl-amsterdam", "burrow_ipv6": "0", "tunlink": "wan", "burrow_tunlink": "wan"}],
+    ["pv_b", {".type": "interface", "proto": "wireguard", "private_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "addresses": ["10.64.1.2/32"], "vpn_type": "burrow", "auto": "1"}],
+    ["-", {".type": "wireguard_pv_a", ".anonymous": true, "interface": "pv_a", "public_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "endpoint_host": "198.51.100.2", "endpoint_port": "51820", "persistent_keepalive": "25", "allowed_ips": ["0.0.0.0/0", "::/0"], "burrow_gateway": "NL#2"}],
+    ["-", {".type": "rule", ".anonymous": true, "dest": "198.51.100.2/32", "action": "unreachable", "priority": "89999", "burrow_managed": "1", "burrow_role": "endpoint_guard", "burrow_iface": "pv_a"}]
+  ],
+  "disconnected": [
+    ["pv_a", {".type": "interface", "proto": "wireguard", "private_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "addresses": ["10.64.1.2/32"], "vpn_type": "burrow", "auto": "0", "ip4table": "pv_a", "ip6table": "pv_a", "burrow_country_code": "nl", "burrow_city_code": "nl-amsterdam", "burrow_ipv6": "0", "tunlink": "wan", "burrow_tunlink": "wan"}],
+    ["pv_b", {".type": "interface", "proto": "wireguard", "private_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "addresses": ["10.64.1.2/32"], "vpn_type": "burrow", "auto": "1"}],
+    ["-", {".type": "wireguard_pv_a", ".anonymous": true, "interface": "pv_a", "public_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "endpoint_host": "198.51.100.2", "endpoint_port": "51820", "persistent_keepalive": "25", "allowed_ips": ["0.0.0.0/0", "::/0"], "burrow_gateway": "NL#2"}]
+  ],
+  "cleared": [
+    ["pv_a", {".type": "interface", "proto": "wireguard", "vpn_type": "burrow", "auto": "0", "ip4table": "pv_a", "ip6table": "pv_a", "burrow_country_code": "nl", "burrow_city_code": "nl-amsterdam", "burrow_ipv6": "0", "tunlink": "wan", "burrow_tunlink": "wan"}],
+    ["pv_b", {".type": "interface", "proto": "wireguard", "private_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "addresses": ["10.64.1.2/32"], "vpn_type": "burrow", "auto": "1"}]
+  ],
+  "deleted": [
+    ["pv_b", {".type": "interface", "proto": "wireguard", "private_key": "Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=", "addresses": ["10.64.1.2/32"], "vpn_type": "burrow", "auto": "1"}]
+  ]
+}

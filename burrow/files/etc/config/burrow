@@ -45,6 +45,11 @@ config globals 'globals'
 #	# Connection kind: one of the hop modes the provider offers (its
 #	# capabilities). Empty = the provider's first, its default.
 #	option hop_mode ''
+#	# What carries the tunnel's packets to the server: 'udp' (plain
+#	# WireGuard, also when empty) or one of the transports the provider
+#	# offers (its capabilities). One it does not offer keeps the instance
+#	# down; burrow never goes back to udp by itself.
+#	# option transport 'udp'
 #	# Two-letter country code and 'cc-cityslug' city code for server selection.
 #	option country_code ''
 #	option city_code ''

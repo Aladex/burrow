@@ -6,7 +6,8 @@
 // Real providers run the same suite from their own test files. The fakes
 // with a peer bound to a registration and with a device per instance
 // (fake_provider_regpeer.uc, fake_provider_devices.uc, fake_provider_bound.uc)
-// stand on the paths the suite takes only when the fixture says so.
+// stand on the paths the suite takes only when the fixture says so, and
+// fake_provider_transport.uc on the one taken for a provider with transports.
 
 'use strict';
 
@@ -104,6 +105,34 @@ function failed_alone(label, res, want) {
 	delete global.FAKE_PEER_PREREFUSAL;
 	failed_alone('a peer refused before any registration with another code fails that check, and only it', coded,
 		[ 'peer() before any registration is refused with invalid_input' ]);
+}
+
+// A provider with a transport beside plain UDP (fake_provider_transport.uc):
+// asked for the same peers over it, and each rule it breaks is named.
+{
+	const path = HERE + '/fixtures/fake_provider_transport.uc';
+	let r = suite.run(path, fixture);
+	check('a provider with a transport passes', r.fails == 0, r.failed);
+	const each_mode = (what) => map([ 'standard', 'double', 'multi' ], (m) => sprintf(what, m));
+	const other_peer = (modes) => map(modes, (m) => sprintf((m == 'multi')
+		? 'peer() for "%s" over "wrapped" uses the key and hop port of one exit endpoint'
+		: 'peer() for "%s" over "wrapped" is host, port and key of one endpoint the server lists', m));
+	for (let when in [
+		[ 'unasked', each_mode('peer() for "%s" is a valid peer') ],
+		[ 'missing', each_mode('peer() for "%s" over "wrapped" is a valid peer with its relay') ],
+		[ 'name', each_mode('peer() for "%s" over "wrapped" is a valid peer with its relay') ],
+		[ 'online', each_mode('peer() for "%s" over "wrapped" makes no network request') ],
+		[ 'undeclared', [ 'peer() refuses an undeclared transport with invalid_input' ] ],
+		// The rule of the plain call, in the form of the mode's entry.
+		[ 'other-key', other_peer([ 'standard', 'double', 'multi' ]) ],
+		[ 'other-host', [ ...other_peer([ 'standard', 'double' ]),
+			'peer() for "multi" over "wrapped" enters at an address the entry server lists' ] ],
+		[ 'other-port', other_peer([ 'standard', 'double', 'multi' ]) ] ]) {
+		global.FAKE_TRANSPORT_BREAKS = when[0];
+		let one = suite.run(path, fixture, { quiet: true });
+		failed_alone(sprintf('a transport broken one way (%s) fails its own checks, and only those', when[0]), one, when[1]);
+	}
+	delete global.FAKE_TRANSPORT_BREAKS;
 }
 
 // A service whose devices are the user's to pick: three of them on the

@@ -135,7 +135,7 @@ runtime tripwires (§18) for the routes it can observe.
 | `unregister_key(ctx, registration)` | function | yes | §8.3 |
 | `list_devices(ctx)` | function | when `device_limit` is set | §8.4 |
 | `remove_device(ctx, id)` | function | when `device_limit` is set | §8.4 |
-| `peer(ctx, server, hop_mode, entry)` | function | for a WireGuard provider | §9. The declared `capabilities.tunnel` decides which of `peer()` or `tunnel()`/`credentials()` the core calls; a module may export the other kind's names, but the core never calls them (it refuses such a call as `unsupported` without running the function) |
+| `peer(ctx, server, hop_mode, entry, transport?)` | function | for a WireGuard provider | §9 (`transport` only for a provider that declares `transports`). The declared `capabilities.tunnel` decides which of `peer()` or `tunnel()`/`credentials()` the core calls; a module may export the other kind's names, but the core never calls them (it refuses such a call as `unsupported` without running the function) |
 | `tunnel(ctx, server, hop_mode, entry)` | function | for a process-tunnel provider | §9.1 |
 | `credentials(ctx)` | function | for a process-tunnel provider | §9.1 |
 | `validate_options(opts)` | function | no | §11 |
@@ -166,9 +166,9 @@ runtime tripwires (§18) for the routes it can observe.
 
 `capabilities` is a plain object. The provider states every field. None of
 them has a default, so a missing field is a defect, not an implied "no". The
-exceptions are `servers_scope`, `tiered`, `tunnel`, `pooled`, `mtu` and
-`exclusive_devices`, added in version 2: they are optional and their absence means the default given
-below. `validate_capabilities()` checks all of them.
+exceptions are `servers_scope`, `tiered`, `tunnel`, `pooled`, `mtu`,
+`exclusive_devices` and `transports`, added in version 2: they are optional
+and their absence means the default given below. `validate_capabilities()` checks all of them.
 
 | field | type | meaning | what the core and UI do with it |
 |---|---|---|---|
@@ -182,9 +182,10 @@ below. `validate_capabilities()` checks all of them.
 | `servers_scope` | `'provider' \| 'account'`, optional (default `'provider'`) | Whose list `fetch_servers` returns. `'provider'`: the same servers for every account of the service. `'account'`: each account has its own (the generic WireGuard provider: the configurations imported into it). | `'provider'`: one list per provider, shared by all its accounts and fetched with one of them (§7). `'account'`: one list per account, fetched in that account's context. |
 | `tiered` | bool, optional (default `false`) | Whether the service's plans differ in which servers they may use. A tiered provider puts `tier` on every server (§7) and reports the account's `tier` in `account_info` (§6.5), which it must therefore have. Not with `servers_scope: 'account'`. | Each account is offered and selects only the servers its plan includes (`Server.tier <= account tier`); an account whose tier was never read gets the tier-0 servers only, and an error never widens a known tier. Without `tiered` there is no such filter, whatever fields happen to be on the servers. |
 | `pooled` | bool, optional (default `false`) | Whether a server stands for its whole location: behind its address is a pool the service balances itself, as its own apps present one location. Such a provider lists one server per city in each hop mode (`validate_servers`). | The page counts locations rather than servers (cities in a country, none on a city), offers no specific server for a new choice and shows one an instance already has pinned, so it can switch back; rotation moves between the chosen locations, and with one location there is nothing to rotate. The core selects, pins and rotates as for any provider. |
-| `tunnel` | `{ kind: 'wireguard' }` or `{ kind: 'process', engine }`, optional (default `{ kind: 'wireguard' }`) | What carries the traffic. `'wireguard'`: a WireGuard interface and peer. `'process'`: a supervised userspace engine on a TUN the core owns. `engine` names one of the engines the core drives (`contract.ENGINES`: `trusttunnel`). A process tunnel has no `key_source`, no hop mode with `entry: 'select'`, no `dns` variant `from_registration`, `ipv6: 'none'`, `device_limit: null`, no `mtu` and no `exclusive_devices`. | `'wireguard'`: everything in §8 and §9. `'process'`: the provider answers `tunnel()` and `credentials()` instead of `peer()` (§9.1); the core renders the engine's configuration from them and owns routing, the kill switch and DNS as for WireGuard. |
+| `tunnel` | `{ kind: 'wireguard' }` or `{ kind: 'process', engine }`, optional (default `{ kind: 'wireguard' }`) | What carries the traffic. `'wireguard'`: a WireGuard interface and peer. `'process'`: a supervised userspace engine on a TUN the core owns. `engine` names one of the engines the core drives (`contract.ENGINES`: `trusttunnel`). A process tunnel has no `key_source`, no hop mode with `entry: 'select'`, no `dns` variant `from_registration`, `ipv6: 'none'`, `device_limit: null`, no `mtu`, no `exclusive_devices` and no `transports`. | `'wireguard'`: everything in §8 and §9. `'process'`: the provider answers `tunnel()` and `credentials()` instead of `peer()` (§9.1); the core renders the engine's configuration from them and owns routing, the kill switch and DNS as for WireGuard. |
 | `mtu` | int 1280..1500, optional (default absent) | The MTU the service expects its WireGuard tunnels to run with. Only a WireGuard provider may state it: the MTU of a process tunnel's TUN is the core's. | An instance whose `option mtu` is empty runs with this value. The core writes it to the interface as it writes a value of the instance's own, on apply and on rotation; a value the instance has set wins, and the instance's own option is never written. The page shows it as what an empty field means, and its recommendation for the WAN never exceeds it. Once a provider stops stating it (after an upgrade), the instance's next apply removes the option. |
 | `exclusive_devices` | bool, optional (default `false`) | Whether one of the account's devices may serve only one instance at a time: the service ties a device to one tunnel (one key, one set of addresses), so two instances on one device would take each other's place. Only a WireGuard provider may state it. Every registration then names its device (`id`, §8.2). | The core never records one device id for two instances of the same account (§8.2): a first registration or renewal naming a device another instance holds is refused with `invalid_input`, given up again, and nothing reaches the interface. A renewal must answer the device it renews. Clearing or deleting an instance takes its tunnel down and its key off the interface, each step checked, before its registration is forgotten (§8.3); `remove_device` is refused with `busy` while an apply runs (§8.4). The provider reads which devices are held with `ctx.account_registrations()` (§5). A provider should declare it from its first version: when one adopts it later, the core marks each existing registration as it keeps or records it under the capability, and a registration that has passed through neither keeps the old clear and delete until it does. |
+| `transports` | non-empty array of `{ id, mode }`, optional (default absent) | What can carry the tunnel's packets to the server beside plain UDP. Only a WireGuard provider may state it. `id` matches `^[a-z][a-z0-9_-]{0,31}$`, is unique, and is the value of the instance's `option transport`; `udp` is always there and is not declared. `mode` is one of the modes of the core's relay (`contract.RELAY_MODES`): `proton-tls`, `proton-tcp`, `udp2tcp`. | The user chooses one per instance; the default is `udp`, and a provider without `transports` offers nothing else. For another one the core asks `peer()` for it and needs `relay` in the answer (§9), points the kernel's peer at a relay on the router's loopback, and keeps the server's own address beside it: the endpoint guard, the uplink, the leak check, a rotation and the status go by that one. An instance set to a transport its provider does not offer is not runnable. It never falls back to `udp`. This is asked again before every start and while the tunnel is up: a provider that stops offering the transport, or runs it in another `mode`, stops the instances that are on it. |
 | `features` | array of ids | Server feature tags this provider may put in `Server.features` (`p2p`, `streaming`, `free`, `owned`, …). | Filter chips and badges in the server list, labelled by the plugin. The core never acts on a feature. Anything that changes behaviour must be a hop mode or a capability. |
 | `options` | array of option declarations | Provider-specific UCI options (§11). | The core reads, type-checks and passes them as `ctx.options`. The plugin renders them in "provider settings". |
 
@@ -681,7 +682,7 @@ When `capabilities.device_limit` is set:
 
 ## 9. Peer
 
-### `peer(ctx, server, hop_mode, entry)` → `{ ok: true, peer }`
+### `peer(ctx, server, hop_mode, entry, transport?)` → `{ ok: true, peer }`
 
 **Offline and cheap.** Rotation and apply call it for every candidate. It
 makes no network request (the suite checks this), uses only the arguments,
@@ -697,6 +698,10 @@ goes into a `Server` record, because the server list is not secret.
   server that also carries the mode, filtered by the instance's entry
   locations). For other modes it is `null`, and a non-null entry is
   `invalid_input`.
+- `transport`: the id of the instance's transport, one the provider declares
+  in `capabilities.transports` (§4); any other is `invalid_input`. Over plain
+  UDP the argument is not passed at all, so a provider without transports
+  is called as if there were none.
 
 **Peer** (exactly these fields; anything else is refused):
 
@@ -708,6 +713,7 @@ goes into a `Server` record, because the server list is not secret.
 | `allowed_ips` | array of prefixes, non-empty | yes | Normally `0.0.0.0/0` and `::/0`. `::/0` is kept even without tunnel IPv6, so IPv6 cannot leak around the tunnel (Nord today). |
 | `preshared_key` | WireGuard key | no | |
 | `persistent_keepalive` | int | no | Default 25. |
+| `relay` | `{ host, port }`, exactly | when `transport` was passed, and only then | Where the core's relay connects to for this server: the IPv4 address, never a name nor the loopback, and the port. The other fields are the ordinary ones, `endpoint_host` and `endpoint_port` included, and follow the correspondence rule. An answer without it is refused, and nothing is written. |
 
 The core writes the peer section and stamps the interface with normalized
 values: `burrow_server` = `server.id`, country and city codes, and
@@ -842,7 +848,13 @@ that a session survives `network` and `rate_limited`.
 - **Core options stay core.** `hop_mode` and `vpn_dns` are core options whose
   value space comes from capabilities. `locations`, `fixed_server`, `mtu`,
   routing, rotation and similar have no provider prefix and mean the same for
-  every provider.
+  every provider. So does `transport`: `udp`, or an id from
+  `capabilities.transports`. A value that is neither makes the instance not
+  runnable, and a tunnel still up on another transport is taken down and kept
+  from starting at a boot, until an apply or until the option is set back to
+  the transport that tunnel was made for.
+  Changing the account to one that does not offer the transport asks for a
+  confirmation, as for a hop mode.
 
 ## 12. Provider rpc methods
 
@@ -1152,6 +1164,7 @@ as a build-only dependency.
 | 2 | Optional `capabilities.exclusive_devices` (§4) and `ctx.account_registrations()` (§5): a device serves one instance at a time, enforced when a registration is recorded (§8.2), on clear and delete (§8.3) and around `remove_device` (§8.4); a registration of such a provider names its device. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores the capability and has no `ctx.account_registrations()`, so a provider that depends on them names the core version it needs. |
 | 2 | Optional plugin members `instanceDialog` and `instanceSaved` (§13.2) and the plugin `api`'s `registration()`, `reregister()` and `onScreen()` (§13.5). Additive: a plugin without the members sees the questions and the save as before, so the version stays. An older page neither calls the members nor offers the `api` fields. |
 | 2 | Optional `apply_lock` on an rpc entry (§12): a write method which sets it to `true` runs under `APPLY_LOCK`, taken without waiting, so it answers `busy` while an apply runs and no apply starts while it runs. Additive: a provider that does not set it is unchanged, so the version stays. An older core ignores the field and runs the method without the lock, so a provider that relies on it names the core version it needs. |
+| 2 | Optional `capabilities.transports` (§4) with `peer()`'s `transport` argument and the `relay` of its answer (§9): a WireGuard tunnel over something other than plain UDP, through a relay of the core's. Additive: a provider that does not set it is called and answers as before, so the version stays. An older core ignores the capability and runs every instance over UDP, so a provider that depends on it names the core version it needs. |
 
 ## 15. What the core guarantees
 
@@ -1787,6 +1800,11 @@ The suite checks:
   the section is held to that, the refusals included;
 - that `validate_options()` accepts the options of each instance, when the
   fixture gives them per instance;
+- for a provider with `transports` (§4): that `peer()` answers every hop mode
+  over each of them, offline, with a valid `relay` and with host, port and key
+  by the correspondence rule, as for a plain call;
+  that it answers none when no transport was asked for; and that it refuses
+  an undeclared transport with `invalid_input`;
 - that undeclared and uncarried modes, a `'select'` mode without an entry,
   and an entry for a mode that takes none are all refused;
 - registration and renewal with an unchanged device set (also on a full

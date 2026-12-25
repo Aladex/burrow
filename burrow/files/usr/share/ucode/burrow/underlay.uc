@@ -56,12 +56,14 @@
 // is "is this an overlay", and the device stack is what answers it.
 //
 // ── Scope ────────────────────────────────────────────────────────────────
-// nohostroute=1 instances have no host dependency: they ride `main` on
+// Instances the user gave nohostroute=1 have no host dependency: they ride `main` on
 // purpose (the owner's external failover moves them), so they are never pinned
 // or parked by the gate. They still get the endpoint guard
 // (routing.reconcile_endpoint_guard), and the leak check (leak(), run by the
 // reconcile for every enabled instance) still takes one down whose endpoint
-// the kernel routes through a tunnel.
+// the kernel routes through a tunnel. The nohostroute burrow writes for a
+// relay (burrow.transport) is not such a word of the user's: that instance is
+// gated and pinned like any other, by the server its relay connects to.
 // A tunlink the user set is theirs and is never rewritten, but it is checked
 // like a picked one (user_pin_refusal); this module only writes a tunlink it
 // stamps itself (TUNLINK_STAMP holds what it wrote).
@@ -72,6 +74,7 @@ import { readfile, unlink } from 'fs';
 const _common = require('burrow.common');
 const _routing = require('burrow.routing');
 const _tunnel = require('burrow.tunnel');
+const _transport = require('burrow.transport');
 
 const TUNLINK_STAMP = 'burrow_tunlink';
 // A tunlink no netifd interface can carry: section names in UCI cannot hold a
@@ -136,7 +139,8 @@ function park(name, reason) {
 		st.since = time();
 	st.reason = reason;
 	write_park(name, st);
-	_common.log(name + ': waiting for an uplink — ' + reason);
+	_common.log(name + ((index(reason, _transport.REASON) == 0)
+		? ': kept down — ' + substr(reason, length(_transport.REASON)) : ': waiting for an uplink — ' + reason));
 	return st;
 }
 
@@ -400,9 +404,12 @@ function user_pin_refusal(data, pin, ep) {
 // half of the gate, shared by prepare() and the reconcile. Nothing is written.
 // `data` is a netifd dump, or null to fetch one when it is needed.
 //   { go, mode: 'nohostroute'|'user'|'managed', to, reason }
+// 'nohostroute' is the user's; one burrow wrote for a relay is no such word
+// of theirs, and that instance is 'managed' like any other. With `shut` the
+// peer itself must not run (burrow.transport refusal), whatever the uplinks.
 function decide(uci, s, data) {
 	let iface = s.interface;
-	let nohost = uci.get('network', iface, 'nohostroute') == '1';
+	let nohost = _transport.user_nohostroute(uci, iface);
 	let mode = nohost ? 'nohostroute' : (pin_owner(uci, iface) == 'user') ? 'user' : 'managed';
 	let ep = _routing.endpoint_literal(uci, iface);
 	// The leak hold comes first and binds every starter alike — the gate in
@@ -412,6 +419,9 @@ function decide(uci, s, data) {
 	let held = ep ? leak_hold(s.name, data, ep.addr) : null;
 	if (held)
 		return { go: false, mode: mode, reason: held, hold: true };
+	let shut = _transport.refusal(uci, s);
+	if (shut != null)
+		return { go: false, mode: mode, reason: shut, shut: true };
 	if (nohost)
 		return { go: true, mode: mode };
 	if (!ep)
@@ -436,6 +446,35 @@ function decide(uci, s, data) {
 		{ go: false, mode: mode, reason: no_uplink_reason(ep.addr, res) };
 }
 
+// What the relay of instance `s` is asked (burrow.transport relay_ready) before
+// the ifup that decision `d` allows: the reason to stay down, or null when the
+// relay is ready or there is none.
+function relay_wait(uci, s, d, dry) {
+	let at = _transport.server_of(uci, s.interface);
+	if (!at || at.transport == _transport.UDP)
+		return null;
+	let r = _transport.relay_ready({ instance: s.name, interface: s.interface, transport: at.transport, mode: at.mode,
+		server: { host: at.host, port: int(at.port) }, listen: at.listen, uplink: d.to, dry: !!dry });
+	return r.ready ? null : _transport.REASON + r.reason;
+}
+
+// Why the relay under instance `s`, whose tunnel is up, does not carry it, or
+// null when it does or there is none. Only asked, nothing is started: with
+// `dry`, and for the uplink the tunnel is pinned to while that is up, even if
+// another one would be picked now. netifd follows no tunlink over a relay
+// (nohostroute), so an uplink that went away is a reason as well.
+function relay_lost(uci, s, data) {
+	let at = _transport.server_of(uci, s.interface);
+	if (!at || at.transport == _transport.UDP)
+		return null;
+	let d = decide(uci, s, data);
+	let pin = (d.mode == 'managed' && !d.hold && pin_owner(uci, s.interface) == 'managed')
+		? uci.get('network', s.interface, 'tunlink') : null;
+	if (pin != null && length(filter(data.interface, (i) => i.interface == pin && i.up)))
+		d = { go: true, mode: d.mode, to: pin };
+	return d.go ? relay_wait(uci, s, d, true) : d.reason;
+}
+
 // The gate in front of every package ifup of instance `s`. Reconciles the
 // endpoint guard and the tunlink in UCI (the caller commits, and has netifd
 // load it — routing.activate_network) and answers { go, changed, reason }:
@@ -449,15 +488,31 @@ function prepare(uci, s, dry) {
 	let changed = false;
 	if (!dry && _routing.reconcile_endpoint_guard(uci, s))
 		changed = true;
+	// Whatever is answered below, a leak hold included: what must not run is
+	// not left for netifd to start.
+	if (!dry && _transport.inhibit(uci, s))
+		changed = true;
+	// Burrow's nohostroute left on a peer that has no relay would keep netifd
+	// from routing the server through the uplink picked below. A port reserved
+	// for a relay that is not wanted any more goes with it.
+	let at = _transport.server_of(uci, iface);
+	let plain = _transport.wanted(s) == _transport.UDP;
+	if (!dry && at && at.transport == _transport.UDP && _transport.release(uci, iface, !plain))
+		changed = true;
 
 	let d = decide(uci, s);
+	if (d.go) {
+		let wait = relay_wait(uci, s, d, dry);
+		if (wait != null)
+			d = { go: false, mode: d.mode, to: d.to, reason: wait };
+	}
 	if (d.hold) {
 		// Held after a leak: nothing is written, and the hold's own reason is
 		// kept, so the record the backoff is measured on survives every ask.
 		park(s.name, d.reason);
 		return { go: false, changed: changed, reason: d.reason, hold: true };
 	}
-	if (d.mode == 'nohostroute') {
+	if (d.go && d.mode == 'nohostroute') {
 		if (!dry && drop_pin(uci, iface))
 			changed = true;
 		unpark(s.name);
@@ -473,10 +528,16 @@ function prepare(uci, s, dry) {
 
 	// Parked. A real pin already in place stays: netifd keeps the tunnel down
 	// while that interface is, and brings it back through it on its own. With
-	// none, NO_UPLINK keeps every other path from starting it unpinned. A
-	// user's tunlink is left exactly as it is.
-	if (!dry && pin_owner(uci, iface) == 'none' && set_pin(uci, iface, NO_UPLINK))
-		changed = true;
+	// none, NO_UPLINK keeps every other path from starting it unpinned — and
+	// in place of a real one when the peer must not run at all, or netifd
+	// would bring that very peer up. A user's tunlink is left exactly as it
+	// is, and one waiting only for its relay is pinned to the uplink the
+	// relay will leave by.
+	if (!dry && d.mode == 'managed') {
+		if (d.to != null ? set_pin(uci, iface, d.to)
+			: (d.shut || pin_owner(uci, iface) == 'none') && set_pin(uci, iface, NO_UPLINK))
+			changed = true;
+	}
 	park(s.name, d.reason);
 	return { go: false, changed: changed, reason: d.reason };
 }
@@ -486,38 +547,43 @@ function prepare(uci, s, dry) {
 // What this module leaves in /etc/config/network when the package is removed,
 // taken back: every stamped endpoint guard (rule and rule6), every tunlink this
 // module wrote — the value its stamp records, or NO_UPLINK, which no
-// interface can ever satisfy and nothing would be left to replace — and the
-// stamps themselves. A tunlink that does not match its stamp is the user's
+// interface can ever satisfy and nothing would be left to replace —, the
+// stamps themselves, and what a relay needed of the interface (burrow.transport
+// leave). A tunlink that does not match its stamp is the user's
 // and stays.
 //
 // One step of the removal (burrow.routing uninstall), which adds everything
 // else the package wrote, commits the whole delta once and has netifd load
 // it; nothing is committed here. Returns true when something was removed.
 function uninstall_cleanup(uci) {
-	let guards = [], ifaces = [];
+	let guards = [], ifaces = [], all = [], relays = false;
 	for (let t in [ 'rule', 'rule6' ])
 		uci.foreach('network', t, function(sec) {
 			if (sec.burrow_managed == '1' && sec.burrow_role == 'endpoint_guard')
 				push(guards, sec['.name']);
 		});
 	uci.foreach('network', 'interface', function(sec) {
+		push(all, sec['.name']);
 		if (sec[TUNLINK_STAMP] != null || sec.tunlink == NO_UPLINK)
 			push(ifaces, { name: sec['.name'], tunlink: sec.tunlink, stamp: sec[TUNLINK_STAMP] });
 	});
 	for (let g in guards)
 		uci.delete('network', g);
+	for (let i in all)
+		if (_transport.leave(uci, i))
+			relays = true;
 	for (let i in ifaces) {
 		if (i.tunlink != null && (i.tunlink == NO_UPLINK || i.tunlink == i.stamp))
 			uci.delete('network', i.name, 'tunlink');
 		if (i.stamp != null)
 			uci.delete('network', i.name, TUNLINK_STAMP);
 	}
-	return length(guards) > 0 || length(ifaces) > 0;
+	return length(guards) > 0 || length(ifaces) > 0 || relays;
 }
 
 return {
 	TUNLINK_STAMP, NO_UPLINK, park_path,
-	pick, refusal, coverage, decide, prepare, leak, leak_hold, pin_owner, set_pin, drop_pin,
+	pick, refusal, coverage, decide, prepare, relay_lost, leak, leak_hold, pin_owner, set_pin, drop_pin,
 	uninstall_cleanup,
 	park_state, waiting, park, park_leak, unpark, forget_leaks, leak_backoff,
 	no_uplink_reason

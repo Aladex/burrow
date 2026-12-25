@@ -285,6 +285,35 @@ for (let f in C.CAPABILITY_FIELDS) {
 	caught('exclusive devices are refused on a process tunnel', C.validate_capabilities(proc),
 		'capabilities.exclusive_devices belongs to WireGuard providers');
 	delete proc.exclusive_devices;
+	// Transports beside plain UDP: optional, WireGuard providers only, each
+	// an id of the provider's over a mode the core's relay speaks.
+	c = copy(CAPS);
+	for (let mode in [ 'proton-tls', 'proton-tcp', 'udp2tcp' ]) {
+		c.transports = [ { id: 'stealth', mode: mode } ];
+		clean(sprintf('a transport over %s is valid', mode), C.validate_capabilities(c));
+	}
+	c.transports = [ { id: 'stealth-tls', mode: 'proton-tls' }, { id: 'tcp_2', mode: 'proton-tcp' } ];
+	clean('several transports are valid', C.validate_capabilities(c));
+	eq('a transport is found by its id', C.transport(c, 'tcp_2'), { id: 'tcp_2', mode: 'proton-tcp' });
+	eq('one that is not declared is not', [ C.transport(c, 'udp'), C.transport(c, 'proton-tcp'), C.transport(CAPS, 'tcp_2') ], [ null, null, null ]);
+	for (let bad in [
+		[ 'an empty list', [], 'capabilities.transports must be a non-empty array' ],
+		[ 'an object', { id: 'a', mode: 'udp2tcp' }, 'capabilities.transports must be a non-empty array' ],
+		[ 'a bare name', [ 'udp2tcp' ], 'capabilities.transports[0] must be an object { id, mode }' ],
+		[ 'an unknown mode', [ { id: 'a', mode: 'quic' } ], 'capabilities.transports[0].mode must be one of' ],
+		[ 'no mode', [ { id: 'a' } ], 'capabilities.transports[0].mode must be one of' ],
+		[ 'an id with a space', [ { id: 'a b', mode: 'udp2tcp' } ], 'capabilities.transports[0].id must match' ],
+		[ 'an id of two lines', [ { id: 'a\nb', mode: 'udp2tcp' } ], 'capabilities.transports[0].id must match' ],
+		[ 'the implicit id', [ { id: 'udp', mode: 'udp2tcp' } ], 'capabilities.transports[0].id "udp" is always there' ],
+		[ 'one id twice', [ { id: 'a', mode: 'udp2tcp' }, { id: 'a', mode: 'proton-tls' } ], 'capabilities.transports declares "a" twice' ]
+	]) {
+		c.transports = bad[1];
+		caught(bad[0] + ' is caught in transports', C.validate_capabilities(c), bad[2]);
+	}
+	proc.transports = [ { id: 'stealth', mode: 'proton-tls' } ];
+	caught('transports are refused on a process tunnel', C.validate_capabilities(proc),
+		'capabilities.transports belongs to WireGuard providers');
+	delete proc.transports;
 	c = copy(CAPS);
 	ok('a provider without the capability has no exclusive devices', C.exclusive_devices(c) === false);
 	c.exclusive_devices = true;
@@ -437,6 +466,31 @@ clean('a peer is valid', C.validate_peer(PEER));
 	p = copy(PEER);
 	p.endpoint_host = '2001:db8::1';
 	clean('an IPv6 endpoint literal is valid', C.validate_peer(p));
+	// Over a transport the peer says where its relay connects to; without
+	// one it says no such thing.
+	const RELAY = { host: '192.0.2.7', port: 443 };
+	p = { ...copy(PEER), relay: RELAY };
+	clean('a peer over a transport with its relay is valid', C.validate_peer(p, 'stealth'));
+	caught('a relay nobody asked for is caught', C.validate_peer(p), 'peer.relay is not a peer field');
+	caught('over udp as well', C.validate_peer(p, 'udp'), 'peer.relay is not a peer field');
+	clean('udp is the plain peer', C.validate_peer(copy(PEER), 'udp'));
+	caught('a peer without the relay the transport needs is caught', C.validate_peer(copy(PEER), 'stealth'),
+		'peer.relay must be an object { host, port }');
+	for (let bad in [
+		[ 'a name', { ...RELAY, host: 'relay.example.net' }, 'peer.relay.host' ],
+		[ 'an IPv6 address', { ...RELAY, host: '2001:db8::1' }, 'peer.relay.host' ],
+		[ 'the loopback', { ...RELAY, host: '127.0.0.53' }, 'peer.relay.host' ],
+		[ 'no address', { ...RELAY, host: '0.0.0.0' }, 'peer.relay.host' ],
+		[ 'a multicast address', { ...RELAY, host: '224.0.0.1' }, 'peer.relay.host' ],
+		[ 'a port as text', { ...RELAY, port: '443' }, 'peer.relay.port' ],
+		[ 'no port', { host: RELAY.host }, 'peer.relay.port' ],
+		[ 'port 0', { ...RELAY, port: 0 }, 'peer.relay.port' ],
+		[ 'a field of its own', { ...RELAY, sni: 'x' }, 'peer.relay.sni is not a relay field' ],
+		[ 'text', '192.0.2.7:443', 'peer.relay must be an object { host, port }' ]
+	])
+		caught(bad[0] + ' is caught in a relay', C.validate_peer({ ...copy(PEER), relay: bad[1] }, 'stealth'), bad[2]);
+	p = { ...copy(PEER), relay: RELAY, endpoint_host: 'x' };
+	caught('the ordinary fields are held to their rules all the same', C.validate_peer(p, 'stealth'), 'endpoint_host');
 }
 
 // ── registration ─────────────────────────────────────────────────────────

@@ -38,9 +38,10 @@ function dns_addresses(caps, variant, registration) {
 // Fit settings to a provider's capabilities. The hop mode defaults to the
 // first declared one and must be one the provider offers: an instance never
 // falls back from one fleet to another (a Tor or multi-hop instance must not
-// silently become a plain one). An instance with no MTU of its own runs with
-// the one the provider's service expects. Returns { ok, s, provider, caps,
-// mode } or { ok: false, runnable: false, s, error }.
+// silently become a plain one), nor from its transport to plain UDP. An
+// instance with no MTU of its own runs with the one the provider's service
+// expects. Returns { ok, s, provider, caps, mode } or { ok: false,
+// runnable: false, s, error }.
 function fit(s, provider) {
 	let caps = provider.capabilities;
 	let mode = null;
@@ -53,6 +54,15 @@ function fit(s, provider) {
 	if (!mode)
 		return { ok: false, runnable: false, s: s,
 			error: sprintf('hop mode "%s" is not offered by %s', s.hop_mode, provider.name) };
+	// The transport likewise: one the provider does not offer never becomes
+	// plain UDP, which the user turned away from.
+	if (s.transport != null && s.transport != 'udp') {
+		let t = C.transport(caps, s.transport);
+		if (!t)
+			return { ok: false, runnable: false, s: s,
+				error: sprintf('transport "%s" is not offered by %s', s.transport, provider.name) };
+		s.relay_mode = t.mode;
+	}
 	s.provider = provider.id;
 	// Whose context the instance's provider calls run in, which list it
 	// draws from (the provider's, shared by its accounts, or the account's

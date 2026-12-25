@@ -19,6 +19,7 @@
 import { readfile, unlink, mkdir, rmdir, rename, stat, lstat, realpath, lsdir, error as fs_error } from 'fs';
 const _common = require('burrow.common');
 const _tunnel = require('burrow.tunnel');
+const _transport = require('burrow.transport');
 
 // Seconds given to any `ubus` call. ubus bounds itself with -t, which is the
 // only bound available here: stock OpenWrt has no `timeout` binary, no busybox
@@ -1820,13 +1821,14 @@ function odhcpd_paid(token) {
 	return (token != null) ? paid('odhcpd', token) : whole_paid('odhcpd');
 }
 
-// The current peer endpoint of `iface` as { addr, v6 }, or null when there is
-// no peer or its endpoint is not an IP literal (a name cannot be a rule).
+// The current server of `iface` as { addr, v6 }: the server itself, also when
+// the peer points at a relay on this router (burrow.transport server_of).
+// Null when there is no peer, when it does not say where its server is, or
+// when that is not an IP literal (a name cannot be a rule).
 function endpoint_literal(uci, iface) {
-	let peer = find_peer(uci, iface);
-	let host = peer ? uci.get('network', peer, 'endpoint_host') : null;
-	let w = _common.ip_words(host);
-	return w ? { addr: host, v6: w.v6 } : null;
+	let at = _transport.server_of(uci, iface);
+	let w = at ? _common.ip_words(at.host) : null;
+	return w ? { addr: at.host, v6: w.v6 } : null;
 }
 
 function reconcile_endpoint_guard(uci, s) {

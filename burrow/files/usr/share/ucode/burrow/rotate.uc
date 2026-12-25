@@ -36,6 +36,7 @@ const load_settings = _common.load_settings,
 const cache_head = require('burrow.cache').cache_head;
 const _routing = require('burrow.routing');
 const _tunnel = require('burrow.tunnel');
+const _transport = require('burrow.transport');
 const reconcile_ipv6 = _routing.reconcile_ipv6;
 const _underlay = require('burrow.underlay');
 const _select = require('burrow.select');
@@ -104,13 +105,13 @@ function shuffle(list) {
 	return a;
 }
 
-// Exclusion key of the current peer: gateway || endpoint_host || null.
+// Exclusion key of the current peer: gateway || the server's address || null.
 // The stamped burrow_gateway is the intended key; fall back to
-// endpoint_host so a peer written without the stamp (hand-made, or a
+// the address (burrow.apply current_peer: never a relay's on this router) so a peer written without the stamp (hand-made, or a
 // restored null-gateway snapshot) still cannot be re-selected and reported
 // as a rotation. Pure/testable.
 function current_key(saved) {
-	return saved ? (saved.gateway || saved.endpoint_host || null) : null;
+	return saved ? (saved.gateway || (exists(saved, 'server') ? saved.server : saved.endpoint_host) || null) : null;
 }
 
 // Selection minus the current gateway, in random order, at most `limit` of
@@ -300,7 +301,7 @@ function rotate_inner(uci, instance) {
 		if (!gate.go)
 			// A leak hold refuses a manual rotation the same way it refuses
 			// the schedule and the watchdog; only the wording differs.
-			return { skipped: true, reason: gate.hold ? 'held after a leak' : _apply.WAITING,
+			return { skipped: true, reason: gate.hold ? 'held after a leak' : _apply.wait_label(gate.reason),
 				waiting_for_uplink: true, held: gate.hold || null, detail: gate.reason };
 	}
 
@@ -395,12 +396,13 @@ function rotate_inner(uci, instance) {
 				teardown_note(s),
 			ipv6_required: true, tunnel_down: true, restored: false };
 	}
-	// A saved peer that does not enter as configured is not put back (see
-	// apply.saved_fits_entry): the last candidate stays for the next attempt.
-	if (saved && !_apply.saved_fits_entry(saved, s, pin_id)) {
+	// A saved peer that is not what the settings ask for is not put back (see
+	// apply.saved_unfit): the last candidate stays for the next attempt.
+	let unfit = _apply.saved_unfit(saved, s, pin_id);
+	if (unfit) {
 		settle_steer_dns(uci, s);
-		return env.written ? { error: 'no working server found; the previous connection did not enter as ' +
-				'configured, so it was not restored', restored: false }
+		return env.written ? { error: 'no working server found; the previous connection ' + unfit +
+				', so it was not restored', restored: false }
 			: { error: 'no working server found; nothing was changed, the previous connection was left as it was',
 				restored: false };
 	}
@@ -414,7 +416,7 @@ function rotate_inner(uci, instance) {
 	}
 	settle_steer_dns(uci, s);
 	if (parked)
-		return { skipped: true, reason: _apply.WAITING, waiting_for_uplink: true,
+		return { skipped: true, reason: _apply.wait_label(parked), waiting_for_uplink: true,
 			detail: parked, restored: saved != null };
 	if (untried)
 		return { error: sprintf('no working server among the %d candidates the rotation\'s time budget ' +
@@ -456,6 +458,8 @@ function rotate(uci, instance, wait_ms) {
 				// A process tunnel: its own order (burrow.process rotate).
 				if (_tunnel.is_process(uci, name))
 					return require('burrow.process').rotate(uci, name);
+				if (!_apply.hold_on_disk(uci, load_settings(uci, name)))
+					return { error: _apply.HOLD_FAILED };
 				let r = rotate_inner(uci, instance);
 				restore_wan_default(snap);
 				return r;
@@ -492,6 +496,11 @@ function rotate(uci, instance, wait_ms) {
 //     uplink than before. A nohostroute instance taken down for a leak comes
 //     back once the kernel's route to its endpoint no longer goes through a
 //     tunnel — through `main`, as it always does, or nowhere (the guard).
+//
+//   * over a relay — held to more, up or down: what burrow.transport refuses is
+//     taken down and kept down, and so is a tunnel that is up, or being set up,
+//     without its relay (underlay.relay_lost). netifd never starts one by
+//     itself, so one that is down is brought up here, a boot included.
 //
 // An instance that is down for any other reason is not touched: that is the
 // watchdog's, and an instance that is merely being set up (`pending`) is
@@ -583,7 +592,7 @@ function reconcile_locked(uci, name, by, data, leaked) {
 		_underlay.unpark(name);
 		return 'inactive';
 	}
-	let nohost = uci.get('network', iface, 'nohostroute') == '1';
+	let nohost = _transport.user_nohostroute(uci, iface);
 	let owner = _underlay.pin_owner(uci, iface);
 	// Taken down for a leak, now or on an earlier tick while the lock was
 	// busy: NO_UPLINK keeps every other path from starting it unpinned.
@@ -595,6 +604,10 @@ function reconcile_locked(uci, name, by, data, leaked) {
 	}
 	if (leaked)
 		return 'leak';
+	// A peer that must not run (half a relay's, or another transport's than
+	// the settings ask for) goes down and stays down until an apply.
+	if (_apply.hold_transport(uci, s, by[iface] && (by[iface].up || by[iface].pending)) != null)
+		return 'waiting';
 	let ep = _routing.endpoint_literal(uci, iface);
 	if (!ep)
 		return 'no endpoint';
@@ -603,7 +616,20 @@ function reconcile_locked(uci, name, by, data, leaked) {
 	// owed whether the interface is down or still up on its previous one.
 	let owed = _apply.owes_activation(uci, name);
 
+	// Up, or on its way there, by a hand-run ifup for one: over a relay that is
+	// only right while the relay carries it.
+	let lost = (st && (st.up || st.pending)) ? _underlay.relay_lost(uci, s, data) : null;
+	if (lost != null) {
+		log(name + ': taking the tunnel down — ' + replace(lost, _transport.REASON, ''));
+		run([ 'ifdown', iface ]);
+		_underlay.park(name, lost);
+		return 'waiting';
+	}
 	if (st && st.up) {
+		// Up on what it is set to: nothing is left to hold. The one place that
+		// lets go of a hold, and only the file changes: the tunnel runs on.
+		if (_transport.wanted(s) == _transport.UDP && _transport.lift(uci, iface))
+			commit_pending(uci);
 		if (!nohost && owner == 'none') {
 			let res = _underlay.pick(data, ep.addr);
 			if (res.iface && _underlay.set_pin(uci, iface, res.iface)) {
@@ -622,14 +648,16 @@ function reconcile_locked(uci, name, by, data, leaked) {
 
 	// Ours to bring back: what is waiting (parked by the gate, held after a
 	// leak, a failed reload) and, for an instance we pin, a pin whose
-	// interface is gone. Whether it may come back now is the gate's own
-	// decision — the leak hold included — so the reconcile can be no more
-	// lenient than rotation, the watchdog or a manual connect.
+	// interface is gone. One burrow holds (over a relay always) is never
+	// netifd's to start, so it is ours too, until it is seen up. Whether it
+	// may come back now is the gate's own decision — the leak hold included —
+	// so the reconcile can be no more lenient than rotation, the watchdog or a
+	// manual connect.
 	let waiting = why != null;
 	let pin = uci.get('network', iface, 'tunlink');
 	let gone = !nohost && owner == 'managed' &&
 		(pin == _underlay.NO_UPLINK || !(by[pin] && by[pin].up));
-	if (!waiting && !gone && !owed)
+	if (!waiting && !gone && !owed && !_transport.held(uci, iface))
 		return 'down';
 	let d = _underlay.decide(uci, s, data);
 	if (!d.go) {
@@ -749,6 +777,10 @@ function uplink_reconcile(uci) {
 					if (uci.get('burrow', n) != null && !_tunnel.is_process(uci, n)) {
 						let s = load_settings(uci, n);
 						let c = _routing.reconcile_endpoint_guard(uci, s);
+						// And the hold on one that must not run, before the
+						// first commit of this pass (burrow.transport).
+						if (s.enabled && _transport.inhibit(uci, s))
+							c = true;
 						let ifn = _common.validate_interface(s.interface);
 						if (ifn && _routing.align_steer_tables(uci, ifn))
 							c = true;

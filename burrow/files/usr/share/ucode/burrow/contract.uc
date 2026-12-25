@@ -193,6 +193,9 @@ const PROVIDER_ID_RE = /^[a-z][a-z0-9]{1,15}$/;
 // carry '#' ('NL#85'), relay host names carry '-' and '.'.
 const SERVER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9#._:+-]{0,63}$/;
 const COUNTRY_RE = /^[a-z]{2}$/;
+// A transport's id is the value of an instance's `option transport` and names
+// nothing else, so it may carry a hyphen.
+const TRANSPORT_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 // A host name a TLS certificate is checked against: dot-separated labels of
 // letters, digits and inner dashes, at least two of them.
 const HOSTNAME_RE = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
@@ -411,6 +414,8 @@ function validate_tunnel_cap(c, out) {
 		push(out, 'capabilities.device_limit must be null for a process tunnel: it has no device slots');
 	if (c.mtu != null)
 		push(out, 'capabilities.mtu belongs to WireGuard providers; the MTU of a process tunnel\'s TUN is the core\'s');
+	if (c.transports != null)
+		push(out, 'capabilities.transports belongs to WireGuard providers; a process tunnel has a transport of its own');
 }
 
 // ── Capabilities ─────────────────────────────────────────────────────────
@@ -555,6 +560,46 @@ function validate_options_decl(list, out) {
 	}
 }
 
+// The modes the core's relay speaks: what a transport of a provider can be
+// made of. A closed list, as the engines are: a mode is code of the core's.
+const RELAY_MODES = [ 'proton-tls', 'proton-tcp', 'udp2tcp' ];
+
+// The transports a provider offers beside plain UDP, which every WireGuard
+// provider has and none declares.
+function validate_transports(list, out) {
+	if (!is_list(list) || !length(list)) {
+		push(out, 'capabilities.transports must be a non-empty array of { id, mode } when present');
+		return;
+	}
+	let seen = {};
+	for (let i, t in list) {
+		let at = sprintf('capabilities.transports[%d]', i);
+		if (type(t) != 'object') {
+			push(out, at + ' must be an object { id, mode }');
+			continue;
+		}
+		if (!matches(t.id, TRANSPORT_ID_RE))
+			push(out, at + '.id must match ' + TRANSPORT_ID_RE);
+		else if (t.id == 'udp')
+			push(out, at + '.id "udp" is always there and is not declared');
+		else if (seen[t.id])
+			push(out, 'capabilities.transports declares "' + t.id + '" twice');
+		else
+			seen[t.id] = true;
+		if (!in_list(RELAY_MODES, t.mode))
+			push(out, at + '.mode must be one of ' + join(', ', RELAY_MODES));
+	}
+}
+
+// The transport `id` of capabilities `caps`, { id, mode }, or null when they
+// declare none of that id ('udp' is never declared).
+function transport(caps, id) {
+	for (let t in ((type(caps) == 'object' && is_list(caps.transports)) ? caps.transports : []))
+		if (type(t) == 'object' && t.id == id)
+			return t;
+	return null;
+}
+
 function validate_capabilities(c) {
 	let out = [];
 	if (type(c) != 'object')
@@ -614,6 +659,8 @@ function validate_capabilities(c) {
 	// off a configuration file, a boolean) is read into the interface.
 	if (c.mtu != null && !(is_int(c.mtu) && c.mtu >= MTU_MIN && c.mtu <= MTU_MAX))
 		push(out, sprintf('capabilities.mtu must be an integer %d..%d when present', MTU_MIN, MTU_MAX));
+	if (c.transports != null)
+		validate_transports(c.transports, out);
 	if (c.login == 'none' && c.servers_need_login === true)
 		push(out, 'capabilities.servers_need_login is true but capabilities.login is "none"');
 	return out;
@@ -882,7 +929,33 @@ function validate_servers(list, caps) {
 
 // ── Peer ─────────────────────────────────────────────────────────────────
 
-function validate_peer(p) {
+// Whether `v` is an address a relay can connect to: IPv4, and a host's. The
+// relay runs on this router, so the loopback is not a server but a mistake.
+function is_relay_host(v) {
+	if (!is_ip4(v))
+		return false;
+	let first = int(split(v, '.')[0]);
+	return first > 0 && first != 127 && first < 224;
+}
+
+// Where the relay of a transport connects to.
+function validate_relay(r, out) {
+	if (type(r) != 'object') {
+		push(out, 'peer.relay must be an object { host, port }: the instance uses a transport that needs it');
+		return;
+	}
+	if (!is_relay_host(r.host))
+		push(out, 'peer.relay.host must be the IPv4 address of the server, not a name');
+	if (!is_port(r.port))
+		push(out, 'peer.relay.port must be an integer 1..65535');
+	for (let k in keys(r))
+		if (k != 'host' && k != 'port')
+			push(out, 'peer.relay.' + k + ' is not a relay field');
+}
+
+// `transport` is the id peer() was asked for, null or 'udp' for none: only a
+// peer over another one carries `relay`, and that one must.
+function validate_peer(p, transport) {
 	let out = [];
 	if (type(p) != 'object')
 		return [ 'a peer must be an object' ];
@@ -903,11 +976,14 @@ function validate_peer(p) {
 	if (p.persistent_keepalive != null &&
 	    !(is_int(p.persistent_keepalive) && p.persistent_keepalive >= 0 && p.persistent_keepalive <= 65535))
 		push(out, 'peer.persistent_keepalive must be an integer 0..65535 when present');
+	let relayed = (transport != null && transport != 'udp');
+	if (relayed)
+		validate_relay(p.relay, out);
 	// The peer is written to UCI network by the core; anything else on it is
 	// either a typo or provider data that has no business there.
 	for (let k in keys(p))
 		if (!in_list([ 'endpoint_host', 'endpoint_port', 'public_key', 'allowed_ips',
-		               'preshared_key', 'persistent_keepalive' ], k))
+		               'preshared_key', 'persistent_keepalive' ], k) && !(relayed && k == 'relay'))
 			push(out, 'peer.' + k + ' is not a peer field');
 	return out;
 }
@@ -1413,13 +1489,13 @@ function validate_device(d) {
 return {
 	CONTRACT_VERSION, REQUIRED_FUNCTIONS, OPTIONAL_FUNCTIONS, CAPABILITY_FIELDS, SERVERS_SCOPES,
 	LOGIN_TYPES, IPV6_KINDS, KEY_SOURCES, ENTRY_KINDS, OPTION_TYPES, OPTION_SCOPES,
-	DEVICE_CODE_STEPS, TUNNEL_KINDS, PROCESS_FUNCTIONS, ENGINES, TUNNEL_FIELDS,
+	DEVICE_CODE_STEPS, TUNNEL_KINDS, PROCESS_FUNCTIONS, ENGINES, TUNNEL_FIELDS, RELAY_MODES,
 	tunnel_kind, exclusive_devices, required_functions, foreign_function, engine, register_engine,
 	validate_tunnel, validate_credentials, validate_device_code_next, validate_form, encode_form,
 	RPC_ACCESS, ERROR_CODES, MAX_TEXT, MAX_RAW,
 	EXEC_ALLOW, FORBIDDEN_MODULES, FORBIDDEN_CALLS, validate_exec, validate_source,
 	validate_sources, strip_source,
-	is_ip, is_cidr, is_wg_key,
+	is_ip, is_cidr, is_wg_key, is_relay_host, transport,
 	validate_provider, validate_capabilities,
 	validate_server, validate_servers,
 	validate_peer, validate_registration,

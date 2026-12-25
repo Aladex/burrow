@@ -694,6 +694,27 @@ function run(module_or_path, fixture, opts) {
 			return r;
 		};
 		let hosts_of = function(x) { return (x.host6 != null) ? [ x.host, x.host6 ] : [ x.host ]; };
+		// The correspondence rule (docs/provider-contract.md §9) for peer `p`,
+		// whatever carries its packets.
+		let corresponds = function(what, m, exit, entry, p) {
+			let got = sprintf('%s:%d key %s', p.endpoint_host, p.endpoint_port, p.public_key);
+			if (m.entry == 'select') {
+				// Entered at the entry server, forwarded on the exit's hop port
+				// to the exit, whose key the peer carries.
+				ok(what + ' enters at an address the entry server lists',
+					length(filter(entry.endpoints, function(x) {
+						return index(hosts_of(x), p.endpoint_host) >= 0; })) > 0, [ '' + p.endpoint_host ]);
+				ok(what + ' uses the key and hop port of one exit endpoint',
+					length(filter(exit.endpoints, function(x) {
+						return x.public_key == p.public_key && x.hop_port == p.endpoint_port; })) > 0, [ got ]);
+			} else {
+				ok(what + ' is host, port and key of one endpoint the server lists',
+					length(filter(exit.endpoints, function(x) {
+						return index(hosts_of(x), p.endpoint_host) >= 0 &&
+							x.port == p.endpoint_port && x.public_key == p.public_key; })) > 0,
+					[ sprintf('%s not in %J', got, exit.endpoints) ]);
+			}
+		};
 		for (let m in caps.hop_modes) {
 			let carriers = by_mode[m.id] || [];
 			if (!ok(sprintf('hop mode "%s" is carried by at least one server', m.id), length(carriers) > 0))
@@ -728,24 +749,20 @@ function run(module_or_path, fixture, opts) {
 			// Rotation calls peer() for every candidate: it has to be offline.
 			ok(sprintf('peer() for "%s" makes no network request', m.id),
 				length(e.j.requests) == before);
-			if (m.entry == 'select') {
-				// Entered at the entry server, forwarded on the exit's hop port
-				// to the exit, whose key the peer carries.
-				ok(sprintf('peer() for "%s" enters at an address the entry server lists', m.id),
-					length(filter(entry.endpoints, function(x) {
-						return index(hosts_of(x), p.endpoint_host) >= 0; })) > 0,
-					[ sprintf('%s', p.endpoint_host) ]);
-				ok(sprintf('peer() for "%s" uses the key and hop port of one exit endpoint', m.id),
-					length(filter(exit.endpoints, function(x) {
-						return x.public_key == p.public_key && x.hop_port == p.endpoint_port; })) > 0,
-					[ sprintf('%s:%d key %s', p.endpoint_host, p.endpoint_port, p.public_key) ]);
-			} else {
-				ok(sprintf('peer() for "%s" is host, port and key of one endpoint the server lists', m.id),
-					length(filter(exit.endpoints, function(x) {
-						return index(hosts_of(x), p.endpoint_host) >= 0 &&
-							x.port == p.endpoint_port && x.public_key == p.public_key; })) > 0,
-					[ sprintf('%s:%d key %s not in %J', p.endpoint_host, p.endpoint_port, p.public_key,
-						exit.endpoints) ]);
+			corresponds(sprintf('peer() for "%s"', m.id), m, exit, entry, p);
+			// Over each transport the provider declares: a peer by the same
+			// rule, and where the relay connects to. Which endpoint of a server
+			// it is, is the provider's to pick in each call.
+			for (let tr in (caps.transports || [])) {
+				let rt = offline(sprintf('for "%s" over "%s"', m.id, tr.id),
+					function() { return provider.peer(e.I(), exit, m.id, entry, tr.id); });
+				valid(sprintf('peer() for "%s" over "%s" returns a valid result', m.id, tr.id), C.validate_result(rt));
+				if (!ok(sprintf('peer() accepts "%s" over "%s"', m.id, tr.id), rt && rt.ok === true,
+						[ sprintf('got %J', rt ? rt.error : null) ]))
+					continue;
+				valid(sprintf('peer() for "%s" over "%s" is a valid peer with its relay', m.id, tr.id),
+					C.validate_peer(rt.peer, tr.id));
+				corresponds(sprintf('peer() for "%s" over "%s"', m.id, tr.id), m, exit, entry, rt.peer);
 			}
 		}
 
@@ -771,6 +788,13 @@ function run(module_or_path, fixture, opts) {
 			}
 			if (tried)
 				break;
+		}
+		if (length(caps.transports || [])) {
+			let m0 = caps.hop_modes[0], c0 = by_mode[m0.id] || [];
+			let r0 = offline('refusing an undeclared transport', function() {
+				return provider.peer(e.I(), c0[0], m0.id, (m0.entry == 'select') ? c0[1] : null, 'no-such-transport'); });
+			ok('peer() refuses an undeclared transport with invalid_input',
+				r0 && r0.ok === false && r0.error && r0.error.code == 'invalid_input', [ sprintf('got %J', r0) ]);
 		}
 		let r = offline('refusing an undeclared hop mode', function() { return provider.peer(e.I(), servers[0], 'no_such_mode', null); });
 		ok('peer() refuses an undeclared hop mode with invalid_input',

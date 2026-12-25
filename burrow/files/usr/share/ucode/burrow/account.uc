@@ -866,6 +866,18 @@ function switch_plan(raw, from_caps, to_caps, to_codes, old_provider, new_provid
 		push(out.needs, { what: 'hop_mode', current: hop, proposed: mode.id });
 	}
 
+	// The transport was the user's way out of plain UDP: it is not dropped
+	// without asking when the new account has none of that name.
+	let transport = raw.transport || 'udp';
+	if (transport != 'udp' && !C.transport(to_caps, transport)) {
+		if (confirm.transport === 'udp') {
+			push(out.unset, 'transport');
+			push(out.notes, sprintf('the transport "%s" is not offered there; the tunnel now uses plain UDP', transport));
+		} else {
+			push(out.needs, { what: 'transport', current: transport, proposed: 'udp' });
+		}
+	}
+
 	if (raw.fixed_server != null && raw.fixed_server != '') {
 		push(out.unset, 'fixed_server');
 		push(out.notes, 'the pinned server was dropped: a server id belongs to one account\'s list');
@@ -1093,6 +1105,8 @@ function set_instance_account(uci, instance, target, opts) {
 		if (!_routing.activate_firewall() || !_routing.activate_network())
 			return fail('state', 'a firewall or network reload owed from earlier did not go through; ' +
 				'nothing was changed', { stage: 0 });
+		if (!from_process && !_apply.hold_on_disk(uci, settings))
+			return fail('state', _apply.HOLD_FAILED + '; nothing was changed', { stage: 0 });
 		// The count is checked again where the slot is taken. One that the
 		// router's own changes made stale since is asked again, out of the
 		// lock, within the same bound.

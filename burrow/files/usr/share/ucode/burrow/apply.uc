@@ -57,6 +57,10 @@ const enforce_routing = _routing.enforce,
       reconcile_ipv6 = _routing.reconcile_ipv6;
 const _underlay = require('burrow.underlay');
 const _tunnel = require('burrow.tunnel');
+const _transport = require('burrow.transport');
+
+// Defined further down.
+let reread;
 
 // Locate the managed far-end section of the interface: the WireGuard peer
 // (wireguard_<iface>) or a process tunnel's (burrowtun_<iface>).
@@ -73,15 +77,23 @@ function ensure_registration(uci, res, held) {
 const ENTRY_STAMPS = [ 'entry', 'entry_country', 'entry_city', 'entry_basis', 'entry_zone' ];
 
 // Snapshot the current peer { public_key, endpoint_host, endpoint_port,
-// preshared_key, gateway, the entry stamps, country, city, ipv6 } for
-// rollback, or null. The exit's place on the interface goes with the peer:
+// preshared_key, gateway, the entry stamps, country, city, ipv6, server,
+// transport, relay } for rollback, or null. `server` is where the peer really
+// leads and `transport` what carries it there, both null for a peer that
+// does not say (burrow.transport server_of); `relay` is what its relay is
+// written from, null over plain UDP. The exit's place on the interface goes with the peer:
 // a rollback that brought the peer back without it would leave the place of
 // the server it failed to reach, and compare the entry with that.
 function current_peer(uci, iface) {
 	let peer = find_peer(uci, iface);
 	if (!peer)
 		return null;
+	let at = _transport.server_of(uci, iface);
 	return {
+		server: at.host,
+		transport: at.transport,
+		relay: at.listen ? { transport: at.transport, mode: at.mode, host: at.host, port: at.port,
+			listen: at.listen.port } : null,
 		public_key: uci.get('network', peer, 'public_key'),
 		endpoint_host: uci.get('network', peer, 'endpoint_host'),
 		endpoint_port: uci.get('network', peer, 'endpoint_port'),
@@ -99,9 +111,11 @@ function current_peer(uci, iface) {
 	};
 }
 
-// Put a current_peer() snapshot back.
+// Put a current_peer() snapshot back, over whatever transport it was; what the
+// peer in its place needed for another one goes. A snapshot of a peer that did
+// not say where its server is cannot be put back.
 function restore_peer(uci, iface, saved) {
-	if (!saved)
+	if (!saved || (exists(saved, 'transport') && saved.transport == null))
 		return;
 	let peer = find_peer(uci, iface);
 	if (!peer)
@@ -112,6 +126,11 @@ function restore_peer(uci, iface, saved) {
 			uci.set('network', peer, k, saved[k]);
 		else if (k == 'preshared_key')
 			uci.delete('network', peer, k);
+	if (saved.relay)
+		_transport.write(uci, iface, peer, saved.relay);
+	else if (_transport.clear(uci, iface, peer))
+		// The one start of a plain peer that write_relay did not write.
+		uci.set('network', iface, 'auto', '1');
 	if (saved.gateway)
 		uci.set('network', peer, 'burrow_gateway', saved.gateway);
 	for (let k in ENTRY_STAMPS)
@@ -140,7 +159,9 @@ function restore_peer(uci, iface, saved) {
 // are not written here: burrow.registration writes them, under the
 // instance's lock, so a renewal in between cannot leave the interface with
 // the addresses of one registration and the key of another.
-function write_relay(uci, iface, server, peer, s, entry, basis, zone) {
+// `via` is what a transport other than plain UDP is written from
+// (burrow.transport write), null over plain UDP.
+function write_relay(uci, iface, server, peer, s, entry, basis, zone, via) {
 	uci.set('network', iface, 'proto', 'wireguard');
 	uci.set('network', iface, 'vpn_type', 'burrow');
 	uci.set('network', iface, 'auto', '1');
@@ -176,8 +197,13 @@ function write_relay(uci, iface, server, peer, s, entry, basis, zone) {
 	if (uci.get('network', iface, 'burrow_managed_routing') == '1')
 		uci.set('network', sec, 'route_allowed_ips', '1');
 	uci.set('network', sec, 'public_key', peer.public_key);
-	uci.set('network', sec, 'endpoint_host', peer.endpoint_host);
-	uci.set('network', sec, 'endpoint_port', '' + peer.endpoint_port);
+	if (via) {
+		_transport.write(uci, iface, sec, via);
+	} else {
+		uci.set('network', sec, 'endpoint_host', peer.endpoint_host);
+		uci.set('network', sec, 'endpoint_port', '' + peer.endpoint_port);
+		_transport.clear(uci, iface, sec);
+	}
 	// 0 is a valid answer (keepalive off); only an absent one gets the default.
 	uci.set('network', sec, 'persistent_keepalive',
 		'' + ((peer.persistent_keepalive != null) ? peer.persistent_keepalive : DEFAULT_KEEPALIVE));
@@ -243,6 +269,19 @@ function saved_fits_entry(saved, s, pin_id) {
 	return pin_id == null || saved.entry == pin_id;
 }
 
+// Why a peer saved for a rollback is not what the settings ask for now, in
+// words for "the previous connection ...", or null when it is. Over another
+// transport it is not put back either: a user who left plain UDP is not
+// returned to it because a server did not answer, nor the other way round.
+function saved_unfit(saved, s, pin_id) {
+	if (!saved)
+		return null;
+	let over = exists(saved, 'transport') ? saved.transport : _transport.UDP;
+	if (over != _transport.wanted(s))
+		return 'was not made over the transport the instance is set to';
+	return saved_fits_entry(saved, s, pin_id) ? null : 'did not enter as configured';
+}
+
 // A pinned entry that cannot be used stops a connect before anything is
 // written, as a pinned exit that cannot does: { error } for the caller, the
 // reason stamped (not for a list that could not be read, which is no fault
@@ -295,22 +334,28 @@ function build_peer(env, server) {
 		basis = e.basis;
 		zone = place ? place.zone : null;
 	}
+	let transport = _transport.wanted(s);
+	let args = [ server, s.hop_mode, entry ];
+	// Over plain UDP peer() is not told of transports at all.
+	if (transport != _transport.UDP)
+		push(args, transport);
 	let r = _instance.call(env.res.provider, 'peer',
-		{ instance: s.name, settings: s, uci: env.uci }, [ server, s.hop_mode, entry ]);
+		{ instance: s.name, settings: s, uci: env.uci }, args);
 	if (!r.ok)
 		return { error: r.error.message };
-	let problems = C.validate_peer(r.peer);
+	let problems = C.validate_peer(r.peer, transport);
 	if (length(problems))
 		return { error: 'the provider\'s peer is not usable: ' + problems[0] };
 	return { peer: r.peer, entry: entry, entry_basis: basis, entry_zone: zone };
 }
 
-// How an endpoint is shown: host:port, with an IPv6 literal in brackets.
+// How the server a provider's peer leads to is shown: host:port, with an IPv6
+// literal in brackets. Over a relay it is where the relay connects to.
 function endpoint_text(peer) {
 	if (!peer)
 		return null;
-	let h = '' + peer.endpoint_host;
-	return ((index(h, ':') >= 0) ? '[' + h + ']' : h) + ':' + peer.endpoint_port;
+	let h = '' + (peer.relay ? peer.relay.host : peer.endpoint_host);
+	return ((index(h, ':') >= 0) ? '[' + h + ']' : h) + ':' + (peer.relay ? peer.relay.port : peer.endpoint_port);
 }
 
 function instance_of(uci, iface) {
@@ -431,14 +476,32 @@ function verify_handshake(iface, seconds) {
 // provider cannot build a peer for is skipped (logged), never written.
 function connect_one(uci, iface, server, env) {
 	env.uci = uci;
+	last_park = null;
 	let b = build_peer(env, server);
 	env.peer = b.peer || null;
 	if (b.error) {
 		log(sprintf('%s: %s: %s', env.res.s.name, server.id, b.error));
 		return false;
 	}
-	write_relay(uci, iface, server, b.peer, env.res.s, b.entry, b.entry_basis, b.entry_zone);
-	uci.commit('network');
+	let via = null;
+	if (b.peer.relay) {
+		let own = _transport.claim_port(uci, iface);
+		if (!own.ok) {
+			log(sprintf('%s: %s: %s', env.res.s.name, server.id,
+				(type(own.error) == 'object') ? own.error.message : own.error));
+			return false;
+		}
+		via = { transport: env.res.s.transport, mode: env.res.s.relay_mode, host: b.peer.relay.host,
+			port: b.peer.relay.port, listen: own.port };
+	}
+	write_relay(uci, iface, server, b.peer, env.res.s, b.entry, b.entry_basis, b.entry_zone, via);
+	if (!uci.commit('network') && via) {
+		// What is on disk may still be the peer over plain UDP, and that is
+		// what an ifup would start.
+		log(sprintf('%s: %s: the connection could not be written', env.res.s.name, server.id));
+		reread(uci);
+		return false;
+	}
 	// Something of this attempt is on the interface now (a rollback that
 	// declines to restore leaves it, burrow.apply saved_fits_entry).
 	env.written = true;
@@ -449,16 +512,63 @@ function connect_one(uci, iface, server, env) {
 // error in the watchdog's sense (see service.watchdog_result_update): nothing
 // was wrong with the server, there was no way to reach it.
 const WAITING = 'waiting for an uplink';
+const HOLD_FAILED = 'the network configuration could not be written, so nothing was started';
 
 // The error an apply reports when the gate parked it. A leak hold is not
 // "waiting for an uplink" — the uplink may be fine — so it says what it is:
 // a manual connect during a leak hold is refused exactly like an automatic
 // one (the owner's rule is fail closed), and the user is told when it ends.
+// Nor is a transport that cannot run (burrow.transport REASON).
 function wait_error(reason) {
+	if (index(reason || '', _transport.REASON) == 0)
+		return 'the tunnel is kept down: ' + substr(reason, length(_transport.REASON));
 	return (index(reason || '', 'leak: ') == 0)
 		? 'held after a leak (' + substr(reason, 6) + '); the tunnel reconnects by itself ' +
 			'once its endpoint no longer routes through a tunnel and the pause has passed'
 		: WAITING + ': ' + reason;
+}
+
+// The same in the short form a skipped rotation is reported with.
+function wait_label(reason) {
+	return (index(reason || '', _transport.REASON) == 0) ? 'kept down by its transport' : WAITING;
+}
+
+// Have the file on disk say that netifd must not start the tunnel of instance
+// `s`, when it must not (burrow.transport inhibit): the first thing every
+// operation of an instance does, before any commit of its own, since each of
+// them is what a power cut may leave. False when it could not be written.
+function hold_on_disk(uci, s) {
+	if (!_transport.inhibit(uci, s))
+		return true;
+	if (uci.commit('network')) {
+		_routing.owe_network();
+		return true;
+	}
+	log(s.name + ': ' + HOLD_FAILED);
+	reread(uci);
+	return false;
+}
+
+// Take the tunnel of instance `s` down when the peer on its interface must not
+// run (burrow.transport refusal), and keep it down: the gate parks it with the
+// reason and leaves netifd nothing to start it with. `running` false when it
+// is known to be down already. The reason, or null when the peer is in order
+// and nothing was done.
+function hold_transport(uci, s, running) {
+	let iface = validate_interface(s.interface);
+	let why = iface ? _transport.refusal(uci, s) : null;
+	if (why == null)
+		return null;
+	if (running) {
+		log(s.name + ': taking the tunnel down — ' + substr(why, length(_transport.REASON)));
+		run([ 'ifdown', iface ]);
+	}
+	let changed = _underlay.prepare(uci, s).changed;
+	if (changed)
+		uci.commit('network');
+	if (changed || _routing.network_pending())
+		_routing.settle_network();
+	return why;
 }
 
 // Reconcile the IPv6 rules with the gateway that is NOW on the interface, and
@@ -628,6 +738,7 @@ function tear_down_peer(uci, iface) {
 	if (peer)
 		uci.delete('network', peer);
 	uci.delete('network', iface, 'burrow_ipv6');
+	_transport.release(uci, iface, true);
 	// No peer, no endpoint to guard.
 	let guard = _routing.reconcile_endpoint_guard(uci, { interface: iface, enabled: false });
 	uci.commit('network');
@@ -1096,6 +1207,7 @@ function stop_tunnel_keep_guards(uci, iface) {
 	for (let o in [ 'private_key', 'addresses' ])
 		if (uci.get('network', iface, o) != null)
 			uci.delete('network', iface, o);
+	_transport.leave(uci, iface);
 	uci.set('network', iface, 'auto', '0');
 	if (!uci.commit('network'))
 		return { ok: false, error: 'could not commit the network configuration' };
@@ -1104,12 +1216,12 @@ function stop_tunnel_keep_guards(uci, iface) {
 	return { ok: true };
 }
 
-function reread(uci) {
+reread = function(uci) {
 	if (type(uci.unload) == 'function') {
 		uci.unload('burrow');
 		uci.unload('network');
 	}
-}
+};
 
 // What the instance's settings are under the lock: resolved again, after
 // reread(). { ok, res } or { error } for an instance deleted meanwhile.
@@ -1326,22 +1438,24 @@ function apply_inner(uci, instance) {
 	}
 
 	// A peer that does not enter as configured (no entry for a multi-hop
-	// instance, or another entry than the pinned one) is not put back: the
-	// last candidate, entered as configured, stays for the next attempt, as
-	// a pinned exit stays when it does not answer.
-	if (saved && !saved_fits_entry(saved, s, pin_id)) {
+	// instance, or another entry than the pinned one) or was made over
+	// another transport is not put back: the last candidate, made as
+	// configured, stays for the next attempt, as a pinned exit stays when it
+	// does not answer.
+	let unfit = saved_unfit(saved, s, pin_id);
+	if (unfit) {
 		settle_ipv6(uci, s);
 		// Nothing of the configured entry got written (the provider refused
 		// every peer before that): the old peer is still the one up, and is
 		// left so rather than taken down. The status says it is not the
 		// configured entry; the next attempt tries again.
-		if (!env.written)
+		if (!env.written && _transport.refusal(uci, s) == null)
 			return { state: 'failure', restored: false,
 				error: 'could not reach any server for the current selection; nothing was changed, the previous ' +
 					'connection was left as it was' };
 		return { state: 'failure', restored: false,
-			error: 'could not reach any server for the current selection; the previous connection did not ' +
-				'enter as configured, so it was not restored' };
+			error: 'could not reach any server for the current selection; the previous connection ' + unfit +
+				', so it was not restored' };
 	}
 
 	// A rollback restores a peer that predates the requirement, so it is not
@@ -1404,6 +1518,8 @@ function catch_up_locked(uci, name) {
 	let marked = _registration.keep_marked(res, rec);
 	if (marked)
 		return { ok: false, caught_up: false, error: marked.error };
+	if (!hold_on_disk(uci, s))
+		return { ok: false, caught_up: false, error: { code: 'provider', message: HOLD_FAILED } };
 	// Before anything below reloads netifd: what the heal puts back.
 	let snap = wan_default_snapshot();
 	let out = { ok: true, caught_up: false };
@@ -1422,7 +1538,11 @@ function catch_up_locked(uci, name) {
 	// not restart a tunnel already running on its key.
 	if (rec.active_gen !== rec.gen) {
 		let up = true;
-		if (uci.get('network', iface, 'auto') != '0') {
+		// An auto 0 of burrow's own is for netifd (burrow.transport, the hold).
+		// Over a relay transport the gate is asked whatever auto says: one with
+		// no peer is not brought up, and so not activated either.
+		if (uci.get('network', iface, 'auto') != '0' || _transport.held(uci, iface) ||
+		    _transport.wanted(s) != _transport.UDP) {
 			up = out.restarted = bring_up(iface, uci);
 			if (!up && last_park) {
 				// Parked by the underlay gate: the interface comes up on the
@@ -1504,6 +1624,8 @@ function renew_registration(uci, instance, wait_ms, due_only) {
 		if (!cur.ok)
 			return { ok: false, error: { code: 'invalid_input', message: cur.error } };
 		let res = cur.res;
+		if (!_tunnel.is_process(uci, name) && !hold_on_disk(uci, res.s))
+			return { ok: false, error: { code: 'provider', message: HOLD_FAILED } };
 		if (!res.ok)
 			return { ok: false, error: { code: 'invalid_input', message: res.error } };
 		// The daemon's renewal (`due_only`) decided before it had the lock;
@@ -1549,7 +1671,15 @@ function apply(uci, instance, wait_ms) {
 		// Before anything here reloads netifd: what the heal puts back.
 		let snap = wan_default_snapshot();
 		applied = null;
+		if (!hold_on_disk(uci, load_settings(uci, name))) {
+			hold_transport(uci, load_settings(uci, name), true);
+			return { state: 'failure', error: HOLD_FAILED };
+		}
 		let res = apply_inner(uci, name);
+		// Nothing new came up: what is still there runs only if it is what the
+		// settings ask for.
+		if (type(res) == 'object' && res.state == 'failure')
+			hold_transport(uci, load_settings(uci, name), true);
 		if (type(res) == 'object' && res.state == 'success' && applied) {
 			finish_activation(applied.name, applied.gen, true);
 			if (length(applied.failed)) {
@@ -1755,6 +1885,7 @@ function disconnect(uci, instance, wait_ms) {
 			return require('burrow.process').disable(uci, name);
 		// Before anything here reloads netifd: what the heal puts back.
 		let snap = wan_default_snapshot();
+		hold_on_disk(uci, s);
 		uci.set('burrow', s.name, 'enabled', '0');
 		uci.commit('burrow');
 
@@ -1766,6 +1897,7 @@ function disconnect(uci, instance, wait_ms) {
 		uci = commit_routing(uci, routing, iface);
 
 		if (uci.get('network', iface) != null) {
+			_transport.retire(uci, iface);
 			uci.set('network', iface, 'auto', '0');
 			uci.commit('network');
 		}
@@ -1812,6 +1944,7 @@ function clear_credentials(uci, instance, wait_ms) {
 		// (burrow.process clear).
 		if (_tunnel.is_process(uci, name))
 			return require('burrow.process').clear(uci, name, cur.res);
+		hold_on_disk(uci, s);
 
 		let res = cur.res;
 		// Devices only one instance may use (contract exclusive_devices):
@@ -1839,6 +1972,7 @@ function clear_credentials(uci, instance, wait_ms) {
 				uci.delete('network', iface, 'private_key');
 				uci.delete('network', iface, 'addresses');
 				uci.delete('network', iface, _registration.IFACE_TAG);
+				_transport.leave(uci, iface);
 				// Keep the interface itself: the settings that describe it
 				// are kept as well, so leave netifd a section to bring back
 				// up — just not on boot.
@@ -1985,6 +2119,7 @@ function delete_instance(uci, name, wait_ms) {
 		// (burrow.process remove).
 		if (_tunnel.is_process(uci, name))
 			return require('burrow.process').remove(uci, name, cur.res);
+		hold_on_disk(uci, s);
 
 		// Before anything here reloads netifd: what the heal puts back.
 		let snap = wan_default_snapshot();
@@ -2023,6 +2158,8 @@ function delete_instance(uci, name, wait_ms) {
 			let guard = _routing.reconcile_endpoint_guard(uci, { interface: iface, enabled: false });
 			if (uci.get('network', iface) != null && uci.get('network', iface, 'vpn_type') == 'burrow')
 				uci.delete('network', iface);
+			else
+				_transport.leave(uci, iface);
 			uci.commit('network');
 
 			// The configuration last.
@@ -2202,11 +2339,12 @@ function uninstall(uci) {
 
 return {
 	ensure_registration, renew_registration, catch_up, owes_activation, reread, current_peer, restore_peer, write_relay,
-	build_peer, endpoint_text, bring_up, parked, WAITING, ACTIVATION_FAILED,
+	build_peer, endpoint_text, bring_up, parked, WAITING, wait_label,
+	hold_transport, hold_on_disk, HOLD_FAILED, ACTIVATION_FAILED,
 	instance_of,
 	verify_handshake, connect_one, apply, disconnect, clear_credentials,
 	tear_down_peer, saved_ipv6_capable, drop_noncompliant_peer, teardown_note,
-	mark_ipv6_unmet, pinned_entry, entry_pin_refusal, saved_fits_entry,
+	mark_ipv6_unmet, pinned_entry, entry_pin_refusal, saved_fits_entry, saved_unfit,
 	write_apply_status, read_apply_status, apply_running, apply_status_report,
 	run_apply, start_apply,
 	create_instance, delete_instance, restore_wan_default, wan_default_snapshot, stop_tunnel_keep_guards,

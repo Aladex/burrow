@@ -110,7 +110,7 @@ function uplink_wait(name) {
 }
 
 // Runtime status of one instance. Return shape:
-//   { instance, configured, enabled, fixed, interface, provider, runnable, hop_mode,
+//   { instance, configured, enabled, fixed, interface, provider, runnable, hop_mode, transport,
 //     ipv6: { mode, active, gateway_ipv6, reason },
 //     state: 'not_configured'|'disconnected'|'connecting'|'connected'|'degraded',
 //     location: { country, city }, gateway, entry, endpoint ('host:port' or null),
@@ -802,8 +802,10 @@ function status(uci, instance) {
 
 	let has_key = _tunnel.configured(uci, iface);
 	let peer = find_peer(uci, iface);
-	let endpoint_host = peer ? uci.get('network', peer, 'endpoint_host') : null;
-	let endpoint_port = peer ? uci.get('network', peer, 'endpoint_port') : null;
+	// The server itself, not a relay on this router.
+	let at = require('burrow.transport').server_of(uci, iface);
+	let endpoint_host = at ? at.host : null;
+	let endpoint_port = at ? at.port : null;
 
 	let session = session_info(uci, res);
 	let reg = registration_info(s.name, now);
@@ -833,6 +835,9 @@ function status(uci, instance) {
 		plan: plan_info(s),
 		runnable: res.ok,
 		hop_mode: s.hop_mode,
+		// As the instance is set; a connection made for another one is held
+		// down, and uplink_wait says so.
+		transport: s.transport,
 		location: {
 			country: uci.get('network', iface, 'burrow_country_code'),
 			city: uci.get('network', iface, 'burrow_city_code')

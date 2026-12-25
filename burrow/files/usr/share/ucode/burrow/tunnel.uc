@@ -246,7 +246,9 @@ function validate_profile(uci, s, caps) {
 			}
 		}
 	}
-	if (s.interface && uci.get('network', s.interface, 'nohostroute') == '1')
+	// The user's, that is: burrow's own on a WireGuard instance's interface
+	// goes with its peer before this tunnel is written (burrow.transport).
+	if (s.interface && require('burrow.transport').user_nohostroute(uci, s.interface))
 		push(out, 'nohostroute is not supported for a process tunnel: its endpoint is always routed by burrow');
 	if (s.interface && require('burrow.routing').count_user_routes(uci, s.interface, '') > 0)
 		push(out, 'routes or rules of your own on interface ' + s.interface +

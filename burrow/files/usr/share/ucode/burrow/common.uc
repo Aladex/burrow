@@ -716,6 +716,15 @@ function load_settings(uci, instance) {
 		hop_mode: validate_hop_mode(g('hop_mode', '')),
 		mode_entry: null,
 		mode_ipv6: null,
+		// What carries the packets to the server (burrow.transport): 'udp'
+		// unless the option says otherwise. Whether the provider offers it is
+		// for the provider's capabilities to say (burrow.instance fit). A
+		// value that is no transport's name is kept as something that is
+		// offered nowhere, never read as 'udp'.
+		transport: (function() {
+			let t = g('transport', 'udp');
+			return (type(t) == 'string') ? substr(replace(t, /[[:cntrl:]]/g, '?'), 0, 64) : sprintf('%J', t);
+		})(),
 		country_code: g('country_code', ''),
 		city_code: g('city_code', ''),
 		exit_mode: exit_mode,
