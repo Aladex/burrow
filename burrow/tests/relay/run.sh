@@ -211,8 +211,9 @@ link() {
 		ip link set lo up; ip addr add $S1/32 dev lo; ip addr add $S2/32 dev lo; ip addr add $4/24 dev far0; ip link set far0 up
 		ip route add default via ${3%/*}"
 	: > "/tmp/hits.$1"
-	nsx "$1" socat TCP4-LISTEN:443,fork,reuseaddr SYSTEM:"echo hit >> /tmp/hits.$1; exec cat" 2>/dev/null &
-	eval "SRV_$1=$!"
+	# In a process group of its own, which its number is kept of: $! may be a
+	# shell around it, and killing that one leaves the server at its port.
+	nsx "$1" setsid sh -c 'echo $$ > "/tmp/srv.$1"; exec socat TCP4-LISTEN:443,fork,reuseaddr SYSTEM:"echo hit >> /tmp/hits.$1; exec cat"' sh "$1" 2>/dev/null &
 }
 hits() { wc -l < "/tmp/hits.$1" | tr -d ' '; }
 echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter
@@ -532,26 +533,32 @@ fi
 # The far end takes the datagrams out again: first for a server that answers
 # them, then for WireGuard itself, where the kernel has it.
 : > /tmp/standin
-kill $SRV_wan
-wait $SRV_wan 2>/dev/null
+# held PROTO PORT STATE: the sockets in that state (0A listens, 07 is any of
+# UDP's) at that port there; the second field is a socket's own address.
+held() { nsx wan awk -v p=":$(printf %04X "$2")\$" -v s="$3" '$2 ~ p && $4 == s' "/proc/net/$1"; }
+# leaves LABEL PROTO PORT STATE: whether nobody holds it, two seconds from now
+# at the latest.
+leaves() {
+	n=0
+	while [ -n "$(held "$2" "$3" "$4")" ] && [ $n -lt 40 ]; do
+		n=$((n + 1))
+		/bin/sleep 0.05
+	done
+	is "$1" "$(held "$2" "$3" "$4")" ''
+}
+kill -TERM "-$(cat /tmp/srv.wan)"
+leaves 'the first server leaves its port to the far end' tcp 443 0A
 nsx wan /tmp/farend serve 443 51820 &
-# In a process group of its own, to end all of it: $! may be a shell around it,
-# and each datagram gets a child that holds the port as well.
-nsx wan setsid sh -c 'echo $$ > /tmp/echo.pid; exec socat UDP4-RECVFROM:51820,fork SYSTEM:cat' 2>/dev/null &
+# Each datagram gets a child that holds the port as well. Its answer is not what
+# it was sent, so that no echo on the way can pass for it.
+nsx wan setsid sh -c 'echo $$ > /tmp/echo.pid; exec socat UDP4-RECVFROM:51820,fork SYSTEM:"sed s/hello/answer/"' 2>/dev/null &
 U=$!
 /bin/sleep 0.2
 rel ready server=$S1 uplink=wan >/dev/null
-is 'a datagram goes to a UDP server behind the far end, and back' "$(talk)" hello
+is 'a datagram goes to a UDP server behind the far end, and back' "$(talk)" answer
 kill -TERM "-$(cat /tmp/echo.pid)"
 wait $U 2>/dev/null
-# 51820 is CA6C there; the second field is the socket's own address.
-held() { nsx wan awk '$2 ~ /:CA6C$/' /proc/net/udp; }
-n=0
-while [ -n "$(held)" ] && [ $n -lt 40 ]; do
-	n=$((n + 1))
-	/bin/sleep 0.05
-done
-is 'and that server leaves its port to WireGuard' "$(held)" ''
+leaves 'and that server leaves its port to WireGuard' udp 51820 07
 restart
 if ! command -v wg >/dev/null 2>&1; then
 	echo 'skip WireGuard through the relay: no wg'
