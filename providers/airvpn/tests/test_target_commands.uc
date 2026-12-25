@@ -172,17 +172,18 @@ for (let workflow in [ 'build.yml', 'feed.yml' ]) {
 		match(refresh, /PROVIDERS = \[[^\]]*'airvpn'/) != null);
 }
 
-// Run the release workflow's own version comparison against a synthetic core
-// and provider. The current development core is deliberately below the first
-// compatible release; only a release tag is refused then.
+// Run the release's own version check against a synthetic core and provider.
 {
 	let yml = readfile(PKG + '/../../.github/workflows/build.yml') || '';
-	let m = match(yml, /\n( *)(core=\$\(sed [^\n]*\n(.*\n)*?) *exit "\$bad"/);
+	// The release job runs scripts/check-tag-version.sh, run here as it is.
+	let script = PKG + '/../../scripts/check-tag-version.sh';
+	let gated = index(yml, 'run: sh scripts/check-tag-version.sh "$GITHUB_REF_NAME"') >= 0;
 	let release_check = function(core, min) {
-		let snippet = m ? replace(m[2], regexp('(^|\n)' + m[1], 'g'), '$1') : 'exit 9\n';
-		let sh = sprintf('d=$(mktemp -d) || exit 9\ntrap \'rm -rf "$d"\' EXIT\ncd "$d" && mkdir -p burrow providers/x && ' +
-			'printf "PKG_VERSION:=%s\\n" > burrow/Makefile && printf "CORE_MIN_VERSION:=%s\\n" > providers/x/Makefile || exit 9\n' +
-			'bad=0\n%s\necho "bad=$bad"\n', core, min, snippet);
+		let sh = sprintf('d=$(mktemp -d) || exit 9\ntrap \'rm -rf "$d"\' EXIT\n' +
+			'mkdir -p "$d/scripts" "$d/burrow" "$d/providers/x" "$d/luci-app-burrow" "$d/relay" && cp "%s" "$d/scripts/" || exit 9\n' +
+			'for p in burrow providers/x luci-app-burrow relay; do printf "PKG_VERSION:=%s\\n" > "$d/$p/Makefile"; done\n' +
+			'printf "CORE_MIN_VERSION:=%s\\n" >> "$d/providers/x/Makefile"\n' +
+			'sh "$d/scripts/check-tag-version.sh" "v%s"\necho "bad=$?"\n', script, core, min, core);
 		let p = popen('sh -c ' + "'" + replace(sh, /'/g, "'\\''") + "' 2>/dev/null", 'r');
 		let out = p ? p.read('all') : '';
 		if (p)
@@ -190,7 +191,7 @@ for (let workflow in [ 'build.yml', 'feed.yml' ]) {
 		return trim(out);
 	};
 	ok('package: the release gate refuses an older core and accepts the minimum',
-		m != null && release_check('0.3.2', '0.4.0') == 'bad=1' && release_check('0.4.0', '0.4.0') == 'bad=0' &&
+		gated && release_check('0.3.2', '0.4.0') == 'bad=1' && release_check('0.4.0', '0.4.0') == 'bad=0' &&
 		release_check('0.10.0', '0.4.0') == 'bad=0',
 		[ release_check('0.3.2', '0.4.0'), release_check('0.4.0', '0.4.0'), release_check('0.10.0', '0.4.0') ]);
 }

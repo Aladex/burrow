@@ -53,6 +53,16 @@ jobs:
           sh -n scripts/feeds-mirror.sh
           timeout -k 10 120 sh scripts/test-feeds-update.sh
           timeout -k 10 120 sh scripts/test-feeds-mirror.sh
+      - name: Relay packaging and feed tests
+        run: |
+          for f in scripts/relay-*.sh scripts/feed-index.sh scripts/test-relay-*.sh scripts/test-feed-index.sh \
+                   scripts/check-tag-version.sh scripts/test-check-tag-version.sh \
+                   scripts/check-published-version.sh scripts/test-check-published-version.sh; do
+            sh -n "$f"
+          done
+          for t in relay-arches relay-binaries relay-packages feed-index check-tag-version check-published-version; do
+            timeout -k 10 120 sh "scripts/test-$t.sh"
+          done
       - name: Validate all JSON
         run: |
           fail=0
@@ -247,6 +257,39 @@ jobs:
             mount --bind /usr/bin/bash /bin/sh &&
             exec env UCODE="$1" UCODE_EXTRA_L="$2" timeout -k 10 300 sh burrow/tests/engine/run.sh' \
             sh "$UCODE_DIR/build/ucode" "$UCODE_DIR/build/*.so"
+      # The relay of a WireGuard instance as a real process: the core starts it
+      # as its user, in namespaces of the test's own, under the routes and
+      # rules burrow and netifd make. It runs twice, with a stand-in and with
+      # the program itself. Under sudo there is no Go on PATH, where the test
+      # would skip the second run and still pass: the program is built first
+      # and handed over, and both runs are looked for in what the test said.
+      # socat, nft and wg came with the guard table step above; a row the test
+      # skips all the same is raised as a warning of the run.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: relay/go.sum
+      - name: Relay in a real kernel (network namespaces)
+        run: |
+          OUT="$RUNNER_TEMP/burrow-relay" sh relay/build.sh
+          # Ubuntu's awk is a link through /etc/alternatives, which the test's
+          # fresh root does not have: point it at the program itself.
+          sudo ln -sfn "$(readlink -f /usr/bin/awk)" /usr/bin/awk
+          log="$RUNNER_TEMP/relay-kernel.log"
+          rc=0
+          # bash over /bin/sh, as above. The log is meant to be the runner's
+          # own file, written from outside sudo.
+          # shellcheck disable=SC2024
+          sudo unshare --mount --propagation private sh -c '
+            mount --bind /usr/bin/bash /bin/sh &&
+            exec env UCODE="$1" UCODE_EXTRA_L="$2" RELAY="$3" timeout -k 10 300 sh burrow/tests/relay/run.sh' \
+            sh "$UCODE_DIR/build/ucode" "$UCODE_DIR/build/*.so" "$RUNNER_TEMP/burrow-relay" > "$log" 2>&1 || rc=$?
+          cat "$log"
+          sed -n 's/^skip /::warning::skipped: /p' "$log"
+          [ "$rc" -eq 0 ] || exit "$rc"
+          for which in standin program; do
+            grep -qx "== $which ==" "$log" || { echo "the relay test did not run its $which half" >&2; exit 1; }
+          done
       - name: Build libubox and the same ucode with uloop
         run: |
           # burrow-service runs on uloop; how it answers SIGTERM is only seen
@@ -282,14 +325,49 @@ jobs:
           LD_LIBRARY_PATH="$UBOX_PREFIX/lib" ULOOP_UCODE="$UCODE_DIR/build-uloop" \
             timeout -k 10 300 sh burrow/tests/service-stop.sh
 
+  relay:
+    name: Relay (vet, tests, race detector)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: relay/go.sum
+      - run: sh scripts/relay-check.sh
+
+  # burrow-relay is built here, once per Go target of relay/architectures, and
+  # the SDK jobs only package the result: its Go is newer than the SDK's, and
+  # both flavours ship the same binaries.
+  relay-binaries:
+    name: Build the relay binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: relay/go.sum
+      - run: sh scripts/relay-binaries.sh "$RUNNER_TEMP/relay-bin"
+      # Not named burrow-*, which the release takes its files by.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: relay-binaries
+          path: ${{ runner.temp }}/relay-bin/
+          if-no-files-found: error
+
   build-packages:
     name: Build packages (${{ matrix.flavor }})
     runs-on: ubuntu-24.04
+    needs: relay-binaries
     # Up to about 27 minutes for the whole job, measured when the feeds came
     # from git.openwrt.org (about 4 from the mirrors), plus at most 10 for
-    # feeds that have to be fetched again (feeds-update.sh, 600 s): 37, and
-    # 45 leaves 8 minutes over.
-    timeout-minutes: 45
+    # feeds that have to be fetched again (feeds-update.sh, 600 s): 37. The
+    # relay adds one package build per architecture, about 10 s each, 6
+    # minutes for them all on a fast machine; 60 leaves room for a slow one.
+    timeout-minutes: 60
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once: a package is added by adding a line
@@ -302,14 +380,16 @@ jobs:
       EXPECTED_DEPENDS: |
         burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
         burrow:users=burrowtun:burrowtun
-        burrow-proton=libc burrow
+        burrow-proton=libc burrow>=0.5.0
         burrow-nord=libc burrow
-        burrow-mullvad=libc burrow
+        burrow-mullvad=libc burrow>=0.5.0
         burrow-airvpn=libc burrow>=0.4.0
         burrow-wireguard=libc burrow
         burrow-adguard=libc burrow>=0.3.2 trusttunnel-client kmod-tun ip-full nftables
         burrow-adguard:conflicts=trusttunnel
-        luci-app-burrow=libc luci-base burrow
+        burrow-relay=libc burrow>=0.5.0
+        burrow-relay:users=burrowrelay:burrowrelay
+        luci-app-burrow=libc luci-base burrow>=0.5.0
     strategy:
       # One flavour failing must not cancel the other: each is its own verdict.
       fail-fast: false
@@ -321,6 +401,10 @@ jobs:
             release: "25.12"
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: relay-binaries
+          path: ${{ runner.temp }}/relay-bin
 
       - name: Prepare host tools and the SDK
         run: |
@@ -344,6 +428,7 @@ jobs:
             echo "release version: $VER"
             BASE=https://downloads.openwrt.org/releases/$VER/targets/x86/64
           fi
+          echo "OPENWRT_URL=${BASE%/targets/x86/64}" >> "$GITHUB_ENV"
           # The archive name and its hash come off the same sha256sums line,
           # and the download is checked against it.
           SUMS=$($DL "$BASE/sha256sums") || { echo "could not fetch $BASE/sha256sums" >&2; exit 1; }
@@ -413,7 +498,7 @@ jobs:
           sh "$GITHUB_WORKSPACE/scripts/feeds-mirror.sh" feeds.conf.default
           sh "$GITHUB_WORKSPACE/scripts/feeds-update.sh" 600 packages luci
           rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-mullvad package/burrow-airvpn \
-            package/burrow-wireguard package/burrow-adguard
+            package/burrow-wireguard package/burrow-adguard package/burrow-relay
           cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
           cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton
           cp -r "$GITHUB_WORKSPACE/providers/nord" package/burrow-nord
@@ -421,6 +506,8 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/providers/airvpn" package/burrow-airvpn
           cp -r "$GITHUB_WORKSPACE/providers/wireguard" package/burrow-wireguard
           cp -r "$GITHUB_WORKSPACE/providers/adguard" package/burrow-adguard
+          # Packaged by the relay steps below, not by the compile line here.
+          cp -r "$GITHUB_WORKSPACE/relay" package/burrow-relay
           # Stamp the current upstream client version into the copy being
           # packaged (never the checkout). The script always exits 0 and
           # falls back to the committed constant; its log line says which.
@@ -475,7 +562,24 @@ jobs:
           # switch on this invocation, not a property of the Makefiles.
           make package/burrow/compile package/burrow-proton/compile package/burrow-nord/compile package/burrow-mullvad/compile \
             package/burrow-airvpn/compile package/burrow-wireguard/compile package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
-      # Exactly one package per name, the name read from the package itself
+      # burrow-relay is the one package with machine code, one for each
+      # architecture of relay/architectures. A release that publishes an
+      # architecture the table does not name fails here.
+      - name: Check the relay's architecture table against the release
+        run: |
+          curl -fsSL --http1.1 --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 --max-time 120 \
+            -o "$RUNNER_TEMP/architectures.html" "$OPENWRT_URL/packages/"
+          sh "$GITHUB_WORKSPACE/scripts/relay-arches.sh" check < "$RUNNER_TEMP/architectures.html"
+      # The binaries of the relay-binaries job, packaged as they are: the
+      # script compares the file inside every package with the one built.
+      - name: Package the relay for every architecture
+        run: |
+          (cd "$RUNNER_TEMP/relay-bin" && sha256sum -c SHA256SUMS)
+          sh "$GITHUB_WORKSPACE/scripts/relay-packages.sh" \
+            "$SDKDIR" "$RUNNER_TEMP/relay-bin" "$RUNNER_TEMP/relay-packages"
+
+      # Exactly one package per name (burrow-relay: per architecture), the name
+      # read from the package itself
       # (the apk file name pattern burrow-*.apk also matches
       # burrow-proton-*.apk), and a Depends field equal to EXPECTED_DEPENDS.
       # `if-no-files-found: error` on the upload below is satisfied by a
@@ -487,8 +591,10 @@ jobs:
       - name: Check the package set, its Depends, users and conflicts
         run: |
           export APK="$SDKDIR/staging_dir/host/bin/apk"
-          printf '%s\n' "$EXPECTED_DEPENDS" | sh "$GITHUB_WORKSPACE/scripts/check-packages.sh" \
-            "$SDKDIR/bin/packages" "${{ matrix.flavor }}"
+          relay_arches=$(sh "$GITHUB_WORKSPACE/scripts/relay-arches.sh" supported | tr '\n' ' ')
+          printf '%s\nburrow-relay:arches=%s\n' "$EXPECTED_DEPENDS" "$relay_arches" |
+            sh "$GITHUB_WORKSPACE/scripts/check-packages.sh" \
+              "$SDKDIR/bin/packages" "${{ matrix.flavor }}" "$RUNNER_TEMP/relay-packages"
       # An apk build produces .apk files, an opkg build .ipk — one of the two
       # patterns matches nothing in each flavour, so the pair is checked as a
       # whole: an empty total is the error, not one empty half.
@@ -504,7 +610,7 @@ jobs:
     name: Publish GitHub release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    needs: [static, eslint, ucode, build-packages]
+    needs: [static, eslint, ucode, relay, build-packages]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
@@ -515,32 +621,8 @@ jobs:
           pattern: burrow-*
           merge-multiple: true
           path: dist
-      # A tag names the version every package carries: v0.1.0 releases only
-      # packages whose Makefiles say PKG_VERSION:=0.1.0.
       - name: Check the tag against the package versions
-        run: |
-          want="${GITHUB_REF_NAME#v}"
-          bad=0
-          for mk in burrow/Makefile providers/*/Makefile luci-app-burrow/Makefile; do
-            have=$(sed -n 's/^PKG_VERSION:=//p' "$mk")
-            if [ "$have" != "$want" ]; then
-              echo "$mk has PKG_VERSION $have, the tag says $want" >&2
-              bad=1
-            fi
-          done
-          # A provider that needs a newer core than the one released with it
-          # (its CORE_MIN_VERSION) would install beside a core that refuses
-          # it.
-          core=$(sed -n 's/^PKG_VERSION:=//p' burrow/Makefile)
-          for mk in providers/*/Makefile; do
-            min=$(sed -n 's/^CORE_MIN_VERSION:=//p' "$mk")
-            [ -n "$min" ] || continue
-            if [ "$(printf '%s\n%s\n' "$min" "$core" | sort -V | head -n 1)" != "$min" ]; then
-              echo "$mk needs the core at $min or later, the release's core is $core" >&2
-              bad=1
-            fi
-          done
-          exit "$bad"
+        run: sh scripts/check-tag-version.sh "$GITHUB_REF_NAME"
       - name: Create the release with package artifacts
         env:
           GH_TOKEN: ${{ github.token }}

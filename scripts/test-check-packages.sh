@@ -33,10 +33,11 @@ check() {
 }
 
 # ipk <dir> <name> <depends> [<field: value>...]
+# ARCH=<arch> makes a package of one architecture; the default is `all`.
 ipk() {
 	d=$1 name=$2 deps=$3
 	shift 3
-	p="$work/build.$name"
+	p="$work/build.$name.${ARCH:-all}"
 	rm -rf "$p"
 	mkdir -p "$p/control" "$p/data"
 	{
@@ -44,20 +45,21 @@ ipk() {
 		echo "Version: 1.0.0-r1"
 		[ -n "$deps" ] && echo "Depends: $deps"
 		for f in "$@"; do echo "$f"; done
-		echo "Architecture: all"
+		echo "Architecture: ${ARCH:-all}"
 	} > "$p/control/control"
 	echo "2.0" > "$p/debian-binary"
 	(cd "$p/control" && tar -czf ../control.tar.gz ./control)
 	(cd "$p/data" && tar -czf ../data.tar.gz .)
 	mkdir -p "$d"
-	(cd "$p" && tar -czf "$d/${name}_1.0.0-r1_all.ipk" ./debian-binary ./data.tar.gz ./control.tar.gz)
+	(cd "$p" && tar -czf "$d/${name}_1.0.0-r1_${ARCH:-all}.ipk" ./debian-binary ./data.tar.gz ./control.tar.gz)
 }
 
 # apkpkg <dir> <name> <depends, ! for a conflict> [<rusers>]
+# ARCH=<arch> as above; the default is `noarch`.
 apkpkg() {
 	d=$1 name=$2 deps=$3 rusers=${4:-}
 	mkdir -p "$d"
-	f="$d/$name-1.0.0-r1.apk"
+	f="$d/$name-1.0.0-r1${ARCH:+_$ARCH}.apk"
 	: > "$f"
 	{
 		echo "info:"
@@ -74,7 +76,7 @@ apkpkg() {
 				esac
 			done
 		fi
-		echo "  arch: noarch"
+		echo "  arch: ${ARCH:-noarch}"
 		echo "paths:"
 		echo "  - name: lib/apk/packages"
 		echo "    files: # 1 items"
@@ -264,6 +266,169 @@ apkpkg "$d" burrow-adguard 'burrow>=0.2.2 !trusttunnel<2 libc trusttunnel-client
 runv apk "$d" "$VEXPECT"
 [ $? -ne 0 ] && grep -q -- 'trusttunnel<2' "$work/out"
 check 'apk: a conflict with some versions only is not that, and is named' $?
+
+# ── a package built once per architecture ──
+# The relay is the one package with machine code: the same name several times,
+# once for every architecture listed for it, and each the same in all else.
+AEXPECT='burrow=libc curl
+relay=libc burrow
+relay:users=r:r
+relay:arches=mips_24kc x86_64'
+# relay <opkg|apk> <dir> <arch> [<depends> [<users>]]
+relay() {
+	if [ "$1" = opkg ]; then
+		ARCH=$3 ipk "$2" relay "${4:-libc, burrow}" ${5-"Require-User: r:r"}
+	else
+		ARCH=$3 apkpkg "$2" relay "${4:-libc burrow}" ${5-r:r}
+	fi
+}
+base() {
+	if [ "$1" = opkg ]; then ipk "$2" burrow 'libc, curl'; else apkpkg "$2" burrow 'libc curl'; fi
+}
+for fmt in opkg apk; do
+	d="$work/$fmt-arches"
+	base $fmt "$d"
+	relay $fmt "$d" mips_24kc
+	relay $fmt "$d" x86_64
+	run $fmt "$d" "$AEXPECT"
+	check "$fmt: one package for each listed architecture passes" $?
+	grep -q '^relay: burrow libc  *on 2 architectures' "$work/out"
+	check "$fmt: and is said in one line" $?
+
+	d="$work/$fmt-arch-missing"
+	base $fmt "$d"
+	relay $fmt "$d" x86_64
+	run $fmt "$d" "$AEXPECT"
+	[ $? -ne 0 ] && grep -q 'missing: no relay package for mips_24kc' "$work/out"
+	check "$fmt: a listed architecture without its package fails, by name" $?
+
+	d="$work/$fmt-arch-extra"
+	base $fmt "$d"
+	relay $fmt "$d" mips_24kc
+	relay $fmt "$d" x86_64
+	relay $fmt "$d" sparc
+	run $fmt "$d" "$AEXPECT"
+	[ $? -ne 0 ] && grep -q "unexpected: .* architecture 'sparc'" "$work/out"
+	check "$fmt: an architecture that is not listed fails" $?
+
+	d="$work/$fmt-arch-twice"
+	base $fmt "$d"
+	relay $fmt "$d" mips_24kc
+	relay $fmt "$d" x86_64
+	relay $fmt "$d/again" x86_64 # the helpers set d
+	run $fmt "$work/$fmt-arch-twice" "$AEXPECT"
+	[ $? -ne 0 ] && grep -q 'duplicated: relay (x86_64) built twice' "$work/out"
+	check "$fmt: one architecture built twice fails" $?
+
+	d="$work/$fmt-arch-noarch"
+	base $fmt "$d"
+	relay $fmt "$d" mips_24kc
+	relay $fmt "$d" x86_64
+	relay $fmt "$d" ''
+	run $fmt "$d" "$AEXPECT"
+	[ $? -ne 0 ] && grep -q "unexpected: .* architecture '\(all\|noarch\)'" "$work/out"
+	check "$fmt: an architecture-independent build of it fails" $?
+
+	d="$work/$fmt-arch-depends"
+	base $fmt "$d"
+	relay $fmt "$d" mips_24kc
+	relay $fmt "$d" x86_64 'libc'
+	run $fmt "$d" "$AEXPECT"
+	[ $? -ne 0 ] && grep -q 'depends: relay (x86_64) declares' "$work/out"
+	check "$fmt: the Depends of every architecture are checked" $?
+
+	d="$work/$fmt-arch-users"
+	base $fmt "$d"
+	relay $fmt "$d" mips_24kc '' ''
+	relay $fmt "$d" x86_64
+	run $fmt "$d" "$AEXPECT"
+	[ $? -ne 0 ] && grep -q 'users: relay (mips_24kc) declares' "$work/out"
+	check "$fmt: and so are its users" $?
+
+	d="$work/$fmt-arch-unlisted"
+	if [ $fmt = opkg ]; then ARCH=x86_64 ipk "$d" burrow 'libc, curl'; else ARCH=x86_64 apkpkg "$d" burrow 'libc curl'; fi
+	run $fmt "$d" 'burrow=libc curl'
+	[ $? -ne 0 ] && grep -q "architecture: burrow is 'x86_64'" "$work/out"
+	check "$fmt: a package with no architectures listed must be independent of them" $?
+
+	# The relay's packages are kept apart from the others.
+	two="$work/$fmt-dirs"
+	base $fmt "$two/bin"
+	relay $fmt "$two/relay" mips_24kc
+	relay $fmt "$two/relay" x86_64
+	printf '%s\n' "$AEXPECT" | APK="$work/apk" sh "$here/check-packages.sh" "$two/bin" $fmt "$two/relay" > "$work/out" 2>&1
+	check "$fmt: packages of a second directory are part of the set" $?
+	printf '%s\n' "$AEXPECT" | APK="$work/apk" sh "$here/check-packages.sh" "$two/bin" $fmt "$two/absent" > "$work/out" 2>&1
+	[ $? -eq 2 ] && grep -q 'no such directory' "$work/out"
+	check "$fmt: a second directory that is not there is refused" $?
+
+	# A feed with a directory for each architecture.
+	per="$work/$fmt-archdirs"
+	relay $fmt "$per/mips_24kc" mips_24kc
+	relay $fmt "$per/x86_64" x86_64
+	only='relay=libc burrow
+relay:users=r:r
+relay:arches=mips_24kc x86_64
+relay:archdirs=yes'
+	run $fmt "$per" "$only"
+	check "$fmt: each build in the directory of its architecture passes" $?
+	mv "$per/mips_24kc" "$per/mipsel_24kc"
+	run $fmt "$per" "$only"
+	[ $? -ne 0 ] && grep -q 'misplaced: relay (mips_24kc)' "$work/out"
+	check "$fmt: a build in another architecture's directory fails" $?
+done
+run opkg "$work/opkg-ok" "$EXPECT
+nobody:arches=x86_64"
+[ $? -eq 2 ]
+check 'stdin: architectures for a package with no Depends line are refused' $?
+
+# Every listed architecture is looked for, not only one end of the list.
+THREE='relay=libc burrow
+relay:users=r:r
+relay:arches=mips_24kc riscv64_generic x86_64'
+for fmt in opkg apk; do
+	for gone in mips_24kc riscv64_generic x86_64; do
+		d="$work/$fmt-without-$gone"
+		for arch in mips_24kc riscv64_generic x86_64; do
+			[ "$arch" = "$gone" ] || relay $fmt "$work/$fmt-without-$gone" "$arch"
+		done
+		run $fmt "$work/$fmt-without-$gone" "$THREE"
+		[ $? -ne 0 ] && [ "$(grep -c '^missing:' "$work/out")" -eq 1 ] && grep -q "missing: no relay package for $gone " "$work/out"
+		check "$fmt: of three listed architectures the missing $gone is named" $?
+	done
+done
+
+# A list of architectures that says nothing, or says one thing twice, is a
+# mistake of whoever wrote it, not an expectation to check against.
+run opkg "$work/opkg-arches" 'burrow=libc curl
+relay=libc burrow
+relay:users=r:r
+relay:arches='
+[ $? -eq 2 ] && grep -q 'relay:arches lists no architecture' "$work/out"
+check 'stdin: an empty list of architectures is refused' $?
+run opkg "$work/opkg-ok" "$EXPECT
+burrow:arches=   "
+[ $? -eq 2 ] && grep -q 'burrow:arches lists no architecture' "$work/out"
+check 'stdin: and one of blanks alone' $?
+run opkg "$work/opkg-arches" 'burrow=libc curl
+relay=libc burrow
+relay:users=r:r
+relay:arches=mips_24kc x86_64 mips_24kc'
+[ $? -eq 2 ] && grep -q 'relay:arches lists mips_24kc twice' "$work/out"
+check 'stdin: an architecture listed twice is refused' $?
+run opkg "$work/opkg-arches" "$AEXPECT
+relay:arches=x86_64"
+[ $? -eq 2 ] && grep -q 'relay:arches is given twice' "$work/out"
+check 'stdin: a second list for one package is refused' $?
+
+# The last line counts with no newline after it.
+printf '%s\n%s' "$AEXPECT" 'nord=libc burrow' |
+	APK="$work/apk" sh "$here/check-packages.sh" "$work/opkg-arches" opkg > "$work/out" 2>&1
+[ $? -eq 1 ] && grep -q 'missing: no nord package' "$work/out"
+check 'stdin: a last line without a newline is read' $?
+printf '%s' 'burrow=libc curl' |
+	APK="$work/apk" sh "$here/check-packages.sh" "$work/opkg-dirs/bin" opkg > "$work/out" 2>&1
+check 'stdin: also when it is the only one' $?
 
 [ "$fails" -eq 0 ] && echo "ALL CHECK-PACKAGES TESTS PASSED" || echo "FAILURES: $fails"
 exit "$fails"

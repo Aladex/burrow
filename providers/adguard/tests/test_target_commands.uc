@@ -158,21 +158,25 @@ function vercmp(a, b) {
 	let yml = readfile(PKG + '/../../.github/workflows/build.yml') || '';
 	ok('package: the build checks that minimum in the package it builds',
 		min != null && index(yml, 'burrow-adguard=libc burrow>=' + min + ' trusttunnel-client kmod-tun ip-full nftables') >= 0);
-	// The release job's check, run as it is on a tree whose core is below
-	// a provider's minimum, and on one whose core is not.
-	let m = match(yml, /\n( *)(core=\$\(sed [^\n]*\n(.*\n)*?) *exit "\$bad"/);
+	// The release job runs scripts/check-tag-version.sh: it is run here as it
+	// is, on a tree whose core is below a provider's minimum and on one whose
+	// core is not.
+	let script = PKG + '/../../scripts/check-tag-version.sh';
+	let gated = index(yml, 'run: sh scripts/check-tag-version.sh "$GITHUB_REF_NAME"') >= 0;
 	let release_check = function(core, min) {
-		let snippet = m ? replace(m[2], regexp('(^|\n)' + m[1], 'g'), '$1') : 'exit 9\n';
-		let sh = sprintf('d=$(mktemp -d) || exit 9\ntrap \'rm -rf "$d"\' EXIT\ncd "$d" && mkdir -p burrow providers/x && ' +
-			'printf "PKG_VERSION:=%s\\n" > burrow/Makefile && printf "CORE_MIN_VERSION:=%s\\n" > providers/x/Makefile || exit 9\n' +
-			'bad=0\n%s\necho "bad=$bad"\n', core, min, snippet);
+		let sh = sprintf('d=$(mktemp -d) || exit 9\ntrap \'rm -rf "$d"\' EXIT\n' +
+			'mkdir -p "$d/scripts" "$d/burrow" "$d/providers/x" "$d/luci-app-burrow" "$d/relay" && cp "%s" "$d/scripts/" || exit 9\n' +
+			'for p in burrow providers/x luci-app-burrow relay; do printf "PKG_VERSION:=%s\\n" > "$d/$p/Makefile"; done\n' +
+			'printf "CORE_MIN_VERSION:=%s\\n" >> "$d/providers/x/Makefile"\n' +
+			'sh "$d/scripts/check-tag-version.sh" "v%s"\necho "bad=$?"\n', script, core, min, core);
 		let p = popen('sh -c ' + "'" + replace(sh, /'/g, "'\\''") + "' 2>/dev/null", 'r');
-		let out = p.read('all');
-		p.close();
+		let out = p ? p.read('all') : '';
+		if (p)
+			p.close();
 		return trim(out);
 	};
 	ok('package: and a release is refused with a core below a provider\'s minimum, not otherwise',
-		m != null && release_check('0.2.2', '0.3.0') == 'bad=1' && release_check('0.3.0', '0.3.0') == 'bad=0' &&
+		gated && release_check('0.2.2', '0.3.0') == 'bad=1' && release_check('0.3.0', '0.3.0') == 'bad=0' &&
 		release_check('0.10.0', '0.3.0') == 'bad=0', [ release_check('0.2.2', '0.3.0'), release_check('0.3.0', '0.3.0'),
 		release_check('0.10.0', '0.3.0') ]);
 	// The engine's feed is taken at one commit, named in full: a branch, a

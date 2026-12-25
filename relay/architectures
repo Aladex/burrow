@@ -1,0 +1,69 @@
+# OpenWrt package architecture -> the Go build of burrow-relay that runs on it.
+#
+#   <architecture> <build> <GOARCH> [GO...=value ...]
+#   <architecture> none <why there is no build>
+#
+# Read by relay/Makefile and scripts/relay-arches.sh. Architectures with one
+# build name share one binary. It covers what OpenWrt 24.10 and 25.12 publish;
+# the workflows fail when a release publishes one that is not named here.
+#
+# A wrong line is a program that dies on the router, so each choice rests on
+# Go's documented minimum CPU (go.dev/wiki/MinimumRequirements,
+# go.dev/wiki/GoArm) and on how OpenWrt itself builds for the architecture.
+
+# 64-bit ARM: ARMv8.0 is Go's baseline and every one of these.
+aarch64_cortex-a53         arm64               arm64    GOARM64=v8.0
+aarch64_cortex-a72         arm64               arm64    GOARM64=v8.0
+aarch64_cortex-a76         arm64               arm64    GOARM64=v8.0
+aarch64_generic            arm64               arm64    GOARM64=v8.0
+
+# 32-bit ARM. Go runs on ARMv5 and later; GOARM=6 needs a VFP unit, GOARM=7
+# needs VFPv3 (the 16 registers of the -d16 variants are enough).
+arm_arm926ej-s             armv5               arm      GOARM=5
+arm_xscale                 armv5               arm      GOARM=5
+arm_arm1176jzf-s_vfp       armv6               arm      GOARM=6
+arm_cortex-a5_vfpv4        armv7               arm      GOARM=7
+arm_cortex-a7_neon-vfpv4   armv7               arm      GOARM=7
+arm_cortex-a7_vfpv4        armv7               arm      GOARM=7
+arm_cortex-a8_vfpv3        armv7               arm      GOARM=7
+arm_cortex-a9_neon         armv7               arm      GOARM=7
+arm_cortex-a9_vfpv3-d16    armv7               arm      GOARM=7
+arm_cortex-a15_neon-vfpv4  armv7               arm      GOARM=7
+# The two without a unit in their name have none to rely on: OpenWrt builds
+# them soft-float.
+arm_cortex-a7              armv7-softfloat     arm      GOARM=7,softfloat
+arm_cortex-a9              armv7-softfloat     arm      GOARM=7,softfloat
+arm_fa526                  none ARMv4, and Go supports ARMv5 and later
+armeb_xscale               none big-endian ARM, for which Go has no port
+
+# x86. The Geode and other old boards have no SSE2: software floating point
+# runs on a Pentium MMX or later.
+i386_pentium4              386-sse2            386      GO386=sse2
+i386_pentium-mmx           386-softfloat       386      GO386=softfloat
+x86_64                     amd64               amd64    GOAMD64=v1
+
+# MIPS. Go needs MIPS32r1, which covers the older mips32 cores too. OpenWrt
+# builds without a floating point unit, so none of these may use one.
+mips_24kc                  mips-softfloat      mips     GOMIPS=softfloat
+mips_4kec                  mips-softfloat      mips     GOMIPS=softfloat
+mips_mips32                mips-softfloat      mips     GOMIPS=softfloat
+mipsel_24kc                mipsle-softfloat    mipsle   GOMIPS=softfloat
+mipsel_24kc_24kf           mipsle-softfloat    mipsle   GOMIPS=softfloat
+mipsel_74kc                mipsle-softfloat    mipsle   GOMIPS=softfloat
+mipsel_mips32              mipsle-softfloat    mipsle   GOMIPS=softfloat
+mips64_mips64r2            mips64-softfloat    mips64   GOMIPS64=softfloat
+mips64_octeonplus          mips64-softfloat    mips64   GOMIPS64=softfloat
+mips64el_mips64r2          mips64le-softfloat  mips64le GOMIPS64=softfloat
+
+# PowerPC. Go has no 32-bit port, and its big-endian 64-bit one needs POWER8,
+# which the e5500 is not.
+powerpc_464fp              none 32-bit PowerPC, for which Go has no port
+powerpc_8548               none 32-bit PowerPC, for which Go has no port
+powerpc64_e5500            none Go's big-endian ppc64 needs POWER8, and an e5500 is older
+
+# RISC-V: the RVA20 profile, which the 64-bit boards OpenWrt supports have.
+riscv64_riscv64            riscv64             riscv64  GORISCV64=rva20u64
+riscv64_generic            riscv64             riscv64  GORISCV64=rva20u64
+
+# LoongArch: Go documents LA364 and later.
+loongarch64_generic        loong64             loong64

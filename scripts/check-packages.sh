@@ -5,10 +5,19 @@
 # expected set, and the users it has the package manager add and the
 # packages it conflicts with equal to theirs (none unless given).
 #
-# Usage: check-packages.sh <bin/packages> <opkg|apk>
+# A package is independent of the architecture (`all`, apk's `noarch`) unless
+# its architectures are listed: then it is expected exactly once for each of
+# them, and nothing else. A list that is empty, names one twice or is given in
+# two lines is refused.
+#
+# Usage: check-packages.sh <bin/packages> <opkg|apk> [<directory>...]
 #   with one "<name>=<dep> <dep> ..." line per package on stdin, and for a
 #   package that has them a "<name>:users=<user spec> ..." line (USERID, as
-#   the Makefile writes it) and a "<name>:conflicts=<package> ..." line.
+#   the Makefile writes it), a "<name>:conflicts=<package> ..." line and a
+#   "<name>:arches=<architecture> ..." line. With "<name>:archdirs=yes" each
+#   of its builds must lie in a directory named after its architecture, as in
+#   a feed that has one directory for each.
+#   Further directories hold more packages of the same set.
 #   APK=path/to/apk names the apk-tools binary for the apk flavour.
 #
 # A versioned dependency (a Makefile's EXTRA_DEPENDS) is read as
@@ -42,9 +51,12 @@ APK=${APK:-apk}
 case "$FMT" in
 opkg) ext=ipk ;;
 apk)  ext=apk ;;
-*)    echo "usage: $0 <bin/packages> <opkg|apk>, with <name>=<depends> lines on stdin" >&2; exit 2 ;;
+*)    echo "usage: $0 <bin/packages> <opkg|apk> [<directory>...], with <name>=<depends> lines on stdin" >&2; exit 2 ;;
 esac
-[ -d "$BIN" ] || { echo "no such directory: $BIN" >&2; exit 2; }
+shift 2
+for d in "$BIN" "$@"; do
+	[ -d "$d" ] || { echo "no such directory: $d" >&2; exit 2; }
+done
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/burrow-check-packages.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -54,6 +66,14 @@ pkg_name() {
 	case "$FMT" in
 	opkg) tar -xzOf "$1" ./control.tar.gz | tar -xzOf - ./control | sed -n 's/^Package: //p' ;;
 	apk)  "$APK" adbdump "$1" | awk '/^paths:/ { exit } /^  name: / { print $2; exit }' ;;
+	esac
+}
+
+# The architecture it is built for.
+pkg_arch() {
+	case "$FMT" in
+	opkg) tar -xzOf "$1" ./control.tar.gz | tar -xzOf - ./control | sed -n 's/^Architecture: //p' ;;
+	apk)  "$APK" adbdump "$1" | awk '/^paths:/ { exit } /^  arch: / { print $2; exit }' ;;
 	esac
 }
 
@@ -114,14 +134,27 @@ pkg_users() {
 
 names=''
 extra=''
-while read -r line; do
+# A last line without a newline counts as well.
+while read -r line || [ -n "$line" ]; do
 	[ -n "$line" ] || continue
 	key=${line%%=*}
 	vals=${line#*=}
 	case "$key" in
-	*:users|*:conflicts)
+	*:users|*:conflicts|*:arches|*:archdirs)
+		# A list of architectures is often generated: one that came out empty
+		# must not read as nothing to expect.
+		case "$key: $extra " in
+		*:arches:*" $key "*) echo "$key is given twice" >&2; exit 2 ;;
+		esac
 		extra="$extra $key"
-		printf '%s\n' $vals | sort > "$tmp/expect.${key%%:*}.${key#*:}" ;;
+		list=$tmp/expect.${key%%:*}.${key#*:}
+		printf '%s\n' $vals | sort > "$list"
+		case "$key" in
+		*:arches)
+			grep -q . "$list" || { echo "$key lists no architecture" >&2; exit 2; }
+			twice=$(uniq -d "$list" | head -n 1)
+			[ -z "$twice" ] || { echo "$key lists $twice twice" >&2; exit 2; } ;;
+		esac ;;
 	*:*) echo "unknown expectation: $key" >&2; exit 2 ;;
 	*)
 		names="$names $key"
@@ -137,58 +170,92 @@ for key in $extra; do
 	esac
 done
 for name in $names; do
-	: > "$tmp/got.$name"
 	for k in users conflicts; do
 		[ -f "$tmp/expect.$name.$k" ] || : > "$tmp/expect.$name.$k"
-		: > "$tmp/got.$name.$k"
 	done
 done
 
+# Whether architectures were listed for a name, and one of them is $2.
+listed() { [ -f "$tmp/expect.$1.arches" ]; }
+independent=all
+[ "$FMT" = apk ] && independent=noarch
+
+# Every package is one build: its name, or for a name with architectures its
+# name and architecture, is its key.
 fail=0
-for f in $(find "$BIN" -type f -name "*.$ext" | sort); do
+for f in $(find "$BIN" "$@" -type f -name "*.$ext" | sort); do
 	name=$(pkg_name "$f") || { echo "unreadable $ext: $f" >&2; fail=1; continue; }
 	[ -n "$name" ] || { echo "no package name in $f" >&2; fail=1; continue; }
 	case " $names " in
 	*" $name "*) ;;
 	*) echo "unexpected: $f is package '$name', which is not expected" >&2; fail=1; continue ;;
 	esac
-	if [ -f "$tmp/file.$name" ]; then
-		echo "duplicated: $name built twice: $(cat "$tmp/file.$name") and $f" >&2
+	arch=$(pkg_arch "$f")
+	if listed "$name"; then
+		if ! grep -qxF -- "$arch" "$tmp/expect.$name.arches"; then
+			echo "unexpected: $f is $name for the architecture '$arch', which is not listed" >&2
+			fail=1
+			continue
+		fi
+		key=$name.$arch
+		label="$name ($arch)"
+	else
+		if [ "$arch" != "$independent" ]; then
+			echo "architecture: $name is '$arch', not '$independent' ($f)" >&2
+			fail=1
+		fi
+		key=$name
+		label=$name
+	fi
+	if [ -f "$tmp/file.$key" ]; then
+		echo "duplicated: $label built twice: $(cat "$tmp/file.$key") and $f" >&2
 		fail=1
 		continue
 	fi
-	echo "$f" > "$tmp/file.$name"
-	pkg_depends "$f" | sort > "$tmp/got.$name" || { echo "unreadable Depends in $f" >&2; fail=1; }
-	pkg_conflicts "$f" | sort > "$tmp/got.$name.conflicts" || { echo "unreadable conflicts in $f" >&2; fail=1; }
+	echo "$f" > "$tmp/file.$key"
+	if [ -f "$tmp/expect.$name.archdirs" ]; then
+		dir=${f%/*}
+		[ "${dir##*/}" = "$arch" ] || { echo "misplaced: $label is $f, not in a directory named $arch" >&2; fail=1; }
+	fi
+	pkg_depends "$f" | sort > "$tmp/got" || { echo "unreadable Depends in $f" >&2; fail=1; }
+	pkg_conflicts "$f" | sort > "$tmp/got.conflicts" || { echo "unreadable conflicts in $f" >&2; fail=1; }
 	if ! pkg_users "$f" "$name" > "$tmp/users"; then
 		echo "unreadable $ext files, so its users are unknown: $f" >&2
 		fail=1
 	fi
-	sort "$tmp/users" > "$tmp/got.$name.users"
-done
+	sort "$tmp/users" > "$tmp/got.users"
 
-for name in $names; do
-	if [ ! -f "$tmp/file.$name" ]; then
-		echo "missing: no $name package ($ext) under $BIN" >&2
-		fail=1
-		continue
-	fi
-	if ! diff -u "$tmp/expect.$name" "$tmp/got.$name" > "$tmp/diff.$name"; then
-		echo "depends: $name declares (- expected, + built):" >&2
-		sed 's/^/    /' "$tmp/diff.$name" >&2
+	# What a package declares, said once for a name, however many builds.
+	said=$name
+	listed "$name" && said="$name on $(grep -c . "$tmp/expect.$name.arches") architectures"
+	if ! diff -u "$tmp/expect.$name" "$tmp/got" > "$tmp/diff"; then
+		echo "depends: $label declares (- expected, + built):" >&2
+		sed 's/^/    /' "$tmp/diff" >&2
 		fail=1
 	else
-		echo "$name: $(tr '\n' ' ' < "$tmp/got.$name")"
+		echo "$name: $(tr '\n' ' ' < "$tmp/got")${said#"$name"}" >> "$tmp/said"
 	fi
 	for k in users conflicts; do
-		if ! diff -u "$tmp/expect.$name.$k" "$tmp/got.$name.$k" > "$tmp/diff.$name.$k"; then
-			echo "$k: $name declares (- expected, + built):" >&2
-			sed 's/^/    /' "$tmp/diff.$name.$k" >&2
+		if ! diff -u "$tmp/expect.$name.$k" "$tmp/got.$k" > "$tmp/diff"; then
+			echo "$k: $label declares (- expected, + built):" >&2
+			sed 's/^/    /' "$tmp/diff" >&2
 			fail=1
-		elif [ -s "$tmp/got.$name.$k" ]; then
-			echo "$name: $k $(tr '\n' ' ' < "$tmp/got.$name.$k")"
+		elif [ -s "$tmp/got.$k" ]; then
+			echo "$name: $k $(tr '\n' ' ' < "$tmp/got.$k")" >> "$tmp/said"
 		fi
 	done
+done
+[ ! -f "$tmp/said" ] || awk '!seen[$0]++' "$tmp/said"
+
+for name in $names; do
+	if listed "$name"; then
+		for arch in $(cat "$tmp/expect.$name.arches"); do
+			[ -f "$tmp/file.$name.$arch" ] || { echo "missing: no $name package for $arch ($ext) under $BIN $*" >&2; fail=1; }
+		done
+	elif [ ! -f "$tmp/file.$name" ]; then
+		echo "missing: no $name package ($ext) under $BIN" >&2
+		fail=1
+	fi
 done
 
 [ "$fail" -eq 0 ] && echo "package set, Depends, users and conflicts as expected"

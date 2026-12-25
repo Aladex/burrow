@@ -74,7 +74,8 @@ const FLOOR = [
 	'/../files/usr/share/ucode/burrow/alloc.uc', '/../files/usr/share/ucode/burrow/engine.uc',
 	'/../files/usr/share/ucode/burrow/engine/trusttunnel.uc', '/../files/usr/share/ucode/burrow/status.uc',
 	'/../files/usr/share/rpcd/ucode/burrow.uc', '/../files/usr/bin/burrow-service', '/../files/usr/libexec/burrow-publish',
-	'/../files/usr/share/ucode/burrow/tun.uc', '/../files/usr/libexec/burrow-tun'
+	'/../files/usr/share/ucode/burrow/tun.uc', '/../files/usr/libexec/burrow-tun',
+	'/../files/usr/share/ucode/burrow/relay.uc'
 ];
 const SH_FLOOR = [
 	'/../files/etc/init.d/burrow', '/../files/etc/init.d/burrow-tunnel', '/../files/etc/hotplug.d/iface/95-burrow',

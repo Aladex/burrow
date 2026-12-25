@@ -29,17 +29,46 @@ on:
   workflow_dispatch:
 
 jobs:
+  # burrow-relay is built here, once per Go target of relay/architectures, and
+  # the SDK jobs only package the result: its Go is newer than the SDK's, and
+  # both flavours ship the same binaries. Everything else needs this job, so
+  # what it refuses is never published: a tag that is not the packages'
+  # version, and a relay that fails what CI asks of it.
+  relay-binaries:
+    name: Check and build the relay binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag against the package versions
+        if: github.ref_type == 'tag'
+        run: sh scripts/check-tag-version.sh "$GITHUB_REF_NAME"
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: relay/go.sum
+      - run: sh scripts/relay-check.sh
+      - run: sh scripts/relay-binaries.sh "$RUNNER_TEMP/relay-bin"
+      # Not named burrow-*, which the release takes its files by.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: relay-binaries
+          path: ${{ runner.temp }}/relay-bin/
+          if-no-files-found: error
+
   build:
     name: Build ${{ matrix.flavor }} feed
+    needs: relay-binaries
     # Tag/dispatch only (no untrusted PRs). The SDK stays in the workspace,
     # not a persistent cache, and the last step deletes the signing keys and
     # the SDK whatever the outcome, so the keys never outlive the job.
     runs-on: ubuntu-24.04
     # Up to about 27 minutes for the whole job, measured when the feeds came
     # from git.openwrt.org (about 4 from the mirrors), plus at most 10 for
-    # feeds that have to be fetched again (feeds-update.sh, 600 s): 37, and
-    # 45 leaves 8 minutes over.
-    timeout-minutes: 45
+    # feeds that have to be fetched again (feeds-update.sh, 600 s): 37. The
+    # relay adds one package build per architecture, about 10 s each, 6
+    # minutes for them all on a fast machine; 60 leaves room for a slow one.
+    timeout-minutes: 60
     env:
       # The package set this repository ships and what each package must
       # declare at runtime, stated once (the same statement as build.yml):
@@ -52,14 +81,16 @@ jobs:
       EXPECTED_DEPENDS: |
         burrow=libc ca-bundle curl ip kmod-wireguard openssl-util rpcd rpcd-mod-ucode ucode ucode-mod-fs ucode-mod-math ucode-mod-ubus ucode-mod-uci ucode-mod-uloop wireguard-tools
         burrow:users=burrowtun:burrowtun
-        burrow-proton=libc burrow
+        burrow-proton=libc burrow>=0.5.0
         burrow-nord=libc burrow
-        burrow-mullvad=libc burrow
+        burrow-mullvad=libc burrow>=0.5.0
         burrow-airvpn=libc burrow>=0.4.0
         burrow-wireguard=libc burrow
         burrow-adguard=libc burrow>=0.3.2 trusttunnel-client kmod-tun ip-full nftables
         burrow-adguard:conflicts=trusttunnel
-        luci-app-burrow=libc luci-base burrow
+        burrow-relay=libc burrow>=0.5.0
+        burrow-relay:users=burrowrelay:burrowrelay
+        luci-app-burrow=libc luci-base burrow>=0.5.0
     strategy:
       # One flavour failing must not cancel the other: each is its own verdict.
       fail-fast: false
@@ -71,6 +102,10 @@ jobs:
             release: "25.12"
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: relay-binaries
+          path: ${{ runner.temp }}/relay-bin
 
       - name: Download the x86/64 SDK
         run: |
@@ -91,6 +126,7 @@ jobs:
             echo "release version: $VER"
             BASE=https://downloads.openwrt.org/releases/$VER/targets/x86/64
           fi
+          echo "OPENWRT_URL=${BASE%/targets/x86/64}" >> "$GITHUB_ENV"
           # The archive name and its hash come off the same sha256sums line,
           # and the download is checked against it.
           SUMS=$($DL "$BASE/sha256sums") || { echo "could not fetch $BASE/sha256sums" >&2; exit 1; }
@@ -185,7 +221,7 @@ jobs:
           sh "$GITHUB_WORKSPACE/scripts/feeds-mirror.sh" feeds.conf.default
           sh "$GITHUB_WORKSPACE/scripts/feeds-update.sh" 600 packages luci
           rm -rf package/burrow package/burrow-proton package/burrow-nord package/burrow-mullvad package/burrow-airvpn \
-            package/burrow-wireguard package/burrow-adguard
+            package/burrow-wireguard package/burrow-adguard package/burrow-relay
           cp -r "$GITHUB_WORKSPACE/burrow" package/burrow
           cp -r "$GITHUB_WORKSPACE/providers/proton" package/burrow-proton
           cp -r "$GITHUB_WORKSPACE/providers/nord" package/burrow-nord
@@ -193,6 +229,8 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/providers/airvpn" package/burrow-airvpn
           cp -r "$GITHUB_WORKSPACE/providers/wireguard" package/burrow-wireguard
           cp -r "$GITHUB_WORKSPACE/providers/adguard" package/burrow-adguard
+          # Packaged by the relay steps below, not by the compile line here.
+          cp -r "$GITHUB_WORKSPACE/relay" package/burrow-relay
           # Stamp the current upstream client version into the copy being
           # packaged (never the checkout). The script always exits 0 and
           # falls back to the committed constant; its log line says which.
@@ -229,7 +267,24 @@ jobs:
           make package/burrow/compile package/burrow-proton/compile package/burrow-nord/compile package/burrow-mullvad/compile \
             package/burrow-airvpn/compile package/burrow-wireguard/compile package/burrow-adguard/compile package/luci-app-burrow/compile NO_DEPS=1 V=s
 
-      # Exactly one package per name, the name read from the package itself
+      # burrow-relay is the one package with machine code, one for each
+      # architecture of relay/architectures. A release that publishes an
+      # architecture the table does not name fails here.
+      - name: Check the relay's architecture table against the release
+        run: |
+          curl -fsSL --http1.1 --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 --max-time 120 \
+            -o "$RUNNER_TEMP/architectures.html" "$OPENWRT_URL/packages/"
+          sh "$GITHUB_WORKSPACE/scripts/relay-arches.sh" check < "$RUNNER_TEMP/architectures.html"
+      # The binaries of the relay-binaries job, packaged as they are: the
+      # script compares the file inside every package with the one built.
+      - name: Package the relay for every architecture
+        run: |
+          (cd "$RUNNER_TEMP/relay-bin" && sha256sum -c SHA256SUMS)
+          sh "$GITHUB_WORKSPACE/scripts/relay-packages.sh" \
+            "$SDKDIR" "$RUNNER_TEMP/relay-bin" "$RUNNER_TEMP/relay-packages"
+
+      # Exactly one package per name (burrow-relay: per architecture), the name
+      # read from the package itself
       # (the apk file name pattern burrow-*.apk also matches
       # burrow-proton-*.apk), and a Depends field equal to EXPECTED_DEPENDS.
       # A feed indexed and signed from a set missing one of them, or carrying
@@ -238,31 +293,35 @@ jobs:
       - name: Check the package set and its Depends
         run: |
           export APK="$SDKDIR/staging_dir/host/bin/apk"
-          printf '%s\n' "$EXPECTED_DEPENDS" | sh "$GITHUB_WORKSPACE/scripts/check-packages.sh" \
-            "$SDKDIR/bin/packages" "${{ matrix.flavor }}"
+          relay_arches=$(sh "$GITHUB_WORKSPACE/scripts/relay-arches.sh" supported | tr '\n' ' ')
+          printf '%s\nburrow-relay:arches=%s\n' "$EXPECTED_DEPENDS" "$relay_arches" |
+            sh "$GITHUB_WORKSPACE/scripts/check-packages.sh" \
+              "$SDKDIR/bin/packages" "${{ matrix.flavor }}" "$RUNNER_TEMP/relay-packages"
 
+      # packages/<flavor>/ is the one directory every router has in its feed
+      # line. For apk it holds the relay too, the files named after their
+      # architecture. For opkg the relay is beside it, in a directory and an
+      # index for each architecture: packages/opkg-relay/<arch>/.
       - name: Collect and sign the feed
         run: |
-          OUT="$GITHUB_WORKSPACE/feed-out/packages/${{ matrix.flavor }}"
-          mkdir -p "$OUT"
-          find "$SDKDIR/bin/packages" -name '*burrow*' -exec cp {} "$OUT/" \;
-          ls -la "$OUT"
-          cd "$OUT"
-          if [ "${{ matrix.flavor }}" = "opkg" ]; then
-            PATH="$GITHUB_WORKSPACE/$SDKDIR/staging_dir/host/bin:$PATH" MKHASH=mkhash \
-              "$GITHUB_WORKSPACE/$SDKDIR/scripts/ipkg-make-index.sh" . > Packages
-            gzip -fk Packages
-            "$GITHUB_WORKSPACE/$SDKDIR/staging_dir/host/bin/usign" -S -m Packages \
-              -s "$GITHUB_WORKSPACE/$SDKDIR/key-build" -x Packages.sig
-          else
-            "$GITHUB_WORKSPACE/$SDKDIR/staging_dir/host/bin/apk" mkndx \
-              --root "$GITHUB_WORKSPACE/$SDKDIR" \
-              --keys-dir "$GITHUB_WORKSPACE/$SDKDIR" \
-              --allow-untrusted \
-              --sign "$GITHUB_WORKSPACE/$SDKDIR/private-key.pem" \
-              --output packages.adb *.apk
-          fi
+          sh "$GITHUB_WORKSPACE/scripts/feed-index.sh" "${{ matrix.flavor }}" "$SDKDIR" \
+            "$GITHUB_WORKSPACE/feed-out/packages" \
+            "$SDKDIR/bin/packages" "$RUNNER_TEMP/relay-packages"
           find "$GITHUB_WORKSPACE/feed-out" -type f
+
+      # The package sets once more, where a router will find them: opkg's
+      # common directory without the relay, and each directory beside it with
+      # the relay of that architecture alone.
+      - name: Check the opkg feed's directories
+        if: matrix.flavor == 'opkg'
+        run: |
+          feed="$GITHUB_WORKSPACE/feed-out/packages"
+          printf '%s\n' "$EXPECTED_DEPENDS" | grep -v '^burrow-relay[=:]' |
+            sh "$GITHUB_WORKSPACE/scripts/check-packages.sh" "$feed/opkg" opkg
+          relay_arches=$(sh "$GITHUB_WORKSPACE/scripts/relay-arches.sh" supported | tr '\n' ' ')
+          { printf '%s\n' "$EXPECTED_DEPENDS" | grep '^burrow-relay[=:]'
+            printf 'burrow-relay:arches=%s\nburrow-relay:archdirs=yes\n' "$relay_arches"; } |
+            sh "$GITHUB_WORKSPACE/scripts/check-packages.sh" "$feed/opkg-relay" opkg
 
       - uses: actions/upload-artifact@v7
         with:
@@ -290,6 +349,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      # The script says why, and refuses whatever it cannot read.
+      - name: Never publish 0.4.1 again in this layout
+        run: sh scripts/check-published-version.sh
       - uses: actions/download-artifact@v8
         with:
           pattern: feed-*
