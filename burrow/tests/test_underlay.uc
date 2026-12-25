@@ -528,8 +528,8 @@ function env_of(uci, name) {
 	let src = function(rel) { return readfile(getenv('PVT_TESTS') + '/../' + rel) || ''; };
 	let daemon = src('files/usr/bin/burrow-service');
 	ok('P3 daemon: every tick runs the reconcile', index(daemon, '_rotate.uplink_reconcile()') >= 0);
-	ok('P3 daemon: and skips watchdog recovery of a parked instance',
-		index(daemon, '!_underlay.waiting(inst)') >= 0);
+	ok('P3 daemon: and skips watchdog recovery of a parked instance, but for one that waits for a server',
+		index(daemon, '(active && (!_underlay.waiting(inst) || _transport.missing_peer(_underlay.waiting(inst))) &&') >= 0);
 	let hook = src('files/etc/hotplug.d/iface/95-burrow');
 	ok('P3 hotplug: an interface coming up wakes the reconcile',
 		match(hook, /ifup\|ifupdate\|ifdown\)/) && index(hook, '/usr/bin/burrow-uplink') >= 0);

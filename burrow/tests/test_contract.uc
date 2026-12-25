@@ -310,6 +310,24 @@ for (let f in C.CAPABILITY_FIELDS) {
 		c.transports = bad[1];
 		caught(bad[0] + ' is caught in transports', C.validate_capabilities(c), bad[2]);
 	}
+	// The hop modes a transport carries: the provider's own, all when absent.
+	let own = map(CAPS.hop_modes, (m) => m.id);
+	for (let some in [ own, [ own[0] ] ]) {
+		c.transports = [ { id: 'a', mode: 'udp2tcp', hop_modes: some } ];
+		clean(sprintf('a transport for hop modes %J is valid', some), C.validate_capabilities(c));
+	}
+	for (let bad in [
+		[ 'no hop mode', [], '.hop_modes must be a non-empty array of ids' ],
+		[ 'a hop mode instead of a list', own[0], '.hop_modes must be a non-empty array of ids' ],
+		[ 'a hop mode that is no name', [ 1 ], '.hop_modes names "1", which capabilities.hop_modes does not declare' ],
+		[ 'a hop mode of somebody else', [ own[0], 'nowhere' ], '.hop_modes names "nowhere", which capabilities.hop_modes does not declare' ],
+		[ 'a hop mode twice', [ own[0], own[0] ], '.hop_modes names "' + own[0] + '" twice' ]
+	]) {
+		c.transports = [ { id: 'a', mode: 'udp2tcp', hop_modes: bad[1] } ];
+		caught(bad[0] + ' is caught in a transport', C.validate_capabilities(c), 'capabilities.transports[0]' + bad[2]);
+	}
+	eq('a transport carries the hop modes it names', [ C.carries({ hop_modes: [ 'x' ] }, 'x'), C.carries({ hop_modes: [ 'x' ] }, 'y') ], [ true, false ]);
+	eq('and every one when it names none', C.carries({}, 'y'), true);
 	proc.transports = [ { id: 'stealth', mode: 'proton-tls' } ];
 	caught('transports are refused on a process tunnel', C.validate_capabilities(proc),
 		'capabilities.transports belongs to WireGuard providers');

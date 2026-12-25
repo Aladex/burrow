@@ -580,6 +580,7 @@ else
 fi
 check "(f) the router's own traffic still flows" ping -c 1 -W 1 198.51.100.10
 check "(f) root's own sockets are not the engine's" tcp_as 0 ds-wan 198.51.100.10 443
+check "(f) nor is a relay's, bound to its uplink as its own user" tcp_as 431 ds-wan 198.51.100.10 443
 
 # ── routes that are not in effect withdraw nothing ──────────────────────
 # A protected guest whose configuration gains a default route that is not in

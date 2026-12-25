@@ -752,10 +752,16 @@ function run(module_or_path, fixture, opts) {
 			corresponds(sprintf('peer() for "%s"', m.id), m, exit, entry, p);
 			// Over each transport the provider declares: a peer by the same
 			// rule, and where the relay connects to. Which endpoint of a server
-			// it is, is the provider's to pick in each call.
+			// it is, is the provider's to pick in each call. A hop mode the
+			// transport does not carry is refused, never answered as another.
 			for (let tr in (caps.transports || [])) {
 				let rt = offline(sprintf('for "%s" over "%s"', m.id, tr.id),
 					function() { return provider.peer(e.I(), exit, m.id, entry, tr.id); });
+				if (!C.carries(tr, m.id)) {
+					ok(sprintf('peer() refuses "%s" over "%s", which does not carry it', m.id, tr.id),
+						rt && rt.ok === false && rt.error && rt.error.code == 'invalid_input', [ sprintf('got %J', rt) ]);
+					continue;
+				}
 				valid(sprintf('peer() for "%s" over "%s" returns a valid result', m.id, tr.id), C.validate_result(rt));
 				if (!ok(sprintf('peer() accepts "%s" over "%s"', m.id, tr.id), rt && rt.ok === true,
 						[ sprintf('got %J', rt ? rt.error : null) ]))

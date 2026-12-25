@@ -46,6 +46,8 @@ if (getenv('PVT_PAPPLY_CHILD') != '1') {
 		global.RPCD + ' -S ' + sourcepath() + ' 2>&1; echo "rc=$?"', 'r');
 	let out = p.read('all');
 	p.close();
+	// The run directory is shared: whoever walks it next must not get to /proc.
+	unlink(W + '/proc');
 	let m = match(out, /rc=([0-9]+)\s*$/);
 	print(replace(out, /rc=[0-9]+\s*$/, ''));
 	exit(m ? int(m[1]) : 1);

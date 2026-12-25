@@ -39,6 +39,7 @@ const status = require('burrow.status').status;
 const _apply = require('burrow.apply');
 const _account = require('burrow.account');
 const _underlay = require('burrow.underlay');
+const _transport = require('burrow.transport');
 const _alloc = require('burrow.alloc');
 const _reconcile = require('burrow.reconcile');
 
@@ -370,8 +371,10 @@ function tick() {
 		}
 		// A parked instance is down because there is no uplink; recovering it
 		// by rotation would try servers that cannot be reached either. The
-		// reconcile above brings it back.
-		if (active && !_underlay.waiting(inst) &&
+		// reconcile above brings it back. One over a relay that has no peer
+		// (the IPv6 requirement took it away) needs a server, as it does
+		// over plain UDP, where nothing parks it.
+		if (active && (!_underlay.waiting(inst) || _transport.missing_peer(_underlay.waiting(inst))) &&
 		    should_recover(s, state, ds, last_recover, fails, now)) {
 			// Claim the attempt before forking so overlapping ticks cannot
 			// double-fire. Recovery is rotate(), which takes the same

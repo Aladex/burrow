@@ -185,7 +185,7 @@ and their absence means the default given below. `validate_capabilities()` check
 | `tunnel` | `{ kind: 'wireguard' }` or `{ kind: 'process', engine }`, optional (default `{ kind: 'wireguard' }`) | What carries the traffic. `'wireguard'`: a WireGuard interface and peer. `'process'`: a supervised userspace engine on a TUN the core owns. `engine` names one of the engines the core drives (`contract.ENGINES`: `trusttunnel`). A process tunnel has no `key_source`, no hop mode with `entry: 'select'`, no `dns` variant `from_registration`, `ipv6: 'none'`, `device_limit: null`, no `mtu`, no `exclusive_devices` and no `transports`. | `'wireguard'`: everything in §8 and §9. `'process'`: the provider answers `tunnel()` and `credentials()` instead of `peer()` (§9.1); the core renders the engine's configuration from them and owns routing, the kill switch and DNS as for WireGuard. |
 | `mtu` | int 1280..1500, optional (default absent) | The MTU the service expects its WireGuard tunnels to run with. Only a WireGuard provider may state it: the MTU of a process tunnel's TUN is the core's. | An instance whose `option mtu` is empty runs with this value. The core writes it to the interface as it writes a value of the instance's own, on apply and on rotation; a value the instance has set wins, and the instance's own option is never written. The page shows it as what an empty field means, and its recommendation for the WAN never exceeds it. Once a provider stops stating it (after an upgrade), the instance's next apply removes the option. |
 | `exclusive_devices` | bool, optional (default `false`) | Whether one of the account's devices may serve only one instance at a time: the service ties a device to one tunnel (one key, one set of addresses), so two instances on one device would take each other's place. Only a WireGuard provider may state it. Every registration then names its device (`id`, §8.2). | The core never records one device id for two instances of the same account (§8.2): a first registration or renewal naming a device another instance holds is refused with `invalid_input`, given up again, and nothing reaches the interface. A renewal must answer the device it renews. Clearing or deleting an instance takes its tunnel down and its key off the interface, each step checked, before its registration is forgotten (§8.3); `remove_device` is refused with `busy` while an apply runs (§8.4). The provider reads which devices are held with `ctx.account_registrations()` (§5). A provider should declare it from its first version: when one adopts it later, the core marks each existing registration as it keeps or records it under the capability, and a registration that has passed through neither keeps the old clear and delete until it does. |
-| `transports` | non-empty array of `{ id, mode }`, optional (default absent) | What can carry the tunnel's packets to the server beside plain UDP. Only a WireGuard provider may state it. `id` matches `^[a-z][a-z0-9_-]{0,31}$`, is unique, and is the value of the instance's `option transport`; `udp` is always there and is not declared. `mode` is one of the modes of the core's relay (`contract.RELAY_MODES`): `proton-tls`, `proton-tcp`, `udp2tcp`. | The user chooses one per instance; the default is `udp`, and a provider without `transports` offers nothing else. For another one the core asks `peer()` for it and needs `relay` in the answer (§9), points the kernel's peer at a relay on the router's loopback, and keeps the server's own address beside it: the endpoint guard, the uplink, the leak check, a rotation and the status go by that one. An instance set to a transport its provider does not offer is not runnable. It never falls back to `udp`. This is asked again before every start and while the tunnel is up: a provider that stops offering the transport, or runs it in another `mode`, stops the instances that are on it. |
+| `transports` | non-empty array of `{ id, mode, hop_modes? }`, optional (default absent) | What can carry the tunnel's packets to the server beside plain UDP. Only a WireGuard provider may state it. `id` matches `^[a-z][a-z0-9_-]{0,31}$`, is unique, and is the value of the instance's `option transport`; `udp` is always there and is not declared. `mode` is one of the modes of the core's relay (`contract.RELAY_MODES`): `proton-tls`, `proton-tcp`, `udp2tcp`. `hop_modes`, optional: the ids of the provider's hop modes the transport carries, a non-empty array of unique ones; absent, it carries them all. A service that picks the exit by the UDP port at the entry cannot do so over a framing that has no port, and names the others here. | The user chooses one per instance; the default is `udp`, and a provider without `transports` offers nothing else. For another one the core asks `peer()` for it and needs `relay` in the answer (§9), points the kernel's peer at a relay on the router's loopback, and keeps the server's own address beside it: the endpoint guard, the uplink, the leak check, a rotation and the status go by that one. An instance set to a transport its provider does not offer, or to a hop mode its transport does not carry, is not runnable, and `peer()` is not called for it. It never falls back to `udp` or to another hop mode. The relay is the program of the optional package `burrow-relay`, one supervised process per instance, running as its own user and bound to the device of the instance's uplink; it is ready before the tunnel comes up and is stopped after the tunnel went down. Without the package, or while the relay does not run, the instance stays down and says why. This is asked again before every start and while the tunnel is up: a provider that stops offering the transport, takes the hop mode off it, or runs it in another `mode`, stops the instances that are on it. |
 | `features` | array of ids | Server feature tags this provider may put in `Server.features` (`p2p`, `streaming`, `free`, `owned`, …). | Filter chips and badges in the server list, labelled by the plugin. The core never acts on a feature. Anything that changes behaviour must be a hop mode or a capability. |
 | `options` | array of option declarations | Provider-specific UCI options (§11). | The core reads, type-checks and passes them as `ctx.options`. The plugin renders them in "provider settings". |
 
@@ -699,9 +699,10 @@ goes into a `Server` record, because the server list is not secret.
   locations). For other modes it is `null`, and a non-null entry is
   `invalid_input`.
 - `transport`: the id of the instance's transport, one the provider declares
-  in `capabilities.transports` (§4); any other is `invalid_input`. Over plain
-  UDP the argument is not passed at all, so a provider without transports
-  is called as if there were none.
+  in `capabilities.transports` (§4); any other is `invalid_input`, and so is
+  one whose `hop_modes` do not name `hop_mode`. Over plain UDP the argument is
+  not passed at all, so a provider without transports is called as if there
+  were none.
 
 **Peer** (exactly these fields; anything else is refused):
 
@@ -712,7 +713,7 @@ goes into a `Server` record, because the server list is not secret.
 | `public_key` | WireGuard key | yes | See below. |
 | `allowed_ips` | array of prefixes, non-empty | yes | Normally `0.0.0.0/0` and `::/0`. `::/0` is kept even without tunnel IPv6, so IPv6 cannot leak around the tunnel (Nord today). |
 | `preshared_key` | WireGuard key | no | |
-| `persistent_keepalive` | int | no | Default 25. |
+| `persistent_keepalive` | int | no | Default 25. 0 turns keepalives off; not with `relay`, where 0 is the default as well: the relay connects only when a packet arrives. |
 | `relay` | `{ host, port }`, exactly | when `transport` was passed, and only then | Where the core's relay connects to for this server: the IPv4 address, never a name nor the loopback, and the port. The other fields are the ordinary ones, `endpoint_host` and `endpoint_port` included, and follow the correspondence rule. An answer without it is refused, and nothing is written. |
 
 The core writes the peer section and stamps the interface with normalized
@@ -853,8 +854,8 @@ that a session survives `network` and `rate_limited`.
   runnable, and a tunnel still up on another transport is taken down and kept
   from starting at a boot, until an apply or until the option is set back to
   the transport that tunnel was made for.
-  Changing the account to one that does not offer the transport asks for a
-  confirmation, as for a hop mode.
+  Changing the account to one that does not offer the transport, or not for
+  the instance's hop mode, asks for a confirmation, as for a hop mode.
 
 ## 12. Provider rpc methods
 
@@ -922,6 +923,7 @@ account's row.
 | `contract_version` | yes | Must equal the provider module's `contract_version` and the page's. |
 | `id`, `label` | yes | The provider id and the translated service name. The name appears where the service must be named: beside an account's label when the label does not name it, in the Add account dialog's provider choice, in the account choice. |
 | `hopModes` | yes | `{ <id>: { label, description?, statusNote? } }` for every declared hop mode. `description` is shown under the hop-mode selector; `statusNote` on the status card of an instance in that mode. |
+| `transports` | with `capabilities.transports` | `{ <id>: { label, limit? } }` for every declared transport; `udp` is the page's own and has no entry. `label` names it in the Transport field, on the status card and in the question before an instance changes its account. `limit` is one sentence on why a hop mode missing from the transport's `hop_modes` cannot use it and what to choose instead (Mullvad: multihop picks the exit by its UDP port); without it the page says that the two do not work together. |
 | `features` | yes | `{ <id>: { label, badge? } }` for every declared feature. `label` names the feature's filter in the server picker, `badge` its tag on a server row. |
 | `dns` | yes | `{ <id>: label }` for every DNS variant. The page appends the variant's addresses. |
 | `renderLogin(api)` | when `login` is not `'none'` | Returns the form for the current step (below). |
@@ -997,6 +999,15 @@ offered as a filter.
   does not draw its own Sign out.
 - **Hop modes:** a segmented control of the declared modes, the first being
   the default. An `entry: 'select'` mode adds an entry-location choice.
+- **Transport:** a selection in the instance's form, UDP first and then the
+  declared `transports` in their order, each by the plugin's `label`. Without
+  declared ones there is no such field, unless the instance has a stored
+  transport other than UDP: that one is listed too, so that it can be changed;
+  it cannot be saved while the provider does not offer it. A process tunnel
+  has no such field. The hop mode comes first: a transport whose `hop_modes`
+  leave out the chosen one cannot be picked. One that is chosen already stays
+  chosen, with the plugin's `limit` (or the page's own sentence) at the field,
+  and nothing is saved until either of the two is changed.
 - **IPv6:** `'none'` offers `ipv6_mode` Block and Off only; `'per_server'`
   adds Automatic, the per-server badge, the "IPv6 only" picker filter and the
   `require_ipv6` option; `'all'` adds Automatic only. A hop mode whose `ipv6`
@@ -1801,10 +1812,11 @@ The suite checks:
 - that `validate_options()` accepts the options of each instance, when the
   fixture gives them per instance;
 - for a provider with `transports` (§4): that `peer()` answers every hop mode
-  over each of them, offline, with a valid `relay` and with host, port and key
+  over each of them that carries it, offline, with a valid `relay` and with host, port and key
   by the correspondence rule, as for a plain call;
   that it answers none when no transport was asked for; and that it refuses
-  an undeclared transport with `invalid_input`;
+  an undeclared transport, and a hop mode the transport does not carry, with
+  `invalid_input`;
 - that undeclared and uncarried modes, a `'select'` mode without an entry,
   and an entry for a mode that takes none are all refused;
 - registration and renewal with an unchanged device set (also on a full

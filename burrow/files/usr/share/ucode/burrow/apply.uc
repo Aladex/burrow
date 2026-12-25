@@ -205,6 +205,8 @@ function write_relay(uci, iface, server, peer, s, entry, basis, zone, via) {
 		_transport.clear(uci, iface, sec);
 	}
 	// 0 is a valid answer (keepalive off); only an absent one gets the default.
+	// Over a relay it is not, which the gate in front of the ifup sees to
+	// (burrow.underlay prepare).
 	uci.set('network', sec, 'persistent_keepalive',
 		'' + ((peer.persistent_keepalive != null) ? peer.persistent_keepalive : DEFAULT_KEEPALIVE));
 	uci.set('network', sec, 'allowed_ips', peer.allowed_ips);
@@ -562,6 +564,8 @@ function hold_transport(uci, s, running) {
 	if (running) {
 		log(s.name + ': taking the tunnel down — ' + substr(why, length(_transport.REASON)));
 		run([ 'ifdown', iface ]);
+		if (_transport.has_relay(uci, iface))
+			_transport.relay_stop(uci, iface);
 	}
 	let changed = _underlay.prepare(uci, s).changed;
 	if (changed)
@@ -745,6 +749,8 @@ function tear_down_peer(uci, iface) {
 	// Bounded by the deadline of the operation it is part of (a rotation's
 	// IPv6 teardown).
 	_common.bounded([ 'ifdown', iface ], run);
+	if (_transport.has_relay(uci, iface))
+		_transport.relay_stop(uci, iface, true);
 	if (guard) {
 		_routing.settle_network();
 	}
@@ -1198,6 +1204,8 @@ function stop_tunnel_keep_guards(uci, iface) {
 	let down = run([ 'ifdown', iface ]);
 	if (down.code != 0)
 		return { ok: false, error: sprintf('%s did not go down (exit %d)', iface, down.code) };
+	if (_transport.has_relay(uci, iface) && !_transport.relay_follow(uci, iface))
+		return { ok: false, error: iface + ' did not go down' };
 	for (let n = 0; n < 64; n++) {
 		let peer = find_peer(uci, iface);
 		if (!peer)
@@ -1853,6 +1861,14 @@ function start_apply(instance) {
 	return { started: true, instance: name, apply: rec };
 }
 
+// The answer of a verb that is through with the configuration of `iface`, but
+// not with its tunnel over a relay: the relay runs on under it, and the ticks
+// of the service take first the tunnel down and then the relay (burrow.relay
+// stop).
+function still_up(iface, done) {
+	return sprintf('%s is %s, but its tunnel may still be up; burrow goes on taking it down', iface, done);
+}
+
 // Take the tunnel down and pause rotation: tunnel kept down (auto '0'),
 // scheduled rotation stopped, and every managed routing/firewall object
 // released, so the steered networks return to exactly the state they were in
@@ -1886,6 +1902,7 @@ function disconnect(uci, instance, wait_ms) {
 		// Before anything here reloads netifd: what the heal puts back.
 		let snap = wan_default_snapshot();
 		hold_on_disk(uci, s);
+		let relay = _transport.has_relay(uci, iface);
 		uci.set('burrow', s.name, 'enabled', '0');
 		uci.commit('burrow');
 
@@ -1902,12 +1919,15 @@ function disconnect(uci, instance, wait_ms) {
 			uci.commit('network');
 		}
 		let down = run([ 'ifdown', iface ]);
+		let up = relay && !_transport.relay_follow(uci, iface);
 		restore_wan_default(snap);
 		// Disabled in the configuration, but the tunnel may still be up: not
 		// a disconnect, and a sign-out must not go ahead on it.
 		if (down.code != 0)
 			return { error: sprintf('%s is disabled, but ifdown failed (exit %d); its tunnel may still be up',
 				iface, down.code), code: 'provider' };
+		if (up)
+			return { error: still_up(iface, 'disabled'), code: 'provider' };
 		return { ok: true, interface: iface };
 	}, (wait_ms != null) ? wait_ms : _registration.io.catch_up_wait_ms);
 	if (type(out.error) == 'object')
@@ -1956,12 +1976,15 @@ function clear_credentials(uci, instance, wait_ms) {
 		// The policy is the record's too: a provider that cannot be loaded now
 		// (its package removed or broken) does not make it a shared device.
 		let exclusive = _registration.is_exclusive_res(res) || _registration.marked_exclusive(s.name);
+		let up = false;
 		if (exclusive) {
 			let st = stop_tunnel_keep_guards(uci, iface);
 			if (!st.ok)
 				return { error: st.error + '; the registration is kept: clear again', code: 'provider' };
-		} else
+		} else {
 			run([ 'ifdown', iface ]);
+			up = _transport.has_relay(uci, iface) && !_transport.relay_follow(uci, iface);
+		}
 
 		let unreg = _registration.unregister(uci, res.ok ? res : null, s.name, function() {
 			let peer = find_peer(uci, iface);
@@ -1988,6 +2011,8 @@ function clear_credentials(uci, instance, wait_ms) {
 			_routing.settle_network();
 		}
 		log('cleared the WireGuard identity of ' + s.name);
+		if (up)
+			return { error: still_up(iface, 'cleared'), code: 'provider' };
 		let o = { ok: true, interface: iface };
 		if (unreg.retained)
 			o.retained = unreg.message || true;
@@ -2132,7 +2157,7 @@ function delete_instance(uci, name, wait_ms) {
 		// and finish. Any failure keeps the record and the instance.
 		// The policy is the record's too, as for clear_credentials.
 		let exclusive = _registration.is_exclusive_res(res) || _registration.marked_exclusive(name);
-		let refused = null;
+		let refused = null, up = false;
 		if (exclusive) {
 			let st = stop_tunnel_keep_guards(uci, iface);
 			if (!st.ok)
@@ -2150,6 +2175,7 @@ function delete_instance(uci, name, wait_ms) {
 			uci = commit_routing(uci, routing, iface);
 
 			run([ 'ifdown', iface ]);
+			up = _transport.has_relay(uci, iface) && !_transport.relay_follow(uci, iface);
 			let peer = find_peer(uci, iface);
 			if (peer)
 				uci.delete('network', peer);
@@ -2176,6 +2202,8 @@ function delete_instance(uci, name, wait_ms) {
 			_underlay.unpark(name);
 		}
 		restore_wan_default(snap);
+		if (!refused && up)
+			return { error: still_up(iface, 'deleted'), code: 'provider' };
 		return refused || { ok: true, deleted: name, interface: iface };
 	}, (wait_ms != null) ? wait_ms : _registration.io.lock_wait_ms);
 	if (type(out.error) == 'object')
@@ -2333,6 +2361,12 @@ function uninstall(uci) {
 			}
 		}
 		restore_wan_default(snap);
+		// The tunnels are gone with that reload; their relays after them.
+		if (ok && !require('burrow.relay').stop_all()) {
+			_common.log('a relay is still running; the removal is retried');
+			push(failed, 'relays');
+			ok = false;
+		}
 	}
 	return summary(ok);
 }

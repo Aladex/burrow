@@ -1642,20 +1642,24 @@ function spec(extra) {
 // makes, starts or stops anything (the recovery signals the engine's
 // process itself, and leaves starting and stopping to procd and the
 // publisher). The core's TUN module asks only whether the engine user
-// passes its check (preflight), to make the TUNs at boot with its uid.
+// passes its check (preflight), to make the TUNs at boot with its uid. The
+// relay of a WireGuard instance is no engine: it only shares the checks of a
+// process and of a user, and may use nothing of an engine's.
 {
 	let lib = sourcepath(0, true) + '/../files';
 	let hits = trim(sh('grep -rlE "burrow\\.engine|burrow/engine" ' + lib + ' | grep -v "/usr/share/ucode/burrow/engine\\.uc$" | ' +
 		'grep -v "/usr/share/ucode/burrow/engine/" | grep -v "/usr/share/ucode/burrow/publish\\.uc$" | ' +
 		'grep -v "/usr/share/ucode/burrow/reconcile\\.uc$" | grep -v "/usr/share/ucode/burrow/probe\\.uc$" | ' +
 		'grep -v "/usr/share/ucode/burrow/status\\.uc$" | grep -v "/usr/share/ucode/burrow/recover\\.uc$" | ' +
-		'grep -v "/usr/share/ucode/burrow/process\\.uc$" | grep -v "/usr/share/ucode/burrow/tun\\.uc$"'));
+		'grep -v "/usr/share/ucode/burrow/process\\.uc$" | grep -v "/usr/share/ucode/burrow/tun\\.uc$" | ' +
+		'grep -v "/usr/share/ucode/burrow/relay\\.uc$"'));
 	ok('no shipped file but the publisher, the reconcile, the probe, the status, the recovery, the apply side of ' +
-		'process tunnels, the TUN module and the engine modules themselves requires them', hits == '', hits);
+		'process tunnels, the TUN module, the relay and the engine modules themselves requires them', hits == '', hits);
 	const READS = [ 'identity', 'is_gen', 'tunnel_dir', 'instance_dir_state', 'PROBE_FILE' ];
 	let other = [];
-	const READS_OF = { tun: [ 'preflight' ] };
-	for (let f in [ 'probe', 'status', 'recover', 'tun' ]) {
+	const READS_OF = { tun: [ 'preflight' ],
+		relay: [ 'account', 'group_gid', 'binary_id', 'canonical', 'exec_wait', 'post_start', 'scan' ] };
+	for (let f in [ 'probe', 'status', 'recover', 'tun', 'relay' ]) {
 		let allowed = READS_OF[f] || READS;
 		let src = readfile(lib + '/usr/share/ucode/burrow/' + f + '.uc') || '';
 		let uses = [ ...(match(src, /[^A-Za-z_.]E\.([A-Za-z_]+)/g) || []),
@@ -1665,7 +1669,7 @@ function spec(extra) {
 				push(other, f + ': ' + m[1]);
 	}
 	ok('and the probe, the status and the recovery only read it (identities, names, paths, the directory\'s state), ' +
-		'the TUN module only the engine user\'s check',
+		'the TUN module only the engine user\'s check, the relay only the checks of a process and a user',
 		!length(other),
 		other);
 }

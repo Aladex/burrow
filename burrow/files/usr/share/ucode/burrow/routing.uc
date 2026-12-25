@@ -918,6 +918,32 @@ function route_device(family, addr) {
 		? j[0].dev : null;
 }
 
+// How the kernel routes packets to the IPv4 address `addr` that user `uid`
+// sends from a socket bound to device `dev` (null: one that is not bound):
+// { dev, gateway }, `gateway` null for a server on the link, or null for no
+// route.
+function route_from(addr, dev, uid) {
+	let j = ip_json([ '-j', '-4', 'route', 'get', addr, ...((dev != null) ? [ 'oif', dev ] : []), 'uid', '' + uid ]);
+	let r = (type(j) == 'array') ? j[0] : null;
+	return (type(r) == 'object' && type(r.dev) == 'string') ? { dev: r.dev, gateway: r.gateway } : null;
+}
+
+// The IPv4 routes of the main table: [ { dst, dev, gateway, metric, proto } ],
+// `proto` the number of the protocol that made it (-N: its name is whatever
+// /etc/iproute2 says), or null when `ip` did not answer.
+function main_routes() {
+	let j = ip_json([ '-N', '-j', '-4', 'route', 'show', 'table', 'main' ]);
+	return (type(j) != 'array') ? null : map(filter(j, (r) => type(r) == 'object'),
+		(r) => ({ dst: r.dst, dev: r.dev, gateway: r.gateway, metric: r.metric, proto: int(r.protocol) }));
+}
+
+// Remove the route `r` through a gateway that protocol number `proto` made, and
+// no other: the kernel compares everything that is said.
+function route_delete(r, proto) {
+	return run_ip([ '-4', 'route', 'del', r.dst, 'via', r.gateway, 'dev', r.dev, 'proto', '' + proto,
+		'metric', '' + r.metric ]).code == 0;
+}
+
 // Why the device stack under `dev` is not a provider attachment, or null when
 // every device in it is. The same UPLINK_KINDS rule is applied to every link:
 // the parent of anything built on one, every port of a bridge or bond, the
@@ -4974,7 +5000,7 @@ return { forward_locals, forward_kernel, forward_kernel_from, local_subnets_from
 	has_default_route, zones_of, zone_is_uplink, net_device, device_path,
 	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu,
 	ensure_rt_table, drop_rt_table, drop_all_rt_tables, netifd_dump, wan_verdicts, wan_uplinks,
-	stack_refusal, uplink_stack, uplink_envelope, route_device, claim_admission, reconcile_floor,
+	stack_refusal, uplink_stack, uplink_envelope, route_device, route_from, main_routes, route_delete, run_ip, claim_admission, reconcile_floor,
 	kernel_way_out, config_layers, classify_net, reconcile_endpoint_guard, align_steer_tables, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
 	owe_network, settle_network, local_subnets, tunnel_networks,

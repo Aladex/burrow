@@ -876,6 +876,11 @@ function status(uci, instance) {
 	if (_tunnel.is_process(uci, s.name))
 		return process_state(uci, s, result);
 
+	// Only of an instance over a relay: { running, device, error }, whether its
+	// relay runs, the device it leaves by, and its last failure in one sentence.
+	if (require('burrow.transport').wanted_relay(uci, s))
+		result.relay = require('burrow.relay').status(iface);
+
 	if (!has_key)
 		return result;
 

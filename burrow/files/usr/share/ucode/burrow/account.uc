@@ -867,12 +867,16 @@ function switch_plan(raw, from_caps, to_caps, to_codes, old_provider, new_provid
 	}
 
 	// The transport was the user's way out of plain UDP: it is not dropped
-	// without asking when the new account has none of that name.
+	// without asking when the new account has none of that name, or one that
+	// does not carry the hop mode the instance has there.
 	let transport = raw.transport || 'udp';
-	if (transport != 'udp' && !C.transport(to_caps, transport)) {
+	let there = (transport != 'udp') ? C.transport(to_caps, transport) : null;
+	if (transport != 'udp' && !(there && C.carries(there, mode.id))) {
 		if (confirm.transport === 'udp') {
 			push(out.unset, 'transport');
-			push(out.notes, sprintf('the transport "%s" is not offered there; the tunnel now uses plain UDP', transport));
+			push(out.notes, there
+				? sprintf('the transport "%s" does not carry the connection type "%s" there; the tunnel now uses plain UDP', transport, mode.id)
+				: sprintf('the transport "%s" is not offered there; the tunnel now uses plain UDP', transport));
 		} else {
 			push(out.needs, { what: 'transport', current: transport, proposed: 'udp' });
 		}

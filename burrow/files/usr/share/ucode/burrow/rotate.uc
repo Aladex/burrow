@@ -499,8 +499,10 @@ function rotate(uci, instance, wait_ms) {
 //
 //   * over a relay — held to more, up or down: what burrow.transport refuses is
 //     taken down and kept down, and so is a tunnel that is up, or being set up,
-//     without its relay (underlay.relay_lost). netifd never starts one by
-//     itself, so one that is down is brought up here, a boot included.
+//     without its relay (underlay.relay_lost), which comes back in the same
+//     pass when it only has to leave by another uplink or needs a new relay.
+//     netifd never starts one by itself, so one that is down is brought up
+//     here, a boot included.
 //
 // An instance that is down for any other reason is not touched: that is the
 // watchdog's, and an instance that is merely being set up (`pending`) is
@@ -604,6 +606,11 @@ function reconcile_locked(uci, name, by, data, leaked) {
 	}
 	if (leaked)
 		return 'leak';
+	// Switched back to plain UDP and interrupted before the gate: the tunnel
+	// still runs over the relay it had, or was just taken down with it.
+	let old = (_transport.wanted(s) == _transport.UDP && _underlay.relayed(uci, iface) == null)
+		? _transport.relay_state(iface) : null;
+	let stale = old == 'running';
 	// A peer that must not run (half a relay's, or another transport's than
 	// the settings ask for) goes down and stays down until an apply.
 	if (_apply.hold_transport(uci, s, by[iface] && (by[iface].up || by[iface].pending)) != null)
@@ -618,14 +625,17 @@ function reconcile_locked(uci, name, by, data, leaked) {
 
 	// Up, or on its way there, by a hand-run ifup for one: over a relay that is
 	// only right while the relay carries it.
-	let lost = (st && (st.up || st.pending)) ? _underlay.relay_lost(uci, s, data) : null;
+	// One that is not, is taken down, and brought back below when the gate has
+	// another uplink or can start another relay.
+	let lost = !(st && (st.up || st.pending)) ? null
+		: stale ? 'the instance runs over UDP now, and its tunnel still uses a relay' : _underlay.relay_lost(uci, s, data);
 	if (lost != null) {
 		log(name + ': taking the tunnel down — ' + replace(lost, _transport.REASON, ''));
 		run([ 'ifdown', iface ]);
-		_underlay.park(name, lost);
-		return 'waiting';
+		if (_transport.has_relay(uci, iface))
+			_transport.relay_stop(uci, iface, stale);
 	}
-	if (st && st.up) {
+	if (lost == null && st && st.up) {
 		// Up on what it is set to: nothing is left to hold. The one place that
 		// lets go of a hold, and only the file changes: the tunnel runs on.
 		if (_transport.wanted(s) == _transport.UDP && _transport.lift(uci, iface))
@@ -637,12 +647,13 @@ function reconcile_locked(uci, name, by, data, leaked) {
 				_common.log(name + ': endpoint pinned to uplink ' + res.iface);
 			}
 		}
+		_underlay.relay_tend(uci, s, data);
 		if (!owed) {
 			_underlay.unpark(name, 'connected');
 			_underlay.forget_leaks(name);
 			return 'up';
 		}
-	} else if (st && st.pending) {
+	} else if (lost == null && st && st.pending) {
 		return 'pending';
 	}
 
@@ -653,7 +664,7 @@ function reconcile_locked(uci, name, by, data, leaked) {
 	// may come back now is the gate's own decision — the leak hold included —
 	// so the reconcile can be no more lenient than rotation, the watchdog or a
 	// manual connect.
-	let waiting = why != null;
+	let waiting = why != null || lost != null || ((stale || old == 'stopping') && !(st && st.up));
 	let pin = uci.get('network', iface, 'tunlink');
 	let gone = !nohost && owner == 'managed' &&
 		(pin == _underlay.NO_UPLINK || !(by[pin] && by[pin].up));
@@ -683,6 +694,11 @@ function reconcile_locked(uci, name, by, data, leaked) {
 	return up ? 'brought up' : 'waiting';
 }
 
+// What a reconcile answers when the tunnel is up or on its way there, or when
+// nothing could be told about it; after anything else it is down for now, and
+// a relay has nothing to run for.
+const TUNNEL_STAYS = [ 'up', 'brought up', 'pending', 'netifd did not answer' ];
+
 function reconcile_one(uci, name, by, data) {
 	// Safety first, and not behind any lock: a tunnel whose endpoint is
 	// routed where it must not be goes down now, whatever else holds the
@@ -695,7 +711,7 @@ function reconcile_one(uci, name, by, data) {
 		let ep0 = _routing.endpoint_literal(uci, s0.interface);
 		let st0 = by[s0.interface];
 		if (ep0 && st0 && st0.up) {
-			leaked = _underlay.leak(data, ep0.addr);
+			leaked = _underlay.leak(data, ep0.addr, _underlay.relayed(uci, s0.interface));
 			if (leaked) {
 				_common.log(name + ': LEAK — ' + leaked + '; taking the tunnel down');
 				_underlay.park_leak(name, leaked);
@@ -726,7 +742,11 @@ function reconcile_one(uci, name, by, data) {
 			let now = _routing.netifd_dump();
 			if (now == null)
 				return 'netifd did not answer';
-			return reconcile_locked(uci, name, by_interface(now), now, leaked);
+			let r = reconcile_locked(uci, name, by_interface(now), now, leaked);
+			let iface = load_settings(uci, name).interface;
+			if (index(TUNNEL_STAYS, r) < 0 && index([ null, 'idle' ], _transport.relay_state(iface)) < 0)
+				leaked ? _transport.relay_stop(uci, iface) : _transport.relay_quit(uci, iface, r == 'inactive');
+			return r;
 		}, _registration.io.tick_wait_ms);
 		out = (type(r) == 'string') ? r : (leaked ? 'leak' : 'busy');
 	} catch (e) {
@@ -734,6 +754,26 @@ function reconcile_one(uci, name, by, data) {
 	}
 	_common.release_owned_lock(lock);
 	return out;
+}
+
+// Stop what relays are left without an instance to run for: after a verb that
+// was interrupted, or a stop that did not succeed. Asked again under the lock
+// of the instance the interface belongs to, if there is one.
+function sweep_relays(uci) {
+	for (let iface in _transport.relay_leftovers(uci)) {
+		let left = iface;
+		let clean = function() {
+			_apply.reread(uci);
+			if (index(_transport.relay_leftovers(uci), left) >= 0)
+				_transport.relay_quit(uci, left, true);
+			return null;
+		};
+		let owner = filter(_common.list_instances(uci), (n) => load_settings(uci, n).interface == left)[0];
+		if (owner != null)
+			_registration.with_instance(owner, clean, _registration.io.tick_wait_ms);
+		else
+			clean();
+	}
 }
 
 // Returns { <instance>: what was done } or { skipped: why }.
@@ -807,6 +847,7 @@ function uplink_reconcile(uci) {
 			for (let n in _common.list_instances(uci))
 				if (!_tunnel.is_process(uci, n))
 					out[n] = reconcile_one(uci, n, by, data);
+			sweep_relays(uci);
 			// One reload for whatever this run committed — and for anything an
 			// earlier run committed whose reload failed. With nothing owed,
 			// nothing runs. A bring_up above has already loaded its own.

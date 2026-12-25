@@ -133,6 +133,18 @@ function failed_alone(label, res, want) {
 		failed_alone(sprintf('a transport broken one way (%s) fails its own checks, and only those', when[0]), one, when[1]);
 	}
 	delete global.FAKE_TRANSPORT_BREAKS;
+	// One that carries only a hop mode: asked for that, and held to refuse the
+	// others.
+	global.FAKE_TRANSPORT_MODES = [ 'standard' ];
+	let some = suite.run(path, fixture, { quiet: true });
+	failed_alone('a transport for one hop mode passes', some, []);
+	for (let how in [ 'uncarried', 'uncarried-code' ]) {
+		global.FAKE_TRANSPORT_BREAKS = how;
+		failed_alone(sprintf('and has to refuse the others as such (%s)', how), suite.run(path, fixture, { quiet: true }),
+			map([ 'double', 'multi' ], (m) => sprintf('peer() refuses "%s" over "wrapped", which does not carry it', m)));
+	}
+	delete global.FAKE_TRANSPORT_BREAKS;
+	delete global.FAKE_TRANSPORT_MODES;
 }
 
 // A service whose devices are the user's to pick: three of them on the

@@ -61,6 +61,10 @@ function fit(s, provider) {
 		if (!t)
 			return { ok: false, runnable: false, s: s,
 				error: sprintf('transport "%s" is not offered by %s', s.transport, provider.name) };
+		// Nor does a hop mode it does not carry become another one.
+		if (!C.carries(t, mode.id))
+			return { ok: false, runnable: false, s: s,
+				error: sprintf('transport "%s" does not carry hop mode "%s" at %s', s.transport, mode.id, provider.name) };
 		s.relay_mode = t.mode;
 	}
 	s.provider = provider.id;

@@ -565,8 +565,8 @@ function validate_options_decl(list, out) {
 const RELAY_MODES = [ 'proton-tls', 'proton-tcp', 'udp2tcp' ];
 
 // The transports a provider offers beside plain UDP, which every WireGuard
-// provider has and none declares.
-function validate_transports(list, out) {
+// provider has and none declares. `modes` are the ids of its own hop modes.
+function validate_transports(list, modes, out) {
 	if (!is_list(list) || !length(list)) {
 		push(out, 'capabilities.transports must be a non-empty array of { id, mode } when present');
 		return;
@@ -588,10 +588,31 @@ function validate_transports(list, out) {
 			seen[t.id] = true;
 		if (!in_list(RELAY_MODES, t.mode))
 			push(out, at + '.mode must be one of ' + join(', ', RELAY_MODES));
+		if (t.hop_modes == null)
+			continue;
+		if (!is_list(t.hop_modes) || !length(t.hop_modes)) {
+			push(out, at + '.hop_modes must be a non-empty array of ids when present');
+			continue;
+		}
+		let named = {};
+		for (let m in t.hop_modes) {
+			if (type(m) != 'string' || !in_list(modes, m))
+				push(out, sprintf('%s.hop_modes names "%s", which capabilities.hop_modes does not declare', at, m));
+			else if (named[m])
+				push(out, sprintf('%s.hop_modes names "%s" twice', at, m));
+			else
+				named[m] = true;
+		}
 	}
 }
 
-// The transport `id` of capabilities `caps`, { id, mode }, or null when they
+// Whether transport `t`, as declared, carries hop mode `mode`: one that names
+// none carries them all.
+function carries(t, mode) {
+	return t.hop_modes == null || in_list(t.hop_modes, mode);
+}
+
+// The transport `id` of capabilities `caps`, as declared, or null when they
 // declare none of that id ('udp' is never declared).
 function transport(caps, id) {
 	for (let t in ((type(caps) == 'object' && is_list(caps.transports)) ? caps.transports : []))
@@ -660,7 +681,8 @@ function validate_capabilities(c) {
 	if (c.mtu != null && !(is_int(c.mtu) && c.mtu >= MTU_MIN && c.mtu <= MTU_MAX))
 		push(out, sprintf('capabilities.mtu must be an integer %d..%d when present', MTU_MIN, MTU_MAX));
 	if (c.transports != null)
-		validate_transports(c.transports, out);
+		validate_transports(c.transports, map(filter(is_list(c.hop_modes) ? c.hop_modes : [],
+			(m) => type(m) == 'object'), (m) => m.id), out);
 	if (c.login == 'none' && c.servers_need_login === true)
 		push(out, 'capabilities.servers_need_login is true but capabilities.login is "none"');
 	return out;
@@ -1495,7 +1517,7 @@ return {
 	RPC_ACCESS, ERROR_CODES, MAX_TEXT, MAX_RAW,
 	EXEC_ALLOW, FORBIDDEN_MODULES, FORBIDDEN_CALLS, validate_exec, validate_source,
 	validate_sources, strip_source,
-	is_ip, is_cidr, is_wg_key, is_relay_host, transport,
+	is_ip, is_cidr, is_wg_key, is_relay_host, transport, carries,
 	validate_provider, validate_capabilities,
 	validate_server, validate_servers,
 	validate_peer, validate_registration,

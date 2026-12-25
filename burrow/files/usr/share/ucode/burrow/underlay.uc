@@ -216,7 +216,8 @@ function refusal(ifc) {
 // enabled routes only, which is what the dump lists, and not the ones that
 // carry an explicit `table` (netifd skips DEVROUTE_TABLE; a route that took
 // its table from ip4table shows no `table` key and IS a candidate). Returns
-// { addr: true } | { mask, metric, has_metric } | null.
+// { addr: true } | { mask, metric, has_metric, via } | null, `via` the route's
+// gateway or null.
 function coverage(ifc, ep) {
 	for (let a in (ifc[ep.v6 ? 'ipv6-address' : 'ipv4-address'] || [])) {
 		if (type(a) != 'object')
@@ -235,6 +236,7 @@ function coverage(ifc, ep) {
 		if (!net || !_common.ip_in_prefix(ep, net, r.mask))
 			continue;
 		let hit = { mask: int(r.mask), has_metric: r.metric != null,
+			via: (r.nexthop != null && r.nexthop != '0.0.0.0' && r.nexthop != '::') ? r.nexthop : null,
 			metric: (r.metric != null) ? int(r.metric) : int(ifc.metric || 0) };
 		if (!best || hit.mask > best.mask ||
 		    (hit.mask == best.mask && hit.has_metric && hit.metric < best.metric))
@@ -342,11 +344,19 @@ function drop_pin(uci, iface) {
 // kernel rather than of netifd's host route, because the kernel is what
 // WireGuard's packets follow, whoever put the route there. No route at all is
 // not a leak: the endpoint guard refuses it, and nothing leaves.
-function leak(data, addr) {
+//
+// `relay` is the interface of an instance over a relay, null over plain UDP.
+// Its packets to the server are the relay's, bound to a device: the plain
+// route, which with automatic routing leads into the tunnel itself, is not
+// theirs, so the question is the one of that socket (burrow.relay route). The
+// device it answers with is judged the same way, everything it is built on
+// included.
+function leak(data, addr, relay) {
 	let w = _common.ip_words(addr);
 	if (!w)
 		return null;
-	let dev = _routing.route_device(w.v6 ? '-6' : '-4', addr);
+	let dev = (relay == null) ? _routing.route_device(w.v6 ? '-6' : '-4', addr)
+		: (_transport.relay_route(relay, addr) || {}).dev;
 	if (dev == null)
 		return null;
 	for (let ifc in ((type(data) == 'object' && type(data.interface) == 'array') ? data.interface : []))
@@ -363,7 +373,7 @@ function leak(data, addr) {
 // nor afterwards while the kernel still routes its endpoint through a tunnel.
 // The answer keeps the episode's own reason so asking repeatedly changes and
 // logs nothing. `data` may be null: leak() then judges the device alone.
-function leak_hold(name, data, addr) {
+function leak_hold(name, data, addr, relay) {
 	let st = park_state(name);
 	if (!st || st.reason == null || !(st.leaks > 0))
 		return null;
@@ -371,7 +381,7 @@ function leak_hold(name, data, addr) {
 		'leak: held after a leak until the route is safe';
 	if (time() - (st.last_leak || 0) < leak_backoff(st))
 		return reason;
-	let why = leak(data, addr);
+	let why = leak(data, addr, relay);
 	return (why != null) ? 'leak: ' + why : null;
 }
 
@@ -400,6 +410,13 @@ function user_pin_refusal(data, pin, ep) {
 	return null;
 }
 
+// The interface of an instance whose peer is reached through a relay, or null:
+// what leak() is asked with.
+function relayed(uci, iface) {
+	let at = _transport.server_of(uci, iface);
+	return (at != null && at.transport != _transport.UDP) ? iface : null;
+}
+
 // Whether instance `s` may be brought up now, and through what — the pure
 // half of the gate, shared by prepare() and the reconcile. Nothing is written.
 // `data` is a netifd dump, or null to fetch one when it is needed.
@@ -416,7 +433,7 @@ function decide(uci, s, data) {
 	// front of apply, rotation, the watchdog and the reconcile all ask here —
 	// and every mode, nohostroute included: that is the one mode with no other
 	// gate, and a dry prepare that answered "go" for it would unpark it.
-	let held = ep ? leak_hold(s.name, data, ep.addr) : null;
+	let held = ep ? leak_hold(s.name, data, ep.addr, relayed(uci, iface)) : null;
 	if (held)
 		return { go: false, mode: mode, reason: held, hold: true };
 	let shut = _transport.refusal(uci, s);
@@ -446,33 +463,51 @@ function decide(uci, s, data) {
 		{ go: false, mode: mode, reason: no_uplink_reason(ep.addr, res) };
 }
 
-// What the relay of instance `s` is asked (burrow.transport relay_ready) before
-// the ifup that decision `d` allows: the reason to stay down, or null when the
-// relay is ready or there is none.
-function relay_wait(uci, s, d, dry) {
+// The question about the relay of instance `s` that decision `d` allows
+// (burrow.transport relay_ready), or null when it has none.
+function relay_ask(uci, s, d, more) {
 	let at = _transport.server_of(uci, s.interface);
 	if (!at || at.transport == _transport.UDP)
 		return null;
-	let r = _transport.relay_ready({ instance: s.name, interface: s.interface, transport: at.transport, mode: at.mode,
-		server: { host: at.host, port: int(at.port) }, listen: at.listen, uplink: d.to, dry: !!dry });
+	return { instance: s.name, interface: s.interface, transport: at.transport, mode: at.mode,
+		server: { host: at.host, port: int(at.port) }, listen: at.listen, uplink: d.to, dry: false, ...more };
+}
+
+// It asked, before an ifup or of a tunnel that is up: the reason to stay down,
+// or null when the relay is ready or there is none.
+function relay_wait(uci, s, d, more) {
+	let ask = relay_ask(uci, s, d, more);
+	let r = ask ? _transport.relay_ready(ask) : { ready: true };
 	return r.ready ? null : _transport.REASON + r.reason;
 }
 
-// Why the relay under instance `s`, whose tunnel is up, does not carry it, or
-// null when it does or there is none. Only asked, nothing is started: with
-// `dry`, and for the uplink the tunnel is pinned to while that is up, even if
-// another one would be picked now. netifd follows no tunlink over a relay
-// (nohostroute), so an uplink that went away is a reason as well.
-function relay_lost(uci, s, data) {
-	let at = _transport.server_of(uci, s.interface);
-	if (!at || at.transport == _transport.UDP)
-		return null;
+// The decision a relay under a tunnel that is up is held to: the uplink the
+// tunnel is pinned to while that is up, even if another one would be picked
+// now. netifd follows no tunlink over a relay (nohostroute), so an uplink that
+// went away is a reason to go down as well.
+function running_on(uci, s, data) {
 	let d = decide(uci, s, data);
 	let pin = (d.mode == 'managed' && !d.hold && pin_owner(uci, s.interface) == 'managed')
 		? uci.get('network', s.interface, 'tunlink') : null;
 	if (pin != null && length(filter(data.interface, (i) => i.interface == pin && i.up)))
 		d = { go: true, mode: d.mode, to: pin };
-	return d.go ? relay_wait(uci, s, d, true) : d.reason;
+	return d;
+}
+
+// Why the relay under instance `s`, whose tunnel is up, does not carry it, or
+// null when it does or there is none. Only asked, nothing is started.
+function relay_lost(uci, s, data) {
+	if (relayed(uci, s.interface) == null)
+		return null;
+	let d = running_on(uci, s, data);
+	return d.go ? relay_wait(uci, s, d, { dry: true, running: true, data: data }) : d.reason;
+}
+
+// What the relay under a tunnel that stays up needs at every tick.
+function relay_tend(uci, s, data) {
+	let d = (relayed(uci, s.interface) != null) ? running_on(uci, s, data) : null;
+	if (d && d.go)
+		_transport.relay_tend(relay_ask(uci, s, d, { data: data }));
 }
 
 // The gate in front of every package ifup of instance `s`. Reconciles the
@@ -500,12 +535,26 @@ function prepare(uci, s, dry) {
 	if (!dry && at && at.transport == _transport.UDP && _transport.release(uci, iface, !plain))
 		changed = true;
 
+	// Over a relay a tunnel without keepalives is lost with its connection.
+	let sec = (at && at.transport != _transport.UDP) ? _tunnel.section(uci, iface) : null;
+	if (!dry && sec != null && at.problem == null) {
+		let was = uci.get('network', sec, 'persistent_keepalive'), ka = _transport.keepalive(was);
+		if (was != ka) {
+			uci.set('network', sec, 'persistent_keepalive', ka);
+			changed = true;
+		}
+	}
+
 	let d = decide(uci, s);
 	if (d.go) {
-		let wait = relay_wait(uci, s, d, dry);
+		let wait = relay_wait(uci, s, d, { dry: !!dry });
 		if (wait != null)
 			d = { go: false, mode: d.mode, to: d.to, reason: wait };
 	}
+	// A relay runs only under a tunnel that is up or about to be, and only
+	// under one that needs it: anything else is taken down here, tunnel first.
+	if (!dry && (!d.go || sec == null) && index([ null, 'idle' ], _transport.relay_state(iface)) < 0)
+		_transport.relay_quit(uci, iface, sec == null);
 	if (d.hold) {
 		// Held after a leak: nothing is written, and the hold's own reason is
 		// kept, so the record the backoff is measured on survives every ask.
@@ -583,7 +632,7 @@ function uninstall_cleanup(uci) {
 
 return {
 	TUNLINK_STAMP, NO_UPLINK, park_path,
-	pick, refusal, coverage, decide, prepare, relay_lost, leak, leak_hold, pin_owner, set_pin, drop_pin,
+	pick, refusal, coverage, decide, prepare, relay_lost, relay_tend, relayed, leak, leak_hold, pin_owner, set_pin, drop_pin,
 	uninstall_cleanup,
 	park_state, waiting, park, park_leak, unpark, forget_leaks, leak_backoff,
 	no_uplink_reason

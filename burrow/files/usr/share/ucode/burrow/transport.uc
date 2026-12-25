@@ -70,6 +70,7 @@
 
 'use strict';
 
+import { lstat, lsdir } from 'fs';
 import { cursor } from 'uci';
 const _common = require('burrow.common');
 const C = require('burrow.contract');
@@ -91,6 +92,9 @@ const MARKS = [ TRANSPORT, MODE, SERVER_HOST, SERVER_PORT ];
 // (burrow.apply wait_error): these are no wait for an uplink.
 const REASON = 'transport: ';
 const AGAIN = '; apply the settings of the instance again';
+// How the refusal of a relay transport without a peer starts: the one a
+// rotation cures, as it does over plain UDP (missing_peer).
+const NO_PEER = 'there is no connection over ';
 
 // The transport the settings ask for (burrow.common load_settings).
 function wanted(s) {
@@ -281,7 +285,7 @@ function user_nohostroute(uci, iface) {
 }
 
 // Why the provider of instance `s` does not stand behind transport `id` run in
-// `mode` (null: not known yet), or null when it does. Asked of what it
+// `mode` (null: not known yet) for the instance's hop mode, or null when it does. Asked of what it
 // declares now, not of what it did when the peer was written: a provider that
 // is not there offers nothing.
 function not_offered(s, id, mode) {
@@ -291,6 +295,9 @@ function not_offered(s, id, mode) {
 	let t = C.transport(r.provider.capabilities, id);
 	if (!t)
 		return sprintf('"%s" is not offered by %s', id, r.provider.name);
+	let hop = s.hop_mode || r.provider.capabilities.hop_modes[0].id;
+	if (!C.carries(t, hop))
+		return sprintf('"%s" does not carry hop mode "%s" at %s', id, hop, r.provider.name);
 	return (mode == null || t.mode == mode) ? null
 		: sprintf('the connection runs "%s" over %s and %s now runs it over %s', id, mode, r.provider.name, t.mode) + AGAIN;
 }
@@ -307,7 +314,7 @@ function refusal(uci, s) {
 	if (why != null)
 		return REASON + why;
 	if (!at)
-		return (want == UDP) ? null : REASON + sprintf('there is no connection over "%s" yet', want) + AGAIN;
+		return (want == UDP) ? null : REASON + NO_PEER + sprintf('"%s" yet', want) + AGAIN;
 	if (at.problem != null)
 		return REASON + at.problem + AGAIN;
 	if (at.transport != want)
@@ -325,20 +332,113 @@ function inhibit(uci, s) {
 	return ((wanted(s) != UDP || refusal(uci, s) != null) && hold(uci, s.interface)) || changed;
 }
 
+// Whether instance `s` is set to a relay, or still has a peer that needs one.
+function wanted_relay(uci, s) {
+	let at = (wanted(s) == UDP && s.interface != null) ? server_of(uci, s.interface) : null;
+	return wanted(s) != UDP || (at != null && at.transport != UDP);
+}
+
+// Whether `reason`, why an instance waits, is that it has no peer.
+function missing_peer(reason) {
+	return index(reason || '', REASON + NO_PEER) == 0;
+}
+
 // Whether the relay of an instance is ready to carry its packets: asked by the
 // gate in front of every ifup (burrow.underlay prepare), once an uplink is
 // settled and right before the tunnel would come up. It is the one place that
 // decides it. `ask`:
 //   { instance, interface, transport, mode, server: { host, port },
-//     listen: { host, port }, uplink, dry }
+//     listen: { host, port }, uplink, dry, running, data }
 // `uplink` is the network the relay has to leave by, null when the user
-// routes the endpoint; `dry` a question that must change nothing. Answers
-// { ready: true } or { ready: false, reason }.
-//
-// This version has no relay to start, so the answer is no.
+// routes the endpoint; `dry` a question that must change nothing, and with
+// `running` one about the relay under a tunnel that is up; `data` netifd's
+// dump when the caller has one. Answers { ready: true } or { ready: false,
+// reason }. Without `dry` the relay is started for it, or replaced, the tunnel
+// taken down first (burrow.relay ready).
 function relay_ready(ask) {
-	return { ready: false, reason: sprintf('"%s" needs a relay on this router, and this version of burrow cannot start one',
-		ask.transport) };
+	let r = require('burrow.relay').ready(ask);
+	return r.ready ? r : { ready: false, reason: sprintf('"%s" cannot connect: %s', ask.transport, r.reason) };
+}
+
+// ── The relay's process, for those who take the tunnel down ──────────────
+// burrow.relay is loaded only where there is something of a relay: an
+// instance over plain UDP costs one look at a file that is not there.
+
+// What is recorded of the relay of `iface`: null, 'running', 'stopping' or
+// 'idle' (burrow.relay state).
+function relay_state(iface) {
+	if (_common.validate_interface(iface) == null ||
+	    lstat(_common.PRIVATE_DIR + '/burrow_relay_' + iface + '.json') == null)
+		return null;
+	return require('burrow.relay').state(iface);
+}
+
+// Whether `iface` may have a relay: one is recorded, or it has a port for one.
+function has_relay(uci, iface) {
+	return relay_state(iface) != null || uci.get('network', iface, PORT) != null;
+}
+
+// Where the relay of `iface` listens as far as the configuration knows: what
+// finds one whose record is lost. Null when the interface has no port.
+function listen_at(uci, iface) {
+	let p = port_of(uci.get('network', iface, PORT));
+	return (p != null) ? LISTEN_HOST + ':' + p : null;
+}
+
+// Stop the relay of `iface`, whose tunnel was just asked down; with `forget`
+// its history goes too, for an instance that has none any more. True when
+// nothing of it is left. What is left is stopped by the tick, and so is one
+// whose tunnel is still up.
+function relay_stop(uci, iface, forget) {
+	return require('burrow.relay').stop(iface, forget, null, listen_at(uci, iface));
+}
+
+// The same for one whose tunnel may be up: that goes first.
+function relay_quit(uci, iface, forget) {
+	return require('burrow.relay').quit(iface, forget, null, listen_at(uci, iface));
+}
+
+// For a verb that has asked the tunnel of `iface` down for good: whether it is
+// (burrow.relay follow). Its relay is then ended and forgotten.
+function relay_follow(uci, iface) {
+	return require('burrow.relay').follow(iface, listen_at(uci, iface));
+}
+
+// The kernel's route for the packets of the relay that runs for `iface` to
+// `addr`: { dev }, or null when none runs or nothing would leave.
+function relay_route(iface, addr) {
+	return (relay_state(iface) != null) ? require('burrow.relay').route(iface, addr) : null;
+}
+
+// What a relay needs while its tunnel is up; `ask` as for relay_ready().
+function relay_tend(ask) {
+	if (relay_state(ask.interface) != null)
+		require('burrow.relay').tend(ask);
+}
+
+// The keepalive of a peer that is reached through a relay. The relay connects
+// only when a packet arrives, and after a break only the next one makes it
+// connect again: with keepalives off, an idle tunnel could not be reached from
+// the other side. So none, or 0, is the default.
+function keepalive(v) {
+	let n = _common.bounded_int(v, 1, 65535);
+	return '' + (n || _common.DEFAULT_KEEPALIVE);
+}
+
+// The interfaces that have something of a relay and no enabled instance set to
+// a transport that needs one: what a verb that was interrupted left. procd is
+// asked only when an instance here has a relay transport or a record is there.
+function relay_leftovers(uci) {
+	let needed = {};
+	uci.foreach('burrow', 'instance', function(sec) {
+		let s = _common.load_settings(uci, sec['.name']);
+		if (s.enabled && wanted_relay(uci, s))
+			needed[s.interface] = true;
+	});
+	let any = length(keys(needed)) > 0;
+	if (!any && !length(filter(lsdir(_common.PRIVATE_DIR) || [], (f) => index(f, 'burrow_relay_') == 0)))
+		return [];
+	return filter(require('burrow.relay').known(any), (i) => !needed[i]);
 }
 
 // Point peer section `sec` of `iface` at the relay. `via` is { transport,
@@ -407,5 +507,6 @@ function retire(uci, iface) {
 return {
 	UDP, REASON, PORT_FIRST, PORT_LAST,
 	wanted, user_nohostroute, claim_port, server_of, refusal, relay_ready, write, clear, release, leave, retire,
-	held, inhibit, lift
+	held, inhibit, lift, missing_peer, wanted_relay,
+	relay_state, has_relay, relay_stop, relay_quit, relay_follow, relay_route, relay_tend, relay_leftovers, keepalive
 };

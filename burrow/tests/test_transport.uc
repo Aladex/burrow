@@ -253,6 +253,30 @@ const NOT_OFFERED = 'transport "bogus" is not offered by Local test provider wit
 	eq('T2: peer() receives the chosen transport after its ordinary arguments', global.RELAYED_CALLS,
 		[ [ 'standard', null, 'stealth' ] ]);
 
+	// A transport that carries only some hop modes: the pair is refused as one
+	// thing the provider does not offer, and nothing is asked of peer().
+	const T = _instance.provider('relayed').provider.capabilities.transports[0];
+	T.hop_modes = [ 'standard' ];
+	const PAIR = 'transport "stealth" does not carry hop mode "double" at Local test provider with transports';
+	for (let c in [ [ null, true ], [ 'standard', true ], [ 'double', false ] ]) {
+		uci = reset(config({ transport: 'stealth', hop_mode: c[0] }));
+		r = _instance.resolve(uci, 'a');
+		eq(sprintf('T2: hop mode %J over a transport for "standard"', c[0]), [ r.ok, r.error ], c[1] ? [ true, null ] : [ false, PAIR ]);
+	}
+	eq('T2: it stays what it is set to', [ r.runnable, r.s.hop_mode, r.s.transport ], [ false, 'double', 'stealth' ]);
+	uci = reset(config({ hop_mode: 'double' }));
+	ok('T2: over udp the hop mode is what it was', _instance.resolve(uci, 'a').ok);
+	uci = reset(config({ transport: 'wrapped', hop_mode: 'double' }));
+	ok('T2: and over a transport that names none', _instance.resolve(uci, 'a').ok);
+	T.hop_modes = [ 'double' ];
+	uci = reset(config({ transport: 'stealth' }));
+	const USUAL = replace(PAIR, '"double"', '"standard"');
+	eq('T2: the usual hop mode is held to it as well', _instance.resolve(uci, 'a').error, USUAL);
+	r = _apply.apply(uci, 'a');
+	eq('T2: such a pair is not applied, and peer() not asked', [ r.state, r.error, global.RELAYED_CALLS, length(peers('pv_a')), ifups() ],
+		[ 'failure', USUAL, [], 0, [] ]);
+	delete T.hop_modes;
+
 	// An answer that does not say where the relay goes is no answer.
 	for (let bad in [ null, { host: 'relay.example.net', port: 443 }, { host: '2001:db8::1', port: 443 },
 	                  { host: '127.0.0.1', port: 443 }, { host: S1 }, { host: S1, port: '443' } ]) {
@@ -381,11 +405,15 @@ const PORT = '28460';
 	_apply.apply(uci, 'a');
 	unlink(IFDOWN_LOG);
 	DUMP = router(true, [ ifc('wg0', 'wireguard', 'wg0', []) ]);
-	ROUTES = { [S1]: 'wg0', '127.0.0.1': 'wg0' };
+	// Asked for the relay's own packets (test_relay.uc says which those are).
+	ROUTES = { [S1]: 'pv_a', '127.0.0.1': 'wg0' };
+	let relay_route = _transport.relay_route;
+	_transport.relay_route = function(iface, addr) { push(ASKED, iface + ' ' + addr); return { dev: 'wg0' }; };
 	ASKED = [];
 	let out = _rotate.uplink_reconcile(cursor());
-	eq('T4: a leak is judged by the server\'s route', [ out.a, ifdowns() ], [ 'leak', [ 'pv_a' ] ]);
-	ok('T4: and the kernel is never asked about the loopback', index(ASKED, S1) >= 0 && index(ASKED, '127.0.0.1') < 0, sprintf('%J', ASKED));
+	_transport.relay_route = relay_route;
+	eq('T4: a leak is judged by the relay\'s route to the server', [ out.a, ifdowns() ], [ 'leak', [ 'pv_a' ] ]);
+	ok('T4: and the kernel is never asked about the loopback', sprintf('%J', uniq(ASKED)) == sprintf('%J', [ 'pv_a ' + S1 ]), sprintf('%J', ASKED));
 
 	// Rotation leaves out the server it is on. Without the stamp that names it
 	// the address is what is left to know it by.
@@ -738,6 +766,19 @@ const PORT = '28460';
 	eq('T8: confirmed, the option goes and is said', [ p.needs, index(p.unset, 'transport') >= 0, length(filter(p.notes, (n) => match(n, /stealth/))) ], [ [], true, 1 ]);
 	p = plan({ transport: 'stealth' }, 'relayed');
 	eq('T8: one it does offer stays', [ p.needs, index(p.unset, 'transport') ], [ [], -1 ]);
+	// Nor one that does not carry the hop mode the instance has there.
+	const T = caps('relayed').transports[0];
+	T.hop_modes = [ 'standard' ];
+	p = plan({ transport: 'stealth', hop_mode: 'standard' }, 'relayed');
+	eq('T8: a transport that carries the hop mode there stays', p.needs, []);
+	p = plan({ transport: 'stealth' }, 'relayed');
+	eq('T8: the usual one there included', p.needs, []);
+	p = plan({ transport: 'stealth', hop_mode: 'double' }, 'relayed');
+	eq('T8: one that does not needs a confirmation', p.needs, [ { what: 'transport', current: 'stealth', proposed: 'udp' } ]);
+	p = plan({ transport: 'stealth', hop_mode: 'double' }, 'relayed', { transport: 'udp' });
+	eq('T8: confirmed, the transport goes and the hop mode stays', [ p.needs, index(p.unset, 'transport') >= 0, exists(p.set, 'hop_mode'),
+		length(filter(p.notes, (n) => match(n, /"stealth" does not carry .*"double"/))) ], [ [], true, false, 1 ]);
+	delete T.hop_modes;
 	p = plan({}, 'local');
 	eq('T8: and without the option nothing is asked', [ p.needs, index(p.unset, 'transport') ], [ [], -1 ]);
 }
@@ -1182,6 +1223,10 @@ function owe_activation() {
 		[ 'no longer offers this one', 'stealth', () => { caps.transports = [ OFFERED[1] ]; }, /"stealth" is not offered by/ ],
 		[ 'runs it another way now', 'stealth', () => { caps.transports = [ { id: 'stealth', mode: 'proton-tcp' } ]; }, /proton-tls.*proton-tcp/ ],
 		[ 'never offered it', 'bogus', () => { peer().burrow_transport = 'bogus'; set_to('bogus'); }, /"bogus" is not offered by/ ],
+		[ 'no longer carries the hop mode', 'stealth', () => { caps.transports = [ { ...OFFERED[0], hop_modes: [ 'double' ] } ]; },
+			/"stealth" does not carry hop mode "standard" at Local test provider/ ],
+		[ 'does not carry the one it is set to', 'stealth', () => { caps.transports = [ { ...OFFERED[0], hop_modes: [ 'standard' ] } ];
+			global.MOCK_UCI.burrow.a.hop_mode = 'double'; }, /"stealth" does not carry hop mode "double" at Local test provider/ ],
 		[ 'has another mode for it', 'stealth', () => { peer().burrow_relay_mode = 'udp2tcp'; }, /udp2tcp.*proton-tls/ ],
 		[ 'is not installed', 'stealth', () => { global.MOCK_UCI.burrow.relayed1.provider = 'gone'; }, /"gone" is not installed/ ],
 		[ 'is not known', 'stealth', () => { delete global.MOCK_UCI.burrow.relayed1; }, /no provider/ ]
@@ -1202,6 +1247,11 @@ function owe_activation() {
 		DUMP = router(true);
 		eq(l + 'one that is up is taken down', [ _rotate.uplink_reconcile(cursor()).a, ifdowns() ], [ 'waiting', [ 'pv_a' ] ]);
 		ok(l + 'and says why', match(_underlay.waiting('a') || '', c[3]), _underlay.waiting('a'));
+		if (match(c[0], /carr/)) {
+			let asked = length(global.RELAYED_CALLS), was = sprintf('%J', peer());
+			ok(l + 'no rotation gets past it', !_rotate.rotate(cursor(), 'a').ok);
+			eq(l + 'nor asks for a peer or touches the one there is', [ length(global.RELAYED_CALLS) - asked, sprintf('%J', peer()) == was ], [ 0, true ]);
+		}
 		caps.transports = OFFERED;
 	}
 	// Plain udp does not ask the provider: one that is gone stops no tunnel
@@ -1233,7 +1283,8 @@ function owe_activation() {
 		READY_ASKS = [];
 		eq('T11 ' + state + ': without a relay it is taken down', [ _rotate.uplink_reconcile(cursor()).a, ifdowns(), ifups() ], [ 'waiting', [ 'pv_a' ], [] ]);
 		ok('T11 ' + state + ': and stays parked for that reason', match(_underlay.waiting('a') || '', /^transport: .*relay/), _underlay.waiting('a'));
-		eq('T11 ' + state + ': the question changes nothing', map(READY_ASKS, (a) => a.dry), [ true ]);
+		eq('T11 ' + state + ': the question about a tunnel that is up changes nothing, the one for the next ifup may',
+			map(READY_ASKS, (a) => [ a.dry, !!a.running ]), [ [ true, true ], [ false, false ] ]);
 		eq('T11 ' + state + ': nobody says connected', said(/connected/), 0);
 	}
 	// A relay that carries it: left alone, asked by the uplink it is on.
@@ -1247,7 +1298,12 @@ function owe_activation() {
 	eq('T11: the relay is asked for on the uplink the tunnel is pinned to', map(READY_ASKS, (a) => [ a.uplink, a.dry ]), [ [ 'wanb', true ] ]);
 	eq('T11: and netifd still may not start it', [ net().pv_a.auto, net().pv_a[HOLD] ], [ '0', '1' ]);
 	READY = (ask) => (ask.dry ? { ready: false, reason: 'it stopped' } : { ready: true });
-	eq('T11: a relay that died takes the tunnel with it', [ _rotate.uplink_reconcile(cursor()).a, _underlay.waiting('a') ], [ 'waiting', 'transport: it stopped' ]);
+	unlink(IFUP_LOG);
+	unlink(IFDOWN_LOG);
+	eq('T11: a relay that died takes the tunnel with it, and both come back', [ _rotate.uplink_reconcile(cursor()).a, ifdowns(), ifups() ],
+		[ 'brought up', [ 'pv_a' ], [ 'ifup pv_a' ] ]);
+	READY = (ask) => ({ ready: false, reason: 'it stopped' });
+	eq('T11: or wait, when it cannot be started', [ _rotate.uplink_reconcile(cursor()).a, _underlay.waiting('a') ], [ 'waiting', 'transport: it stopped' ]);
 	// No uplink left: netifd takes a udp tunnel down by its tunlink, and
 	// follows none over a relay.
 	READY = true;

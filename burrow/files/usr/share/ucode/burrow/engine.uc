@@ -666,8 +666,9 @@ function identity(pid) {
 }
 
 // What process `pid` is: { state: 'gone' | 'other' | 'match' | 'unknown',
-// start }. `wants` accepts an argument that names the configuration; `uid`
-// is the engine user's.
+// start }. `wants` accepts an argument that names the configuration (it is
+// given its place and the whole command line as well); `uid` is the engine
+// user's.
 function inspect(pid, uid, wants) {
 	let d = proc_root() + '/' + pid;
 	let unsure = () => ({ state: absent(d) ? 'gone' : 'unknown' });
@@ -675,8 +676,9 @@ function inspect(pid, uid, wants) {
 	if (cmd == null)
 		return unsure();
 	let named = false;
-	for (let a in split(cmd, '\u0000'))
-		if (a != '' && wants(a))
+	let argv = split(cmd, '\u0000');
+	for (let i, a in argv)
+		if (a != '' && wants(a, i, argv))
 			named = true;
 	if (!named)
 		return { state: 'other' };
@@ -1090,5 +1092,5 @@ return {
 	driver, sha256, canonical, gen, binary_id, conflict_why, account, group_gid, preflight, post_start, await_exec, exec_wait,
 	tunnel_dir, ensure_dirs, config_path, write_config, config_ready, resolve_argv, service_payload, stop, identity,
 	alive_why, named_why, instance_dir_state, has_configs, tun_state,
-	is_gen
+	is_gen, scan
 };
