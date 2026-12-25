@@ -36,7 +36,12 @@
 // With no such route it treats the server as a neighbour on that link, which
 // on Ethernet reaches nobody: that is what is left of the WAN's default when a
 // tunnel's own replaced it. So the uplink's gateway gets a host route for the
-// server, as netifd makes one for a peer over UDP. Its metric is the relay's
+// server, as netifd makes one for a peer over UDP. An uplink without a gateway
+// (PPPoE, DS-Lite) gets it on the device alone, as from netifd. The server is
+// reached there without it too, but the kernel keeps what it learns of the
+// path's MTU with the route it finds, and with none it learns nothing
+// (net/ipv4/route.c __ip_rt_update_pmtu): one segment too long for the path
+// then holds up the connection for good. Its metric is the relay's
 // port, which no other instance has, and leaves netifd's own (metric 0) in
 // front of it; whose a route is, a metric does not say. What burrow adds is
 // in the record before it is added, and only that is deleted, by all of it
@@ -225,14 +230,16 @@ function may_run() {
 	return { uid: a.uid, gid: a.gid, bin: bin };
 }
 
-// The device the relay of `ask` has to leave by: { dev, via }, `via` the
-// uplink's gateway to the server or null, or { why }. With an uplink it is that
+// The device the relay of `ask` has to leave by: { dev, via, routed }, `via` the
+// uplink's gateway to the server or null, or { why }. `routed` says that a route
+// of the uplink's leads there, so that burrow adds the server's: not for a
+// server in its own subnet, which has the kernel's. With an uplink it is that
 // one's. When the user routes the endpoint it is the one of the kernel's route
 // to the server, asked for the relay's user `uid`; while the tunnel is up that
 // route may lead into the tunnel itself, or be gone for a moment, and then the
 // device the relay in `rec` runs on stays.
 function device_of(ask, uid, rec) {
-	let dev = null, via = null, server = ask.server.host;
+	let dev = null, via = null, routed = false, server = ask.server.host;
 	if (ask.uplink != null) {
 		let data = ask.data || _routing.netifd_dump();
 		if (data == null)
@@ -243,6 +250,7 @@ function device_of(ask, uid, rec) {
 			return { why: 'the uplink ' + ask.uplink + ' has no device' };
 		let hit = require('burrow.underlay').coverage(ifc, _common.ip_words(server));
 		via = hit ? hit.via : null;
+		routed = hit != null && !hit.addr;
 	} else {
 		let r = _routing.route_from(server, null, uid);
 		if (r != null && r.dev != ask.interface)
@@ -254,7 +262,7 @@ function device_of(ask, uid, rec) {
 				: 'the route to ' + server + ' leads into the tunnel itself' };
 	}
 	let why = (dev == 'lo') ? 'it is the loopback' : _routing.stack_refusal(dev);
-	return (why != null) ? { why: sprintf('the relay may not leave by %s: %s', dev, why) } : { dev: dev, via: via };
+	return (why != null) ? { why: sprintf('the relay may not leave by %s: %s', dev, why) } : { dev: dev, via: via, routed: routed };
 }
 
 // ── What runs ────────────────────────────────────────────────────────────
@@ -363,6 +371,11 @@ function with_service(fn) {
 
 // ── The host route ───────────────────────────────────────────────────────
 
+// How the route `r` leads to its server, for a message.
+function way(r) {
+	return r.dst + ((r.gateway != null) ? ' via ' + r.gateway : ' on ' + r.dev);
+}
+
 // Whether `r` and `want` are the same route, whoever made them.
 function same_route(r, want) {
 	return r != null && want != null && r.dst == want.dst && r.gateway == want.gateway && r.dev == want.dev && r.metric === want.metric;
@@ -377,13 +390,13 @@ function route_gone(r) {
 }
 
 // Take out the routes in `all` (burrow.routing main_routes) that were made for
-// a relay nobody remembers: of burrow's protocol, to one address through a
-// gateway, with a relay's port for the metric, and in no record. A record names
-// its route before the route is there, so one that is being made is never among
-// them. True when none is left, false also when the routes are not known.
+// a relay nobody remembers: of burrow's protocol, to one address, with a
+// relay's port for the metric, and in no record. A record names its route before
+// the route is there, so one that is being made is never among them. True when
+// none is left, false also when the routes are not known.
 function drop_strays(all) {
 	let ports = require('burrow.transport');
-	let stray = filter(all || [], (r) => r.proto == PROTO && r.gateway != null && index(r.dst, '/') < 0 &&
+	let stray = filter(all || [], (r) => r.proto == PROTO && index(r.dst, '/') < 0 &&
 		r.metric >= ports.PORT_FIRST && r.metric <= ports.PORT_LAST);
 	let ok = all != null;
 	if (!length(stray))
@@ -396,7 +409,7 @@ function drop_strays(all) {
 }
 
 // Give the server of `ask` its route through { dev, via }, in place of the one
-// the record names; without a gateway there is none to make. One that is there
+// the record names, unless it needs none (device_of). One that is there
 // already and is somebody else's is used and not recorded, and another of the
 // same metric is neither replaced nor removed. One that cannot be made is no
 // reason to take the tunnel down: it is said in the status until it is there.
@@ -404,7 +417,7 @@ function put_route(ask, at) {
 	let iface = ask.interface, rec = read_record(iface);
 	if (rec == null || rec.argv == null)
 		return;
-	let want = (at.via != null) ? { dst: ask.server.host, gateway: at.via, dev: at.dev, metric: ask.listen.port } : null;
+	let want = at.routed ? { dst: ask.server.host, gateway: at.via, dev: at.dev, metric: ask.listen.port } : null;
 	let now = { ...rec }, disk = rec, why = null;
 	delete now.route;
 	delete now.route_error;
@@ -420,15 +433,15 @@ function put_route(ask, at) {
 			why = 'it could not be recorded';
 		} else {
 			disk = { ...now };
-			let argv = [ '-4', 'route', 'add', want.dst + '/32', 'via', want.gateway, 'dev', want.dev,
+			let argv = [ '-4', 'route', 'add', want.dst + '/32', ...((want.gateway != null) ? [ 'via', want.gateway ] : []), 'dev', want.dev,
 				'proto', '' + PROTO, 'metric', '' + want.metric ];
 			// A gateway outside the uplink's own subnet has to be said to be on it.
-			if (_routing.run_ip(argv).code != 0 && _routing.run_ip([ ...argv, 'onlink' ]).code != 0)
+			if (_routing.run_ip(argv).code != 0 && (want.gateway == null || _routing.run_ip([ ...argv, 'onlink' ]).code != 0))
 				why = length(filter(all || [], (r) => r.dst == want.dst && r.metric === want.metric))
 					? 'another route to it has the same metric' : '`ip` failed';
 		}
 		if (why != null)
-			now.route_error = sprintf('the route to %s via %s could not be made: %s', want.dst, want.gateway, why);
+			now.route_error = sprintf('the route to %s could not be made: %s', way(want), why);
 	}
 	if (now.route_error != null && now.route_error != rec.route_error)
 		_common.log(sprintf('%s: %s; it is tried again', ask.instance, now.route_error));
@@ -566,7 +579,7 @@ function end(iface, forget, why, listen) {
 		left = (listen != null) ? reap(uid, listen, listed) : (listed() === false) ? null : 'procd still has it';
 	}
 	if (left == null && now.route != null && !route_gone(now.route))
-		left = sprintf('its route to %s via %s could not be removed', now.route.dst, now.route.gateway);
+		left = sprintf('its route to %s could not be removed', way(now.route));
 	if (left != null) {
 		owe(iface, now, left);
 		return false;

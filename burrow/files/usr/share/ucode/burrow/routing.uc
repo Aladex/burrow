@@ -937,10 +937,10 @@ function main_routes() {
 		(r) => ({ dst: r.dst, dev: r.dev, gateway: r.gateway, metric: r.metric, proto: int(r.protocol) }));
 }
 
-// Remove the route `r` through a gateway that protocol number `proto` made, and
-// no other: the kernel compares everything that is said.
+// Remove the route `r` that protocol number `proto` made, and no other: the
+// kernel compares everything that is said.
 function route_delete(r, proto) {
-	return run_ip([ '-4', 'route', 'del', r.dst, 'via', r.gateway, 'dev', r.dev, 'proto', '' + proto,
+	return run_ip([ '-4', 'route', 'del', r.dst, ...((r.gateway != null) ? [ 'via', r.gateway ] : []), 'dev', r.dev, 'proto', '' + proto,
 		'metric', '' + r.metric ]).code == 0;
 }
 

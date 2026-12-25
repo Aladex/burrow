@@ -222,6 +222,18 @@ ip link set lo up
 link wan eth0 192.0.2.2/24 192.0.2.1
 link wanb eth1 192.0.3.2/24 192.0.3.1
 link tun pv_a 10.64.1.2/24 10.64.1.1
+# An uplink without a gateway, as PPPoE and DS-Lite have: whatever is routed to
+# it is taken there. Its server is behind a hop of a smaller MTU, and offers
+# segments that do not fit through it.
+S3=198.51.100.3
+link ptp eth2 192.0.5.2/24 192.0.5.1
+holder beyond
+ip link add far1 netns "$NS_ptp" type veth peer name s0 netns "$NS_beyond"
+nsx ptp sh -c "echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv4/conf/far0/proxy_arp
+	echo 0 > /proc/sys/net/ipv4/conf/all/arp_ignore; ip addr add 192.0.6.1/24 dev far1; ip link set far1 mtu 1300 up; ip route add $S3 via 192.0.6.2"
+nsx beyond sh -c "ip link set lo up; ip addr add $S3/32 dev lo; ip addr add 192.0.6.2/24 dev s0; ip link set s0 mtu 1300 up
+	ip route add default via 192.0.6.1 advmss 1460"
+nsx beyond socat TCP4-LISTEN:443,fork,reuseaddr EXEC:cat 2>/dev/null &
 nsx tun sh -c 'echo 0 > /proc/sys/net/ipv4/conf/all/arp_ignore'
 ip route add default via 192.0.2.1 dev eth0
 ip route add default via 192.0.3.1 dev eth1 metric 9
@@ -232,7 +244,8 @@ cat > /tmp/dump.json <<X
   { "interface": "pv_a", "up": true, "proto": "wireguard", "l3_device": "pv_a", "route": [ $D:"0.0.0.0"} ] },
   { "interface": "wan", "up": true, "proto": "dhcp", "l3_device": "eth0", "route": [ $D:"192.0.2.1"} ],
     "ipv4-address": [ { "address": "192.0.2.2", "mask": 24 } ] },
-  { "interface": "wanb", "up": true, "proto": "dhcp", "l3_device": "eth1", "metric": 9, "route": [ $D:"192.0.3.1"} ] } ] }
+  { "interface": "wanb", "up": true, "proto": "dhcp", "l3_device": "eth1", "metric": 9, "route": [ $D:"192.0.3.1"} ] },
+  { "interface": "ptp", "up": true, "proto": "pppoe", "l3_device": "eth2", "metric": 12, "route": [ $D:"0.0.0.0"} ] } ] }
 X
 # talk: a datagram to the relay's port, and what comes back.
 talk() {
@@ -359,6 +372,24 @@ is 'one to a WAN is taken' "$(rel ready server=$S2) $(talk) $(hits wanb)" '{ "re
 ip route del $S2/32 via 192.0.3.1 dev eth1
 is 'and kept while the tunnel hides it' "$(rel running server=$S2)" '{ "ready": true }'
 restart
+
+# ── an uplink without a gateway ─────────────────────────────────────────
+# The tunnel's default is in the place of the WAN's. The kernel keeps what it
+# learns of the path with the route it finds, and finds none for a socket on
+# another device than that default's: a segment too long for the path is then
+# sent again and again, and everything behind it waits.
+big() { head -c 1400 /dev/zero | tr '\0' x | timeout 6 socat -b 2000 -t 3 -T 3 - UDP4:127.0.0.1:28460 2>/dev/null | wc -c | tr -d ' '; }
+rel ready server=$S3 uplink=ptp >/dev/null
+is 'a server behind an uplink without a gateway has its route on the device' "$(ip -N -4 route show table main proto 113 | sed 's/ *$//')" "$S3 dev eth2 scope 253 metric 28460"
+is 'it is reached' "$(talk)" hello
+is 'also with more than fits through the path at once' "$(big) $(talk)" '1400 hello'
+rel tend server=$S3 uplink=ptp >/dev/null
+is 'one that is there is left as it is' "$(routes | wc -l | tr -d ' ')" 1
+rel ready server=$S1 uplink=wan >/dev/null
+has 'an uplink with a gateway takes its place' "$(routes)" "$S1 via 192.0.2.1 dev eth0*"
+rel ready server=$S3 uplink=ptp >/dev/null
+restart
+is 'and it goes with the relay' "$(pid)$(routes)" ''
 
 # ── the router's own default route ──────────────────────────────────────
 # The calls netifd makes, in its order, on one metric: every route goes in with

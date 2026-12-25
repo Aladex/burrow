@@ -134,7 +134,7 @@ _cmn.run_ip = function(argv) {
 	if (words[0] != 'route' || index(argv, '-6') >= 0)
 		return real_ip(argv);
 	alive();
-	if (NOROUTE != null && NOROUTE(argv))
+	if ((NOROUTE != null && NOROUTE(argv)) || length(filter(argv, (a) => a == null)))
 		return { code: 2, stdout: '' };
 	if (words[1] == 'show' && index(argv, '-N') >= 0)
 		LISTED++;
@@ -167,7 +167,7 @@ _cmn.run_ip = function(argv) {
 		TABLE = filter(TABLE, (x) => x != hit);
 		return { code: 0, stdout: '' };
 	}
-	event('route add ' + words[2] + ' via ' + r.gateway + ' ' + r.dev);
+	event('route add ' + words[2] + ((r.gateway != null) ? ' via ' + r.gateway : '') + ' ' + r.dev);
 	if (words[1] == 'add' && length(filter(TABLE, key)))
 		return { code: 2, stdout: '' };
 	TABLE = [ ...filter(TABLE, (x) => !key(x)), r ];
@@ -452,11 +452,19 @@ const OWN = { dst: S1, dev: 'eth0', gateway: '192.0.2.1', metric: PORT, proto: P
 	HOW = () => ({ late: 1500 });
 	eq('R1: a relay that takes a moment is waited for', [ apply().state, EV[-1], MONO - rec().started >= 1500 ], [ 'success', 'ifup pv_a', true ]);
 
-	// An uplink without a gateway needs no route.
+	// An uplink without a gateway (PPPoE, DS-Lite) gets the route on its device.
 	reset();
 	WANS = { wan: { dev: 'pppoe-wan', via: '0.0.0.0', proto: 'pppoe' } };
 	apply();
-	eq('R1: on a point-to-point uplink there is no gateway to route by', [ EV, arg('-device') ], [ [ 'start pv_a', 'ifup pv_a' ], 'pppoe-wan' ]);
+	eq('R1: on a point-to-point uplink the route is on the device', [ EV, arg('-device') ],
+		[ [ 'route add 198.51.100.1/32 pppoe-wan', 'start pv_a', 'ifup pv_a' ], 'pppoe-wan' ]);
+	eq('R1: with no gateway, and in the record', [ TABLE, rec().route ], [ [ { ...OWN, dev: 'pppoe-wan', gateway: null } ],
+		{ dst: S1, gateway: null, dev: 'pppoe-wan', metric: PORT } ]);
+	// One in the uplink's own subnet has the kernel's.
+	reset();
+	WANS.wan.addr = [ { address: '198.51.100.7', mask: 24 } ];
+	apply();
+	eq('R1: a server in the uplink\'s own subnet needs none', [ EV, TABLE ], [ [ 'start pv_a', 'ifup pv_a' ], [] ]);
 
 	// A gateway outside the uplink's subnet has to be said to be on the link.
 	reset();
@@ -1332,6 +1340,61 @@ const VERBS = [
 	NOROUTE = null;
 	tick(); tick();
 	eq('R18: and both are put right by the ticks', TABLE, [ { ...OWN, gateway: '192.0.2.77' } ]);
+	// The same for a route on a device alone.
+	const PTP = { dev: 'pppoe-wan', via: '0.0.0.0', proto: 'pppoe' }, ALONE = { ...OWN, dev: 'pppoe-wan', gateway: null };
+	let ptp = function() { reset(); WANS = { wan: { ...PTP } }; apply(); };
+	ptp();
+	eq('R18: a route without a gateway stays as it is', [ tick(), EV, TABLE ], [ 'up', [], [ ALONE ] ]);
+	TABLE = [];
+	tick();
+	eq('R18: is put back', TABLE, [ ALONE ]);
+	_apply.disconnect(cursor(), 'a');
+	eq('R18: and goes with the relay', left(), NOTHING);
+	for (let how in [ [ 'the removal', () => _relay.stop_all() ], [ 'a tick', () => { tick(); tick(); } ] ]) {
+		ptp();
+		_apply.disconnect(cursor(), 'a');
+		// Some relay is known, so a tick looks.
+		if (how[0] == 'a tick') {
+			global.MOCK_UCI.burrow.b.enabled = '1';
+			global.MOCK_UCI.burrow.b.transport = 'wrapped';
+			apply('b');
+			TABLE = [];
+		}
+		TABLE = [ ALONE, { ...ALONE, dst: S2, proto: 4 }, { ...ALONE, dst: '203.0.114.0/24' }, { ...ALONE, dst: S2, metric: 100 } ];
+		how[1]();
+		eq('R18: ' + how[0] + ' takes out one nobody remembers, and no other', filter(TABLE, (r) => r.metric != PORT + 1),
+			[ { ...ALONE, dst: S2, proto: 4 }, { ...ALONE, dst: '203.0.114.0/24' }, { ...ALONE, dst: S2, metric: 100 } ]);
+	}
+	// The WAN is dialled another way: the one route takes the other's place.
+	ptp();
+	WANS.wan = { dev: 'eth0', via: '192.0.2.1' };
+	tick();
+	eq('R18: a gateway in place of none', TABLE, [ OWN ]);
+	WANS.wan = { ...PTP };
+	tick();
+	eq('R18: and none in place of a gateway', TABLE, [ ALONE ]);
+	reset();
+	WANS = { wan: { ...PTP } };
+	NOROUTE = (argv) => index(argv, 'add') >= 0;
+	let tried = [], no = NOROUTE;
+	NOROUTE = (argv) => { if (no(argv)) push(tried, argv); return no(argv); };
+	apply();
+	eq('R18: one that cannot be made is said with its device', _relay.status('pv_a').error,
+		'the route to 198.51.100.1 on pppoe-wan could not be made: `ip` failed');
+	eq('R18: and tried in one way', tried, [ [ '-4', 'route', 'add', '198.51.100.1/32', 'dev', 'pppoe-wan', 'proto', '113', 'metric', '28460' ] ]);
+	ptp();
+	UP.pv_a = false;
+	NOROUTE = (argv) => index(argv, 'del') >= 0;
+	eq('R18: nor is one that cannot be removed forgotten', [ _relay.stop('pv_a', true), TABLE, rec().route.dev,
+		length(filter(LOG, (l) => match(l, /its route to 198\.51\.100\.1 on pppoe-wan could not be removed/))) ], [ false, [ ALONE ], 'pppoe-wan', 1 ]);
+	NOROUTE = null;
+	eq('R18: and goes the next time', [ _relay.stop('pv_a', true), left() ], [ true, NOTHING ]);
+	// A server the user routes gets none here either.
+	reset(null, { nohostroute: '1' });
+	WANS = { wan: { ...PTP } };
+	KERNEL.plain = 'pppoe-wan';
+	apply();
+	eq('R18: the user\'s own routing is left alone', [ arg('-device'), TABLE ], [ 'pppoe-wan', [] ]);
 	// Another relay's is not taken for one.
 	connected();
 	global.MOCK_UCI.burrow.b.enabled = '1';
