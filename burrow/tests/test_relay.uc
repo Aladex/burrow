@@ -1916,6 +1916,81 @@ const VERBS = [
 	lost();
 	ok('R22: and it serves', same(defaults(), WAN), sprintf('%J', defaults()));
 
+	// Two instances with automatic routing: the second finds the first one's
+	// default in the table, which is not the router's.
+	const FILE_B = RUN + '/burrow/burrow_default_pv_b.json';
+	let second = function(transport) {
+		global.MOCK_UCI.burrow.b.enabled = '1';
+		if (transport != null)
+			global.MOCK_UCI.burrow.b.transport = transport;
+		return apply('b').state;
+	};
+	for (let first in [ [ 'over a relay', null ], [ 'over udp', { transport: null } ] ]) {
+		auto(first[1]);
+		eq('R22: a second instance beside one ' + first[0], [ second('stealth'), map(defaults(), (r) => r.dev), noted() ], [ 'success', [ 'pv_b' ], 0 ]);
+		eq('R22: ' + first[0] + ': the first is deleted', _apply.delete_instance(cursor(), 'a').ok, true);
+		eq('R22: ' + first[0] + ': with what was kept for it, and nobody else\'s', [ lstat(FILE) == null, lstat(FILE_B) != null ], [ true, true ]);
+		ok('R22: ' + first[0] + ': the second\'s default stays', same(defaults(), [ { ...MINE[0], dev: 'pv_b' } ]), sprintf('%J', defaults()));
+		lost();
+		ok('R22: ' + first[0] + ': when the second is lost too, the router has its default', !UP.pv_b && same(defaults(), WAN), sprintf('%J', defaults()));
+	}
+	// The other way round, and with both there.
+	auto();
+	second('stealth');
+	_apply.delete_instance(cursor(), 'b');
+	eq('R22: the second is deleted', [ lstat(FILE) != null, lstat(FILE_B) == null ], [ true, true ]);
+	lost();
+	ok('R22: and the first serves', same(defaults(), WAN), sprintf('%J', defaults()));
+	auto();
+	second('stealth');
+	lost(); tick();
+	ok('R22: both lost at once', same(defaults(), WAN), sprintf('%J', defaults()));
+	eq('R22: leave nothing', [ lstat(FILE), lstat(FILE_B) ], [ null, null ]);
+	// Where the router's is on another metric it is there beside a tunnel's, and
+	// that tunnel's is not taken for a part of it.
+	reset();
+	AUTO = true;
+	WANS.wan.metric = 10;
+	TABLE = [ { ...WAN[0], metric: 10 } ];
+	apply();
+	apply();
+	second('stealth');
+	eq('R22: no tunnel\'s default is kept as the router\'s', map([ FILE, FILE_B ], (f) => map(json(readfile(f)).routes, (r) => r.dev)), [ [ 'eth0' ], [] ]);
+	// One that is nobody's here is the router's, whichever uplink the relay takes.
+	reset();
+	AUTO = true;
+	TABLE = [ ...WAN ];
+	WANS.wanb = { dev: 'eth1', via: '203.0.113.1', beside: [ { target: S1, mask: 32, nexthop: '203.0.113.1', source: '0.0.0.0/0' } ] };
+	apply();
+	eq('R22: a relay by the other uplink', arg('-device'), 'eth1');
+	lost();
+	ok('R22: does not change which default the router had', same(defaults(), WAN), sprintf('%J', defaults()));
+
+	// Another default arrives while netifd is asked: none is added beside it.
+	// A table that cannot be read by then is no empty one.
+	const LATE = { dst: 'default', dev: 'eth1', gateway: '203.0.113.1', metric: 10, proto: 4 };
+	for (let how in [ [ 'one that arrives meanwhile', () => { TABLE = [ ...TABLE, LATE ]; }, [ LATE ] ],
+			[ 'a table that cannot be read', () => { NOROUTE = (argv) => index(argv, 'show') >= 0; }, [] ] ]) {
+		auto();
+		unlink(BIN);
+		LINGER = true;
+		tick();
+		TABLE = filter(TABLE, (r) => !is_default(r));
+		let dump = _routing.netifd_dump;
+		_routing.netifd_dump = function() {
+			let data = dump();
+			how[1]();
+			return data;
+		};
+		_apply.return_wan_default('pv_a');
+		_routing.netifd_dump = dump;
+		ok('R22: ' + how[0] + ' keeps it from being added', same(defaults(), how[2]), sprintf('%J', defaults()));
+		NOROUTE = null;
+		TABLE = filter(TABLE, (r) => !is_default(r));
+		tick();
+		ok('R22: ' + how[0] + ': the next tick does it', same(defaults(), WAN), sprintf('%J', defaults()));
+	}
+
 	// What is up costs no question, and over UDP nothing is kept.
 	auto();
 	tick(); tick();

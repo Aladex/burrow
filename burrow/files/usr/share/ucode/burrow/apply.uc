@@ -1193,14 +1193,17 @@ function stated_defaults(data, uplink) {
 }
 
 // Called in front of every ifup over a relay that leaves by `uplink`, null when
-// the user routes the server. A table with a default and without the tunnel's
-// is what is kept. In any other it was replaced before: what is known stays
-// while netifd claims it.
+// the user routes the server. A table with a default and without a tunnel's is
+// what is kept. In any other it was replaced before: what is known stays while
+// netifd claims it. The default of another instance is a tunnel's as much as
+// this one's own: netifd claims it no longer once that instance is gone.
 keep_wan_default = function(iface, uplink) {
 	let snap = wan_default_snapshot(), kept = kept_default(iface), why = null;
 	if (snap == null)
 		return;
-	if (length(filter(snap, (r) => r.dev == iface)) == length(snap)) {
+	let uci = cursor();
+	let tunnels = length(filter(snap, (r) => r.dev == iface || instance_of(uci, r.dev) != null));
+	if (tunnels == length(snap)) {
 		let data = _routing.netifd_dump();
 		if (data == null || (kept != null && length(restore_plan(kept.routes, data).routes)))
 			return;
@@ -1208,7 +1211,7 @@ keep_wan_default = function(iface, uplink) {
 		if (!length(snap))
 			why = sprintf('%s: the default route of the router is not known, %s; it cannot be put back should this tunnel have replaced it',
 				iface, (uplink != null) ? 'netifd has none for ' + uplink : 'since burrow did not choose the uplink');
-	} else if (length(filter(snap, (r) => r.dev == iface))) {
+	} else if (tunnels) {
 		// The router has another one left beside the tunnel's.
 		if (kept != null)
 			return;
@@ -1225,8 +1228,12 @@ function refill_wan_default(iface, uplink) {
 		keep_wan_default(iface, uplink);
 }
 
-// For a tunnel that is down for now: one look and no wait, the next tick or
-// interface event looks again until one of the kept routes is there.
+// For a tunnel that is down for now: no wait, the next tick or interface event
+// looks again until one of the kept routes is there. The table is read once more
+// after netifd's answer, which takes a moment in which an uplink may have come
+// up. One that comes between that look and the add is still possible, and
+// accepted: the kernel cannot be told to add a default only where there is none.
+// On the same metric it refuses the add, on another one both are there.
 function return_wan_default(iface) {
 	let kept = kept_default(iface);
 	if (kept == null || !length(kept.routes))
@@ -1240,6 +1247,11 @@ function return_wan_default(iface) {
 		return;
 	let data = _routing.netifd_dump();
 	let routes = (data != null) ? restore_plan(kept.routes, data).routes : [];
+	if (length(routes)) {
+		now = wan_default_snapshot();
+		if (now == null || length(now))
+			return;
+	}
 	let why = put_defaults(routes);
 	if (why == null && length(routes)) {
 		unlink(default_path(iface));
@@ -2316,6 +2328,7 @@ function delete_instance(uci, name, wait_ms) {
 				_routing.settle_network();
 			}
 			_underlay.unpark(name);
+			unlink(default_path(iface));
 		}
 		restore_wan_default(snap);
 		if (!refused && up)
