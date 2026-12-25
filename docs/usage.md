@@ -561,11 +561,12 @@ WireGuard's UDP. It is no promise to pass every block: a network that blocks
 the server's address, or recognises the traffic in another way, can still stop
 it. AmneziaWG and other ways of disguising WireGuard are not part of this.
 
-**What has been tried.** Proton's TLS and TCP connections have reached a real
-Proton server with a prototype of the relay, built on the same library, and a
-WireGuard in user space. The relay as packaged has not yet been tried against a
-real server, nor any of this as a whole on a router. Not tried at all: Mullvad
-over TCP, and Proton's Secure Core and Tor over a transport.
+**What has been tried.** On a router with OpenWrt 24.10 (MediaTek MT7986,
+aarch64), against the providers' real servers: Proton over TLS and over TCP,
+and Mullvad over TCP, each on an instance that no traffic was routed through.
+Not tried on a router yet: an instance that carries the whole router's
+traffic over a transport, OpenWrt 25.12, other processors, and Proton's
+Secure Core and Tor over a transport.
 
 **Turning it on.** Install [`burrow-relay`](installation.md#the-relay-for-tcp-and-tls-burrow-relay),
 choose **Transport** in the instance's **Connection** section and press **Save

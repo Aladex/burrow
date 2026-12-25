@@ -145,7 +145,7 @@ werden nicht erkannt und nicht abgedeckt.
   Kindprozess, sodass eine langsame die Schleife nie aufhält.
 - **`burrow-relay`**, je eines für jede Instanz mit einem anderen Transport als
   UDP, läuft unter procd (Dienst `burrow-relays`) als Benutzer `burrowrelay`,
-  ohne Capabilities und mit `no_new_privs`. Das WireGuard des Kernels sendet an
+  ohne Capabilities. Das WireGuard des Kernels sendet an
   seinen Port auf dem Loopback; es bringt die Datagramme über eine einzige, an
   das Gerät des Uplinks gebundene Verbindung zum Server und die Antworten
   zurück. Beim Transport TLS wird das Zertifikat des Servers nicht geprüft: TLS

@@ -133,7 +133,7 @@ stacks) are not detected and not covered.
   job runs in a short-lived child so a slow one never stalls the loop.
 - **`burrow-relay`**, one for each instance with a transport other than UDP,
   run by procd (service `burrow-relays`) as the user `burrowrelay` with no
-  capabilities and `no_new_privs`. The kernel's WireGuard sends to its port on
+  capabilities. The kernel's WireGuard sends to its port on
   the loopback; it takes the datagrams to the server over one connection, bound
   to the uplink's device, and brings the replies back. In the TLS transport the
   server's certificate is not checked: TLS is there to look like HTTPS, and

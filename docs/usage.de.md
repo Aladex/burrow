@@ -605,12 +605,12 @@ Netz, das die Adresse des Servers sperrt oder den Verkehr auf andere Weise
 erkennt, kann ihn weiterhin stoppen. AmneziaWG und andere Arten, WireGuard zu
 tarnen, gehören nicht dazu.
 
-**Was erprobt ist.** Verbindungen von Proton über TLS und TCP haben einen
-echten Proton-Server erreicht, mit einem Prototyp des Relays auf derselben
-Bibliothek und einem WireGuard im Userspace. Das Relay aus dem Paket ist noch
-nicht an einem echten Server erprobt, und das Ganze noch nicht auf einem
-Router. Gar nicht erprobt: Mullvad über TCP sowie Secure Core und Tor von
-Proton über einen Transport.
+**Was erprobt ist.** Auf einem Router mit OpenWrt 24.10 (MediaTek MT7986,
+aarch64) und an den echten Servern der Anbieter: Proton über TLS und über TCP
+sowie Mullvad über TCP, jeweils mit einer Instanz, durch die kein Verkehr
+geleitet wurde. Noch nicht auf einem Router erprobt: eine Instanz, die den
+gesamten Verkehr des Routers über einen Transport führt, OpenWrt 25.12, andere
+Prozessoren sowie Secure Core und Tor von Proton über einen Transport.
 
 **Einschalten.** Installiere [`burrow-relay`](installation.de.md#das-relay-für-tcp-und-tls-burrow-relay),
 wähle **Transport** im Abschnitt **Connection** der Instanz und drücke **Save

@@ -1716,7 +1716,7 @@ carries IPv6 (two were tried); that `warning` servers take connections.
 | ranking | `Score` (lower is better) | — | `weight` (selection weight) | `Server.score`; Mullvad's weight not kept |
 | port | 51820 | 51820 | any in `port_ranges`; multihop: per-relay `multihop_port` | `endpoints[].port`, `endpoints[].hop_port`, `Peer.endpoint_port`, provider option |
 | client version gate | `x-pm-appversion` | — | — | option `proton_app_version` + rpc `client_versions` |
-| obfuscation / DAITA / PQ | Stealth (not supported) | Obfuscated servers (not used) | Shadowsocks, QUIC, LWO, DAITA, PQ (not supported) | — (out of scope) |
+| obfuscation / DAITA / PQ | Stealth (transport `tls`) | Obfuscated servers (not used) | Shadowsocks, QUIC, LWO, DAITA, PQ (not supported) | — (out of scope) |
 | port forwarding | NAT-PMP (`PortForwarding: false` today) | — | — (removed by Mullvad) | — |
 
 ## 18. Contract tests
