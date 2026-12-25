@@ -4,7 +4,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-burrow
-PKG_VERSION:=0.4.1
+PKG_VERSION:=0.5.0
 PKG_RELEASE:=1
 PKG_MAINTAINER:=Andrey Aleksandrov <aladex@gmail.com>
 PKG_LICENSE:=MIT
@@ -15,6 +15,12 @@ LUCI_DESCRIPTION:=Web interface for burrow, the multi-provider VPN client: \
 	management for every provider package.
 LUCI_DEPENDS:=+luci-base +burrow
 LUCI_PKGARCH:=all
+# The page shows what the core of the same release reports. Its own value, not
+# PKG_VERSION.
+CORE_MIN_VERSION:=0.5.0
+# No space after `(`: the apk build takes the word after the name as the whole
+# constraint.
+LUCI_EXTRA_DEPENDS:=burrow (>=$(CORE_MIN_VERSION))
 
 # In place of luci.mk's own postinst, which reloads rpcd once for every LuCI
 # package installed: each reload leaves rpcd with every ucode module file it

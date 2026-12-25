@@ -4,10 +4,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=burrow-proton
-PKG_VERSION:=0.4.1
+PKG_VERSION:=0.5.0
 PKG_RELEASE:=1
 PKG_MAINTAINER:=Andrey Aleksandrov <aladex@gmail.com>
 PKG_LICENSE:=MIT
+# The core of the same release: its transports are what this package speaks
+# of. Its own value, not PKG_VERSION.
+CORE_MIN_VERSION:=0.5.0
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -24,6 +27,9 @@ define Package/burrow-proton
 # wireguard-tools; tests/test_target_commands.uc checks both sides). Nothing
 # here needs a package the core does not already bring.
   DEPENDS:=+burrow
+# No space after `(`: the apk build takes the word after the name as the whole
+# constraint.
+  EXTRA_DEPENDS:=burrow (>=$(CORE_MIN_VERSION))
 endef
 
 define Package/burrow-proton/description
