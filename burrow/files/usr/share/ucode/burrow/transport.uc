@@ -404,6 +404,12 @@ function relay_follow(uci, iface) {
 	return require('burrow.relay').follow(iface, listen_at(uci, iface));
 }
 
+// What is left of a relay on an interface that needs none, `on` when an enabled
+// instance runs on it (burrow.relay clear).
+function relay_clear(uci, iface, on) {
+	require('burrow.relay').clear(iface, on, listen_at(uci, iface));
+}
+
 // The kernel's route for the packets of the relay that runs for `iface` to
 // `addr`: { dev }, or null when none runs or nothing would leave.
 function relay_route(iface, addr) {
@@ -508,5 +514,5 @@ return {
 	UDP, REASON, PORT_FIRST, PORT_LAST,
 	wanted, user_nohostroute, claim_port, server_of, refusal, relay_ready, write, clear, release, leave, retire,
 	held, inhibit, lift, missing_peer, wanted_relay,
-	relay_state, has_relay, relay_stop, relay_quit, relay_follow, relay_route, relay_tend, relay_leftovers, keepalive
+	relay_state, has_relay, relay_stop, relay_quit, relay_follow, relay_clear, relay_route, relay_tend, relay_leftovers, keepalive
 };

@@ -648,6 +648,8 @@ function reconcile_locked(uci, name, by, data, leaked) {
 			}
 		}
 		_underlay.relay_tend(uci, s, data);
+		if (_underlay.relayed(uci, iface) != null)
+			_apply.refill_wan_default(iface, nohost ? null : uci.get('network', iface, 'tunlink'));
 		if (!owed) {
 			_underlay.unpark(name, 'connected');
 			_underlay.forget_leaks(name);
@@ -746,6 +748,8 @@ function reconcile_one(uci, name, by, data) {
 			let iface = load_settings(uci, name).interface;
 			if (index(TUNNEL_STAYS, r) < 0 && index([ null, 'idle' ], _transport.relay_state(iface)) < 0)
 				leaked ? _transport.relay_stop(uci, iface) : _transport.relay_quit(uci, iface, r == 'inactive');
+			if (index(TUNNEL_STAYS, r) < 0)
+				_apply.return_wan_default(iface);
 			return r;
 		}, _registration.io.tick_wait_ms);
 		out = (type(r) == 'string') ? r : (leaked ? 'leak' : 'busy');
@@ -761,14 +765,14 @@ function reconcile_one(uci, name, by, data) {
 // of the instance the interface belongs to, if there is one.
 function sweep_relays(uci) {
 	for (let iface in _transport.relay_leftovers(uci)) {
-		let left = iface;
+		let left = iface, owner = null;
 		let clean = function() {
 			_apply.reread(uci);
 			if (index(_transport.relay_leftovers(uci), left) >= 0)
-				_transport.relay_quit(uci, left, true);
+				_transport.relay_clear(uci, left, owner != null && load_settings(uci, owner).enabled);
 			return null;
 		};
-		let owner = filter(_common.list_instances(uci), (n) => load_settings(uci, n).interface == left)[0];
+		owner = filter(_common.list_instances(uci), (n) => load_settings(uci, n).interface == left)[0];
 		if (owner != null)
 			_registration.with_instance(owner, clean, _registration.io.tick_wait_ms);
 		else

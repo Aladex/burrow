@@ -229,7 +229,8 @@ D='{"target":"0.0.0.0","mask":0,"source":"0.0.0.0/0","nexthop"'
 cat > /tmp/dump.json <<X
 { "interface": [
   { "interface": "pv_a", "up": true, "proto": "wireguard", "l3_device": "pv_a", "route": [ $D:"0.0.0.0"} ] },
-  { "interface": "wan", "up": true, "proto": "dhcp", "l3_device": "eth0", "route": [ $D:"192.0.2.1"} ] },
+  { "interface": "wan", "up": true, "proto": "dhcp", "l3_device": "eth0", "route": [ $D:"192.0.2.1"} ],
+    "ipv4-address": [ { "address": "192.0.2.2", "mask": 24 } ] },
   { "interface": "wanb", "up": true, "proto": "dhcp", "l3_device": "eth1", "metric": 9, "route": [ $D:"192.0.3.1"} ] } ] }
 X
 # talk: a datagram to the relay's port, and what comes back.
@@ -356,6 +357,44 @@ ip route add $S2/32 via 192.0.3.1 dev eth1
 is 'one to a WAN is taken' "$(rel ready server=$S2) $(talk) $(hits wanb)" '{ "ready": true } hello 1'
 ip route del $S2/32 via 192.0.3.1 dev eth1
 is 'and kept while the tunnel hides it' "$(rel running server=$S2)" '{ "ready": true }'
+restart
+
+# ── the router's own default route ──────────────────────────────────────
+# The calls netifd makes, in its order, on one metric: every route goes in with
+# "create or replace" and comes out by itself.
+nup() { ip route replace default dev pv_a proto static scope link; }
+ndown() { ip route del default dev pv_a proto static scope link; }
+default() { ip -4 route show default | sed 's/ *$//'; }
+OURS='default via 192.0.2.1 dev eth0 proto static'
+ip route del default metric 9
+ip route replace default via 192.0.2.1 dev eth0 proto static
+nup
+is "netifd puts the tunnel's default in the place of the WAN's" "$(default)" 'default dev pv_a proto static scope link'
+ndown
+is 'and leaves none when the tunnel goes down' "$(default)" ''
+nup
+# Up over UDP so far; now over a relay.
+is 'the default of the uplink the relay leaves by is known all the same' "$(rel keep uplink=wan)" '{ "kept": true }'
+ndown
+rel ready server=$S1 uplink=wan >/dev/null
+nup
+is 'the relay reaches its server' "$(talk)" hello
+rel give >/dev/null
+is "nothing is put beside the tunnel's" "$(default)" 'default dev pv_a proto static scope link'
+rel stop >/dev/null
+ndown
+is 'with the relay and the tunnel gone there is none' "$(default)" ''
+is 'it is put back' "$(rel give) $(default)" "{ \"kept\": false } $OURS"
+is 'and leads out' "$(ip route get 203.0.113.9 | sed -n 's/.* dev \([^ ]*\).*/\1/p')" eth0
+# Kept from the table itself, before the first ifup.
+is 'the same when it was still there' "$(rel keep uplink=wan)" '{ "kept": true }'
+nup
+ndown
+is 'it is put back as well' "$(rel give) $(default)" "{ \"kept\": false } $OURS"
+ip route del default via 192.0.2.1 dev eth0 proto static
+is 'and netifd can take it out as its own' "$(default)" ''
+ip route add default via 192.0.3.1 dev eth1 metric 9
+ip route replace default dev pv_a
 restart
 
 # ── routes that are not the relay's ─────────────────────────────────────
@@ -496,13 +535,23 @@ fi
 kill $SRV_wan
 wait $SRV_wan 2>/dev/null
 nsx wan /tmp/farend serve 443 51820 &
-nsx wan socat UDP4-RECVFROM:51820,fork SYSTEM:'cat' 2>/dev/null &
+# In a process group of its own, to end all of it: $! may be a shell around it,
+# and each datagram gets a child that holds the port as well.
+nsx wan setsid sh -c 'echo $$ > /tmp/echo.pid; exec socat UDP4-RECVFROM:51820,fork SYSTEM:cat' 2>/dev/null &
 U=$!
 /bin/sleep 0.2
 rel ready server=$S1 uplink=wan >/dev/null
 is 'a datagram goes to a UDP server behind the far end, and back' "$(talk)" hello
-kill $U
+kill -TERM "-$(cat /tmp/echo.pid)"
 wait $U 2>/dev/null
+# 51820 is CA6C there; the second field is the socket's own address.
+held() { nsx wan awk '$2 ~ /:CA6C$/' /proc/net/udp; }
+n=0
+while [ -n "$(held)" ] && [ $n -lt 40 ]; do
+	n=$((n + 1))
+	/bin/sleep 0.05
+done
+is 'and that server leaves its port to WireGuard' "$(held)" ''
 restart
 if ! command -v wg >/dev/null 2>&1; then
 	echo 'skip WireGuard through the relay: no wg'

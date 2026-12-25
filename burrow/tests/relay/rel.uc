@@ -7,6 +7,8 @@
 //      server=ADDR [uplink=NAME] [mode=M] [port=N]
 //   -D cmd=stop|state|status|tend|leak, stop with [up=1] for a tunnel that
 //      does not go down
+//   -D cmd=keep|give  the router's own default route: kept in front of an ifup
+//      over a relay that leaves by [uplink=NAME], put back after the ifdown
 //   -D cmd=table  the guard table of a process tunnel beside it, for nft
 
 'use strict';
@@ -43,7 +45,11 @@ else if (c == 'status')
 	out = _relay.status(IFACE);
 else if (c == 'tend')
 	out = { done: _transport.relay_tend(ask) };
-else if (c == 'leak')
+else if (c == 'keep' || c == 'give') {
+	let _apply = require('burrow.apply');
+	(c == 'keep') ? _apply.keep_wan_default(IFACE, global.uplink) : _apply.return_wan_default(IFACE);
+	out = { kept: !!readfile(_cmn.PRIVATE_DIR + '/burrow_default_' + IFACE + '.json') };
+} else if (c == 'leak')
 	out = { relay: _underlay.leak(_routing.netifd_dump(), global.server, IFACE),
 		plain: _underlay.leak(_routing.netifd_dump(), global.server) };
 if (c == 'table')

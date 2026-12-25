@@ -65,7 +65,7 @@
 // relay (burrow.transport) is not such a word of the user's: that instance is
 // gated and pinned like any other, by the server its relay connects to.
 // A tunlink the user set is theirs and is never rewritten, but it is checked
-// like a picked one (user_pin_refusal); this module only writes a tunlink it
+// like a picked one (pin_refusal); this module only writes a tunlink it
 // stamps itself (TUNLINK_STAMP holds what it wrote).
 
 'use strict';
@@ -392,8 +392,9 @@ function leak_hold(name, data, addr, relay) {
 // user's signature on it. The owner's rule has no exception for that ("never
 // through a wireguard interface"), so it is refused, and the user who really
 // routes the endpoint by other means has nohostroute=1 for it. Returns why
-// it may not be used right now, or null.
-function user_pin_refusal(data, pin, ep) {
+// it may not be used right now, or null. The same question about a pin of
+// burrow's own is whether pick() could still name it.
+function pin_refusal(data, pin, ep) {
 	let u = null;
 	for (let i in data.interface)
 		if (type(i) == 'object' && i.interface == pin)
@@ -453,7 +454,7 @@ function decide(uci, s, data) {
 		return { go: false, mode: mode, reason: 'netifd did not answer' };
 	if (mode == 'user') {
 		let pin = uci.get('network', iface, 'tunlink');
-		let why = user_pin_refusal(data, pin, ep.addr);
+		let why = pin_refusal(data, pin, ep.addr);
 		return (why == null) ? { go: true, mode: mode, to: pin } :
 			{ go: false, mode: mode, reason: 'refused: tunlink ' + pin + ' (set by hand) ' + why +
 				'; the endpoint is never routed through a tunnel — ' + ESCAPE };
@@ -482,14 +483,20 @@ function relay_wait(uci, s, d, more) {
 }
 
 // The decision a relay under a tunnel that is up is held to: the uplink the
-// tunnel is pinned to while that is up, even if another one would be picked
-// now. netifd follows no tunlink over a relay (nohostroute), so an uplink that
-// went away is a reason to go down as well.
+// tunnel is pinned to while that could still be picked for this server, even
+// if another one would be now, so one that comes back moves nothing. netifd
+// follows no tunlink over a relay (nohostroute), so an uplink that went away is
+// a reason to go down as well, and so is one that is up without a route to the
+// server: nothing the relay sends gets anywhere. One pass is enough for that.
+// A renewed lease does not take the route out of netifd's list in between, and
+// a PPPoE session that is made anew takes the interface down with it; whoever
+// does withdraw it for a moment gets the tunnel back with the next event.
 function running_on(uci, s, data) {
 	let d = decide(uci, s, data);
 	let pin = (d.mode == 'managed' && !d.hold && pin_owner(uci, s.interface) == 'managed')
 		? uci.get('network', s.interface, 'tunlink') : null;
-	if (pin != null && length(filter(data.interface, (i) => i.interface == pin && i.up)))
+	let ep = (pin != null && !d.shut) ? _routing.endpoint_literal(uci, s.interface) : null;
+	if (ep != null && pin_refusal(data, pin, ep.addr) == null)
 		d = { go: true, mode: d.mode, to: pin };
 	return d;
 }

@@ -27,6 +27,7 @@
 //   R19 a tunnel that does not go down
 //   R20 a process that cannot be told
 //   R21 a route that cannot be made
+//   R22 the router's own default route
 //
 // Real processes, and the kernel's routes and rules, are measured by
 // tests/relay/run.sh.
@@ -64,6 +65,19 @@ let PENDING = {}, PROCD = {}, NEXT = 1000, HOW = null, SILENT = false, DIE = nul
 let DOWN = true, NETIFD = true, ABSENT = {}, NOROUTE = null;
 // How often the routes were listed for a relay (by number).
 let LISTED = 0;
+// With AUTO the main table has a default route: the WAN's until the tunnel comes
+// up and netifd puts the tunnel's in its place ("create or replace", metric 0
+// both), and after an ifdown none, since netifd believes the WAN's still there.
+// LINGER is a tunnel whose route is not gone yet when the ifdown returns.
+// LOOKED counts the questions about the default, SLEPT the pauses.
+let AUTO = false, LINGER = false, LOOKED = 0, SLEPT = 0;
+const is_default = (r) => r.dst == 'default';
+// Without AUTO the tunnel has none, and the WANs' are there as netifd says.
+function defaults() {
+	return AUTO ? filter(TABLE, is_default) : map(filter(values(WANS), (w) => w.up !== false && !w.noroute),
+		(w) => ({ dst: 'default', dev: w.dev, gateway: (w.via != '0.0.0.0') ? w.via : null, metric: w.metric || 0, proto: 4 }));
+}
+function wan_default() { return { dst: 'default', dev: 'eth0', gateway: '192.0.2.1', metric: 0, proto: 4 }; }
 
 // A verb killed at an event: nothing it does afterwards happens either, until
 // the test says it is over.
@@ -90,6 +104,8 @@ _cmn.run = function(argv) {
 			push(CALLS, 'ubus service');
 		return { code: 0, stdout: '' };
 	}
+	if (argv[0] == 'sleep')
+		SLEPT++;
 	if (argv[0] == 'ifup' || argv[0] == 'ifdown') {
 		event(argv[0] + ' ' + argv[1]);
 		if ((argv[0] == 'ifup' && !IFUP) || ABSENT[argv[1]])
@@ -97,6 +113,10 @@ _cmn.run = function(argv) {
 		if (argv[0] == 'ifdown' && DOWN !== true)
 			return { code: DOWN ? 0 : 1, stdout: '' };
 		UP[argv[1]] = argv[0] == 'ifup';
+		if (AUTO && UP[argv[1]])
+			TABLE = [ ...filter(TABLE, (r) => !(is_default(r) && r.metric == 0)), { dst: 'default', dev: argv[1], metric: 0, proto: 4 } ];
+		else if (AUTO && !LINGER)
+			TABLE = filter(TABLE, (r) => !(is_default(r) && r.dev == argv[1]));
 		return { code: 0, stdout: '' };
 	}
 	return real_run(argv);
@@ -118,11 +138,16 @@ _cmn.run_ip = function(argv) {
 		return { code: 2, stdout: '' };
 	if (words[1] == 'show' && index(argv, '-N') >= 0)
 		LISTED++;
+	if (words[1] == 'show' && words[2] == 'default') {
+		LOOKED++;
+		if (index(argv, '-j') < 0)
+			return { code: 0, stdout: join('', map(defaults(), (r) => 'default dev ' + r.dev + '\n')) };
+	}
 	if (words[1] == 'show')
-		return { code: 0, stdout: sprintf('%J', map(TABLE, function(r) {
+		return { code: 0, stdout: sprintf('%J', map((words[2] == 'default') ? defaults() : TABLE, function(r) {
 			let o = { dst: r.dst, dev: r.dev, protocol: (index(argv, '-N') >= 0) ? '' + r.proto : NAMES[r.proto] || '' + r.proto, flags: [] };
 			if (r.gateway != null) o.gateway = r.gateway;
-			if (r.metric != null) o.metric = r.metric;
+			if (r.metric) o.metric = r.metric;
 			return o;
 		})) };
 	if (words[1] == 'get') {
@@ -130,7 +155,7 @@ _cmn.run_ip = function(argv) {
 		let dev = at('oif'), to = (dev != null) ? (exists(KERNEL, dev) ? KERNEL[dev] : dev) : KERNEL.plain;
 		return to ? { code: 0, stdout: sprintf('%J', [ { dst: words[2], dev: to, flags: [] } ]) } : { code: 2, stdout: '' };
 	}
-	let r = { dst: replace(words[2], '/32', ''), dev: at('dev'), gateway: at('via'), metric: int(at('metric')),
+	let r = { dst: replace(words[2], '/32', ''), dev: at('dev'), gateway: at('via'), metric: int(at('metric') || 0),
 		proto: (at('proto') == 'static') ? 4 : (at('proto') != null) ? int(at('proto')) : null };
 	let key = (x) => x.dst == r.dst && x.metric == r.metric;
 	if (words[1] == 'del') {
@@ -326,7 +351,7 @@ _routing.netifd_dump = function() {
 			route: UP[n] ? [ { ...DEFAULT, nexthop: '0.0.0.0' } ] : [], 'ipv4-address': [] });
 	for (let n, w in WANS)
 		push(out, { interface: n, up: w.up !== false, pending: false, proto: w.proto || 'dhcp', l3_device: w.dev, metric: w.metric || 0,
-			route: (w.up !== false) ? [ { ...DEFAULT, nexthop: w.via, metric: w.metric } ] : [], 'ipv4-address': [] });
+			route: (w.up === false) ? [] : w.noroute ? (w.beside || []) : [ ...(w.beside || []), { ...DEFAULT, nexthop: w.via, metric: w.metric, ...(w.more || {}) } ], 'ipv4-address': w.addr || [] });
 	return { interface: out };
 };
 _routing.stack_refusal = (dev) => exists(KINDS, dev) ? KINDS[dev] : 'device kind could not be determined';
@@ -369,11 +394,11 @@ function reset(inst, net) {
 		if (n != 'net')
 			gone(n);
 	for (let f in (lsdir(RUN + '/burrow') || []))
-		if (match(f, /^burrow_(relay|uplink|network)/))
+		if (match(f, /^burrow_(relay|uplink|network|default)/))
 			unlink(RUN + '/burrow/' + f);
 	EV = []; LOG = []; UP = {}; PENDING = {}; TABLE = []; ASKED = []; CALLS = []; PROCD = {}; OTHER = null;
 	HOW = null; SILENT = false; DIE = null; DEAD = false; IFUP = true; STUCK = false; SURVIVES = null;
-	DOWN = true; NETIFD = true; ABSENT = {}; NOROUTE = null;
+	DOWN = true; NETIFD = true; ABSENT = {}; NOROUTE = null; AUTO = false; LINGER = false; LOOKED = 0; SLEPT = 0;
 	WANS = { wan: { dev: 'eth0', via: '192.0.2.1' } };
 	KINDS = { eth0: null, eth1: null, 'pppoe-wan': null };
 	KERNEL = { plain: 'eth0' };
@@ -715,6 +740,36 @@ const OWN = { dst: S1, dev: 'eth0', gateway: '192.0.2.1', metric: PORT, proto: P
 	eq('R7: the first one coming back moves nothing', [ tick(), EV, pid() == was ], [ 'up', [], true ]);
 	WANS.wanb.dev = 'eth0';
 	eq('R7: the same uplink on another device is another relay', [ tick(), arg('-device'), pid() != was ], [ 'brought up', 'eth0', true ]);
+
+	// An uplink that stays up and has no route to the server any more is none.
+	for (let how in [ 'its route is gone', 'it has no device' ]) {
+		connected({ fixed_server: 'NL#1', watchdog: '0' });
+		WANS.wanb = { dev: 'eth1', via: '203.0.113.1' };
+		tick();
+		eq('R7: a second uplink that appears moves nothing', [ EV, arg('-device') ], [ [], 'eth0' ]);
+		if (how == 'its route is gone')
+			WANS.wan.noroute = true;
+		else
+			WANS.wan.dev = null;
+		eq('R7: up, but ' + how + ': the other one takes over in the same pass', [ tick(), arg('-device'), UP.pv_a, map(TABLE, (r) => r.dev) ],
+			[ 'brought up', 'eth1', true, [ 'eth1' ] ]);
+		was = pid();
+		delete WANS.wan.noroute;
+		WANS.wan.dev = 'eth0';
+		eq('R7: and keeps it when ' + how + ' no more', [ tick(), EV, pid() == was ], [ 'up', [], true ]);
+	}
+	// With no other one the tunnel waits, for as long as that lasts.
+	connected({ fixed_server: 'NL#1', watchdog: '0' });
+	WANS.wan.noroute = true;
+	eq('R7: with no other one both go down', [ tick(), slice(EV, 0, 2), left() ], [ 'waiting', [ 'ifdown pv_a', 'stop pv_a' ], NOTHING ]);
+	ok('R7: as for an outage', match(waits(), /^no uplink covers/), waits());
+	eq('R7: and wait', [ tick(), EV ], [ 'waiting', [] ]);
+	delete WANS.wan.noroute;
+	eq('R7: for the next event after the route is back', [ tick(1000), arg('-device'), UP.pv_a ], [ 'brought up', 'eth0', true ]);
+	// Where the user routes the server, what netifd says of an uplink is no matter.
+	connected({ fixed_server: 'NL#1', watchdog: '0' }, { nohostroute: '1' });
+	WANS.wan.noroute = true;
+	eq('R7: a server the user routes needs no uplink', [ tick(), EV, arg('-device') ], [ 'up', [], 'eth0' ]);
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -807,6 +862,67 @@ const VERBS = [
 		tick();
 		eq('R10 ' + v[0] + ': nor its failures', left()[2], []);
 	}
+	// Back over UDP after a relay that failed: what is left of that is its
+	// history, and dropping it is nothing the tunnel notices.
+	for (let other in [ false, true ]) {
+		let l = 'R10 back to udp after a failure' + (other ? ', beside another relay' : '') + ': ';
+		reset({ fixed_server: 'NL#1', watchdog: '0' });
+		if (other) {
+			global.MOCK_UCI.burrow.b.enabled = '1';
+			global.MOCK_UCI.burrow.b.transport = 'wrapped';
+			apply('b');
+		}
+		HOW = () => ({ exit: 2 });
+		apply();
+		HOW = null;
+		eq(l + 'there is a history', _relay.state('pv_a'), 'idle');
+		delete global.MOCK_UCI.burrow.a.transport;
+		apply();
+		CALLS = [];
+		eq(l + 'the ticks leave the tunnel up', [ tick(), EV, tick(), EV, UP.pv_a ], [ 'up', [], 'up', [], true ]);
+		eq(l + 'and the history is gone', _relay.state('pv_a'), null);
+		if (!other)
+			eq(l + 'without a question to procd', CALLS, []);
+	}
+	// The same when the instance was switched off instead.
+	reset();
+	HOW = () => ({ exit: 2 });
+	apply();
+	HOW = null;
+	global.MOCK_UCI.burrow.a.enabled = '0';
+	eq('R10: the history of one that is off goes without an ifdown', [ tick(), EV, _relay.state('pv_a') ], [ 'inactive', [], null ]);
+	// A process procd still has from before, its record lost: it is ended, and
+	// the tunnel over UDP is not its own.
+	connected({ fixed_server: 'NL#1', watchdog: '0' });
+	global.MOCK_UCI.burrow.b.enabled = '1';
+	global.MOCK_UCI.burrow.b.transport = 'wrapped';
+	apply('b');
+	unlink(REC);
+	delete global.MOCK_UCI.burrow.a.transport;
+	apply();
+	UP.pv_a = true;
+	eq('R10: a relay nobody remembers goes without the tunnel over UDP', [ tick(), filter(EV, (e) => match(e, /^if/)), keys(PROCD), tick(), UP.pv_a ],
+		[ 'up', [], [ 'pv_b' ], 'up', true ]);
+	// A verb over UDP whose ifdown is not confirmed, with only the history there.
+	for (let v in [ VERBS[0], VERBS[1], VERBS[3] ]) {
+		reset({ fixed_server: 'NL#1', watchdog: '0' });
+		HOW = () => ({ exit: 2 });
+		apply();
+		HOW = null;
+		delete global.MOCK_UCI.burrow.a.transport;
+		apply();
+		DOWN = 'asked';
+		let r = v[1]();
+		eq('R10 ' + v[0] + ' over udp: a history holds nothing up', [ r.error, _relay.state('pv_a') ], [ null, null ]);
+	}
+	reset();
+	HOW = () => ({ exit: 2 });
+	apply();
+	HOW = null;
+	UP.pv_a = true;
+	DOWN = 'asked';
+	_relay.stop('pv_a', true, null, '127.0.0.1:28460');
+	eq('R10: nor does it become a relay to wait for', _relay.state('pv_a'), 'idle');
 	// The setting alone was changed.
 	connected();
 	delete global.MOCK_UCI.burrow.a.transport;
@@ -1599,6 +1715,220 @@ const VERBS = [
 	tick(31000);
 	tick(400000);
 	eq('R21: it outlives the failures before it', [ rec().fails, !!match(of().error || '', /could not be made/) ], [ null, true ]);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// R22 — the router's own default route
+// ════════════════════════════════════════════════════════════════════════
+{
+	const FILE = RUN + '/burrow/burrow_default_pv_a.json';
+	const WAN = [ wan_default() ], MINE = [ { dst: 'default', dev: 'pv_a', metric: 0, proto: 4 } ];
+	let same = (a, b) => sprintf('%J', map(a, (r) => [ r.dev, r.gateway, r.metric, r.proto ])) == sprintf('%J', map(b, (r) => [ r.dev, r.gateway, r.metric, r.proto ]));
+	let auto = function(inst, more) {
+		reset(inst);
+		AUTO = true;
+		TABLE = [ ...WAN, ...(more || []) ];
+		apply();
+		LOG = []; LOOKED = 0; SLEPT = 0;
+	};
+	let said = () => length(filter(LOG, (l) => match(l, /default route/)));
+
+	// Every way burrow takes it down by itself and leaves it down.
+	const WAYS = [
+		[ 'the package is gone', () => unlink(BIN) ],
+		[ 'the relay is refused', () => accounts('') ],
+		[ 'a leak', () => { KERNEL.eth0 = 'pv_b'; KINDS.pv_b = 'it is a WireGuard tunnel'; } ],
+		[ 'a setting nobody applied', () => { delete global.MOCK_UCI.burrow.a.transport; } ],
+		[ 'switched off in the file', () => { global.MOCK_UCI.burrow.a.enabled = '0'; } ]
+	];
+	for (let w in WAYS) {
+		auto();
+		ok('R22 ' + w[0] + ': the tunnel had taken its place', same(defaults(), MINE), sprintf('%J', defaults()));
+		w[1]();
+		SLEPT = 0;
+		tick();
+		ok('R22 ' + w[0] + ': the router has its default again', !UP.pv_a && same(defaults(), WAN), sprintf('%J', defaults()));
+		eq('R22 ' + w[0] + ': nothing slept for it', SLEPT, 0);
+		LOOKED = 0;
+		tick();
+		eq('R22 ' + w[0] + ': and that was it', [ LOOKED, lstat(FILE) == null, length(defaults()) ], [ 0, true, 1 ]);
+	}
+
+	// While the tunnel's own is still there nothing is touched.
+	auto();
+	unlink(BIN);
+	LINGER = true;
+	tick();
+	ok('R22: not beside the tunnel\'s own', same(defaults(), MINE), sprintf('%J', defaults()));
+	TABLE = filter(TABLE, (r) => !is_default(r));
+	tick();
+	ok('R22: but once that is gone', same(defaults(), WAN), sprintf('%J', defaults()));
+	// Nor beside anybody else's, which may go as well.
+	auto();
+	unlink(BIN);
+	LINGER = true;
+	tick();
+	let foreign = { dst: 'default', dev: 'pv_b', metric: 0, proto: 4 };
+	TABLE = [ foreign ];
+	tick();
+	ok('R22: nor beside another tunnel\'s', same(defaults(), [ foreign ]), sprintf('%J', defaults()));
+	foreign.metric = 5;
+	tick();
+	ok('R22: on another metric neither', same(defaults(), [ foreign ]), sprintf('%J', defaults()));
+	TABLE = [];
+	tick();
+	ok('R22: until that one has gone', same(defaults(), WAN), sprintf('%J', defaults()));
+
+	// Only what netifd still claims.
+	for (let how in [ [ 'whose uplink is down', (w) => { w.up = false; } ], [ 'with another gateway now', (w) => { w.via = '192.0.2.77'; } ],
+			[ 'that was withdrawn', (w) => { w.noroute = true; } ] ]) {
+		auto();
+		unlink(BIN);
+		how[1](WANS.wan);
+		tick(); tick();
+		eq('R22: not one ' + how[0], [ defaults(), said() ], [ [], 0 ]);
+	}
+	auto();
+	unlink(BIN);
+	LINGER = true;
+	tick();
+	TABLE = [];
+	NOROUTE = (argv) => index(argv, 'add') >= 0 && index(argv, 'default') >= 0;
+	tick(); tick(); tick();
+	eq('R22: one that cannot be made is said once', [ defaults(), said() ], [ [], 1 ]);
+	NOROUTE = null;
+	tick();
+	ok('R22: and tried again', same(defaults(), WAN), sprintf('%J', defaults()));
+
+	// Up and down again: what is known is from before the first ifup.
+	auto();
+	installed('another version');
+	eq('R22: a relay that is replaced', [ tick(), same(defaults(), MINE) ], [ 'brought up', true ]);
+	unlink(BIN);
+	tick();
+	ok('R22: does not make the tunnel\'s own the router\'s', same(defaults(), WAN), sprintf('%J', defaults()));
+	installed('back');
+	eq('R22: back up it is the tunnel\'s', [ tick(), same(defaults(), MINE) ], [ 'brought up', true ]);
+	unlink(BIN);
+	tick();
+	ok('R22: and the router\'s after it once more', same(defaults(), WAN), sprintf('%J', defaults()));
+
+	// On another metric both are there, and there is nothing to do.
+	reset();
+	AUTO = true;
+	WANS.wan.metric = 10;
+	TABLE = [ { ...WAN[0], metric: 10 } ];
+	apply();
+	eq('R22: on another metric the WAN\'s stays beside it', length(defaults()), 2);
+	unlink(BIN);
+	EV = [];
+	tick();
+	eq('R22: and is all there is', [ map(defaults(), (r) => r.metric), filter(EV, (e) => match(e, /default/)), lstat(FILE) == null ], [ [ 10 ], [], true ]);
+
+	// A disabled one: netifd takes the tunnel down for the verb, the tick does this.
+	auto();
+	_apply.disconnect(cursor(), 'a');
+	tick();
+	ok('R22: after Disable the next tick brings it back', same(defaults(), WAN), sprintf('%J', defaults()));
+
+	// A tunnel that ran over UDP before, started by netifd at boot: the WAN's
+	// default was gone before burrow brought anything up. What netifd states
+	// for the uplink the relay leaves by is what is known then.
+	let LINE = /default route of the router is not known/;
+	let noted = () => length(filter(LOG, (l) => match(l, LINE)));
+	let switched = function(wans, net) {
+		reset({ transport: null }, net);
+		AUTO = true;
+		TABLE = [ ...WAN ];
+		apply();
+		if (wans)
+			wans();
+		LOG = [];
+		global.MOCK_UCI.burrow.a.transport = 'stealth';
+		apply();
+		LOOKED = 0;
+	};
+	let lost = function() { unlink(BIN); tick(); };
+	let from = (dev, via) => [ { ...WAN[0], dev: dev, gateway: via } ];
+	switched();
+	ok('R22: switched from udp, the table had only the tunnel\'s', same(defaults(), MINE), sprintf('%J', defaults()));
+	lost();
+	ok('R22: and the router has its default all the same', !UP.pv_a && same(defaults(), WAN), sprintf('%J', defaults()));
+	switched(() => { WANS.wanb = { dev: 'eth1', via: '203.0.113.1' }; WANS.wan.noroute = true; });
+	delete WANS.wan.noroute;
+	eq('R22: with two uplinks', arg('-device'), 'eth1');
+	lost();
+	ok('R22: it is the one the relay left by', same(defaults(), from('eth1', '203.0.113.1')), sprintf('%J', defaults()));
+	const ADDR = [ { address: '192.0.2.10', mask: 24 } ];
+	for (let gw in [ [ '192.0.2.1', false ], [ '192.0.3.1', true ] ]) {
+		switched(() => { WANS.wan.via = gw[0]; WANS.wan.addr = ADDR; WANS.wan.more = { source: '192.0.2.10/32', mtu: 1400 }; });
+		let argv = null;
+		NOROUTE = (a) => { if (index(a, 'add') >= 0 && index(a, 'default') >= 0) argv = a; return false; };
+		lost();
+		eq('R22: with what netifd says of it' + (gw[1] ? ', and a gateway that is not in its subnet' : ''), argv,
+			[ 'route', 'add', 'default', 'via', gw[0], 'dev', 'eth0', 'proto', 'static', 'mtu', '1400', 'src', '192.0.2.10', ...(gw[1] ? [ 'onlink' ] : []) ]);
+	}
+	switched(() => { WANS = { 'wan': { dev: 'pppoe-wan', via: '0.0.0.0', proto: 'pppoe' } }; });
+	lost();
+	ok('R22: and without a gateway where there is none', same(defaults(), [ { dst: 'default', dev: 'pppoe-wan', metric: 0, proto: 4 } ]), sprintf('%J', defaults()));
+
+	// Nothing is made up: an uplink without a default of the main table, one
+	// whose default is not netifd's own kind, a server the user routes.
+	for (let how in [
+		[ 'that has only its subnet', () => { WANS.wan.noroute = true; WANS.wan.addr = [ { address: '198.51.100.7', mask: 24 } ]; } ],
+		[ 'that has only other routes', () => { WANS.wan.noroute = true; WANS.wan.beside = [ { target: '198.51.100.0', mask: 24, nexthop: '192.0.2.9', source: '0.0.0.0/0' } ]; } ],
+		[ 'whose default is in another table', () => { WANS.wan.addr = [ { address: '198.51.100.7', mask: 24 } ]; WANS.wan.more = { table: 77 }; } ],
+		[ 'whose default is of another protocol', () => { WANS.wan.more = { proto: 16 }; } ],
+		[ 'nobody chose', null, { nohostroute: '1' } ]
+	]) {
+		switched(how[1], how[2]);
+		eq('R22: an uplink ' + how[0] + ': nothing is kept, and that is said', [ UP.pv_a, noted() ], [ true, 1 ]);
+		tick(); tick();
+		eq('R22: an uplink ' + how[0] + ': once, and asked no more', [ noted(), LOOKED ], [ 1, 0 ]);
+		apply();
+		eq('R22: an uplink ' + how[0] + ': nor by the next ifup', filter(LOG, (l) => match(l, LINE)), slice(filter(LOG, (l) => match(l, LINE)), 0, 1));
+		lost(); tick();
+		eq('R22: an uplink ' + how[0] + ': none is made', defaults(), []);
+	}
+
+	// The relay moves to another uplink: what is kept goes with it.
+	auto();
+	WANS.wanb = { dev: 'eth1', via: '203.0.113.1' };
+	WANS.wan.up = false;
+	eq('R22: another uplink takes over', [ tick(), arg('-device') ], [ 'brought up', 'eth1' ]);
+	lost();
+	ok('R22: and its default is the one that comes back', same(defaults(), from('eth1', '203.0.113.1')), sprintf('%J', defaults()));
+	// One netifd still claims stays, as it was read from the table, though the
+	// server is reached another way now.
+	auto();
+	WANS.wanb = { dev: 'eth1', via: '203.0.113.1', beside: [ { target: S1, mask: 32, nexthop: '203.0.113.1', source: '0.0.0.0/0' } ] };
+	installed('another version');
+	eq('R22: a better way to the server is taken when the relay starts anew', [ tick(), arg('-device') ], [ 'brought up', 'eth1' ]);
+	lost();
+	ok('R22: one that is still claimed stays the one', same(defaults(), WAN), sprintf('%J', defaults()));
+
+	// The file went missing under a relay that runs.
+	auto();
+	unlink(FILE);
+	eq('R22: a tick makes it again', [ tick(), LOOKED, lstat(FILE) != null, EV ], [ 'up', 1, true, [] ]);
+	tick();
+	eq('R22: once', LOOKED, 1);
+	lost();
+	ok('R22: and it serves', same(defaults(), WAN), sprintf('%J', defaults()));
+
+	// What is up costs no question, and over UDP nothing is kept.
+	auto();
+	tick(); tick();
+	eq('R22: a tunnel that is up is asked nothing', LOOKED, 0);
+	delete global.MOCK_UCI.burrow.a.transport;
+	apply();
+	eq('R22: over UDP there is no such record', lstat(FILE), null);
+	auto({ transport: null });
+	LOOKED = 0;
+	tick();
+	UP.pv_a = false;
+	tick();
+	eq('R22: and no such question', [ lstat(FILE), LOOKED ], [ null, 0 ]);
 }
 
 // Nothing of the last row is left for the next file: the run directory is shared.

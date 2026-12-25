@@ -582,9 +582,10 @@ function end(iface, forget, why, listen) {
 // Its tunnel is not down: the relay stays, and what the next tick needs to ask
 // again is recorded, also when the record was lost. By then `listen` may be
 // known to nobody else, since the caller goes on to take the configuration away.
+// Where only the history of failures is left there is no relay to wait for.
 function wait_down(iface, listen) {
 	let rec = read_record(iface);
-	if (rec == null && !installed())
+	if ((rec == null) ? !installed() : state(iface) == 'idle')
 		return;
 	if (rec == null || rec.argv == null)
 		rec = { listen: listen, ...(rec || {}), lost: true };
@@ -610,11 +611,32 @@ function quit(iface, forget, why, listen) {
 
 // For a verb that has asked the tunnel of `iface` down: whether it is, and
 // then its relay, on `listen`, is ended and forgotten. What is left of that is
-// the tick's.
+// the tick's. A tunnel with only a history of failures runs over no relay, and
+// whether it is down is not asked here, as over UDP.
 function follow(iface, listen) {
 	let down = is_down(iface);
+	if (!down && state(iface) == 'idle') {
+		drop_record(iface);
+		return true;
+	}
 	down ? end(iface, true, null, listen) : wait_down(iface, listen);
 	return down;
+}
+
+// For an interface that has something of a relay and needs none. A history of
+// failures is only dropped: its relay was confirmed gone. With `on`, an
+// instance that runs over UDP, the tunnel is that one's, so a relay is ended
+// and the tunnel left alone; while the record says that the tunnel may still
+// be the relay's, the instance's own reconcile takes it down, and brings it
+// back. Without, both go.
+function clear(iface, on, listen) {
+	let st = state(iface);
+	if (st == 'idle')
+		drop_record(iface);
+	else if (!on)
+		quit(iface, true, null, listen);
+	else if (st != 'running')
+		end(iface, true, null, listen);
 }
 
 // ── Starting ─────────────────────────────────────────────────────────────
@@ -777,4 +799,4 @@ function stop_all() {
 	return ok;
 }
 
-return { io, BIN, PACKAGE, USER, SERVICE, PROTO, state, ready, stop, quit, follow, tend, route, status, known, stop_all, record_path };
+return { io, BIN, PACKAGE, USER, SERVICE, PROTO, state, ready, stop, quit, follow, clear, tend, route, status, known, stop_all, record_path };

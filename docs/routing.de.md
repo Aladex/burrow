@@ -38,10 +38,18 @@ Mit **Route all LAN traffic through the VPN** legt das Backend für das Interfac
 der Instanz eine Firewall-Zone mit Masquerading an (`masq`, `mtu_fix`, NAT6),
 ein Forwarding aus der LAN-Zone hinein und lässt netifd die Standardroute
 durch den Tunnel installieren (`route_allowed_ips` am Peer, aus dessen
-`0.0.0.0/0` und `::/0`). Die Standardroute des WAN wird nie verändert: netifd
-entfernt die Route des Tunnels, wenn das Interface heruntergeht, und installiert
-sie wieder, wenn es hochkommt. Zwei optionale Regeln, beide REJECT aus der
-LAN-Zone in die WAN-Zone, ausgewertet vor jedem Forwarding:
+`0.0.0.0/0` und `::/0`). netifd entfernt die Route des Tunnels, wenn das
+Interface heruntergeht, und installiert sie wieder, wenn es hochkommt. Hat die
+IPv4-Standardroute des WAN dieselbe Metrik (0 bei beiden, wenn du keine setzt),
+nimmt die des Tunnels ihren Platz in der Haupttabelle ein, und netifd setzt sie
+nicht von selbst zurück, wenn der Tunnel heruntergeht: Über UDP kommt sie mit
+der nächsten Neuverbindung des WAN wieder, über einen anderen
+[Transport](usage.de.md#transport-wireguard-über-tcp-oder-tls) setzt burrow sie
+zurück, sobald der Router keine Standardroute mehr hat. Mit einer Metrik am
+WAN-Interface bleiben beide.
+
+Zwei optionale Regeln, beide REJECT aus der LAN-Zone in die WAN-Zone,
+ausgewertet vor jedem Forwarding:
 
 - **Kill Switch** (`killswitch`): LAN-Clients kommen ohne Internet weg, während
   der Tunnel unten ist, statt still über deinen Anbieter hinauszugehen.

@@ -35,10 +35,17 @@ With **Route all LAN traffic through the VPN** the backend creates a masqueradin
 firewall zone for the instance's interface (`masq`, `mtu_fix`, NAT6), a
 forwarding from the LAN zone into it, and lets netifd install the default
 route through the tunnel (`route_allowed_ips` on the peer, from the peer's
-`0.0.0.0/0` and `::/0`). The WAN default route is never modified: netifd
-removes the tunnel's route when the interface goes down and installs it again
-when it comes up. Two optional rules, both REJECT from the LAN zone to the WAN
-zone, evaluated before any forwarding:
+`0.0.0.0/0` and `::/0`). netifd removes the tunnel's route when the interface
+goes down and installs it again when it comes up. If the WAN's IPv4 default
+route has the same metric (0 for both unless you set one), the tunnel's takes
+its place in the main table, and netifd does not put it back by itself when the
+tunnel goes down: over UDP it returns with the next reconnect of the WAN, over
+another [transport](usage.md#transport-wireguard-over-tcp-or-tls) burrow puts it
+back once the router has no default route left. A metric on the WAN interface
+keeps both.
+
+Two optional rules, both REJECT from the LAN zone to the WAN zone, evaluated
+before any forwarding:
 
 - **Kill switch** (`killswitch`) — LAN clients get no internet while the
   tunnel is down, instead of quietly leaving through your provider.

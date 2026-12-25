@@ -386,6 +386,8 @@ const ACTIVATION_FAILED = 'ifup did not bring the tunnel up on its new configura
 function parked() {
 	return last_park;
 }
+// Beside wan_default_snapshot() below.
+let keep_wan_default, default_path;
 
 // ifup the interface — through the underlay gate (burrow.underlay
 // prepare): the endpoint guard and the tunlink are reconciled and committed
@@ -396,7 +398,7 @@ function parked() {
 function bring_up(iface, uci) {
 	uci = uci || cursor();
 	last_park = null;
-	let name = instance_of(uci, iface);
+	let name = instance_of(uci, iface), uplink = null;
 	if (name) {
 		// Activation is a prerequisite, not a courtesy: an ifup without it
 		// would start the tunnel without the guard (or on a pin) that netifd
@@ -410,6 +412,7 @@ function bring_up(iface, uci) {
 			return false;
 		}
 		let g = _underlay.prepare(uci, load_settings(uci, name));
+		uplink = g.tunlink;
 		// Then what this gate changed. Loaded now, not by the ifup below: a
 		// parked instance gets no ifup at all, and /sbin/ifup does not report
 		// whether its own reload worked.
@@ -428,6 +431,10 @@ function bring_up(iface, uci) {
 			return false;
 		}
 	}
+	if (_underlay.relayed(uci, iface) != null)
+		keep_wan_default(iface, uplink);
+	else
+		unlink(default_path(iface));
 	// Bounded by the deadline of the operation it is part of (a rotation):
 	// killed there, which counts as not coming up.
 	return _common.bounded([ 'ifup', iface ], run).code == 0;
@@ -1060,6 +1067,33 @@ function default_installed(c) {
 	return false;
 }
 
+// Add the routes of a restore_plan(). Why one is not there, or null.
+function put_defaults(routes) {
+	for (let c in routes) {
+		let argv = [ 'route', 'add', 'default' ];
+		if (c.gw)
+			push(argv, 'via', c.gw);
+		push(argv, 'dev', c.dev, 'proto', 'static');
+		if (c.metric > 0)
+			push(argv, 'metric', '' + c.metric);
+		if (c.mtu != null)
+			push(argv, 'mtu', '' + c.mtu);
+		if (c.src)
+			push(argv, 'src', c.src);
+		if (c.onlink)
+			push(argv, 'onlink');
+		let what = (c.gw ? 'via ' + c.gw + ' ' : '') + 'on ' + c.dev;
+		if (run_ip(argv).code != 0)
+			return 'could not restore the missing WAN default route ' + what;
+		if (!default_installed(c))
+			return 'could not confirm the restored WAN default route ' + what +
+				': it is not in the main table as added';
+		log('restored missing WAN default route ' + what +
+			(length(c.notes) ? ' (' + join('; ', c.notes) + ')' : ''));
+	}
+	return null;
+}
+
 // `snap` is the caller's wan_default_snapshot() from before its reload; null
 // or absent when it could not be read or was not taken.
 function restore_wan_default(snap) {
@@ -1102,35 +1136,117 @@ function restore_wan_default(snap) {
 		}
 		if (length(plan.passed))
 			log('not restoring part of the lost main IPv4 default: ' + join('; ', plan.passed));
-		for (let c in plan.routes) {
-			let argv = [ 'route', 'add', 'default' ];
-			if (c.gw)
-				push(argv, 'via', c.gw);
-			push(argv, 'dev', c.dev, 'proto', 'static');
-			if (c.metric > 0)
-				push(argv, 'metric', '' + c.metric);
-			if (c.mtu != null)
-				push(argv, 'mtu', '' + c.mtu);
-			if (c.src)
-				push(argv, 'src', c.src);
-			if (c.onlink)
-				push(argv, 'onlink');
-			let what = (c.gw ? 'via ' + c.gw + ' ' : '') + 'on ' + c.dev;
-			let res = run_ip(argv);
-			if (res.code != 0) {
-				log('could not restore the missing WAN default route ' + what);
-				return false;
-			}
-			if (!default_installed(c)) {
-				log('could not confirm the restored WAN default route ' + what +
-					': it is not in the main table as added');
-				return false;
-			}
-			log('restored missing WAN default route ' + what +
-				(length(c.notes) ? ' (' + join('; ', c.notes) + ')' : ''));
+		let why = put_defaults(plan.routes);
+		if (why != null) {
+			log(why);
+			return false;
 		}
 	}
 	return true;
+}
+
+// ── The default a relay's tunnel displaced ───────────────────────────────
+//
+// netifd puts every route in with "create or replace" and does not look at the
+// table again. A tunnel with automatic routing on the WAN's metric, 0 for both
+// unless somebody set one, so takes the place of the WAN's default, and when
+// the tunnel goes down there is none: netifd believes that the WAN's is still
+// installed (interface-ip.c interface_ip_set_route_enabled, system-linux.c
+// system_rt, the same on 24.10 and 25.12). An operation's own snapshot cannot
+// help there, it holds the tunnel's default. Over a relay burrow itself takes
+// the tunnel down and leaves it down, when the package is missing for instance,
+// and the router may need its default to get that very package. So what was in
+// the table before the first ifup is kept beside the relay's record while the
+// tunnel is up, and put back by the rules above once the table has no default
+// at all: only what netifd still claims, never beside another one.
+//
+// A tunnel that ran over UDP before, or was started by netifd at boot, has
+// displaced it already. Then it is taken from what netifd states for the
+// uplink the relay leaves by: that one was not picked out here, it was chosen
+// for the server and carries the connection. Its dump says everything a route
+// of netifd's can have but `onlink`; the kernel takes a gateway outside the
+// uplink's own subnet only with it. Without such an uplink nothing is kept.
+
+default_path = function(iface) {
+	return _common.PRIVATE_DIR + '/burrow_default_' + iface + '.json';
+};
+
+// { routes, why }: what is kept for `iface`, no route when none is known, and
+// the last reason that was logged; or null.
+function kept_default(iface) {
+	let kept;
+	try { kept = json(_common.read_own(default_path(iface)) || 'null'); } catch (e) { }
+	return (type(kept) == 'object' && type(kept.routes) == 'array') ? kept : null;
+}
+
+// The defaults of the main table netifd states for its interface `uplink`, as
+// wan_default_snapshot() entries.
+function stated_defaults(data, uplink) {
+	let ifc = filter(data.interface, (i) => i.interface == uplink && i.up)[0];
+	return map(filter((ifc ? ifc.route : null) || [], (rt) => rt.target == '0.0.0.0' && rt.mask == 0 && rt.type == null &&
+		rt.proto == null && main_table((rt.table != null) ? rt.table : ifc.ip4table)), function(rt) {
+		let gw = (rt.nexthop && rt.nexthop != '0.0.0.0') ? rt.nexthop : null, at = claim_attrs(rt);
+		return { dev: ifc.l3_device, gw: gw, metric: int((rt.metric != null) ? rt.metric : (ifc.metric || 0)), proto: 'static',
+			src: at.src.value, onlink: gw != null && !(_underlay.coverage(ifc, _common.ip_words(gw)) || {}).addr,
+			mtu: at.mtu.value, uncarried: [] };
+	});
+}
+
+// Called in front of every ifup over a relay that leaves by `uplink`, null when
+// the user routes the server. A table with a default and without the tunnel's
+// is what is kept. In any other it was replaced before: what is known stays
+// while netifd claims it.
+keep_wan_default = function(iface, uplink) {
+	let snap = wan_default_snapshot(), kept = kept_default(iface), why = null;
+	if (snap == null)
+		return;
+	if (length(filter(snap, (r) => r.dev == iface)) == length(snap)) {
+		let data = _routing.netifd_dump();
+		if (data == null || (kept != null && length(restore_plan(kept.routes, data).routes)))
+			return;
+		snap = stated_defaults(data, uplink);
+		if (!length(snap))
+			why = sprintf('%s: the default route of the router is not known, %s; it cannot be put back should this tunnel have replaced it',
+				iface, (uplink != null) ? 'netifd has none for ' + uplink : 'since burrow did not choose the uplink');
+	} else if (length(filter(snap, (r) => r.dev == iface))) {
+		// The router has another one left beside the tunnel's.
+		if (kept != null)
+			return;
+		snap = [];
+	}
+	if (why != null && (kept == null || kept.why != why))
+		_common.log(why);
+	_common.atomic_write(default_path(iface), sprintf('%J', { routes: snap, why: why }));
+};
+
+// The same for a tunnel that is up, when nothing is kept for it at all.
+function refill_wan_default(iface, uplink) {
+	if (stat(default_path(iface)) == null)
+		keep_wan_default(iface, uplink);
+}
+
+// For a tunnel that is down for now: one look and no wait, the next tick or
+// interface event looks again until one of the kept routes is there.
+function return_wan_default(iface) {
+	let kept = kept_default(iface);
+	if (kept == null || !length(kept.routes))
+		return;
+	let now = wan_default_snapshot();
+	if (length(filter(now, (r) => length(filter(kept.routes, (k) => k.dev == r.dev && k.gw == r.gw && k.metric == r.metric))))) {
+		unlink(default_path(iface));
+		return;
+	}
+	if (now == null || length(now))
+		return;
+	let data = _routing.netifd_dump();
+	let routes = (data != null) ? restore_plan(kept.routes, data).routes : [];
+	let why = put_defaults(routes);
+	if (why == null && length(routes)) {
+		unlink(default_path(iface));
+	} else if (why != null && why != kept.why) {
+		_common.log(why + '; it is tried again');
+		_common.atomic_write(default_path(iface), sprintf('%J', { ...kept, why: why }));
+	}
 }
 
 // The registration-derived writes, in one place: every path that writes
@@ -2381,6 +2497,6 @@ return {
 	mark_ipv6_unmet, pinned_entry, entry_pin_refusal, saved_fits_entry, saved_unfit,
 	write_apply_status, read_apply_status, apply_running, apply_status_report,
 	run_apply, start_apply,
-	create_instance, delete_instance, restore_wan_default, wan_default_snapshot, stop_tunnel_keep_guards,
+	create_instance, delete_instance, restore_wan_default, wan_default_snapshot, keep_wan_default, refill_wan_default, return_wan_default, stop_tunnel_keep_guards,
 	uninstall,
 };
