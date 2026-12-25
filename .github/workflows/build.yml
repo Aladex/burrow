@@ -104,7 +104,7 @@ jobs:
   ucode:
     name: ucode syntax + offline tests (OpenWrt ${{ matrix.release }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     # The ucode each supported release ships, not upstream's head: the
     # interpreter changed under the code more than once (flush()'s answer,
     # \xHH escapes, REG_NEWLINE, export syntax, how scripts get their
