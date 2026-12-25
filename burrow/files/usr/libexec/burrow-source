@@ -1,0 +1,26 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: MIT
+// The source addresses of what leaves burrow's WireGuard tunnels (burrow.source).
+//
+//   burrow-source boot     from /etc/init.d/burrow-tunnel, before any network
+//                          comes up: the table is loaded
+//   burrow-source update   the same, and flows that were refused begin anew,
+//                          looked for during the next seconds
+//
+// Exits 0 on success, 1 when the table could not be loaded.
+
+'use strict';
+
+// Whoever runs this may not keep what it prints, and what is said is said once.
+const _common = require('burrow.common');
+_common.log = (m) => system([ 'logger', '-t', 'burrow', m ]);
+const S = require('burrow.source');
+
+let mode = ARGV[0];
+if (index([ 'boot', 'update' ], mode) < 0) {
+	warn('usage: burrow-source boot|update\n');
+	exit(2);
+}
+if (mode == 'boot')
+	exit(S.sync() ? 0 : 1);
+S.settle();

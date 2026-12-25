@@ -215,7 +215,7 @@ function mkroot() {
 		writefile(R + '/bin/' + name, '#!/bin/sh\necho "' + name + ' $*" >> "' + R + '/calls"\nexit ' + rc + '\n');
 		chmod(R + '/bin/' + name, 0o755);
 	};
-	for (let c in [ 'logger', 'chgrp', 'chmod', 'lock' ])
+	for (let c in [ 'logger', 'chgrp', 'chmod', 'lock', 'source' ])
 		rec(c, 0);
 	for (let c in [ 'nft', 'ubus', 'ifup', 'ifdown' ])
 		rec(c, 1);
@@ -257,7 +257,7 @@ function mkroot() {
 		[ '#!/bin/sh /etc/rc.common', '#!/bin/sh ' + R + '/rc.common' ],
 		[ '/etc/passwd', R + '/cfg/passwd' ], [ '/etc/group', R + '/cfg/group' ],
 		[ '/dev/net/tun', R + '/dev/net/tun' ], [ '/usr/libexec/burrow-publish', R + '/bin/publish' ],
-		[ '/usr/libexec/burrow-tun', R + '/bin/tun' ],
+		[ '/usr/libexec/burrow-tun', R + '/bin/tun' ], [ '/usr/libexec/burrow-source', R + '/bin/source' ],
 		[ '/usr/lib/opkg/info/', R + '/opkg/' ], [ '/lib/apk/packages/', R + '/apk/' ] ]);
 	ok('the guards\' init script names no system path the test cannot move', index(init, '/etc/') < 0);
 	writefile(R + '/cfg/init.d/burrow-tunnel', init);

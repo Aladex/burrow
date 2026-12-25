@@ -319,6 +319,7 @@ save
 # daemon's reconcile does the same on its next tick). At boot this runs
 # before netifd: no reload is asked, and burrow-tunnel makes the TUNs once
 # the guards are loaded.
+[ -n "$migrated" ] && [ -x /usr/libexec/burrow-source ] && /usr/libexec/burrow-source boot >/dev/null 2>&1
 if [ -n "$migrated" ] && ubus -t 10 call network reload >/dev/null 2>&1; then
 	[ -x /usr/libexec/burrow-tun ] && /usr/libexec/burrow-tun boot >/dev/null 2>&1
 fi

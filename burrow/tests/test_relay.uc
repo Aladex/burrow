@@ -28,6 +28,7 @@
 //   R20 a process that cannot be told
 //   R21 a route that cannot be made
 //   R22 the router's own default route
+//   R23 what may leave the tunnel is settled before it is up
 //
 // Real processes, and the kernel's routes and rules, are measured by
 // tests/relay/run.sh.
@@ -96,9 +97,14 @@ function event(e) {
 	}
 }
 
+// Told of each command before it is run; what it returns is its answer.
+let WATCH = null;
 const real_run = _cmn.run;
 _cmn.run = function(argv) {
 	alive();
+	let told = WATCH ? WATCH(argv) : null;
+	if (told != null)
+		return told;
 	if (argv[0] == 'ubus') {
 		if (argv[4] == 'service')
 			push(CALLS, 'ubus service');
@@ -339,7 +345,10 @@ _relay.io.kill = function(pid, sig) {
 _relay.io.ifdown = (iface) => _cmn.run([ 'ifdown', iface ]).code == 0;
 
 _cmn.log = function(m) { push(LOG, m); };
-_cmn.exec.system = function(argv, ms) { return _cmn.run(argv).code; };
+// A command line whole (burrow.common shell_bounded) is run as it is: what it runs
+// is a stub.
+let real_system = _cmn.exec.system;
+_cmn.exec.system = function(argv, ms) { return (type(argv) == 'string') ? real_system(argv, ms) : _cmn.run(argv).code; };
 
 const DEFAULT = { target: '0.0.0.0', mask: 0, nexthop: '192.0.2.1', source: '0.0.0.0/0' };
 _routing.netifd_dump = function() {
@@ -1373,6 +1382,30 @@ const VERBS = [
 	WANS.wan = { ...PTP };
 	tick();
 	eq('R18: and none in place of a gateway', TABLE, [ ALONE ]);
+	// On one device only the gateway tells the two apart.
+	WANS.wan = { ...PTP, via: '203.0.113.1' };
+	tick();
+	eq('R18: on the same device too', TABLE, [ { ...ALONE, gateway: '203.0.113.1' } ]);
+	WANS.wan = { ...PTP };
+	tick();
+	eq('R18: and back', TABLE, [ ALONE ]);
+	// It is in the record before it is in the table.
+	reset();
+	WANS = { wan: { ...PTP } };
+	DIE = /^route add/;
+	try { apply(); } catch (e) { }
+	DEAD = false;
+	eq('R18: one without a gateway is recorded before it is added', rec() ? rec().route : null,
+		{ dst: S1, gateway: null, dev: 'pppoe-wan', metric: PORT });
+	// DS-Lite is such an uplink.
+	reset();
+	KINDS['ds-wan'] = null;
+	WANS = { wan: { dev: 'ds-wan', via: '0.0.0.0', proto: 'dslite' } };
+	apply();
+	eq('R18: over DS-Lite the server has its route', TABLE, [ { ...ALONE, dev: 'ds-wan' } ]);
+	TABLE = [];
+	tick();
+	eq('R18: and gets it back', TABLE, [ { ...ALONE, dev: 'ds-wan' } ]);
 	reset();
 	WANS = { wan: { ...PTP } };
 	NOROUTE = (argv) => index(argv, 'add') >= 0;
@@ -2067,6 +2100,155 @@ const VERBS = [
 	UP.pv_a = false;
 	tick();
 	eq('R22: and no such question', [ lstat(FILE), LOOKED ], [ null, 0 ]);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// R23 — what may leave the tunnel is settled before it is up
+// ════════════════════════════════════════════════════════════════════════
+{
+	const _source = require('burrow.source');
+	const N = loadfile(HERE + '/helpers/source-nft.uc')();
+	// `between` is what was asked of nft from a reload to the ifup after it.
+	let real = { ..._source.io }, live = {}, takes = true, between = null;
+	// Each activation, and whether what the interface has and is to have may
+	// leave it then. The reload gives it what is configured.
+	let guarded = function(what) {
+		let own = N.own('pv_a'), c = net().pv_a;
+		let all = [ ...((UP.pv_a && live.pv_a) || []), ...map((c && c.addresses) || [], (a) => split(a, '/')[0]) ];
+		event(what + (!length(all) ? '' : (own == null) ? ' OPEN' : length(filter(all, (a) => index(own, a) < 0)) ? ' REFUSING' : ''));
+	};
+	_source.io.nft = function(args) {
+		let had = N.table, r = N.nft(args);
+		if (had != null && N.table == null)
+			event('source gone');
+		return r;
+	};
+	_source.io.present = (dev) => UP[dev] === true;
+	_source.io.addresses = (dev) => live[dev] || [];
+	let merged = _cmn.run_merged;
+	WATCH = function(argv) {
+		if (argv[0] == 'ubus' && argv[-1] == 'reload') {
+			guarded('network');
+			N.calls = [];
+		}
+		if (argv[0] == 'ifup') {
+			between ??= N.calls;
+			guarded('up');
+		}
+		if (argv[0] == 'ubus' && argv[-1] == 'reload' && !takes)
+			return { code: 1, stdout: '' };
+		return null;
+	};
+	_cmn.run_merged = function(argv) {
+		if (argv[-1] == 'reload')
+			guarded('firewall');
+		return merged(argv);
+	};
+	let zone = function() {
+		global.MOCK_UCI.firewall ??= {};
+		global.MOCK_UCI.firewall.zv = { '.type': 'zone', '.name': 'zv', name: 'pv_a', network: [ 'pv_a' ], masq: '1' };
+		N.table = null;
+		live = {};
+	};
+	let acts = () => filter(EV, (e) => match(e, /^(network|firewall|up|source|ifdown)/));
+	let bad = () => filter(EV, (e) => match(e, /(OPEN|REFUSING)$/));
+	for (let t in [ 'wrapped', null ]) {
+		let over = t ? 'a relay' : 'UDP';
+		reset({ transport: t });
+		zone();
+		between = null;
+		eq('R23: over ' + over + ' it connects', apply().state, 'success');
+		eq('R23: over ' + over + ' the ifup does not wait after a reload', between, []);
+		eq('R23: over ' + over + ' the rules are there before each activation', [ index(acts(), 'network') >= 0, index(acts(), 'up') >= 0, bad() ],
+			[ true, true, [] ]);
+		eq('R23: over ' + over + ' with its address', N.own('pv_a'), [ '10.64.1.2' ]);
+		N.table = null;
+		EV = [];
+		_apply.bring_up('pv_a', cursor());
+		eq('R23: over ' + over + ' before an ifup alone, too', acts(), [ 'up' ]);
+		N.table = null;
+		tick();
+		eq('R23: over ' + over + ' the tick puts them back', N.own('pv_a'), [ '10.64.1.2' ]);
+		list([ server('NL#1', S1), server('NL#2', S2) ]);
+		N.table = null;
+		EV = [];
+		between = null;
+		_rotate.rotate(cursor(), 'a');
+		eq('R23: over ' + over + ' nor in a rotation', between, []);
+		eq('R23: over ' + over + ' a rotation has them first, too', [ index(acts(), 'up') >= 0, bad() ], [ true, [] ]);
+
+		// Another registration, another address.
+		live.pv_a = [ '10.64.1.2' ];
+		_registration.record('a', 'relayed', { public_key: KEY, addresses: [ '10.64.9.9/32' ], id: 'dev-a', expires_at: time() + 86400 },
+			KEY, null, null, 'relayed1');
+		EV = [];
+		apply();
+		eq('R23: over ' + over + ' with another address neither is refused', [ net().pv_a.addresses, index(acts(), 'up') >= 0, bad() ],
+			[ [ '10.64.9.9/32' ], true, [] ]);
+		live.pv_a = [ '10.64.9.9' ];
+		tick();
+		eq('R23: over ' + over + ' and then the old one is', N.own('pv_a'), [ '10.64.9.9' ]);
+
+		// A table that does not load keeps nothing down.
+		reset({ transport: t });
+		zone();
+		N.fail = (args) => args[0] == '-f';
+		eq('R23: over ' + over + ' without them it connects as before', [ apply().state, UP.pv_a, length(filter(LOG, (l) => match(l, /source addresses/))) ],
+			[ 'success', true, 1 ]);
+		N.fail = () => false;
+		tick();
+		eq('R23: over ' + over + ' and the tick loads them', N.own('pv_a'), [ '10.64.1.2' ]);
+	}
+
+	// Its removal: they stay until the tunnel is down, though the zone burrow
+	// made goes first.
+	let own = function(t) { reset({ auto_routing: '1', transport: t }); N.table = null; live = {}; apply(); EV = []; };
+	own(null);
+	eq('R23: a zone of burrow\'s own is guarded', N.own('pv_a'), [ '10.64.1.2' ]);
+	_apply.delete_instance(cursor(), 'a', 0);
+	eq('R23: a deletion takes them out after the tunnel', filter(acts(), (e) => match(e, /^(source|ifdown)|OPEN/)), [ 'ifdown pv_a', 'source gone' ]);
+	for (let t in [ 'wrapped', null ])
+		for (let d in [ false, 'asked' ]) {
+			own(t);
+			DOWN = d;
+			_apply.delete_instance(cursor(), 'a', 0);
+			eq(sprintf('R23: a tunnel that stays up after its deletion keeps them (%s, %J)', t || 'udp', d), [ UP.pv_a, N.own('pv_a') ],
+				[ true, [ '10.64.1.2' ] ]);
+			DOWN = true;
+			UP = {};
+			tick();
+			eq(sprintf('R23: until it is gone (%s, %J)', t || 'udp', d), N.own('pv_a'), null);
+		}
+
+	// The removal of the package.
+	own(null);
+	takes = false;
+	eq('R23: a removal netifd does not take keeps them', [ _apply.uninstall(cursor()).ok, UP.pv_a, N.own('pv_a') ], [ false, true, [ '10.64.1.2' ] ]);
+	takes = true;
+	let sleeps = 0;
+	_source.io.sleep = () => { sleeps++; };
+	eq('R23: one that leaves the tunnel up too, and is no removal', [ _apply.uninstall(cursor()).ok, UP.pv_a, N.own('pv_a'), sleeps > 0 ],
+		[ false, true, [ '10.64.1.2' ], true ]);
+	_source.io.sleep = () => { UP = {}; };
+	eq('R23: with the tunnel they go', [ _apply.uninstall(cursor()).ok, N.table ], [ true, null ]);
+
+	// Routes that move into a tunnel that is up.
+	reset({ auto_routing: '0' });
+	N.table = null;
+	apply();
+	EV = [];
+	global.MOCK_UCI.burrow.a.auto_routing = '1';
+	apply();
+	eq('R23: a tunnel that is to take the traffic has them first', [ index(acts(), 'firewall') >= 0, bad() ], [ true, [] ]);
+	N.table.sets.left4 = [ '198.51.100.77' ];
+	let said = [];
+	_source.io.forget = function(a) { push(said, a); return true; };
+	tick();
+	eq('R23: the tick has flows that were refused begin anew', said, [ '198.51.100.77' ]);
+	for (let k in real)
+		_source.io[k] = real[k];
+	WATCH = null;
+	_cmn.run_merged = merged;
 }
 
 // Nothing of the last row is left for the next file: the run directory is shared.

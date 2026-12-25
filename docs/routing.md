@@ -54,6 +54,51 @@ before any forwarding:
   provider's servers forward it (below); on the others a direct IPv6 path
   around the tunnel would reveal your address as plainly as no VPN at all.
 
+### Only the tunnel's own address leaves it
+
+NAT is decided once, by the first packet of a flow. A flow that was there
+before the tunnel keeps what it had: behind DS-Lite no NAT at all, with a fixed
+source NAT the WAN's address. When the default route moves into the tunnel, such
+a flow would carry on inside it with that address. A server may take the
+address of the first packet it sees for the client's, and then no answer reaches
+the tunnel any more.
+
+So for every WireGuard tunnel in a masquerading firewall zone burrow loads a
+table of its own (`nft list table inet burrow_source`) before the interface
+comes up, at boot before the network starts, and the service checks every 30
+seconds that it is there. If it cannot be loaded, or what it needs cannot be
+read, the log says so, the tunnels come up without it as they did before, and
+the service tries again. What would leave the tunnel with another address than
+the interface's is dropped and counted (`refused`). The connection tracking
+entries with the far address of such a flow are then removed, so that the flow
+begins anew through the tunnel: a UDP flow goes on, while a program with a TCP
+connection may need to reconnect.
+
+The kernel removes entries by address, so every other flow with that far address
+loses its entry too. In our tests a connection opened from the LAN went on with
+its next packet. One that had come in through a port forward went on when the
+far side sent next, and broke when the device in the LAN did.
+
+When this version is installed while a tunnel is up, flows that are already
+offloaded into the tunnel (flow offloading) are not checked by these rules. They
+end with the tunnel's next reconnect or rotation.
+
+An older version of burrow does not know the table. After a downgrade it stays
+until the router restarts, or until you remove it with `nft delete table inet
+burrow_source`.
+
+A tunnel that you route yourself is left alone: a zone without `masq` (for IPv6
+without `masq6`), with `masq_src` or `masq_dest`, or with a `nat` section or a
+`redirect` that gives some of its traffic another source address (`ACCEPT` or
+`SNAT`). That goes for each family by itself. A `nat` section without `family`
+and without addresses is for IPv4; if its zone has a `family`, burrow takes it
+to be for both. What burrow does not understand, such as a pattern in `device`,
+it takes to apply, and guards nothing the section may cover. Through a tunnel of
+your own WireGuard configuration, connections that the far side opens to an
+address in your LAN are answered from that address. burrow does not see NAT
+rules written outside `/etc/config/firewall`: with those, describe the exception
+in a `nat` section as well.
+
 **DNS** (`vpn_dns`) writes the chosen resolver set on the interface while the
 routing is managed, so the clients of the tunnel resolve through it. `off`
 keeps the system resolver.

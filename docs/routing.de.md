@@ -59,6 +59,53 @@ ausgewertet vor jedem Forwarding:
   direkter IPv6-Pfad am Tunnel vorbei deine Adresse genauso offenlegen wie gar
   kein VPN.
 
+### Nur die eigene Adresse des Tunnels verlässt ihn
+
+Über NAT entscheidet einmal das erste Paket eines Flows. Ein Flow, der schon vor
+dem Tunnel da war, behält, was er hatte: hinter DS-Lite gar kein NAT, bei einem
+festen Source-NAT die Adresse des WAN. Wandert die Standardroute in den Tunnel,
+liefe ein solcher Flow darin mit dieser Adresse weiter. Ein Server kann die
+Adresse des ersten Pakets, das er sieht, für die des Clients halten, und dann
+kommt im Tunnel keine Antwort mehr an.
+
+Deshalb lädt burrow für jeden WireGuard-Tunnel in einer Firewall-Zone mit
+Masquerading eine eigene Tabelle (`nft list table inet burrow_source`), bevor
+das Interface hochkommt, beim Booten vor dem Netzwerk, und der Dienst prüft alle
+30 Sekunden, dass sie da ist. Lässt sie sich nicht laden oder das dafür Nötige
+nicht lesen, steht das im Log, die Tunnel kommen wie früher ohne sie hoch, und
+der Dienst versucht es erneut. Was den Tunnel mit einer anderen Adresse als der
+des Interfaces verlassen würde, wird verworfen und gezählt (`refused`). Danach
+werden die Connection-Tracking-Einträge mit der Gegenadresse eines solchen Flows
+entfernt, damit er durch den Tunnel neu beginnt: Ein UDP-Flow läuft weiter, ein
+Programm mit einer TCP-Verbindung muss sich eventuell neu verbinden.
+
+Der Kernel entfernt Einträge nach Adresse, deshalb verliert auch jeder andere
+Flow mit dieser Gegenadresse seinen Eintrag. In unseren Tests lief eine aus dem
+LAN geöffnete Verbindung mit dem nächsten Paket weiter. Eine, die über eine
+Portweiterleitung hereingekommen war, lief weiter, wenn die Gegenseite als
+Nächste sendete, und brach ab, wenn es das Gerät im LAN tat.
+
+Wird diese Version installiert, während ein Tunnel läuft, prüfen diese Regeln
+keine Flows, die schon in den Tunnel ausgelagert sind (Flow Offloading). Sie
+enden mit der nächsten Neuverbindung oder Rotation des Tunnels.
+
+Eine ältere Version von burrow kennt die Tabelle nicht. Nach einem Downgrade
+bleibt sie bis zum Neustart des Routers oder bis du sie mit `nft delete table
+inet burrow_source` entfernst.
+
+Einen Tunnel, den du selbst routest, lässt burrow in Ruhe: eine Zone ohne `masq`
+(für IPv6 ohne `masq6`), mit `masq_src` oder `masq_dest` oder mit einer
+`nat`-Sektion oder einem `redirect`, die einem Teil des Verkehrs eine andere
+Absenderadresse geben (`ACCEPT` oder `SNAT`). Das gilt für jede Adressfamilie
+einzeln. Eine `nat`-Sektion ohne `family` und ohne Adressen gilt für IPv4; hat
+ihre Zone eine `family`, nimmt burrow an, dass sie für beide gilt. Was burrow
+nicht versteht, etwa ein Muster in `device`, nimmt es als zutreffend an und
+schützt nichts, was die Sektion betreffen könnte. Durch einen Tunnel aus deiner
+eigenen WireGuard-Konfiguration werden Verbindungen, die die Gegenseite zu einer
+Adresse in deinem LAN öffnet, von dieser Adresse beantwortet. NAT-Regeln
+außerhalb von `/etc/config/firewall` sieht burrow nicht: Beschreibe die Ausnahme
+dann zusätzlich in einer `nat`-Sektion.
+
 **DNS** (`vpn_dns`) schreibt die gewählten Resolver auf das Interface, solange
 das Routing verwaltet wird, sodass die Clients des Tunnels durch ihn auflösen.
 `off` lässt den System-Resolver.

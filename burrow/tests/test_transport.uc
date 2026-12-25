@@ -80,7 +80,10 @@ _cmn.run = function(argv) {
 		return { code: 0, stdout: '' };
 	return real_run(argv);
 };
-_cmn.exec.system = function(argv, ms) { return _cmn.run(argv).code; };
+// A command line whole (burrow.common shell_bounded) is run as it is: what it runs
+// is a stub.
+let real_system = _cmn.exec.system;
+_cmn.exec.system = function(argv, ms) { return (type(argv) == 'string') ? real_system(argv, ms) : _cmn.run(argv).code; };
 function said(re) { return length(filter(LOG, (l) => match(l, re))); }
 
 function ifc(name, proto, l3, routes, extra) {

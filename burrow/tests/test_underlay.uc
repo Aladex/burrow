@@ -125,8 +125,10 @@ _cmn.run = function(argv) {
 };
 // A rotation runs its commands against a deadline, through
 // burrow.common exec.system instead of run(): the same netifd model answers.
+// A command line whole (shell_bounded) is run as it is: what it runs is a stub.
+let real_system = _cmn.exec.system;
 _cmn.exec.system = function(argv, ms) {
-	return _cmn.run(argv).code;
+	return (type(argv) == 'string') ? real_system(argv, ms) : _cmn.run(argv).code;
 };
 
 function said(re) {

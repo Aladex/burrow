@@ -508,6 +508,7 @@ define Package/burrow/install
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) ./files/usr/libexec/burrow-publish $(1)/usr/libexec/burrow-publish
 	$(INSTALL_BIN) ./files/usr/libexec/burrow-tun $(1)/usr/libexec/burrow-tun
+	$(INSTALL_BIN) ./files/usr/libexec/burrow-source $(1)/usr/libexec/burrow-source
 	$(INSTALL_BIN) ./files/usr/libexec/burrow-rpcd-refresh $(1)/usr/libexec/burrow-rpcd-refresh
 
 	$(INSTALL_DIR) $(1)/usr/bin

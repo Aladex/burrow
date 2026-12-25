@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Test stub for `nft`: the suite loads no rules into the machine it runs on.
+# It accepts everything and prints nothing, but that there is no table. A test about the rules replaces
+# the module's own call, or puts a command of its own before this one.
+case "$*" in
+	'-j list tables inet') echo '{"nftables":[]}' ;;
+	'-j list table inet '*) exit 1 ;;
+esac
+exit 0

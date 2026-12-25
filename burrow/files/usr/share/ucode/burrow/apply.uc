@@ -14,16 +14,6 @@ import { readfile, unlink, chmod, mkdir, stat } from 'fs';
 import { cursor } from 'uci';
 const _common = require('burrow.common');
 
-// Seconds given to any `ubus` call. ubus bounds itself with -t, which is the
-// only bound available here: stock OpenWrt has no `timeout` binary, no busybox
-// timeout applet, and this package declares no coreutils-timeout — a previous
-// attempt wrapped the probe in `timeout` and was inert on the router while the
-// suite, running on a machine that has GNU timeout, stayed green.
-//
-// Every call, not just the readiness probe: a wedged ubusd otherwise hangs an
-// apply, the rpcd request behind it and the page in front of that, with no
-// bound anywhere on the path.
-const UBUS_TIMEOUT_S = '5';
 // Every operation is on a named instance: there is no default one.
 const NO_INSTANCE = 'a valid instance name is required; there is no default instance';
 const DEFAULT_KEEPALIVE = _common.DEFAULT_KEEPALIVE,
@@ -58,6 +48,7 @@ const enforce_routing = _routing.enforce,
 const _underlay = require('burrow.underlay');
 const _tunnel = require('burrow.tunnel');
 const _transport = require('burrow.transport');
+const _source = require('burrow.source');
 
 // Defined further down.
 let reread;
@@ -399,6 +390,10 @@ function bring_up(iface, uci) {
 	uci = uci || cursor();
 	last_park = null;
 	let name = instance_of(uci, iface), uplink = null;
+	// What may leave the tunnel is settled before it can carry anything. Not
+	// between a reload below and the ifup: netifd would use the time to bring
+	// the tunnel up, and the ifup would take it down once more.
+	_source.sync();
 	if (name) {
 		// Activation is a prerequisite, not a courtesy: an ifup without it
 		// would start the tunnel without the guard (or on a pin) that netifd
@@ -676,7 +671,7 @@ function settle_ipv6(uci, s) {
 		uci.commit('network');
 		// Plain netifd rules; a reload applies the delta and leaves the interface
 		// that was just brought up alone.
-		_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
+		_routing.reload_network();
 	}
 	// The peer writer has now stamped the final server's IPv6 capability.
 	// Refresh the dependent DNS payload on success, teardown and rollback alike.
@@ -2490,7 +2485,14 @@ function uninstall(uci) {
 			}
 		}
 		restore_wan_default(snap);
-		// The tunnels are gone with that reload; their relays after them.
+		// The tunnels go with that reload, and what guards them once they are
+		// gone; nobody looks after it later.
+		if (ok && !_source.gone()) {
+			_common.log('a tunnel is still up; the removal is retried');
+			push(failed, 'tunnels');
+			ok = false;
+		}
+		// Their relays after them.
 		if (ok && !require('burrow.relay').stop_all()) {
 			_common.log('a relay is still running; the removal is retried');
 			push(failed, 'relays');

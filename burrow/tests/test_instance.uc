@@ -1815,7 +1815,8 @@ function config(sections) {
 	let kills = [];
 	let slow_ifup = function(ifup_secs) {
 		return function(argv, ms) {
-			if (argv[0] != 'ifup')
+			// A string is a command line whole (shell_bounded).
+			if (type(argv) == 'string' || argv[0] != 'ifup')
 				return real_system(argv, ms);
 			let now = int(trim(readfile(STATE + '/clock') || '0'));
 			writefile(STATE + '/ifup.log', (readfile(STATE + '/ifup.log') || '') + 'ifup ' + argv[1] + '\n');

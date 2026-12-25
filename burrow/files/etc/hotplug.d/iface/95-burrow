@@ -19,6 +19,10 @@
 # put back as soon as the interface is up. Only for an interface the
 # configuration marks as a process tunnel's.
 #
+# And, when a WireGuard tunnel of burrow's came up, into the source address
+# rules (burrow-source update): flows from before it that were refused there
+# begin anew.
+#
 # A trigger and nothing else — the decisions and their tests live in ucode.
 # Detached, because hotplug-call runs these scripts one after another and a
 # slow one delays every handler behind it. Each event starts one run of
@@ -34,6 +38,10 @@ case "$ACTION" in
 		if [ -x /usr/libexec/burrow-tun ] && [ -n "$INTERFACE" ] &&
 		   [ "$(uci -q get "network.$INTERFACE.burrow_tunnel")" = process ]; then
 			/usr/libexec/burrow-tun ensure "$INTERFACE" >/dev/null 2>&1 &
+		fi
+		if [ -x /usr/libexec/burrow-source ] && [ -n "$INTERFACE" ] &&
+		   [ "$(uci -q get "network.$INTERFACE.vpn_type")" = burrow ]; then
+			/usr/libexec/burrow-source update >/dev/null 2>&1 &
 		fi ;;
 esac
 [ -x /usr/bin/burrow-uplink ] || exit 0

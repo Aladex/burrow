@@ -44,6 +44,8 @@ for (let c in [ 'chgrp', 'chmod', 'logger' ]) {
 }
 writefile(T + '/publish', '#!/bin/sh\necho "publish $*" >> "' + T + '/log"\n');
 chmod(T + '/publish', 0o755);
+writefile(T + '/source', '#!/bin/sh\necho "source $*" >> "' + T + '/log"\n[ ! -e "' + T + '/source-fails" ]\n');
+chmod(T + '/source', 0o755);
 writefile(T + '/tun-helper', '#!/bin/sh\necho "tun $*" >> "' + T + '/log"\n');
 chmod(T + '/tun-helper', 0o755);
 let script = readfile(INIT);
@@ -53,6 +55,7 @@ script = replace(script, '/etc/passwd', T + '/passwd');
 script = replace(script, '/usr/lib/opkg/info/', T + '/opkg/');
 script = replace(script, '/lib/apk/packages/', T + '/apk/');
 script = replace(script, '/usr/libexec/burrow-publish', T + '/publish');
+script = replace(script, '/usr/libexec/burrow-source', T + '/source');
 script = replace(script, '/usr/libexec/burrow-tun', T + '/tun-helper');
 writefile(T + '/burrow-tunnel', script);
 ok('the init script names the device, the group file and the publisher', index(script, T + '/tun') >= 0 &&
@@ -90,8 +93,16 @@ for (let c in [
 			index(log, 'chmod 0660 ' + T + '/tun\n') >= 0, log);
 	else
 		ok(c[0] + ': the device is left alone', index(log, 'chgrp') < 0 && index(log, 'chmod') < 0, log);
+	ok(c[0] + ': the source address rules are loaded at boot', index(log, 'source boot\n') >= 0, log);
 	ok(c[0] + ': the publisher runs at boot', index(log, 'publish boot\n') >= 0, log);
 	ok(c[0] + ': then the core makes the TUNs', index(log, 'tun boot\n') > index(log, 'publish boot\n'), log);
+}
+
+writefile(T + '/source-fails', '');
+{
+	let log = run();
+	ok('source address rules that do not load are said, and keep nothing else', match(log, /logger -t burrow the source address/) != null &&
+		index(log, 'publish boot\n') >= 0, log);
 }
 
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL TUN GRANT TESTS PASSED');

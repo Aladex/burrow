@@ -75,7 +75,8 @@ const FLOOR = [
 	'/../files/usr/share/ucode/burrow/engine/trusttunnel.uc', '/../files/usr/share/ucode/burrow/status.uc',
 	'/../files/usr/share/rpcd/ucode/burrow.uc', '/../files/usr/bin/burrow-service', '/../files/usr/libexec/burrow-publish',
 	'/../files/usr/share/ucode/burrow/tun.uc', '/../files/usr/libexec/burrow-tun',
-	'/../files/usr/share/ucode/burrow/relay.uc'
+	'/../files/usr/share/ucode/burrow/relay.uc',
+	'/../files/usr/share/ucode/burrow/source.uc', '/../files/usr/libexec/burrow-source'
 ];
 const SH_FLOOR = [
 	'/../files/etc/init.d/burrow', '/../files/etc/init.d/burrow-tunnel', '/../files/etc/hotplug.d/iface/95-burrow',
@@ -112,11 +113,14 @@ const ALLOWED = {
 	logread: { by: 'base', why: 'base system (ubox logread)' },
 	// The status of a process tunnel reads the drop counter of its guard
 	// table; the publisher and the activation load and read that table.
-	// Only process tunnels run it, so the core does not declare it: the
-	// package of a process provider does (+nftables), and a firewall4 image
-	// carries it anyway. PROVIDER_ONLY below holds it to that.
-	nft: { by: 'provider', pkg: 'nftables', why: 'process tunnels only: declared by a process provider ' +
-		'package (+nftables); firewall4 images carry it' },
+	// They cannot do without, so the package of a process provider declares
+	// it (+nftables). The core does not: its own use, the source address
+	// rules of the WireGuard tunnels (burrow.source), adds to what
+	// firewall4 does, which depends on nftables-json; on an image without
+	// firewall4 they are not loaded, and that is logged. PROVIDER_ONLY below
+	// holds it to these files.
+	nft: { by: 'provider', pkg: 'nftables', why: 'process tunnels: declared by a process provider package ' +
+		'(+nftables); burrow.source: with firewall4, which depends on nftables-json' },
 	// The core makes a process tunnel's TUN owned by the engine user
 	// (burrow.tun): `ip tuntap ... user` is ip-full's, not ip-tiny's.
 	// Declared by a process provider package (+ip-full).
@@ -142,6 +146,7 @@ const ALLOWED = {
 	'/usr/bin/burrow-uplink': { by: 'self', why: 'shipped by this package' },
 	'/usr/libexec/burrow-publish': { by: 'self', why: 'shipped by this package' },
 	'/usr/libexec/burrow-tun': { by: 'self', why: 'shipped by this package' },
+	'/usr/libexec/burrow-source': { by: 'self', why: 'shipped by this package' },
 	// The maintainer scripts refresh rpcd through it.
 	'/usr/libexec/burrow-rpcd-refresh': { by: 'self', why: 'shipped by this package' },
 	'/etc/init.d/burrow': { by: 'self', why: 'shipped by this package' },
@@ -573,7 +578,7 @@ ok('depends: every command from a package is declared in the Makefile' +
 // only where process tunnels are handled.
 const PROVIDER_ONLY = {
 	nft: [ '/../files/usr/share/ucode/burrow/activation.uc', '/../files/usr/share/ucode/burrow/publish.uc',
-	       '/../files/usr/share/ucode/burrow/status.uc' ],
+	       '/../files/usr/share/ucode/burrow/status.uc', '/../files/usr/share/ucode/burrow/source.uc' ],
 	'ip tuntap': [ '/../files/usr/share/ucode/burrow/tun.uc' ]
 };
 for (let c in ALLOWED) {
@@ -583,7 +588,7 @@ for (let c in ALLOWED) {
 	ok('provider: ' + c + ' (+' + e.pkg + ') is not declared by the core', index(deps, '+' + e.pkg + ' ') < 0 &&
 		index(deps, '+' + e.pkg + '\n') < 0);
 	let stray = filter(where[c] || [], (f) => index(PROVIDER_ONLY[c] || [], f) < 0);
-	ok('provider: ' + c + ' runs only where process tunnels are handled' +
+	ok('provider: ' + c + ' runs only in the files that are known to' +
 		(length(stray) ? ' — also in: ' + join(', ', stray) : ''), exists(PROVIDER_ONLY, c) && length(stray) == 0);
 }
 

@@ -6,7 +6,9 @@
 // publication runs no nft command and asks nothing of procd. On ifup and
 // ifupdate of an interface the configuration marks as a process tunnel's
 // it has the core put the TUN's address, rule and route back (burrow-tun
-// ensure), which netifd clears when it takes the device over. The hook runs
+// ensure), which netifd clears when it takes the device over. On both of a
+// WireGuard tunnel of burrow's it has the source address rules looked after
+// (burrow-source update). The hook runs
 // in a shell with its paths moved into a scratch directory; the publication
 // is the real burrow-publish, with nft and ubus recorded.
 
@@ -54,19 +56,23 @@ chmod(T + '/tun', 0o755);
 // `uci get` answered from T/marks: the interfaces marked as process tunnels'.
 writefile(T + '/bin/uci', '#!/bin/sh\n[ "$1" = -q ] && shift\n[ "$1" = get ] || exit 1\n' +
 	'case "$2" in network.*.burrow_tunnel) i=${2#network.}; i=${i%.burrow_tunnel}; ' +
-	'grep -qx "$i" "' + T + '/marks" 2>/dev/null && { echo process; exit 0; } ;; esac\nexit 1\n');
+	'grep -qx "$i" "' + T + '/marks" 2>/dev/null && { echo process; exit 0; } ;;\n' +
+	'network.pv_wg.vpn_type) echo burrow; exit 0 ;; network.wg0.vpn_type) echo other; exit 0 ;; esac\nexit 1\n');
 chmod(T + '/bin/uci', 0o755);
 writefile(T + '/marks', 'pv_main\n');
+writefile(T + '/source', '#!/bin/sh\necho "source $*" >> "' + T + '/sources"\n');
+chmod(T + '/source', 0o755);
 let hook = readfile(FILES + '/etc/hotplug.d/iface/95-burrow');
 hook = replace(hook, '/usr/libexec/burrow-publish', T + '/publish');
 hook = replace(hook, '/usr/bin/burrow-uplink', T + '/uplink');
 hook = replace(hook, '/usr/libexec/burrow-tun', T + '/tun');
+hook = replace(hook, /\/usr\/libexec\/burrow-source/g, T + '/source');
 writefile(T + '/95-burrow', hook);
 ok('the hook names the publication and the reconcile', index(hook, T + '/publish update') >= 0 &&
 	index(hook, T + '/uplink') >= 0);
 
 function fire(action, iface) {
-	for (let f in [ 'done', 'calls', 'uplinks', 'publish.out', 'tuns' ])
+	for (let f in [ 'done', 'calls', 'uplinks', 'publish.out', 'tuns', 'sources' ])
 		unlink(T + '/' + f);
 	sh('PATH=' + T + '/bin:$PATH ACTION=' + action + ' INTERFACE=' + (iface || 'lan') + ' sh ' + T + '/95-burrow');
 	// Both run detached: wait for them (bounded).
@@ -92,6 +98,18 @@ for (let a in [ 'ifup', 'ifupdate' ]) {
 		system('/bin/sleep 0.05');
 	ok(a + ' of a process tunnel\'s interface: the core puts its TUN\'s address, rule and route back',
 		trim(readfile(T + '/tuns') || '') == 'tun ensure pv_main', readfile(T + '/tuns'));
+}
+for (let a in [ 'ifup', 'ifupdate' ]) {
+	fire(a, 'pv_wg');
+	for (let i = 0; i < 100 && readfile(T + '/sources') == null; i++)
+		system('/bin/sleep 0.05');
+	ok(a + ' of a WireGuard tunnel: the source address rules are looked after',
+		trim(readfile(T + '/sources') || '') == 'source update', readfile(T + '/sources'));
+}
+for (let i in [ 'pv_main', 'wg0', 'lan' ]) {
+	fire('ifup', i);
+	system('/bin/sleep 0.2');
+	ok('ifup of ' + i + ': not', readfile(T + '/sources') == null, readfile(T + '/sources'));
 }
 fire('ifdown', 'pv_main');
 system('/bin/sleep 0.2');

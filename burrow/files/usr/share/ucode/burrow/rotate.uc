@@ -13,16 +13,6 @@ import { readfile } from 'fs';
 import { cursor } from 'uci';
 const _common = require('burrow.common');
 
-// Seconds given to any `ubus` call. ubus bounds itself with -t, which is the
-// only bound available here: stock OpenWrt has no `timeout` binary, no busybox
-// timeout applet, and this package declares no coreutils-timeout — a previous
-// attempt wrapped the probe in `timeout` and was inert on the router while the
-// suite, running on a machine that has GNU timeout, stayed green.
-//
-// Every call, not just the readiness probe: a wedged ubusd otherwise hangs an
-// apply, the rpcd request behind it and the page in front of that, with no
-// bound anywhere on the path.
-const UBUS_TIMEOUT_S = '5';
 const load_settings = _common.load_settings,
       cache_file_path = _common.cache_file_path,
       iso_ts = _common.iso_ts,
@@ -37,6 +27,7 @@ const cache_head = require('burrow.cache').cache_head;
 const _routing = require('burrow.routing');
 const _tunnel = require('burrow.tunnel');
 const _transport = require('burrow.transport');
+const _source = require('burrow.source');
 const reconcile_ipv6 = _routing.reconcile_ipv6;
 const _underlay = require('burrow.underlay');
 const _select = require('burrow.select');
@@ -282,7 +273,7 @@ function rotate_inner(uci, instance) {
 		mark_ipv6_unmet(uci, s, 'no_gateway');
 		if (down && reconcile_ipv6(uci, s)) {
 			uci.commit('network');
-			_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
+			_routing.reload_network();
 		}
 		settle_steer_dns(uci, s);
 		return { error: 'no IPv6 gateways in the selected locations' +
@@ -364,7 +355,7 @@ function rotate_inner(uci, instance) {
 				uci.commit('network');
 				// Plain netifd rules; a reload applies the delta and leaves
 				// the freshly connected interface alone.
-				_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
+				_routing.reload_network();
 			}
 			record({ last_success: time(), server: id }, instance);
 			log('rotated ' + s.name + ' to ' + id);
@@ -389,7 +380,7 @@ function rotate_inner(uci, instance) {
 			'gateway that does not forward IPv6');
 		if (reconcile_ipv6(uci, s)) {
 			uci.commit('network');
-			_common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ], run);
+			_routing.reload_network();
 		}
 		settle_steer_dns(uci, s);
 		return { error: 'could not reach an IPv6 gateway for the current selection' +
@@ -852,6 +843,10 @@ function uplink_reconcile(uci) {
 				if (!_tunnel.is_process(uci, n))
 					out[n] = reconcile_one(uci, n, by, data);
 			sweep_relays(uci);
+			// The addresses that may leave the tunnels, whatever changed them,
+			// and flows of before a tunnel that sent another (burrow.source).
+			_source.sync();
+			_source.release();
 			// One reload for whatever this run committed — and for anything an
 			// earlier run committed whose reload failed. With nothing owed,
 			// nothing runs. A bring_up above has already loaded its own.

@@ -9,6 +9,9 @@
 # It starts no process of its own, and stopping it leaves the guards and the
 # TUNs in place: they are taken back only by the package's removal
 # (burrow-uplink --uninstall) or by the instance's disable or deletion.
+#
+# Before them the rules that keep other source addresses out of the WireGuard
+# tunnels (burrow.source), which netifd may bring up right after.
 
 START=19
 USE_PROCD=1
@@ -58,6 +61,7 @@ start_service() {
 		chgrp burrowtun /dev/net/tun
 		chmod 0660 /dev/net/tun
 	fi
+	/usr/libexec/burrow-source boot || logger -t burrow "the source address rules of the tunnels could not be loaded at boot; the service loads them"
 	if /usr/libexec/burrow-publish boot; then
 		/usr/libexec/burrow-tun boot || logger -t burrow "a TUN of a process tunnel could not be made at boot; the service makes it"
 	else

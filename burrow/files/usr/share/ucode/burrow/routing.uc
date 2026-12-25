@@ -1690,6 +1690,14 @@ function mark_network_pending() {
 	return owe('network') != null;
 }
 
+// Have netifd load what is committed. What may leave the tunnels comes first
+// (burrow.source): the reload can bring one up, or give it another address.
+function reload_network() {
+	require('burrow.source').sync();
+	return _common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ],
+		_common.run);
+}
+
 // Record that netifd owes a reload; when the record cannot be written, pay
 // the debt on the spot instead, with the same checked reload. True when the
 // debt is either recorded (for activate_network to pay) or already paid.
@@ -1698,8 +1706,7 @@ function owe_network() {
 		return true;
 	_common.log('could not record a pending network reload in ' + _common.PRIVATE_DIR +
 		'; reloading now instead');
-	let r = _common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ],
-		_common.run);
+	let r = reload_network();
 	if (r.code != 0) {
 		_common.log('netifd did not accept the reload (exit ' + r.code + ') and it could ' +
 			'not be recorded for a retry; nothing will be brought up until a reload succeeds');
@@ -1750,8 +1757,7 @@ function activate_network() {
 	let token = pending_token();
 	if (token == null)
 		return true;
-	let r = _common.bounded([ 'ubus', '-t', _common.ubus_timeout(UBUS_TIMEOUT_S), 'call', 'network', 'reload' ],
-		_common.run);
+	let r = reload_network();
 	if (r.code != 0) {
 		_common.log('netifd did not accept the reload (exit ' + r.code + '); the endpoint ' +
 			'guards and pins committed so far are not loaded yet — retrying on the next tick');
@@ -1798,6 +1804,8 @@ function firewall_owed() {
 // configuration carries, so what it says is kept from the terminal and the
 // log while the reload succeeds, and logged with the failure when it does not.
 function reload_firewall() {
+	// It can let a network into a tunnel that is up (burrow.source).
+	require('burrow.source').sync();
 	let r = _common.run_merged([ FIREWALL_INIT, 'reload' ]);
 	if (r.code != 0)
 		_common.log(sprintf('the firewall did not accept the reload (exit %d): %s', r.code,
@@ -5003,6 +5011,6 @@ return { forward_locals, forward_kernel, forward_kernel_from, local_subnets_from
 	stack_refusal, uplink_stack, uplink_envelope, route_device, route_from, main_routes, route_delete, run_ip, claim_admission, reconcile_floor,
 	kernel_way_out, config_layers, classify_net, reconcile_endpoint_guard, align_steer_tables, endpoint_literal,
 	GUARD_PRIORITY, PENDING_FILE, mark_network_pending, network_pending, activate_network,
-	owe_network, settle_network, local_subnets, tunnel_networks,
+	owe_network, settle_network, reload_network, local_subnets, tunnel_networks,
 	FIREWALL_INIT, FIREWALL_PENDING, reload_firewall, owe_firewall, firewall_owed, firewall_paid, activate_firewall, ODHCPD_INIT, ODHCPD_PENDING, owe_odhcpd,
 	odhcpd_owed, odhcpd_paid, owe, owed_token, paid, owe_committing, uninstall };
