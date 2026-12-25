@@ -4,8 +4,10 @@
 
 ## Aus dem signierten Paket-Feed (empfohlen)
 
-Die CI baut für jeden Release signierte, architekturunabhängige Pakete und
-veröffentlicht sie unter <https://aladex.github.io/burrow/>.
+Die CI baut für jeden Release signierte Pakete und veröffentlicht sie unter
+<https://aladex.github.io/burrow/>. Alle sind architekturunabhängig bis auf
+eines, das optionale [`burrow-relay`](#das-relay-für-tcp-und-tls-burrow-relay): ein
+kompiliertes Programm.
 
 **OpenWrt 24.10 (opkg):**
 
@@ -41,6 +43,9 @@ TrustTunnel-Client nach und was er zum Laufen braucht (`kmod-tun`, `ip-full`,
 `nftables`); der Client kommt aus einem eigenen Feed, den du vorher hinzufügst
 ([unten](#adguard-vpn-der-feed-für-den-trusttunnel-client)).
 `burrow-airvpn` braucht `burrow` 0.4.0 oder neuer und sonst nichts.
+`luci-app-burrow`, `burrow-proton`, `burrow-mullvad` und `burrow-relay` 0.5.0
+brauchen `burrow` 0.5.0 oder neuer; wird eines davon aktualisiert oder
+installiert, wird `burrow` mit aktualisiert.
 
 Netze, die über WLAN laufen, brauchen `ucode-mod-nl80211`: Damit fragt burrow
 den Kernel, ob ein WLAN-Interface ein Access Point ist. Die OpenWrt-Images für
@@ -110,6 +115,50 @@ routing and a firewall of its own, which conflict with burrow's: remove it
 `luci-app-trusttunnel`), dann startet burrow den Tunnel bei seinem nächsten
 Durchlauf.
 
+## Das Relay für TCP und TLS: burrow-relay
+
+`burrow-relay` überträgt das WireGuard einer Instanz über TCP oder TLS
+([Transport](usage.de.md#transport-wireguard-über-tcp-oder-tls)). Nur eine Instanz mit einem
+anderen Transport als UDP braucht es, und kein Paket hängt von ihm ab, deshalb
+installierst du es von Hand. Es ist ein kompiliertes Programm: Das Paket ist
+2,3 bis 2,6 MB groß und belegt installiert 5,5 bis 6,8 MB Flash, zu viel für
+einen Router mit sehr wenig davon. Es steht unter GPL-3.0-or-later; der Rest
+von burrow unter MIT.
+
+Füge zuerst Schlüssel und Feed von burrow wie oben hinzu.
+
+**OpenWrt 24.10 (opkg).** Das Relay hat für jede Architektur einen eigenen
+Feed:
+
+```sh
+. /etc/openwrt_release
+url=https://aladex.github.io/burrow/packages/opkg-relay/$DISTRIB_ARCH
+grep -q '^src/gz burrow_relay ' /etc/opkg/customfeeds.conf ||
+	{ wget -q -O /dev/null "$url/Packages.gz" && printf '\nsrc/gz burrow_relay %s\n' "$url" >> /etc/opkg/customfeeds.conf; }
+opkg update
+opkg install burrow-relay
+```
+
+Auf einer Architektur ohne Build wird die Zeile nicht hinzugefügt, und
+`opkg install` endet mit `Unknown package 'burrow-relay'`. Trage die Zeile dort
+nicht von Hand ein: Danach schlägt jedes `opkg update` fehl.
+
+**OpenWrt 25.12 und Snapshots (apk).** Das Relay liegt im Feed von burrow
+selbst:
+
+```sh
+url=https://aladex.github.io/burrow/packages/apk/packages.adb
+grep -qxF "$url" /etc/apk/repositories.d/customfeeds.list || printf '\n%s\n' "$url" >> /etc/apk/repositories.d/customfeeds.list
+apk update
+apk add burrow-relay
+```
+
+Keinen Build gibt es für `arm_fa526`, `armeb_xscale`, `powerpc_464fp`,
+`powerpc_8548` und `powerpc64_e5500`
+(`. /etc/openwrt_release; echo $DISTRIB_ARCH` zeigt deine). Der Build für
+LoongArch braucht laut Gos Dokumentation einen LA364 oder neueren Prozessor;
+ältere LA264 sind nicht erprobt.
+
 ## Was auf dem Router landet
 
 - `/etc/config/burrow` — die Einstellungen, ein `config instance`-Abschnitt je
@@ -140,17 +189,23 @@ Durchlauf.
   Prozess.
 - `luci-app-burrow` — die Seite unter **VPN → burrow**, ihr Menüeintrag und
   ihre Zugriffskontrolle.
+- `burrow-relay`, wenn installiert — `/usr/libexec/burrow-relay` sowie
+  Benutzer und Gruppe `burrowrelay`, unter denen es läuft. Es hat weder eine
+  eigene Konfiguration noch ein Init-Skript: burrow lässt es unter procd als
+  Dienst `burrow-relays` laufen, ein Prozess je Instanz, die ihn braucht.
 - Jedes Anbieterpaket — sein Modul unter
   `/usr/share/ucode/burrow/provider/<id>.uc` und sein LuCI-Plugin unter
   `/www/luci-static/resources/burrow/provider/`.
 
 ## Aus den Quellen
 
-Die Pakete sind ganz normale OpenWrt-Pakete: `burrow`, je ein `burrow-<id>`
-pro Verzeichnis unter `providers/`, und `luci-app-burrow`. Baue sie vom Stamm
-eines Checkouts aus mit dem OpenWrt-SDK für 24.10 oder 25.12, so wie die CI
-es tut (die Feed-Befehle laufen in einer Subshell, damit die Kopien darunter,
-die relativ zum Checkout sind, die Quellen noch finden):
+Die Pakete sind ganz normale OpenWrt-Pakete: `burrow`, je ein `burrow-<id>` pro
+Verzeichnis unter `providers/`, und `luci-app-burrow`; `burrow-relay` (`relay/`) ist
+anders: Sein Programm wird mit Go außerhalb des SDK gebaut, und das Paket
+liefert es nur aus (`relay/Makefile`, `scripts/relay-binaries.sh`). Baue sie vom
+Stamm eines Checkouts aus mit dem OpenWrt-SDK für 24.10 oder 25.12, so wie die
+CI es tut (die Feed-Befehle laufen in einer Subshell, damit die Kopien
+darunter, die relativ zum Checkout sind, die Quellen noch finden):
 
 ```sh
 SDK=/path/to/openwrt-sdk-...

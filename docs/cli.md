@@ -111,17 +111,18 @@ time (AirVPN), `remove_device` and `restore_device` are refused with
 `set_instance_account` moves an instance to another account. With
 `"preview": true` it answers the plan and changes nothing: what of the
 instance's settings changes on the other account. A pinned server and
-locations the other account's list does not have are dropped, with a note.
-Two more changes are made with a note: a hop mode the new provider does
-not offer, when it was the old provider's usual one, becomes the new
-provider's usual one (a mode the new provider offers is kept), and a DNS
-variant the new provider does not offer becomes its first. Three changes
-are not made without your answer: a hop mode that is neither offered by the
-new provider nor the old one's usual, an IPv6 requirement the new provider
-cannot keep, and a DNS variant when the new provider offers none (DNS
-becomes `off`). The move is refused with `code: 'confirm'` and `needs`
-(`[ { what, current, proposed } ]`) until the answer comes back as
-`confirm`, e.g. `{ "hop_mode": "standard", "vpn_dns": "off" }`.
+locations the other account's list does not have are dropped, with a note. Two
+more changes are made with a note: a hop mode the new provider does not offer,
+when it was the old provider's usual one, becomes the new provider's usual one
+(a mode the new provider offers is kept), and a DNS variant the new provider
+does not offer becomes its first. Four changes are not made without your
+answer: a hop mode that is neither offered by the new provider nor the old
+one's usual, an IPv6 requirement the new provider cannot keep, a DNS variant
+when the new provider offers none (DNS becomes `off`), and a transport the new
+provider does not offer, or not in the hop mode (it becomes `udp`). The move is
+refused with `code: 'confirm'` and `needs` (`[ { what, current, proposed } ]`) until
+the answer comes back as `confirm`, e.g.
+`{ "hop_mode": "standard", "vpn_dns": "off" }`.
 
 A move to an account whose tunnel is a process (AdGuard VPN) also stores
 what that tunnel runs with, each with a note: the kill switch on, IPv6
@@ -177,7 +178,7 @@ out again.
 {
   "instance": "home", "provider": "proton", "account": "proton1", "account_label": "Home",
   "account_pending": null, "plan": { "tier": 2, "known": true, "note": null },
-  "runnable": true, "hop_mode": "standard",
+  "runnable": true, "hop_mode": "standard", "transport": "udp",
   "enabled": true, "configured": true, "fixed": false, "interface": "pv_home",
   "state": "connected", "gateway": "NL#112", "entry": null,
   "location": { "country": "nl", "city": "nl-amsterdam" },
@@ -212,6 +213,13 @@ not been read yet, or the server list is being completed for it). `uplink_wait` 
 `{ reason, since }` while the instance is parked for want of an uplink
 ([Traffic routing](routing.md#the-tunnels-own-path)). `routing.mode` is one of
 `auto`, `steered`, `manual`, `none`.
+
+`transport` is the instance's setting ([Usage](usage.md#transport-wireguard-over-tcp-or-tls)).
+An instance over another than `udp` also has `relay`,
+`{ "running", "device", "error" }`: whether its relay runs, the uplink device
+it leaves by, and its last failure in one sentence. While such an instance is
+kept down because of its transport, the `reason` of `uplink_wait` starts with
+`transport: `.
 
 The states above are a WireGuard instance's. A process instance (AdGuard VPN)
 has `"tunnel_kind": "process"`, no handshake and no key registration, and
@@ -290,6 +298,8 @@ on a router without process tunnels it does nothing.
 logread -e burrow
 ubus call service list '{"name":"burrow-engines"}'   # the AdGuard VPN engines procd runs
 nft list table inet burrow        # the AdGuard VPN guards, if there is a process tunnel
+ubus call service list '{"name":"burrow-relays"}'   # the relays of TCP and TLS transports
+logread -e burrow-relay           # what the relays say
 ```
 
 `/etc/init.d/burrow-tunnel` (START 19, before the firewall and the network)

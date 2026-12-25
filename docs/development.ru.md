@@ -29,6 +29,10 @@ providers/<id>/                 # one provider package per service, built as bur
   tests/                        # the contract suite with the provider's fixtures, its own tests,
                                 # test_target_commands.uc, and (proton) test_stamp.sh
   tests/luci/                   # node tests of the plugin, run inside the real page
+relay/                          # burrow-relay, the Go program that carries WireGuard over TCP
+                                # and TLS (GPL-3.0-or-later), and its package Makefile
+  build.sh                      # builds, vets and tests it
+  architectures                 # which build each package architecture gets
 scripts/check-packages.sh       # the built packages, by name and Depends, from their own metadata
 scripts/feeds-mirror.sh         # the SDK's feeds from their GitHub mirrors, pins kept
                                 # (test-feeds-mirror.sh tests it on fixtures/ of real SDKs)

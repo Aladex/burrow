@@ -357,6 +357,22 @@ burrow wrote it. From then on netifd resolves the endpoint through that uplink
 and nothing else: the tunnel goes down with it and comes back with it, on every
 path, a reboot or a hand-run `ifup` included.
 
+Over a transport other than UDP ([Usage](usage.md#transport-wireguard-over-tcp-or-tls))
+the peer points at the relay on the router itself, and netifd's host route
+would be for the loopback. There burrow sets `nohostroute '1'` itself, and
+restores your value when the transport goes. It does netifd's part instead: it
+writes `tunlink` as above, binds the relay's connection to that uplink's
+device, adds the host route to the server itself and watches the uplink. A
+`nohostroute '1'` that you set keeps its meaning: you route the server, so
+burrow adds no route and requires no uplink. With automatic routing, and the
+tunnel's default route on the same metric as your WAN's, you then need a host
+route to the server of your own, or nothing connects.
+
+A host route that cannot be made does not take the tunnel down: burrow tries it
+again. A relay that cannot be stopped, after **Disable** too, may still be
+running, and burrow goes on trying. The status card and `logread -e burrow` say
+both ([Usage](usage.md#when-the-relay-does-not-run)).
+
 When no uplink covers the endpoint, the instance waits instead of connecting:
 no `ifup`, no server rotation, no retries counted against the watchdog. If it
 was never pinned, `tunlink` is set to `burrow-no-uplink`, a name no interface

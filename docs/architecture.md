@@ -4,9 +4,9 @@
 
 ## Packages
 
-burrow ships as one core, one package per provider and one LuCI app, so the
-VPN service is useful without a web interface and the page stays a thin
-frontend:
+burrow ships as one core, one package per provider, one LuCI app and an
+optional relay, so the VPN service is useful without a web interface and the
+page stays a thin frontend:
 
 - **`burrow`** — the core. ucode + procd + an rpcd/ubus object. Everything that
   is the same for every service: instances and their tunnels (the two kinds
@@ -27,6 +27,11 @@ frontend:
   object and builds its form from what the providers declare; it knows no
   provider by name. Each provider's plugin supplies what only that provider
   can say or do in the browser.
+- **`burrow-relay`** — optional: a Go program that carries the packets of a
+  WireGuard interface over TCP or TLS, for the instances that ask for such a
+  [transport](usage.md#transport-wireguard-over-tcp-or-tls). Compiled for each
+  architecture, and GPL-3.0-or-later, unlike the rest; burrow only starts it and
+  shares no code with it.
 
 The boundary is written down as the [provider contract](provider-contract.md),
 and it exists as code too: `contract.uc` validates every provider module
@@ -126,6 +131,13 @@ stacks) are not detected and not covered.
   that), the due lists in one worker; key renewals, the rotation clock and
   the watchdog, per instance; and one pass over the tunnels' own path. Each
   job runs in a short-lived child so a slow one never stalls the loop.
+- **`burrow-relay`**, one for each instance with a transport other than UDP,
+  run by procd (service `burrow-relays`) as the user `burrowrelay` with no
+  capabilities and `no_new_privs`. The kernel's WireGuard sends to its port on
+  the loopback; it takes the datagrams to the server over one connection, bound
+  to the uplink's device, and brings the replies back. In the TLS transport the
+  server's certificate is not checked: TLS is there to look like HTTPS, and
+  WireGuard inside it authenticates the server and encrypts.
 - **`burrow-apply`**, **`burrow-rotate`**, **`burrow-cache-update`** are
   one-shot workers the daemon or the page spawn; the rpcd `apply` method runs
   the same code in line for scripts.
@@ -302,7 +314,9 @@ the status.
 - Protocols are the providers': WireGuard for Proton VPN, NordVPN, Mullvad,
   AirVPN and imported files, TrustTunnel (HTTP/2 or HTTP/3 over TLS) for
   AdGuard VPN. No
-  OpenVPN, no IKEv2, no Stealth, no obfuscated servers.
+  OpenVPN, no IKEv2, no obfuscated servers. WireGuard goes over UDP, or, for
+  Proton VPN (Stealth, TCP) and Mullvad (TCP, Standard only), over a
+  [transport](usage.md#transport-wireguard-over-tcp-or-tls).
 - A process tunnel (AdGuard VPN), in this first version:
   - steered routing only, never the whole LAN (`auto_routing`), and never a
     network that carries the uplink or shares its device or bridge;
@@ -328,8 +342,9 @@ the status.
 - Mullvad's nested multihop (two peers on one interface) is outside the
   contract; burrow uses the documented single-peer form (the entry relay's
   address, the exit relay's `multihop_port` and key).
-- DAITA, quantum-resistant tunnels and obfuscation need the provider's own
-  client.
+- DAITA, quantum-resistant tunnels and Mullvad's other kinds of obfuscation
+  (Shadowsocks, QUIC, LWO) need the provider's own client; AmneziaWG is not
+  supported.
 - AirVPN:
   - no port forwarding, and the device's key is not rotated;
   - the MTU is 1320 unless the instance sets one of its own;

@@ -34,7 +34,10 @@ und einsperrt. Instanzen verschiedener Anbieter laufen nebeneinander.
 
 OpenWrt 24.10 (opkg) sowie OpenWrt 25.12 und Snapshots (apk; gegen 25.12
 gebaut). Die Pakete enthalten nur Skripte und Daten, ein Build dient also jeder
-Zielplattform. Auf einem echten Router lief bisher nur 24.10.
+Zielplattform — außer beim optionalen Relay `burrow-relay`, einem
+kompilierten Programm, das je
+[Architektur](docs/installation.de.md#das-relay-für-tcp-und-tls-burrow-relay) gebaut wird.
+Auf einem echten Router lief bisher nur 24.10.
 
 ## Schnellstart
 
@@ -98,6 +101,12 @@ Für einen eigenen Build siehe [Installation](docs/installation.de.md).
 | `burrow-wireguard` | WireGuard | keine; eine WireGuard-`.conf` wird importiert | Standard (jeder importierte Peer ist ein Server) | wie in der Datei |
 | `burrow-adguard` | TrustTunnel (HTTP/2 oder HTTP/3 über TLS), über den offenen TrustTunnel-Client | ein Code, den du auf der Anmeldeseite von AdGuard bestätigst | Standard; ein Standort ist eine Stadt | keines: IPv6 wird blockiert |
 
+Instanzen von Proton VPN und Mullvad VPN können WireGuard auch über TCP
+übertragen (Proton außerdem in TLS, *Stealth*), für Netze, die es blockieren:
+langsamer als UDP, ohne Versprechen, jede Sperre zu überwinden, und mit dem
+optionalen Paket `burrow-relay`. Siehe
+[Transport](docs/usage.de.md#transport-wireguard-über-tcp-oder-tls).
+
 Eine WireGuard-Instanz hat ihre eigene Schlüsselregistrierung bei ihrem
 Anbieter und behält ihren Schlüssel über alle Server; die Rotation wechselt
 nur den Peer. Bei NordVPN und WireGuard ist es derselbe Schlüssel für jede
@@ -141,9 +150,10 @@ ein. Diese beiden Dateien darfst du löschen.
 ## Nicht unterstützt
 
 - OpenVPN und IKEv2: kein Anbieterpaket bietet sie an.
-- Proton Stealth, die obfuszierten Server von NordVPN.
-- Mullvad DAITA, quantenresistente Tunnel und Verschleierung (Shadowsocks,
-  QUIC, LWO): dafür braucht es Mullvads eigenen Client.
+- Die obfuszierten Server von NordVPN und AmneziaWG.
+- Mullvad DAITA, quantenresistente Tunnel und seine anderen Arten der
+  Verschleierung (Shadowsocks, QUIC, LWO): dafür braucht es Mullvads eigenen
+  Client. Mullvad Multihop über TCP.
 - Rotation der Mullvad-Geräteschlüssel: burrow behält den Schlüssel eines
   Geräts und rotiert ihn nicht.
 - AirVPN: Portweiterleitung, Verschleierung und die Rotation des
@@ -185,3 +195,5 @@ auf [Ko-fi](https://ko-fi.com/burrowwrt) unterstützen.
 ## Lizenz
 
 [MIT](LICENSE) — mach damit, was du willst, behalte nur den Copyright-Hinweis.
+Die eine Ausnahme ist [`relay/`](relay/) (das Paket `burrow-relay`): Es steht
+unter [GPL-3.0-or-later](relay/LICENSE).

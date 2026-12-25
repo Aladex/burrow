@@ -122,12 +122,14 @@ Hinweis. Mit einem Hinweis ändern sich auch ein Hop-Modus, den der neue Anbiete
 nicht anbietet und der der übliche des alten Anbieters war (er wird der
 übliche des neuen; einen Modus, den der neue Anbieter anbietet, behält die
 Instanz), und eine DNS-Variante, die
-der neue Anbieter nicht anbietet (sie wird die erste des neuen). Drei
+der neue Anbieter nicht anbietet (sie wird die erste des neuen). Vier
 Änderungen werden ohne deine Antwort nicht gemacht: ein Hop-Modus, den der
 neue Anbieter nicht anbietet und der auch nicht der übliche Modus des alten
 Anbieters ist; eine
 IPv6-Anforderung, die der neue Anbieter nicht halten kann; eine DNS-Variante,
-wenn der neue Anbieter keine anbietet (DNS wird `off`). Der Wechsel wird mit
+wenn der neue Anbieter keine anbietet (DNS wird `off`); und ein Transport,
+den der neue Anbieter nicht oder nicht in diesem Modus anbietet (er wird
+`udp`). Der Wechsel wird mit
 `code: 'confirm'` und `needs` (`[ { what, current, proposed } ]`)
 abgelehnt, bis die Antwort als `confirm` zurückkommt, z. B.
 `{ "hop_mode": "standard", "vpn_dns": "off" }`.
@@ -189,7 +191,7 @@ vergeben.
 {
   "instance": "home", "provider": "proton", "account": "proton1", "account_label": "Home",
   "account_pending": null, "plan": { "tier": 2, "known": true, "note": null },
-  "runnable": true, "hop_mode": "standard",
+  "runnable": true, "hop_mode": "standard", "transport": "udp",
   "enabled": true, "configured": true, "fixed": false, "interface": "pv_home",
   "state": "connected", "gateway": "NL#112", "entry": null,
   "location": { "country": "nl", "city": "nl-amsterdam" },
@@ -226,6 +228,13 @@ oder die Serverliste wird für ihn noch vervollständigt). `uplink_wait` ist `{ 
 solange die Instanz mangels Uplink geparkt ist
 ([Traffic-Routing](routing.de.md#der-weg-des-tunnels-selbst)). `routing.mode`
 ist eines von `auto`, `steered`, `manual`, `none`.
+
+`transport` ist die Einstellung der Instanz ([Nutzung](usage.de.md#transport-wireguard-über-tcp-oder-tls)).
+Eine Instanz mit einem anderen als `udp` hat außerdem `relay`,
+`{ "running", "device", "error" }`: ob ihr Relay läuft, über welches
+Uplink-Gerät es hinausgeht und sein letzter Fehlschlag in einem Satz. Solange
+eine solche Instanz wegen ihres Transports unten gehalten wird, beginnt
+`reason` von `uplink_wait` mit `transport: `.
 
 Diese Zustände gelten für eine WireGuard-Instanz. Eine Prozessinstanz (AdGuard
 VPN) hat `"tunnel_kind": "process"`, keinen Handshake und keine
@@ -309,6 +318,8 @@ Prozesstunnel tut es nichts.
 logread -e burrow
 ubus call service list '{"name":"burrow-engines"}'   # die AdGuard-VPN-Engines, die procd ausführt
 nft list table inet burrow        # die Schutzregeln von AdGuard VPN, falls es einen Prozesstunnel gibt
+ubus call service list '{"name":"burrow-relays"}'   # die Relays der Transporte TCP und TLS
+logread -e burrow-relay           # was die Relays melden
 ```
 
 `/etc/init.d/burrow-tunnel` (START 19, vor Firewall und Netzwerk) lädt die

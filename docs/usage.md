@@ -364,23 +364,22 @@ in the Client Area. An instance that was never registered gets no box.
 
 ![The connection of a NordVPN instance](screenshots/nord-instance.png)
 
-**Account** is the account the instance signs in and fetches its servers
-with. Choosing another one moves the instance there, after a preview of what
-that changes: a pinned server is dropped (server ids belong to one account's
-list), locations the new account does not offer are dropped, and where the
-new account lacks the hop mode, IPv6 in that mode or the VPN DNS, the dialog
-says what it becomes and **Change account** agrees to it. Its key is taken
-off the old account and registered with the new one at the next connection;
-if the old account's device could not be removed, the page says so, since it
-still takes one of that account's device slots. On a provider that limits
-devices, the preview says how many of the new account's are in use, asked of
-the provider then, and a move to an account with none free is refused with
-the numbers and **Devices of …**. An instance that already has a device on
-that account is never refused for it.
-An enabled instance reconnects right away; until it does, its kill switch, if
-it is on, keeps its networks offline. A change that stops part of the way
-says so on the status card, with **Finish**. Unsaved changes in the form are
-discarded by a change of account.
+**Account** is the account the instance signs in and fetches its servers with.
+Choosing another one moves the instance there, after a preview of what that
+changes: a pinned server is dropped (server ids belong to one account's list),
+locations the new account does not offer are dropped, and where the new
+account lacks the hop mode, the transport, IPv6 in that mode or the VPN DNS,
+the dialog says what it becomes and **Change account** agrees to it. Its key is
+taken off the old account and registered with the new one at the next
+connection; if the old account's device could not be removed, the page says
+so, since it still takes one of that account's device slots. On a provider
+that limits devices, the preview says how many of the new account's are in
+use, asked of the provider then, and a move to an account with none free is
+refused with the numbers and **Devices of …**. An instance that already has a
+device on that account is never refused for it. An enabled instance reconnects
+right away; until it does, its kill switch, if it is on, keeps its networks
+offline. A change that stops part of the way says so on the status card, with
+**Finish**. Unsaved changes in the form are discarded by a change of account.
 
 **Between WireGuard and AdGuard VPN.** An AdGuard VPN tunnel runs in one shape
 only (see [Traffic routing](routing.md#adguard-vpn-the-process-tunnel)), so a
@@ -419,6 +418,11 @@ in a mode whose entry burrow picks, *Router → Server → Internet* otherwise.
 Switching mode keeps the server settings: the server of a one-hop mode becomes
 the exit of Multihop, and back. A location or pinned server the new mode does
 not offer stays where it is, marked, and Save asks for another.
+
+**Transport** is there for Proton VPN and Mullvad VPN: how the WireGuard
+packets travel to the server. **UDP**, the default, is plain WireGuard; the
+others are for networks that block it, and need the package `burrow-relay`. See
+[Transport](#transport-wireguard-over-tcp-or-tls).
 
 AdGuard VPN has one connection kind, and its locations are cities: each is a
 single gateway behind which AdGuard balances its own servers, so the picker
@@ -528,18 +532,100 @@ A saved location the server list no longer knows is shown dashed and reads
 on every save, so it is shown rather than hidden; its **Remove** is the way to
 get rid of it.
 
+## Transport: WireGuard over TCP or TLS
+
+WireGuard is sent over UDP, and some networks block it. For those, an instance
+of Proton VPN or Mullvad VPN can carry the same WireGuard packets over TCP or
+inside TLS, to port 443 of the server. The tunnel stays WireGuard in the
+kernel, with the same keys, routing, kill switch and DNS. A small program on
+the router, the relay (`burrow-relay`), takes the packets from WireGuard and
+sends them on.
+
+| Transport | Providers | Hop modes |
+|---|---|---|
+| **UDP** (default) | every WireGuard provider | all |
+| **Stealth (TLS)** | Proton VPN | all |
+| **TCP** | Proton VPN | all |
+| **TCP** | Mullvad VPN | Standard only: Multihop is UDP only |
+
+NordVPN, AirVPN and imported `.conf` files have UDP only. AdGuard VPN has no
+such choice: its own protocol already runs over TLS or QUIC.
+
+**What it costs.** Use UDP unless it does not work. Over a relay the tunnel is
+slower and takes more of the router's CPU, since every packet passes through a
+program. TCP carried in TCP suffers on a lossy link: both layers send again
+what was lost, and the speed can drop sharply.
+
+**What it does not do.** A transport is meant for a network that blocks
+WireGuard's UDP. It is no promise to pass every block: a network that blocks
+the server's address, or recognises the traffic in another way, can still stop
+it. AmneziaWG and other ways of disguising WireGuard are not part of this.
+
+**What has been tried.** Proton's TLS and TCP connections have reached a real
+Proton server with a prototype of the relay, built on the same library, and a
+WireGuard in user space. The relay as packaged has not yet been tried against a
+real server, nor any of this as a whole on a router. Not tried at all: Mullvad
+over TCP, and Proton's Secure Core and Tor over a transport.
+
+**Turning it on.** Install [`burrow-relay`](installation.md#the-relay-for-tcp-and-tls-burrow-relay),
+choose **Transport** in the instance's **Connection** section and press **Save
+and reconnect**. Choosing **UDP** again removes the setting. A hop mode that
+the chosen transport does not carry cannot be saved together with it; the form
+says which one to change. Moving the instance to an account that lacks the
+transport takes it back to UDP, after the dialog has said so. The Mullvad
+**Port** setting has no effect over TCP.
+
+burrow starts the relay before the tunnel and stops it after. What a relay
+needs in the network configuration, `nohostroute '1'` included, burrow writes
+itself and takes back with the transport
+([Configuration](configuration.md#what-lives-elsewhere)).
+
+### When the relay does not run
+
+Without its relay the tunnel is kept down, and the kill switch, if it is on,
+keeps the instance's networks offline. The status card and the log
+(`logread -e burrow`) say why. burrow keeps checking and brings the tunnel up
+by itself once the reason is gone; rotation and the watchdog leave the instance
+alone meanwhile.
+
+- **The package is not installed** (*install the package burrow-relay*):
+  [install it](installation.md#the-relay-for-tcp-and-tls-burrow-relay). There is nothing else to do.
+- **The port is taken** (*port … of this router, which the relay needs, is used
+  by another program*): the relay of each instance listens on one port of the
+  router's loopback, from 28460 to 28715. Stop the program that holds it.
+- **The relay keeps ending** (*the relay ended by itself (exit code …)*): the
+  relay's own lines are in the log, `logread -e burrow-relay`. burrow tries
+  again after 30 seconds, then 60, and so on up to 15 minutes. *Cannot run on
+  this router; the package may be for another architecture*: check the
+  router's architecture and install the package from the feed for it.
+- **The relay runs, but there is no handshake:** when the relay cannot connect,
+  the log says why (`next attempt in …`). Try the other transport or another
+  server. If both fail, this network may be blocking them too, or a server is
+  down.
+
+Two other messages mean something else. They are shown on the status card and
+in `logread -e burrow`, and burrow tries again by itself:
+
+- **The route could not be made** (*the route to … via … could not be made*):
+  burrow adds the route to the server itself. The tunnel stays up, and the
+  message goes once the route is there.
+- **The relay could not be stopped** (*Stopping the relay is not finished*; in
+  the log *it could not be stopped: …*): until the message goes, the relay may
+  still be running, also after **Disable**.
+
 ## The status card
 
 The status card is one line while all is well: the state, the instance (when
 there are several), the server and where it is, and the endpoint. Under it
 come the facts as labelled pairs: the entry of a multihop tunnel (where it is,
 and its server), handshake age (for AdGuard VPN: the age of the last
-successful probe through the tunnel), IPv6, rotation, key registration (days
-left; AdGuard VPN has none), external IP and plan. When the entry is in the exit's country, or was picked
-anywhere because the router's time zone names no place (UTC, for example), a
-sentence under the facts says so. The external IP as seen
-through the tunnel is the one check that proves traffic really leaves through
-the VPN, which a handshake alone does not.
+successful probe through the tunnel), the transport when it is not UDP, IPv6,
+rotation, key registration (days left; AdGuard VPN has none), external IP and
+plan. When the entry is in the exit's country, or was picked anywhere because
+the router's time zone names no place (UTC, for example), a sentence under the
+facts says so. The external IP as seen through the tunnel is the one check
+that proves traffic really leaves through the VPN, which a handshake alone
+does not.
 
 The states:
 
@@ -564,6 +650,9 @@ action: it registers the same key again with the provider.
 
 A tunnel that is waiting for an uplink says so on the card (no uplink covers
 its server's address), and comes back by itself when one does.
+
+An instance over a transport other than UDP says on the card why its relay
+does not run: see [Transport](#when-the-relay-does-not-run).
 
 An AdGuard VPN instance also says on the card what protects its networks and,
 when its engine does not run, why: a network refused at admission, its

@@ -87,6 +87,7 @@ einer Zeile im Log.
 | `routing_table` | — | Eigene Routing-Tabelle (`ip4table`/`ip6table` am Interface); leer heißt die Haupttabelle. Gelenktes Routing braucht eine: Die Seite trägt den Namen des Interfaces ein, wenn du gelenkte Netze ankreuzt, während sie leer ist. Eine eigene Tabelle mit eigenen Routen oder Regeln wird als manuelles Routing erkannt und nicht angefasst ([Traffic-Routing](routing.de.md)). Eine AdGuard-VPN-Instanz braucht eine Tabelle, die keine andere Instanz benutzt und die keine der Kernel-eigenen ist (`main`, `local`, `default`); ein Umzug zu AdGuard VPN setzt bei leerem Wert den Namen des Interfaces |
 | `mtu` | — | Interface-MTU, 1280 bis 1500. Leer: bei einer WireGuard-Instanz die MTU, die der Dienst des Anbieters erwartet, wenn der Anbieter eine angibt (AirVPN: 1320), sonst der netifd-Standard (1420); die Seite empfiehlt WAN-MTU − 80, nie mehr als dieser Wert; bei einer AdGuard-VPN-Instanz 1280 |
 | `hop_mode` | der erste des Anbieters | Eine der Verbindungsarten des Anbieters: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; AirVPN `standard`; WireGuard `standard`; AdGuard VPN `standard`. Ein Modus, den der Anbieter nicht anbietet, macht die Instanz nicht lauffähig; auf einen anderen fällt sie nie zurück |
+| `transport` | `udp` | Wie WireGuard zum Server gelangt: `udp` (dasselbe wie nicht gesetzt) oder ein Transport, den der Anbieter erklärt: Proton `tls` (Stealth) und `tcp`, Mullvad `tcp` (nur `standard`). Alles außer `udp` braucht `burrow-relay` ([Transport](usage.de.md#transport-wireguard-über-tcp-oder-tls)). Ein Transport, den der Anbieter nicht anbietet oder der die Verbindungsart nicht trägt, hält die Instanz unten; auf UDP fällt sie nie zurück. Eine Änderung wirkt beim nächsten `apply`, bis dahin bleibt der Tunnel unten |
 | `locations` (Liste) | — | Länder (`ch`) und/oder Städte (`nl-amsterdam`) zum Verbinden und Rotieren. Leer: Das Paar `country_code`/`city_code` unten wird benutzt. Bei AdGuard VPN ist ein Standort eine Stadt des Dienstes: ein Gateway, hinter dem AdGuard seine Server verteilt; die Codes sind also Städte, und die Rotation wechselt zwischen ihnen. Ein Stadtcode von AirVPN endet auf einen kurzen Hash des Stadtnamens, so wie AirVPN ihn schreibt (`ch-zurich-59dab0ce`); der Code bleibt also gleich, was auch sonst in der Liste steht |
 | `entry_locations` (Liste) | — | Für einen Hop-Modus, dessen Eintritt burrow wählt (Mullvad Multihop): Wo der Tunnel eintreten darf, in denselben Codes. Leer: automatisch, nahe dem Router (nach `system.@system[0].zonename`): ein Server in der Stadt, die dem Router am nächsten liegt, oder in einer anderen, die höchstens 500 km weiter vom Router entfernt ist als diese. In beiden Fällen nie im Land des Ausgangs, solange ein anderes bleibt |
 | `entry_mode` | abgeleitet | Für einen Hop-Modus, dessen Eintritt burrow wählt (Mullvad Multihop): wie der Eintritt gewählt wird: `auto` (nahe dem Router), `locations` (`entry_locations`) oder `server` (`entry_fixed_server`). Nur diese Art gilt; die anderen bleiben gespeichert. `locations` ohne gewählte Standorte oder `server` ohne Festlegung wird abgelehnt, statt anderswo einzutreten; ein Umzug auf ein anderes Konto, der den nötigen Wert entfernt, setzt `auto`. Ohne die Option bedeutet eine Konfiguration, was sie vorher bedeutete: eine Festlegung ist `server`, Eintrittsstandorte sind `locations`, keins von beiden ist `auto` |
@@ -160,7 +161,7 @@ bei Nichtpassung auf den erklärten Standard zurück, mit einer Logzeile.
 | `adguard_post_quantum` | instance | `1` | Post-Quanten-Schlüsselaustausch auf der Verbindung des Tunnels |
 | `adguard_tls_profile` | instance | `chrome` | Wie der TLS-Handshake der Tunnelverbindung aussieht, nach welchem Client: `chrome`, `firefox`, `safari` oder `okhttp` (Android-Apps). Bremst ein Netz die Voreinstellung aus oder trennt es sie, einen anderen versuchen; der Name des Servers bleibt für das Netz in jedem Fall sichtbar. Braucht `trusttunnel-client` 1.3.0 oder neuer; ein älterer Client übergeht die Option |
 | `adguard_app_version` | account | `2.12.0.3` | Die Client-Version, die burrow AdGuard sendet, wenn es die Zugangsdaten des Kontos holt; eine bis 32 Ziffern und Punkte |
-| `mullvad_port` | instance | `51820` | Der Port einer Standardverbindung (einzelner Hop): 51820 oder einer aus 53, 123, 4000–33433, 33565–51820, 52001–60000 |
+| `mullvad_port` | instance | `51820` | Der Port einer Standardverbindung (einzelner Hop): 51820 oder einer aus 53, 123, 4000–33433, 33565–51820, 52001–60000. Über TCP ohne Wirkung: Dort ist es Port 443 |
 | `airvpn_device` | instance | leer | Die ID des Geräts im Konto, über das die Instanz läuft, 1 bis 64 Buchstaben, Ziffern, `_` und `-`, wie in der Geräteliste; die Seite schreibt sie, wenn du ein Gerät auswählst oder anlegst. Eine erste Registrierung nimmt sie. Eine registrierte Instanz bleibt bei dem Gerät, mit dem sie registriert wurde, bis ihre Registrierung gelöscht wird (**Change device** auf der Seite oder `clear_credentials`); ein neuer Wert gilt also ab dem ersten `apply` danach. Eine noch nicht registrierte Instanz ohne die Option verbindet sich nicht und verlangt, ein Gerät zu wählen |
 | `airvpn_device_made` | instance | leer | Schreibt die Seite: die ID eines Geräts, das im Formular dieser Instanz angelegt wurde. Solange es das Gerät ist, mit dem die Instanz registriert ist, bieten die Dialoge zum Löschen und Verschieben an, dieses Gerät aus dem Konto zu entfernen, mit bereits angehaktem Kästchen. Wählst du ein anderes Gerät, verschwindet diese Option; aus dem Konto wird dabei nichts entfernt |
 | `airvpn_entry` | instance | `1` | Mit welcher Eintrittsadresse des Servers sich der Tunnel verbindet: `1` oder `3`. Eintritt 3 ist eine andere Adresse desselben Servers, für Netze, die die erste sperren |
@@ -181,8 +182,9 @@ Eine WireGuard-Instanz (Proton VPN, NordVPN, Mullvad, AirVPN, importierte Dateie
   `burrow_last_applied`, `burrow_registration`, `burrow_managed_routing`,
   `burrow_managed_dns`; und der Weg des Tunnels selbst: `tunlink` mit
   `burrow_tunlink`, das festhält, dass burrow ihn geschrieben hat
-  ([Traffic-Routing](routing.de.md#der-weg-des-tunnels-selbst)). `nohostroute '1'`
-  ist deins: Es nimmt das Interface aus dieser Bindung. Ein `tunlink` ohne
+  ([Traffic-Routing](routing.de.md#der-weg-des-tunnels-selbst)). Ein `nohostroute '1'`,
+  das du setzt, nimmt das Interface aus dieser Bindung; burrow selbst setzt es
+  nur für einen anderen Transport als UDP (unten). Ein `tunlink` ohne
   passendes `burrow_tunlink` gilt als deins und wird nie geändert, aber nicht
   benutzt, wenn er einen Tunnel oder ein Interface nennt, das den Server nicht
   erreicht.
@@ -197,6 +199,18 @@ Eine WireGuard-Instanz (Proton VPN, NordVPN, Mullvad, AirVPN, importierte Dateie
   gewählt wurde; fehlt, wenn sie keinen Ort nannte). Ein Rollback stellt sie
   mit dem Peer und mit `burrow_country_code` und `burrow_city_code` des
   Interfaces wieder her.
+- Mit einem anderen Transport als UDP: Der Endpoint des Peers ist `127.0.0.1`
+  mit dem Port des Relays, `persistent_keepalive` 25, wo keiner gesetzt war,
+  wo er `0` war und wo er keine Zahl von 1 bis 65535 war (ein positiver Wert
+  bleibt), dazu die Stempel `burrow_transport`, `burrow_relay_mode`,
+  `burrow_server_host` und `burrow_server_port` (der echte Server). Das
+  Interface bekommt `burrow_relay_port`; `auto '0'` (in `burrow_hold`
+  festgehalten), weil burrow es selbst startet, sobald das Relay läuft; und
+  `nohostroute '1'`, damit netifd keine Host-Route für das Loopback anlegt. Ein
+  `nohostroute`, das burrow gesetzt hat, trägt `burrow_nohostroute`, bewahrt
+  deinen früheren Wert in `burrow_nohostroute_was` auf und wird mit dem
+  Transport zurückgesetzt; ein von dir selbst auf `1` gesetztes bleibt, wie es
+  ist.
 
 Eine AdGuard-VPN-Instanz:
 

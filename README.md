@@ -32,7 +32,9 @@ different providers run side by side.
 
 OpenWrt 24.10 (opkg), and OpenWrt 25.12 and snapshots (apk; built against
 25.12). The packages contain scripts and data only, so one build serves every
-target. So far only 24.10 has run on a real router.
+target, except the optional relay `burrow-relay`, a compiled program built per
+[architecture](docs/installation.md#the-relay-for-tcp-and-tls-burrow-relay). So
+far only 24.10 has run on a real router.
 
 ## Quick start
 
@@ -95,6 +97,11 @@ For a build of your own, see [Installation](docs/installation.md).
 | `burrow-wireguard` | WireGuard | none; a WireGuard `.conf` is imported | Standard (each imported peer is a server) | what the file carries |
 | `burrow-adguard` | TrustTunnel (HTTP/2 or HTTP/3 over TLS), through the open TrustTunnel client | a code confirmed on AdGuard's sign-in page | Standard; a location is a city | none: IPv6 is blocked |
 
+Proton VPN and Mullvad VPN instances can also send WireGuard over TCP
+(Proton also inside TLS, *Stealth*), for networks that block it: slower than
+UDP, no promise to pass every block, and it needs the optional package
+`burrow-relay`. See [Transport](docs/usage.md#transport-wireguard-over-tcp-or-tls).
+
 A WireGuard instance has its own key registration with its provider and keeps
 its key across servers; rotation only changes the peer. With NordVPN and
 WireGuard it is the same key for every instance of an account. An AirVPN
@@ -136,9 +143,10 @@ routing afresh. You can delete those two files.
 ## Not supported
 
 - OpenVPN and IKEv2: no provider package offers them.
-- Proton Stealth, NordVPN's obfuscated servers.
-- Mullvad DAITA, quantum-resistant tunnels and obfuscation (Shadowsocks,
-  QUIC, LWO): these need Mullvad's own client.
+- NordVPN's obfuscated servers, and AmneziaWG.
+- Mullvad DAITA, quantum-resistant tunnels and its other obfuscation
+  (Shadowsocks, QUIC, LWO): these need Mullvad's own client. Mullvad Multihop
+  over TCP.
 - Mullvad device-key rotation: burrow keeps a device's key and does not
   rotate it.
 - AirVPN: port forwarding, obfuscation, and rotation of a device's key
@@ -178,3 +186,5 @@ development on [Ko-fi](https://ko-fi.com/burrowwrt).
 ## License
 
 [MIT](LICENSE) — do whatever you want with it, just keep the copyright notice.
+The one exception is [`relay/`](relay/) (the `burrow-relay` package), which is
+[GPL-3.0-or-later](relay/LICENSE).

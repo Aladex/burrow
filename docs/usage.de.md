@@ -395,22 +395,22 @@ registriert war, bekommt kein Kästchen.
 
 **Account** ist das Konto, mit dem sich die Instanz anmeldet und ihre Server
 lädt. Ein anderes zu wählen zieht die Instanz dorthin um, nach einer Vorschau
-dessen, was sich ändert: Ein festgelegter Server fällt weg (Server-IDs
-gehören zur Liste eines Kontos), Standorte, die das neue Konto nicht anbietet,
-fallen weg, und wo dem neuen Konto die Verbindungsart, IPv6 in dieser Art
-oder das VPN-DNS fehlt, sagt der Dialog, was daraus wird, und **Change
-account** stimmt dem zu. Der Schlüssel wird vom alten Konto genommen und beim
-nächsten Verbinden beim neuen registriert; ließ sich das Gerät des alten
-Kontos nicht entfernen, sagt die Seite das, denn es belegt weiter einen
+dessen, was sich ändert: Ein festgelegter Server fällt weg (Server-IDs gehören
+zur Liste eines Kontos), Standorte, die das neue Konto nicht anbietet, fallen
+weg, und wo dem neuen Konto die Verbindungsart, der Transport, IPv6 in dieser
+Art oder das VPN-DNS fehlt, sagt der Dialog, was daraus wird, und
+**Change account** stimmt dem zu. Der Schlüssel wird vom alten Konto genommen
+und beim nächsten Verbinden beim neuen registriert; ließ sich das Gerät des
+alten Kontos nicht entfernen, sagt die Seite das, denn es belegt weiter einen
 Geräteplatz jenes Kontos. Bei einem Anbieter mit Gerätegrenze sagt die
 Vorschau, wie viele Geräte des neuen Kontos belegt sind (in dem Moment beim
 Anbieter erfragt), und ein Umzug auf ein Konto ohne freies Gerät wird mit den
-Zahlen und **Devices of …** abgelehnt. Eine Instanz, die auf diesem Konto
-schon ein Gerät hat, wird deswegen nie abgelehnt. Eine eingeschaltete Instanz
+Zahlen und **Devices of …** abgelehnt. Eine Instanz, die auf diesem Konto schon
+ein Gerät hat, wird deswegen nie abgelehnt. Eine eingeschaltete Instanz
 verbindet sofort neu; bis dahin hält ihr Kill Switch, sofern er an ist, ihre
 Netze offline. Ein Wechsel, der auf halbem Weg stehen bleibt, sagt das auf der
-Statuskarte, mit **Finish**. Ungespeicherte Änderungen im Formular verwirft
-ein Kontowechsel.
+Statuskarte, mit **Finish**. Ungespeicherte Änderungen im Formular verwirft ein
+Kontowechsel.
 
 **Zwischen WireGuard und AdGuard VPN.** Ein AdGuard-VPN-Tunnel läuft nur in
 einer Form (siehe [Traffic-Routing](routing.de.md#adguard-vpn-der-prozesstunnel)),
@@ -452,6 +452,11 @@ Moduswechsel behält die Servereinstellungen: Der Server eines Ein-Hop-Modus
 wird zum Ausgang von Multihop und umgekehrt. Ein Standort oder festgelegter
 Server, den der neue Modus nicht anbietet, bleibt markiert stehen, und Save
 bittet um einen anderen.
+
+**Transport** gibt es bei Proton VPN und Mullvad VPN: wie die WireGuard-Pakete
+zum Server gelangen. **UDP**, die Voreinstellung, ist gewöhnliches WireGuard;
+die anderen sind für Netze, die es blockieren, und brauchen das Paket
+`burrow-relay`. Siehe [Transport](#transport-wireguard-über-tcp-oder-tls).
 
 AdGuard VPN hat eine Verbindungsart, und seine Standorte sind Städte: Jede ist
 ein einzelnes Gateway, hinter dem AdGuard seine eigenen Server verteilt; die
@@ -570,13 +575,101 @@ gestrichelt und mit *not in the server list* angezeigt: Er steht weiterhin im
 gespeicherten Set und wird bei jedem Speichern zurückgeschrieben, wird also
 gezeigt statt versteckt; **Remove** ist der Weg, ihn loszuwerden.
 
+## Transport: WireGuard über TCP oder TLS
+
+WireGuard wird über UDP gesendet, und manche Netze blockieren das. Für sie kann
+eine Instanz von Proton VPN oder Mullvad VPN dieselben WireGuard-Pakete über
+TCP oder in TLS übertragen, an Port 443 des Servers. Der Tunnel bleibt
+WireGuard im Kernel, mit denselben Schlüsseln, demselben Routing, Kill Switch
+und DNS. Ein kleines Programm auf dem Router, das Relay (`burrow-relay`), nimmt
+die Pakete von WireGuard entgegen und schickt sie weiter.
+
+| Transport | Anbieter | Verbindungsarten |
+|---|---|---|
+| **UDP** (Voreinstellung) | jeder WireGuard-Anbieter | alle |
+| **Stealth (TLS)** | Proton VPN | alle |
+| **TCP** | Proton VPN | alle |
+| **TCP** | Mullvad VPN | nur Standard: Multihop geht nur über UDP |
+
+NordVPN, AirVPN und importierte `.conf`-Dateien kennen nur UDP. AdGuard VPN hat
+keine solche Wahl: Sein eigenes Protokoll läuft ohnehin über TLS oder QUIC.
+
+**Was es kostet.** Bleib bei UDP, solange es funktioniert. Über ein Relay ist
+der Tunnel langsamer und braucht mehr von der CPU des Routers, weil jedes Paket
+durch ein Programm läuft. TCP in TCP leidet auf einer Leitung mit Verlusten:
+Beide Schichten senden Verlorenes erneut, und das Tempo kann stark einbrechen.
+
+**Was es nicht leistet.** Ein Transport ist für ein Netz gedacht, das das UDP
+von WireGuard blockiert. Er verspricht nicht, jede Sperre zu überwinden: Ein
+Netz, das die Adresse des Servers sperrt oder den Verkehr auf andere Weise
+erkennt, kann ihn weiterhin stoppen. AmneziaWG und andere Arten, WireGuard zu
+tarnen, gehören nicht dazu.
+
+**Was erprobt ist.** Verbindungen von Proton über TLS und TCP haben einen
+echten Proton-Server erreicht, mit einem Prototyp des Relays auf derselben
+Bibliothek und einem WireGuard im Userspace. Das Relay aus dem Paket ist noch
+nicht an einem echten Server erprobt, und das Ganze noch nicht auf einem
+Router. Gar nicht erprobt: Mullvad über TCP sowie Secure Core und Tor von
+Proton über einen Transport.
+
+**Einschalten.** Installiere [`burrow-relay`](installation.de.md#das-relay-für-tcp-und-tls-burrow-relay),
+wähle **Transport** im Abschnitt **Connection** der Instanz und drücke **Save
+and reconnect**. Wieder **UDP** zu wählen entfernt die Einstellung. Eine
+Verbindungsart, die der gewählte Transport nicht trägt, lässt sich nicht
+zusammen mit ihm speichern; das Formular sagt, was zu ändern ist. Zieht die
+Instanz auf ein Konto um, dem der Transport fehlt, kehrt sie zu UDP zurück,
+nachdem der Dialog das gesagt hat. Die Einstellung **Port** von Mullvad wirkt
+über TCP nicht.
+
+burrow startet das Relay vor dem Tunnel und beendet es danach. Was ein Relay in
+der Netzwerkkonfiguration braucht, `nohostroute '1'` eingeschlossen, schreibt
+burrow selbst und nimmt es mit dem Transport wieder zurück
+([Konfiguration](configuration.de.md#was-anderswo-liegt)).
+
+### Wenn das Relay nicht läuft
+
+Ohne sein Relay bleibt der Tunnel unten, und der Kill Switch hält, falls
+eingeschaltet, die Netze der Instanz offline. Die Statuskarte und das Log
+(`logread -e burrow`) nennen den Grund. burrow prüft weiter und bringt den
+Tunnel von selbst hoch, sobald der Grund behoben ist; Rotation und Watchdog
+lassen die Instanz solange in Ruhe.
+
+- **Das Paket ist nicht installiert** (*install the package burrow-relay*):
+  [installiere es](installation.de.md#das-relay-für-tcp-und-tls-burrow-relay). Mehr ist nicht zu tun.
+- **Der Port ist belegt** (*port … of this router, which the relay needs, is
+  used by another program*): Das Relay jeder Instanz lauscht auf einem Port des
+  Loopbacks des Routers, von 28460 bis 28715. Beende das Programm, das ihn
+  belegt.
+- **Das Relay beendet sich immer wieder** (*the relay ended by itself (exit
+  code …)*): Die Zeilen des Relays selbst stehen im Log,
+  `logread -e burrow-relay`. burrow versucht es nach 30 Sekunden erneut, dann
+  nach 60, und so weiter bis 15 Minuten. *Cannot run on this router; the
+  package may be for another architecture* (läuft nicht auf diesem Router; das
+  Paket ist vielleicht für eine andere Architektur): Prüfe die Architektur des
+  Routers und installiere das Paket aus dem Feed dafür.
+- **Das Relay läuft, aber es gibt keinen Handshake:** Kann das Relay sich nicht
+  verbinden, sagt das Log, warum (`next attempt in …`). Versuche den anderen
+  Transport oder einen anderen Server. Helfen beide nicht, blockiert dieses Netz
+  sie vielleicht auch, oder ein Server ist ausgefallen.
+
+Zwei weitere Meldungen bedeuten etwas anderes. Sie stehen auf der Statuskarte
+und in `logread -e burrow`, und burrow versucht es von selbst erneut:
+
+- **Die Route ließ sich nicht anlegen** (*the route to … via … could not be
+  made*): Die Route zum Server legt burrow selbst an. Der Tunnel bleibt oben, und
+  sobald die Route da ist, verschwindet die Meldung.
+- **Das Relay ließ sich nicht beenden** (*Stopping the relay is not finished*; im
+  Log *it could not be stopped: …*): Solange die Meldung steht, läuft das Relay
+  vielleicht noch, auch nach **Disable**.
+
 ## Die Statuskarte
 
 Die Statuskarte ist eine einzige Zeile, solange alles in Ordnung ist: der
 Zustand, die Instanz (wenn es mehrere gibt), der Server und sein Standort, der
 Endpoint. Darunter kommen die Fakten als beschriftete Paare: der Eintritt eines
 Multihop-Tunnels (wo er liegt, und sein Server), Handshake-Alter (bei AdGuard
-VPN: das Alter der letzten erfolgreichen Probe durch den Tunnel), IPv6,
+VPN: das Alter der letzten erfolgreichen Probe durch den Tunnel), der
+Transport, wenn er nicht UDP ist, IPv6,
 Rotation, Schlüsselregistrierung (verbleibende Tage; AdGuard VPN hat keine),
 externe IP und Tarif.
 Liegt der Eintritt im Land des Ausgangs oder wurde er beliebig gewählt, weil
@@ -613,6 +706,9 @@ registriert denselben Schlüssel erneut beim Anbieter.
 Ein Tunnel, der auf einen Uplink wartet, sagt das auf der Karte (kein Uplink
 deckt die Adresse seines Servers ab), und kommt von selbst zurück, wenn einer
 da ist.
+
+Eine Instanz mit einem anderen Transport als UDP sagt auf der Karte, warum ihr
+Relay nicht läuft: siehe [Transport](#wenn-das-relay-nicht-läuft).
 
 Eine AdGuard-VPN-Instanz sagt auf der Karte außerdem, was ihre Netze schützt,
 und, wenn ihre Engine nicht läuft, warum: ein Netz, das die Zulassung

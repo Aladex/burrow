@@ -4,8 +4,10 @@
 
 ## Из подписанного feed-репозитория пакетов (рекомендуется)
 
-CI собирает подписанные, архитектурно-независимые пакеты для каждого релиза и
-публикует их на <https://aladex.github.io/burrow/>.
+CI собирает подписанные пакеты для каждого релиза и публикует их на
+<https://aladex.github.io/burrow/>. Все они не зависят от архитектуры, кроме
+одного — необязательного [`burrow-relay`](#релей-для-tcp-и-tls-burrow-relay), это
+компилируемая программа.
 
 **OpenWrt 24.10 (opkg):**
 
@@ -40,6 +42,9 @@ apk add luci-app-burrow burrow-proton
 (`kmod-tun`, `ip-full`, `nftables`); клиент лежит в отдельном фиде, который
 надо добавить заранее ([ниже](#adguard-vpn-фид-клиента-trusttunnel)).
 `burrow-airvpn` нужен `burrow` версии 0.4.0 или новее, и больше ничего.
+`luci-app-burrow`, `burrow-proton`, `burrow-mullvad` и `burrow-relay` версии
+0.5.0 требуют `burrow` 0.5.0 или новее; при обновлении или установке любого из
+них `burrow` обновляется вместе с ним.
 
 Сетям, которые работают через Wi-Fi, нужен `ucode-mod-nl80211`: через него
 burrow спрашивает ядро, работает ли интерфейс Wi-Fi точкой доступа. В образах
@@ -107,6 +112,47 @@ routing and a firewall of its own, which conflict with burrow's: remove it
 (opkg remove trusttunnel, or apk del trusttunnel)`. Удалите его (и
 `luci-app-trusttunnel`), и burrow запустит туннель при следующем проходе.
 
+## Релей для TCP и TLS: burrow-relay
+
+`burrow-relay` передаёт WireGuard инстанса по TCP или TLS
+([Transport](usage.ru.md#transport-wireguard-поверх-tcp-или-tls)). Он нужен только инстансу с
+транспортом, отличным от UDP, и ни один пакет от него не зависит, поэтому он
+ставится вручную. Это компилируемая программа: пакет весит 2,3–2,6 МБ и после
+установки занимает 5,5–6,8 МБ флеш-памяти — слишком много для роутера, где её
+совсем мало. Лицензия — GPL-3.0-or-later; остальной burrow — MIT.
+
+Сначала добавьте ключ и фид burrow, как описано выше.
+
+**OpenWrt 24.10 (opkg).** У релея свой фид для каждой архитектуры:
+
+```sh
+. /etc/openwrt_release
+url=https://aladex.github.io/burrow/packages/opkg-relay/$DISTRIB_ARCH
+grep -q '^src/gz burrow_relay ' /etc/opkg/customfeeds.conf ||
+	{ wget -q -O /dev/null "$url/Packages.gz" && printf '\nsrc/gz burrow_relay %s\n' "$url" >> /etc/opkg/customfeeds.conf; }
+opkg update
+opkg install burrow-relay
+```
+
+На архитектуре без сборки строка не добавляется, а `opkg install` заканчивается
+сообщением `Unknown package 'burrow-relay'`. Не добавляйте строку туда вручную:
+после этого каждый `opkg update` будет завершаться ошибкой.
+
+**OpenWrt 25.12 и snapshots (apk).** Релей лежит в общем фиде burrow:
+
+```sh
+url=https://aladex.github.io/burrow/packages/apk/packages.adb
+grep -qxF "$url" /etc/apk/repositories.d/customfeeds.list || printf '\n%s\n' "$url" >> /etc/apk/repositories.d/customfeeds.list
+apk update
+apk add burrow-relay
+```
+
+Сборок нет для `arm_fa526`, `armeb_xscale`, `powerpc_464fp`, `powerpc_8548` и
+`powerpc64_e5500` (вашу архитектуру показывает
+`. /etc/openwrt_release; echo $DISTRIB_ARCH`). Сборке для LoongArch по
+документации Go нужен процессор LA364 или новее; на более старых LA264 она не
+проверялась.
+
 ## Что попадает на роутер
 
 - `/etc/config/burrow` — настройки, одна секция `config instance` на туннель
@@ -135,16 +181,23 @@ routing and a firewall of its own, which conflict with burrow's: remove it
   таблицы файрвола, ни устройства, ни процесса.
 - `luci-app-burrow` — страница в **VPN → burrow**, её пункт меню и права
   доступа.
+- `burrow-relay`, если установлен, — `/usr/libexec/burrow-relay` и
+  пользователь и группа `burrowrelay`, от имени которых он работает. Своей
+  конфигурации и init-скрипта у него нет: burrow запускает его под procd как
+  сервис `burrow-relays`, по одному процессу на каждый инстанс, которому он
+  нужен.
 - Каждый пакет провайдера — его модуль в
   `/usr/share/ucode/burrow/provider/<id>.uc` и его плагин LuCI в
   `/www/luci-static/resources/burrow/provider/`.
 
 ## Из исходников
 
-Пакеты — обычные пакеты OpenWrt: `burrow`, по одному `burrow-<id>` на каталог
-в `providers/` и `luci-app-burrow`. Соберите их из корня checkout'а SDK OpenWrt
-для 24.10 или 25.12 так же, как это делает CI (команды фидов идут в
-подоболочке, чтобы копии ниже, относительные к checkout'у, находили исходники):
+Пакеты — обычные пакеты OpenWrt: `burrow`, по одному `burrow-<id>` на каталог в
+`providers/` и `luci-app-burrow`; `burrow-relay` (`relay/`) устроен иначе: его
+программа собирается Go вне SDK, а пакет только перевозит её (`relay/Makefile`,
+`scripts/relay-binaries.sh`). Соберите их из корня checkout'а SDK OpenWrt для
+24.10 или 25.12 так же, как это делает CI (команды фидов идут в подоболочке,
+чтобы копии ниже, относительные к checkout'у, находили исходники):
 
 ```sh
 SDK=/path/to/openwrt-sdk-...

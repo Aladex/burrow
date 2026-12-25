@@ -394,6 +394,24 @@ den Endpoint nur noch über diesen Uplink auf: Der Tunnel fällt mit ihm und kom
 mit ihm zurück, auf jedem Weg, ein Neustart oder ein von Hand ausgeführtes
 `ifup` eingeschlossen.
 
+Mit einem anderen Transport als UDP ([Nutzung](usage.de.md#transport-wireguard-über-tcp-oder-tls))
+zeigt der Peer auf das Relay auf dem Router selbst, und die Host-Route von
+netifd ginge zum Loopback. Dort setzt burrow `nohostroute '1'` selbst und stellt
+deinen Wert wieder her, wenn der Transport wegfällt. Die Arbeit von netifd
+übernimmt burrow: Es schreibt `tunlink` wie oben, bindet die Verbindung des
+Relays an das Gerät dieses Uplinks, legt die Host-Route zum Server selbst an und
+überwacht den Uplink. Ein `nohostroute '1'`, das du setzt, behält seine
+Bedeutung: Du routest den Server, burrow legt keine Route an und verlangt keinen
+Uplink. Bei automatischem Routing brauchst du dann, wenn die Default-Route des
+Tunnels dieselbe Metrik wie die deines WAN hat, eine eigene Host-Route zum
+Server, sonst kommt keine Verbindung zustande.
+
+Lässt sich die Host-Route nicht anlegen, wird der Tunnel deswegen nicht beendet:
+burrow versucht es erneut. Ein Relay, das sich nicht beenden lässt, auch nach
+**Disable**, läuft vielleicht noch, und burrow versucht es weiter. Beides steht
+auf der Statuskarte und in `logread -e burrow`
+([Nutzung](usage.de.md#wenn-das-relay-nicht-läuft)).
+
 Deckt kein Uplink den Endpoint ab, wartet die Instanz, statt sich zu verbinden:
 kein `ifup`, kein Serverwechsel, keine Versuche, die dem Watchdog angerechnet
 werden. War sie noch nie gebunden, wird `tunlink` auf `burrow-no-uplink` gesetzt,
