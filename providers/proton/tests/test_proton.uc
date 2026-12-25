@@ -739,6 +739,82 @@ function proton_reply(status, code, error, headers) {
 	check('an entry server is refused', P.peer(e.I(), server, 'standard', server).error.code == 'invalid_input');
 }
 
+// ── peer over a transport ────────────────────────────────────────────────
+// Proton takes WireGuard over TLS and over TCP on port 443 of the address a
+// server is entered at, with the key that address goes with.
+{
+	let e = env();
+	let C = require('burrow.contract');
+	const RANDOM = require('burrow.provider.proton.random');
+	let real_below = RANDOM.below;
+	let hops = [ 'standard', 'secure_core', 'tor' ];
+	let transports = [ 'tls', 'tcp' ];
+	let server = { id: 'NL#85', hop_modes: hops, ipv6: true, endpoints: [
+		{ host: '185.107.56.1', port: 51820, public_key: 'Jg4MNxzJf8DWNkuyGBQBwYa8mi3a2gbP5vzmu+Kj6UY=' },
+		{ host: '185.107.56.2', port: 51821, public_key: 'yt3ntUCNj3gJ/12RQ7HZZKh4YGZzTiTHp3IBqdpBlHk=' },
+		{ host: '185.107.56.3', port: 51822, public_key: 'S3hDFMXJSpd9B7E67elrGoOGMJpW0ZUp8VTebZtayBQ=' } ] };
+
+	check('the transports are TLS and TCP, neither held to some hop modes',
+		sprintf('%J', P.capabilities.transports) ==
+		sprintf('%J', [ { id: 'tls', mode: 'proton-tls' }, { id: 'tcp', mode: 'proton-tcp' } ]),
+		sprintf('%J', P.capabilities.transports));
+
+	// The random source gives another endpoint at every further draw, so an
+	// address drawn apart from the key would not be that key's.
+	let torn = [], drawn = [], unusable = [];
+	for (let hop in hops)
+		for (let transport in transports)
+			for (let k = 0; k < length(server.endpoints); k++) {
+				let draws = 0;
+				RANDOM.below = function(n) { return (k + draws++) % n; };
+				let r = P.peer(e.I(), server, hop, null, transport);
+				push(drawn, draws);
+				RANDOM.below = function(n) { return k; };
+				let plain = P.peer(e.I(), server, hop, null);
+				let want = { ...plain.peer, relay: { host: server.endpoints[k].host, port: 443 } };
+				if (!r.ok || sprintf('%J', r.peer) != sprintf('%J', want))
+					push(torn, [ hop, transport, k, r ]);
+				else if (length(C.validate_peer(r.peer, transport)))
+					push(unusable, C.validate_peer(r.peer, transport));
+			}
+	RANDOM.below = real_below;
+	check('over either, in every hop mode: the peer of plain UDP, and the relay at port 443 of its own endpoint',
+		length(torn) == 0, sprintf('%J', torn[0]));
+	check('and the core takes it', length(unusable) == 0, sprintf('%J', unusable[0]));
+	check('one draw a call', length(drawn) == 18 && length(filter(drawn, (n) => n != 1)) == 0, sprintf('%J', drawn));
+
+	let plain = P.peer(e.I(), server, 'standard', null, null);
+	check('no transport, said or left out, is plain UDP with no relay', plain.ok === true && !exists(plain.peer, 'relay'));
+
+	let wrong = [];
+	for (let transport in [ 'udp', 'proton-tls', 'quic', '' ]) {
+		let r = P.peer(e.I(), server, 'standard', null, transport);
+		if (r.ok !== false || r.error.code != 'invalid_input' || index(r.error.message, 'transport') < 0)
+			push(wrong, [ transport, r ]);
+	}
+	check('a transport Proton does not offer is refused, never answered as another', length(wrong) == 0,
+		sprintf('%J', wrong[0]));
+
+	// The relay connects to an IPv4 address only: what is not one is refused,
+	// a name included, and plain UDP answers as it did.
+	let taken = [], udp = [];
+	for (let host in [ '2001:db8::1', 'node.example.invalid', '127.0.0.1', '0.0.0.0' ]) {
+		let odd = { ...server, endpoints: [ { ...server.endpoints[0], host: host } ] };
+		for (let transport in transports) {
+			let r = P.peer(e.I(), odd, 'standard', null, transport);
+			if (r.ok !== false || r.error.code != 'invalid_input' || index(r.error.message, 'IPv4') < 0)
+				push(taken, [ host, transport, r ]);
+		}
+		let p = P.peer(e.I(), odd, 'standard', null);
+		if (!p.ok || p.peer.endpoint_host != host)
+			push(udp, [ host, p ]);
+	}
+	check('an endpoint that is no IPv4 address of a server cannot be used over TLS or TCP', length(taken) == 0,
+		sprintf('%J', taken[0]));
+	check('and over plain UDP is answered as before', length(udp) == 0, sprintf('%J', udp[0]));
+	check('none of this asks the API', length(e.j.requests) == 0);
+}
+
 // ── session horizons, at the exact thresholds ───────────────────────────
 // The access margin is 300 s; the session margin is 5 days before the 30-day
 // horizon. A record without horizons must not make the daemon refresh on

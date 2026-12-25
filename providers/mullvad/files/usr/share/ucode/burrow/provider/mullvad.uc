@@ -29,6 +29,11 @@
 //             entry to the exit on that port (Mullvad's WireGuard guide).
 // IPv6 on every relay and in both modes (capabilities.ipv6 'all').
 //
+// Beside UDP, a standard connection can go over TCP: the core's relay frames
+// the packets as UDP-over-TCP and connects to port 443 of the relay's own
+// address. Multihop cannot: that framing carries no port, and the port is what
+// picks the exit.
+//
 // Not supported: DAITA, quantum-resistant tunnels and the obfuscation modes
 // (Shadowsocks, QUIC, LWO) need Mullvad's own client. Device keys are not
 // rotated (out of scope for now): Mullvad's app rotates them every 30 days
@@ -53,6 +58,10 @@ const HOP_MODES = [
 	{ id: 'multihop', entry: 'select', ipv6: true }
 ];
 
+// The transport beside UDP, the hop modes it can carry, and its port.
+const TRANSPORTS = [ { id: 'tcp', mode: 'udp2tcp', hop_modes: [ 'standard' ] } ];
+const TCP_PORT = 443;
+
 // The in-tunnel resolver is the relay's gateway. The content-blocking
 // resolvers are 100.64.0.<mask>, the mask ORed from ads 1, trackers 2,
 // malware 4, adult 8, gambling 16, social media 32 (mullvad-daemon dns.rs);
@@ -73,6 +82,7 @@ function dns_variants() {
 const capabilities = {
 	login: 'account_number',
 	hop_modes: HOP_MODES,
+	transports: TRANSPORTS,
 	ipv6: 'all',
 	dns: dns_variants(),
 	device_limit: DEVICE_LIMIT,
@@ -80,8 +90,9 @@ const capabilities = {
 	servers_need_login: false,
 	features: [ 'owned' ],
 	options: [
-		// The port a single-hop peer uses; any port of Mullvad's WireGuard
+		// The UDP port a single-hop peer uses; any port of Mullvad's WireGuard
 		// ranges (validate_options checks the ranges the declaration cannot).
+		// It has no effect over TCP, which connects to TCP_PORT.
 		{ name: 'port', scope: 'instance', type: 'int', default: 51820, min: 1, max: 65535 }
 	]
 };
@@ -378,12 +389,22 @@ function account_info(ctx) {
 
 // Offline. standard: the relay's IPv4 ingress, the configured port, its
 // key. multihop: the entry relay's IPv4 ingress, the exit relay's
-// multihop_port, the exit relay's key.
-function peer(ctx, server, hop_mode, entry) {
+// multihop_port, the exit relay's key. `transport` is passed only for one of
+// TRANSPORTS; the answer then says where the core's relay connects to.
+function peer(ctx, server, hop_mode, entry, transport) {
 	if (hop_mode != 'standard' && hop_mode != 'multihop')
 		return fail('invalid_input', sprintf('hop mode %J is not a Mullvad hop mode', hop_mode));
 	if (type(server) != 'object' || type(server.hop_modes) != 'array' || index(server.hop_modes, hop_mode) < 0)
 		return fail('invalid_input', sprintf('this relay does not carry hop mode "%s"', hop_mode));
+	let over = null;
+	if (transport != null) {
+		over = filter(TRANSPORTS, (t) => t.id == transport)[0];
+		if (!over)
+			return fail('invalid_input', sprintf('transport %J is not a Mullvad transport', transport));
+		if (index(over.hop_modes, hop_mode) < 0)
+			return fail('invalid_input', 'Mullvad multihop does not work over TCP: the port picks the exit relay, ' +
+				'and TCP carries no port');
+	}
 	let exit = (type(server.endpoints) == 'array') ? server.endpoints[0] : null;
 	if (type(exit) != 'object' || !C.is_ip(exit.host) || !C.is_wg_key(exit.public_key))
 		return fail('invalid_input', 'the relay record has no endpoint');
@@ -394,6 +415,11 @@ function peer(ctx, server, hop_mode, entry) {
 		let port = (type(ctx.options) == 'object') ? ctx.options.port : null;
 		p.endpoint_host = exit.host;
 		p.endpoint_port = RELAYS.in_port_ranges(port) ? port : (exit.port || RELAYS.PORT);
+		if (over) {
+			if (!C.is_relay_host(exit.host))
+				return fail('invalid_input', 'this relay has no IPv4 address to connect to over TCP');
+			p.relay = { host: exit.host, port: TCP_PORT };
+		}
 		return { ok: true, peer: p };
 	}
 	if (type(entry) != 'object')

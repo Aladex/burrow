@@ -662,5 +662,59 @@ function servers_of(e) {
 	eq('the world\'s timestamps read back exactly', API.epoch(W.rfc3339(t)), t);
 }
 
+// ── peer over TCP ────────────────────────────────────────────────────────
+// A relay takes WireGuard packets in TCP at its own address. The framing
+// carries no port, and the port is what picks the exit of a multihop.
+{
+	let e = env();
+	let s = servers_of(e);
+	let exit = by_id(s, 'se-got-wg-001'), entry = by_id(s, 'se-mma-wg-001');
+	let host = exit.endpoints[0].host;
+	let n = length(e.j.requests);
+
+	eq('one transport, UDP over TCP, for standard connections only', MV.capabilities.transports,
+		[ { id: 'tcp', mode: 'udp2tcp', hop_modes: [ 'standard' ] } ]);
+
+	let plain = MV.peer(e.b.instance('main'), exit, 'standard', null).peer;
+	let r = MV.peer(e.b.instance('main'), exit, 'standard', null, 'tcp');
+	eq('standard over TCP: the peer of plain UDP, and the relay at port 443 of the relay\'s own address',
+		r.peer, { ...plain, relay: { host: host, port: 443 } });
+	eq('and the core takes it', C.validate_peer(r.peer, 'tcp'), []);
+	eq('no transport, said or left out, is plain UDP',
+		MV.peer(e.b.instance('main'), exit, 'standard', null, null).peer, plain);
+
+	// The port option is the UDP port of a single hop.
+	let moved = env(null, { port: 53 });
+	eq('the port option does not reach the relay',
+		MV.peer(moved.b.instance('main'), exit, 'standard', null, 'tcp').peer?.relay, { host: host, port: 443 });
+
+	for (let c in [ [ entry, 'with an entry relay' ], [ null, 'without one' ] ]) {
+		let m = MV.peer(e.b.instance('main'), exit, 'multihop', c[0], 'tcp');
+		ok(sprintf('multihop over TCP is refused, %s, and says that TCP carries no port', c[1]),
+			m.ok === false && m.error.code == 'invalid_input' && index(m.error.message, 'TCP') >= 0 &&
+			index(m.error.message, 'port') >= 0, sprintf('%J', m));
+	}
+	let x = MV.peer(e.b.instance('main'), exit, 'standard', entry, 'tcp');
+	ok('an entry relay is refused over TCP too', x.ok === false && x.error.code == 'invalid_input', sprintf('%J', x));
+
+	for (let transport in [ 'udp', 'udp2tcp', 'tls', '' ]) {
+		let w = MV.peer(e.b.instance('main'), exit, 'standard', null, transport);
+		ok(sprintf('transport "%s", which Mullvad does not offer, is refused', transport),
+			w.ok === false && w.error.code == 'invalid_input' && index(w.error.message, 'transport') >= 0,
+			sprintf('%J', w));
+	}
+
+	for (let odd_host in [ '2001:db8::1', '127.0.0.1' ]) {
+		let odd = json(sprintf('%J', exit));
+		odd.endpoints[0].host = odd_host;
+		let t = MV.peer(e.b.instance('main'), odd, 'standard', null, 'tcp');
+		ok(sprintf('a relay at %s cannot be used over TCP', odd_host),
+			t.ok === false && t.error.code == 'invalid_input' && index(t.error.message, 'IPv4') >= 0, sprintf('%J', t));
+		eq(sprintf('and over plain UDP it is answered as before (%s)', odd_host),
+			MV.peer(e.b.instance('main'), odd, 'standard', null).peer?.endpoint_host, odd_host);
+	}
+	eq('none of this asks the API', length(e.j.requests), n);
+}
+
 printf('\n%s\n', fails ? ('FAILURES: ' + fails) : 'ALL MULLVAD TESTS PASSED');
 exit(fails ? 1 : 0);

@@ -16,9 +16,14 @@
 // The key is a Proton certificate: an Ed25519 key registered with the API,
 // from which the WireGuard key is derived (see proton/keys.uc). It is valid on
 // every server, so a peer is pure arithmetic over the server record.
+//
+// Beside UDP, a server takes the same WireGuard over TLS and over TCP, at port
+// 443 of the address it is entered at and with the same key. The core's relay
+// speaks both; peer() only says where it connects to.
 
 'use strict';
 
+const C = require('burrow.contract');
 const API = require('burrow.provider.proton.api');
 const KEYS = require('burrow.provider.proton.keys');
 const LOGICALS = require('burrow.provider.proton.logicals');
@@ -71,9 +76,17 @@ const HOP_MODES = [
 	{ id: 'tor', entry: 'none', ipv6: false }
 ];
 
+// The transports beside UDP, in every hop mode, and the port they connect to.
+const TRANSPORTS = [
+	{ id: 'tls', mode: 'proton-tls' },
+	{ id: 'tcp', mode: 'proton-tcp' }
+];
+const RELAY_PORT = 443;
+
 const capabilities = {
 	login: 'browser_srp',
 	hop_modes: HOP_MODES,
+	transports: TRANSPORTS,
 	ipv6: 'per_server',
 	dns: [ { id: 'standard', v4: [ DNS4 ], v6: [ DNS6 ] } ],
 	device_limit: null,
@@ -507,14 +520,17 @@ function unregister_key(ctx, registration) {
 // the logical), so an entry server is never accepted. A logical with several
 // physical servers spreads its users over them: the endpoint is picked at
 // random, as the relays of one logical always were, and its host, port and
-// key always come from that one endpoint.
-function peer(ctx, server, hop_mode, entry) {
+// key always come from that one endpoint. `transport` is passed only for one
+// of TRANSPORTS: the relay then connects to the same endpoint's address.
+function peer(ctx, server, hop_mode, entry, transport) {
 	let mode = null;
 	for (let m in HOP_MODES)
 		if (m.id == hop_mode)
 			mode = m;
 	if (!mode)
 		return fail('invalid_input', sprintf('hop mode %J is not a Proton hop mode', hop_mode));
+	if (transport != null && !length(filter(TRANSPORTS, (t) => t.id == transport)))
+		return fail('invalid_input', sprintf('transport %J is not a Proton transport', transport));
 	if (entry != null)
 		return fail('invalid_input', 'Proton hop modes take no entry server');
 	if (type(server) != 'object' || type(server.hop_modes) != 'array' || index(server.hop_modes, hop_mode) < 0)
@@ -523,13 +539,20 @@ function peer(ctx, server, hop_mode, entry) {
 	let e = length(eps) ? eps[RANDOM.below(length(eps))] : null;
 	if (type(e) != 'object' || e.host == null || e.public_key == null)
 		return fail('invalid_input', 'the server record has no endpoint');
-	return { ok: true, peer: {
+	let p = {
 		endpoint_host: e.host,
 		endpoint_port: e.port || LOGICALS.WG_PORT,
 		public_key: e.public_key,
 		allowed_ips: [ '0.0.0.0/0', '::/0' ],
 		persistent_keepalive: KEEPALIVE
-	} };
+	};
+	if (transport != null) {
+		// The relay takes an address, never a name it would have to look up.
+		if (!C.is_relay_host(e.host))
+			return fail('invalid_input', 'this server has no IPv4 address to connect to over TCP or TLS');
+		p.relay = { host: e.host, port: RELAY_PORT };
+	}
+	return { ok: true, peer: p };
 }
 
 // ── rpc ──────────────────────────────────────────────────────────────────
