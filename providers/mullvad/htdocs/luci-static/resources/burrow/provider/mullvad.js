@@ -55,6 +55,14 @@ return baseclass.extend({
 		}
 	},
 
+	// The transport beside UDP; `limit` says why a hop mode cannot use it.
+	transports: {
+		tcp: {
+			label: _('TCP'),
+			limit: _('Multihop picks the exit relay by its UDP port, which TCP does not carry: choose UDP, or the Standard hop mode.')
+		}
+	},
+
 	features: {
 		owned: { label: _('Mullvad-owned') }
 	},
@@ -157,7 +165,7 @@ return baseclass.extend({
 		return {
 			// A row of the instance form, like the form's own fields.
 			node: api.row(_('Port'), [ this.portEl ],
-				_('The port of a standard connection of the selected instance: 51820, or any of Mullvad\'s 53, 123, 4000-33433, 33565-51820 and 52001-60000. Multihop uses the exit relay\'s own port.'),
+				_('The port of a standard connection of the selected instance: 51820, or any of Mullvad\'s 53, 123, 4000-33433, 33565-51820 and 52001-60000. Multihop uses the exit relay\'s own port. It has no effect over TCP.'),
 				'bw-mullvad-port'),
 			validate: L.bind(this.validatePort, this),
 			collect: L.bind(function () { api.set('port', (this.portEl.value || '').trim()); }, this)

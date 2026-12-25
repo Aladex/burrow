@@ -517,3 +517,29 @@ test('the plugin as it shipped for contract 1 is refused, not run with its port 
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+// ── the transport over TCP ───────────────────────────────────────────────
+
+const transportSelect = (ctx) => ctx.transportSel;
+const transportWhy = (ctx) => ctx.transportWhy.classList.contains('hidden') ? '' : text(ctx.transportWhy);
+
+test('TCP is offered by name for standard connections', async () => {
+	const { ctx } = await mullvadPage();
+	const options = transportSelect(ctx).children.map((o) => [ o.attrs.value, text(o), o.disabled === true ]);
+	assert.deepEqual(options, [ [ 'udp', 'UDP', false ], [ 'tcp', 'TCP', false ] ]);
+	ctx.setHopMode('multihop');
+	assert.equal(transportSelect(ctx).children[1].disabled, true);
+});
+
+test('TCP kept under multihop says why in Mullvad\'s terms', async () => {
+	const { ctx } = await mullvadPage({ instance: { transport: 'tcp', hop_mode: 'multihop' } });
+	assert.equal(transportSelect(ctx).value, 'tcp');
+	assert.equal(transportWhy(ctx),
+		'Multihop picks the exit relay by its UDP port, which TCP does not carry: choose UDP, or the Standard hop mode.');
+	assert.equal(ctx.saveProblem(), transportWhy(ctx));
+});
+
+test('the port says it has no effect over TCP', async () => {
+	const { ctx } = await mullvadPage();
+	assert.match(text(findAllClass(ctx.formNode, 'bw-inst-settings')[0]), /It has no effect over TCP\./);
+});

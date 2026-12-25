@@ -474,6 +474,11 @@ var FLAG_CODES =
 	'vn vu wf ws ye yt za zm zw';
 var flagCodes = null;
 
+// How burrow.relay says that the package of the relay is not there.
+var RELAY_MISSING = 'the relay is not installed on this router';
+// How it begins why a relay could not be stopped yet.
+var RELAY_STOPPING = 'it could not be stopped: ';
+
 // ── putting text on the page ─────────────────────────────────────────────
 //
 // LuCI's DOM.append() (luci.js) has two branches and they are not
@@ -1013,6 +1018,89 @@ return view.extend({
 		return m.length ? m[0].id : '';
 	},
 
+	// What can carry the tunnel to the server besides plain UDP
+	// (capabilities.transports), none for most providers, and none for a
+	// process tunnel: that is the provider's own program.
+	transports: function () {
+		var t = this.processTunnel() ? null : this.caps().transports;
+		return Array.isArray(t) ? t : [];
+	},
+
+	transportInfo: function (id) {
+		return this.transports().filter(function (t) { return t.id === id; })[0] || null;
+	},
+
+	// The label provider `pid` (the form's by default) gives transport `id`,
+	// falling back to the id as a hop mode does.
+	transportLabel: function (id, pid) {
+		if (id === 'udp')
+			return 'UDP';
+		var pl = this.plugin(pid);
+		var t = pl && pl.transports && pl.transports[id];
+		return (t && t.label) || id;
+	},
+
+	// Why the transport chosen in the form cannot be saved, or null: the
+	// provider does not offer it, or not in the chosen hop mode. The plugin
+	// may say the latter in its own words (`limit`).
+	transportProblem: function () {
+		var id = this.transportSel ? this.transportSel.value : 'udp';
+		if (id === 'udp')
+			return null;
+		var t = this.transportInfo(id);
+		if (!t)
+			return _('%s does not offer the transport %s: choose another one.')
+				.format(this.providerLabel(this.providerId()), this.transportLabel(id));
+		var hop = this.hopMode();
+		if (!Array.isArray(t.hop_modes) || t.hop_modes.indexOf(hop) >= 0)
+			return null;
+		var pl = this.plugin();
+		return (pl && pl.transports && pl.transports[id] && pl.transports[id].limit) ||
+			_('%s does not work with the %s hop mode: choose UDP, or another hop mode.')
+				.format(this.transportLabel(id), this.hopLabel(hop));
+	},
+
+	// The hop mode is the user's first choice and every mode stays pickable:
+	// the transport gives way. One that does not carry the mode is greyed in
+	// the list; the chosen one stays chosen, says why at the field and stops
+	// a save until either of the two is changed.
+	updateTransport: function () {
+		if (!this.transportSel)
+			return;
+		var hop = this.hopMode();
+		var chosen = this.transportSel.value;
+		this.transportOptions.forEach(L.bind(function (o) {
+			var t = this.transportInfo(o.value);
+			o.node.disabled = o.value !== chosen && !!t && Array.isArray(t.hop_modes) && t.hop_modes.indexOf(hop) < 0;
+		}, this));
+		var why = this.transportProblem();
+		dom.content(this.transportWhy, nodes(why || ''));
+		this.transportWhy.classList.toggle('hidden', !why);
+	},
+
+	// The Transport row, or null: for a provider that declares transports,
+	// and for a stored one that could not be taken away otherwise.
+	buildTransport: function () {
+		var stored = uci.get('burrow', this.instance, 'transport') || 'udp';
+		if (!this.transports().length && stored === 'udp')
+			return null;
+		var ids = [ 'udp' ].concat(this.transports().map(function (t) { return t.id; }));
+		if (ids.indexOf(stored) < 0)
+			ids.push(stored);
+		this.transportOptions = ids.map(L.bind(function (id) {
+			return { value: id, node: E('option', { value: id }, nodes(this.transportLabel(id))) };
+		}, this));
+		this.transportSel = E('select', { class: 'cbi-input-select', id: 'bw-transport', 'data-bw-focus': 'transport',
+			change: L.bind(function () {
+				this.updateTransport();
+				this.markDirty();
+			}, this) }, nodes(this.transportOptions.map(function (o) { return o.node; })));
+		this.transportSel.value = stored;
+		this.transportWhy = E('div', { class: 'bw-err bw-transport-why hidden' });
+		return this.row(_('Transport'), [ this.transportSel, this.transportWhy ],
+			_('For networks that block WireGuard: slower than UDP, and it needs the package burrow-relay.'), 'bw-transport');
+	},
+
 	// Whether IPv6 can be routed into the tunnel in hop mode `id` at all: the
 	// provider has IPv6 somewhere and the mode carries it.
 	modeIpv6: function (id) {
@@ -1180,7 +1268,10 @@ return view.extend({
 			[ 'not ready to attach: ', _('The tunnel\'s network device is not there yet. burrow tries again on its own; if this stays, the router\'s reason says why.') ],
 			// burrow.apply: a detached apply skipped, or ended, while the
 			// apply lock was held (another apply, a device being removed).
-			[ 'the apply worker stopped unexpectedly', _('The apply stopped before it finished. This happens when another apply or the removal of a device runs at the same moment; try again in a moment.') ]
+			[ 'the apply worker stopped unexpectedly', _('The apply stopped before it finished. This happens when another apply or the removal of a device runs at the same moment; try again in a moment.') ],
+			// burrow.relay: the one reason a relay gives that is settled
+			// outside this page. The status card says the same.
+			[ RELAY_MISSING, this.relayMissingLine() ]
 		];
 	},
 
@@ -2247,6 +2338,7 @@ return view.extend({
 	onHopChange: function () {
 		this.markDirty();
 		this.updateHopNote();
+		this.updateTransport();
 		// The exit's settings carry over: a one-hop mode's server becomes the
 		// exit of a multi-hop one and back. A location the new mode does not
 		// offer stays in the set, marked (pkRebuildRows), and a pinned server
@@ -5977,6 +6069,41 @@ return view.extend({
 		return parts.length ? parts.join(', ') : null;
 	},
 
+	relayMissingLine: function () {
+		return _('The package burrow-relay, which this transport needs, is not installed. Install it (the burrow installation instructions say how), and burrow starts it by itself.');
+	},
+
+	// What keeps the relay of an instance from running (status.relay), as
+	// the notes of the card: none when it runs without a complaint, or the
+	// instance is switched off and nothing is wrong. What the core keeps the
+	// tunnel down for now (uplink_wait) comes before the relay's own error,
+	// which may be its last failure and long past. A missing package is not
+	// past: it is said beside any wait. So is a stop that is not finished,
+	// after it: the relay may still run, and nothing here says that it does not.
+	relayNotes: function (st) {
+		var relay = st.relay || {};
+		var running = relay.running === true;
+		var error = relay.error ? String(relay.error) : '';
+		var held = st.enabled === false ? '' : String((st.uplink_wait || {}).reason || '');
+		var stopping = [];
+		if (error.indexOf(RELAY_STOPPING) === 0) {
+			stopping.push(_('Stopping the relay is not finished: %s. burrow goes on trying.')
+				.format(error.slice(RELAY_STOPPING.length)));
+			error = '';
+		}
+		if (held && held.indexOf('transport: ') !== 0)
+			return [ _('The tunnel is kept down: %s').format(held) ]
+				.concat(error.indexOf(RELAY_MISSING) >= 0 ? [ this.relayMissingLine() ] : [], stopping);
+		var why = held ? held.slice('transport: '.length) : error;
+		if (why.indexOf(RELAY_MISSING) >= 0)
+			return [ this.relayMissingLine() ].concat(stopping);
+		if (stopping.length)
+			return (why ? [ _('The tunnel is kept down: %s').format(why) ] : []).concat(stopping);
+		if (why)
+			return [ (running ? _('The relay reports: %s') : _('The relay is not running: %s')).format(why) ];
+		return (running || st.enabled === false) ? [] : [ _('The relay is not running.') ];
+	},
+
 	updateStatusBand: function () {
 		// The form's "Connected now" lines and the entry's help (its time
 		// zone) read the same status.
@@ -6085,6 +6212,8 @@ return view.extend({
 			var hs = this.fmtHandshake(st.latest_handshake_seconds);
 			if (hs)
 				facts.push(this.fact(_('Handshake'), hs));
+			if (st.transport && st.transport !== 'udp')
+				facts.push(this.fact(_('Transport'), this.transportLabel(st.transport, pid)));
 		}
 		// IPv6 is the one routing decision that changes from server to
 		// server, so the card says what it is doing right now, and when it is
@@ -6156,6 +6285,9 @@ return view.extend({
 		// core's own words below in a quieter line.
 		if (pnote)
 			notes.push(pnote.detail ? [ pnote.line, E('span', { class: 'bw-srv-sub' }, nodes(pnote.detail)) ] : pnote.line);
+		// Only an instance that has, or is set to have, a relay has one.
+		if (!proc && st.relay)
+			this.relayNotes(st).forEach(function (n) { notes.push(n); });
 		// A stored profile the core refuses opens a clean form: saving it
 		// again, in the one shape the page writes, is what settles it.
 		if (proc && /^profile invalid: /.test(this.engineStop(st)) && this.saveBtn && st.instance === this.instance)
@@ -6747,6 +6879,8 @@ return view.extend({
 			out.changes.push(_('The country and city chosen in an older version of the settings are cleared.'));
 		if (set.hop_mode && !needs.some(function (n) { return n.what === 'hop_mode'; }))
 			out.changes.push(_('The connection type becomes %s.').format(hopName(set.hop_mode)));
+		if (unset.indexOf('transport') >= 0 && !needs.some(function (n) { return n.what === 'transport'; }))
+			out.changes.push(_('The transport goes back to UDP.'));
 		// A move to or from a process tunnel names the resolver the core
 		// picked; off stays off, and a move to a process tunnel says so, as
 		// one might expect it to resolve through its provider.
@@ -6775,6 +6909,9 @@ return view.extend({
 			if (n.what === 'hop_mode')
 				out.confirms.push(_('%s does not offer the connection type %s. It becomes %s.')
 					.format(title, hopName(n.current, oldPid) || n.current, hopName(n.proposed)));
+			else if (n.what === 'transport')
+				out.confirms.push(_('%s cannot carry this instance over %s, so it goes back to UDP.')
+					.format(title, this.transportLabel(n.current, oldPid)));
 			else if (n.what === 'require_ipv6')
 				out.confirms.push(_('%s cannot carry IPv6 in this connection type, so servers with IPv6 are no longer required.').format(title));
 			else if (n.what === 'vpn_dns')
@@ -7092,6 +7229,7 @@ return view.extend({
 		this.poolEntries = [];
 		this.hopSeg = null;
 		this.hopButtons = {};
+		this.transportSel = null;
 		this.poolChips = null;
 		this.srvTrigger = null;
 		this.entryPool = null;
@@ -7202,8 +7340,11 @@ return view.extend({
 		this.entryGroup = this.buildEntryGroup();
 		this.exitGroup = this.buildExitGroup();
 
+		var transportRow = this.buildTransport();
+
 		// Initial repaint: the same hooks a user edit would trigger.
 		this.updateHopNote();
+		this.updateTransport();
 		this.rebuildPoolWidget();
 		this.refreshServerList();
 		this.updateGroups();
@@ -7212,6 +7353,8 @@ return view.extend({
 		var rows = [ accountRow ];
 		if (modes.length > 1)
 			rows.push(this.row(_('Hop mode'), [ this.hopSeg, this.hopRoute, this.hopNote ]));
+		if (transportRow)
+			rows.push(transportRow);
 		rows = rows.concat(this.entryGroup.nodes, this.exitGroup.nodes);
 
 		return E('fieldset', { class: 'cbi-section' }, nodes([
@@ -8498,6 +8641,14 @@ return view.extend({
 		if (this.hopSeg)
 			uci.set('burrow', inst, 'hop_mode', this.hopMode());
 
+		// Written only when it says something else than what is stored: an
+		// untouched field adds no option, and UDP is the absence of one.
+		if (this.transportSel) {
+			var transport = this.transportSel.value;
+			if (transport !== (uci.get('burrow', inst, 'transport') || 'udp'))
+				setv('transport', transport === 'udp' ? null : transport);
+		}
+
 		if (this.poolChips) {
 			// Every code is written back, including ones the page could not
 			// resolve against the server list. rebuildPoolRows() is what makes
@@ -8599,6 +8750,9 @@ return view.extend({
 			return _('The settings of this instance are still loading.');
 		if (!this.acct(this.accountId()))
 			return _('Choose the account of this instance first.');
+		var transport = this.transportProblem();
+		if (transport)
+			return transport;
 		var multi = this.hopSelectsEntry();
 		if (this.poolChips && !this.exitPinned()) {
 			// A location set that resolves to nothing in the current mode

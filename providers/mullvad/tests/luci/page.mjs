@@ -22,6 +22,7 @@ const BLOCK = [ [ 'block_ads', 1 ], [ 'block_trackers', 2 ], [ 'block_malware', 
 export const CAPS = {
 	login: 'account_number',
 	hop_modes: [ { id: 'standard', entry: 'none', ipv6: true }, { id: 'multihop', entry: 'select', ipv6: true } ],
+	transports: [ { id: 'tcp', mode: 'udp2tcp', hop_modes: [ 'standard' ] } ],
 	ipv6: 'all',
 	dns: [ { id: 'standard', v4: [ '10.64.0.1' ], v6: [ 'fc00:bbbb:bbbb:bb01::1' ] } ]
 		.concat(BLOCK.map((b) => ({ id: b[0], v4: [ '100.64.0.' + b[1] ] }))),

@@ -46,6 +46,12 @@ return baseclass.extend({
 		}
 	},
 
+	// The transports beside UDP.
+	transports: {
+		tls: { label: _('Stealth (TLS)') },
+		tcp: { label: _('TCP') }
+	},
+
 	features: {
 		p2p: { label: _('P2P'), badge: _('P2P') },
 		streaming: { label: _('Streaming'), badge: _('streaming') },
