@@ -1,0 +1,21 @@
+Package: burrow-relay
+Version: 0.5.1-r1
+Depends: burrow (>=0.5.0), libc, burrow
+Source: feeds/base/burrow-relay
+SourceName: burrow-relay
+License: GPL-3.0-or-later
+LicenseFiles: LICENSE
+Section: net
+Require-User: burrowrelay:burrowrelay
+SourceDateEpoch: 1784877710
+URL: https://github.com/Aladex/burrow
+Maintainer: Andrey Aleksandrov <aladex@gmail.com>
+Architecture: riscv64_generic
+Installed-Size: 5509120
+Filename: burrow-relay_0.5.1-r1_riscv64_generic.ipk
+Size: 2406742
+SHA256sum: 9fc1562aaa0d1f4a2635404dcc2c7c24c9665e429169f939b05343b3a5ee8ff4
+Description:  Carries the packets of a WireGuard interface over TCP or TLS, for networks
+ that block WireGuard's UDP. burrow starts it for the instances that ask for
+ such a transport; it has no configuration or service of its own.
+
