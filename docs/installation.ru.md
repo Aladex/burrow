@@ -42,9 +42,9 @@ apk add luci-app-burrow burrow-proton
 (`kmod-tun`, `ip-full`, `nftables`); клиент лежит в отдельном фиде, который
 надо добавить заранее ([ниже](#adguard-vpn-фид-клиента-trusttunnel)).
 `burrow-airvpn` нужен `burrow` версии 0.4.0 или новее, и больше ничего.
-`luci-app-burrow`, `burrow-proton`, `burrow-mullvad` и `burrow-relay` версии
-0.5.0 требуют `burrow` 0.5.0 или новее; при обновлении или установке любого из
-них `burrow` обновляется вместе с ним.
+`burrow-proton`, `burrow-mullvad` и `burrow-relay` требуют `burrow` 0.5.0 или
+новее, `luci-app-burrow` 0.5.1 — `burrow` 0.5.1 или новее; при обновлении или
+установке любого из них `burrow` обновляется вместе с ним.
 
 Сетям, которые работают через Wi-Fi, нужен `ucode-mod-nl80211`: через него
 burrow спрашивает ядро, работает ли интерфейс Wi-Fi точкой доступа. В образах

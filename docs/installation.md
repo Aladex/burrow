@@ -42,9 +42,9 @@ headless install. The rest of what burrow needs (WireGuard, `wg`, `ip`,
 (`kmod-tun`, `ip-full`, `nftables`); the client comes from a feed of its own,
 added first ([below](#adguard-vpn-the-trusttunnel-client-feed)).
 `burrow-airvpn` needs `burrow` 0.4.0 or newer, and nothing besides it.
-`luci-app-burrow`, `burrow-proton`, `burrow-mullvad` and `burrow-relay` 0.5.0
-need `burrow` 0.5.0 or newer; upgrading or installing one of them upgrades
-`burrow` with it.
+`burrow-proton`, `burrow-mullvad` and `burrow-relay` need `burrow` 0.5.0 or
+newer, `luci-app-burrow` 0.5.1 needs `burrow` 0.5.1 or newer; upgrading or
+installing one of them upgrades `burrow` with it.
 
 Networks that run over Wi-Fi need `ucode-mod-nl80211`, which burrow uses to
 ask the kernel whether a Wi-Fi interface is an access point. OpenWrt's images

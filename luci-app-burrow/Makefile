@@ -4,7 +4,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-burrow
-PKG_VERSION:=0.5.0
+PKG_VERSION:=0.5.1
 PKG_RELEASE:=1
 PKG_MAINTAINER:=Andrey Aleksandrov <aladex@gmail.com>
 PKG_LICENSE:=MIT
@@ -17,7 +17,7 @@ LUCI_DEPENDS:=+luci-base +burrow
 LUCI_PKGARCH:=all
 # The page shows what the core of the same release reports. Its own value, not
 # PKG_VERSION.
-CORE_MIN_VERSION:=0.5.0
+CORE_MIN_VERSION:=0.5.1
 # No space after `(`: the apk build takes the word after the name as the whole
 # constraint.
 LUCI_EXTRA_DEPENDS:=burrow (>=$(CORE_MIN_VERSION))

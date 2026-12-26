@@ -389,7 +389,7 @@ jobs:
         burrow-adguard:conflicts=trusttunnel
         burrow-relay=libc burrow>=0.5.0
         burrow-relay:users=burrowrelay:burrowrelay
-        luci-app-burrow=libc luci-base burrow>=0.5.0
+        luci-app-burrow=libc luci-base burrow>=0.5.1
     strategy:
       # One flavour failing must not cancel the other: each is its own verdict.
       fail-fast: false

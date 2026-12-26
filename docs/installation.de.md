@@ -43,9 +43,9 @@ TrustTunnel-Client nach und was er zum Laufen braucht (`kmod-tun`, `ip-full`,
 `nftables`); der Client kommt aus einem eigenen Feed, den du vorher hinzufügst
 ([unten](#adguard-vpn-der-feed-für-den-trusttunnel-client)).
 `burrow-airvpn` braucht `burrow` 0.4.0 oder neuer und sonst nichts.
-`luci-app-burrow`, `burrow-proton`, `burrow-mullvad` und `burrow-relay` 0.5.0
-brauchen `burrow` 0.5.0 oder neuer; wird eines davon aktualisiert oder
-installiert, wird `burrow` mit aktualisiert.
+`burrow-proton`, `burrow-mullvad` und `burrow-relay` brauchen `burrow` 0.5.0
+oder neuer, `luci-app-burrow` 0.5.1 braucht `burrow` 0.5.1 oder neuer; wird
+eines davon aktualisiert oder installiert, wird `burrow` mit aktualisiert.
 
 Netze, die über WLAN laufen, brauchen `ucode-mod-nl80211`: Damit fragt burrow
 den Kernel, ob ein WLAN-Interface ein Access Point ist. Die OpenWrt-Images für
