@@ -608,9 +608,11 @@ tarnen, gehören nicht dazu.
 **Was erprobt ist.** Auf einem Router mit OpenWrt 24.10 (MediaTek MT7986,
 aarch64) und an den echten Servern der Anbieter: Proton über TLS und über TCP
 sowie Mullvad über TCP, jeweils mit einer Instanz, durch die kein Verkehr
-geleitet wurde. Noch nicht auf einem Router erprobt: eine Instanz, die den
-gesamten Verkehr des Routers über einen Transport führt, OpenWrt 25.12, andere
-Prozessoren sowie Secure Core und Tor von Proton über einen Transport.
+geleitet wurde; außerdem Proton über TLS mit einer Instanz, die den gesamten
+Verkehr des Routers und seines LAN führte, hinter DS-Lite. Noch nicht auf einem
+Router erprobt: der gesamte Verkehr über einfaches TCP (Proton oder Mullvad),
+OpenWrt 25.12, andere Prozessoren sowie Secure Core und Tor von Proton über
+einen Transport.
 
 **Einschalten.** Installiere [`burrow-relay`](installation.de.md#das-relay-für-tcp-und-tls-burrow-relay),
 wähle **Transport** im Abschnitt **Connection** der Instanz und drücke **Save
