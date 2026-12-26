@@ -95,7 +95,7 @@ endef
 # running), which file it could not save, which daemon did not accept the
 # reload — is logged on stderr, which is all this script keeps and passes on;
 # nothing is printed when it succeeds. A forced reinstall of opkg's is no
-# removal: kept as an upgrade (reinstalling, below), and said. Once the
+# removal: kept as an upgrade (installing, below), and said. Once the
 # cleanup has succeeded, rpcd is asked to be refreshed after the transaction
 # (rpcd-refresh, see the postinst), while this package's copy of the script
 # is still there.
@@ -106,14 +106,24 @@ define Package/burrow/prerm
 for a in "$$@"; do
 	[ "$$a" = upgrade ] && exit 0
 done
-# A forced reinstall in progress: opkg's `install --force-reinstall` first
-# removes the package as `opkg remove` does (the prerm and the postrm get
-# "remove", PKG_UPGRADE=0), then installs it again, so the removal is told
-# apart only by the opkg above this script: an ancestor that runs `opkg ...
-# install` with --force-reinstall (or a shorter form getopt takes for it)
-# naming this package. The option set in opkg.conf is not seen. apk has no
-# such removal: `apk fix --reinstall` runs the upgrade scripts.
-reinstalling() {
+# An install in progress. opkg's `install --force-reinstall` first removes the
+# package as `opkg remove` does (the prerm and the postrm get "remove",
+# PKG_UPGRADE=0), then installs it again, so the removal is told apart only
+# by the opkg above this script: the nearest ancestor whose program, or whose
+# shell's script, is opkg, and its action, the first word that is neither an
+# option nor the value of one (the names below are those that take one; getopt
+# accepts them shortened, with one dash, and run together with -A, -i and -n).
+# An action opkg removes nothing in was read wrongly (an empty value, say):
+# an install then, unless `remove` is among the words. Where /proc cannot be
+# read, it is a removal.
+# Neither the option nor this package is looked for there: the option may be
+# set in opkg.conf, a package file may have any name, and with --autoremove
+# it is another package that is named. An opkg that installs removes this one
+# otherwise only for a package that replaces it or, when it came as a
+# dependency, once nothing needs it any more. What it wrote is then left as
+# well: that can be taken back later, lost keys cannot. apk has no such
+# removal: `apk fix --reinstall` runs the upgrade scripts.
+installing() {
 	nl='
 '
 	p=$$$$
@@ -126,31 +136,44 @@ reinstalling() {
 		p=$$2
 		case "$$p" in ''|0|1|*[!0-9]*) break ;; esac
 		cmd=$$(tr '\0' '\n' < "/proc/$$p/cmdline" 2>/dev/null) || continue
-		opkg='' inst='' force='' name=''
+		at=program act='' rm=''
 		oifs=$$IFS
 		IFS=$$nl
 		for w in $$cmd; do
-			case "$$w" in
-			opkg|*/opkg) opkg=1 ;;
-			install) [ -n "$$opkg" ] && inst=1 ;;
-			--force-rei|--force-rein|--force-reins|--force-reinst|--force-reinsta|--force-reinstal|--force-reinstall)
-				force=1 ;;
-			burrow|burrow_*.ipk|*/burrow_*.ipk) name=1 ;;
+			[ "$$w" = remove ] && rm=1
+			case "$$at:$$w" in
+			program:opkg|program:*/opkg|script:opkg|script:*/opkg) at=words ;;
+			program:*sh) at=script ;;
+			program:*|script:-c|script:[!-]*) break ;;
+			value:*) at=words ;;
+			words:--) ;;
+			words:-*)
+				w=$${w#-}
+				while case "$$w" in [Ain][Aindfoplt]*) ;; *) false ;; esac; do w=$${w#?}; done
+				w=$${w#-}
+				for o in f p cache conf-file dest offline-root add-arch add-dest tmp-dir tmp_dir lists-dir lists_dir verify-program verify_program; do
+					case "$$o" in "$$w"*) at=value ;; esac
+				done ;;
+			words:*) at=action act=$$w ;;
 			esac
 		done
 		IFS=$$oifs
-		if [ -n "$$opkg" ] && [ -n "$$inst" ] && [ -n "$$force" ] && [ -n "$$name" ]; then
-			set +f
-			return 0
-		fi
+		case "$$at:$$act" in
+		program:*|script:*) continue ;;
+		*:install) rm='' ;;
+		*:remove|*:upgrade) rm=1 ;;
+		esac
+		set +f
+		[ -z "$$rm" ]
+		return
 	done
 	set +f
 	return 1
 }
 # Then it is an upgrade: nothing is taken back, the install that follows
 # keeps every object. Said, since opkg called it a removal.
-if reinstalling; then
-	echo "burrow: opkg reinstalls burrow (--force-reinstall): its configuration, keys and state are kept, as on an upgrade" >&2
+if installing; then
+	echo "burrow: opkg removes burrow in the course of an install: its configuration, keys and state are kept, as on an upgrade" >&2
 	exit 0
 fi
 /etc/init.d/burrow stop >/dev/null 2>&1
@@ -182,14 +205,24 @@ define Package/burrow/postrm
 case "$$1" in
 	upgrade) exit 0 ;;
 esac
-# A forced reinstall in progress: opkg's `install --force-reinstall` first
-# removes the package as `opkg remove` does (the prerm and the postrm get
-# "remove", PKG_UPGRADE=0), then installs it again, so the removal is told
-# apart only by the opkg above this script: an ancestor that runs `opkg ...
-# install` with --force-reinstall (or a shorter form getopt takes for it)
-# naming this package. The option set in opkg.conf is not seen. apk has no
-# such removal: `apk fix --reinstall` runs the upgrade scripts.
-reinstalling() {
+# An install in progress. opkg's `install --force-reinstall` first removes the
+# package as `opkg remove` does (the prerm and the postrm get "remove",
+# PKG_UPGRADE=0), then installs it again, so the removal is told apart only
+# by the opkg above this script: the nearest ancestor whose program, or whose
+# shell's script, is opkg, and its action, the first word that is neither an
+# option nor the value of one (the names below are those that take one; getopt
+# accepts them shortened, with one dash, and run together with -A, -i and -n).
+# An action opkg removes nothing in was read wrongly (an empty value, say):
+# an install then, unless `remove` is among the words. Where /proc cannot be
+# read, it is a removal.
+# Neither the option nor this package is looked for there: the option may be
+# set in opkg.conf, a package file may have any name, and with --autoremove
+# it is another package that is named. An opkg that installs removes this one
+# otherwise only for a package that replaces it or, when it came as a
+# dependency, once nothing needs it any more. What it wrote is then left as
+# well: that can be taken back later, lost keys cannot. apk has no such
+# removal: `apk fix --reinstall` runs the upgrade scripts.
+installing() {
 	nl='
 '
 	p=$$$$
@@ -202,28 +235,41 @@ reinstalling() {
 		p=$$2
 		case "$$p" in ''|0|1|*[!0-9]*) break ;; esac
 		cmd=$$(tr '\0' '\n' < "/proc/$$p/cmdline" 2>/dev/null) || continue
-		opkg='' inst='' force='' name=''
+		at=program act='' rm=''
 		oifs=$$IFS
 		IFS=$$nl
 		for w in $$cmd; do
-			case "$$w" in
-			opkg|*/opkg) opkg=1 ;;
-			install) [ -n "$$opkg" ] && inst=1 ;;
-			--force-rei|--force-rein|--force-reins|--force-reinst|--force-reinsta|--force-reinstal|--force-reinstall)
-				force=1 ;;
-			burrow|burrow_*.ipk|*/burrow_*.ipk) name=1 ;;
+			[ "$$w" = remove ] && rm=1
+			case "$$at:$$w" in
+			program:opkg|program:*/opkg|script:opkg|script:*/opkg) at=words ;;
+			program:*sh) at=script ;;
+			program:*|script:-c|script:[!-]*) break ;;
+			value:*) at=words ;;
+			words:--) ;;
+			words:-*)
+				w=$${w#-}
+				while case "$$w" in [Ain][Aindfoplt]*) ;; *) false ;; esac; do w=$${w#?}; done
+				w=$${w#-}
+				for o in f p cache conf-file dest offline-root add-arch add-dest tmp-dir tmp_dir lists-dir lists_dir verify-program verify_program; do
+					case "$$o" in "$$w"*) at=value ;; esac
+				done ;;
+			words:*) at=action act=$$w ;;
 			esac
 		done
 		IFS=$$oifs
-		if [ -n "$$opkg" ] && [ -n "$$inst" ] && [ -n "$$force" ] && [ -n "$$name" ]; then
-			set +f
-			return 0
-		fi
+		case "$$at:$$act" in
+		program:*|script:*) continue ;;
+		*:install) rm='' ;;
+		*:remove|*:upgrade) rm=1 ;;
+		esac
+		set +f
+		[ -z "$$rm" ]
+		return
 	done
 	set +f
 	return 1
 }
-reinstalling && exit 0
+installing && exit 0
 rm -rf /etc/burrow
 # The guards' run directory and the package's private directory in the run
 # directory: what the process tunnels left there (their state, the engines'

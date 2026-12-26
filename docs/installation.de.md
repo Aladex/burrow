@@ -277,11 +277,15 @@ Paket geht, sodass eine Neuinstallation eine neue Anmeldung bedeutet.
 Dieselbe Version neu zu installieren ist kein Entfernen. `opkg install
 --force-reinstall burrow` führt erst die Entfernungsskripte des Pakets aus und
 installiert es dann neu; burrow erkennt das und verhält sich wie bei einem
-Upgrade, sodass nichts zurückgenommen wird und nichts verloren geht. Erkannt
-wird nur die Option auf der Befehlszeile, nicht eine in `opkg.conf` gesetzte
-(`option force_reinstall`): dann wäre es ein vollständiges Entfernen. `apk fix
---reinstall burrow` führt bei apk die Upgrade-Skripte aus und behält ebenso
-alles.
+Upgrade, sodass nichts zurückgenommen wird und nichts verloren geht, egal wie
+die Paketdatei heißt und auch dann, wenn die Option in `opkg.conf` gesetzt ist.
+Schlägt die Installation danach fehl, sind burrows Programme weg, seine Daten
+und die eingerichteten Tunnel, Firewall-Regeln und Routen aber noch da:
+installiere das Paket erneut, um weiterzumachen, und entferne es dann, wenn sie
+weg sollen. Versionen bis 0.5.0 erkennen eine erzwungene Neuinstallation nur am
+eigenen Namen des Pakets (`burrow` oder `burrow_*.ipk`) und an der Option auf
+der Befehlszeile und entfernen sonst alles. `apk fix --reinstall burrow` führt
+bei apk die Upgrade-Skripte aus und behält ebenso alles.
 
 Schlägt das Entfernen fehl, sagt es warum — welche Datei sich nicht speichern
 ließ, welcher Daemon das Reload nicht angenommen hat —, und es lässt sich

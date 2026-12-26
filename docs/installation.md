@@ -268,10 +268,14 @@ signing in again.
 Reinstalling the same version is not a removal. `opkg install
 --force-reinstall burrow` runs the package's removal scripts before it installs
 the package again; burrow recognises that and treats it as an upgrade, so
-nothing is taken back and nothing is lost. It recognises the option only on
-the command line, not when it is set in `opkg.conf` (`option force_reinstall`):
-there it would be a full removal. apk's `apk fix --reinstall burrow` runs the
-upgrade scripts and keeps everything as well.
+nothing is taken back and nothing is lost, whatever the package file is called
+and also when the option is set in `opkg.conf`. If the installation then fails,
+burrow's programs are gone but its data and the configured tunnels, firewall
+rules and routes stay: install the package again to go on, and then remove it
+if you want them gone. Versions up to 0.5.0 recognise a forced reinstall only
+by the package's own name (`burrow` or `burrow_*.ipk`) and by the option on the
+command line, and remove everything otherwise. apk's `apk fix --reinstall
+burrow` runs the upgrade scripts and keeps everything as well.
 
 If the removal fails, it says why — which file could not be saved, which
 daemon did not accept the reload — and it can be run again while the package

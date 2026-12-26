@@ -746,10 +746,11 @@ for (let rel in RELEASES) {
 // ── a forced reinstall ───────────────────────────────────────────────────
 // opkg's `install --force-reinstall burrow` removes the package as `opkg
 // remove` does (prerm and postrm "remove", PKG_UPGRADE=0) and installs it
-// again. Told by the opkg above the scripts, it is kept as an upgrade:
-// nothing taken back, no key, state or user lost, and said. Anything else
-// that runs the removal is the removal. Here a stand-in named opkg runs the
-// three scripts with the words it was given, as opkg does.
+// again. Told by the action of the opkg above the scripts, which installs, it
+// is kept as an upgrade: nothing taken back, no key, state or user lost, and
+// said. What the package file is called tells nothing. Anything else that
+// runs the removal is the removal. Here a stand-in named opkg runs the three
+// scripts with the words it was given, as opkg does.
 {
 	let pm = function(R, words) {
 		mkdir(R + '/pm', 0o755);
@@ -772,24 +773,73 @@ sh %s remove || exit 2
 		[ 'install --force-reinstall burrow', true ],
 		[ '--force-reinstall install burrow', true ],
 		[ 'install --force-rei burrow', true ],
+		[ 'install --force_reinstall burrow', true ],
+		[ 'install -force-reinstall burrow', true ],
 		[ 'install --force-reinstall /tmp/pkgs/burrow_0.3.0-r1_all.ipk', true ],
-		[ 'install --force-re burrow', false ],
-		[ 'install --force-reinstall burrow-adguard', false ],
-		[ 'install --force-reinstall luci-app-burrow_0.3.0-r1_all.ipk', false ],
+		[ 'install --force-reinstall /tmp/mt/burrow.ipk', true ],
+		[ 'install --force-reinstall ./core.ipk', true ],
+		[ 'install --force-reinstall https://example.org/dl/core.ipk', true ],
+		[ 'install --force-reinstall "/tmp/my files/the core.ipk"', true ],
+		[ 'install --force-reinstall /tmp/a.ipk /tmp/b.ipk', true ],
+		[ 'install --force-reinstall "burrow*"', true ],
+		// Orphaned by the removal of the package named, and a dependency
+		// of it again a moment later.
+		[ 'install --autoremove --force-reinstall burrow-adguard', true ],
+		// `option force_reinstall` in opkg.conf.
+		[ 'install burrow', true ],
+		// The action is the first word that is no option and no value of one.
+		[ '--dest root --cache /tmp/c install --force-reinstall burrow', true ],
+		[ '--tmp-dir remove install --force-reinstall burrow', true ],
+		[ '--cache=remove install --force-reinstall burrow', true ],
+		[ '-V2 -A -o/ install --force-reinstall burrow', true ],
+		[ '--force-reinstall -- install burrow remove', true ],
+		[ 'install --force-reinstall burrow remove', true ],
+		[ '--cache install remove burrow', false ],
+		[ '--tmp-dir install remove --force-depends burrow', false ],
+		[ 'remove burrow install', false ],
+		[ '-t install remove burrow', false ],
+		[ '-d install remove burrow', false ],
+		[ '-f install remove burrow', false ],
+		[ '-Al install remove burrow', false ],
+		[ '-dest install remove burrow', false ],
+		[ '--conf install remove burrow', false ],
+		[ '--offline install remove burrow', false ],
+		[ '--lists_d install remove burrow', false ],
+		[ '--add-arch install --add-d install --verify-prog install remove burrow', false ],
+		[ '--cache=install remove burrow', false ],
+		// Short options run together, the last one with a value; one that
+		// only looks like it.
+		[ '-Aid remove install --force-reinstall burrow', true ],
+		[ '-Aid install remove burrow', false ],
+		[ '-nodeps install --force-reinstall remove', true ],
+		// An empty value is not seen, and the action taken for it: kept
+		// only without a word that says remove.
+		[ '--cache "" install --force-reinstall burrow', true ],
+		[ '--cache "" remove burrow', false ],
+		// Words are taken as they are: the working directory has a file
+		// called install and one called remove (below).
+		[ 'remove "*"', false ],
+		[ '--cache "*" install --force-reinstall burrow', true ],
 		[ 'remove burrow', false ],
-		[ 'remove --force-reinstall burrow', false ]
+		[ 'remove --force-reinstall burrow', false ],
+		[ 'remove --force-depends burrow', false ],
+		[ 'remove --force-removal-of-dependent-packages burrow', false ],
+		[ 'remove --autoremove burrow-adguard luci-app-burrow', false ],
+		[ 'upgrade burrow-adguard', false ]
 	]) {
 		let R = running_router('24.10');
+		writefile(R + '/install', '');
+		writefile(R + '/remove', '');
 		let r = pm(R, c[0]);
 		if (c[1])
 			ok('opkg ' + c[0] + ': kept as an upgrade, nothing taken back, the engine user and the state stay, said',
-				r != null && r.rc == 0 && kept(R) && index(r.out, 'opkg reinstalls burrow (--force-reinstall)') >= 0,
+				r != null && r.rc == 0 && kept(R) && index(r.out, 'are kept, as on an upgrade') >= 0,
 				[ r, calls(R) ]);
 		else
 			ok('opkg ' + c[0] + ': the removal it is, everything taken back', r != null && r.rc == 0 &&
 				index(calls(R), 'uplink --uninstall') >= 0 && entry(R, 'passwd', 'burrowtun') != null &&
 				lstat(R + '/cfg/burrow/tunnels.json') == null &&
-				index(r.out, 'reinstalls') < 0, [ r, calls(R) ]);
+				index(r.out, 'are kept') < 0, [ r, calls(R) ]);
 	}
 	// The same scripts, run by something that is not opkg, are a removal.
 	{
@@ -802,6 +852,46 @@ sh %s remove
 		let r = pm_step(R, '', R + '/pm/notopkg', 'install --force-reinstall burrow');
 		ok('the same words given to something that is not opkg: the removal it is', r.rc == 0 &&
 			index(calls(R), 'uplink --uninstall') >= 0, [ r, calls(R) ]);
+	}
+	// The stand-in above is a script, an argument of its shell. As on a
+	// router, a program that is opkg itself: the interpreter under that
+	// name, which takes the action for the name of its script.
+	for (let action in [ 'install', 'remove' ]) {
+		let R = running_router('24.10');
+		mkdir(R + '/pm', 0o755);
+		system('ln -s "$(command -v ' + q(getenv('UCODE') || 'ucode') + ')" ' + q(R + '/pm/opkg'));
+		writefile(R + '/' + action, sprintf('system(%J);\nsystem(%J);\n', 'sh ' + q(R + '/opkg/burrow.prerm') + ' remove',
+			'sh ' + q(R + '/opkg/burrow.postrm') + ' remove'));
+		writefile(R + '/pm/run', '#!/bin/sh\n' + q(R + '/pm/opkg') + ' ' + action + ' burrow\n');
+		package_db(R, '24.10', LIST_NOW);
+		let r = pm_step(R, '', R + '/pm/run', '');
+		let gone = index(calls(R), 'uplink --uninstall') >= 0 && lstat(R + '/cfg/burrow/tunnels.json') == null;
+		ok('a program that is opkg, ' + action + ': ' + ((action == 'install') ? 'kept' : 'the removal it is'),
+			r.rc == 0 && ((action == 'install') ? kept(R) && index(r.out, 'are kept') >= 0 : gone), [ r, calls(R) ]);
+	}
+	// Nor does a program further up count that was only given such words, or
+	// another opkg above the one that removes.
+	for (let above in [ 'maintenance', 'other/opkg' ]) {
+		let R = running_router('24.10');
+		for (let d in [ '/pm', '/pm/other' ])
+			mkdir(R + d, 0o755);
+		writefile(R + '/pm/' + above, sprintf('#!/bin/sh\nsh %s remove burrow\n', q(R + '/pm/opkg')));
+		writefile(R + '/pm/opkg', sprintf('#!/bin/sh\nsh %s remove || exit 1\nsh %s remove\n', q(R + '/opkg/burrow.prerm'),
+			q(R + '/opkg/burrow.postrm')));
+		package_db(R, '24.10', LIST_NOW);
+		let r = pm_step(R, '', R + '/pm/' + above, (above == 'maintenance') ? q(R + '/pm/opkg') + ' install' : 'install burrow');
+		ok('opkg remove, run by ' + above + ' with an install in its words: the removal it is', r.rc == 0 &&
+			index(calls(R), 'uplink --uninstall') >= 0 && lstat(R + '/cfg/burrow/tunnels.json') == null, [ r, calls(R) ]);
+	}
+	// And a program between opkg and the scripts that has them does not hide it.
+	{
+		let R = running_router('24.10');
+		mkdir(R + '/pm', 0o755);
+		writefile(R + '/pm/between', sprintf('#!/bin/sh\nsh %s remove\n', q(R + '/opkg/burrow.prerm')));
+		writefile(R + '/pm/opkg', sprintf('#!/bin/sh\nsh %s %s remove\n', q(R + '/pm/between'), q(R + '/pm/opkg')));
+		package_db(R, '24.10', LIST_NOW);
+		let r = pm_step(R, '', R + '/pm/opkg', 'install --force-reinstall burrow');
+		ok('opkg install, with a program below it that has the words of a removal: kept', r.rc == 0 && kept(R), [ r, calls(R) ]);
 	}
 	// apk's reinstall (apk fix --reinstall) runs the upgrade scripts: only
 	// post-upgrade of the ones OpenWrt writes, which takes nothing back.
