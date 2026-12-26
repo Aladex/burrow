@@ -17,7 +17,7 @@
 // half are about that.
 //
 // The classification (wan_verdicts) is kept for what it was first written
-// for, the MTU advice, where a wrong answer costs a hint and not the WAN. The
+// for, the automatic MTU, where a wrong answer does not cost the WAN. The
 // first half tests it directly; its shapes are the ones the rounds found.
 //
 // Two harnesses, both in a child process (helpers/wan-default.uc), because
@@ -62,6 +62,13 @@ mkdir(NSBIN);
 const FAKE_IP = '#!/bin/sh\n' +
 	'# Fake `ip` for test_wan_default.uc; see that file.\n' +
 	'd="$PVT_FAKE"\n' +
+	'# Queries that do not end by themselves: those that begin as `ip-hangs`\n' +
+	'# says. The real sleep, in place of this shell, so that a kill ends it.\n' +
+	'if [ -f "$d/ip-hangs" ]; then\n' +
+	'\tcase "$*" in "$(cat "$d/ip-hangs")"*) echo "$*" >> "$d/hung"; exec /bin/sleep 20;; esac\n' +
+	'fi\n' +
+	'# And the MTU of a device told only after two seconds.\n' +
+	'[ -f "$d/ip-slow" ] && [ "$1 $2 $3" = "link show dev" ] && /bin/sleep 2\n' +
 	'if [ "$1 $2 $3 $4" = "-4 route show default" ]; then\n' +
 	'\tcat "$d/default" 2>/dev/null\n' +
 	'\texit 0\n' +
@@ -99,6 +106,12 @@ const FAKE_IP = '#!/bin/sh\n' +
 	'\tcat "$d/link-$6.json"\n' +
 	'\texit 0\n' +
 	'fi\n' +
+	'# The same link in text, as the MTU is read.\n' +
+	'if [ "$1 $2 $3" = "link show dev" ]; then\n' +
+	'\t[ -f "$d/link-$4.json" ] || { echo "Device \\"$4\\" does not exist." >&2; exit 1; }\n' +
+	'\tsed "s/.*\\"mtu\\": \\([0-9]*\\).*/5: $4: <UP,LOWER_UP> mtu \\1 qdisc noqueue state UP/" "$d/link-$4.json"\n' +
+	'\texit 0\n' +
+	'fi\n' +
 	'if [ "$1 $2 $3 $4" = "-j link show master" ]; then\n' +
 	'\tcat "$d/members-$5.json" 2>/dev/null || echo "[]"\n' +
 	'\texit 0\n' +
@@ -122,8 +135,11 @@ const FAKE_IP = '#!/bin/sh\n' +
 	'exit 0\n';
 const FAKE_UBUS = '#!/bin/sh\n' +
 	'# Fake `ubus` for test_wan_default.uc: answers only the netifd dump.\n' +
-	'[ "$1" = "-t" ] && shift 2\n' +
+	't=20\n' +
+	'[ "$1" = "-t" ] && { t=$2; shift 2; }\n' +
 	'[ "$1 $2 $3" = "call network.interface dump" ] || exit 1\n' +
+	'# A netifd that does not answer: the call ends at its own -t.\n' +
+	'[ -f "$PVT_FAKE/dump-hangs" ] && { echo "$t" >> "$PVT_FAKE/hung"; /bin/sleep "$t"; exit 7; }\n' +
 	'cat "$PVT_FAKE/dump.json"\n';
 writefile(FAKE + '/ip', FAKE_IP);
 writefile(FAKE + '/ubus', FAKE_UBUS);
@@ -220,7 +236,7 @@ function sh_out(cmd) {
 //
 // A scenario describes devices in `kinds`: a string is a kind with nothing
 // under it, null is hardware, false is a device the kernel does not know, and
-// an object spells it out: { kind, link, netnsid, remote, members }.
+// an object spells it out: { kind, link, netnsid, remote, members, mtu }.
 // `routes` answers `ip -j route get <addr>` with the device it resolves to.
 // Defaults follow the protocol the way the device would really be made;
 // DS-Lite's ip6tnl is bound to the hardware port eth1, as on the router.
@@ -229,7 +245,7 @@ const DEFAULT_KIND = { wireguard: 'wireguard', dslite: { kind: 'ip6tnl', link: '
 function link_json(dev, spec) {
 	if (type(spec) != 'object')
 		spec = { kind: spec };
-	let o = { ifname: dev, mtu: 1500, link_type: spec.kind ? 'none' : 'ether' };
+	let o = { ifname: dev, mtu: spec.mtu || 1500, link_type: spec.kind ? 'none' : 'ether' };
 	if (spec.link)
 		o.link = spec.link;
 	if (spec.netnsid != null)
@@ -259,7 +275,9 @@ function stage(sc) {
 	if (sc.before != null)
 		writefile(FAKE + '/default', sc.before);
 	writefile(FAKE + '/default.after', sc.after || '');
-	for (let flag in [ 'add_fails', 'add_vanishes', 'no_json', 'show_fails' ])
+	if (sc.ip_hangs)
+		writefile(FAKE + '/ip-hangs', sc.ip_hangs);
+	for (let flag in [ 'add_fails', 'add_vanishes', 'no_json', 'show_fails', 'dump_hangs', 'ip_slow' ])
 		if (sc[flag])
 			writefile(FAKE + '/' + replace(flag, '_', '-'), '1');
 	if (sc.add_mangle)
@@ -289,7 +307,7 @@ function said(log, re) {
 }
 
 // ════════════════════════════════════════════════════════════════════════
-// Part 1 — WAN classification (wan_verdicts), which feeds the MTU advice
+// Part 1 — WAN classification (wan_verdicts), which feeds the automatic MTU
 // ════════════════════════════════════════════════════════════════════════
 
 // The classification of a scenario: { admitted: [names], why: { name: why },
@@ -326,6 +344,79 @@ function wan_only(proto, l3, kinds) {
 		dump: [ ifc('wan', proto, l3, dflt({ nexthop: '203.0.113.1' })) ],
 		kinds: kinds
 	};
+}
+
+// The MTU of the way out (wan_l3_mtu), and what an empty `mtu` comes to.
+{
+	let mtu = function(sc, env) {
+		let cfg = stage(sc);
+		let out = trim(sh_out(helper_cmd(FAKE, cfg, FAKE, (env || 'PVT_MODE=mtu') + ' PVT_IFACE=burrow')));
+		try { return json(out); } catch (e) { return 'unparsable: ' + out + (readfile(FAKE + '/stderr') || ''); }
+	};
+	let wan = (n) => wan_only('dhcp', 'eth1', { eth1: { mtu: n } });
+	for (let c in [ [ 1500, 1420 ], [ 1492, 1412 ], [ 1460, 1380 ], [ 1000, 1280 ], [ 9000, 1420 ] ])
+		eq('wan mtu ' + c[0] + ': read, and what a tunnel gets', mtu(wan(c[0])), { wan: c[0], automatic: c[1] });
+	// DS-Lite beside the tunnel it carries, which the user put in the wan
+	// zone: the tunnel's own, smaller MTU is not the WAN's.
+	let ds = { network: network(), firewall: firewall([ 'wan6', 'dslite', 'burrow' ]),
+		kinds: { 'ds-dslite': { kind: 'ip6tnl', link: 'eth1', mtu: 1460 }, burrow: { kind: 'wireguard', mtu: 1380 } },
+		dump: [ ifc('burrow', 'wireguard', 'burrow', dflt()), ifc('dslite', 'dslite', 'ds-dslite', dflt()) ] };
+	eq('wan mtu: the tunnel never counts as the WAN', mtu(ds), { wan: 1460, automatic: 1380 });
+	// Two uplinks: the tunnel may be carried by either.
+	let two = { network: network({ wan: { proto: 'dhcp' }, lte: { proto: 'qmi' } }), firewall: firewall([ 'wan', 'lte' ]),
+		kinds: { eth1: null, wwan0: { mtu: 1428 } },
+		dump: [ ifc('wan', 'dhcp', 'eth1', dflt({ nexthop: '203.0.113.1' })), ifc('lte', 'qmi', 'wwan0', dflt(), null, { metric: 20 }) ] };
+	eq('wan mtu: of two uplinks the smaller', mtu(two), { wan: 1428, automatic: 1348 });
+	two.dump[1].up = false;
+	eq('wan mtu: one that is down does not count', mtu(two), { wan: 1500, automatic: 1420 });
+	two.dump[0].up = false;
+	eq('wan mtu: with none up it is not known', mtu(two), { wan: null, automatic: null });
+	two.network.burrow.burrow_wan_mtu = '1400';
+	eq('wan mtu: and the last one the tunnel was set up by stands in', mtu(two), { wan: null, automatic: 1320 });
+	eq('wan mtu: nor when netifd does not answer', mtu({ ...two, no_dump: true }), { wan: null, automatic: 1320 });
+	two.dump[1].up = true;
+	eq('wan mtu: once known again, it counts and not the last one', mtu(two), { wan: 1428, automatic: 1348 });
+	two.dump[1].up = false;
+	two.network.burrow.burrow_wan_mtu = 'x';
+	eq('wan mtu: a last one that is no number is none', mtu(two), { wan: null, automatic: null });
+	let gone = wan(1500);
+	gone.kinds.eth1 = false;
+	eq('wan mtu: nor when the device cannot be read', mtu(gone), { wan: null, automatic: null });
+
+	// Within a time limit: the same answers, and one that does not come in
+	// time is none, whichever question it is. Not the MTU of those uplinks
+	// that did answer: the one left out may be the smaller.
+	const LIMIT = 'PVT_MODE=mtu PVT_LIMIT=1';
+	eq('wan mtu: the same within a time limit', mtu(ds, 'PVT_MODE=mtu PVT_LIMIT=10'), { wan: 1460, automatic: 1380 });
+	two.dump[0].up = two.dump[1].up = true;
+	two.network.burrow.burrow_wan_mtu = '1400';
+	for (let c in [ [ 'the kind of a device', { ip_hangs: '-d -j link show dev wwan0' } ],
+			[ 'the MTU of a device', { ip_hangs: 'link show dev wwan0' } ],
+			// One limit for all of it: ubus gets what there is, and
+			// nothing more is asked once it is over.
+			[ 'the kind of any device', { ip_hangs: '-d -j link' }, '-d -j link show dev eth1' ],
+			[ 'netifd', { dump_hangs: true }, '1' ] ]) {
+		let t0 = clock(true)[0];
+		let got = mtu({ ...two, ...c[1] }, LIMIT);
+		let took = clock(true)[0] - t0;
+		eq('wan mtu: ' + c[0] + ' not told in time, it is not known', got, { wan: null, automatic: 1320 });
+		ok('wan mtu: ' + c[0] + ' not told in time, the wait ends', took < 8, took + ' s');
+		if (c[2])
+			eq('wan mtu: ' + c[0] + ' not told in time, the limit is one for all', trim(readfile(FAKE + '/hung') || ''), c[2]);
+	}
+
+	eq('wan mtu: the limit is that reading\'s, not the next one\'s',
+		mtu({ ...wan(1460), ip_slow: true }, LIMIT + ' PVT_AGAIN=1'), { wan: null, automatic: null, again: 1460 });
+
+	// And a connect goes on without it, within a limit of its own.
+	let main = { ...wan(1460), burrow: { main: { '.type': 'instance', enabled: '1', interface: 'burrow' } } };
+	let made = mtu(main, 'PVT_MODE=connect');
+	eq('wan mtu: a connect writes what it read', [ made.mtu, made.stamp ], [ '1380', '1460' ]);
+	main.network.burrow.burrow_wan_mtu = '1428';
+	main.ip_hangs = 'link show dev eth1';
+	made = mtu(main, 'PVT_MODE=connect');
+	eq('wan mtu: a connect that cannot read it in time uses the last one', [ made.mtu, made.stamp ], [ '1348', '1428' ]);
+	ok('wan mtu: and is not held up', made.seconds < 8, made.seconds + ' s');
 }
 
 // The owner's router: the DS-Lite uplink and two of our tunnels, all three

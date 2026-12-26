@@ -1030,6 +1030,110 @@ SV.write(SV.doc(SERVERS), cpath);
 	r = rotate(cursor(), 'main');
 	ok('a rotation keeps an MTU of the instance\'s own', r.ok === true && mtu_of() == '1400', sprintf('%J', r));
 
+	// ── the automatic MTU: an empty option follows the WAN ───────────────
+	// `wan` is what the WAN's MTU reads as, null when it cannot be read.
+	let wan = 1460, reads = 0, real_read = _routing.wan_l3_mtu;
+	_routing.wan_l3_mtu = function(u) { reads++; return wan; };
+	let hint = function(v) { global.FAKE_MTU = v; require('burrow.provider').reset(); };
+	let connect = function() { return apply(cursor(), 'main').state; };
+	let turn = function() {
+		unlink(RUN + '/burrow_rotate_main.lock');
+		return rotate(cursor(), 'main');
+	};
+	let own = function(v) {
+		let u = cursor();
+		if (v == null)
+			u.delete('burrow', 'main', 'mtu');
+		else
+			u.set('burrow', 'main', 'mtu', v);
+		u.commit('burrow');
+	};
+	hint(null);
+	setup();
+	for (let c in [ [ 1460, '1380' ], [ 1500, '1420' ], [ 1492, '1412' ], [ 1000, '1280' ] ]) {
+		wan = c[0];
+		eq(sprintf('automatic: WAN %d, on an apply', wan), [ connect(), mtu_of() ], [ 'success', c[1] ]);
+	}
+	eq('automatic: the instance\'s own option is never written', global.MOCK_UCI.burrow.main.mtu, null);
+	wan = 1460;
+	eq('automatic: and on a rotation', [ turn().ok, mtu_of() ], [ true, '1380' ]);
+	eq('automatic: nor by that', global.MOCK_UCI.burrow.main.mtu, null);
+
+	// The WAN cannot be read: what the last reading gives stands.
+	wan = null;
+	eq('automatic: WAN unknown, an apply keeps it', [ connect(), mtu_of() ], [ 'success', '1380' ]);
+	eq('automatic: WAN unknown, a rotation keeps it', [ turn().ok, mtu_of() ], [ true, '1380' ]);
+	own('1500');
+	eq('automatic: a value of the user\'s wins', [ connect(), mtu_of() ], [ 'success', '1500' ]);
+	own(null);
+	eq('automatic: cleared while the WAN is unknown, the automatic one is back, not the user\'s',
+		[ connect(), mtu_of() ], [ 'success', '1380' ]);
+	hint(1320);
+	eq('automatic: WAN unknown, what the provider expects still bounds it', [ connect(), mtu_of() ], [ 'success', '1320' ]);
+	wan = 1380;
+	eq('automatic: a WAN that needs less than the provider expects', [ connect(), mtu_of() ], [ 'success', '1300' ]);
+	hint(null);
+
+	// Never read before: as it was without an automatic one.
+	wan = null;
+	setup('1400');
+	connect();
+	own(null);
+	eq('automatic: cleared with the WAN never read, no value of the user\'s stays', [ connect(), mtu_of() ], [ 'success', null ]);
+	wan = 1460;
+	eq('automatic: and the next rotation sets it', [ turn().ok, mtu_of() ], [ true, '1380' ]);
+
+	// A user's value needs no reading; an attempt with several candidates one.
+	reads = 0;
+	own('1400');
+	connect();
+	eq('automatic: a value of the user\'s needs no look at the WAN', reads, 0);
+	own(null);
+	connect();
+
+	// Nobody answers: the previous connection is put back, its MTU with it.
+	wan = 1492;
+	reads = 0;
+	unlink(STATE + '/ifup-ok');
+	let peer_of = () => { let u = cursor(); return u.get('network', require('burrow.tunnel').section(u, 'burrow'), 'burrow_gateway'); };
+	let gw = peer_of();
+	let failed = apply(cursor(), 'main');
+	eq('automatic: a failed apply puts the MTU back with the peer', [ failed.state, failed.restored, peer_of() == gw, mtu_of() ],
+		[ 'failure', true, true, '1380' ]);
+	eq('automatic: the WAN is read once for all its candidates', reads, 1);
+	// What was read stays read: the WAN had 1492 last, and that is what the
+	// next connect goes by when it cannot ask.
+	{
+		let stamp = () => cursor().get('network', 'burrow', _routing.WAN_MTU_STAMP);
+		eq('automatic: a failed apply keeps the WAN MTU it read', stamp(), '1492');
+		wan = null;
+		writefile(STATE + '/ifup-ok', '');
+		eq('automatic: with the WAN unknown after it, the last reading counts, not the MTU put back',
+			[ connect(), mtu_of(), stamp() ], [ 'success', '1412', '1492' ]);
+		wan = 1460;
+		eq('automatic: and a reading replaces it', [ connect(), mtu_of(), stamp() ], [ 'success', '1380', '1460' ]);
+		unlink(STATE + '/ifup-ok');
+		wan = 1492;
+		gw = peer_of();
+	}
+	failed = turn();
+	eq('automatic: and so does a failed rotation', [ failed.restored, peer_of() == gw, mtu_of() ], [ true, true, '1380' ]);
+	own('1300');
+	apply(cursor(), 'main');
+	eq('automatic: also from a value of the user\'s', mtu_of(), '1380');
+	{
+		let u = cursor();
+		u.delete('network', 'burrow', 'mtu');
+		u.commit('network');
+	}
+	apply(cursor(), 'main');
+	eq('automatic: a connection made without one is put back without', mtu_of(), null);
+	writefile(STATE + '/ifup-ok', '');
+	_routing.wan_l3_mtu = real_read;
+	hint(1320);
+	delete global.FAKE_MTU;
+	require('burrow.provider').reset();
+
 	unlink(STATE + '/ifup-ok');
 	unlink(RUN + '/curl-responses/session');
 	unlink(RUN + '/curl-responses/devices');
@@ -1250,6 +1354,11 @@ SV.write(SV.doc(SERVERS), cpath);
 	eq('mtu clamps down to the 1420 ceiling', recommend_mtu(1600), 1420);
 	eq('mtu null when WAN unknown', recommend_mtu(null), null);
 	eq('mtu null on zero/garbage', recommend_mtu(0), null);
+	// With what the provider's service expects: the lower of the two, which
+	// may be above 1420, never below the floor.
+	for (let c in [ [ 1500, 1320, 1320 ], [ 1380, 1320, 1300 ], [ 1500, 1500, 1420 ], [ 1600, 1500, 1500 ],
+		[ 1600, 1320, 1320 ], [ 1300, 1320, 1280 ], [ 1300, 1500, 1280 ], [ 1400, 1500, 1320 ], [ null, 1320, null ] ])
+		eq(sprintf('mtu: WAN %J, the provider expects %d', c[0], c[1]), recommend_mtu(c[0], c[1]), c[2]);
 
 	// With a wireguard interface present, runtime detection must not blow up
 	// and must not offer the tunnel as a steerable network. (The WAN-MTU

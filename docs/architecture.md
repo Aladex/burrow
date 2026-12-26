@@ -347,7 +347,7 @@ the status.
   supported.
 - AirVPN:
   - no port forwarding, and the device's key is not rotated;
-  - the MTU is 1320 unless the instance sets one of its own;
+  - the MTU is at most 1320 unless the instance sets one of its own;
   - AirVPN counts five connections at once on an account; the account's row
     shows how many are in use, and burrow does not check it before it
     connects;

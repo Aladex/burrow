@@ -257,6 +257,20 @@ eq('the cache file is named after its provider', _common.cache_file_path({ cache
 	eq('status carries the rotation block', type(st.rotation), 'object');
 	eq('status resolves next_run for the UI', st.rotation.next_run, null); // rotation off
 	eq('status carries routing detection', type(st.routing), 'object');
+	// What an empty MTU comes to, for the page to show as it is.
+	eq('status says the automatic MTU: netifd\'s default while no WAN MTU was ever read',
+		[ st.routing.wan_mtu, st.routing.auto_mtu ], [ null, 1420 ]);
+	global.MOCK_UCI.network.burrow = { '.type': 'interface', burrow_wan_mtu: '1460', mtu: '1500' };
+	global.MOCK_UCI.burrow.main.mtu = '1500';
+	eq('status says the automatic MTU: by the last WAN MTU, whatever the instance has set',
+		m.status.call({ args: { instance: 'main' } }).routing.auto_mtu, 1380);
+	let bounded = _instance.provider('local').provider.capabilities;
+	bounded.mtu = 1320;
+	eq('status says the automatic MTU: bounded by what the provider expects',
+		m.status.call({ args: { instance: 'main' } }).routing.auto_mtu, 1320);
+	delete bounded.mtu;
+	delete global.MOCK_UCI.burrow.main.mtu;
+	global.MOCK_UCI.network = {};
 	eq('status names the provider', [ st.provider, st.runnable ], [ 'local', true ]);
 	ok('status never leaks the private key',
 		index(sprintf('%J', st), KEY) < 0);

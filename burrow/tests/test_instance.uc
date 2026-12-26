@@ -88,10 +88,10 @@ function config(sections) {
 }
 
 // ── the MTU a provider's service expects ─────────────────────────────────
-// capabilities.mtu is what an instance without an MTU of its own runs with.
-// An MTU of the instance's own wins, a value that is no MTU reads as none
-// and is filled like nothing, and a provider that declares none leaves the
-// setting as it was loaded. Nothing of this is written back to the config.
+// capabilities.mtu goes along with the settings beside the instance's own
+// MTU, never in its place: the automatic value is made of it and of the WAN
+// (routing.automatic_mtu). A value that is no MTU reads as none. Nothing of
+// this is written back to the config.
 {
 	const _common = require('burrow.common');
 	const hinted = I.provider('fakemtu').provider, plain = I.provider('local').provider;
@@ -104,17 +104,18 @@ function config(sections) {
 	};
 	let fitted = function(opts, prov) {
 		let out = I.fit(settings(opts), prov || hinted);
-		return (out.ok === true) ? out.s.mtu : out;
+		return (out.ok === true) ? [ out.s.mtu, out.s.provider_mtu ] : out;
 	};
-	check('the provider\'s MTU fills an instance without one', fitted({}) == 1320);
-	check('an MTU of the instance\'s own wins', fitted({ mtu: '1400' }) == 1400);
-	check('the lowest and the highest value of its own win too',
-		fitted({ mtu: '1280' }) == 1280 && fitted({ mtu: '1500' }) == 1500);
-	check('a stored value that is no MTU reads as none, and the provider\'s fills it', fitted({ mtu: '9999' }) == 1320);
-	check('a provider that declares no MTU leaves none', fitted({}, plain) == null);
-	check('and keeps one of the instance\'s own', fitted({ mtu: '1400' }, plain) == 1400);
+	let is = (got, want) => sprintf('%J', got) == sprintf('%J', want);
+	check('the provider\'s MTU goes along with an instance without one', is(fitted({}), [ null, 1320 ]));
+	check('and beside an MTU of the instance\'s own', is(fitted({ mtu: '1400' }), [ 1400, 1320 ]));
+	check('the lowest and the highest value of its own are kept',
+		is([ fitted({ mtu: '1280' })[0], fitted({ mtu: '1500' })[0] ], [ 1280, 1500 ]));
+	check('a stored value that is no MTU reads as none', is(fitted({ mtu: '9999' }), [ null, 1320 ]));
+	check('a provider that declares no MTU says none', is(fitted({}, plain), [ null, null ]));
+	check('and keeps one of the instance\'s own', is(fitted({ mtu: '1400' }, plain), [ 1400, null ]));
 	check('and the hint changes nothing else in the settings',
-		sprintf('%J', I.fit(settings({ mtu: '1400' }), hinted).s) == sprintf('%J', I.fit(settings({ mtu: '1400' }), bare).s));
+		is({ ...I.fit(settings({ mtu: '1400' }), hinted).s, provider_mtu: null }, { ...I.fit(settings({ mtu: '1400' }), bare).s, provider_mtu: null }));
 	let loaded = settings({});
 	let before = sprintf('%J', global.MOCK_UCI);
 	I.fit(loaded, hinted);

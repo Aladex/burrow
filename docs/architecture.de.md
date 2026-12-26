@@ -384,7 +384,7 @@ eine Frist vor dem Ablauf), entscheidet der Kern, und zeigt die Frist im Status.
 - AirVPN:
   - keine Portweiterleitung, und der Schlüssel des Geräts wird nicht
     rotiert;
-  - die MTU ist 1320, sofern die Instanz keine eigene setzt;
+  - die MTU ist höchstens 1320, sofern die Instanz keine eigene setzt;
   - AirVPN lässt fünf gleichzeitige Verbindungen je Konto zu; die Zeile des
     Kontos zeigt, wie viele belegt sind, und burrow prüft das vor dem
     Verbinden nicht;

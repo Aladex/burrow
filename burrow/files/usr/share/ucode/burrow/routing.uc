@@ -692,7 +692,7 @@ function netifd_dump() {
 // — rides on an uplink, so its default, if it has one, is carried by the very
 // route being restored; and each of them can sit in a masquerading zone, so
 // the zone cannot tell them apart. A protocol missing here fails safe: the
-// interface is not treated as an uplink, which costs an MTU hint.
+// interface is not treated as an uplink, and the automatic MTU does without it.
 //
 // Necessary, not sufficient: `static` and `dhcp` describe how an interface is
 // addressed, not what it runs on, and an overlay can be configured with
@@ -821,6 +821,20 @@ function wifi_refusal(dev) {
 		' mode, not an access point';
 }
 
+// `ip` as a reading of the WAN's MTU asks it: plainly, or, while the reading
+// has a time limit (`ip_limit`, set by wan_l3_mtu), killed at the end of it.
+// `cut` is then set for an answer that did not come.
+const IP_MOST_BYTES = 1048576;
+let ip_limit = null;
+function ask_ip(argv) {
+	if (ip_limit == null)
+		return run_ip(argv);
+	let r = _common.run_bounded([ 'ip', ...argv ], ip_limit.ms, IP_MOST_BYTES);
+	if (!r.ran || r.killed)
+		ip_limit.cut = true;
+	return { code: r.ran ? r.code : -1, stdout: r.stdout };
+}
+
 // What the kernel says about `dev`: { kind, link, foreign, remote }, or null
 // when it cannot be established (no such device, `ip` failing or printing
 // something unreadable). `kind` is '' for a device without one; `link` is the
@@ -831,12 +845,12 @@ function wifi_refusal(dev) {
 // Read as JSON, never as text: values come back as values, so no device name
 // can be mistaken for part of the output's syntax.
 //
-// Not given a time bound: OpenWrt has no `timeout` (see
-// test_target_commands.uc), and unlike the ubus calls, which go through a
-// daemon that can wedge, `ip` here makes netlink requests the kernel itself
-// answers.
+// Not given a time bound, but for a reading of the WAN's MTU that has one
+// (ask_ip): OpenWrt has no `timeout` (see test_target_commands.uc), and
+// unlike the ubus calls, which go through a daemon that can wedge, `ip` here
+// makes netlink requests the kernel itself answers.
 function ip_json(argv) {
-	let r = run_ip(argv);
+	let r = ask_ip(argv);
 	if (r.code != 0)
 		return null;
 	try {
@@ -845,7 +859,7 @@ function ip_json(argv) {
 		if (!nojson_reported && length(trim(r.stdout || '')) > 0) {
 			nojson_reported = true;
 			_common.log('`ip` did not answer in JSON (`ip -j`), so the WAN uplink cannot be ' +
-				'identified and MTU advice is unavailable; the default-route self-heal ' +
+				'identified and no MTU can be made for it; the default-route self-heal ' +
 				'cannot read the routing table either. Install ip-full (a current iproute2).');
 		}
 		return null;
@@ -1085,9 +1099,9 @@ function wan_zone_sets(uci) {
 
 // For every up interface of a netifd dump (`data`, from netifd_dump()) with
 // an L3 device: { ifc, why }, where `why` is null for a WAN uplink and
-// otherwise says why it is not one. It feeds the MTU advice, where a wrong
-// answer costs a hint. The default-route self-heal deliberately does NOT ask
-// here (see restore_wan_default in apply.uc): each attempt at it met an
+// otherwise says why it is not one. It feeds the automatic MTU, where a wrong
+// answer costs a tunnel its best MTU. The default-route self-heal deliberately
+// does NOT ask here (see restore_wan_default in apply.uc): each attempt at it met an
 // uplink shape this classification got wrong — the cases kept below are those
 // shapes — and there a wrong answer cost the WAN. All three facts must hold:
 //
@@ -1108,9 +1122,8 @@ function wan_zone_sets(uci) {
 // gateway-less default (see restore_wan_default). WireGuard fails the first
 // and the third fact, so a tunnel is never the uplink even when the user
 // listed it in the wan zone by hand: it is the path WireGuard's UDP rides ON.
-// Counting it creates a feedback loop in the MTU advice — setting the
-// recommended tunnel MTU makes the tunnel the smallest "WAN" device, dragging
-// the next recommendation down 80.
+// Counting it creates a feedback loop in the automatic MTU: the tunnel given
+// one is the smallest "WAN" device, and the next connect takes 80 off that.
 function wan_verdicts(uci, data) {
 	let wz = wan_zone_sets(uci);
 	let wannets = wz.nets, wanzones = wz.zones;
@@ -1140,16 +1153,13 @@ function wan_uplinks(uci, data) {
 	return out;
 }
 
-// L3-device MTU of the WAN uplink (the path WireGuard's UDP actually takes to
-// the endpoint — NOT the tunnel; see wan_uplinks). Returns the smallest MTU
-// across WAN devices, or null when it cannot be determined.
-function wan_l3_mtu(uci) {
+function read_wan_mtu(uci) {
 	let data = netifd_dump();
 	if (data == null)
 		return null;
 	let best = null;
 	for (let ifc in wan_uplinks(uci, data)) {
-		let l = run_ip([ 'link', 'show', 'dev', ifc.l3_device ]);
+		let l = ask_ip([ 'link', 'show', 'dev', ifc.l3_device ]);
 		if (l.code != 0)
 			continue;
 		let m = match(l.stdout || '', /mtu ([0-9]+)/);
@@ -1162,19 +1172,49 @@ function wan_l3_mtu(uci) {
 	return best;
 }
 
-// Recommended WireGuard MTU: WAN MTU - 80 (60 bytes of real WG/UDP/IPv4
+// L3-device MTU of the WAN uplink (the path WireGuard's UDP actually takes to
+// the endpoint — NOT the tunnel; see wan_uplinks). Returns the smallest MTU
+// across WAN devices, or null when it cannot be determined. `secs`: how long
+// all of the reading may take. Out of time it is null as well, whatever was
+// read by then: an uplink that did not answer may be the smaller one.
+function wan_l3_mtu(uci, secs) {
+	if (secs == null)
+		return read_wan_mtu(uci);
+	let mine = { ms: secs * 1000, cut: false }, best = null;
+	ip_limit = mine;
+	try {
+		best = _common.with_deadline(_common.clock.now() + secs, function() { return read_wan_mtu(uci); });
+	} catch (e) {
+		ip_limit = null;
+		die((type(e) == 'object') ? e.message : e);
+	}
+	ip_limit = null;
+	return mine.cut ? null : best;
+}
+
+// The WireGuard MTU for a WAN MTU: 80 less (60 bytes of real WG/UDP/IPv4
 // overhead + 20 safety, matching the vendor's 1420 on a 1500 path and 1412
-// on 1492 PPPoE), clamped to [1280 (IPv6 minimum), 1420 (vendor maximum)].
-// Null when the WAN MTU is unknown.
-function recommend_mtu(wanmtu) {
+// on 1492 PPPoE), at most what the provider's service expects (`expected`,
+// capabilities.mtu) or else 1420 (vendor maximum), at least 1280 (IPv6
+// minimum). Null when the WAN MTU is unknown.
+function recommend_mtu(wanmtu, expected) {
 	if (type(wanmtu) != 'int' || wanmtu <= 0)
 		return null;
-	let v = wanmtu - 80;
-	if (v < 1280)
-		v = 1280;
-	if (v > 1420)
-		v = 1420;
-	return v;
+	return max(min(wanmtu - 80, expected || 1420), 1280);
+}
+
+// On the interface: the WAN's MTU as a connect or rotation last read it.
+const WAN_MTU_STAMP = 'burrow_wan_mtu';
+
+// What an empty `mtu` of the instance on `iface` comes to, the WAN's being
+// `wanmtu`. While that cannot be read, the last one read stands in. It need
+// not give the value the interface has: a failed connect puts `mtu` back and
+// keeps the reading, which is the newer word on the WAN, and what the provider
+// expects may have changed. It is kept apart from the interface's `mtu` so
+// that nobody has to tell whether that one is the user's. Null: neither is
+// known, netifd's default (1420).
+function automatic_mtu(uci, iface, wanmtu, expected) {
+	return recommend_mtu(wanmtu || int(uci.get('network', iface, WAN_MTU_STAMP)), expected) || expected;
 }
 
 // Logical networks a user could steer through an instance: every interface
@@ -5006,7 +5046,7 @@ return { forward_locals, forward_kernel, forward_kernel_from, local_subnets_from
 	is_lan_side, v6_decline_reason, net_is_way_out, way_out_reason,
 	device_is_lan_side, device_way_out_reason, networks_on_device,
 	has_default_route, zones_of, zone_is_uplink, net_device, device_path,
-	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu,
+	find_wan_zone, find_lan_zone, count_user_routes, recommend_mtu, automatic_mtu, wan_l3_mtu, WAN_MTU_STAMP,
 	ensure_rt_table, drop_rt_table, drop_all_rt_tables, netifd_dump, wan_verdicts, wan_uplinks,
 	stack_refusal, uplink_stack, uplink_envelope, route_device, route_from, main_routes, route_delete, run_ip, claim_admission, reconcile_floor,
 	kernel_way_out, config_layers, classify_net, reconcile_endpoint_guard, align_steer_tables, endpoint_literal,

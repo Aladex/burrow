@@ -32,7 +32,8 @@ const status_mod = require('burrow.status');
 const _apply = require('burrow.apply');
 const _rotate = require('burrow.rotate');
 const next_rotation = require('burrow.service').next_rotation;
-const detect_routing = require('burrow.routing').detect;
+const _routing = require('burrow.routing');
+const detect_routing = _routing.detect;
 const _cache = require('burrow.cache');
 const _cachefile = require('burrow.cachefile');
 
@@ -73,6 +74,11 @@ function build_status(uci, name) {
 	let s = load_settings(uci, name);
 	st.rotation.next_run = next_rotation(s, _rotate.last_attempt_ts(name), time());
 	st.routing = detect_routing(uci, s, true);
+	// What an empty MTU comes to at the next connect or rotation, whatever is
+	// set now; 1420 is what netifd gives an interface without one. Of no
+	// meaning for a process tunnel.
+	st.routing.auto_mtu = _routing.automatic_mtu(uci, s.interface, st.routing.wan_mtu,
+		_instance.resolve(uci, name).s.provider_mtu) || 1420;
 	return st;
 }
 

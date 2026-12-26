@@ -192,7 +192,8 @@ out again.
   "rotation": { "enabled": true, "mode": "interval", "interval": 360, "time": "04:30",
                 "next_run": 1797000000, "last_success": 1796000000 },
   "routing": { "mode": "steered", "zone": "burrow", "source_networks": ["lan", "guest"],
-               "killswitch": true, "ipv6_block": true, "wan_mtu": 1492, "recommended_mtu": 1412 }
+               "killswitch": true, "ipv6_block": true, "wan_mtu": 1492, "recommended_mtu": 1412,
+               "auto_mtu": 1412 }
 }
 ```
 
@@ -212,7 +213,9 @@ offered, and `note` says why that may be less than the plan has (the plan has
 not been read yet, or the server list is being completed for it). `uplink_wait` is
 `{ reason, since }` while the instance is parked for want of an uplink
 ([Traffic routing](routing.md#the-tunnels-own-path)). `routing.mode` is one of
-`auto`, `steered`, `manual`, `none`.
+`auto`, `steered`, `manual`, `none`. `routing.auto_mtu` is the MTU a WireGuard
+instance with an empty `mtu` gets at its next connect or server change;
+`wan_mtu` is `null` while the WAN's cannot be read.
 
 `transport` is the instance's setting ([Usage](usage.md#transport-wireguard-over-tcp-or-tls)).
 An instance over another than `udp` also has `relay`,

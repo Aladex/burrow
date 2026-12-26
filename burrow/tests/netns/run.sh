@@ -44,7 +44,8 @@
 # Then a provider's API reached through the provider's own tunnel when the
 # uplink cannot reach it (tests/netns/api-tunnel.sh), its rows counted here
 # too; it needs curl and openssl as well, and socat built with OpenSSL.
-# And what leaves a WireGuard tunnel (tests/netns/source.sh), counted too.
+# And what leaves a WireGuard tunnel (tests/netns/source.sh) and its automatic
+# MTU (tests/netns/mtu.sh), counted too.
 #
 # Needs nft, ip, ss, ping, socat, setpriv, nsenter, unshare (util-linux 2.38 or
 # later for --map-users=auto when not root), and wg for the WireGuard case
@@ -2183,20 +2184,23 @@ if [ $apit_rc -ne 0 ] && [ $apit_f -eq 0 ]; then
 fi
 
 # What leaves a WireGuard tunnel once flows from before it are routed into it
-# (tests/netns/source.sh), in namespaces of its own. By way of a file and within
-# a time of its own: what it said is shown when it is cut off, too.
-UCODE="$UCODE" UCODE_EXTRA_L="${UCODE_EXTRA_L:-}" TMPDIR="$W" \
-	timeout -k 5 "${SOURCE_LIMIT:-180}" sh "$here/source.sh" > "$W/source.out" 2>&1 </dev/null
-src_rc=$?
-src_out=$(cat "$W/source.out")
-printf '%s\n' "$src_out" | grep -E '^(ok   |FAIL |skip |       )'
-src_p=$(printf '%s\n' "$src_out" | grep -c '^ok   ')
-src_f=$(printf '%s\n' "$src_out" | grep -c '^FAIL ')
-passes=$((passes + src_p))
-fails=$((fails + src_f))
-if [ $src_rc -ne 0 ] && { [ $src_f -eq 0 ] || [ $src_rc -ge 124 ]; }; then
-	fail 'the run of what leaves a tunnel ended' "rc $src_rc: $(printf '%s\n' "$src_out" | tail -5)"
-fi
+# (tests/netns/source.sh), and what passes one with the automatic MTU
+# (tests/netns/mtu.sh), each in namespaces of its own. By way of a file and
+# within a time of its own: what it said is shown when it is cut off, too.
+for part in source mtu; do
+	UCODE="$UCODE" UCODE_EXTRA_L="${UCODE_EXTRA_L:-}" TMPDIR="$W" \
+		timeout -k 5 "${SOURCE_LIMIT:-180}" sh "$here/$part.sh" > "$W/$part.out" 2>&1 </dev/null
+	src_rc=$?
+	src_out=$(cat "$W/$part.out")
+	printf '%s\n' "$src_out" | grep -E '^(ok   |FAIL |skip |       )'
+	src_p=$(printf '%s\n' "$src_out" | grep -c '^ok   ')
+	src_f=$(printf '%s\n' "$src_out" | grep -c '^FAIL ')
+	passes=$((passes + src_p))
+	fails=$((fails + src_f))
+	if [ $src_rc -ne 0 ] && { [ $src_f -eq 0 ] || [ $src_rc -ge 124 ]; }; then
+		fail "the run of $part.sh ended" "rc $src_rc: $(printf '%s\n' "$src_out" | tail -5)"
+	fi
+done
 
 echo
 echo "$passes passed, $fails failed"

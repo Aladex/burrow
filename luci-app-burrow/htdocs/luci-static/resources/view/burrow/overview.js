@@ -8369,53 +8369,39 @@ return view.extend({
 		};
 		this.cacheRow = E('span', {}, nodes(this.cacheSummary()));
 
-		// MTU with a recommendation derived from the WAN (WAN MTU minus 80).
-		// A process tunnel has a default of its own and no recommendation:
-		// the WAN's says nothing about the engine's overhead. A WireGuard
-		// provider may declare the MTU its service expects (capabilities.mtu):
-		// an empty field then means that value, which the core writes to the
-		// interface, and the recommendation is the lower of it and the WAN's
-		// figure, taken from the WAN MTU itself: the core's recommendation
-		// stops at 1420, the ceiling of the system default, which is no
-		// ceiling for a provider that expects more. The IPv6 minimum stays
-		// the floor.
+		// An empty MTU is automatic: the core says what it comes to
+		// (routing.auto_mtu), made of the WAN's and of what the provider
+		// expects (capabilities.mtu). An older core during an upgrade does
+		// not say it, nor does this one for an account picked here and not
+		// saved: then no number is shown. A process tunnel has a default of
+		// its own.
 		var proc = this.processTunnel();
-		var rtx = (this.status || {}).routing || {};
-		var wanMtu = rtx.wan_mtu || 0;
-		var hint = (!proc && typeof this.caps().mtu === 'number') ? this.caps().mtu : null;
-		var recMtu = proc ? null : rtx.recommended_mtu;
-		if (hint != null)
-			recMtu = (wanMtu > 0) ? Math.max(1280, Math.min(wanMtu - 80, hint)) : null;
-		var curMtu = g('mtu', '');
-		var atRec = recMtu && curMtu !== '' && parseInt(curMtu, 10) === recMtu;
+		var st = this.status || {}, rtx = st.routing || {};
+		var autoMtu = (!proc && st.provider === this.providerId()) ? rtx.auto_mtu : null;
 		var mtuInput = this.input('mtu', 'number', g('mtu', ''),
 			{ min: 1280, max: 1500, style: 'width:90px',
-				placeholder: proc ? '1280' : (hint != null ? ('' + hint) : (recMtu ? ('' + recMtu) : '1420')) });
-		var mtuCtl = [ mtuInput ];
-		if (atRec) {
-			mtuCtl.push(' ');
-			mtuCtl.push(E('span', { style: 'color:var(--success-color-medium,#3c8c3c);font-weight:600' },
-				nodes(_('recommended value'))));
-		} else if (recMtu) {
-			mtuCtl.push(' ');
-			mtuCtl.push(E('button', { class: 'cbi-button', click: L.bind(function (ev) {
+				placeholder: proc ? '1280' : (autoMtu ? ('' + autoMtu) : _('auto')) });
+		var mtuCtl = [ mtuInput ], mtuDesc = _('Tunnel interface MTU. Empty means 1280 by default for this provider.');
+		if (!proc) {
+			var mtuClear = E('button', { class: 'cbi-button', click: L.bind(function (ev) {
 				ev.preventDefault();
-				mtuInput.value = recMtu;
+				mtuInput.value = '';
+				offerClear();
 				this.markDirty();
-			}, this) }, nodes(_('Use recommended'))));
+			}, this) }, nodes(_('Set automatically')));
+			var offerClear = function () {
+				mtuClear.classList.toggle('hidden', mtuInput.value === '');
+			};
+			mtuInput.addEventListener('input', offerClear);
+			offerClear();
+			mtuCtl.push(' ', mtuClear);
+			mtuDesc = (!autoMtu ? _('Empty: burrow chooses the MTU.')
+				: !rtx.wan_mtu ? _('Empty: set automatically. The MTU of your WAN is not known right now; %d will be used.').format(autoMtu)
+				: (autoMtu === this.caps().mtu) ? _('Empty: set automatically, %d, the value this provider expects.').format(autoMtu)
+				: _('Empty: set automatically, %d for your WAN (MTU %d).').format(autoMtu, rtx.wan_mtu)) +
+				' ' + _('It is set when the tunnel connects or changes server.') +
+				' ' + _('Set a lower value if sites hang or throughput is poor; LTE and 5G often need less.');
 		}
-		var mtuDesc = atRec
-			? ((hint != null)
-				? _('This is the recommended MTU for your WAN (MTU %d). Empty means %d, the value this provider expects.').format(wanMtu, hint)
-				: _('This is the recommended MTU for your WAN (MTU %d). Empty means the system default (1420).').format(wanMtu))
-			: (recMtu
-				? ((hint != null)
-					? _('Recommended %d for your WAN (MTU %d). Empty means %d, the value this provider expects. Lower it if sites hang or throughput is poor; LTE and 5G often need less.').format(recMtu, wanMtu, hint)
-					: _('Recommended %d for your WAN (MTU %d). Empty means the default (1420). Lower it if sites hang or throughput is poor; LTE and 5G often need less.').format(recMtu, wanMtu))
-				: (proc ? _('Tunnel interface MTU. Empty means 1280 by default for this provider.')
-					: ((hint != null)
-						? _('WireGuard interface MTU. Empty means %d, the value this provider expects.').format(hint)
-						: _('WireGuard interface MTU. Empty means the system default (1420).'))));
 
 		this.wdBox = E('input', { type: 'checkbox', change: L.bind(this.markDirty, this) });
 		this.wdBox.checked = (g('watchdog', '0') === '1');

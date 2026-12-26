@@ -705,8 +705,9 @@ function load_settings(uci, instance) {
 		// means: the instance is then not set up for steering and the page
 		// says so, rather than the backend quietly writing a poisoned file.
 		routing_table: validate_routing_table(g('routing_table', '')) || '',
-		// Optional WireGuard interface MTU override; null = keep the netifd
-		// default (1420). Clamped to the valid Ethernet/IPv6 range.
+		// The user's MTU for the interface; null = automatic
+		// (burrow.routing automatic_mtu), as is a value out of the valid
+		// Ethernet/IPv6 range.
 		mtu: (function() {
 			let v = int(g('mtu', '0'));
 			return (v >= 1280 && v <= 1500) ? v : null;
@@ -1810,8 +1811,9 @@ function run_merged(argv) {
 // ask it are skipped.
 //
 // What the bound does not cover:
-//   * local netlink reads through `ip` and `wg show` are not bounded; they
-//     do not wait on the network or on netifd;
+//   * local netlink reads through `ip` and `wg show` are not bounded, but for
+//     the WAN's MTU (burrow.routing ask_ip); they do not wait on the network
+//     or on netifd;
 //   * a killed command's own children are not: SIGKILL reaches the direct
 //     child only, so what it started (the ubus call behind ifup, say) may
 //     still finish after the operation has moved on. netifd brings
@@ -2107,7 +2109,7 @@ function run_ip(argv) {
 	let r = run(full);
 	if (r.code == 127 && !ip_reported) {
 		ip_reported = true;
-		log('`ip` is not installed, so IPv6 leak detection, MTU advice, ' +
+		log('`ip` is not installed, so IPv6 leak detection, the automatic MTU, ' +
 			'pinned-route mirroring and WAN default-route recovery cannot ' +
 			'run. Install ip-tiny or ip-full (this package depends on `ip`; ' +
 			'busybox is usually built without the applet).');

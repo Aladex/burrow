@@ -65,7 +65,7 @@ function core(name, over) {
 function procStatus(over) {
 	return core('connected', Object.assign({ gateway: 'srv-1', hop_mode: 'standard',
 		registration: { present: true, expired: false, days_left: 25 },
-		routing: { mode: 'steered', networks: [ 'lan', 'guest' ], killswitch: true, recommended_mtu: 1420, wan_mtu: 1500 }
+		routing: { mode: 'steered', networks: [ 'lan', 'guest' ], killswitch: true, recommended_mtu: 1420, wan_mtu: 1500, auto_mtu: 1420 }
 	}, over || {}));
 }
 
@@ -693,7 +693,7 @@ test('help: the MTU default of the provider, no recommendation, the tunnel inter
 	assert.match(text(mtu), /1280 by default for this provider/);
 	assert.equal(ctx.refs.mtu.attrs.placeholder, '1280');
 	assert.doesNotMatch(text(mtu), /recommended|Recommended/);
-	assert.ok(!buttonsOf(mtu).some((b) => text(b) === 'Use recommended'));
+	assert.equal(buttonsOf(mtu).length, 0);
 	assert.match(text(rowIn(root, 'Interface name')), /the tunnel interface/);
 	assert.doesNotMatch(text(root), /WireGuard|handshake/);
 	assert.match(text(rowIn(root, 'Connection wait (seconds)')), /How long to wait for traffic to pass through the tunnel/);
@@ -703,14 +703,14 @@ test('help: the MTU default of the provider, no recommendation, the tunnel inter
 
 // ── a WireGuard-kind instance is unchanged ───────────────────────────────
 
-test('a WireGuard-kind instance keeps its handshake, key, recommendation and WireGuard help', () => {
+test('a WireGuard-kind instance keeps its handshake, key, automatic MTU and WireGuard help', () => {
 	const { ctx } = wgView({ statusOver: { registration: { present: true, expired: false, days_left: 25 } } });
 	const f = facts(ctx);
 	assert.equal(f.Handshake, '30 seconds ago');
 	assert.equal(f.Key, 'expires in 25 days');
 	assert.equal(f.Engine, undefined);
 	const root = sections(ctx);
-	assert.ok(buttonsOf(rowIn(root, 'MTU')).some((b) => text(b) === 'Use recommended'));
+	assert.match(text(rowIn(root, 'MTU')), /set automatically, 1420 for your WAN \(MTU 1500\)/);
 	assert.match(text(rowIn(root, 'Interface name')), /WireGuard interface/);
 	assert.match(text(rowIn(root, 'Connection wait (seconds)')), /WireGuard handshake/);
 	assert.ok(ctx.dnsSel.children.some((o) => o.attrs.value === 'off'));

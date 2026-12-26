@@ -11,6 +11,14 @@
 //       no snapshot, as when it could not be read. Prints the heal's result.
 //   PVT_MODE=uplinks
 //       Prints wan_verdicts() as [ { name, why } ].
+//   PVT_MODE=mtu
+//       Prints wan_l3_mtu(), and what an empty `mtu` of the interface
+//       PVT_IFACE comes to with it: { wan, automatic }. PVT_LIMIT: the
+//       seconds the reading may take, no limit without it. PVT_AGAIN: read
+//       once more without one, and add it as `again`.
+//   PVT_MODE=connect
+//       Writes a server for the instance `main` as a connect does, and prints
+//       what the interface PVT_IFACE got: { mtu, stamp, seconds }.
 //   PVT_MODE=underlay
 //       Prints the endpoint underlay pick for PVT_ENDPOINT and the
 //       leak verdict on the kernel's route to it, as { iface, refused, leak }.
@@ -56,6 +64,24 @@ if (getenv('PVT_MODE') == 'renew') {
 		getenv('PVT_PUBLIC_KEY'), null, null, 'local1');
 	let r = _apply.renew_registration(cursor(), 'main');
 	printf('%J\n', { ok: r.ok, key_changed: r.key_changed, restarted: r.restarted });
+	exit(0);
+}
+if (getenv('PVT_MODE') == 'mtu') {
+	let uci = cursor(), limit = getenv('PVT_LIMIT');
+	let wan = _routing.wan_l3_mtu(uci, limit ? int(limit) : null);
+	let res = { wan: wan, automatic: _routing.automatic_mtu(uci, getenv('PVT_IFACE'), wan, null) };
+	if (getenv('PVT_AGAIN'))
+		res.again = _routing.wan_l3_mtu(uci);
+	printf('%J\n', res);
+	exit(0);
+}
+if (getenv('PVT_MODE') == 'connect') {
+	const _common = require('burrow.common');
+	let uci = cursor(), iface = getenv('PVT_IFACE'), t0 = _common.clock.mono();
+	_apply.write_relay(uci, iface, { id: 'S#1' }, { public_key: 'x', endpoint_host: '192.0.2.1', endpoint_port: 51820,
+		allowed_ips: [ '0.0.0.0/0' ] }, _common.load_settings(uci, 'main'), null);
+	printf('%J\n', { mtu: uci.get('network', iface, 'mtu'), stamp: uci.get('network', iface, _routing.WAN_MTU_STAMP),
+		seconds: _common.clock.mono() - t0 });
 	exit(0);
 }
 if (getenv('PVT_MODE') == 'uplinks') {

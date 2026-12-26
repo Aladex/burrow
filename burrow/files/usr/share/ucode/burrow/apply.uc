@@ -64,6 +64,10 @@ function ensure_registration(uci, res, held) {
 	return _registration.ensure(uci, res, held);
 }
 
+// How long a connect or rotation waits for the WAN's MTU, in seconds. It is a
+// matter of milliseconds; without it the tunnel gets the last one read.
+const WAN_MTU_MOST_S = 3;
+
 // The stamps of a multi-hop entry, on the peer (write_relay): burrow_<name>.
 const ENTRY_STAMPS = [ 'entry', 'entry_country', 'entry_city', 'entry_basis', 'entry_zone' ];
 
@@ -72,9 +76,10 @@ const ENTRY_STAMPS = [ 'entry', 'entry_country', 'entry_city', 'entry_basis', 'e
 // transport, relay } for rollback, or null. `server` is where the peer really
 // leads and `transport` what carries it there, both null for a peer that
 // does not say (burrow.transport server_of); `relay` is what its relay is
-// written from, null over plain UDP. The exit's place on the interface goes with the peer:
-// a rollback that brought the peer back without it would leave the place of
-// the server it failed to reach, and compare the entry with that.
+// written from, null over plain UDP. The MTU the tunnel ran with and the exit's
+// place on the interface go with the peer: a rollback that brought the peer
+// back without the place would leave that of the server it failed to reach,
+// and compare the entry with that.
 function current_peer(uci, iface) {
 	let peer = find_peer(uci, iface);
 	if (!peer)
@@ -98,6 +103,7 @@ function current_peer(uci, iface) {
 		entry_zone: uci.get('network', peer, 'burrow_entry_zone'),
 		country: uci.get('network', iface, 'burrow_country_code'),
 		city: uci.get('network', iface, 'burrow_city_code'),
+		mtu: uci.get('network', iface, 'mtu'),
 		ipv6: uci.get('network', iface, 'burrow_ipv6')
 	};
 }
@@ -134,10 +140,11 @@ function restore_peer(uci, iface, saved) {
 			uci.set('network', iface, 'burrow_' + k + '_code', saved[k]);
 		else
 			uci.delete('network', iface, 'burrow_' + k + '_code');
-	if (saved.ipv6 != null)
-		uci.set('network', iface, 'burrow_ipv6', saved.ipv6);
-	else
-		uci.delete('network', iface, 'burrow_ipv6');
+	for (let k, o in { mtu: 'mtu', ipv6: 'burrow_ipv6' })
+		if (saved[k] != null)
+			uci.set('network', iface, o, saved[k]);
+		else
+			uci.delete('network', iface, o);
 }
 
 // Write one server's peer onto the managed interface: the provider's Peer,
@@ -171,8 +178,18 @@ function write_relay(uci, iface, server, peer, s, entry, basis, zone, via) {
 	// saved settings and runs no routing enforcement.
 	_routing.align_steer_tables(uci, iface);
 
-	if (s.mtu)
-		uci.set('network', iface, 'mtu', '' + s.mtu);
+	// The user's MTU, or the automatic one. The WAN is asked once for an
+	// operation, not for each of its candidates, and not waited for.
+	let mtu = s.mtu;
+	if (mtu == null) {
+		if (!exists(s, 'wan_mtu'))
+			s.wan_mtu = _routing.wan_l3_mtu(uci, WAN_MTU_MOST_S);
+		mtu = _routing.automatic_mtu(uci, iface, s.wan_mtu, s.provider_mtu);
+		if (s.wan_mtu != null)
+			uci.set('network', iface, _routing.WAN_MTU_STAMP, '' + s.wan_mtu);
+	}
+	if (mtu != null)
+		uci.set('network', iface, 'mtu', '' + mtu);
 	else
 		uci.delete('network', iface, 'mtu');
 
@@ -1335,7 +1352,9 @@ function stop_tunnel_keep_guards(uci, iface) {
 			break;
 		uci.delete('network', peer);
 	}
-	for (let o in [ 'private_key', 'addresses' ])
+	// The MTU too: the next connect writes it again, and one that makes a
+	// process tunnel of the interface takes what it finds there.
+	for (let o in [ 'private_key', 'addresses', 'mtu' ])
 		if (uci.get('network', iface, o) != null)
 			uci.delete('network', iface, o);
 	_transport.leave(uci, iface);

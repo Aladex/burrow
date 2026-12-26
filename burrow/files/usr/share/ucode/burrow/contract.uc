@@ -674,8 +674,8 @@ function validate_capabilities(c) {
 	// (exclusive_devices()).
 	if (c.exclusive_devices != null && !is_bool(c.exclusive_devices))
 		push(out, 'capabilities.exclusive_devices must be a boolean when present');
-	// The MTU a WireGuard provider's service expects: what an instance
-	// without one of its own runs with (burrow.instance fit). Only an
+	// The MTU a WireGuard provider's service expects: the most an instance
+	// without one of its own runs with (burrow.routing automatic_mtu). Only an
 	// integer in the range option mtu accepts, so nothing else (a string
 	// off a configuration file, a boolean) is read into the interface.
 	if (c.mtu != null && !(is_int(c.mtu) && c.mtu >= MTU_MIN && c.mtu <= MTU_MAX))

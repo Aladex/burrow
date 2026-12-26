@@ -85,7 +85,7 @@ einer Zeile im Log.
 | `tunnel` | — | Intern: `process` an einer Instanz, deren Tunnel ein Prozess ist (AdGuard VPN); burrow schreibt es, wenn die Instanz auf einem solchen Konto angelegt oder dorthin verschoben wird, und entfernt es beim Umzug zurück. Beim Booten erkennt burrow eine solche Instanz daran, bevor ihr Interface geschrieben ist. Nicht bearbeiten |
 | `interface` | `pv_<name>` | Das verwaltete Netzwerk-Interface der Instanz, 1 bis 15 Zeichen. **Add instance** schreibt `pv_<name>`; das ist auch der Name, der einer Instanz ohne diese Option gehört |
 | `routing_table` | — | Eigene Routing-Tabelle (`ip4table`/`ip6table` am Interface); leer heißt die Haupttabelle. Gelenktes Routing braucht eine: Die Seite trägt den Namen des Interfaces ein, wenn du gelenkte Netze ankreuzt, während sie leer ist. Eine eigene Tabelle mit eigenen Routen oder Regeln wird als manuelles Routing erkannt und nicht angefasst ([Traffic-Routing](routing.de.md)). Eine AdGuard-VPN-Instanz braucht eine Tabelle, die keine andere Instanz benutzt und die keine der Kernel-eigenen ist (`main`, `local`, `default`); ein Umzug zu AdGuard VPN setzt bei leerem Wert den Namen des Interfaces |
-| `mtu` | — | Interface-MTU, 1280 bis 1500. Leer: bei einer WireGuard-Instanz die MTU, die der Dienst des Anbieters erwartet, wenn der Anbieter eine angibt (AirVPN: 1320), sonst der netifd-Standard (1420); die Seite empfiehlt WAN-MTU − 80, nie mehr als dieser Wert, setzt sie aber nicht von selbst: über UDP an einem WAN mit einer MTU unter 1500 (PPPoE, DS-Lite) den empfohlenen Wert eintragen, sonst können Seiten hängen, obwohl Ping geht; bei einer AdGuard-VPN-Instanz 1280 |
+| `mtu` | — | Interface-MTU, 1280 bis 1500. Leer: bei einer WireGuard-Instanz automatisch: WAN-MTU − 80, mindestens 1280 und höchstens 1420, oder höchstens der Wert, den der Dienst des Anbieters erwartet, wenn der Anbieter ihn angibt (AirVPN: 1320). Bei mehreren Uplinks zählt die kleinste WAN-MTU. burrow schreibt den Wert bei jedem Verbinden und jedem Serverwechsel in das Interface, nicht wenn sich das WAN dazwischen ändert; diese Option bleibt leer. Solange die WAN-MTU nicht gelesen werden kann, gilt die zuletzt gelesene; gibt es keine, der Wert des Anbieters oder 1420. Bei einer AdGuard-VPN-Instanz bedeutet leer 1280 |
 | `hop_mode` | der erste des Anbieters | Eine der Verbindungsarten des Anbieters: Proton `standard`, `secure_core`, `tor`; NordVPN `single`, `multihop`, `onion`; Mullvad `standard`, `multihop`; AirVPN `standard`; WireGuard `standard`; AdGuard VPN `standard`. Ein Modus, den der Anbieter nicht anbietet, macht die Instanz nicht lauffähig; auf einen anderen fällt sie nie zurück |
 | `transport` | `udp` | Wie WireGuard zum Server gelangt: `udp` (dasselbe wie nicht gesetzt) oder ein Transport, den der Anbieter erklärt: Proton `tls` (Stealth) und `tcp`, Mullvad `tcp` (nur `standard`). Alles außer `udp` braucht `burrow-relay` ([Transport](usage.de.md#transport-wireguard-über-tcp-oder-tls)). Ein Transport, den der Anbieter nicht anbietet oder der die Verbindungsart nicht trägt, hält die Instanz unten; auf UDP fällt sie nie zurück. Eine Änderung wirkt beim nächsten `apply`, bis dahin bleibt der Tunnel unten |
 | `locations` (Liste) | — | Länder (`ch`) und/oder Städte (`nl-amsterdam`) zum Verbinden und Rotieren. Leer: Das Paar `country_code`/`city_code` unten wird benutzt. Bei AdGuard VPN ist ein Standort eine Stadt des Dienstes: ein Gateway, hinter dem AdGuard seine Server verteilt; die Codes sind also Städte, und die Rotation wechselt zwischen ihnen. Ein Stadtcode von AirVPN endet auf einen kurzen Hash des Stadtnamens, so wie AirVPN ihn schreibt (`ch-zurich-59dab0ce`); der Code bleibt also gleich, was auch sonst in der Liste steht |
@@ -177,6 +177,8 @@ Eine WireGuard-Instanz (Proton VPN, NordVPN, Mullvad, AirVPN, importierte Dateie
 - Am Interface der Instanz in `/etc/config/network`: `proto 'wireguard'`,
   `vpn_type 'burrow'`, `private_key`, `addresses`, `ip4table`/`ip6table`,
   `mtu`, `dns` und die Stempel `burrow_gateway` (die Server-ID),
+  `burrow_wan_mtu` (die WAN-MTU, aus der die automatische `mtu` zuletzt
+  berechnet wurde),
   `burrow_country_code`, `burrow_city_code`, `burrow_ipv6`, `burrow_ipv6_unmet`,
   `burrow_entry_pin_unmet` (warum der festgelegte Eintritt nicht nutzbar ist),
   `burrow_last_applied`, `burrow_registration`, `burrow_managed_routing`,
@@ -197,7 +199,7 @@ Eine WireGuard-Instanz (Proton VPN, NordVPN, Mullvad, AirVPN, importierte Dateie
   `burrow_entry_basis` (`near`, `chosen`, `anywhere` oder `pinned`: wie er gewählt
   wurde) und `burrow_entry_zone` (die Zeitzone des Routers, nach der er
   gewählt wurde; fehlt, wenn sie keinen Ort nannte). Ein Rollback stellt sie
-  mit dem Peer und mit `burrow_country_code` und `burrow_city_code` des
+  mit dem Peer und mit `mtu`, `burrow_country_code` und `burrow_city_code` des
   Interfaces wieder her.
 - Mit einem anderen Transport als UDP: Der Endpoint des Peers ist `127.0.0.1`
   mit dem Port des Relays, `persistent_keepalive` 25, wo keiner gesetzt war,

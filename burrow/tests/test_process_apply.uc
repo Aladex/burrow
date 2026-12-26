@@ -1738,6 +1738,30 @@ function tick_activates() {
 		u().get('burrow', 'wgi', 'account_pending') == null, r);
 }
 
+// Its MTU does not come along when burrow had set it: a process tunnel runs
+// with 1280, or with what the user set for the instance.
+for (let own in [ null, '1400' ]) {
+	fresh();
+	let c = u();
+	c.set('burrow', 'wgm', 'instance');
+	for (let k, v in { interface: 'wg6', account: 'wgacct2', enabled: '1', killswitch: '1', ipv6_mode: 'block',
+		source_network: [ 'guest' ], routing_table: 'pv_wgm', mtu: own })
+		if (v != null)
+			c.set('burrow', 'wgm', k, v);
+	c.commit('burrow');
+	c.set('network', 'wg6', 'interface');
+	for (let k, v in { proto: 'wireguard', vpn_type: 'burrow', mtu: own || '1380', burrow_wan_mtu: '1460' })
+		c.set('network', 'wg6', k, v);
+	c.commit('network');
+	writefile(STATE + '/ubus-reload-ok', '');
+	let r = ACC.set_instance_account(u(), 'wgm', 'acc1', { confirm: { all: true } });
+	let a = rpc('apply', { instance: 'wgm' });
+	unlink(STATE + '/ubus-reload-ok');
+	ok('a WireGuard instance moved to a process account runs with ' + (own ? 'its own MTU' : 'the process tunnel\'s MTU'),
+		r.ok === true && u().get('network', 'wg6', 'proto') == 'none' && u().get('network', 'wg6', 'mtu') == (own || '1280'),
+		[ r, a, u().get_all('network', 'wg6') ]);
+}
+
 // A WireGuard instance set up as a process tunnel needs. Its VPN DNS off
 // (unset, empty) stays off: a process tunnel runs with it as WireGuard
 // does, burrow not touching DNS. Another provider's variant becomes the

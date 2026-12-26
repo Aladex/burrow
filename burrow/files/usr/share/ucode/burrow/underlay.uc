@@ -47,11 +47,11 @@
 // whose kind cannot be established.
 //
 // Deliberately NOT routing.wan_uplinks, which adds two more facts — a
-// provider protocol and a WAN firewall zone — for the MTU advice. Both are
+// provider protocol and a WAN firewall zone — for the automatic MTU. Both are
 // right there and wrong here. The zone test refuses an uplink in a zone that
 // neither masquerades nor is called `wan` — a routed setup behind an upstream
-// router is the ordinary case — and a refusal here costs the tunnel, not a
-// hint. The protocol list has no `dhcpv6`, so an IPv6 endpoint could never
+// router is the ordinary case — and a refusal here costs the tunnel, not its
+// MTU. The protocol list has no `dhcpv6`, so an IPv6 endpoint could never
 // be pinned at all. Neither adds anything to the question asked here, which
 // is "is this an overlay", and the device stack is what answers it.
 //

@@ -183,7 +183,7 @@ const STATUS_MAIN = {
 	registration: { present: true, provider: 'proton', days_left: 311, expired: false },
 	rotation: { enabled: true, mode: 'interval', interval: 360, next_run: NOW + 3 * 3600 + 1200 },
 	routing: { mode: 'steered', networks: [ 'lan', 'guest', 'iot' ], killswitch: true, ipv6_gateway: true,
-		ipv6_wan: true, wan_mtu: 1500, recommended_mtu: 1420 }
+		ipv6_wan: true, wan_mtu: 1500, recommended_mtu: 1420, auto_mtu: 1420 }
 };
 const STATUS_MEDIA = {
 	instance: 'media', provider: 'nord', account: 'nord1', account_label: 'NordVPN', configured: true, enabled: true, state: 'connected', interface: 'pv_media',

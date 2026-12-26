@@ -195,7 +195,8 @@ WAN. Kill switch, который включает перенос, действу
   "rotation": { "enabled": true, "mode": "interval", "interval": 360, "time": "04:30",
                 "next_run": 1797000000, "last_success": 1796000000 },
   "routing": { "mode": "steered", "zone": "burrow", "source_networks": ["lan", "guest"],
-               "killswitch": true, "ipv6_block": true, "wan_mtu": 1492, "recommended_mtu": 1412 }
+               "killswitch": true, "ipv6_block": true, "wan_mtu": 1492, "recommended_mtu": 1412,
+               "auto_mtu": 1412 }
 }
 ```
 
@@ -215,7 +216,9 @@ WAN. Kill switch, который включает перенос, действу
 быть меньше, чем даёт тариф (тариф ещё не прочитан или список серверов для него
 ещё дополняется). `uplink_wait` — `{ reason, since }`, пока инстанс припаркован в
 ожидании аплинка ([Маршрутизация трафика](routing.ru.md#путь-самого-туннеля)).
-`routing.mode` — одно из `auto`, `steered`, `manual`, `none`.
+`routing.mode` — одно из `auto`, `steered`, `manual`, `none`. `routing.auto_mtu` —
+MTU, который инстанс WireGuard с пустым `mtu` получит при следующем подключении
+или смене сервера; `wan_mtu` — `null`, пока MTU WAN прочитать нельзя.
 
 `transport` — настройка инстанса ([Использование](usage.ru.md#transport-wireguard-поверх-tcp-или-tls)).
 У инстанса с транспортом, отличным от `udp`, есть ещё `relay` —

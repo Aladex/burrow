@@ -297,7 +297,7 @@ const DEAD_PID = 1073741824;
 	let res = I.resolve(uci, 'main');
 	ok('the instance resolves to the provider with the hint', res.ok === true && res.provider.id == 'fakemtu',
 		sprintf('%J', res.ok ? res.provider.id : res.error));
-	eq('the hint is among the settings the apply works with', res.s.mtu, 1320);
+	eq('the hint is among the settings the apply works with', res.s.provider_mtu, 1320);
 	ok('the setting is not written back to the instance', uci.get('burrow', 'main', 'mtu') == null);
 	let lr = I.call(res.provider, 'login', { uci: uci, scope: res.s.scope }, [ { token: API.GOOD_TOKEN } ]);
 	ok('signing in works through the production context', lr.ok === true, sprintf('%J', lr));

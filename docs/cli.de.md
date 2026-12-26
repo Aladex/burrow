@@ -205,7 +205,8 @@ vergeben.
   "rotation": { "enabled": true, "mode": "interval", "interval": 360, "time": "04:30",
                 "next_run": 1797000000, "last_success": 1796000000 },
   "routing": { "mode": "steered", "zone": "burrow", "source_networks": ["lan", "guest"],
-               "killswitch": true, "ipv6_block": true, "wan_mtu": 1492, "recommended_mtu": 1412 }
+               "killswitch": true, "ipv6_block": true, "wan_mtu": 1492, "recommended_mtu": 1412,
+               "auto_mtu": 1412 }
 }
 ```
 
@@ -227,7 +228,10 @@ weniger sein kann, als der Tarif hergibt (der Tarif wurde noch nicht gelesen,
 oder die Serverliste wird für ihn noch vervollständigt). `uplink_wait` ist `{ reason, since }`,
 solange die Instanz mangels Uplink geparkt ist
 ([Traffic-Routing](routing.de.md#der-weg-des-tunnels-selbst)). `routing.mode`
-ist eines von `auto`, `steered`, `manual`, `none`.
+ist eines von `auto`, `steered`, `manual`, `none`. `routing.auto_mtu` ist die
+MTU, die eine WireGuard-Instanz mit leerem `mtu` beim nächsten Verbinden oder
+Serverwechsel bekommt; `wan_mtu` ist `null`, solange die des WAN nicht gelesen
+werden kann.
 
 `transport` ist die Einstellung der Instanz ([Nutzung](usage.de.md#transport-wireguard-über-tcp-oder-tls)).
 Eine Instanz mit einem anderen als `udp` hat außerdem `relay`,
